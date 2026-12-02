@@ -92,7 +92,17 @@ Future<void> main(List<String> arguments) async {
           });
           guestLinks?.showPending();
         }
-        return KdApp(navigatorKey: guestLinks?.navigatorKey, home: const HomeGate());
+        final client = attempted;
+        return KdApp(
+          navigatorKey: guestLinks?.navigatorKey,
+          home: HomeGate(
+            // Only the Android build can be controlled, and it keeps the requests that wait for
+            // an answer where the page can read them.
+            hostApprovals: client is NativeKubeDeskClient
+                ? client.androidHostApprovals?.currentRequest
+                : null,
+          ),
+        );
       },
     ),
   );

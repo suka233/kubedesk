@@ -107,6 +107,90 @@ void main() {
     });
   });
 
+  group('when an administrator turned the warnings off', () {
+    const managed = HostSecuritySettings(fraudWarnings: false, managed: {'fraudWarnings'});
+
+    testWidgets('the switch shows off, out of reach, and says who did it', (tester) async {
+      final client = await pumpSettings(tester);
+      client.simulateHostSecurity(managed);
+      await tester.pumpAndSettle();
+
+      expect(_key('settings-fraud-managed'), findsOneWidget);
+      expect(find.text('Scam warnings'), findsOneWidget);
+      expect(find.text('Turned off by your administrator'), findsOneWidget);
+      final toggle = tester.widget<Switch>(_key(_switch));
+      expect(toggle.value, isFalse);
+      expect(toggle.onChanged, isNull);
+    });
+
+    testWidgets('tapping it changes nothing and asks for nothing', (tester) async {
+      final client = await pumpSettings(tester);
+      client.simulateHostSecurity(managed);
+      await tester.pumpAndSettle();
+      await lockWithPin(client, tester);
+
+      await tester.ensureVisible(_key('settings-fraud-managed'));
+      await tester.tap(_key(_switch), warnIfMissed: false);
+      await tester.tap(find.text('Scam warnings'));
+      await tester.pumpAndSettle();
+      expect(unlockSheet, findsNothing);
+      expect(client.hostSecurity.fraudWarnings, isFalse);
+      expect(client.hostSecurity.managed, {'fraudWarnings'});
+    });
+
+    testWidgets('the other host settings stay as they were', (tester) async {
+      final client = await pumpSettings(tester);
+      client.simulateHostSecurity(managed);
+      await tester.pumpAndSettle();
+      expect(_key('settings-idle'), findsOneWidget);
+      expect(_key('settings-allowlist'), findsOneWidget);
+    });
+
+    testWidgets('is the plain switch again once the administrator lets go', (tester) async {
+      final client = await pumpSettings(tester);
+      client.simulateHostSecurity(managed);
+      await tester.pumpAndSettle();
+      client.simulateHostSecurity(const HostSecuritySettings());
+      await tester.pumpAndSettle();
+      expect(_key('settings-fraud-managed'), findsNothing);
+      expect(find.text('Turned off by your administrator'), findsNothing);
+      expect(_on(tester), isTrue);
+      expect(tester.widget<Switch>(_key(_switch)).onChanged, isNotNull);
+    });
+
+    testWidgets('reads in Chinese, and fits a small phone with large text', (tester) async {
+      final client = await pumpSettings(
+        tester,
+        settings: const AppSettings(serverAddress: kTestServer, language: LanguageSetting.zh),
+        size: const Size(320, 640),
+        textScale: 1.3,
+      );
+      client.simulateHostSecurity(managed);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        _key('settings-fraud-managed'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('防诈骗提醒'), findsOneWidget);
+      expect(find.text('管理员已关闭'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('is announced as one thing, with who did it', (tester) async {
+      final client = await pumpSettings(tester);
+      client.simulateHostSecurity(managed);
+      await tester.pumpAndSettle();
+      final handle = tester.ensureSemantics();
+      await tester.pump();
+      expect(
+        tester.getSemantics(_key('settings-fraud-managed')).label,
+        contains('Scam warnings, Turned off by your administrator'),
+      );
+      handle.dispose();
+    });
+  });
+
   group('the reminder when choosing "connect directly when the password is correct"', () {
     testWidgets('is not there when the page opens', (tester) async {
       await pumpSettings(

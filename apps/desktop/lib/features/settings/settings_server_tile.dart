@@ -5,6 +5,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import '../home/server_retry_note.dart';
 
 /// Address and status of the configured server, with the button that opens the
 /// change dialog.
@@ -27,6 +28,7 @@ class ServerTile extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final configured = address.isNotEmpty;
     final pill = configured ? _statusPill(l) : null;
+    final retryReason = configured ? serverRetryReason(status) : null;
     // Waiting between automatic tries, or given up: offer to go now.
     final canReconnect =
         configured &&
@@ -108,6 +110,10 @@ class ServerTile extends StatelessWidget {
                 info,
                 const SizedBox(height: KdTokens.s12),
                 Align(alignment: Alignment.centerLeft, child: actions),
+              ],
+              if (retryReason != null) ...[
+                const SizedBox(height: KdTokens.s12),
+                ServerRetryNote(reason: retryReason),
               ],
               const SizedBox(height: KdTokens.s12),
               Text(

@@ -2141,6 +2141,52 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostErrorBody => '请检查授权和服务器连接后重试。';
 
   @override
+  String hostApprovalHeadline(String name) {
+    return '$name 请求控制这台手机';
+  }
+
+  @override
+  String get hostFieldId => 'ID';
+
+  @override
+  String get hostFieldFingerprint => '设备指纹';
+
+  @override
+  String get hostSasLabel => '安全码';
+
+  @override
+  String get hostSasHint => '确认对方看到的是同一个码。如果不一致，请拒绝。';
+
+  @override
+  String get hostApprovalPermissions => '授予权限';
+
+  @override
+  String get hostPermissionLocked => '建立连接所必需';
+
+  @override
+  String hostCountdown(int seconds) {
+    return '$seconds 秒后自动拒绝';
+  }
+
+  @override
+  String get hostReject => '拒绝';
+
+  @override
+  String get hostAllow => '允许';
+
+  @override
+  String hostAllowLocked(int seconds) {
+    return '允许（$seconds）';
+  }
+
+  @override
+  String get hostScamTitle => '防诈骗提醒';
+
+  @override
+  String get hostScamBody =>
+      '这是一台从没连过你手机的设备。如果有人自称客服、警察、银行或平台工作人员，让你安装远程软件并报出 ID 和密码，这几乎一定是诈骗。不认识对方，请点\"拒绝\"。';
+
+  @override
   String hostEndIdle(String name) {
     return '$name 长时间没有操作，已自动断开。';
   }
@@ -4496,6 +4542,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsThisPhone => '这台手机';
+
+  @override
+  String get settingsFraudManaged => '管理员已关闭';
 
   @override
   String inkClearedAll(String name) {

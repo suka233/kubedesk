@@ -363,5 +363,10 @@
   "settingsHostSecVirtualHint": {
     "en": "When on, the windows a phone workspace uses are moved to a virtual display, and the window layout on your real screens stays as it is.\nThis relies on an undocumented system feature, which may stop working after a system update. If that happens, it switches back to resizing the windows directly, automatically. Applies to new connections.",
     "zh": "开启后，手机工作区的窗口会移到一块虚拟显示器上，真实屏幕上的窗口布局不变。\n这是系统的非公开功能，系统升级后可能失效；失效时会自动退回直接调整窗口大小的方式。对新的连接生效。"
+  },
+  "settingsFraudManaged": {
+    "en": "Turned off by your administrator",
+    "zh": "管理员已关闭",
+    "desc": "Shown beside the scam-warning switch when an administrator policy has turned the warnings off."
   }
 }

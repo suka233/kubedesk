@@ -6034,6 +6034,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'When on, the windows a phone workspace uses are moved to a virtual display, and the window layout on your real screens stays as it is.\nThis relies on an undocumented system feature, which may stop working after a system update. If that happens, it switches back to resizing the windows directly, automatically. Applies to new connections.';
 
   @override
+  String get settingsFraudManaged => 'Turned off by your administrator';
+
+  @override
   String get settingsUnattendedTitle => 'Unattended access';
 
   @override

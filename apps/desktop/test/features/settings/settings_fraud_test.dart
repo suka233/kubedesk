@@ -110,6 +110,85 @@ void main() {
     });
   });
 
+  group('when an administrator turned the warnings off', () {
+    const managed = HostSecuritySettings(fraudWarnings: false, managed: {'fraudWarnings'});
+    const pill = ValueKey('settings-fraud-managed');
+
+    testWidgets('the switch shows off, out of reach, and says who did it', (tester) async {
+      final env = await TestEnv.create(initial: settingsConfigured);
+      env.client.simulateHostSecurity(managed);
+      await pumpSettingsPage(tester);
+
+      expect(find.byKey(pill), findsOneWidget);
+      expect(find.text('Scam warnings'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(pill),
+          matching: find.text('Turned off by your administrator'),
+        ),
+        findsOneWidget,
+      );
+      final toggle = tester.widget<Switch>(find.byKey(_switch));
+      expect(toggle.value, isFalse);
+      expect(toggle.onChanged, isNull);
+    });
+
+    testWidgets('clicking it changes nothing and asks for nothing', (tester) async {
+      final env = await TestEnv.create(initial: settingsConfigured);
+      env.client.simulateHostSecurity(managed);
+      await pumpSettingsPage(tester);
+      await lockSettings(env);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(_switch), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('unlock-pin')), findsNothing);
+      expect(env.client.hostSecurity.fraudWarnings, isFalse);
+      expect(env.client.hostSecurity.managed, {'fraudWarnings'});
+    });
+
+    testWidgets('the other switches of the section are not touched by it', (tester) async {
+      final env = await TestEnv.create(initial: settingsConfigured);
+      env.client.simulateHostSecurity(managed);
+      await pumpSettingsPage(tester);
+      expect(
+        tester.widget<Switch>(find.byKey(const ValueKey('settings-keep-awake'))).onChanged,
+        isNotNull,
+      );
+      expect(find.text('Set by your administrator'), findsNothing);
+    });
+
+    testWidgets('is the plain switch again once the administrator lets go', (tester) async {
+      final env = await TestEnv.create(initial: settingsConfigured);
+      env.client.simulateHostSecurity(managed);
+      await pumpSettingsPage(tester);
+      env.client.simulateHostSecurity(const HostSecuritySettings());
+      await tester.pumpAndSettle();
+      expect(find.byKey(pill), findsNothing);
+      expect(_on(tester), isTrue);
+      expect(tester.widget<Switch>(find.byKey(_switch)).onChanged, isNotNull);
+    });
+
+    testWidgets('reads in Chinese', (tester) async {
+      final env = await TestEnv.create(initial: settingsConfigured);
+      env.client.simulateHostSecurity(managed);
+      await pumpSettingsPage(tester, locale: const Locale('zh'));
+      expect(find.text('防诈骗提醒'), findsOneWidget);
+      expect(find.text('管理员已关闭'), findsOneWidget);
+    });
+
+    testWidgets('fits a narrow window in both languages', (tester) async {
+      final env = await TestEnv.create(initial: settingsConfigured);
+      env.client.simulateHostSecurity(managed);
+      await pumpSettingsPage(tester, size: const Size(560, 7000));
+      expect(find.byKey(pill), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await pumpSettingsPage(tester, size: const Size(560, 7000), locale: const Locale('zh'));
+      expect(find.text('管理员已关闭'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   group('the reminder when choosing "connect directly when the password is correct"', () {
     testWidgets('is not there when the page opens', (tester) async {
       await TestEnv.create(

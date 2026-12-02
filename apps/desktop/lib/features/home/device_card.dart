@@ -18,6 +18,7 @@ import '../settings/unattended_wizard.dart';
 import 'home_navigation.dart';
 import 'home_styles.dart';
 import 'server_error_note.dart';
+import 'server_retry_note.dart';
 
 /// "This device": identity, server status and the host-side credentials.
 class DeviceCard extends StatefulWidget {
@@ -230,6 +231,7 @@ class _Identity extends StatelessWidget {
     final id = device.id ?? status.deviceId;
     final hasServer = SettingsController.instance.value.serverAddress.isNotEmpty;
     final registering = id == null && status.kind == ServerStatusKind.connecting;
+    final retryReason = hasServer ? serverRetryReason(status) : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -242,6 +244,11 @@ class _Identity extends StatelessWidget {
         if (hasServer && status.kind == ServerStatusKind.error) ...[
           const SizedBox(height: KdTokens.s8),
           ServerErrorNote(status: status),
+        ] else if (retryReason != null) ...[
+          // Still trying, but the server keeps turning this computer away: say so, not just
+          // "reconnecting".
+          const SizedBox(height: KdTokens.s8),
+          ServerRetryNote(reason: retryReason),
         ],
         const SizedBox(height: KdTokens.s24),
         Text(

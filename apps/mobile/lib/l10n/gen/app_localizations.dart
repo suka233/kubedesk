@@ -3891,6 +3891,84 @@ abstract class AppLocalizations {
   /// **'Check the permissions and server connection, then try again.'**
   String get hostErrorBody;
 
+  /// Headline of the full-screen page that asks the person holding the phone to allow or reject a connection.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} wants to control this phone'**
+  String hostApprovalHeadline(String name);
+
+  /// No description provided for @hostFieldId.
+  ///
+  /// In en, this message translates to:
+  /// **'ID'**
+  String get hostFieldId;
+
+  /// No description provided for @hostFieldFingerprint.
+  ///
+  /// In en, this message translates to:
+  /// **'Fingerprint'**
+  String get hostFieldFingerprint;
+
+  /// No description provided for @hostSasLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Security code'**
+  String get hostSasLabel;
+
+  /// No description provided for @hostSasHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Check that the other person sees the same code. If it differs, reject the request.'**
+  String get hostSasHint;
+
+  /// No description provided for @hostApprovalPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Permissions to grant'**
+  String get hostApprovalPermissions;
+
+  /// No description provided for @hostPermissionLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Required for every connection'**
+  String get hostPermissionLocked;
+
+  /// No description provided for @hostCountdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-rejects in {seconds} s'**
+  String hostCountdown(int seconds);
+
+  /// No description provided for @hostReject.
+  ///
+  /// In en, this message translates to:
+  /// **'Reject'**
+  String get hostReject;
+
+  /// No description provided for @hostAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow'**
+  String get hostAllow;
+
+  /// No description provided for @hostAllowLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow ({seconds})'**
+  String hostAllowLocked(int seconds);
+
+  /// No description provided for @hostScamTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Scam warning'**
+  String get hostScamTitle;
+
+  /// No description provided for @hostScamBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This device has never connected to your phone before. If someone claiming to be support staff, police, a bank or a platform asked you to install remote access software and read out your ID and password, this is almost certainly a scam. If you do not know them, choose Reject.'**
+  String get hostScamBody;
+
   /// Notice at the host when the idle limit ended an incoming session and its length is not known
   ///
   /// In en, this message translates to:
@@ -8288,6 +8366,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This phone'**
   String get settingsThisPhone;
+
+  /// Shown beside the scam-warning switch when an administrator policy has turned the warnings off.
+  ///
+  /// In en, this message translates to:
+  /// **'Turned off by your administrator'**
+  String get settingsFraudManaged;
 
   /// Note shown when somebody else wipes all annotations from the computer.
   ///

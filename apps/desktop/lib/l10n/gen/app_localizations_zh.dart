@@ -5637,6 +5637,9 @@ class AppLocalizationsZh extends AppLocalizations {
       '开启后，手机工作区的窗口会移到一块虚拟显示器上，真实屏幕上的窗口布局不变。\n这是系统的非公开功能，系统升级后可能失效；失效时会自动退回直接调整窗口大小的方式。对新的连接生效。';
 
   @override
+  String get settingsFraudManaged => '管理员已关闭';
+
+  @override
   String get settingsUnattendedTitle => '无人值守访问';
 
   @override

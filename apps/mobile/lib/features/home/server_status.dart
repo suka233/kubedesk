@@ -8,6 +8,7 @@ import '../../l10n/l10n.dart';
 import '../../shell/settings_controller.dart';
 import 'list_refresh.dart';
 import 'server_error_detail.dart';
+import 'server_retry_note.dart';
 
 /// Pill with the state of the connection to the server. Tapping it opens the
 /// server settings. While the app reconnects it says so with a small spinner,
@@ -102,13 +103,20 @@ class ServerStatusRow extends StatelessWidget {
                 ),
             ],
           );
-          if (!hasServer || status.kind != ServerStatusKind.error) return wrap;
+          if (!hasServer) return wrap;
+          // Still trying, but the server keeps turning this device away: say so, not just
+          // "connecting".
+          final reason = serverRetryReason(status);
+          if (status.kind != ServerStatusKind.error && reason == null) return wrap;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Align(alignment: Alignment.centerLeft, child: wrap),
               const SizedBox(height: KdTokens.s4),
-              ServerErrorDetail(status: status),
+              if (reason != null)
+                ServerRetryNote(reason: reason)
+              else
+                ServerErrorDetail(status: status),
             ],
           );
         },

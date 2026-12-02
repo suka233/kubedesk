@@ -104,7 +104,9 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
                 title: l.settingsFraudTitle,
                 hint: l.settingsFraudHint,
                 value: s.fraudWarnings,
-                managed: false,
+                managed: s.managed.contains('fraudWarnings'),
+                managedLabel: l.settingsFraudManaged,
+                managedKey: const ValueKey('settings-fraud-managed'),
                 onChanged: (v) => _apply((s) => s.copyWith(fraudWarnings: v)),
               ),
               _IdleTile(settings: s, apply: _apply),
@@ -172,13 +174,16 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
 
 typedef _Apply = Future<String?> Function(HostSecuritySettings Function(HostSecuritySettings s));
 
-/// A pill that says an administrator fixed this field.
+/// A pill that says an administrator fixed this field ([label] says what they did, when it is
+/// more than "set it").
 class ManagedPill extends StatelessWidget {
-  const ManagedPill({super.key});
+  const ManagedPill({super.key, this.label});
+
+  final String? label;
 
   @override
   Widget build(BuildContext context) => KdStatusPill(
-    label: context.l10n.settingsHostSecManaged,
+    label: label ?? context.l10n.settingsHostSecManaged,
     icon: Icons.admin_panel_settings_outlined,
   );
 }
@@ -191,6 +196,8 @@ class _SwitchTile extends StatelessWidget {
     required this.value,
     required this.managed,
     required this.onChanged,
+    this.managedLabel,
+    this.managedKey,
   });
 
   final Key switchKey;
@@ -198,6 +205,10 @@ class _SwitchTile extends StatelessWidget {
   final String hint;
   final bool value;
   final bool managed;
+
+  /// What the pill says when [managed]; "Set by your administrator" when null.
+  final String? managedLabel;
+  final Key? managedKey;
   final Future<String?> Function(bool value) onChanged;
 
   @override
@@ -207,7 +218,10 @@ class _SwitchTile extends StatelessWidget {
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (managed) ...[const ManagedPill(), const SizedBox(width: KdTokens.s12)],
+        if (managed) ...[
+          ManagedPill(key: managedKey, label: managedLabel),
+          const SizedBox(width: KdTokens.s12),
+        ],
         Switch(
           key: switchKey,
           value: value,

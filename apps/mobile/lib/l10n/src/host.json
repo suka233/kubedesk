@@ -154,5 +154,67 @@
   "hostErrorBody": {
     "en": "Check the permissions and server connection, then try again.",
     "zh": "请检查授权和服务器连接后重试。"
+  },
+  "hostApprovalHeadline": {
+    "en": "{name} wants to control this phone",
+    "zh": "{name} 请求控制这台手机",
+    "placeholders": {
+      "name": "String"
+    },
+    "desc": "Headline of the full-screen page that asks the person holding the phone to allow or reject a connection."
+  },
+  "hostFieldId": {
+    "en": "ID",
+    "zh": "ID"
+  },
+  "hostFieldFingerprint": {
+    "en": "Fingerprint",
+    "zh": "设备指纹"
+  },
+  "hostSasLabel": {
+    "en": "Security code",
+    "zh": "安全码"
+  },
+  "hostSasHint": {
+    "en": "Check that the other person sees the same code. If it differs, reject the request.",
+    "zh": "确认对方看到的是同一个码。如果不一致，请拒绝。"
+  },
+  "hostApprovalPermissions": {
+    "en": "Permissions to grant",
+    "zh": "授予权限"
+  },
+  "hostPermissionLocked": {
+    "en": "Required for every connection",
+    "zh": "建立连接所必需"
+  },
+  "hostCountdown": {
+    "en": "Auto-rejects in {seconds} s",
+    "zh": "{seconds} 秒后自动拒绝",
+    "placeholders": {
+      "seconds": "int"
+    }
+  },
+  "hostReject": {
+    "en": "Reject",
+    "zh": "拒绝"
+  },
+  "hostAllow": {
+    "en": "Allow",
+    "zh": "允许"
+  },
+  "hostAllowLocked": {
+    "en": "Allow ({seconds})",
+    "zh": "允许（{seconds}）",
+    "placeholders": {
+      "seconds": "int"
+    }
+  },
+  "hostScamTitle": {
+    "en": "Scam warning",
+    "zh": "防诈骗提醒"
+  },
+  "hostScamBody": {
+    "en": "This device has never connected to your phone before. If someone claiming to be support staff, police, a bank or a platform asked you to install remote access software and read out your ID and password, this is almost certainly a scam. If you do not know them, choose Reject.",
+    "zh": "这是一台从没连过你手机的设备。如果有人自称客服、警察、银行或平台工作人员，让你安装远程软件并报出 ID 和密码，这几乎一定是诈骗。不认识对方，请点\"拒绝\"。"
   }
 }

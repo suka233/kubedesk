@@ -2260,6 +2260,53 @@ class AppLocalizationsEn extends AppLocalizations {
   String get hostErrorBody => 'Check the permissions and server connection, then try again.';
 
   @override
+  String hostApprovalHeadline(String name) {
+    return '$name wants to control this phone';
+  }
+
+  @override
+  String get hostFieldId => 'ID';
+
+  @override
+  String get hostFieldFingerprint => 'Fingerprint';
+
+  @override
+  String get hostSasLabel => 'Security code';
+
+  @override
+  String get hostSasHint =>
+      'Check that the other person sees the same code. If it differs, reject the request.';
+
+  @override
+  String get hostApprovalPermissions => 'Permissions to grant';
+
+  @override
+  String get hostPermissionLocked => 'Required for every connection';
+
+  @override
+  String hostCountdown(int seconds) {
+    return 'Auto-rejects in $seconds s';
+  }
+
+  @override
+  String get hostReject => 'Reject';
+
+  @override
+  String get hostAllow => 'Allow';
+
+  @override
+  String hostAllowLocked(int seconds) {
+    return 'Allow ($seconds)';
+  }
+
+  @override
+  String get hostScamTitle => 'Scam warning';
+
+  @override
+  String get hostScamBody =>
+      'This device has never connected to your phone before. If someone claiming to be support staff, police, a bank or a platform asked you to install remote access software and read out your ID and password, this is almost certainly a scam. If you do not know them, choose Reject.';
+
+  @override
   String hostEndIdle(String name) {
     return '$name had no activity for a long time and was disconnected automatically.';
   }
@@ -4761,6 +4808,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsThisPhone => 'This phone';
+
+  @override
+  String get settingsFraudManaged => 'Turned off by your administrator';
 
   @override
   String inkClearedAll(String name) {

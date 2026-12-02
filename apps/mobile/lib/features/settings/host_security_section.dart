@@ -78,6 +78,20 @@ class _FraudRow extends StatelessWidget {
     final l = context.l10n;
     final t = context.kd;
     final text = Theme.of(context).textTheme;
+    // An administrator policy turned the warnings off: the switch is shown, off and out of reach.
+    if (current.managed.contains('fraudWarnings')) {
+      return ManagedRow(
+        key: const ValueKey('settings-fraud-managed'),
+        icon: Icons.gpp_maybe_outlined,
+        title: l.settingsFraudTitle,
+        note: l.settingsFraudManaged,
+        trailing: Switch(
+          key: const ValueKey('settings-fraud-warnings'),
+          value: current.fraudWarnings,
+          onChanged: null,
+        ),
+      );
+    }
     // The explanation is long, so it runs under the title across the full width rather than
     // squeezed beside the switch.
     return MergeSemantics(

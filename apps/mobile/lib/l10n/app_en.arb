@@ -1468,6 +1468,41 @@
   "hostActiveBody": "Only approved connections can view and control this phone. Stop sharing here or from the notification.",
   "hostErrorTitle": "Could not update screen sharing",
   "hostErrorBody": "Check the permissions and server connection, then try again.",
+  "hostApprovalHeadline": "{name} wants to control this phone",
+  "@hostApprovalHeadline": {
+    "description": "Headline of the full-screen page that asks the person holding the phone to allow or reject a connection.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostFieldId": "ID",
+  "hostFieldFingerprint": "Fingerprint",
+  "hostSasLabel": "Security code",
+  "hostSasHint": "Check that the other person sees the same code. If it differs, reject the request.",
+  "hostApprovalPermissions": "Permissions to grant",
+  "hostPermissionLocked": "Required for every connection",
+  "hostCountdown": "Auto-rejects in {seconds} s",
+  "@hostCountdown": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "hostReject": "Reject",
+  "hostAllow": "Allow",
+  "hostAllowLocked": "Allow ({seconds})",
+  "@hostAllowLocked": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "hostScamTitle": "Scam warning",
+  "hostScamBody": "This device has never connected to your phone before. If someone claiming to be support staff, police, a bank or a platform asked you to install remote access software and read out your ID and password, this is almost certainly a scam. If you do not know them, choose Reject.",
   "hostEndIdle": "{name} had no activity for a long time and was disconnected automatically.",
   "@hostEndIdle": {
     "description": "Notice at the host when the idle limit ended an incoming session and its length is not known",
@@ -2850,6 +2885,10 @@
   "settingsDeviceNameInvalid": "The name cannot be empty and can be at most 128 bytes (about 40 Chinese characters).",
   "settingsDeviceNameSaved": "Device name changed",
   "settingsThisPhone": "This phone",
+  "settingsFraudManaged": "Turned off by your administrator",
+  "@settingsFraudManaged": {
+    "description": "Shown beside the scam-warning switch when an administrator policy has turned the warnings off."
+  },
   "inkClearedAll": "{name} cleared all ink",
   "@inkClearedAll": {
     "description": "Note shown when somebody else wipes all annotations from the computer.",

@@ -244,10 +244,14 @@ class ManagedRow extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.note,
+    this.trailing,
   });
 
   final IconData icon;
   final String title;
+
+  /// Shown at the end of the row, for a control that is switched but cannot be changed.
+  final Widget? trailing;
 
   /// The current value, shown under the title.
   final String? subtitle;
@@ -314,6 +318,7 @@ class ManagedRow extends StatelessWidget {
                   ],
                 ),
               ),
+              if (trailing != null) ...[const SizedBox(width: KdTokens.s12), trailing!],
             ],
           ),
         ),

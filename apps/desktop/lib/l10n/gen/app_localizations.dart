@@ -10335,6 +10335,12 @@ abstract class AppLocalizations {
   /// **'When on, the windows a phone workspace uses are moved to a virtual display, and the window layout on your real screens stays as it is.\nThis relies on an undocumented system feature, which may stop working after a system update. If that happens, it switches back to resizing the windows directly, automatically. Applies to new connections.'**
   String get settingsHostSecVirtualHint;
 
+  /// Shown beside the scam-warning switch when an administrator policy has turned the warnings off.
+  ///
+  /// In en, this message translates to:
+  /// **'Turned off by your administrator'**
+  String get settingsFraudManaged;
+
   /// No description provided for @settingsUnattendedTitle.
   ///
   /// In en, this message translates to:
