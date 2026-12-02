@@ -28,10 +28,13 @@ bool acceptModeManaged() =>
 
 /// The row that shows the current accept mode and opens the picker.
 class AcceptModeRow extends StatelessWidget {
-  const AcceptModeRow({super.key, required this.mode, required this.managed});
+  const AcceptModeRow({super.key, required this.mode, required this.managed, this.onPicked});
 
   final ApprovalMode mode;
   final bool managed;
+
+  /// Called with the mode the user chose, before it is written.
+  final ValueChanged<ApprovalMode>? onPicked;
 
   @override
   Widget build(BuildContext context) {
@@ -60,6 +63,7 @@ class AcceptModeRow extends StatelessWidget {
       builder: (_) => _AcceptModeSheet(current: mode),
     );
     if (picked == null || picked == mode || !context.mounted) return;
+    onPicked?.call(picked);
     await writeSettingsQuietly(context, (s) => s.copyWith(approvalMode: picked));
   }
 }

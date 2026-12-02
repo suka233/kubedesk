@@ -15,6 +15,8 @@ String serverErrorExplanation(AppLocalizations l, String? errorCode) => switch (
   KdErrorCode.invalidArgument => l.serverErrorInvalidArgument,
   KdErrorCode.invalidDeviceKey => l.serverErrorInvalidKey,
   KdErrorCode.idTaken => l.serverErrorIdTaken,
+  KdErrorCode.blocked => l.serverErrorBlocked,
+  KdErrorCode.rateLimited => l.serverErrorRateLimited,
   _ => l.serverErrorGeneric,
 };
 

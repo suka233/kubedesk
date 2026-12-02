@@ -37,6 +37,7 @@ const _cases = [
     retry: false,
   ),
   _Case(KdErrorCode.rateLimited, 'Too many attempts', '尝试次数过多'),
+  _Case(KdErrorCode.blocked, 'Disabled by the server', '已被服务器停用', retry: false),
   _Case(KdErrorCode.network, 'Network problem', '网络出现问题'),
   _Case(KdErrorCode.serverUnavailable, "Can't reach the server", '连不上服务器'),
   _Case('weird_code', 'Could not connect', '无法连接'),
@@ -60,6 +61,7 @@ void main() {
           ...KdErrorCode.all,
           KdErrorCode.pendingApproval,
           KdErrorCode.serverUnavailable,
+          KdErrorCode.blocked,
           'something_else',
         ];
         for (final code in codes) {

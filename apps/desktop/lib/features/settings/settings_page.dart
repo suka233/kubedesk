@@ -9,6 +9,7 @@ import '../../l10n/l10n.dart';
 import '../../shell/settings_controller.dart';
 import '../../util/labels.dart';
 import '../account/account_settings.dart';
+import '../home/home_styles.dart' show Reveal;
 import '../install/install_entries.dart';
 import '../install/windows_install.dart';
 import '../onboarding/server_setup.dart';
@@ -21,6 +22,7 @@ import 'settings_assist.dart';
 import 'settings_background.dart';
 import 'settings_display.dart';
 import 'settings_errors.dart';
+import 'settings_fraud_note.dart';
 import 'settings_host_security.dart';
 import 'settings_lock.dart';
 import 'settings_lock_section.dart';
@@ -43,6 +45,10 @@ class _SettingsPageState extends State<SettingsPage> {
   StreamSubscription<ServerStatus>? _statusSub;
   final ScrollController _scroll = ScrollController();
   ServerStatus _status = const ServerStatus.offline();
+
+  /// The user just chose "connect directly when the password is correct": the scam reminder
+  /// shows under the options until they choose something else or leave the page.
+  bool _acceptNote = false;
 
   /// The install controls, when this is Windows; their state decides whether
   /// the uninstall tile shows.
@@ -300,12 +306,30 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: l.settingsAcceptTitle,
                       hint: l.settingsAcceptHint,
                       block: true,
-                      child: ApprovalManagedBuilder(
-                        builder: (context, managed) => AcceptModeOptions(
-                          value: s.approvalMode,
-                          managed: managed,
-                          onChanged: (m) => _update((s) => s.copyWith(approvalMode: m)),
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ApprovalManagedBuilder(
+                            builder: (context, managed) => AcceptModeOptions(
+                              value: s.approvalMode,
+                              managed: managed,
+                              onChanged: (m) {
+                                setState(() => _acceptNote = m == ApprovalMode.passwordDirect);
+                                _update((s) => s.copyWith(approvalMode: m));
+                              },
+                            ),
+                          ),
+                          Reveal(
+                            show: _acceptNote && s.approvalMode == ApprovalMode.passwordDirect,
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: KdTokens.s12),
+                              child: FraudNote(
+                                key: const ValueKey('settings-fraud-note-accept'),
+                                message: l.settingsFraudNoteAccept,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     SettingTile(

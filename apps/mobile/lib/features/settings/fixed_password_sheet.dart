@@ -5,6 +5,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import 'fraud_note.dart';
 import 'settings_errors.dart';
 import 'settings_lock.dart';
 
@@ -116,6 +117,11 @@ class _FixedPasswordFormState extends State<_FixedPasswordForm> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
+          FraudNote(
+            key: const ValueKey('fixed-password-fraud-note'),
+            message: l.settingsFraudNoteFixed,
+          ),
+          const SizedBox(height: KdTokens.s16),
           Text(
             l.settingsFixedPasswordRequirement(kMinFixedPasswordLength),
             style: text.bodyMedium!.copyWith(color: t.textSecondary),

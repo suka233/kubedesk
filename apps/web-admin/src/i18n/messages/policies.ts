@@ -33,6 +33,9 @@ export const policies = defineMessages({
     "policies.access.approval.desc": "Someone at the device must approve each incoming connection.",
     "policies.access.unattended": "Unattended access",
     "policies.access.unattended.desc": "Allow connections while nobody is at the device.",
+    "policies.access.fraud": "Scam warnings",
+    "policies.access.fraud.desc":
+      "When a controller the device has never seen asks to connect, show a scam warning and keep Allow locked for 5 seconds. A fixed password set in the last 24 hours also needs approval at the device from a new controller.",
     "policies.perm.view": "View screen",
     "policies.perm.view.desc": "See the device's screen during a session.",
     "policies.perm.input": "Keyboard and mouse",
@@ -101,6 +104,9 @@ export const policies = defineMessages({
     "policies.access.approval.desc": "每次连接都需要设备前的人点击同意。",
     "policies.access.unattended": "无人值守访问",
     "policies.access.unattended.desc": "设备前没有人时也允许连接。",
+    "policies.access.fraud": "防诈骗提醒",
+    "policies.access.fraud.desc":
+      "设备遇到从没见过的新控制端时，确认框显示防诈骗提醒，“允许”要等 5 秒才能点。24 小时内新设置的固定密码，遇到新控制端时也要在设备前确认。",
     "policies.perm.view": "查看屏幕",
     "policies.perm.view.desc": "会话中可以看到被控端的屏幕。",
     "policies.perm.input": "键盘和鼠标",

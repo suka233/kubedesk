@@ -53,6 +53,9 @@ class HostCoordinator {
   final Workspace workspace;
   final Size windowSize;
 
+  /// Height added to the confirmation window for the scam warning.
+  static const double scamWarningExtraHeight = 170;
+
   /// Size of the window that asks about administrator access.
   final Size elevationWindowSize;
 
@@ -539,10 +542,14 @@ class HostCoordinator {
     try {
       viewId = await workspace.openAuxWindow(
         title: _l10n.hostWindowTitle,
-        // The note about the others who are already in takes some room.
-        size: tracked.onlineParticipants.isEmpty
-            ? windowSize
-            : Size(windowSize.width, windowSize.height + 136),
+        // The note about the others who are already in, and the scam warning for a controller
+        // never seen before, take some room.
+        size: Size(
+          windowSize.width,
+          windowSize.height +
+              (tracked.onlineParticipants.isEmpty ? 0 : 136) +
+              (tracked.firstContact ? scamWarningExtraHeight : 0),
+        ),
         alwaysOnTop: true,
         builder: (context) => IncomingRequestPage(
           request: tracked,

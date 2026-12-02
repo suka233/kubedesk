@@ -12,10 +12,16 @@ import '../home/home_styles.dart';
 import 'host_collaboration.dart';
 import 'host_request_widgets.dart';
 
+/// How long Allow stays locked when the controller has never connected before, so that the
+/// warning is read before anything is pressed.
+const int kFirstContactAllowDelaySeconds = 5;
+
 /// Content of the confirmation window for an incoming connection.
 ///
 /// Allow/Reject (or the countdown running out) answer the request and call
-/// [onClose]; the window host decides what closing means.
+/// [onClose]; the window host decides what closing means. For a controller this computer has
+/// never seen ([IncomingRequest.firstContact]) the window opens with a scam warning, and Allow
+/// cannot be pressed for the first [kFirstContactAllowDelaySeconds] seconds; Reject always can.
 class IncomingRequestPage extends StatefulWidget {
   const IncomingRequestPage({
     super.key,
@@ -42,6 +48,9 @@ class _IncomingRequestPageState extends State<IncomingRequestPage> {
   bool _decided = false;
   late int _remaining;
 
+  /// Seconds before Allow can be pressed; 0 once it can (always 0 without the warning).
+  late int _allowLocked;
+
   @override
   void initState() {
     super.initState();
@@ -58,6 +67,7 @@ class _IncomingRequestPageState extends State<IncomingRequestPage> {
     final left = widget.request.expiresAt.difference(widget.now());
     _total = left > const Duration(seconds: 1) ? left : const Duration(seconds: 1);
     _remaining = _secondsLeft();
+    _allowLocked = widget.request.firstContact ? kFirstContactAllowDelaySeconds : 0;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
 
@@ -75,12 +85,15 @@ class _IncomingRequestPageState extends State<IncomingRequestPage> {
   void _tick() {
     if (!mounted) return;
     final left = _secondsLeft();
-    setState(() => _remaining = left);
+    setState(() {
+      _remaining = left;
+      if (_allowLocked > 0) _allowLocked--;
+    });
     if (left <= 0) unawaited(_decide(approve: false));
   }
 
   Future<void> _decide({required bool approve}) async {
-    if (_decided) return;
+    if (_decided || (approve && _allowLocked > 0)) return;
     _decided = true;
     _timer?.cancel();
     if (approve) {
@@ -120,6 +133,10 @@ class _IncomingRequestPageState extends State<IncomingRequestPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (r.firstContact) ...[
+                        const HostScamWarning(),
+                        const SizedBox(height: KdTokens.s16),
+                      ],
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
@@ -281,6 +298,7 @@ class _IncomingRequestPageState extends State<IncomingRequestPage> {
                       children: [
                         Expanded(
                           child: OutlinedButton(
+                            key: const ValueKey('host-reject'),
                             style: OutlinedButton.styleFrom(minimumSize: const Size(0, 46)),
                             onPressed: () => _decide(approve: false),
                             child: Text(l.hostReject),
@@ -289,9 +307,12 @@ class _IncomingRequestPageState extends State<IncomingRequestPage> {
                         const SizedBox(width: KdTokens.s12),
                         Expanded(
                           child: FilledButton(
+                            key: const ValueKey('host-allow'),
                             style: FilledButton.styleFrom(minimumSize: const Size(0, 46)),
-                            onPressed: () => _decide(approve: true),
-                            child: Text(l.hostAllow),
+                            onPressed: _allowLocked > 0 ? null : () => _decide(approve: true),
+                            child: Text(
+                              _allowLocked > 0 ? l.hostAllowLocked(_allowLocked) : l.hostAllow,
+                            ),
                           ),
                         ),
                       ],

@@ -19,6 +19,7 @@ import 'accept_mode.dart';
 import 'device_name_sheet.dart';
 import 'display_prefs.dart';
 import 'fixed_password_sheet.dart';
+import 'fraud_note.dart';
 import 'host_security_section.dart';
 import 'proxy_sheet.dart';
 import 'settings_lock.dart';
@@ -38,6 +39,10 @@ class _SettingsPageState extends State<SettingsPage> {
   StreamSubscription<HostSecuritySettings>? _securitySub;
   final SettingsLockView _lock = SettingsLockView();
   ServerStatus _status = const ServerStatus.offline();
+
+  /// The user just chose "connect directly when the password is correct": the scam reminder
+  /// shows under the row until they choose something else or leave the page.
+  bool _acceptNote = false;
 
   KubeDeskClient get _client => KubeDeskClient.instance;
   SettingsController get _settings => SettingsController.instance;
@@ -319,7 +324,16 @@ class _SettingsPageState extends State<SettingsPage> {
           key: const ValueKey('settings-accept-mode'),
           mode: s.approvalMode,
           managed: acceptModeManaged(),
+          onPicked: (m) => setState(() => _acceptNote = m == ApprovalMode.passwordDirect),
         ),
+        if (_acceptNote && s.approvalMode == ApprovalMode.passwordDirect)
+          Padding(
+            padding: const EdgeInsets.all(KdTokens.s12),
+            child: FraudNote(
+              key: const ValueKey('settings-fraud-note-accept'),
+              message: l.settingsFraudNoteAccept,
+            ),
+          ),
         SettingsBlock(
           title: l.settingsOtpLength,
           hint: l.settingsOtpLengthHint,

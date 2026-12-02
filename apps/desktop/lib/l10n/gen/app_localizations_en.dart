@@ -1680,7 +1680,19 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get connectRateLimitedHint => 'Wait a minute and try again.';
+  String get connectRateLimitedHint =>
+      'Please wait a while before trying again. If this keeps happening, contact the server administrator.';
+
+  @override
+  String get connectBlockedTitle => 'Disabled by the server';
+
+  @override
+  String connectBlockedBody(String id) {
+    return 'This device, its network or the other device ($id) has been disabled by the server, so the connection can\'t be made.';
+  }
+
+  @override
+  String get connectBlockedHint => 'If you have questions, contact the server administrator.';
 
   @override
   String get connectNetworkTitle => 'Network problem';
@@ -2769,6 +2781,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hostAllow => 'Allow';
+
+  @override
+  String hostAllowLocked(int seconds) {
+    return 'Allow ($seconds)';
+  }
+
+  @override
+  String get hostScamTitle => 'Scam warning';
+
+  @override
+  String get hostScamBody =>
+      'This device has never connected to your computer before. If someone claiming to be support staff, police, a bank or a platform asked you to install remote access software and read out your ID and password, this is almost certainly a scam. If you do not know them, choose Reject.';
 
   @override
   String hostBannerOne(String name) {
@@ -4113,6 +4137,14 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get serverErrorIdTaken =>
       'This device\'s ID is already in use. Contact your administrator.';
+
+  @override
+  String get serverErrorBlocked =>
+      'This device or its network has been disabled by the server, so it can\'t register. If you have questions, contact the server administrator.';
+
+  @override
+  String get serverErrorRateLimited =>
+      'The server is limiting registrations from this network for now. Try again later, or contact the server administrator.';
 
   @override
   String get serverErrorGeneric =>
@@ -5866,6 +5898,24 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsHostSecTitle => 'Host security';
+
+  @override
+  String get settingsFraudTitle => 'Scam warnings';
+
+  @override
+  String get settingsFraudHint =>
+      'When a device that has never connected to this computer asks to connect, you are shown a scam warning and Allow stays locked for 5 seconds. A fixed password set or changed in the last 24 hours also needs your confirmation when a new device uses it.';
+
+  @override
+  String get settingsFraudNoteTitle => 'Scam warning';
+
+  @override
+  String get settingsFraudNoteFixed =>
+      'Never give your ID and this password to someone you don\'t know. People claiming to be support staff, police, a bank or a platform who ask you to set a password and read it out are almost certainly scammers.';
+
+  @override
+  String get settingsFraudNoteAccept =>
+      'With this option, anyone who has the password gets in without your confirmation. Never read the password out to someone you don\'t know: people claiming to be support staff, police or a bank who ask for it are almost certainly scammers.';
 
   @override
   String get settingsHostSecManaged => 'Set by your administrator';

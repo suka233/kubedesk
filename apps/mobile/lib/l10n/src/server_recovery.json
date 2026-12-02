@@ -50,6 +50,14 @@
     "en": "This device's ID is already in use. Contact your administrator.",
     "zh": "这台设备的 ID 已被占用，请联系管理员。"
   },
+  "serverErrorBlocked": {
+    "en": "This device or its network has been disabled by the server, so it can't register. If you have questions, contact the server administrator.",
+    "zh": "这台设备或所在的网络已被服务器停用，无法注册。如有疑问，请联系服务器管理员。"
+  },
+  "serverErrorRateLimited": {
+    "en": "The server is limiting registrations from this network for now. Try again later, or contact the server administrator.",
+    "zh": "服务器暂时限制了这个网络的注册请求。请稍后再试，或联系服务器管理员。"
+  },
   "serverErrorGeneric": {
     "en": "Can't reach the server, and the app has stopped retrying. Check the network and the server settings, then try again.",
     "zh": "连不上服务器，应用已停止自动重试。请检查网络和服务器设置，然后重试。"

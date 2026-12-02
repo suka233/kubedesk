@@ -831,7 +831,17 @@
       }
     }
   },
-  "connectRateLimitedHint": "Wait a minute and try again.",
+  "connectRateLimitedHint": "Please wait a while before trying again. If this keeps happening, contact the server administrator.",
+  "connectBlockedTitle": "Disabled by the server",
+  "connectBlockedBody": "This device, its network or the other device ({id}) has been disabled by the server, so the connection can't be made.",
+  "@connectBlockedBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectBlockedHint": "If you have questions, contact the server administrator.",
   "connectNetworkTitle": "Network problem",
   "connectNetworkBody": "The connection to the server or to {id} was interrupted.",
   "@connectNetworkBody": {
@@ -1842,6 +1852,8 @@
   "serverErrorInvalidArgument": "The server address or device ID is invalid. Check the server settings.",
   "serverErrorInvalidKey": "The server doesn't accept this device's identity. Contact your administrator.",
   "serverErrorIdTaken": "This device's ID is already in use. Contact your administrator.",
+  "serverErrorBlocked": "This device or its network has been disabled by the server, so it can't register. If you have questions, contact the server administrator.",
+  "serverErrorRateLimited": "The server is limiting registrations from this network for now. Try again later, or contact the server administrator.",
   "serverErrorGeneric": "Can't reach the server, and the app has stopped retrying. Check the network and the server settings, then try again.",
   "sessionQualityAuto": "Automatic",
   "sessionQualitySpeed": "Speed first",
@@ -2741,6 +2753,11 @@
   "settingsAcceptAlwaysHint": "Every connection needs a tap on this phone, even with the right password.",
   "settingsAcceptManaged": "Required by your administrator",
   "settingsHostSecTitle": "Host security",
+  "settingsFraudTitle": "Scam warnings",
+  "settingsFraudHint": "When a device that has never connected to this phone asks to connect, you are shown a scam warning and Allow stays locked for 5 seconds. A fixed password set or changed in the last 24 hours also needs your confirmation when a new device uses it.",
+  "settingsFraudNoteTitle": "Scam warning",
+  "settingsFraudNoteFixed": "Never give your ID and this password to someone you don't know. People claiming to be support staff, police, a bank or a platform who ask you to set a password and read it out are almost certainly scammers.",
+  "settingsFraudNoteAccept": "With this option, anyone who has the password gets in without your confirmation. Never read the password out to someone you don't know: people claiming to be support staff, police or a bank who ask for it are almost certainly scammers.",
   "settingsManagedBadge": "Set by your administrator",
   "settingsIdleTitle": "Disconnect when idle",
   "settingsIdleOff": "Off",

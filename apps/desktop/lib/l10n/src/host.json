@@ -25,6 +25,16 @@
   },
   "hostReject": {"en": "Reject", "zh": "拒绝"},
   "hostAllow": {"en": "Allow", "zh": "允许"},
+  "hostAllowLocked": {
+    "en": "Allow ({seconds})",
+    "zh": "允许（{seconds}）",
+    "placeholders": {"seconds": "int"}
+  },
+  "hostScamTitle": {"en": "Scam warning", "zh": "防诈骗提醒"},
+  "hostScamBody": {
+    "en": "This device has never connected to your computer before. If someone claiming to be support staff, police, a bank or a platform asked you to install remote access software and read out your ID and password, this is almost certainly a scam. If you do not know them, choose Reject.",
+    "zh": "这是一台从没连过你电脑的设备。如果有人自称客服、警察、银行或平台工作人员，让你安装远程软件并报出 ID 和密码，这几乎一定是诈骗。不认识对方，请点\"拒绝\"。"
+  },
   "hostBannerOne": {
     "en": "{name} is controlling this computer",
     "zh": "{name} 正在控制这台电脑",

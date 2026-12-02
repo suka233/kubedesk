@@ -7,11 +7,12 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import 'allowlist_sheet.dart';
 import 'idle_sheet.dart';
+import 'settings_errors.dart';
 import 'settings_lock.dart';
 import 'settings_widgets.dart';
 
-/// The preferences that decide who may stay connected to this phone: idle
-/// disconnect and the IP allowlist. The system-level ones (lock the screen at
+/// The preferences that decide who may stay connected to this phone: the scam
+/// warning for new devices, idle disconnect and the IP allowlist. The system-level ones (lock the screen at
 /// the end, keep the device awake, record to a folder) are not offered on a
 /// phone, where the core cannot do them.
 class HostSecuritySection extends StatelessWidget {
@@ -34,6 +35,7 @@ class HostSecuritySection extends StatelessWidget {
             title: l.settingsHostSecTitle,
             trailing: view.hasPin && view.locked ? const LockedBadge() : null,
             children: [
+              _FraudRow(access: access, current: current),
               _IdleRow(current: current),
               _AllowlistRow(current: current),
             ],
@@ -52,6 +54,69 @@ int effectiveIdleMinutes(HostSecuritySettings s) {
 
 String idleLabel(AppLocalizations l, int minutes) =>
     minutes == 0 ? l.settingsIdleOff : l.settingsIdleMinutes('$minutes');
+
+/// The switch for the scam warning and the extra confirmation that goes with it.
+class _FraudRow extends StatelessWidget {
+  const _FraudRow({required this.access, required this.current});
+
+  final HostSecurityAccess access;
+  final HostSecuritySettings current;
+
+  Future<void> _set(BuildContext context, bool value) async {
+    try {
+      await runUnlocked(
+        context,
+        () => access.setHostSecurity(current.copyWith(fraudWarnings: value)),
+      );
+    } on KdError catch (e) {
+      if (context.mounted) showSettingsError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    // The explanation is long, so it runs under the title across the full width rather than
+    // squeezed beside the switch.
+    return MergeSemantics(
+      child: InkWell(
+        onTap: () => unawaited(_set(context, !current.fraudWarnings)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: kdMinTouchTarget),
+          child: Padding(
+            padding: const EdgeInsets.all(KdTokens.s16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        l.settingsFraudTitle,
+                        style: text.bodyLarge!.copyWith(fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                    Switch(
+                      key: const ValueKey('settings-fraud-warnings'),
+                      value: current.fraudWarnings,
+                      onChanged: (v) => unawaited(_set(context, v)),
+                    ),
+                  ],
+                ),
+                Text(
+                  l.settingsFraudHint,
+                  style: text.bodySmall!.copyWith(color: t.textSecondary),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _IdleRow extends StatelessWidget {
   const _IdleRow({required this.current});

@@ -122,8 +122,18 @@
     "placeholders": {"id": "String"}
   },
   "connectRateLimitedHint": {
-    "en": "Wait a minute and try again.",
-    "zh": "请等待一分钟后再试。"
+    "en": "Please wait a while before trying again. If this keeps happening, contact the server administrator.",
+    "zh": "请过一段时间再试。如果一直这样，请联系服务器管理员。"
+  },
+  "connectBlockedTitle": {"en": "Disabled by the server", "zh": "已被服务器停用"},
+  "connectBlockedBody": {
+    "en": "This device, its network or the other device ({id}) has been disabled by the server, so the connection can't be made.",
+    "zh": "这台设备、所在网络或对方设备 {id} 已被服务器停用，无法建立连接。",
+    "placeholders": {"id": "String"}
+  },
+  "connectBlockedHint": {
+    "en": "If you have questions, contact the server administrator.",
+    "zh": "如有疑问，请联系服务器管理员。"
   },
   "connectNetworkTitle": {"en": "Network problem", "zh": "网络出现问题"},
   "connectNetworkBody": {

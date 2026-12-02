@@ -99,6 +99,14 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
             title: l.settingsHostSecTitle,
             trailing: const ProtectedMark(),
             children: [
+              _SwitchTile(
+                switchKey: const ValueKey('settings-fraud-warnings'),
+                title: l.settingsFraudTitle,
+                hint: l.settingsFraudHint,
+                value: s.fraudWarnings,
+                managed: false,
+                onChanged: (v) => _apply((s) => s.copyWith(fraudWarnings: v)),
+              ),
               _IdleTile(settings: s, apply: _apply),
               _AllowlistTile(settings: s, apply: _apply),
               _SwitchTile(

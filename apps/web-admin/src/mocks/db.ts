@@ -717,6 +717,7 @@ export function createDb(now = Date.now()): MockDb {
     allow_password_auth: true,
     require_approval: false,
     allow_unattended: true,
+    fraud_warnings: true,
     permissions,
     idle_disconnect_minutes: 0,
     recording: "off",

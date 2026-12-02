@@ -198,6 +198,26 @@
     "en": "Host security",
     "zh": "被控端安全"
   },
+  "settingsFraudTitle": {
+    "en": "Scam warnings",
+    "zh": "防诈骗提醒"
+  },
+  "settingsFraudHint": {
+    "en": "When a device that has never connected to this computer asks to connect, you are shown a scam warning and Allow stays locked for 5 seconds. A fixed password set or changed in the last 24 hours also needs your confirmation when a new device uses it.",
+    "zh": "有从没连过这台电脑的新设备请求连接时，会显示防诈骗提醒，“允许”要等 5 秒才能点。24 小时内新设置或修改的固定密码，遇到新设备时也要你在本机确认。"
+  },
+  "settingsFraudNoteTitle": {
+    "en": "Scam warning",
+    "zh": "防诈骗提醒"
+  },
+  "settingsFraudNoteFixed": {
+    "en": "Never give your ID and this password to someone you don't know. People claiming to be support staff, police, a bank or a platform who ask you to set a password and read it out are almost certainly scammers.",
+    "zh": "不要把 ID 和这个密码告诉不认识的人。自称客服、警察、银行或平台工作人员，让你设置密码再报给他们的，几乎一定是诈骗。"
+  },
+  "settingsFraudNoteAccept": {
+    "en": "With this option, anyone who has the password gets in without your confirmation. Never read the password out to someone you don't know: people claiming to be support staff, police or a bank who ask for it are almost certainly scammers.",
+    "zh": "选了这一项，别人拿到密码就能直接进来，不再需要你确认。不要把密码报给不认识的人，自称客服、警察或银行要密码的几乎一定是诈骗。"
+  },
   "settingsHostSecManaged": {
     "en": "Set by your administrator",
     "zh": "由管理员设置"

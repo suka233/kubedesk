@@ -1182,7 +1182,18 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get connectRateLimitedHint => '请等待一分钟后再试。';
+  String get connectRateLimitedHint => '请过一段时间再试。如果一直这样，请联系服务器管理员。';
+
+  @override
+  String get connectBlockedTitle => '已被服务器停用';
+
+  @override
+  String connectBlockedBody(String id) {
+    return '这台设备、所在网络或对方设备 $id 已被服务器停用，无法建立连接。';
+  }
+
+  @override
+  String get connectBlockedHint => '如有疑问，请联系服务器管理员。';
 
   @override
   String get connectNetworkTitle => '网络出现问题';
@@ -2620,6 +2631,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get serverErrorIdTaken => '这台设备的 ID 已被占用，请联系管理员。';
+
+  @override
+  String get serverErrorBlocked => '这台设备或所在的网络已被服务器停用，无法注册。如有疑问，请联系服务器管理员。';
+
+  @override
+  String get serverErrorRateLimited => '服务器暂时限制了这个网络的注册请求。请稍后再试，或联系服务器管理员。';
 
   @override
   String get serverErrorGeneric => '连不上服务器，应用已停止自动重试。请检查网络和服务器设置，然后重试。';
@@ -4280,6 +4297,24 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsHostSecTitle => '被控端安全';
+
+  @override
+  String get settingsFraudTitle => '防诈骗提醒';
+
+  @override
+  String get settingsFraudHint =>
+      '有从没连过这台手机的新设备请求连接时，会显示防诈骗提醒，“允许”要等 5 秒才能点。24 小时内新设置或修改的固定密码，遇到新设备时也要你在本机确认。';
+
+  @override
+  String get settingsFraudNoteTitle => '防诈骗提醒';
+
+  @override
+  String get settingsFraudNoteFixed =>
+      '不要把 ID 和这个密码告诉不认识的人。自称客服、警察、银行或平台工作人员，让你设置密码再报给他们的，几乎一定是诈骗。';
+
+  @override
+  String get settingsFraudNoteAccept =>
+      '选了这一项，别人拿到密码就能直接进来，不再需要你确认。不要把密码报给不认识的人，自称客服、警察或银行要密码的几乎一定是诈骗。';
 
   @override
   String get settingsManagedBadge => '由管理员设置';

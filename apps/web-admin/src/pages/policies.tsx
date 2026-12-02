@@ -46,6 +46,7 @@ function countDifferences(a: Policy, b: Policy): number {
   if (a.allow_password_auth !== b.allow_password_auth) n++;
   if (a.require_approval !== b.require_approval) n++;
   if (a.allow_unattended !== b.allow_unattended) n++;
+  if (a.fraud_warnings !== b.fraud_warnings) n++;
   if (a.idle_disconnect_minutes !== b.idle_disconnect_minutes) n++;
   if (a.recording !== b.recording) n++;
   for (const key of PERMISSION_KEYS) if (a.permissions[key] !== b.permissions[key]) n++;
@@ -373,6 +374,13 @@ function PolicyEditor({
             label={t("policies.access.unattended")}
             description={t("policies.access.unattended.desc")}
             badge={differs(global?.allow_unattended !== draft.allow_unattended)}
+          />
+          <Switch
+            checked={draft.fraud_warnings}
+            onChange={(v) => set({ fraud_warnings: v })}
+            label={t("policies.access.fraud")}
+            description={t("policies.access.fraud.desc")}
+            badge={differs(global?.fraud_warnings !== draft.fraud_warnings)}
           />
         </CardBody>
       </Card>

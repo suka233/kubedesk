@@ -146,6 +146,16 @@ ConnectErrorInfo describeConnectError(
         hint: l.connectRateLimitedHint,
         retryable: true,
       );
+    case KdErrorCode.blocked:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.do_not_disturb_on_outlined,
+        title: l.connectBlockedTitle,
+        body: l.connectBlockedBody(peerId),
+        hint: l.connectBlockedHint,
+        retryable: false,
+      );
     case KdErrorCode.serverUnavailable:
       return ConnectErrorInfo(
         code: error.code,

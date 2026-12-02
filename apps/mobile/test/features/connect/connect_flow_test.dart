@@ -205,6 +205,46 @@ void main() {
       expect(find.text('Connection declined'), findsNothing);
     });
 
+    testWidgets('a device the server disabled is told so, without a retry', (tester) async {
+      final client = await _pump(tester, 'office-pc');
+      client.failNextConnect(const KdError(KdErrorCode.blocked));
+      await _go(tester);
+      expect(find.text('Disabled by the server'), findsOneWidget);
+      expect(find.textContaining('has been disabled by the server'), findsOneWidget);
+      expect(find.textContaining('office-pc'), findsWidgets);
+      expect(find.text('If you have questions, contact the server administrator.'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      expect(find.text('Could not connect'), findsNothing);
+      expect(find.byType(SessionPage), findsNothing);
+    });
+
+    testWidgets('a block reads in Chinese too', (tester) async {
+      final client = await _pump(
+        tester,
+        'office-pc',
+        settings: const AppSettings(serverAddress: kTestServer, language: LanguageSetting.zh),
+      );
+      client.failNextConnect(const KdError(KdErrorCode.blocked));
+      await _go(tester);
+      expect(find.text('已被服务器停用'), findsOneWidget);
+      expect(find.text('如有疑问，请联系服务器管理员。'), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+    });
+
+    testWidgets('too many attempts no longer promises a minute', (tester) async {
+      await _pump(tester, 'ratelimit');
+      await _go(tester);
+      expect(find.text('Too many attempts'), findsOneWidget);
+      expect(find.textContaining('minute'), findsNothing);
+      expect(
+        find.text(
+          'Please wait a while before trying again. If this keeps happening, contact the server '
+          'administrator.',
+        ),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('an unexpected error code is shown with its code', (tester) async {
       final client = await _pump(tester, 'office-pc');
       client.failNextConnect(const KdError('weird_thing'));

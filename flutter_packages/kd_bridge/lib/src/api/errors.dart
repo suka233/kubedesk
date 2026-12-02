@@ -58,6 +58,9 @@ abstract final class KdErrorCode {
   /// Too many attempts; try again later.
   static const rateLimited = 'rate_limited';
 
+  /// The server disabled this device, its network or the target device.
+  static const blocked = 'blocked';
+
   /// Sign-in needs a fresh verification image and answer.
   static const captchaRequired = 'captcha_required';
 

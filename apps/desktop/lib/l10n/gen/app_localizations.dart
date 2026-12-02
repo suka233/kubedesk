@@ -2940,8 +2940,26 @@ abstract class AppLocalizations {
   /// No description provided for @connectRateLimitedHint.
   ///
   /// In en, this message translates to:
-  /// **'Wait a minute and try again.'**
+  /// **'Please wait a while before trying again. If this keeps happening, contact the server administrator.'**
   String get connectRateLimitedHint;
+
+  /// No description provided for @connectBlockedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabled by the server'**
+  String get connectBlockedTitle;
+
+  /// No description provided for @connectBlockedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This device, its network or the other device ({id}) has been disabled by the server, so the connection can\'t be made.'**
+  String connectBlockedBody(String id);
+
+  /// No description provided for @connectBlockedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'If you have questions, contact the server administrator.'**
+  String get connectBlockedHint;
 
   /// No description provided for @connectNetworkTitle.
   ///
@@ -4766,6 +4784,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Allow'**
   String get hostAllow;
+
+  /// No description provided for @hostAllowLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow ({seconds})'**
+  String hostAllowLocked(int seconds);
+
+  /// No description provided for @hostScamTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Scam warning'**
+  String get hostScamTitle;
+
+  /// No description provided for @hostScamBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This device has never connected to your computer before. If someone claiming to be support staff, police, a bank or a platform asked you to install remote access software and read out your ID and password, this is almost certainly a scam. If you do not know them, choose Reject.'**
+  String get hostScamBody;
 
   /// No description provided for @hostBannerOne.
   ///
@@ -6956,6 +6992,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This device\'s ID is already in use. Contact your administrator.'**
   String get serverErrorIdTaken;
+
+  /// No description provided for @serverErrorBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'This device or its network has been disabled by the server, so it can\'t register. If you have questions, contact the server administrator.'**
+  String get serverErrorBlocked;
+
+  /// No description provided for @serverErrorRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'The server is limiting registrations from this network for now. Try again later, or contact the server administrator.'**
+  String get serverErrorRateLimited;
 
   /// No description provided for @serverErrorGeneric.
   ///
@@ -10064,6 +10112,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Host security'**
   String get settingsHostSecTitle;
+
+  /// No description provided for @settingsFraudTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Scam warnings'**
+  String get settingsFraudTitle;
+
+  /// No description provided for @settingsFraudHint.
+  ///
+  /// In en, this message translates to:
+  /// **'When a device that has never connected to this computer asks to connect, you are shown a scam warning and Allow stays locked for 5 seconds. A fixed password set or changed in the last 24 hours also needs your confirmation when a new device uses it.'**
+  String get settingsFraudHint;
+
+  /// No description provided for @settingsFraudNoteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Scam warning'**
+  String get settingsFraudNoteTitle;
+
+  /// No description provided for @settingsFraudNoteFixed.
+  ///
+  /// In en, this message translates to:
+  /// **'Never give your ID and this password to someone you don\'t know. People claiming to be support staff, police, a bank or a platform who ask you to set a password and read it out are almost certainly scammers.'**
+  String get settingsFraudNoteFixed;
+
+  /// No description provided for @settingsFraudNoteAccept.
+  ///
+  /// In en, this message translates to:
+  /// **'With this option, anyone who has the password gets in without your confirmation. Never read the password out to someone you don\'t know: people claiming to be support staff, police or a bank who ask for it are almost certainly scammers.'**
+  String get settingsFraudNoteAccept;
 
   /// No description provided for @settingsHostSecManaged.
   ///

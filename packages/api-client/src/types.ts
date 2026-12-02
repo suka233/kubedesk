@@ -216,6 +216,11 @@ export interface Policy {
   allow_password_auth: boolean;
   require_approval: boolean;
   allow_unattended: boolean;
+  /**
+   * Warn at the device when a controller it has never seen asks to connect, and hold the Allow
+   * button for a few seconds. Defaults to true.
+   */
+  fraud_warnings: boolean;
   permissions: Record<PermissionKey, boolean>;
   /** Minutes of inactivity before a session is dropped; 0 disables the timeout. */
   idle_disconnect_minutes: number;

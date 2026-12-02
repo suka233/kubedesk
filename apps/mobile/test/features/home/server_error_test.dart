@@ -59,6 +59,18 @@ const _known = <(String, String, String)>[
     'This device\'s ID is already in use. Contact your administrator.',
     '这台设备的 ID 已被占用，请联系管理员。',
   ),
+  (
+    KdErrorCode.blocked,
+    'This device or its network has been disabled by the server, so it can\'t register. If you '
+        'have questions, contact the server administrator.',
+    '这台设备或所在的网络已被服务器停用，无法注册。如有疑问，请联系服务器管理员。',
+  ),
+  (
+    KdErrorCode.rateLimited,
+    'The server is limiting registrations from this network for now. Try again later, or '
+        'contact the server administrator.',
+    '服务器暂时限制了这个网络的注册请求。请稍后再试，或联系服务器管理员。',
+  ),
 ];
 const _generalEn =
     'Can\'t reach the server, and the app has stopped retrying. Check the network and the '
