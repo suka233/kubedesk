@@ -1,0 +1,179 @@
+import '../api/models.dart';
+import '../api/windows_install.dart';
+
+/// Result simulated when the app requests Windows elevation and installation.
+enum MockInstallOutcome {
+  success,
+  failure,
+  cancelled,
+  elevationTimeout,
+  setupTimeout,
+}
+
+/// Windows host behavior during a mock administrator mode request.
+enum MockElevationOutcome {
+  unavailable,
+  granted,
+  rejected,
+  uacCancelled,
+  uacTimeout,
+  failed,
+  alreadyAdministrator,
+}
+
+/// Tuning knobs of the mock implementation.
+class MockOptions {
+  const MockOptions({
+    this.stepDelay = const Duration(milliseconds: 600),
+    this.frameRate = 30,
+    this.animate = true,
+    this.platform = DevicePlatform.macos,
+    this.initialSettings = const AppSettings(),
+    this.holdTransfers = false,
+    this.autoApproveGuests = true,
+    this.initialAccount = 'alex',
+    this.windowsInstalled = false,
+    this.windowsInstallAvailable = true,
+    this.windowsInstallOutcome = MockInstallOutcome.success,
+    this.windowsPortableElevation = false,
+    this.elevationOutcome = MockElevationOutcome.unavailable,
+    this.windowsSessionSelection = false,
+    this.workspaceSupported = true,
+    this.workspaceClipboardWrite = true,
+    this.workspaceVirtualDisplay = false,
+    this.multiDisplay = true,
+    this.videoCodecSwitch = true,
+    this.remoteVirtualDisplays = false,
+    this.matchWindowSupported = true,
+    this.matchWindowFailureCode,
+    this.workspaceVirtualDisplayFails = false,
+    this.windowsInstallFailureReason = InstallFailureReason.filesInUse,
+    this.cursorFollow = false,
+    this.remoteCursorMoves = false,
+    this.directRoute = DirectRoute.lan,
+  });
+
+  /// Settings for widget and unit tests: every delay is zero and nothing runs
+  /// on a timer, so tests never end with pending timers.
+  ///
+  /// With [holdTransfers] set, file transfers stay in `running` until
+  /// `MockFileTransfer.debugAdvance` is called; otherwise they run to
+  /// completion (or to the next conflict) on microtasks.
+  const MockOptions.test({
+    this.platform = DevicePlatform.macos,
+    this.initialSettings = const AppSettings(),
+    this.holdTransfers = false,
+    this.autoApproveGuests = false,
+    this.initialAccount = 'alex',
+    this.windowsInstalled = false,
+    this.windowsInstallAvailable = true,
+    this.windowsInstallOutcome = MockInstallOutcome.success,
+    this.windowsPortableElevation = false,
+    this.elevationOutcome = MockElevationOutcome.unavailable,
+    this.windowsSessionSelection = false,
+    this.workspaceSupported = true,
+    this.workspaceClipboardWrite = true,
+    this.workspaceVirtualDisplay = false,
+    this.multiDisplay = true,
+    this.videoCodecSwitch = true,
+    this.remoteVirtualDisplays = false,
+    this.matchWindowSupported = true,
+    this.matchWindowFailureCode,
+    this.workspaceVirtualDisplayFails = false,
+    this.windowsInstallFailureReason = InstallFailureReason.filesInUse,
+    this.cursorFollow = false,
+    this.directRoute = DirectRoute.lan,
+  }) : stepDelay = Duration.zero,
+       frameRate = 30,
+       animate = false,
+       remoteCursorMoves = false;
+
+  /// Base delay of one connection or server step.
+  final Duration stepDelay;
+
+  /// Frames per second of the fake desktop while somebody watches it.
+  final int frameRate;
+
+  /// Whether timers (frames, statistics, transfers, auto replies, expiry) run.
+  final bool animate;
+
+  /// Address class of the default direct demo sessions.
+  final DirectRoute directRoute;
+
+  /// Simulates a session with negotiated cursor echo suppression.
+  final bool cursorFollow;
+
+  /// Lets the remote user move the mouse periodically in animated sessions.
+  final bool remoteCursorMoves;
+
+  /// Operating system the local machine pretends to be.
+  final DevicePlatform platform;
+
+  /// Settings returned by `loadSettings` before anything was saved. The
+  /// default has no server address, which makes the first-run flow show.
+  final AppSettings initialSettings;
+
+  /// See [MockOptions.test].
+  final bool holdTransfers;
+
+  /// Whether the pretend receiving host accepts every guest link. Off, the
+  /// host declines until `MockClientAssistance.guestApproval` is set.
+  final bool autoApproveGuests;
+
+  /// User name of the mock account that is signed in at start, or null for
+  /// none (see `MockAccounts`).
+  final String? initialAccount;
+
+  /// Whether a stopped Windows service is available to the mock client.
+  final bool windowsInstalled;
+
+  /// Whether the mock is running from a launcher that can install the app.
+  final bool windowsInstallAvailable;
+
+  /// The outcome of the next mock installation or removal.
+  final MockInstallOutcome windowsInstallOutcome;
+
+  /// Enables simultaneous subscriptions in the fake desktop viewer.
+  final bool multiDisplay;
+
+  /// Whether the simulated host supports switching codecs during a session.
+  final bool videoCodecSwitch;
+
+  /// Allows the mock Mac peer to create controller-requested virtual displays.
+  final bool remoteVirtualDisplays;
+
+  /// Omits the window matching capability when simulating an older host.
+  final bool matchWindowSupported;
+
+  /// Stable error code returned by mock start and resize requests.
+  final String? matchWindowFailureCode;
+
+  /// Makes the local Windows mock advertise the portable host APIs.
+  final bool windowsPortableElevation;
+
+  /// Scripts requests to Windows peers and UAC after locally allowed requests.
+  final MockElevationOutcome elevationOutcome;
+
+  /// Gives a Windows peer an authenticated console and RDP session inventory.
+  final bool windowsSessionSelection;
+
+  /// Whether the simulated host advertises a window workspace.
+  final bool workspaceSupported;
+
+  /// Whether the simulated controller has the clipboard-write grant.
+  final bool workspaceClipboardWrite;
+
+  /// Enables the simulated host's experimental virtual display capability.
+  final bool workspaceVirtualDisplay;
+
+  /// Simulates a failure to activate the virtual display.
+  final bool workspaceVirtualDisplayFails;
+
+  /// Cause reported when [windowsInstallOutcome] is [MockInstallOutcome.failure].
+  final String windowsInstallFailureReason;
+}
+
+/// Waits for [d]. A zero duration only yields to the microtask queue, so code
+/// using it never leaves a timer behind.
+Future<void> mockWait(Duration d) =>
+    d == Duration.zero ? Future<void>.value() : Future<void>.delayed(d);

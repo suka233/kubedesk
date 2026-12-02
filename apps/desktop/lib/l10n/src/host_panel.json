@@ -1,0 +1,115 @@
+{
+  "hostPanelWindowTitle": {"en": "Remote control active", "zh": "正在被控制"},
+  "hostPanelExpand": {"en": "Show what they can do", "zh": "展开，查看和调整权限"},
+  "hostPanelCollapse": {"en": "Collapse", "zh": "收起"},
+  "hostPanelAllowedTitle": {"en": "They can currently", "zh": "对方现在可以"},
+  "hostPanelShow": {"en": "Show control window", "zh": "显示控制窗口"},
+  "hostPanelPermissionShort": {
+    "en": "System permission missing. Open for details.",
+    "zh": "缺少系统权限，展开查看"
+  },
+  "hostPanelNeedsScreenRecording": {
+    "en": "Screen recording is not allowed on this computer, so they cannot see anything.",
+    "zh": "这台电脑没有允许屏幕录制，对方看不到画面。"
+  },
+  "hostPanelNeedsAccessibility": {
+    "en": "Accessibility is not allowed on this computer, so they can watch but cannot use the keyboard or mouse.",
+    "zh": "这台电脑没有允许辅助功能，对方只能看，不能用键盘和鼠标。"
+  },
+  "hostPanelOpenSettings": {"en": "Open settings", "zh": "打开设置"},
+
+  "hostPanelSourceUser": {"en": "You allowed it", "zh": "你已允许"},
+  "hostPanelSourceAuto": {"en": "Auto-allowed: unattended access", "zh": "自动允许：无人值守访问"},
+  "hostPanelSourceAutoTip": {
+    "en": "Nobody here approved this connection. It used the unattended-access password, or an administrator policy let it in.",
+    "zh": "这次连接没有经过你的确认：对方用了无人值守密码，或符合管理员策略。"
+  },
+  "hostPathDirect": {"en": "Direct", "zh": "直连"},
+  "hostPathRelay": {"en": "Via relay", "zh": "经中继"},
+  "hostTrafficLine": {
+    "en": "Traffic (approx.): ↑\u00A0{sent}  ↓\u00A0{received}",
+    "zh": "流量（约）：↑\u00A0{sent}  ↓\u00A0{received}",
+    "desc": "Bytes this computer sent (up arrow) and received (down arrow) in the session, each already formatted with its unit",
+    "placeholders": {"sent": "String", "received": "String"}
+  },
+  "hostTrafficHint": {
+    "en": "Data this computer sent (↑) and received (↓) in this session. Counted after encryption, without the overhead of the connection itself, so the figure is approximate.",
+    "zh": "本次会话中这台电脑发出（↑）和收到（↓）的数据量。按加密后的应用层数据统计，不含连接本身的封装开销，所以只是约数。"
+  },
+  "hostActivityInput": {"en": "Using keyboard and mouse", "zh": "正在操作键盘和鼠标"},
+  "hostActivityClipboard": {"en": "Using the clipboard", "zh": "正在使用剪贴板"},
+  "hostActivityFile": {"en": "Transferring files", "zh": "正在传输文件"},
+  "hostActivityTerminal": {"en": "Using a terminal", "zh": "正在使用终端"},
+  "hostPanelTabPermissions": {"en": "Permissions", "zh": "权限"},
+  "hostPanelTabChat": {"en": "Chat", "zh": "聊天"},
+  "hostWorkspaceAdjusted": {
+    "en": "“{title}” was resized to a phone layout. It will be restored when the controller disconnects.",
+    "zh": "「{title}」已调整为手机比例，断开后会还原",
+    "desc": "Shown while a controller on a phone has one window of this computer resized to fit its screen",
+    "placeholders": {"title": "String"}
+  },
+  "hostWorkspaceAdjustedShort": {
+    "en": "“{title}” resized for a phone. Restored on disconnect.",
+    "zh": "「{title}」已调整为手机比例，断开后会还原",
+    "desc": "The same note on the slim bar, where there is room for one line",
+    "placeholders": {"title": "String"}
+  },
+  "hostWorkspaceVirtual": {
+    "en": "Using a virtual display for the phone workspace. “{title}” will be restored when the controller disconnects.",
+    "zh": "正在使用虚拟屏承载手机工作区，「{title}」断开后会还原",
+    "desc": "Shown instead of the resize note while the window of a phone controller lives on a virtual display",
+    "placeholders": {"title": "String"}
+  },
+  "hostWorkspaceVirtualShort": {
+    "en": "Virtual display for the phone. Restored on disconnect.",
+    "zh": "正在使用虚拟屏承载手机工作区，断开后会还原",
+    "desc": "The same note on the slim bar, where there is room for one line"
+  },
+  "hostWorkspaceAnyWindow": {
+    "en": "A window",
+    "zh": "一个窗口",
+    "desc": "Stands for a window whose title and app name are both empty"
+  },
+  "hostPanelOutsideNote": {
+    "en": "Greyed-out items are outside what you approved. They need to reconnect and ask again.",
+    "zh": "灰色项不在本次批准范围内，对方需要重新连接并申请。"
+  },
+  "hostSessionsSummaryMax": {
+    "en": "{allowed} on · up to {max} approved",
+    "zh": "已开启 {allowed} 项，本次最多批准 {max} 项",
+    "placeholders": {"allowed": "int", "max": "int"}
+  },
+  "hostSessionsSummaryPlain": {
+    "en": "{allowed} on",
+    "zh": "已开启 {allowed} 项",
+    "placeholders": {"allowed": "int"}
+  },
+  "hostChatOpen": {
+    "en": "Chat with {name}",
+    "zh": "和 {name} 聊天",
+    "placeholders": {"name": "String"}
+  },
+  "hostChatClose": {"en": "Close chat", "zh": "收起聊天"},
+  "hostChatUnread": {
+    "en": "{count, plural, =1{1 new message} other{{count} new messages}}",
+    "zh": "{count} 条新消息",
+    "placeholders": {"count": "int"}
+  },
+  "hostChatEmpty": {
+    "en": "No messages yet. Say hello to the person controlling this computer.",
+    "zh": "还没有消息。可以跟正在控制这台电脑的人打个招呼。"
+  },
+  "hostBackendService": {
+    "en": "Hosted by the background service (sign-in screen, administrator windows and unattended access all work)",
+    "zh": "由后台服务托管（登录界面、管理员窗口、无人值守都可用）"
+  },
+  "deviceUnnamed": {"en": "Unnamed device", "zh": "未命名设备"},
+  "deviceUnnamedPlatform": {
+    "en": "{platform} device",
+    "zh": "{platform} 设备",
+    "placeholders": {"platform": "String"}
+  },
+  "hostChatGroupEmpty": {"en": "No messages yet. Say hello to everyone controlling this computer.", "zh": "还没有消息。可以和正在控制这台电脑的所有人打个招呼。"},
+  "hostChatGroupHint": {"en": "Chat with everyone controlling this computer", "zh": "和所有控制这台电脑的人聊天"},
+  "hostChatGroupOpen": {"en": "Open the group chat", "zh": "打开群聊"}
+}

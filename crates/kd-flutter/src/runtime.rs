@@ -1,0 +1,4994 @@
+#[cfg(any(test, target_os = "android"))]
+use std::sync::Arc;
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    mem::ManuallyDrop,
+    net::IpAddr,
+    rc::Rc,
+    sync::{Mutex, Once, OnceLock},
+    time::{Duration, Instant},
+};
+
+use futures::FutureExt;
+#[cfg(any(windows, test))]
+use kd_agent::control_client::WindowsServiceAccess;
+use kd_sdk::account::DeviceClaimResult;
+use kd_sdk::unstable_internal::{
+    HostServerStatus, SwitchError, SwitchEvent, SwitchInitiator, SwitchState,
+    internal::{kd_overlay, start_runtime_watchdog},
+};
+use kd_sdk::{Approval, ApprovalMode, HostEvent, KubeDesk};
+use tokio::{
+    runtime::Runtime,
+    sync::{mpsc, oneshot, watch},
+    task::{AbortHandle, JoinError, JoinSet, LocalSet},
+};
+
+use crate::{
+    account::{ClaimPublisher, ClaimTarget},
+    api::*,
+    assistance, control_switch, display_controls,
+    frb_generated::StreamSink,
+    texture,
+};
+
+#[cfg(test)]
+#[path = "agent_tests.rs"]
+mod agent_tests;
+#[cfg(test)]
+#[path = "claim_tests.rs"]
+mod claim_tests;
+#[cfg(test)]
+#[path = "network_tests.rs"]
+mod network_tests;
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod service_tests;
+#[cfg(windows)]
+#[path = "windows_elevation.rs"]
+mod windows_elevation;
+
+type Reply<T> = oneshot::Sender<Result<T, BridgeError>>;
+type SessionSender = mpsc::Sender<(SessionCommand, Reply<()>)>;
+type Sessions = Rc<RefCell<HashMap<String, ViewerActor>>>;
+type Attempts = Rc<RefCell<HashMap<String, AbortHandle>>>;
+
+struct ViewerActor {
+    commands: SessionSender,
+    display_commands: mpsc::Sender<(display_controls::Request, Reply<String>)>,
+    switch: Option<SwitchInitiator>,
+}
+
+struct ViewerCommands {
+    commands: mpsc::Receiver<(SessionCommand, Reply<()>)>,
+    display_requests: mpsc::Receiver<(display_controls::Request, Reply<String>)>,
+}
+
+static COMMANDS: OnceLock<Mutex<Option<mpsc::Sender<Command>>>> = OnceLock::new();
+static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+static PANIC_HOOK: Once = Once::new();
+
+/// Diagnostic log: standard error, plus `<data dir>/logs/kubedesk.log` once known.
+#[derive(Default)]
+struct LogWriter {
+    #[cfg(target_os = "android")]
+    log_codec: bool,
+}
+
+#[cfg(target_os = "android")]
+#[link(name = "log")]
+unsafe extern "C" {
+    fn __android_log_write(
+        priority: std::ffi::c_int,
+        tag: *const std::ffi::c_char,
+        text: *const std::ffi::c_char,
+    ) -> std::ffi::c_int;
+}
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        #[cfg(target_os = "android")]
+        if self.log_codec
+            && let Ok(line) = std::ffi::CString::new(buf.strip_suffix(b"\n").unwrap_or(buf))
+        {
+            // SAFETY: both C strings are valid for the duration of the Android log call.
+            unsafe { __android_log_write(4, c"KdCodec".as_ptr(), line.as_ptr()) };
+        }
+        if let Some(file) = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            let _ = file.write_all(buf);
+        }
+        std::io::stderr().write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stderr().flush()
+    }
+}
+
+struct LogWriters;
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogWriters {
+    type Writer = LogWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        LogWriter::default()
+    }
+
+    #[cfg(target_os = "android")]
+    fn make_writer_for(&'a self, metadata: &tracing::Metadata<'_>) -> Self::Writer {
+        LogWriter {
+            log_codec: metadata.target() == "kd_codec",
+        }
+    }
+}
+
+/// Starts writing the diagnostic log under the data directory, retaining one
+/// previous file once it exceeds 8 MiB.
+fn open_log(directory: &str) {
+    let dir = std::path::Path::new(directory).join("logs");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("kubedesk.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 8 * 1024 * 1024) {
+        let _ = std::fs::rename(&path, dir.join("kubedesk.log.1"));
+    }
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        *LOG_FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    }
+}
+static SINK: OnceLock<Mutex<Option<StreamSink<NativeEvent>>>> = OnceLock::new();
+type FeatureRegistry = Rc<RefCell<HashMap<String, Rc<crate::features::Features>>>>;
+
+thread_local! {
+    // Thread-local teardown never drops the executor. During process exit the
+    // runtime's workers are already gone and dropping it there panics, which
+    // aborts the process. `shutdown` releases it explicitly.
+    static EXECUTOR: ManuallyDrop<RefCell<Option<Executor>>> =
+        const { ManuallyDrop::new(RefCell::new(None)) };
+    #[cfg(test)]
+    static TEST_EVENTS: RefCell<Vec<NativeEvent>> = const { RefCell::new(Vec::new()) };
+}
+struct Executor {
+    local: LocalSet,
+    runtime: Runtime,
+}
+
+pub(crate) fn initialize() -> bool {
+    EXECUTOR.with(|owner| {
+        if owner.borrow().is_some() {
+            return true;
+        }
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "info,quinn=warn,quinn_udp=warn".into()),
+            )
+            .with_ansi(false)
+            .with_writer(LogWriters)
+            .try_init();
+        PANIC_HOOK.call_once(|| {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                tracing::error!(panic = %info, "native core panicked");
+                previous(info);
+            }));
+        });
+        let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        else {
+            return false;
+        };
+        let local = LocalSet::new();
+        start_runtime_watchdog(&local);
+        let (sender, receiver) = mpsc::channel(256);
+        *COMMANDS
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("command registry poisoned") = Some(sender);
+        local.spawn_local(Root::default().run(receiver, kd_overlay::interfaces));
+        *owner.borrow_mut() = Some(Executor { local, runtime });
+        true
+    })
+}
+
+pub(crate) fn poll() {
+    EXECUTOR.with(|owner| {
+        if let Some(executor) = owner.borrow().as_ref() {
+            executor
+                .local
+                .block_on(&executor.runtime, async { tokio::task::yield_now().await });
+        }
+    });
+}
+
+pub(crate) fn shutdown() {
+    *COMMANDS
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .expect("command registry poisoned") = None;
+    EXECUTOR.with(|owner| {
+        if let Some(Executor { local, runtime }) = owner.borrow_mut().take() {
+            drop(local);
+            runtime.shutdown_background();
+        }
+    });
+}
+
+pub(crate) fn set_sink(sink: StreamSink<NativeEvent>) {
+    *SINK
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .expect("event sink poisoned") = Some(sink);
+    emit(NativeEvent {
+        kind: "ready".into(),
+        ..Default::default()
+    });
+}
+pub(crate) fn emit(event: NativeEvent) {
+    #[cfg(test)]
+    TEST_EVENTS.with(|events| events.borrow_mut().push(event.clone()));
+    let mut sink = SINK
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .expect("event sink poisoned");
+    if sink.as_ref().is_some_and(|sink| sink.add(event).is_err()) {
+        *sink = None;
+    }
+}
+
+fn event_sink_ready() -> bool {
+    SINK.get_or_init(|| Mutex::new(None))
+        .lock()
+        .expect("event sink poisoned")
+        .is_some()
+}
+
+fn dispatch(command: Command) -> Result<(), BridgeError> {
+    let sender = COMMANDS
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .expect("command registry poisoned");
+    sender
+        .as_ref()
+        .ok_or_else(|| {
+            BridgeError::new(
+                "unsupported",
+                "Initialize the texture plugin on the platform thread first",
+            )
+        })?
+        .try_send(command)
+        .map_err(|_| BridgeError::new("rate_limited", "The native command queue is full or closed"))
+}
+async fn receive<T>(receiver: oneshot::Receiver<Result<T, BridgeError>>) -> Result<T, BridgeError> {
+    receiver
+        .await
+        .map_err(|_| BridgeError::new("network", "The native operation was cancelled"))?
+}
+
+enum Command {
+    Start {
+        directory: String,
+        server: String,
+        pin: Option<Vec<u8>>,
+        approval_mode: ApprovalMode,
+        otp_length: u32,
+        permissions: Vec<String>,
+        agent_enabled: bool,
+        lan_discovery: bool,
+        proxy: Option<String>,
+        reply: Reply<ClientInfo>,
+    },
+    ReconnectServer(Reply<()>),
+    Connect {
+        operation: String,
+        peer: String,
+        password: Option<zeroize::Zeroizing<String>>,
+        remember_password: bool,
+        path: String,
+        view_only: bool,
+        accept: bool,
+        connect_code: String,
+        cursor_follow: bool,
+        preferred_video_codec: Option<kd_sdk::VideoCodec>,
+        reply: Reply<SessionInfo>,
+    },
+    HasSavedPassword(String, Reply<bool>),
+    ForgetPassword(String, Reply<()>),
+    Cancel(String, Reply<()>),
+    Session(String, SessionCommand, Reply<()>),
+    Approve(u64, bool, Vec<String>, Reply<()>),
+    Refresh(Reply<String>),
+    DisconnectHost(String, Reply<()>),
+    AndroidHost(bool, Reply<ClientInfo>),
+    Feature(String, String, Reply<String>),
+    ClipboardSend(String, ClipboardContentInfo, Reply<()>),
+    WorkspaceScreenshot(String, bool, Reply<WorkspaceScreenshotInfo>),
+    Assistance(assistance::AssistanceRequest, Reply<String>),
+    Account(crate::account::AccountRequest, Reply<String>),
+    ConnectAssistance(String, assistance::AssistanceRequest, Reply<SessionInfo>),
+    Password(Option<String>, Reply<()>),
+    Stop(Reply<()>),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start(
+    directory: String,
+    server: String,
+    pin: Option<Vec<u8>>,
+    approval_mode: ApprovalMode,
+    otp_length: u32,
+    permissions: Vec<String>,
+    agent_enabled: bool,
+    lan_discovery: bool,
+    proxy: Option<String>,
+) -> Result<ClientInfo, BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Start {
+        directory,
+        server,
+        pin,
+        approval_mode,
+        otp_length,
+        permissions,
+        agent_enabled,
+        lan_discovery,
+        proxy,
+        reply,
+    })?;
+    receive(received).await
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn connect(
+    operation: String,
+    peer: String,
+    password: Option<String>,
+    remember_password: bool,
+    path: String,
+    view_only: bool,
+    accept: bool,
+    connect_code: String,
+    cursor_follow: bool,
+    preferred_video_codec: Option<String>,
+) -> Result<SessionInfo, BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Connect {
+        operation,
+        peer,
+        password: password.map(zeroize::Zeroizing::new),
+        remember_password,
+        path,
+        view_only,
+        accept,
+        connect_code,
+        cursor_follow,
+        preferred_video_codec: display_controls::parse_video_codec(
+            preferred_video_codec.as_deref().unwrap_or("auto"),
+        )?,
+        reply,
+    })?;
+    receive(received).await
+}
+pub(crate) async fn has_saved_password(peer: String) -> Result<bool, BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::HasSavedPassword(peer, reply))?;
+    receive(received).await
+}
+pub(crate) async fn forget_password(peer: String) -> Result<(), BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::ForgetPassword(peer, reply))?;
+    receive(received).await
+}
+pub(crate) async fn cancel_connect(operation: String) -> Result<(), BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Cancel(operation, reply))?;
+    receive(received).await
+}
+pub(crate) async fn session_command(
+    id: String,
+    command: SessionCommand,
+) -> Result<(), BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Session(id, command, reply))?;
+    receive(received).await
+}
+pub(crate) async fn approve(
+    id: u64,
+    allow: bool,
+    permissions: Vec<String>,
+) -> Result<(), BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Approve(id, allow, permissions, reply))?;
+    receive(received).await
+}
+pub(crate) async fn set_fixed_password(password: Option<String>) -> Result<(), BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Password(password, reply))?;
+    receive(received).await
+}
+pub(crate) async fn reconnect_server() -> Result<(), BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::ReconnectServer(reply))?;
+    receive(received).await
+}
+pub(crate) async fn stop() -> Result<(), BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Stop(reply))?;
+    let result = receive(received).await;
+    *SINK
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .expect("event sink poisoned") = None;
+    result
+}
+
+pub(crate) async fn feature_call(id: String, payload: String) -> Result<String, BridgeError> {
+    if payload.len() > 131072 {
+        return Err(BridgeError::new(
+            "invalid_argument",
+            "Feature request too large",
+        ));
+    }
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Feature(id, payload, reply))?;
+    receive(received).await
+}
+pub(crate) async fn clipboard_send(
+    id: String,
+    content: ClipboardContentInfo,
+) -> Result<(), BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::ClipboardSend(id, content, reply))?;
+    receive(received).await
+}
+pub(crate) async fn workspace_screenshot(
+    id: String,
+    clipboard: bool,
+) -> Result<WorkspaceScreenshotInfo, BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::WorkspaceScreenshot(id, clipboard, reply))?;
+    receive(received).await
+}
+pub(crate) async fn refresh_password() -> Result<String, BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Refresh(reply))?;
+    receive(received).await
+}
+pub(crate) async fn disconnect_host(id: String) -> Result<(), BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::DisconnectHost(id, reply))?;
+    receive(received).await
+}
+pub(crate) async fn set_android_host(enabled: bool) -> Result<ClientInfo, BridgeError> {
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::AndroidHost(enabled, reply))?;
+    receive(received).await
+}
+pub(crate) async fn assistance_call(id: String, payload: String) -> Result<(), BridgeError> {
+    assistance::request(&payload)?;
+    session_command(
+        id,
+        SessionCommand {
+            kind: "assistance".into(),
+            text: payload,
+            x: 0.0,
+            y: 0.0,
+            code: 0,
+            down: false,
+            scroll_phase: None,
+            momentum_phase: None,
+        },
+    )
+    .await
+}
+pub(crate) async fn account_call(payload: String) -> Result<String, BridgeError> {
+    let request = crate::account::request(&payload)?;
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Account(request, reply))?;
+    receive(received).await
+}
+pub(crate) async fn client_assistance(payload: String) -> Result<String, BridgeError> {
+    let request = assistance::request(&payload)?;
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Assistance(request, reply))?;
+    receive(received).await
+}
+pub(crate) async fn host_group_chat_send(text: String) -> Result<(), BridgeError> {
+    let request = assistance::AssistanceRequest {
+        kind: "host_group_chat_send".into(),
+        text,
+        ..Default::default()
+    };
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::Assistance(request, reply))?;
+    receive(received).await.map(|_| ())
+}
+pub(crate) async fn connect_assistance(
+    operation: String,
+    payload: String,
+) -> Result<SessionInfo, BridgeError> {
+    let request = assistance::request(&payload)?;
+    let (reply, received) = oneshot::channel();
+    dispatch(Command::ConnectAssistance(operation, request, reply))?;
+    receive(received).await
+}
+#[cfg(target_os = "android")]
+pub(crate) fn projection_stopped() {
+    let (reply, _) = oneshot::channel();
+    let _ = dispatch(Command::AndroidHost(false, reply));
+}
+pub(crate) fn wire_permissions(names: &[String]) -> Result<Vec<kd_sdk::Permission>, BridgeError> {
+    use kd_sdk::Permission::*;
+    let mut result = Vec::new();
+    for name in names {
+        result.extend(match name.as_str() {
+            "view" => vec![View, Chat],
+            "input" if cfg!(any(target_os = "macos", windows)) => vec![Input, Privacy, Annotation],
+            "input" => vec![Input, Privacy],
+            "clipboard" => vec![ClipboardRead, ClipboardWrite],
+            "file" => vec![FileRead, FileWrite],
+            "audio" => vec![Audio],
+            "voice" => vec![Voice],
+            "terminal" => vec![Terminal],
+            "tunnel" => vec![Tunnel],
+            "restart" => vec![Restart],
+            "agent" => vec![Agent],
+            _ => return Err(BridgeError::new("invalid_argument", "Invalid permission")),
+        });
+    }
+    Ok(result)
+}
+pub(crate) fn permission_names(grants: &[kd_sdk::Permission]) -> Vec<String> {
+    use kd_sdk::Permission::*;
+    let mut result = Vec::new();
+    for (name, required) in [
+        ("view", vec![View]),
+        ("input", vec![Input]),
+        ("clipboard", vec![ClipboardRead, ClipboardWrite]),
+        ("file", vec![FileRead, FileWrite]),
+        ("audio", vec![Audio]),
+        ("voice", vec![Voice]),
+        ("restart", vec![Restart]),
+        ("terminal", vec![Terminal]),
+        ("tunnel", vec![Tunnel]),
+        ("agent", vec![Agent]),
+    ] {
+        if required.iter().all(|p| grants.contains(p)) {
+            result.push(name.into());
+        }
+    }
+    result
+}
+
+#[derive(Default)]
+struct Root {
+    desk: Option<KubeDesk>,
+    account: Option<(String, kd_sdk::account::AccountClient)>,
+    account_events: Option<tokio::sync::watch::Receiver<Option<kd_sdk::account::AccountUser>>>,
+    account_pending: Rc<std::cell::Cell<usize>>,
+    claim_retry_context: Option<(String, String, String)>,
+    host: Option<kd_sdk::HostHandle>,
+    host_collaboration: Option<crate::collaboration::HostObserver>,
+    server_status: Option<watch::Receiver<HostServerStatus>>,
+    controller: JoinSet<()>,
+    #[cfg(windows)]
+    service_probe: JoinSet<std::io::Result<ServiceConnection>>,
+    #[cfg(any(windows, test))]
+    waiting_for_service: Option<WindowsServiceAccess>,
+    interface_addresses: Option<BTreeSet<IpAddr>>,
+    startup: JoinSet<StartupHost>,
+    service: Option<crate::service_host::ServiceHost>,
+    service_directory: std::path::PathBuf,
+    app_directory: std::path::PathBuf,
+    app_server: String,
+    info: Option<ClientInfo>,
+    sessions: Sessions,
+    switches: HashMap<(String, u64), Option<oneshot::Sender<SwitchEvent>>>,
+    attempts: Attempts,
+    features: FeatureRegistry,
+    local_root: std::path::PathBuf,
+    approval_mode: ApprovalMode,
+    app_pin: Option<[u8; 32]>,
+    app_proxy: Option<kd_sdk::ProxyConfig>,
+    macos_controller: bool,
+    macos_handoff: bool,
+    windows_handoff: bool,
+    #[cfg(windows)]
+    elevation: windows_elevation::Host,
+    otp_length: usize,
+    host_permissions: Vec<kd_sdk::Permission>,
+    agent_enabled: bool,
+    lan_discovery: bool,
+    agent_events: Option<tokio::sync::broadcast::Receiver<kd_sdk::AgentEvent>>,
+    agent_generation: u64,
+    agent_confirmations: HashMap<String, (u64, String, Instant)>,
+    agent_confirmation_events: HashMap<String, NativeEvent>,
+    agent_paused: BTreeSet<String>,
+    host_peers: HashMap<String, String>,
+    #[cfg(target_os = "android")]
+    android_host_enabled: bool,
+    #[cfg(target_os = "android")]
+    android_permissions: Vec<kd_sdk::Permission>,
+}
+
+type ServiceConnection = (
+    kd_agent::control_client::Client,
+    tokio::sync::watch::Receiver<kd_agent::control_protocol::Snapshot>,
+);
+type AppHost = (kd_sdk::HostHandle, Option<String>);
+
+enum StartupHost {
+    App(Result<Box<AppHost>, kd_sdk::Error>),
+    Service(ServiceConnection),
+    WaitingForService,
+}
+
+pub(crate) fn emit_approval_mode(mode: ApprovalMode) {
+    let value = serde_json::to_value(mode).expect("serializable approval mode");
+    emit(NativeEvent {
+        kind: "approval_mode".into(),
+        text: value.as_str().expect("approval mode string").into(),
+        ..Default::default()
+    });
+}
+
+fn emit_host_security(host: &kd_sdk::HostHandle) {
+    emit(NativeEvent {
+        kind: "host_security".into(),
+        text: crate::host_security::state_json(&host.host_security(), host.settings_lock_state()),
+        ..Default::default()
+    });
+}
+
+fn local_client_info(desk: &KubeDesk) -> ClientInfo {
+    ClientInfo {
+        device_id: desk.device_id(),
+        fingerprint: desk.fingerprint(),
+        status: "offline".into(),
+        one_time_password: String::new(),
+        has_fixed_password: desk.core_node().has_fixed_password(),
+        start_error: None,
+        retry_at_ms: None,
+    }
+}
+
+fn apply_server_status(info: &mut ClientInfo, status: HostServerStatus, device_id: Option<String>) {
+    info.start_error = None;
+    info.retry_at_ms = status.retry_at_ms();
+    info.status = match status {
+        HostServerStatus::Offline => "offline",
+        HostServerStatus::Connecting { .. } => "connecting",
+        HostServerStatus::Online => {
+            info.device_id = device_id;
+            "online"
+        }
+        HostServerStatus::Error { code, message } => {
+            info.start_error = Some(BridgeError::new(code, message));
+            "error"
+        }
+    }
+    .into();
+}
+
+fn addresses_changed(
+    previous: &mut Option<BTreeSet<IpAddr>>,
+    interfaces: Vec<kd_overlay::InterfaceAddress>,
+) -> bool {
+    let current = interfaces
+        .into_iter()
+        .map(|interface| interface.address)
+        .collect();
+    let changed = previous.as_ref().is_some_and(|old| old != &current);
+    *previous = Some(current);
+    changed
+}
+
+impl Root {
+    fn switch_backend(&self) -> Option<control_switch::Backend> {
+        if let Some(service) = &self.service {
+            return service
+                .switch_ready
+                .then(|| control_switch::Backend::Service(service.client.clone()));
+        }
+        self.host.as_ref().map(|host| control_switch::Backend::App {
+            issuer: host.switch_issuer(),
+            responder: host.switch_responder(),
+        })
+    }
+
+    async fn switch_available(
+        &self,
+        id: &str,
+    ) -> Result<(SwitchInitiator, control_switch::Backend), SwitchError> {
+        if !control_switch::DESKTOP || !event_sink_ready() {
+            return Err(SwitchError::UnsupportedPlatform);
+        }
+        let switch = self
+            .sessions
+            .borrow()
+            .get(id)
+            .ok_or(SwitchError::Unavailable)?
+            .switch
+            .clone()
+            .ok_or(SwitchError::PeerUnsupported)?;
+        if !switch.peer_desktop_available() {
+            return Err(SwitchError::Unavailable);
+        }
+        if switch.is_pending() {
+            return Err(SwitchError::Busy);
+        }
+        if !switch.is_direct()
+            && self
+                .service
+                .as_ref()
+                .is_some_and(|service| !service.same_server(&self.app_server, self.app_pin))
+        {
+            return Err(SwitchError::HostUnavailable);
+        }
+        let backend = self.switch_backend().ok_or(SwitchError::HostUnavailable)?;
+        backend.check(switch.is_direct()).await?;
+        Ok((switch, backend))
+    }
+
+    async fn control_switch(
+        &mut self,
+        request: assistance::AssistanceRequest,
+    ) -> Result<String, BridgeError> {
+        let id = request.session_id;
+        match request.kind.as_str() {
+            "control_switch_availability" => {
+                let reason = self.switch_available(&id).await.err();
+                Ok(serde_json::json!(reason).to_string())
+            }
+            "control_switch_request" => {
+                let (switch, backend) = self
+                    .switch_available(&id)
+                    .await
+                    .map_err(control_switch::failure)?;
+                switch
+                    .start(backend, move |mut event| {
+                        event.session_id.clone_from(&id);
+                        control_switch::emit_switch(&event, None);
+                    })
+                    .map_err(control_switch::failure)?;
+                Ok("null".into())
+            }
+            "control_switch_answer" => {
+                let request_id = request.id.parse().map_err(|_| {
+                    BridgeError::new("invalid_argument", "Invalid control switch request")
+                })?;
+                let backend = self
+                    .switch_backend()
+                    .ok_or_else(|| control_switch::failure(SwitchError::Unavailable))?;
+                backend
+                    .answer(id, request_id, request.allow)
+                    .await
+                    .map_err(control_switch::failure)?;
+                Ok("null".into())
+            }
+            _ => Err(BridgeError::new(
+                "invalid_argument",
+                "Unknown control switch operation",
+            )),
+        }
+    }
+
+    fn switch_event(&mut self, event: SwitchEvent) {
+        let key = (event.session_id.clone(), event.request_id);
+        match event.state {
+            SwitchState::Incoming { .. } => {
+                self.switches.insert(key, None);
+            }
+            SwitchState::Connecting => {
+                if let (Some(backend), Some(desk)) = (self.switch_backend(), self.desk.clone()) {
+                    let (decision, mut committed) = oneshot::channel();
+                    self.switches.insert(key, Some(decision));
+                    let sessions = self.sessions.clone();
+                    let features = self.features.clone();
+                    let root = self.local_root.clone();
+                    let session_id = event.session_id.clone();
+                    let request_id = event.request_id;
+                    tokio::task::spawn_local(async move {
+                        let prepare = async {
+                            let viewer = backend.connect(&desk, &session_id, request_id).await?;
+                            register_viewer(viewer, sessions.clone(), features, root, None)
+                                .await
+                                .map_err(|_| SwitchError::ConnectionFailed)
+                        };
+                        let prepared = tokio::select! {
+                            result = tokio::time::timeout(Duration::from_secs(60), prepare) => result.unwrap_or(Err(SwitchError::CredentialExpired)),
+                            _ = &mut committed => return,
+                        };
+                        let result = prepared
+                            .as_ref()
+                            .map(|info| info.session_id.clone())
+                            .map_err(|error| *error);
+                        let reported = backend.connected(&session_id, request_id, result).await;
+                        if let Ok(info) = prepared {
+                            if reported.is_ok()
+                                && let Ok(event) = committed.await
+                            {
+                                control_switch::emit_switch(&event, Some(info));
+                            } else {
+                                close_viewer(&sessions, &info.session_id).await;
+                            }
+                        }
+                    });
+                }
+            }
+            SwitchState::Completed { .. } => {
+                if let Some(Some(decision)) = self.switches.remove(&key) {
+                    let _ = decision.send(event);
+                    return;
+                }
+            }
+            SwitchState::Failed { .. } => {
+                self.switches.remove(&key);
+            }
+            SwitchState::Requested => {}
+        }
+        control_switch::emit_switch(&event, None);
+    }
+
+    fn abandon_switches(&mut self) {
+        for ((session_id, request_id), _) in self.switches.drain() {
+            control_switch::emit_switch(
+                &SwitchEvent {
+                    session_id,
+                    request_id,
+                    state: SwitchState::Failed {
+                        reason: SwitchError::Unavailable,
+                    },
+                },
+                None,
+            );
+        }
+    }
+
+    fn macos_helper_enabled(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return kd_agent::control_client::macos_helper_enabled(&self.service_directory);
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    fn service_expected(&self) -> bool {
+        #[cfg(windows)]
+        return kd_agent::windows::control::desktop_access() != WindowsServiceAccess::NotRunning;
+        #[cfg(not(windows))]
+        return self.macos_controller || self.macos_handoff;
+    }
+
+    fn app_desk(&self, controller: bool) -> Result<KubeDesk, BridgeError> {
+        let directory = if controller {
+            let directory = self.service_directory.join("controller");
+            if cfg!(windows) && !directory.join("known-peers.json").exists() {
+                let peers = self.app_directory.join("known-peers.json");
+                if peers.is_file() {
+                    std::fs::create_dir_all(&directory).map_err(kd_sdk::Error::from)?;
+                    std::fs::copy(peers, directory.join("known-peers.json"))
+                        .map_err(kd_sdk::Error::from)?;
+                }
+            }
+            directory
+        } else {
+            self.app_directory.clone()
+        };
+        let mut builder = KubeDesk::builder()
+            .data_dir(directory)
+            .server(&self.app_server);
+        #[cfg(windows)]
+        if !controller && let Some(address) = self.elevation.listen {
+            builder = builder.listen(address);
+        }
+        if let Some(pin) = self.app_pin {
+            builder = builder.server_key(pin);
+        }
+        if let Some(proxy) = self.app_proxy.clone() {
+            builder = builder.proxy(proxy);
+        }
+        Ok(builder.build()?)
+    }
+
+    async fn begin_windows_handoff(&mut self, proxy: &str) -> Result<String, BridgeError> {
+        if !cfg!(windows) {
+            return Err(BridgeError::unsupported("Windows installation"));
+        }
+        #[cfg(windows)]
+        if self.elevation.busy() {
+            return Err(BridgeError::new(
+                "busy",
+                "End administrator mode before installing",
+            ));
+        }
+        if self.windows_handoff
+            || !self.sessions.borrow().is_empty()
+            || !self.attempts.borrow().is_empty()
+            || self.account_pending.get() != 0
+        {
+            return Err(BridgeError::new(
+                "busy",
+                "End active operations before installing the service",
+            ));
+        }
+        if self.service.is_some() || self.service_expected() {
+            return Ok("null".into());
+        }
+        let desk = self
+            .desk
+            .as_ref()
+            .ok_or_else(|| BridgeError::new("offline", "Start the client first"))?;
+        desk.core_node()
+            .require_settings_unlocked()
+            .map_err(kd_sdk::Error::from)?;
+        self.cancel_startup().await;
+        if let Some(host) = &mut self.host {
+            host.stop_if_idle()
+                .await
+                .map_err(|error| BridgeError::new("busy", error.to_string()))?;
+        }
+        self.host = None;
+        self.agent_events = None;
+        self.desk = None;
+        self.windows_handoff = true;
+        // The same private state directory holds the key and server routing.
+        // Keep proxy credentials out of the elevated command line and logs.
+        let route = serde_json::json!({
+            "server": self.app_server,
+            "proxy": (!proxy.is_empty()).then_some(proxy),
+            "pin": self.app_pin,
+            "unattended": self.approval_mode,
+        });
+        std::fs::write(
+            self.app_directory.join("install-route.json"),
+            route.to_string(),
+        )
+        .map_err(kd_sdk::Error::from)?;
+        Ok(serde_json::json!(self.app_directory).to_string())
+    }
+
+    async fn finish_windows_handoff(&mut self) -> Result<(), BridgeError> {
+        if !self.windows_handoff {
+            return Ok(());
+        }
+        if let Err(error) = std::fs::remove_file(self.app_directory.join("install-route.json"))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "unable to remove temporary service routing settings");
+        }
+        self.windows_handoff = false;
+        #[cfg(windows)]
+        {
+            if kd_agent::windows::control::desktop_access() != WindowsServiceAccess::NotRunning {
+                self.update_windows_backend().await?;
+                return Ok(());
+            }
+        }
+        self.desk = Some(self.app_desk(false)?);
+        self.start_app_host().await?;
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    async fn ensure_windows_controller(&mut self) -> Result<(), BridgeError> {
+        if !self.controller.is_empty() {
+            return Ok(());
+        }
+        if let Some(mut host) = self.host.take() {
+            host.stop().await?;
+            self.agent_events = None;
+            self.close_agent_confirmations(None);
+            self.agent_confirmation_events.clear();
+            self.agent_paused.clear();
+            self.host_peers.clear();
+            emit(NativeEvent {
+                kind: "host_reset".into(),
+                ..Default::default()
+            });
+        }
+        let desk = match &self.desk {
+            Some(desk) if desk.data_dir() == self.service_directory.join("controller") => {
+                desk.clone()
+            }
+            _ => self.app_desk(true)?,
+        };
+        desk.core_node()
+            .set_controller_only(true)
+            .await
+            .map_err(kd_sdk::Error::from)?;
+        let initial = if desk.core_node().server_address().is_some() {
+            HostServerStatus::Connecting { retry_at: None }
+        } else {
+            HostServerStatus::Offline
+        };
+        let (status, changes) = watch::channel(initial);
+        self.desk = Some(desk.clone());
+        self.server_status = Some(changes);
+        self.controller.spawn_local(async move {
+            if let Err(error) = desk
+                .core_node()
+                .maintain_controller_registration(status)
+                .await
+            {
+                let error = BridgeError::from(kd_sdk::Error::from(error));
+                tracing::warn!(%error, "controller registration failed");
+            }
+        });
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    async fn wait_for_windows_service(
+        &mut self,
+        access: WindowsServiceAccess,
+    ) -> Result<(), BridgeError> {
+        self.ensure_windows_controller().await?;
+        let access = if access == WindowsServiceAccess::OtherSession {
+            access
+        } else {
+            WindowsServiceAccess::Starting
+        };
+        if self.waiting_for_service != Some(access) {
+            self.waiting_for_service = Some(access);
+            let reason = match access {
+                WindowsServiceAccess::OtherSession => "other_session",
+                _ => "starting",
+            };
+            tracing::info!(reason, "local service control panel unavailable");
+            let desk = self.desk.as_ref().expect("controller initialized");
+            emit(NativeEvent {
+                kind: "service_mode".into(),
+                text: serde_json::json!({"enabled":false,"reason":reason,"app_name":desk.name()})
+                    .to_string(),
+                ..Default::default()
+            });
+            let status = self
+                .server_status
+                .as_mut()
+                .map_or(HostServerStatus::Offline, |status| {
+                    status.borrow_and_update().clone()
+                });
+            self.publish_controller_status(status);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    fn publish_controller_status(&mut self, status: HostServerStatus) {
+        let desk = self.desk.as_ref().expect("controller initialized");
+        let mut info = local_client_info(desk);
+        info.has_fixed_password = false;
+        apply_server_status(&mut info, status, desk.device_id());
+        self.info = Some(info.clone());
+        emit(NativeEvent {
+            kind: "client".into(),
+            client: Some(info),
+            ..Default::default()
+        });
+    }
+
+    async fn begin_macos_handoff(&mut self) -> Result<(), BridgeError> {
+        if !cfg!(target_os = "macos") {
+            return Err(BridgeError::unsupported("helper handoff"));
+        }
+        if self.macos_controller {
+            return Ok(());
+        }
+        if !self.sessions.borrow().is_empty()
+            || !self.attempts.borrow().is_empty()
+            || self.account_pending.get() != 0
+        {
+            return Err(BridgeError::new(
+                "busy",
+                "End active operations before enabling the helper",
+            ));
+        }
+        if let Some(desk) = &self.desk {
+            desk.core_node()
+                .require_settings_unlocked()
+                .map_err(kd_sdk::Error::from)?;
+        }
+        let controller = self.app_desk(true)?;
+        controller
+            .core_node()
+            .set_controller_only(true)
+            .await
+            .map_err(kd_sdk::Error::from)?;
+        self.cancel_startup().await;
+        if let Some(host) = &mut self.host {
+            host.stop_if_idle()
+                .await
+                .map_err(|error| BridgeError::new("busy", error.to_string()))?;
+        }
+        self.host = None;
+        self.agent_events = None;
+        self.desk = Some(controller);
+        self.macos_handoff = true;
+        self.macos_controller = true;
+        Ok(())
+    }
+
+    async fn finish_macos_handoff(&mut self) -> Result<(), BridgeError> {
+        self.await_startup().await;
+        self.macos_handoff = false;
+        if self.macos_helper_enabled() {
+            if self.service.is_none() {
+                self.try_service().await;
+            }
+        } else if self.macos_controller {
+            self.desk = Some(self.app_desk(false)?);
+            self.macos_controller = false;
+            self.service = None;
+            self.start_app_host().await?;
+        }
+        Ok(())
+    }
+
+    async fn try_service(&mut self) -> bool {
+        match Self::connect_service(&self.service_directory).await {
+            Some((client, states)) => self.attach_service(client, states).await.is_ok(),
+            None => false,
+        }
+    }
+
+    async fn connect_service(directory: &std::path::Path) -> Option<ServiceConnection> {
+        let (client, states) = kd_agent::control_client::Client::connect(directory)
+            .await
+            .ok()?;
+        if cfg!(target_os = "macos") && !states.borrow().shared_host_state {
+            return None;
+        }
+        Some((client, states))
+    }
+    async fn attach_service(
+        &mut self,
+        client: kd_agent::control_client::Client,
+        states: tokio::sync::watch::Receiver<kd_agent::control_protocol::Snapshot>,
+    ) -> Result<(), BridgeError> {
+        if let Some(mut host) = self.host.take() {
+            host.stop().await?;
+        }
+        if self.controller.is_empty() {
+            self.server_status = None;
+        }
+        self.abandon_switches();
+        #[cfg(windows)]
+        {
+            self.elevation.backend(false);
+            self.elevation.emit();
+            if self.desk.is_some() {
+                self.ensure_windows_controller().await?;
+            }
+            self.waiting_for_service = None;
+        }
+        if !cfg!(windows)
+            && let Some(desk) = &self.desk
+            && let Err(error) = desk.core_node().set_controller_only(true).await
+        {
+            tracing::warn!(%error, "controller-only registration unavailable");
+        }
+        self.agent_events = None;
+        self.close_agent_confirmations(None);
+        self.agent_confirmation_events.clear();
+        self.agent_paused.clear();
+        self.host_peers.clear();
+        emit(NativeEvent {
+            kind: "host_reset".into(),
+            ..Default::default()
+        });
+        let snapshot = states.borrow().clone();
+        self.emit_service_mode(&snapshot);
+        let mut service = crate::service_host::ServiceHost::new(client, states);
+        if control_switch::DESKTOP && snapshot.switch_supported && event_sink_ready() {
+            service.switch_ready = service
+                .call(kd_agent::control_protocol::Command::SwitchReady)
+                .await
+                .is_ok();
+        }
+        self.info = Some(service.apply(snapshot)?);
+        self.service = Some(service);
+        #[cfg(windows)]
+        tracing::info!("local service control panel connected");
+        Ok(())
+    }
+    fn emit_service_mode(&self, snapshot: &kd_agent::control_protocol::Snapshot) {
+        if let Some(desk) = &self.desk {
+            emit(NativeEvent { kind: "service_mode".into(), text: serde_json::json!({"enabled":true,"app_device_id":desk.device_id(),"app_fingerprint":desk.fingerprint(),"app_name":desk.name(),"server":snapshot.server,"server_key":snapshot.server_key}).to_string(), ..Default::default() });
+        }
+    }
+
+    async fn service_lost(&mut self) {
+        self.service = None;
+        self.abandon_switches();
+        emit(NativeEvent {
+            kind: "host_reset".into(),
+            ..Default::default()
+        });
+        #[cfg(windows)]
+        {
+            let access = kd_agent::windows::control::desktop_access();
+            if access != WindowsServiceAccess::NotRunning {
+                if let Err(error) = self.wait_for_windows_service(access).await {
+                    self.publish_start_error(error);
+                }
+                return;
+            }
+        }
+        if self.service_expected() {
+            if let Some(info) = &mut self.info {
+                info.status = "offline".into();
+                info.one_time_password.clear();
+                emit(NativeEvent {
+                    kind: "client".into(),
+                    client: Some(info.clone()),
+                    ..Default::default()
+                });
+            }
+            return;
+        }
+        emit(NativeEvent {
+            kind: "service_mode".into(),
+            text: "{\"enabled\":false}".into(),
+            ..Default::default()
+        });
+        if let Err(error) = self.start_app_host().await {
+            emit(NativeEvent {
+                kind: "host_error".into(),
+                text: error.to_string(),
+                ..Default::default()
+            });
+        }
+    }
+    fn account_call(&mut self, mut request: crate::account::AccountRequest, reply: Reply<String>) {
+        if request.kind == "configure" {
+            if self
+                .account
+                .as_ref()
+                .is_some_and(|(server, _)| server == &request.server)
+            {
+                let _ = reply.send(Ok(serde_json::json!(
+                    self.account
+                        .as_ref()
+                        .and_then(|(_, account)| account.current_user())
+                )
+                .to_string()));
+                return;
+            }
+            if self.account_pending.get() != 0 {
+                let _ = reply.send(Err(BridgeError::new(
+                    "busy",
+                    "Wait for the account operation before changing servers",
+                )));
+                return;
+            }
+            self.account = None;
+            self.account_events = None;
+            self.claim_retry_context = None;
+            emit(NativeEvent {
+                kind: "account_user".into(),
+                text: "null".into(),
+                ..Default::default()
+            });
+            if request.server.is_empty() {
+                let _ = reply.send(Ok("null".into()));
+                return;
+            }
+            let account = self
+                .desk
+                .as_ref()
+                .ok_or_else(|| BridgeError::new("offline", "Start the client first"))
+                .and_then(|desk| {
+                    kd_sdk::account::AccountClient::with_proxy(
+                        &request.server,
+                        if cfg!(windows) {
+                            self.app_directory.clone()
+                        } else {
+                            desk.data_dir()
+                        },
+                        desk.proxy(),
+                    )
+                    .map_err(Into::into)
+                });
+            match account {
+                Ok(account) => {
+                    self.account_events = Some(account.user_changes());
+                    self.account = Some((request.server.clone(), account));
+                    request.kind = "restore".into();
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+            }
+        }
+        let Some((server, account)) = &self.account else {
+            let _ = reply.send(Err(BridgeError::from(kd_sdk::Error::NotSignedIn)));
+            return;
+        };
+        let account = account.clone();
+        let claim = self.device_claim_target(server);
+        let pending = self.account_pending.clone();
+        pending.set(pending.get() + 1);
+        tokio::task::spawn_local(async move {
+            let result = crate::account::call(account, request, claim).await;
+            pending.set(pending.get() - 1);
+            let _ = reply.send(result);
+        });
+    }
+
+    fn device_claim_target(&self, server: &str) -> ClaimTarget {
+        if server.trim_end_matches('/') != self.app_server.trim_end_matches('/') {
+            return ClaimTarget::unavailable(DeviceClaimResult::DifferentServer);
+        }
+        if let Some(service) = &self.service {
+            return if service.same_server(server, self.app_pin) {
+                service.claim_target()
+            } else {
+                ClaimTarget::unavailable(DeviceClaimResult::DifferentServer)
+            };
+        }
+        #[cfg(any(windows, test))]
+        if self.waiting_for_service.is_some() {
+            return ClaimTarget::unavailable(DeviceClaimResult::ServiceUnavailable);
+        }
+        if self.macos_controller || self.macos_handoff || self.windows_handoff {
+            return ClaimTarget::unavailable(DeviceClaimResult::ServiceUnavailable);
+        }
+        let Some(desk) = &self.desk else {
+            return ClaimTarget::unavailable(DeviceClaimResult::Unsupported);
+        };
+        let status = self.server_status.as_ref().map(watch::Receiver::borrow);
+        ClaimTarget {
+            id: desk.device_id(),
+            online: self.host.is_some()
+                && matches!(status.as_deref(), Some(HostServerStatus::Online)),
+            publisher: if matches!(status.as_deref(), Some(HostServerStatus::Error { .. })) {
+                Err(DeviceClaimResult::Failed)
+            } else {
+                Ok(ClaimPublisher::App(desk.clone()))
+            },
+        }
+    }
+
+    fn retry_device_claim(&mut self) {
+        let ready = self.account.as_ref().and_then(|(server, account)| {
+            let user = account.current_user()?;
+            let target = self.device_claim_target(server);
+            let id = target.online_id()?.to_owned();
+            Some((account.clone(), target, (server.clone(), user.id, id)))
+        });
+        let Some((account, target, context)) = ready else {
+            self.claim_retry_context = None;
+            return;
+        };
+        if self.claim_retry_context.as_ref() == Some(&context)
+            || self.account_pending.get() != 0
+            || self
+                .account_events
+                .as_ref()
+                .is_some_and(|events| events.has_changed().unwrap_or(false))
+        {
+            return;
+        }
+        let user_id = context.1.clone();
+        self.claim_retry_context = Some(context);
+        if !account.has_pending_device_claim(&user_id) {
+            return;
+        }
+        let pending = self.account_pending.clone();
+        pending.set(pending.get() + 1);
+        tokio::task::spawn_local(async move {
+            let result = target.run(&account, &user_id, true).await;
+            pending.set(pending.get() - 1);
+            let result = match result {
+                Ok(Some(result)) => serde_json::json!(result),
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::warn!(code = error.code, "Pending device claim failed");
+                    serde_json::json!("failed")
+                }
+            };
+            emit(NativeEvent {
+                kind: "account_device_claim".into(),
+                text: serde_json::json!({"user_id":user_id,"result":result}).to_string(),
+                ..Default::default()
+            });
+        });
+    }
+    fn close_agent_confirmations(&mut self, session: Option<&str>) {
+        let ids: Vec<_> = self
+            .agent_confirmations
+            .iter()
+            .filter(|(_, (_, id, _))| session.is_none_or(|session| session == id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.agent_confirmations.remove(&id);
+            self.agent_confirmation_events.remove(&id);
+            emit(NativeEvent {
+                kind: "agent_confirmation_closed".into(),
+                text: id,
+                ..Default::default()
+            });
+        }
+    }
+    fn subscribe_agent(&mut self, host: &kd_sdk::HostHandle) {
+        self.agent_generation += 1;
+        self.close_agent_confirmations(None);
+        self.agent_confirmation_events.clear();
+        self.agent_paused.clear();
+        self.agent_events = Some(host.agent_events());
+        self.emit_agent_state();
+    }
+    fn emit_agent_state(&self) {
+        emit(NativeEvent {
+            kind: "agent_enabled".into(),
+            text: self.agent_enabled.to_string(),
+            ..Default::default()
+        });
+        emit(NativeEvent {
+            kind: "agent_paused".into(),
+            text: (!self.agent_paused.is_empty()).to_string(),
+            ..Default::default()
+        });
+    }
+    fn publish_agent_confirmations(&mut self, session_id: &str) {
+        let Some(name) = self.host_peers.get(session_id) else {
+            return;
+        };
+        let ids: Vec<_> = self
+            .agent_confirmation_events
+            .iter()
+            .filter(|(_, event)| event.session_id == session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let mut event = self
+                .agent_confirmation_events
+                .remove(&id)
+                .expect("pending confirmation");
+            let mut value: serde_json::Value =
+                serde_json::from_str(&event.text).expect("serialized confirmation");
+            value["peer_name"] = serde_json::Value::String(name.clone());
+            event.text = value.to_string();
+            emit(event);
+        }
+    }
+    fn agent_event(
+        &mut self,
+        event: Result<kd_sdk::AgentEvent, tokio::sync::broadcast::error::RecvError>,
+    ) {
+        use kd_sdk::AgentEvent;
+        match event {
+            Ok(AgentEvent::Confirmation {
+                approval_id,
+                session_id,
+                method,
+                params,
+                requested_at,
+                expires_at,
+            }) => {
+                let id = format!("agent-{}-{approval_id}", self.agent_generation);
+                self.agent_confirmations.insert(
+                    id.clone(),
+                    (approval_id, session_id.clone(), Instant::now()),
+                );
+                let event = NativeEvent {
+                    kind: "agent_confirmation".into(),
+                    session_id: session_id.clone(),
+                    text: serde_json::json!({"id":id,"peer_name":self.host_peers.get(&session_id),"method":method,"summary":params.to_string(),"requested_at_ms":requested_at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,"expires_at_ms":expires_at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64}).to_string(),
+                    ..Default::default()
+                };
+                if self.host_peers.contains_key(&session_id) {
+                    emit(event);
+                } else {
+                    // Independent subscriptions can deliver consent before the
+                    // authenticated host identity. Never show an unidentified action.
+                    self.agent_confirmation_events.insert(id, event);
+                }
+            }
+            Ok(AgentEvent::ConfirmationClosed { approval_id }) => {
+                let id = format!("agent-{}-{approval_id}", self.agent_generation);
+                if self.agent_confirmations.remove(&id).is_some() {
+                    self.agent_confirmation_events.remove(&id);
+                    emit(NativeEvent {
+                        kind: "agent_confirmation_closed".into(),
+                        text: id,
+                        ..Default::default()
+                    });
+                }
+            }
+            Ok(AgentEvent::Activity {
+                session_id,
+                peer_name,
+                method,
+                allowed,
+                status,
+                at,
+            }) => {
+                emit(NativeEvent {
+                    kind: "agent_activity".into(), session_id,
+                    text: serde_json::json!({"peer_name":peer_name,"method":method,"allowed":allowed,"status":format!("{status:?}"),"at_ms":at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64}).to_string(),
+                    ..Default::default()
+                });
+            }
+            Ok(AgentEvent::Started { .. }) => {}
+            Ok(AgentEvent::Stopped { session_id }) => {
+                self.agent_paused.remove(&session_id);
+                self.close_agent_confirmations(Some(&session_id));
+                self.agent_confirmation_events
+                    .retain(|_, event| event.session_id != session_id);
+                emit(NativeEvent {
+                    kind: "agent_stopped".into(),
+                    session_id,
+                    ..Default::default()
+                });
+                self.emit_agent_state();
+            }
+            Ok(AgentEvent::Paused { session_id }) => {
+                self.agent_paused.insert(session_id);
+                self.emit_agent_state();
+            }
+            Ok(AgentEvent::Resumed { session_id }) => {
+                self.agent_paused.remove(&session_id);
+                self.emit_agent_state();
+            }
+            Err(error) => {
+                // Lost consent/indicator events cannot leave automation unattended.
+                if let Some(host) = &self.host {
+                    host.disconnect_all();
+                }
+                self.close_agent_confirmations(None);
+                self.agent_confirmation_events.clear();
+                if matches!(error, tokio::sync::broadcast::error::RecvError::Closed) {
+                    self.agent_events = None;
+                }
+                emit(NativeEvent {
+                    kind: "host_error".into(),
+                    text: format!("Agent events unavailable: {error}"),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    async fn set_agent_enabled(&mut self, enabled: bool) -> Result<(), BridgeError> {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            return Err(BridgeError::unsupported("agent hosting on mobile"));
+        }
+        if self.agent_enabled == enabled {
+            return Ok(());
+        }
+        let desk = self
+            .desk
+            .clone()
+            .ok_or_else(|| BridgeError::new("offline", "Start the client first"))?;
+        // HostOptions owns agent policy. Rehosting applies it to future connections
+        // as well as closing the old agent sessions, without replacing viewer actors.
+        if let Some(mut host) = self.host.take() {
+            host.stop().await?;
+        }
+        self.agent_events = None;
+        self.host_peers.clear();
+        self.close_agent_confirmations(None);
+        self.agent_confirmation_events.clear();
+        self.agent_paused.clear();
+        self.agent_enabled = false;
+        self.emit_agent_state();
+        emit(NativeEvent {
+            kind: "host_reset".into(),
+            ..Default::default()
+        });
+        let mut permissions = self.host_permissions.clone();
+        permissions.retain(|p| *p != kd_sdk::Permission::Agent);
+        if enabled {
+            permissions.push(kd_sdk::Permission::Agent);
+        }
+        let host = desk
+            .host(kd_sdk::HostOptions {
+                agent: kd_sdk::AgentPolicy {
+                    enabled,
+                    ..Default::default()
+                },
+                one_time: true,
+                approval: Approval::Mode(self.approval_mode),
+                policy: kd_sdk::HostPolicy {
+                    echo_chat: false,
+                    permissions: permissions.clone(),
+                    ..Default::default()
+                },
+                #[cfg(windows)]
+                assistance: kd_sdk::AssistanceOptions {
+                    elevation: self
+                        .elevation
+                        .backend(!enabled && !permissions.contains(&kd_sdk::Permission::Terminal)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .await?;
+        let password = host.set_one_time_password_length(self.otp_length)?;
+        host.set_lan_discovery(self.lan_discovery)?;
+        self.agent_enabled = enabled;
+        self.host_permissions = permissions;
+        self.subscribe_agent(&host);
+        if let Some(info) = &mut self.info {
+            info.one_time_password = password;
+            info.has_fixed_password = host.has_fixed_password();
+            emit(NativeEvent {
+                kind: "client".into(),
+                client: Some(info.clone()),
+                ..Default::default()
+            });
+        }
+        emit_host_security(&host);
+        self.host_collaboration = Some(crate::collaboration::HostObserver::new(
+            host.collaboration(),
+        ));
+        self.host = Some(host);
+        #[cfg(windows)]
+        self.elevation.emit();
+        Ok(())
+    }
+    fn voice(&self, request: assistance::AssistanceRequest, reply: Reply<String>) {
+        use kd_agent::control_protocol::{Command as Control, VoiceAction};
+        use kd_sdk::VoiceBackend;
+        let Some(action) = request.voice else {
+            let _ = reply.send(Err(BridgeError::new(
+                "invalid_argument",
+                "Missing voice action",
+            )));
+            return;
+        };
+        if request.session_id.is_empty()
+            && matches!(
+                action,
+                VoiceAction::MicrophonePermission | VoiceAction::RequestMicrophone
+            )
+        {
+            tokio::task::spawn_local(async move {
+                #[cfg(target_os = "android")]
+                let backend = crate::android::Voice;
+                #[cfg(not(target_os = "android"))]
+                let backend = kd_sdk::NativeVoice;
+                let status = if matches!(action, VoiceAction::RequestMicrophone) {
+                    backend.request_microphone().await
+                } else {
+                    backend.microphone_permission().await
+                };
+                let _ = reply.send(
+                    status
+                        .map(|status| serde_json::json!(status).to_string())
+                        .map_err(|error| BridgeError::new("unavailable", error.to_string())),
+                );
+            });
+            return;
+        }
+        let service = request
+            .hosted
+            .then(|| self.service.as_ref().map(|service| service.client.clone()))
+            .flatten();
+        let feature = if request.hosted {
+            self.host
+                .as_ref()
+                .and_then(|host| host.features(&request.session_id))
+        } else {
+            self.features
+                .borrow()
+                .get(&request.session_id)
+                .map(|features| features.handle())
+        };
+        tokio::task::spawn_local(async move {
+            let result = if let Some(service) = service {
+                service
+                    .call(Control::Voice {
+                        session_id: request.session_id,
+                        action,
+                    })
+                    .await
+            } else {
+                kd_agent::control::voice_action(action, feature).await
+            };
+            let _ = reply.send(
+                result
+                    .map(|value| value.to_string())
+                    .map_err(crate::service_host::failure),
+            );
+        });
+    }
+
+    async fn client_assistance(
+        &mut self,
+        request: assistance::AssistanceRequest,
+        reply: Reply<String>,
+    ) {
+        if request.kind == "voice" {
+            self.voice(request, reply);
+            return;
+        }
+        if request.kind == "camera" {
+            let Some(action) = request.camera else {
+                let _ = reply.send(Err(BridgeError::new(
+                    "invalid_argument",
+                    "Missing camera action",
+                )));
+                return;
+            };
+            let service = request
+                .hosted
+                .then(|| self.service.as_ref().map(|service| service.client.clone()))
+                .flatten();
+            let feature = if request.hosted {
+                self.host
+                    .as_ref()
+                    .and_then(|host| host.features(&request.session_id))
+            } else {
+                self.features
+                    .borrow()
+                    .get(&request.session_id)
+                    .map(|features| features.handle())
+            };
+            tokio::task::spawn_local(async move {
+                let result = if let Some(service) = service {
+                    service
+                        .call(kd_agent::control_protocol::Command::Camera {
+                            session_id: request.session_id,
+                            action,
+                        })
+                        .await
+                } else {
+                    kd_agent::control::camera_action(action, feature).await
+                };
+                let _ = reply.send(
+                    result
+                        .map(|value| value.to_string())
+                        .map_err(crate::service_host::failure),
+                );
+            });
+            return;
+        }
+        if request.kind.starts_with("control_switch_") {
+            let result = self.control_switch(request).await;
+            let _ = reply.send(result);
+            return;
+        }
+        if request.kind.starts_with("host_elevation_") {
+            #[cfg(windows)]
+            let result = self.elevation_call(&request).await;
+            #[cfg(not(windows))]
+            let result = if request.kind == "host_elevation_state" {
+                Ok(r#"{"phase":"unavailable"}"#.into())
+            } else {
+                Err(BridgeError::unsupported("Windows administrator mode"))
+            };
+            let _ = reply.send(result);
+            return;
+        }
+        #[cfg(windows)]
+        if self.elevation.busy()
+            && matches!(
+                request.kind.as_str(),
+                "agent_enabled" | "set_device_name" | "set_approval_mode" | "device_id"
+            )
+        {
+            let _ = reply.send(Err(BridgeError::new(
+                "busy",
+                "Administrator mode is in progress",
+            )));
+            return;
+        }
+        let operation = match request.kind.as_str() {
+            "host_handoff_begin" => Some(self.begin_macos_handoff().await.map(|_| "null".into())),
+            "host_handoff_finish" => Some(self.finish_macos_handoff().await.map(|_| "null".into())),
+            "windows_install_begin" => Some(self.begin_windows_handoff(&request.text).await),
+            "windows_install_brand" if cfg!(windows) => {
+                Some(Ok(kd_sdk::build_config().application_id.into()))
+            }
+            "windows_install_finish" => {
+                Some(self.finish_windows_handoff().await.map(|_| "null".into()))
+            }
+            "set_device_name" => Some(self.set_device_name(&request.text).await),
+            "set_approval_mode" => Some(
+                self.set_approval_mode(&request.text)
+                    .await
+                    .map(|_| "null".into()),
+            ),
+            "background_status" => Some(Ok({
+                #[cfg(windows)]
+                let (available, enabled) = (
+                    kd_agent::windows::control::service_available(),
+                    kd_agent::windows::control::service_running(),
+                );
+                #[cfg(not(windows))]
+                let (available, enabled) = (cfg!(target_os = "macos"), self.service.is_some());
+                serde_json::json!({"available": available, "enabled": enabled}).to_string()
+            })),
+            _ => None,
+        };
+        if let Some(result) = operation {
+            let _ = reply.send(result);
+            return;
+        }
+        if crate::host_security::handles(&request.kind) {
+            if self.service.is_none()
+                && self.service_expected()
+                && request.kind != "settings_state"
+                && (request.kind != "settings_check" || self.controller.is_empty())
+            {
+                let _ = reply.send(Err(BridgeError::new(
+                    "offline",
+                    "Waiting for the local service",
+                )));
+                return;
+            }
+            let is_id = request.kind == "device_id";
+            let result = crate::host_security::call(
+                self.desk.as_ref().map(KubeDesk::core_node),
+                self.host.as_ref(),
+                self.service.as_ref(),
+                request,
+            )
+            .await;
+            if is_id
+                && let Ok(value) = &result
+                && self.service.is_none()
+                && let Ok(id) = serde_json::from_str::<String>(value)
+                && let Some(info) = &mut self.info
+            {
+                info.device_id = Some(id);
+                emit(NativeEvent {
+                    kind: "client".into(),
+                    client: Some(info.clone()),
+                    ..Default::default()
+                });
+            }
+            let _ = reply.send(result);
+            return;
+        }
+        if let Some(command) = crate::collaboration::host_command(&request) {
+            let result = async {
+                let (desktop_id, action) = command?;
+                if let Some(service) = &self.service {
+                    service
+                        .call(kd_agent::control_protocol::Command::Collaboration {
+                            desktop_id,
+                            action,
+                        })
+                        .await?;
+                } else {
+                    let host = self
+                        .host
+                        .as_ref()
+                        .ok_or_else(|| BridgeError::new("offline", "Hosting unavailable"))?;
+                    host.collaboration()
+                        .control(desktop_id, action)
+                        .await
+                        .map_err(crate::features::failure)?;
+                }
+                Ok("null".into())
+            }
+            .await;
+            let _ = reply.send(result);
+            return;
+        }
+        if let Some(service) = &mut self.service {
+            use kd_agent::control::encode;
+            use kd_agent::control_protocol::Command as Control;
+            if request.kind == "guest_create"
+                && (!service.same_server(
+                    &self.app_server,
+                    self.desk
+                        .as_ref()
+                        .and_then(|desk| desk.server_public_key().ok().flatten()),
+                ) || self
+                    .account
+                    .as_ref()
+                    .is_some_and(|(server, _)| server != &self.app_server))
+            {
+                let _ = reply.send(Err(BridgeError::new(
+                    "unsupported",
+                    "Use the service server before sharing this host",
+                )));
+                return;
+            }
+            let command = match request.kind.as_str() {
+                "agent_answer" => {
+                    let _ = reply.send(
+                        service
+                            .answer(&request.id, request.allow)
+                            .await
+                            .map(|_| "null".into()),
+                    );
+                    return;
+                }
+                "host_chat" => Some(Ok(Control::Chat {
+                    session_id: request.session_id.clone(),
+                    text: request.text.clone(),
+                })),
+                "host_group_chat_send" => Some(if service.group_chat_supported() {
+                    Ok(Control::GroupChat {
+                        text: request.text.clone(),
+                    })
+                } else {
+                    Err(BridgeError::unsupported("group chat in the local service"))
+                }),
+                "agent_enabled" => Some(Ok(Control::AgentEnabled {
+                    enabled: request.enabled,
+                })),
+                "host_virtual_display_remove" => Some(
+                    request
+                        .id
+                        .parse()
+                        .map(|display_id| Control::RemoveVirtualDisplay {
+                            session_id: request.session_id.clone(),
+                            display_id,
+                        })
+                        .map_err(|_| BridgeError::new("invalid_argument", "Invalid display ID")),
+                ),
+                "host_match_window_end" => Some(Ok(Control::EndMatchWindow {
+                    session_id: request.session_id.clone(),
+                })),
+                "host_annotation_clear" => Some(Ok(Control::AnnotationClear)),
+                "host_annotation_close" => Some(Ok(Control::AnnotationClose)),
+                "host_permissions" => Some(assistance::permissions(&request.permissions).map(
+                    |permissions| Control::Permissions {
+                        session_id: request.session_id.clone(),
+                        permissions: encode(&permissions),
+                    },
+                )),
+                "lan_discovery" => Some(Ok(Control::LanDiscovery {
+                    enabled: request.enabled,
+                })),
+                _ => None,
+            };
+            if let Some(command) = command {
+                let result = match command {
+                    Ok(command) => service.call(command).await.map(|value| value.to_string()),
+                    Err(error) => Err(error),
+                };
+                if result.is_ok() {
+                    match request.kind.as_str() {
+                        "agent_enabled" => self.agent_enabled = request.enabled,
+                        "lan_discovery" => self.lan_discovery = request.enabled,
+                        _ => {}
+                    }
+                }
+                let _ = reply.send(result);
+                return;
+            }
+        }
+        if request.kind == "agent_enabled"
+            && let Some(host) = &self.host
+            && let Err(error) = host.require_settings_unlocked()
+        {
+            let _ = reply.send(Err(error.into()));
+            return;
+        }
+        let result = match request.kind.as_str() {
+            "host_group_chat_send" => (|| {
+                let host = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| BridgeError::new("offline", "Hosting unavailable"))?;
+                host.group_chat()
+                    .send(0, request.text)
+                    .map_err(|error| match error {
+                        kd_sdk::FeatureError::Protocol(message) => {
+                            BridgeError::new("invalid_argument", message)
+                        }
+                        error => crate::features::failure(error),
+                    })?;
+                Ok("null".into())
+            })(),
+            "host_chat" => match self.host.as_ref() {
+                Some(host) => host
+                    .send_chat(&request.session_id, request.text)
+                    .await
+                    .map(|_| "null".into())
+                    .map_err(Into::into),
+                None => Err(BridgeError::new("closed", "Host session no longer active")),
+            },
+            "agent_enabled" => self
+                .set_agent_enabled(request.enabled)
+                .await
+                .map(|_| "null".into()),
+            "agent_answer" => {
+                let pending = self.agent_confirmations.remove(&request.id);
+                self.agent_confirmation_events.remove(&request.id);
+                let had_pending = pending.is_some();
+                if pending.is_some_and(|(id, _, _)| {
+                    self.host
+                        .as_ref()
+                        .is_some_and(|host| host.confirm_agent_action(id, request.allow))
+                }) {
+                    Ok("null".into())
+                } else {
+                    if had_pending {
+                        emit(NativeEvent {
+                            kind: "agent_confirmation_closed".into(),
+                            text: request.id,
+                            ..Default::default()
+                        });
+                    }
+                    Err(BridgeError::new(
+                        "timeout",
+                        "The agent confirmation expired or was answered",
+                    ))
+                }
+            }
+            "host_virtual_display_remove" => (|| {
+                let id = request
+                    .id
+                    .parse()
+                    .map_err(|_| BridgeError::new("invalid_argument", "Invalid display ID"))?;
+                let host = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| BridgeError::new("closed", "Host session no longer active"))?;
+                if !host.remove_virtual_display(&request.session_id, id) {
+                    return Err(BridgeError::new("closed", "Host session no longer active"));
+                }
+                Ok("null".into())
+            })(),
+            "host_match_window_end" => {
+                if self
+                    .host
+                    .as_ref()
+                    .is_some_and(|host| host.end_match_window(&request.session_id))
+                {
+                    Ok("null".into())
+                } else {
+                    Err(BridgeError::new("closed", "Host session no longer active"))
+                }
+            }
+            "host_annotation_clear" | "host_annotation_close" => (|| {
+                let host = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| BridgeError::new("offline", "Hosting unavailable"))?;
+                if request.kind == "host_annotation_clear" {
+                    host.clear_annotations()?;
+                } else {
+                    host.close_annotations()?;
+                }
+                Ok("null".into())
+            })(),
+            "host_permissions" => (|| {
+                let grants = assistance::permissions(&request.permissions)?;
+                let host = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| BridgeError::new("offline", "Hosting unavailable"))?;
+                host.set_session_permissions(&request.session_id, grants)?;
+                Ok("null".into())
+            })(),
+            "lan_discovery" => {
+                let result = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| BridgeError::new("offline", "Hosting unavailable"))
+                    .and_then(|host| host.set_lan_discovery(request.enabled).map_err(Into::into));
+                if result.is_ok() {
+                    self.lan_discovery = request.enabled;
+                }
+                result.map(|_| "null".into())
+            }
+            "discover_lan" | "wake" | "guest_create" => {
+                let desk = self.desk.clone();
+                let id = self.info.as_ref().and_then(|info| info.device_id.clone());
+                let account = self.account.as_ref().map(|(_, account)| account.clone());
+                let pending = self.account_pending.clone();
+                let uses_account = request.kind == "guest_create";
+                if uses_account {
+                    pending.set(pending.get() + 1);
+                }
+                tokio::task::spawn_local(async move {
+                    let result = assistance::client_call(desk, id, account, request).await;
+                    if uses_account {
+                        pending.set(pending.get() - 1);
+                    }
+                    let _ = reply.send(result);
+                });
+                return;
+            }
+            _ => Err(BridgeError::new(
+                "invalid_argument",
+                "Unknown client assistance operation",
+            )),
+        };
+        let _ = reply.send(result);
+    }
+    async fn run<F>(mut self, mut commands: mpsc::Receiver<Command>, read_interfaces: F)
+    where
+        F: Fn() -> std::io::Result<Vec<kd_overlay::InterfaceAddress>> + Clone + Send + 'static,
+    {
+        let mut service_tick = tokio::time::interval(Duration::from_secs(1));
+        let mut elevation_tick = tokio::time::interval(Duration::from_millis(200));
+        // A slow OS query occupies one blocking task while the bridge handles commands.
+        let mut network_check = JoinSet::new();
+        loop {
+            let has_host = self.host.is_some();
+            tokio::select! {
+                _ = elevation_tick.tick(), if cfg!(windows) => {
+                    #[cfg(windows)]
+                    self.check_elevation().await;
+                },
+                _ = service_tick.tick(), if self.desk.is_some() => {
+                    if network_check.is_empty() && self.desk.as_ref().is_some_and(|desk| desk.core_node().server_address().is_some()) {
+                        network_check.spawn_blocking(read_interfaces.clone());
+                    }
+                    if self.startup.is_empty() && self.service.is_none() && cfg!(any(windows, target_os = "macos")) && event_sink_ready() {
+                        self.update_desktop_backend().await;
+                    }
+                },
+                Some(result) = network_check.join_next(), if !network_check.is_empty() => {
+                    if let Ok(Ok(interfaces)) = result { self.apply_network_snapshot(interfaces); }
+                },
+                Some(result) = self.startup.join_next(), if !self.startup.is_empty() => self.finish_startup(result).await,
+                result = async {
+                    #[cfg(windows)]
+                    if !self.service_probe.is_empty() {
+                        return self.service_probe.join_next().await;
+                    }
+                    std::future::pending::<Option<Result<std::io::Result<ServiceConnection>, JoinError>>>().await
+                } => {
+                    #[cfg(windows)]
+                    if let Some(Ok(result)) = result {
+                        self.finish_windows_service_probe(result).await;
+                    }
+                    #[cfg(not(windows))]
+                    let _ = result;
+                },
+                update = async {
+                    let Some(status) = self.server_status.as_mut() else { return std::future::pending().await; };
+                    status.changed().await.ok()?;
+                    Some(status.borrow_and_update().clone())
+                } => match update {
+                    Some(status) => self.desktop_server_status(status),
+                    None => self.server_status = None,
+                },
+                update = async { match &mut self.service { Some(service) => service.next().await, None => std::future::pending().await } } => match update {
+                    Some(crate::service_host::Update::State(snapshot)) => {
+                        if self.service.as_ref().is_some_and(|service| service.routing_changed(&snapshot)) {
+                            self.emit_service_mode(&snapshot);
+                        }
+                        if let Some(service) = &mut self.service { match service.apply(*snapshot) { Ok(info) => self.info = Some(info), Err(error) => { emit(NativeEvent { kind: "host_error".into(), text: error.to_string(), ..Default::default() }); self.service_lost().await; } } }
+                    },
+                    Some(crate::service_host::Update::Event(kd_agent::control_protocol::PanelEvent::ControlSwitch(event))) => self.switch_event(event),
+                    Some(crate::service_host::Update::Event(event)) => crate::service_host::ServiceHost::event(event),
+                    None => self.service_lost().await,
+                },
+                command = commands.recv() => match command { Some(command) => self.command(command).await, None => break },
+                event = async { match &mut self.host { Some(host) => host.next_event().await, None => std::future::pending().await } } => self.host_event(event),
+                event = async { match &mut self.host_collaboration { Some(observer) => observer.next().await, None => std::future::pending().await } }, if has_host => {
+                    if let Some((kind, value)) = event { crate::collaboration::host_event(kind, value); }
+                    else { self.host_collaboration = None; }
+                },
+                user = async { match &mut self.account_events { Some(events) => { let _ = events.changed().await; events.borrow_and_update().clone() }, None => std::future::pending().await } } => emit(NativeEvent { kind:"account_user".into(), text:serde_json::json!(user).to_string(), ..Default::default() }),
+                event = async { match &mut self.agent_events { Some(events) => events.recv().await, None => std::future::pending().await } } => self.agent_event(event),
+            }
+            self.retry_device_claim();
+            let sink_missing = !event_sink_ready();
+            if sink_missing && self.service.is_some() {
+                self.service = None;
+            }
+            if let Some(host) = &self.host {
+                host.switch_responder()
+                    .set_available(control_switch::DESKTOP && !sink_missing);
+            }
+            if self.agent_enabled && sink_missing {
+                if let Some(host) = &self.host {
+                    host.disconnect_all();
+                }
+                self.agent_events = None;
+                self.close_agent_confirmations(None);
+                self.agent_confirmation_events.clear();
+            }
+        }
+    }
+    fn apply_network_snapshot(&mut self, interfaces: Vec<kd_overlay::InterfaceAddress>) {
+        if let Some(desk) = &self.desk
+            && desk.core_node().server_address().is_some()
+            && addresses_changed(&mut self.interface_addresses, interfaces)
+        {
+            desk.core_node().network_changed();
+        }
+    }
+
+    fn host_server_status(&mut self, status: HostServerStatus) {
+        if let Some(info) = &mut self.info {
+            let device_id = self.desk.as_ref().and_then(KubeDesk::device_id);
+            let refresh_lan = matches!(status, HostServerStatus::Online)
+                && device_id != info.device_id
+                && self.lan_discovery;
+            apply_server_status(info, status, device_id);
+            if refresh_lan && let Some(host) = &self.host {
+                #[cfg(target_os = "android")]
+                let refresh_lan = self.android_host_enabled;
+                if refresh_lan && let Err(error) = host.set_lan_discovery(true) {
+                    tracing::debug!(%error, "could not refresh LAN discovery after registration");
+                }
+            }
+            emit(NativeEvent {
+                kind: "client".into(),
+                client: Some(info.clone()),
+                ..Default::default()
+            });
+        }
+    }
+
+    fn desktop_server_status(&mut self, status: HostServerStatus) {
+        #[cfg(any(windows, test))]
+        if !self.controller.is_empty() {
+            if let Some(service) = &self.service {
+                if matches!(status, HostServerStatus::Online) {
+                    self.emit_service_mode(&service.states.borrow());
+                }
+            } else {
+                self.publish_controller_status(status);
+            }
+            return;
+        }
+        self.host_server_status(status);
+    }
+
+    async fn update_desktop_backend(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Err(error) = self.update_windows_backend().await {
+                tracing::debug!(%error, "waiting for the local host");
+            }
+        }
+        #[cfg(not(windows))]
+        if !self.try_service().await
+            && !self.macos_handoff
+            && self.macos_controller
+            && !self.macos_helper_enabled()
+            && let Err(error) = self.finish_macos_handoff().await
+        {
+            tracing::debug!(%error, "waiting for the local host");
+        }
+    }
+
+    #[cfg(windows)]
+    async fn update_windows_backend(&mut self) -> Result<(), BridgeError> {
+        if self.elevation.busy() || self.windows_handoff {
+            return Ok(());
+        }
+        let access = kd_agent::windows::control::desktop_access();
+        if access == WindowsServiceAccess::NotRunning {
+            self.service_probe.shutdown().await;
+            if self.host.is_none() {
+                self.start_app_host().await?;
+            }
+        } else if access == WindowsServiceAccess::Console {
+            if self.waiting_for_service.is_none() {
+                self.wait_for_windows_service(access).await?;
+            }
+            if self.service_probe.is_empty() {
+                let directory = self.service_directory.clone();
+                self.service_probe.spawn_local(async move {
+                    kd_agent::control_client::Client::connect(&directory).await
+                });
+            }
+        } else {
+            self.service_probe.shutdown().await;
+            self.wait_for_windows_service(access).await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    async fn finish_windows_service_probe(&mut self, result: std::io::Result<ServiceConnection>) {
+        let result = match result {
+            Ok((client, states)) => self.attach_service(client, states).await,
+            Err(error) => {
+                let access = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    WindowsServiceAccess::OtherSession
+                } else {
+                    WindowsServiceAccess::Starting
+                };
+                self.wait_for_windows_service(access).await
+            }
+        };
+        if let Err(error) = result {
+            self.publish_start_error(error);
+        }
+    }
+
+    async fn set_device_name(&self, name: &str) -> Result<String, BridgeError> {
+        use kd_agent::control_protocol::Command::DeviceName;
+        if let Some(service) = &self.service {
+            let name = service.call(DeviceName { name: name.into() }).await?;
+            return Ok(name.to_string());
+        }
+        let node = self.local_host_node()?;
+        let result = node
+            .set_device_name(name)
+            .await
+            .map_err(kd_sdk::Error::from);
+        emit(NativeEvent {
+            kind: "device_name".into(),
+            text: node.name(),
+            ..Default::default()
+        });
+        Ok(serde_json::json!(result?).to_string())
+    }
+
+    async fn set_approval_mode(&mut self, mode: &str) -> Result<(), BridgeError> {
+        self.await_startup().await;
+        let mode = parse_approval_mode(mode)?;
+        if let Some(service) = &self.service {
+            service
+                .call(kd_agent::control_protocol::Command::ApprovalMode { mode })
+                .await?;
+        } else if let Some(host) = &self.host {
+            host.set_approval_mode(mode)?;
+        } else {
+            self.local_host_node()?
+                .set_approval_mode(mode)
+                .map_err(kd_sdk::Error::from)?;
+        }
+        self.approval_mode = mode;
+        emit_approval_mode(mode);
+        Ok(())
+    }
+
+    fn local_host_node(&self) -> Result<&kd_sdk::unstable_internal::Node, BridgeError> {
+        if !self.controller.is_empty() || self.service_expected() {
+            return Err(BridgeError::new("offline", "Waiting for the local service"));
+        }
+        self.desk
+            .as_ref()
+            .map(KubeDesk::core_node)
+            .ok_or_else(|| BridgeError::new("offline", "Start the client first"))
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn start(
+        &mut self,
+        directory: String,
+        server: String,
+        pin: Option<Vec<u8>>,
+        approval_mode: ApprovalMode,
+        otp_length: u32,
+        permissions: Vec<String>,
+        agent_enabled: bool,
+        lan_discovery: bool,
+        proxy: Option<kd_sdk::ProxyConfig>,
+    ) -> Result<ClientInfo, BridgeError> {
+        let started = Instant::now();
+        let cold_start = self.desk.is_none();
+        #[cfg(windows)]
+        if self.elevation.busy() {
+            return Err(BridgeError::new(
+                "busy",
+                "End administrator mode before changing host settings",
+            ));
+        }
+        if self.windows_handoff {
+            return Err(BridgeError::new(
+                "busy",
+                "The service installation is in progress",
+            ));
+        }
+        if self.service.is_none()
+            && let Some(desk) = &self.desk
+        {
+            desk.core_node()
+                .require_settings_unlocked()
+                .map_err(kd_sdk::Error::from)?;
+        }
+        if let Some(service) = &self.service
+            && service.security_supported()
+        {
+            service
+                .call(kd_agent::control_protocol::Command::CheckSettingsUnlocked)
+                .await?;
+        }
+        if !self.sessions.borrow().is_empty()
+            || !self.attempts.borrow().is_empty()
+            || self.account_pending.get() != 0
+        {
+            return Err(BridgeError::new(
+                "busy",
+                "Close remote sessions before changing the server or host policy",
+            ));
+        }
+        if agent_enabled && cfg!(any(target_os = "android", target_os = "ios")) {
+            return Err(BridgeError::unsupported("agent hosting on mobile"));
+        }
+        let mut grants = wire_permissions(&permissions)?;
+        grants.retain(|grant| *grant != kd_sdk::Permission::Agent);
+        if cfg!(any(target_os = "macos", windows)) {
+            grants.push(kd_sdk::Permission::Camera);
+        }
+        if agent_enabled {
+            grants.push(kd_sdk::Permission::Agent);
+        }
+        if !(6..=32).contains(&otp_length) {
+            return Err(BridgeError::new("invalid_argument", "Invalid OTP length"));
+        }
+        self.local_root = if cfg!(any(target_os = "android", target_os = "ios")) {
+            let root = std::path::PathBuf::from(&directory).join("files");
+            std::fs::create_dir_all(&root).map_err(kd_sdk::Error::from)?;
+            root
+        } else {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from(&directory))
+        };
+        let pin = pin
+            .map(|bytes| {
+                bytes.try_into().map_err(|_| {
+                    BridgeError::new("server_key_mismatch", "Invalid server key length")
+                })
+            })
+            .transpose()?;
+        if !server.is_empty() && pin.is_none() {
+            return Err(BridgeError::new(
+                "server_key_mismatch",
+                "Verify and trust the server before starting the client",
+            ));
+        }
+        let settings_authorization = self
+            .desk
+            .as_ref()
+            .map(KubeDesk::settings_authorization)
+            .transpose()?
+            .flatten();
+        let previous_proxy = self.desk.as_ref().and_then(KubeDesk::proxy);
+        let applying_proxy = proxy.is_some() || previous_proxy.is_some();
+        let proxy_changed = proxy.as_ref() != previous_proxy;
+        self.cancel_startup().await;
+        self.controller.shutdown().await;
+        if let Some(mut host) = self.host.take() {
+            host.stop().await?;
+        }
+        self.server_status = None;
+        self.interface_addresses = None;
+        self.agent_events = None;
+        self.agent_enabled = false;
+        self.close_agent_confirmations(None);
+        self.agent_confirmation_events.clear();
+        self.agent_paused.clear();
+        self.host_peers.clear();
+        emit(NativeEvent {
+            kind: "host_reset".into(),
+            ..Default::default()
+        });
+        self.emit_agent_state();
+        self.service = None;
+        self.desk = None;
+        self.app_directory = std::path::PathBuf::from(&directory);
+        self.service_directory = std::path::Path::new(&directory)
+            .parent()
+            .unwrap_or(std::path::Path::new(&directory))
+            .to_path_buf();
+        self.app_server = server.clone();
+        self.app_pin = pin;
+        self.app_proxy = proxy;
+        self.macos_controller = self.macos_helper_enabled();
+        self.macos_handoff = false;
+        self.approval_mode = approval_mode;
+        self.otp_length = otp_length as usize;
+        self.host_permissions = grants;
+        self.agent_enabled = agent_enabled;
+        self.lan_discovery = lan_discovery;
+        open_log(&directory);
+        #[cfg(windows)]
+        let windows_access = kd_agent::windows::control::desktop_access();
+        #[cfg(windows)]
+        let windows_controller = windows_access != WindowsServiceAccess::NotRunning;
+        #[cfg(not(windows))]
+        let windows_controller = false;
+        let desk = self.app_desk(self.macos_controller || windows_controller)?;
+        if let Some(authorization) = settings_authorization {
+            desk.resume_settings_authorization(authorization)?;
+        }
+        if proxy_changed {
+            self.account = None;
+            self.account_events = None;
+            self.claim_retry_context = None;
+        }
+        #[cfg(target_os = "android")]
+        crate::android::set_listen_port(if desk.proxy().is_some() {
+            0
+        } else {
+            desk.local_addr()?.port()
+        });
+        let has_server = desk.core_node().server_address().is_some();
+        let service_expected = windows_controller || self.macos_controller;
+        let mut info = local_client_info(&desk);
+        if service_expected {
+            info.device_id = None;
+        }
+        if has_server {
+            info.status = "connecting".into();
+        }
+        // Retain the local node when registration fails so direct viewing and
+        // a later settings retry remain available.
+        self.desk = Some(desk.clone());
+        self.info = Some(info.clone());
+        tracing::info!(
+            stage = "client_local",
+            version = env!("CARGO_PKG_VERSION"),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "local client initialized"
+        );
+        if has_server {
+            emit(NativeEvent {
+                kind: "connecting".into(),
+                ..Default::default()
+            });
+        }
+        #[cfg(windows)]
+        {
+            self.waiting_for_service = None;
+            if windows_controller {
+                self.wait_for_windows_service(windows_access).await?;
+                return Ok(self.info.clone().expect("controller initialized"));
+            }
+        }
+        if cold_start && (has_server || service_expected) {
+            self.approval_mode = desk.core_node().approval_mode(self.approval_mode);
+            emit_approval_mode(self.approval_mode);
+            emit(NativeEvent {
+                kind: "host_security".into(),
+                text: crate::host_security::state_json(
+                    &desk.core_node().stored_host_security(),
+                    desk.core_node().settings_lock_state(),
+                ),
+                ..Default::default()
+            });
+            emit(NativeEvent {
+                kind: "device_name".into(),
+                text: desk.name(),
+                ..Default::default()
+            });
+            if service_expected {
+                desk.core_node()
+                    .set_controller_only(true)
+                    .await
+                    .map_err(kd_sdk::Error::from)?;
+            }
+            let directory = self.service_directory.clone();
+            let options = self.app_host_options();
+            let otp_length = self.otp_length;
+            self.startup.spawn_local(async move {
+                if !cfg!(windows)
+                    && let Some(connection) = Self::connect_service(&directory).await
+                {
+                    StartupHost::Service(connection)
+                } else if service_expected {
+                    StartupHost::WaitingForService
+                } else {
+                    StartupHost::App(
+                        desk.start_host_retrying(options, None, otp_length)
+                            .await
+                            .map(Box::new),
+                    )
+                }
+            });
+            return Ok(info);
+        }
+        if !cfg!(windows) && self.try_service().await {
+            return self
+                .info
+                .clone()
+                .ok_or_else(|| BridgeError::new("offline", "Service identity unavailable"));
+        }
+        if self.macos_controller {
+            desk.core_node()
+                .set_controller_only(true)
+                .await
+                .map_err(kd_sdk::Error::from)?;
+            let mut info = info;
+            info.device_id = None;
+            info.fingerprint.clear();
+            self.info = Some(info.clone());
+            return Ok(info);
+        }
+        match self.start_app_host().await {
+            Ok(info) => Ok(info),
+            Err(error) => {
+                let info = self.publish_start_error(error.clone());
+                if applying_proxy {
+                    // Keep the selected route even while registration cannot complete.
+                    Ok(info)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    async fn cancel_startup(&mut self) {
+        #[cfg(windows)]
+        self.service_probe.shutdown().await;
+        self.startup.abort_all();
+        while let Some(result) = self.startup.join_next().await {
+            if let Ok(StartupHost::App(Ok(mut host))) = result {
+                let _ = host.0.stop().await;
+            }
+        }
+    }
+
+    async fn await_startup(&mut self) {
+        if let Some(result) = self.startup.join_next().await {
+            self.finish_startup(result).await;
+        }
+    }
+
+    async fn finish_startup(&mut self, result: Result<StartupHost, JoinError>) {
+        let result = match result {
+            Ok(StartupHost::Service((client, states))) => self.attach_service(client, states).await,
+            Ok(StartupHost::WaitingForService) => {
+                if let Some(info) = &mut self.info {
+                    info.device_id = None;
+                    info.fingerprint.clear();
+                    info.status = "offline".into();
+                    info.one_time_password.clear();
+                    emit(NativeEvent {
+                        kind: "client".into(),
+                        client: Some(info.clone()),
+                        ..Default::default()
+                    });
+                }
+                Ok(())
+            }
+            Ok(StartupHost::App(Ok(host))) => self.finish_app_host(*host).map(|_| ()),
+            Ok(StartupHost::App(Err(error))) => Err(error.into()),
+            Err(error) => Err(BridgeError::new("network", error.to_string())),
+        };
+        if let Err(error) = result {
+            self.publish_start_error(error);
+        }
+    }
+
+    fn publish_start_error(&mut self, error: BridgeError) -> ClientInfo {
+        let info = self.info.as_mut().expect("local client initialized");
+        info.status = "error".into();
+        info.start_error = Some(error);
+        info.retry_at_ms = None;
+        emit(NativeEvent {
+            kind: "client".into(),
+            client: Some(info.clone()),
+            ..Default::default()
+        });
+        info.clone()
+    }
+
+    async fn start_app_host(&mut self) -> Result<ClientInfo, BridgeError> {
+        self.controller.shutdown().await;
+        #[cfg(any(windows, test))]
+        {
+            self.waiting_for_service = None;
+        }
+        if cfg!(windows)
+            && self
+                .desk
+                .as_ref()
+                .is_some_and(|desk| desk.data_dir() != self.app_directory)
+        {
+            self.desk = Some(self.app_desk(false)?);
+        }
+        emit(NativeEvent {
+            kind: "service_mode".into(),
+            text: "{\"enabled\":false}".into(),
+            ..Default::default()
+        });
+        let desk = self
+            .desk
+            .clone()
+            .ok_or_else(|| BridgeError::new("offline", "Start the client first"))?;
+        desk.core_node()
+            .set_controller_only(false)
+            .await
+            .map_err(kd_sdk::Error::from)?;
+        emit(NativeEvent {
+            kind: "device_name".into(),
+            text: desk.name(),
+            ..Default::default()
+        });
+        self.approval_mode = desk.core_node().approval_mode(self.approval_mode);
+        emit_approval_mode(self.approval_mode);
+        // When a service is lost, clear its identity even if app registration fails.
+        let mut info = local_client_info(&desk);
+        if desk.core_node().server_address().is_some() {
+            info.status = "connecting".into();
+        }
+        self.info = Some(info);
+        emit(NativeEvent {
+            kind: "client".into(),
+            client: self.info.clone(),
+            ..Default::default()
+        });
+        let options = self.app_host_options();
+        let host = desk
+            .start_host_retrying(options, None, self.otp_length)
+            .await?;
+        self.finish_app_host(host)
+    }
+
+    fn app_host_options(&mut self) -> kd_sdk::HostOptions {
+        let agent_enabled = self.agent_enabled;
+        kd_sdk::HostOptions {
+            agent: kd_sdk::AgentPolicy {
+                enabled: agent_enabled,
+                ..Default::default()
+            },
+            one_time: !cfg!(any(target_os = "android", target_os = "ios")),
+            policy: kd_sdk::HostPolicy {
+                echo_chat: false,
+                permissions: if cfg!(any(target_os = "android", target_os = "ios")) {
+                    Vec::new()
+                } else {
+                    self.host_permissions.clone()
+                },
+                ..Default::default()
+            },
+            approval: if cfg!(any(target_os = "android", target_os = "ios")) {
+                Approval::Deny
+            } else {
+                Approval::Mode(self.approval_mode)
+            },
+            #[cfg(windows)]
+            assistance: kd_sdk::AssistanceOptions {
+                elevation: self.elevation.backend(
+                    !agent_enabled
+                        && !self
+                            .host_permissions
+                            .contains(&kd_sdk::Permission::Terminal),
+                ),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn finish_app_host(&mut self, (host, password): AppHost) -> Result<ClientInfo, BridgeError> {
+        let started = Instant::now();
+        let desk = self.desk.as_ref().expect("local client initialized");
+        let mut info = local_client_info(desk);
+        info.one_time_password = password.unwrap_or_default();
+        info.has_fixed_password = host.has_fixed_password();
+        let mut status = host.server_status();
+        apply_server_status(
+            &mut info,
+            status.borrow_and_update().clone(),
+            desk.device_id(),
+        );
+        self.info = Some(info.clone());
+        let lan_started = Instant::now();
+        host.set_lan_discovery(self.lan_discovery)?;
+        tracing::info!(
+            stage = "host_ready",
+            lan_advertisement_ms = lan_started.elapsed().as_millis() as u64,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            status = %info.status,
+            "client host ready"
+        );
+        #[cfg(target_os = "android")]
+        {
+            self.android_permissions = self
+                .host_permissions
+                .iter()
+                .copied()
+                .filter(|permission| {
+                    matches!(
+                        permission,
+                        kd_sdk::Permission::View
+                            | kd_sdk::Permission::Input
+                            | kd_sdk::Permission::Chat
+                    )
+                })
+                .collect();
+        }
+        if control_switch::DESKTOP {
+            host.switch_responder().set_available(event_sink_ready());
+        }
+        self.subscribe_agent(&host);
+        emit_host_security(&host);
+        self.host_collaboration = Some(crate::collaboration::HostObserver::new(
+            host.collaboration(),
+        ));
+        self.host = Some(host);
+        self.server_status = Some(status);
+        #[cfg(windows)]
+        self.elevation.emit();
+        #[cfg(target_os = "android")]
+        {
+            self.android_host_enabled = false;
+        }
+        emit(NativeEvent {
+            kind: "client".into(),
+            client: Some(info.clone()),
+            ..Default::default()
+        });
+        Ok(info)
+    }
+    #[cfg(target_os = "android")]
+    async fn android_host(&mut self, enabled: bool) -> Result<ClientInfo, BridgeError> {
+        use kd_sdk::unstable_internal::{
+            internal::{kd_capture, kd_input},
+            native_resources,
+        };
+        self.await_startup().await;
+        if enabled
+            && (!kd_capture::android::is_authorized()
+                || kd_input::permission_status() != kd_input::PermissionStatus::Granted)
+        {
+            return Err(BridgeError::new(
+                "permission_denied",
+                "Screen sharing and accessibility consent are required",
+            ));
+        }
+        if enabled == self.android_host_enabled {
+            return self
+                .info
+                .clone()
+                .ok_or_else(|| BridgeError::new("offline", "Start the client first"));
+        }
+        let desk = self
+            .desk
+            .clone()
+            .ok_or_else(|| BridgeError::new("offline", "Start the client first"))?;
+        if let Some(mut host) = self.host.take() {
+            host.stop().await?;
+        }
+        let options = kd_sdk::HostOptions {
+            one_time: enabled,
+            approval: if !enabled {
+                Approval::Deny
+            } else {
+                Approval::Mode(self.approval_mode)
+            },
+            policy: kd_sdk::HostPolicy {
+                echo_chat: false,
+                permissions: if enabled {
+                    self.android_permissions.clone()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let resources = enabled
+            .then(|| -> kd_sdk::unstable_internal::ResourceFactory { Rc::new(native_resources) });
+        let (host, password) = desk
+            .start_host_retrying(options, resources, self.otp_length)
+            .await?;
+        let mut info = self
+            .info
+            .clone()
+            .ok_or_else(|| BridgeError::new("offline", "Client identity unavailable"))?;
+        info.one_time_password = password.unwrap_or_default();
+        let mut status = host.server_status();
+        apply_server_status(
+            &mut info,
+            status.borrow_and_update().clone(),
+            desk.device_id(),
+        );
+        host.set_lan_discovery(self.lan_discovery && enabled)?;
+        self.subscribe_agent(&host);
+        emit_host_security(&host);
+        self.host_collaboration = Some(crate::collaboration::HostObserver::new(
+            host.collaboration(),
+        ));
+        self.host = Some(host);
+        self.server_status = Some(status);
+        self.android_host_enabled = enabled;
+        self.info = Some(info.clone());
+        emit(NativeEvent {
+            kind: "client".into(),
+            client: Some(info.clone()),
+            ..Default::default()
+        });
+        Ok(info)
+    }
+    #[cfg(not(target_os = "android"))]
+    async fn android_host(&mut self, _: bool) -> Result<ClientInfo, BridgeError> {
+        Err(BridgeError::new(
+            "unsupported",
+            "Screen sharing is available on Android",
+        ))
+    }
+    fn spawn_connect(
+        &self,
+        operation: String,
+        target: Target,
+        mut options: kd_sdk::ConnectOptions,
+        reply: Reply<SessionInfo>,
+    ) {
+        let Some(desk) = self.desk.clone() else {
+            let _ = reply.send(Err(BridgeError::new(
+                "offline",
+                "The client has not started",
+            )));
+            return;
+        };
+        if self.attempts.borrow().contains_key(&operation) {
+            let _ = reply.send(Err(BridgeError::new(
+                "busy",
+                "Duplicate connection operation",
+            )));
+            return;
+        }
+        options.account_display_name = self
+            .account
+            .as_ref()
+            .and_then(|(_, account)| account.current_user())
+            .map(|user| user.display_name);
+        let sessions = self.sessions.clone();
+        let attempts = self.attempts.clone();
+        let key = operation.clone();
+        let features = self.features.clone();
+        let local_root = self.local_root.clone();
+        let task = tokio::task::spawn_local(async move {
+            let result = tokio::time::timeout(
+                Duration::from_secs(30),
+                open_session(
+                    desk,
+                    target,
+                    options,
+                    sessions.clone(),
+                    features,
+                    local_root,
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| Err(BridgeError::new("timeout", "Connection timed out")));
+            if let Err(Ok(info)) = reply.send(result)
+                && let Some(actor) = sessions.borrow().get(&info.session_id)
+            {
+                let (reply, _) = oneshot::channel();
+                let _ = actor.commands.try_send((
+                    SessionCommand {
+                        kind: "close".into(),
+                        x: 0.0,
+                        y: 0.0,
+                        code: 0,
+                        down: false,
+                        text: String::new(),
+                        scroll_phase: None,
+                        momentum_phase: None,
+                    },
+                    reply,
+                ));
+            }
+            attempts.borrow_mut().remove(&operation);
+        });
+        self.attempts.borrow_mut().insert(key, task.abort_handle());
+    }
+    async fn command(&mut self, command: Command) {
+        match command {
+            Command::AndroidHost(enabled, reply) => {
+                let _ = reply.send(self.android_host(enabled).await);
+            }
+            Command::Start {
+                directory,
+                server,
+                pin,
+                approval_mode,
+                otp_length,
+                permissions,
+                agent_enabled,
+                lan_discovery,
+                proxy,
+                reply,
+            } => {
+                let config = match crate::api::parse_proxy(proxy.clone()) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        return;
+                    }
+                };
+                let result = self
+                    .start(
+                        directory,
+                        server,
+                        pin,
+                        approval_mode,
+                        otp_length,
+                        permissions,
+                        agent_enabled,
+                        lan_discovery,
+                        config,
+                    )
+                    .await;
+                #[cfg(windows)]
+                if result.is_ok() {
+                    self.elevation.proxy_url = proxy;
+                }
+                let _ = reply.send(result);
+            }
+            Command::Connect {
+                operation,
+                peer,
+                password,
+                remember_password,
+                path,
+                view_only,
+                accept,
+                connect_code,
+                cursor_follow,
+                preferred_video_codec,
+                reply,
+            } => {
+                let options = connect_options(
+                    &operation,
+                    None,
+                    &path,
+                    view_only,
+                    accept,
+                    connect_code,
+                    cursor_follow,
+                    preferred_video_codec,
+                );
+                match options {
+                    Ok(options) => self.spawn_connect(
+                        operation,
+                        Target::Peer {
+                            id: peer,
+                            password,
+                            remember_password,
+                        },
+                        options,
+                        reply,
+                    ),
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                }
+            }
+            Command::HasSavedPassword(peer, reply) => {
+                let result = self
+                    .desk
+                    .as_ref()
+                    .map_or(Ok(false), |desk| desk.has_saved_password(&peer));
+                let _ = reply.send(result.map_err(Into::into));
+            }
+            Command::ForgetPassword(peer, reply) => {
+                let result = self
+                    .desk
+                    .as_ref()
+                    .map_or(Ok(()), |desk| desk.forget_password(&peer));
+                let _ = reply.send(result.map_err(Into::into));
+            }
+            Command::ConnectAssistance(operation, request, reply) => {
+                let target = match request.kind.as_str() {
+                    "connect_lan" => request
+                        .device
+                        .map(|device| Target::Lan(device.into()))
+                        .ok_or_else(|| BridgeError::new("invalid_argument", "Missing LAN device")),
+                    "connect_guest" => Ok(Target::Guest(request.url)),
+                    _ => Err(BridgeError::new(
+                        "invalid_argument",
+                        "Unknown assistance connection",
+                    )),
+                };
+                match target {
+                    Ok(target) => self.spawn_connect(
+                        operation.clone(),
+                        target,
+                        connect_options(
+                            &operation,
+                            request.password,
+                            "auto",
+                            request.view_only,
+                            request.accept_new_peer_key,
+                            String::new(),
+                            request.cursor_follow,
+                            None,
+                        )
+                        .expect("static connection path"),
+                        reply,
+                    ),
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                }
+            }
+            Command::Cancel(operation, reply) => {
+                if let Some(task) = self.attempts.borrow_mut().remove(&operation) {
+                    task.abort();
+                }
+                let _ = reply.send(Ok(()));
+            }
+            Command::Session(id, command, reply) => {
+                let sender = self
+                    .sessions
+                    .borrow()
+                    .get(&id)
+                    .map(|actor| actor.commands.clone());
+                match sender {
+                    Some(sender) => {
+                        if let Err(error) = sender.try_send((command, reply)) {
+                            let (_, reply) = error.into_inner();
+                            let _ = reply.send(Err(BridgeError::new(
+                                "rate_limited",
+                                "The session input queue is full or closed",
+                            )));
+                        }
+                    }
+                    None => {
+                        let _ = reply.send(Err(BridgeError::new(
+                            "closed",
+                            "The remote session has closed",
+                        )));
+                    }
+                }
+            }
+            Command::Approve(id, allow, permissions, reply) => {
+                if let Some(service) = &mut self.service {
+                    let _ = reply.send(service.approve(id, allow, permissions).await);
+                    return;
+                }
+                let result = self
+                    .host
+                    .as_ref()
+                    .filter(|host| {
+                        wire_permissions(&permissions).ok().is_some_and(|grants| {
+                            host.approve_permissions(id, allow.then_some(grants))
+                        })
+                    })
+                    .map(|_| ())
+                    .ok_or_else(|| BridgeError::new("timeout", "The approval request expired"));
+                let _ = reply.send(result);
+            }
+            Command::ReconnectServer(reply) => {
+                if let Some(service) = &self.service {
+                    let client = service.client.clone();
+                    tokio::task::spawn_local(async move {
+                        let result = client
+                            .call(kd_agent::control_protocol::Command::ReconnectServer)
+                            .await;
+                        let result = match result {
+                            Ok(_) => Ok(()),
+                            Err(error) if error.code == "unsupported" => Ok(()),
+                            Err(error) => Err(BridgeError::new(&error.code, &error.message)),
+                        };
+                        let _ = reply.send(result);
+                    });
+                    return;
+                }
+                if let Some(desk) = &self.desk {
+                    desk.core_node().reconnect_server();
+                }
+                let _ = reply.send(Ok(()));
+            }
+            Command::Account(request, reply) => self.account_call(request, reply),
+            Command::Assistance(request, reply) => self.client_assistance(request, reply).await,
+            Command::Feature(id, payload, reply) => {
+                if let Some(request) = display_controls::request(&payload) {
+                    let commands = self
+                        .sessions
+                        .borrow()
+                        .get(&id)
+                        .map(|actor| actor.display_commands.clone());
+                    match (commands, request) {
+                        (_, Err(error)) => {
+                            let _ = reply.send(Err(error));
+                        }
+                        (None, _) => {
+                            let _ = reply
+                                .send(Err(BridgeError::new("closed", "The session has closed")));
+                        }
+                        (Some(commands), Ok(request)) => {
+                            if let Err(error) = commands.try_send((request, reply)) {
+                                let (_, reply) = error.into_inner();
+                                let _ = reply.send(Err(BridgeError::new(
+                                    "rate_limited",
+                                    "The display request queue is full or closed",
+                                )));
+                            }
+                        }
+                    }
+                    return;
+                }
+                let feature = self.features.borrow().get(&id).cloned();
+                tokio::task::spawn_local(async move {
+                    let result = match feature {
+                        Some(feature) => feature.call(&payload).await,
+                        None => Err(BridgeError::new("closed", "The session has closed")),
+                    };
+                    let _ = reply.send(result);
+                });
+            }
+            Command::WorkspaceScreenshot(id, clipboard, reply) => {
+                let feature = self.features.borrow().get(&id).cloned();
+                tokio::task::spawn_local(async move {
+                    let result = match feature {
+                        Some(feature) => feature.screenshot(clipboard).await,
+                        None => Err(BridgeError::new("closed", "The session has closed")),
+                    };
+                    let _ = reply.send(result);
+                });
+            }
+            Command::ClipboardSend(id, content, reply) => {
+                let feature = self.features.borrow().get(&id).cloned();
+                tokio::task::spawn_local(async move {
+                    let result = match feature {
+                        Some(feature) => feature.send_clipboard(content).await,
+                        None => Err(BridgeError::new("closed", "The session has closed")),
+                    };
+                    let _ = reply.send(result);
+                });
+            }
+            Command::Refresh(reply) => {
+                self.await_startup().await;
+                if let Some(service) = &self.service {
+                    let result = service
+                        .call(kd_agent::control_protocol::Command::RefreshPassword)
+                        .await
+                        .and_then(|value| {
+                            value.as_str().map(str::to_owned).ok_or_else(|| {
+                                BridgeError::new("network", "Invalid service password response")
+                            })
+                        });
+                    let _ = reply.send(result);
+                    return;
+                }
+                let result = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| BridgeError::new("offline", "Hosting unavailable"))
+                    .and_then(|host| host.refresh_one_time_password().map_err(Into::into));
+                let _ = reply.send(result);
+            }
+            Command::DisconnectHost(id, reply) => {
+                if let Some(service) = &self.service {
+                    let _ = reply.send(
+                        service
+                            .call(kd_agent::control_protocol::Command::Disconnect {
+                                session_id: id,
+                            })
+                            .await
+                            .map(|_| ()),
+                    );
+                    return;
+                }
+                let result = self
+                    .host
+                    .as_ref()
+                    .filter(|host| host.disconnect_session(&id))
+                    .map(|_| ())
+                    .ok_or_else(|| BridgeError::new("closed", "Host session no longer active"));
+                let _ = reply.send(result);
+            }
+            Command::Password(password, reply) => {
+                self.await_startup().await;
+                if let Some(host) = &self.host
+                    && let Err(error) = host.require_settings_unlocked()
+                {
+                    let _ = reply.send(Err(error.into()));
+                    return;
+                }
+                if let Some(service) = &self.service {
+                    let _ = reply.send(
+                        service
+                            .call(kd_agent::control_protocol::Command::SetPassword { password })
+                            .await
+                            .map(|_| ()),
+                    );
+                    return;
+                }
+                let result = self
+                    .host
+                    .as_ref()
+                    .ok_or_else(|| BridgeError::new("offline", "Hosting is unavailable"))
+                    .and_then(|host| host.set_password(password).map_err(Into::into));
+                if result.is_ok()
+                    && let Some(info) = &mut self.info
+                {
+                    info.has_fixed_password = self
+                        .host
+                        .as_ref()
+                        .is_some_and(|host| host.has_fixed_password());
+                    emit(NativeEvent {
+                        kind: "client".into(),
+                        client: Some(info.clone()),
+                        ..Default::default()
+                    });
+                }
+                let _ = reply.send(result);
+            }
+            Command::Stop(reply) => {
+                self.cancel_startup().await;
+                self.controller.shutdown().await;
+                self.server_status = None;
+                self.interface_addresses = None;
+                #[cfg(windows)]
+                let elevation = self.end_elevation(false).await;
+                self.service = None;
+                self.abandon_switches();
+                for (_, task) in self.attempts.borrow_mut().drain() {
+                    task.abort();
+                }
+                let sessions: Vec<_> = self
+                    .sessions
+                    .borrow()
+                    .values()
+                    .map(|actor| actor.commands.clone())
+                    .collect();
+                for sender in sessions {
+                    let (reply, received) = oneshot::channel();
+                    if sender
+                        .send((
+                            SessionCommand {
+                                kind: "close".into(),
+                                x: 0.0,
+                                y: 0.0,
+                                code: 0,
+                                down: false,
+                                text: String::new(),
+                                scroll_phase: None,
+                                momentum_phase: None,
+                            },
+                            reply,
+                        ))
+                        .await
+                        .is_ok()
+                    {
+                        let _ = received.await;
+                    }
+                }
+                let result = if let Some(mut host) = self.host.take() {
+                    host.stop().await.map_err(Into::into)
+                } else {
+                    Ok(())
+                };
+                self.agent_events = None;
+                self.close_agent_confirmations(None);
+                self.agent_confirmation_events.clear();
+                self.account = None;
+                self.account_events = None;
+                self.claim_retry_context = None;
+                self.desk = None;
+                self.info = None;
+                #[cfg(windows)]
+                let result = elevation.and(result);
+                let _ = reply.send(result);
+            }
+        }
+    }
+    fn host_event(&mut self, event: Result<HostEvent, kd_sdk::Error>) {
+        match event {
+            Ok(HostEvent::ControlSwitch(event)) => self.switch_event(event),
+            Ok(HostEvent::OneTimePassword(password)) => {
+                if let Some(info) = &mut self.info {
+                    info.one_time_password = password;
+                    emit(NativeEvent {
+                        kind: "client".into(),
+                        client: Some(info.clone()),
+                        ..Default::default()
+                    });
+                }
+            }
+            Ok(HostEvent::ConnectionRequest(request)) => emit(NativeEvent {
+                kind: "incoming".into(),
+                incoming: Some(IncomingInfo {
+                    request_id: request.request_id,
+                    controller_id: request.peer.id,
+                    controller_name: request.peer.name,
+                    fingerprint: request.peer.fingerprint,
+                    sas: request.peer.sas,
+                    permissions: permission_names(&request.requested_permissions),
+                    online_participants: request.online_participants.into_iter().map(|participant| {
+                        crate::api::IncomingParticipantInfo { display_name: participant.display_name, platform: participant.platform }
+                    }).collect(),
+                    expires_at_ms: request
+                        .expires_at
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as i64,
+                }),
+                ..Default::default()
+            }),
+            Ok(HostEvent::ConnectionRequestClosed { request_id }) => emit_incoming_closed(request_id),
+            Ok(HostEvent::SessionStarted {
+                session_id,
+                peer,
+                permissions,
+                path, bytes_sent, bytes_received, controller_platform, approval,
+            }) => {
+                self.host_peers.insert(
+                    session_id.clone(),
+                    if peer.name.is_empty() {
+                        peer.id.clone()
+                    } else {
+                        peer.name.clone()
+                    },
+                );
+                let annotation = self.host.as_ref().and_then(|host| host.annotation_status(&session_id));
+                emit(NativeEvent {
+                    kind: "host_started".into(),
+                    session_id: session_id.clone(),
+                    peer_id: peer.id,
+                    permissions: permission_names(&permissions),
+                    text: serde_json::json!({"peer_name":peer.name,"session_permissions":assistance::permission_names(&permissions),"max_permissions":assistance::permission_names(&permissions),"annotation":annotation,"path":path.as_str(),"direct_route":path.direct_route(),"bytes_sent":bytes_sent,"bytes_received":bytes_received,"controller_platform":format!("{controller_platform:?}").to_ascii_lowercase(),"approval":match approval { kd_sdk::SessionApproval::User => "user", kd_sdk::SessionApproval::Automatic => "automatic" }}).to_string(),
+                    ..Default::default()
+                });
+                if let Some(feature) = self
+                    .host
+                    .as_ref()
+                    .and_then(|host| host.features(&session_id))
+                {
+                    crate::voice::emit(&session_id, true, feature.voice().map(|voice| voice.state()));
+                    crate::camera::emit(&session_id, true, feature.camera().map(|camera| camera.state()));
+                    let mut changes = feature.permission_changes();
+                    let id = session_id.clone();
+                    tokio::task::spawn_local(async move {
+                        // The watch can already contain a restriction that raced SessionStarted.
+                        loop {
+                            let grants = changes.borrow_and_update().clone();
+                            emit(NativeEvent { kind: "host_permissions".into(), session_id: id.clone(), permissions: permission_names(&grants), text: serde_json::json!({"session_permissions":assistance::permission_names(&grants)}).to_string(), ..Default::default() });
+                            if changes.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                self.publish_agent_confirmations(&session_id);
+            }
+            Ok(HostEvent::SessionTraffic { session_id, path, bytes_sent, bytes_received }) => emit(NativeEvent {
+                kind: "host_traffic".into(), session_id,
+                text: serde_json::json!({"path":path.as_str(),"direct_route":path.direct_route(),"bytes_sent":bytes_sent,"bytes_received":bytes_received}).to_string(),
+                ..Default::default()
+            }),
+            Ok(HostEvent::SecurityChanged(_)) => {
+                if let Some(host) = &self.host {
+                    emit_host_security(host);
+                }
+            }
+            Ok(HostEvent::SessionEnded {
+                session_id, reason_code, ..
+            }) => {
+                tracing::info!(%session_id, reason = reason_code, "host session ended");
+                self.host_peers.remove(&session_id);
+                self.close_agent_confirmations(Some(&session_id));
+                self.agent_confirmation_events
+                    .retain(|_, event| event.session_id != session_id);
+                emit(NativeEvent {
+                    kind: "host_ended".into(),
+                    session_id,
+                    text: reason_code.into(),
+                    ..Default::default()
+                });
+            }
+            Ok(HostEvent::Rejected(rejection)) => emit_host_rejection(rejection.into()),
+            Ok(HostEvent::Chat { session_id, text }) => emit(NativeEvent { kind: "host_chat".into(), session_id, text, ..Default::default() }),
+            Ok(HostEvent::Voice { session_id, state }) => crate::voice::emit(&session_id, true, Some(state)),
+            Ok(HostEvent::Camera { session_id, state }) => crate::camera::emit(&session_id, true, Some(state)),
+            Ok(HostEvent::Activity { session_id, kind, at }) => emit(NativeEvent { kind: "host_activity".into(), session_id, text: serde_json::json!({"kind":match kind { kd_sdk::ActivityKind::Input => "input", kd_sdk::ActivityKind::Clipboard => "clipboard", kd_sdk::ActivityKind::FileTransfer => "fileTransfer", kd_sdk::ActivityKind::Terminal => "terminal" },"at_ms":at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64}).to_string(), ..Default::default() }),
+            Ok(HostEvent::Annotation { session_id, status }) => emit(NativeEvent { kind: "host_annotation".into(), session_id, text: serde_json::json!(status).to_string(), ..Default::default() }),
+            Ok(HostEvent::VirtualDisplay { session_id, display }) => display_controls::emit_host(session_id, display),
+            Ok(HostEvent::MatchWindow { session_id, display }) => display_controls::emit_host_match_window(session_id, display),
+            Ok(HostEvent::WorkspaceAdjusted { session_id, window }) => emit(NativeEvent { kind: "host_workspace".into(), session_id, text: serde_json::json!({"workspace_adjustment": window}).to_string(), ..Default::default() }),
+            Ok(HostEvent::Offline | HostEvent::Online) => {}
+            Ok(HostEvent::Error(message)) => emit(NativeEvent {
+                kind: "host_error".into(),
+                text: message,
+                ..Default::default()
+            }),
+            Err(error) => {
+                emit(NativeEvent {
+                    kind: "host_error".into(),
+                    text: error.to_string(),
+                    ..Default::default()
+                });
+                if matches!(error, kd_sdk::Error::Closed) {
+                    self.host = None;
+                    self.server_status = None;
+                    self.agent_events = None;
+                    self.host_peers.clear();
+                    emit(NativeEvent {
+                        kind: "host_reset".into(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn emit_incoming_closed(request_id: u64) {
+    emit(NativeEvent {
+        kind: "incoming_closed".into(),
+        text: request_id.to_string(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn emit_host_rejection(rejection: kd_agent::control_protocol::Rejection) {
+    emit(NativeEvent {
+        kind: "host_rejection".into(),
+        text: serde_json::to_string(&rejection).expect("serializable host rejection"),
+        ..Default::default()
+    });
+}
+
+struct Stages(String);
+impl kd_sdk::ConnectDelegate for Stages {
+    fn waiting_approval(&self, _: Duration) {
+        emit(NativeEvent {
+            kind: "waitingApproval".into(),
+            operation_id: self.0.clone(),
+            ..Default::default()
+        });
+    }
+    fn show_sas(&self, _: &kd_sdk::PeerInfo) {
+        emit(NativeEvent {
+            kind: "authenticating".into(),
+            operation_id: self.0.clone(),
+            ..Default::default()
+        });
+    }
+}
+struct RestartStages {
+    id: String,
+    state: assistance::State,
+    waiting: Rc<std::cell::Cell<bool>>,
+}
+impl kd_sdk::ConnectDelegate for RestartStages {
+    fn show_sas(&self, _: &kd_sdk::PeerInfo) {
+        emit(NativeEvent {
+            kind: "reconnect_authenticating".into(),
+            session_id: self.id.clone(),
+            ..Default::default()
+        });
+    }
+    fn waiting_restart(&self) {
+        self.waiting.set(true);
+        self.state.emit(&self.id);
+        emit(NativeEvent {
+            kind: "reconnecting".into(),
+            session_id: self.id.clone(),
+            ..Default::default()
+        });
+    }
+    fn waiting_approval(&self, _: Duration) {
+        emit(NativeEvent {
+            kind: "reconnect_approval".into(),
+            session_id: self.id.clone(),
+            ..Default::default()
+        });
+    }
+}
+fn displays(list: kd_sdk::DisplayList) -> Vec<DisplayInfo> {
+    list.displays
+        .into_iter()
+        .map(|display| DisplayInfo {
+            id: display.id,
+            name: display.name,
+            width: display.width,
+            height: display.height,
+            scale: f64::from(display.scale),
+            primary: display.primary,
+            x: Some(display.x),
+            y: Some(display.y),
+            logical_x: display.logical_x,
+            logical_y: display.logical_y,
+            is_virtual: Some(display.is_virtual),
+        })
+        .collect()
+}
+enum Target {
+    Peer {
+        id: String,
+        password: Option<zeroize::Zeroizing<String>>,
+        remember_password: bool,
+    },
+    Lan(kd_sdk::LanDevice),
+    Guest(String),
+}
+struct Reconnect {
+    desk: KubeDesk,
+    target: kd_sdk::ReconnectTarget,
+    options: kd_sdk::ConnectOptions,
+    password: Option<zeroize::Zeroizing<String>>,
+}
+struct ViewerOptions {
+    local_root: std::path::PathBuf,
+    reconnect: Option<Reconnect>,
+}
+#[allow(clippy::too_many_arguments)]
+fn connect_options(
+    operation: &str,
+    password: Option<String>,
+    path: &str,
+    view_only: bool,
+    accept: bool,
+    connect_code: String,
+    cursor_follow: bool,
+    preferred_video_codec: Option<kd_sdk::VideoCodec>,
+) -> Result<kd_sdk::ConnectOptions, BridgeError> {
+    Ok(kd_sdk::ConnectOptions {
+        password,
+        connect_code,
+        preferred_video_codec,
+        view_only,
+        cursor_follow: cursor_follow && cfg!(any(target_os = "macos", target_os = "windows")),
+        app_clipboard: cfg!(any(target_os = "android", target_os = "ios")),
+        path: match path {
+            "auto" => kd_sdk::ConnectionPath::Auto,
+            "direct" => kd_sdk::ConnectionPath::DirectOnly,
+            "relay" => kd_sdk::ConnectionPath::RelayOnly,
+            _ => {
+                return Err(BridgeError::new(
+                    "invalid_argument",
+                    "Invalid connection path",
+                ));
+            }
+        },
+        accept_new_key: accept,
+        #[cfg(target_os = "android")]
+        voice: crate::android::Voice::available()
+            .then(|| Arc::new(crate::android::Voice) as Arc<_>),
+        switch_control: control_switch::DESKTOP,
+        delegate: Some(Rc::new(Stages(operation.into()))),
+        ..Default::default()
+    })
+}
+fn session_info(
+    session: &kd_sdk::RemoteSession,
+    id: &str,
+    texture_id: i64,
+    displays: Vec<DisplayInfo>,
+) -> SessionInfo {
+    let stats = session.statistics();
+    SessionInfo {
+        session_id: id.into(),
+        peer_id: session.peer().id.clone(),
+        peer_name: session.peer().name.clone(),
+        peer_platform: (session.peer_platform() != kd_sdk::Platform::Unspecified).then(|| {
+            session
+                .peer_platform()
+                .as_str_name()
+                .trim_start_matches("PLATFORM_")
+                .to_ascii_lowercase()
+        }),
+        sas: session.peer().sas.clone(),
+        texture_id,
+        displays,
+        input_allowed: session.permissions().contains(&kd_sdk::Permission::Input),
+        password_saved: session.password_saved(),
+        cursor_follow: session.cursor_follow(),
+        app_managed_clipboard: Some(session.features().clipboard_app_managed()),
+        mac_shortcut_mapping: session.mac_shortcut_mapping(),
+        remote_input_method: session.input_method_mode() == kd_sdk::InputMethodMode::Remote,
+        permissions: assistance::permission_names(&session.permissions()),
+        path: stats.path.as_str().into(),
+        direct_route: stats.path.direct_route().map(|route| route.as_str().into()),
+        bytes_sent: Some(stats.bytes_sent),
+        bytes_received: Some(stats.bytes_received),
+        workspace_capabilities: crate::workspace::capabilities(session),
+        supports_multiple_displays: Some(session.supports_multiple_displays()),
+        can_add_virtual_display: Some(
+            session.virtual_display_status() == kd_sdk::VirtualDisplayStatus::Success,
+        ),
+        video_codecs: Some(VideoCodecInfo {
+            available: session
+                .available_video_codecs()
+                .iter()
+                .copied()
+                .filter_map(display_controls::video_codec_name)
+                .map(str::to_owned)
+                .collect(),
+            preferred: session
+                .preferred_video_codec()
+                .and_then(display_controls::video_codec_name)
+                .map(str::to_owned),
+            supports_switch: session.supports_video_codec_switch(),
+        }),
+    }
+}
+
+fn emit_cursor(id: &str, event: kd_sdk::SessionEvent, cursor_follow: bool) {
+    use base64::Engine;
+    use kd_sdk::SessionEvent;
+
+    let value = match event {
+        SessionEvent::CursorShape(mut shape) => {
+            if cursor_follow {
+                // Use a visible pixel where the original cursor inverts its background.
+                for (pixel, invert) in shape.rgba.chunks_exact_mut(4).zip(shape.xor_mask) {
+                    if invert != 0 {
+                        pixel.copy_from_slice(&[128, 128, 128, 255]);
+                    }
+                }
+            }
+            serde_json::json!({
+                "kind": "shape",
+                "width": shape.width,
+                "height": shape.height,
+                "hotspot_x": shape.hotspot_x,
+                "hotspot_y": shape.hotspot_y,
+                "rgba": base64::prelude::BASE64_STANDARD.encode(shape.rgba),
+            })
+        }
+        SessionEvent::CursorPosition(position) => serde_json::json!({
+            "kind": "position",
+            "display_id": position.display_id,
+            "x": position.x,
+            "y": position.y,
+            "external_move": position.external_move,
+        }),
+        SessionEvent::CursorHidden => serde_json::json!({"kind": "hidden"}),
+        _ => return,
+    };
+    emit(NativeEvent {
+        kind: "cursor".into(),
+        session_id: id.into(),
+        text: value.to_string(),
+        ..Default::default()
+    });
+}
+
+fn emit_cursor_snapshot(session: &kd_sdk::RemoteSession, id: &str) {
+    use kd_sdk::SessionEvent;
+
+    let snapshot = session.cursor_snapshot();
+    if let Some(shape) = snapshot.shape {
+        emit_cursor(
+            id,
+            SessionEvent::CursorShape(shape),
+            session.cursor_follow(),
+        );
+    }
+    if let Some(mut position) = snapshot.position {
+        position.external_move = false;
+        emit_cursor(
+            id,
+            SessionEvent::CursorPosition(position),
+            session.cursor_follow(),
+        );
+    }
+}
+
+async fn open_session(
+    desk: KubeDesk,
+    mut target: Target,
+    mut options: kd_sdk::ConnectOptions,
+    sessions: Sessions,
+    features: FeatureRegistry,
+    local_root: std::path::PathBuf,
+) -> Result<SessionInfo, BridgeError> {
+    let password = match &mut target {
+        Target::Peer { password, .. } => password.take(),
+        _ => options.password.take().map(zeroize::Zeroizing::new),
+    };
+    let mut request = options.clone();
+    request.password = password.as_ref().map(|value| value.as_str().to_owned());
+    let (session, reconnect_target) = match target {
+        Target::Peer {
+            id,
+            remember_password,
+            ..
+        } => {
+            if let Ok(address) = id.parse() {
+                (
+                    desk.connect_direct(address, None, request).await?,
+                    kd_sdk::ReconnectTarget::Direct(address),
+                )
+            } else {
+                (
+                    desk.connect_with_saved_password(&id, request, remember_password)
+                        .await?,
+                    kd_sdk::ReconnectTarget::DeviceId(id),
+                )
+            }
+        }
+        Target::Lan(device) => (
+            desk.connect_lan(&device, request).await?,
+            kd_sdk::ReconnectTarget::Lan(device.id),
+        ),
+        Target::Guest(url) => {
+            let session = desk.connect_guest(&url, request).await?;
+            let target = kd_sdk::ReconnectTarget::DeviceId(session.peer().id.clone());
+            (session, target)
+        }
+    };
+    register_viewer(
+        session,
+        sessions,
+        features,
+        local_root,
+        Some(Reconnect {
+            desk,
+            target: reconnect_target,
+            options,
+            password,
+        }),
+    )
+    .await
+}
+
+async fn register_viewer(
+    mut session: kd_sdk::RemoteSession,
+    sessions: Sessions,
+    features: FeatureRegistry,
+    local_root: std::path::PathBuf,
+    reconnect: Option<Reconnect>,
+) -> Result<SessionInfo, BridgeError> {
+    let inventory = async {
+        if !session.permissions().contains(&kd_sdk::Permission::View) {
+            return Err(BridgeError::new(
+                "permission_denied",
+                "View permission was not granted",
+            ));
+        }
+        session_displays(&session).await
+    }
+    .await;
+    let inventory = match inventory {
+        Ok(inventory) => inventory,
+        Err(error) => {
+            let _ = session.close().await;
+            return Err(error);
+        }
+    };
+    let texture_id = match texture::register() {
+        Ok(id) => id,
+        Err(error) => {
+            let _ = session.close().await;
+            return Err(error);
+        }
+    };
+    let id = session.session_id().to_owned();
+    features.borrow_mut().insert(
+        id.clone(),
+        crate::features::Features::new(id.clone(), &session, local_root.clone()),
+    );
+    let info = session_info(&session, &id, texture_id, inventory);
+    if let Some(windows) = session.windows_sessions() {
+        crate::windows_sessions::emit(&id, Some(&windows.borrow()));
+    }
+    let (sender, receiver) = mpsc::channel(128);
+    let (display_commands, display_requests) = mpsc::channel(16);
+    sessions.borrow_mut().insert(
+        id.clone(),
+        ViewerActor {
+            commands: sender,
+            display_commands,
+            switch: session.switch_initiator(),
+        },
+    );
+    tokio::task::spawn_local(session_loop(
+        session,
+        id,
+        texture_id,
+        ViewerCommands {
+            commands: receiver,
+            display_requests,
+        },
+        sessions,
+        features,
+        ViewerOptions {
+            local_root,
+            reconnect,
+        },
+    ));
+    Ok(info)
+}
+
+async fn close_viewer(sessions: &Sessions, id: &str) {
+    let commands = sessions
+        .borrow()
+        .get(id)
+        .map(|actor| actor.commands.clone());
+    if let Some(commands) = commands {
+        let (reply, _) = oneshot::channel();
+        let _ = commands
+            .send((
+                SessionCommand {
+                    kind: "close".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    code: 0,
+                    down: false,
+                    text: String::new(),
+                    scroll_phase: None,
+                    momentum_phase: None,
+                },
+                reply,
+            ))
+            .await;
+    }
+}
+
+async fn session_displays(
+    session: &kd_sdk::RemoteSession,
+) -> Result<Vec<DisplayInfo>, BridgeError> {
+    if session.windows_sessions().is_some_and(|windows| {
+        windows.borrow().status.phase() != kd_sdk::WindowsSessionPhase::Active
+    }) {
+        return Ok(Vec::new());
+    }
+    Ok(displays(session.displays().await?))
+}
+
+async fn session_loop(
+    mut session: kd_sdk::RemoteSession,
+    id: String,
+    texture_id: i64,
+    ViewerCommands {
+        mut commands,
+        mut display_requests,
+    }: ViewerCommands,
+    sessions: Sessions,
+    features: FeatureRegistry,
+    ViewerOptions {
+        local_root,
+        mut reconnect,
+    }: ViewerOptions,
+) {
+    let mut output = display_controls::Output::new(texture_id);
+    let mut textures = display_controls::Textures::default();
+    let mut frames = session.frame_receiver();
+    let mut session_events = session.events();
+    let mut input_source = session.remote_input_source();
+    let mut match_window = session.match_window_changes();
+    let mut matched_display = match_window.borrow().display;
+    display_controls::emit_match_window(&id, *match_window.borrow_and_update());
+    emit_cursor_snapshot(&session, &id);
+    emit_input_source(&id, input_source.borrow_and_update().as_ref());
+    let mut feature_events = session.features().subscribe();
+    let mut clipboard_state = session.features().clipboard_state();
+    let mut workspace_target = session
+        .workspace()
+        .map(|workspace| workspace.target_changes());
+    let mut windows_sessions = session.windows_sessions();
+    let mut windows_epoch = windows_sessions
+        .as_mut()
+        .map(|windows| crate::windows_sessions::active_epoch(&windows.borrow_and_update()));
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_log = Instant::now();
+    let mut active_display = session
+        .displays()
+        .now_or_never()
+        .and_then(Result::ok)
+        .and_then(|list| list.displays.into_iter().find(|display| display.primary))
+        .map(|display| display.id)
+        .unwrap_or(0);
+    let mut keys = BTreeSet::new();
+    let mut buttons = BTreeSet::new();
+    let mut view_only =
+        session.view_only() || !session.permissions().contains(&kd_sdk::Permission::Input);
+    if view_only && !session.view_only() {
+        let _ = session.set_view_only(true).await;
+    }
+    let mut assistance = assistance::State::default();
+    let mut close_reply = None;
+    let mut reason = "remote".to_owned();
+    'session: loop {
+        let chat_allowed = session.permissions().contains(&kd_sdk::Permission::Chat);
+        tokio::select! {
+            command = commands.recv() => {
+                let Some((command, reply)) = command else { break; };
+                if command.kind == "close" { close_reply = Some(reply); reason = "local".into(); break; }
+                if command.kind == "assistance" {
+                    let request = match assistance::request(&command.text) {
+                        Ok(request) => request,
+                        Err(error) => { let _ = reply.send(Err(error)); continue; }
+                    };
+                    if (request.kind == "restart" && request.reconnect) || request.kind == "elevate" {
+                        let elevate = request.kind == "elevate";
+                        let Some(reconnect) = &mut reconnect else {
+                            let message = if elevate { "This session cannot reconnect" } else { "Restart permission was not granted" };
+                            let _ = reply.send(Err(BridgeError::new("permission_denied", message)));
+                            continue;
+                        };
+                        if let Err(error) = release(&session, &mut keys, &mut buttons).await {
+                            let _ = reply.send(Err(error)); continue;
+                        }
+                        reconnect.options.view_only = view_only;
+                        reconnect.options.mac_shortcut_mapping = session.mac_shortcut_mapping();
+                        reconnect.options.input_method_mode = session.input_method_mode();
+                        reconnect.options.preferred_video_codec = session.preferred_video_codec();
+                        let waiting = Rc::new(std::cell::Cell::new(false));
+                        let mut state = assistance.clone();
+                        state.waiting_restart = !elevate;
+                        let stages = Rc::new(RestartStages { id: id.clone(), state, waiting: waiting.clone() });
+                        reconnect.options.delegate = Some(stages.clone());
+                        let result = {
+                            let pending = async {
+                                if elevate {
+                                    let options = reconnect.options.clone();
+                                    reconnect.desk.elevate_and_reconnect_to(
+                                        &mut session, &reconnect.target, options, Duration::from_secs(120),
+                                        |progress| {
+                                            use kd_sdk::{ConnectDelegate, ElevationProgress};
+                                            if progress == ElevationProgress::Reconnecting {
+                                                stages.waiting_restart();
+                                            }
+                                            let reason = match &progress { ElevationProgress::Failed { reason } => Some(reason), _ => None };
+                                            emit(NativeEvent {
+                                                kind: "session_elevation".into(), session_id: id.clone(),
+                                                text: serde_json::json!({"phase": progress.phase(), "reason": reason}).to_string(),
+                                                ..Default::default()
+                                            });
+                                        }
+                                    ).await
+                                } else {
+                                    let mut options = reconnect.options.clone();
+                                    options.password = reconnect.password.as_ref().map(|value| value.as_str().to_owned());
+                                    match request.expected_other_participants {
+                                        Some(expected) => reconnect.desk.confirmed_restart_and_reconnect_to(
+                                            &mut session, &reconnect.target, options, Duration::from_secs(300), expected,
+                                        ).await,
+                                        None => reconnect.desk.restart_and_reconnect_to(
+                                            &mut session, &reconnect.target, options, Duration::from_secs(300),
+                                        ).await,
+                                    }.map(Some)
+                                }
+                            };
+                            tokio::pin!(pending);
+                            loop {
+                                tokio::select! {
+                                    result = &mut pending => break Some(result),
+                                    command = commands.recv() => match command {
+                                        Some((command, close)) if command.kind == "close" => {
+                                            close_reply = Some(close); reason = "local".into(); break None;
+                                        }
+                                        Some((_, reply)) => { let _ = reply.send(Err(BridgeError::new("busy", "A host change is in progress"))); }
+                                        None => break None,
+                                    }
+                                }
+                            }
+                        };
+                        let Some(result) = result else {
+                            let _ = reply.send(Err(BridgeError::new("cancelled", "Host change cancelled")));
+                            break 'session;
+                        };
+                        match result {
+                            Ok(Some(mut next)) => {
+                                if !next.permissions().contains(&kd_sdk::Permission::View) {
+                                    let _ = next.close().await;
+                                    let _ = reply.send(Err(BridgeError::new("permission_denied", "View permission was not granted after reconnect")));
+                                    reason = "permission_denied".into(); break 'session;
+                                }
+                                let inventory = match session_displays(&next).await {
+                                    Ok(inventory) => inventory,
+                                    Err(error) => {
+                                        reason = error.code.clone();
+                                        let _ = next.close().await;
+                                        let _ = reply.send(Err(error)); break 'session;
+                                    }
+                                };
+                                if let (Some(previous), Some(current)) = (session.collaboration(), next.collaboration()) {
+                                    current.set_follow_operator(previous.follow_operator());
+                                }
+                                let _ = session.close().await;
+                                session = next;
+                                frames = session.frame_receiver();
+                                textures.clear().await;
+                                if let Some(actor) = sessions.borrow_mut().get_mut(&id) {
+                                    actor.switch = session.switch_initiator();
+                                }
+                                session_events = session.events();
+                                input_source = session.remote_input_source();
+                                match_window = session.match_window_changes();
+                                matched_display = match_window.borrow().display;
+                                feature_events = session.features().subscribe();
+                                clipboard_state = session.features().clipboard_state();
+                                workspace_target = session.workspace().map(|workspace| workspace.target_changes());
+                                windows_sessions = session.windows_sessions();
+                                windows_epoch = windows_sessions.as_mut().map(|windows| crate::windows_sessions::active_epoch(&windows.borrow_and_update()));
+                                crate::windows_sessions::emit(&id, windows_sessions.as_ref().map(|windows| windows.borrow().clone()).as_ref());
+                                features.borrow_mut().insert(id.clone(), crate::features::Features::new(id.clone(), &session, local_root.clone()));
+                                active_display = inventory.iter().find(|display| display.primary).or(inventory.first()).map_or(0, |display| display.id);
+                                assistance = assistance::State::default();
+                                assistance.emit(&id);
+                                emit(NativeEvent { kind: "reconnected".into(), session_id: id.clone(), session: Some(session_info(&session, &id, texture_id, inventory)), ..Default::default() });
+                                display_controls::emit_match_window(&id, *match_window.borrow_and_update());
+                                emit_cursor_snapshot(&session, &id);
+                                emit_input_source(&id, input_source.borrow_and_update().as_ref());
+                                let _ = reply.send(Ok(()));
+                            }
+                            Ok(None) => { let _ = reply.send(Ok(())); }
+                            Err(error) => {
+                                let error = BridgeError::from(error);
+                                let close = waiting.get();
+                                if close { reason = error.code.clone(); }
+                                let _ = reply.send(Err(error));
+                                if close { break 'session; }
+                            }
+                        }
+                    } else {
+                        let result = assistance.apply(&session, request).await;
+                        // An earlier part of an operation may have succeeded even
+                        // when its later step returned an error.
+                        assistance.emit(&id);
+                        let _ = reply.send(result);
+                    }
+                    continue;
+                }
+                let result = execute(&session, command, &mut active_display, &mut keys, &mut buttons, &mut view_only).await;
+                let _ = reply.send(result);
+            }
+            Some((request, reply)) = display_requests.recv() => {
+                use display_controls::Request;
+                let result: Result<String, BridgeError> = async {
+                    match request {
+                        Request::SubscribeDisplays { ids } => {
+                            if match_window.borrow().display.is_some() { return Ok("null".into()); }
+                            release(&session, &mut keys, &mut buttons).await?;
+                            let primary = ids.first().copied();
+                            session.subscribe_displays(ids).await?;
+                            if session.supports_multiple_displays() { textures.enable(); }
+                            active_display = primary.unwrap_or_default();
+                            textures.reconcile(&session, &id).await;
+                            Ok("null".into())
+                        }
+                        Request::AddVirtualDisplay { width, height } =>
+                            Ok(session.add_virtual_display(width, height).await?.to_string()),
+                        Request::RemoveVirtualDisplay { id } => {
+                            session.remove_virtual_display(id).await?;
+                            Ok("null".into())
+                        }
+                        Request::StartMatchWindow { size } => {
+                            release(&session, &mut keys, &mut buttons).await?;
+                            Ok(serde_json::json!(session.start_match_window(size.into()).await?).to_string())
+                        }
+                        Request::ResizeMatchWindow { size } => {
+                            release(&session, &mut keys, &mut buttons).await?;
+                            Ok(serde_json::json!(session.resize_match_window(size.into()).await?).to_string())
+                        }
+                        Request::EndMatchWindow => {
+                            release(&session, &mut keys, &mut buttons).await?;
+                            session.end_match_window().await?;
+                            Ok("null".into())
+                        }
+                        Request::SetPreferredVideoCodec { codec } => {
+                            let codec = display_controls::parse_video_codec(&codec)?;
+                            let outcome = session.set_preferred_video_codec(codec).await?;
+                            let outcome = match outcome {
+                                kd_sdk::VideoCodecSwitchResult::Sent => "sent",
+                                kd_sdk::VideoCodecSwitchResult::NextConnection => "next_connection",
+                            };
+                            Ok(serde_json::json!(outcome).to_string())
+                        }
+                    }
+                }.await;
+                let _ = reply.send(result);
+            }
+            event = session_events.recv() => {
+                use kd_sdk::SessionEvent;
+                match event {
+                    Ok(cursor @ (SessionEvent::CursorShape(_) | SessionEvent::CursorPosition(_) | SessionEvent::CursorHidden)) => {
+                        emit_cursor(&id, cursor, session.cursor_follow());
+                    }
+                    Ok(SessionEvent::RecordingSegment(_)) => {
+                        assistance.recording_path = session.recording_path().map(|path| path.to_string_lossy().into_owned());
+                        assistance.emit(&id);
+                    }
+                    Ok(SessionEvent::Permissions(grants)) => {
+                        if !grants.contains(&kd_sdk::Permission::Input) {
+                            keys.clear();
+                            buttons.clear();
+                            view_only = true;
+                            let _ = session.set_view_only(true).await;
+                        }
+                        assistance.revoke(&grants);
+                        assistance.emit(&id);
+                        emit(NativeEvent { kind:"session_permissions".into(), session_id:id.clone(), permissions:assistance::permission_names(&grants), ..Default::default() });
+                        emit(NativeEvent { kind:"permissions".into(), session_id:id.clone(), permissions:permission_names(&grants), ..Default::default() });
+                    },
+                    Ok(SessionEvent::DisplayStreamFailed(failure)) => {
+                        let code = failure.status().as_str_name().trim_start_matches("DISPLAY_STREAM_STATUS_").to_ascii_lowercase();
+                        display_controls::emit_failure(&id, failure.display_id, &code);
+                    }
+                    Ok(SessionEvent::DisplayStreamRecovered { display_id }) => {
+                        display_controls::emit_recovery(&id, display_id);
+                    }
+                    Ok(SessionEvent::Displays(list)) => {
+                        let present = |id| list.displays.iter().any(|display| display.id == id);
+                        if !present(active_display) {
+                            active_display = session.subscribed_displays().into_iter().find(|&id| present(id))
+                                .or_else(|| list.displays.iter().find(|display| display.primary).or(list.displays.first()).map(|display| display.id))
+                                .unwrap_or_default();
+                        }
+                        let available = display_controls::virtual_display_available(list.virtual_display_status());
+                        textures.reconcile(&session, &id).await;
+                        emit(NativeEvent { kind: "displays".into(), session_id: id.clone(), displays: Some(displays(list)), text: serde_json::json!({"can_add_virtual_display": available}).to_string(), ..Default::default() });
+                    },
+                    _ => {},
+                }
+            },
+            source = async {
+                if input_source.changed().await.is_ok() {
+                    return input_source.borrow_and_update().clone();
+                }
+                std::future::pending().await
+            } => emit_input_source(&id, source.as_ref()),
+            state = async {
+                if match_window.changed().await.is_ok() {
+                    return *match_window.borrow_and_update();
+                }
+                std::future::pending().await
+            } => {
+                if matched_display != state.display {
+                    matched_display = state.display;
+                    keys.clear();
+                    buttons.clear();
+                    active_display = session.subscribed_displays().first().copied().unwrap_or_default();
+                    textures.reconcile(&session, &id).await;
+                }
+                display_controls::emit_match_window(&id, state);
+            },
+            windows = crate::windows_sessions::next(&mut windows_sessions) => {
+                let epoch = crate::windows_sessions::active_epoch(&windows);
+                if windows_epoch != Some(epoch) {
+                    windows_epoch = Some(epoch);
+                    keys.clear();
+                    buttons.clear();
+                    features.borrow_mut().insert(id.clone(), crate::features::Features::new(id.clone(), &session, local_root.clone()));
+                    crate::windows_sessions::emit(&id, Some(&windows));
+                    emit_cursor_snapshot(&session, &id);
+                } else {
+                    crate::windows_sessions::emit(&id, Some(&windows));
+                }
+            },
+            event = feature_events.recv() => match event {
+                Ok(kd_sdk::FeatureEvent::Clipboard { format, received, preview, content, unsupported }) => {
+                    let clipboard_content = content.and_then(|item| match std::sync::Arc::unwrap_or_clone(item) {
+                        kd_sdk::ClipboardContent::Text(text) => Some(ClipboardContentInfo { text: Some(text), png: None }),
+                        kd_sdk::ClipboardContent::Image(png) => Some(ClipboardContentInfo { text: None, png: Some(png) }),
+                        _ => None,
+                    });
+                    emit(NativeEvent {
+                        kind: "clipboard".into(),
+                        session_id: id.clone(),
+                        text: serde_json::json!({"format":format.as_str_name(),"received":received,"preview":preview,"supported":!unsupported}).to_string(),
+                        clipboard_content,
+                        ..Default::default()
+                    });
+                }
+                Ok(kd_sdk::FeatureEvent::Error(error)) => emit(NativeEvent { kind:"feature_error".into(),session_id:id.clone(),text:error, ..Default::default() }),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => emit(NativeEvent { kind:"feature_error".into(),session_id:id.clone(),text:"Feature events lagged".into(), ..Default::default() }),
+                _ => {},
+            },
+            state = async {
+                if clipboard_state.changed().await.is_ok() {
+                    return *clipboard_state.borrow_and_update();
+                }
+                std::future::pending().await
+            } => emit(NativeEvent {
+                kind: "clipboard_state".into(), session_id: id.clone(),
+                text: crate::features::clipboard_state(state).to_string(), ..Default::default()
+            }),
+            target = async {
+                if let Some(target) = &mut workspace_target
+                    && target.changed().await.is_ok() {
+                    return target.borrow_and_update().clone();
+                }
+                std::future::pending().await
+            } => emit(NativeEvent {
+                kind: "workspace_target".into(), session_id: id.clone(),
+                text: crate::workspace::target(target).to_string(), ..Default::default()
+            }),
+            frame = frames.recv() => {
+                let Some(frame) = frame else { break; };
+                textures.reconcile(&session, &id).await;
+                if !textures.enabled || frame.display_id >= 1 << 40 {
+                    output.frames.send_replace(Some(frame));
+                }
+                if textures.enabled { textures.present(&output, active_display); }
+            }
+            () = textures.present_next(&output, active_display), if textures.enabled => {}
+            chat = session.recv_chat(), if chat_allowed => {
+                match chat {
+                    Ok(text) => emit(NativeEvent { kind: "chat".into(), session_id: id.clone(), text, ..Default::default() }),
+                    Err(kd_sdk::Error::Closed) => break,
+                    _ => {},
+                }
+            }
+            _ = tick.tick() => {
+                emit_health(&id, session.link_status(), session.host_input_status());
+                let inventory = session.displays().now_or_never().and_then(Result::ok).map(displays);
+                let stats = session.statistics();
+                let metrics = output.presentation();
+                emit(NativeEvent { kind: "stats".into(), session_id: id.clone(), displays: inventory, stats: Some(StatsInfo {
+                    fps: stats.fps, bitrate_kbps: stats.bitrate_bps / 1000, rtt_ms: stats.rtt_ms, decode_ms: metrics.decode_ms,
+                    codec: stats.codec.clone(),
+                    submitted_frames: metrics.frames, conversion_ms: metrics.conversion_ms, submit_ms: metrics.submit_ms,
+                    path: Some(stats.path.as_str().into()), direct_route: stats.path.direct_route().map(|route| route.as_str().into()),
+                    bytes_sent: Some(stats.bytes_sent), bytes_received: Some(stats.bytes_received),
+                }), ..Default::default() });
+                let elapsed = last_log.elapsed();
+                if elapsed >= Duration::from_secs(2) {
+                    let diagnostics = session.take_diagnostics();
+                    if !textures.enabled || !textures.log_presentation(&id, elapsed, &stats, diagnostics) {
+                        output.log_presentation(&id, None, elapsed, &stats, diagnostics);
+                    }
+                    last_log = Instant::now();
+                }
+            }
+        }
+    }
+    if reason == "remote" {
+        reason = session.close_reason().unwrap_or("remote").into();
+    }
+    let _ = release(&session, &mut keys, &mut buttons).await;
+    let result = session.close().await.map_err(BridgeError::from);
+    if reason != "local"
+        && let Err(error) = &result
+        && error.code == "video_decode"
+    {
+        tracing::info!(target: "kd_codec", reason = %error.message, "video decoding ended the session");
+        reason = error.code.clone();
+    }
+    if matches!(reason.as_str(), "remote" | "network")
+        && let Some(ended) = session.close_reason()
+    {
+        reason = ended.into();
+    }
+    assistance = assistance::State::default();
+    assistance.emit(&id);
+    textures.clear().await;
+    output.close().await;
+    sessions.borrow_mut().remove(&id);
+    features.borrow_mut().remove(&id);
+    emit(NativeEvent {
+        kind: "closed".into(),
+        session_id: id,
+        text: reason,
+        ..Default::default()
+    });
+    if let Some(reply) = close_reply {
+        let _ = reply.send(result);
+    }
+}
+
+async fn release(
+    session: &kd_sdk::RemoteSession,
+    keys: &mut BTreeSet<String>,
+    buttons: &mut BTreeSet<u32>,
+) -> Result<(), BridgeError> {
+    for code in std::mem::take(keys) {
+        session
+            .send_input(kd_sdk::InputEvent::Key { code, down: false })
+            .await?;
+    }
+    for code in std::mem::take(buttons) {
+        session
+            .send_input(kd_sdk::InputEvent::MouseButton {
+                button: button(code)?,
+                down: false,
+            })
+            .await?;
+    }
+    Ok(())
+}
+fn button(code: u32) -> Result<kd_sdk::MouseButtonKind, BridgeError> {
+    match code {
+        0 => Ok(kd_sdk::MouseButtonKind::Left),
+        1 => Ok(kd_sdk::MouseButtonKind::Right),
+        2 => Ok(kd_sdk::MouseButtonKind::Middle),
+        3 => Ok(kd_sdk::MouseButtonKind::Back),
+        4 => Ok(kd_sdk::MouseButtonKind::Forward),
+        _ => Err(BridgeError::new("invalid_argument", "Invalid mouse button")),
+    }
+}
+async fn execute(
+    session: &kd_sdk::RemoteSession,
+    command: SessionCommand,
+    display: &mut u64,
+    keys: &mut BTreeSet<String>,
+    buttons: &mut BTreeSet<u32>,
+    view_only: &mut bool,
+) -> Result<(), BridgeError> {
+    use kd_sdk::InputEvent;
+    if command.kind == "release" {
+        return release(session, keys, buttons).await;
+    }
+    if command.kind == "view_only" {
+        release(session, keys, buttons).await?;
+        session.set_view_only(command.down).await?;
+        *view_only = command.down;
+        return Ok(());
+    }
+    if command.kind == "mac_shortcut_mapping" {
+        if session.mac_shortcut_mapping() != command.down {
+            session.set_mac_shortcut_mapping(command.down).await?;
+            keys.clear();
+            buttons.clear();
+        }
+        return Ok(());
+    }
+    if command.kind == "input_method_mode" {
+        session
+            .set_input_method_mode(if command.down {
+                kd_sdk::InputMethodMode::Remote
+            } else {
+                kd_sdk::InputMethodMode::Local
+            })
+            .await?;
+        return Ok(());
+    }
+    if command.kind == "switch_input_source" {
+        session.switch_remote_input_source().await?;
+        return Ok(());
+    }
+    let input = match command.kind.as_str() {
+        "move" => {
+            if !command.x.is_finite() || !command.y.is_finite() {
+                return Err(BridgeError::new(
+                    "invalid_argument",
+                    "Non-finite pointer position",
+                ));
+            }
+            Some(InputEvent::MouseMove {
+                display_id: command.text.parse().unwrap_or(*display),
+                x: command.x.round() as i32,
+                y: command.y.round() as i32,
+            })
+        }
+        "button" => {
+            let button = button(command.code)?;
+            if command.down {
+                buttons.insert(command.code);
+            } else {
+                buttons.remove(&command.code);
+            }
+            Some(InputEvent::MouseButton {
+                button,
+                down: command.down,
+            })
+        }
+        "wheel" => {
+            if !command.x.is_finite() || !command.y.is_finite() {
+                return Err(BridgeError::new(
+                    "invalid_argument",
+                    "Non-finite wheel delta",
+                ));
+            }
+            let dx = command.x;
+            let dy = command.y;
+            if command.down && (command.scroll_phase.is_some() || command.momentum_phase.is_some())
+            {
+                let phase = command
+                    .scroll_phase
+                    .map(kd_sdk::ScrollPhase::try_from)
+                    .transpose()
+                    .map_err(|_| BridgeError::new("invalid_argument", "Unknown scroll phase"))?;
+                let momentum = command
+                    .momentum_phase
+                    .map(kd_sdk::MomentumPhase::try_from)
+                    .transpose()
+                    .map_err(|_| BridgeError::new("invalid_argument", "Unknown momentum phase"))?;
+                Some(InputEvent::Scroll {
+                    dx,
+                    dy,
+                    phase,
+                    momentum,
+                })
+            } else {
+                Some(InputEvent::Wheel {
+                    dx,
+                    dy,
+                    unit: if command.down {
+                        kd_sdk::WheelUnit::Pixel
+                    } else {
+                        kd_sdk::WheelUnit::Line
+                    },
+                })
+            }
+        }
+        "key" => {
+            let code = kd_sdk::physical_key_from_hid(command.code)
+                .ok_or_else(|| BridgeError::new("unsupported", "Unassigned physical key"))?
+                .to_owned();
+            if command.down {
+                keys.insert(code.clone());
+            } else {
+                keys.remove(&code);
+            }
+            Some(InputEvent::Key {
+                code,
+                down: command.down,
+            })
+        }
+        "text" => Some(InputEvent::Text(command.text)),
+        "chat" => {
+            session.send_chat(command.text).await?;
+            None
+        }
+        "display" => {
+            if session.match_window_changes().borrow().display.is_some() {
+                return Ok(());
+            }
+            let id = command
+                .text
+                .parse()
+                .map_err(|_| BridgeError::new("invalid_argument", "Invalid display ID"))?;
+            release(session, keys, buttons).await?;
+            session.select_display(id).await?;
+            *display = id;
+            None
+        }
+        "quality" => {
+            let (preset, fps, bitrate) = match command.text.as_str() {
+                "auto" => (kd_sdk::QualityPreset::Unspecified, 0, 0),
+                "speed" => (kd_sdk::QualityPreset::Low, 0, 0),
+                "balanced" => (kd_sdk::QualityPreset::Balanced, 0, 0),
+                "quality" => (kd_sdk::QualityPreset::High, 0, 0),
+                "custom"
+                    if (1.0..=240.0).contains(&command.x)
+                        && (1.0..=100000.0).contains(&command.y) =>
+                {
+                    (
+                        kd_sdk::QualityPreset::Unspecified,
+                        command.x as u32,
+                        command.y as u64 * 1000,
+                    )
+                }
+                _ => {
+                    return Err(BridgeError::new(
+                        "invalid_argument",
+                        "Invalid quality preset",
+                    ));
+                }
+            };
+            session
+                .request_quality(kd_sdk::QualityRequest {
+                    preset: preset as i32,
+                    target_fps: fps,
+                    max_bitrate_bps: bitrate,
+                    automatic: command.text == "auto",
+                })
+                .await?;
+            None
+        }
+        _ => return Err(BridgeError::unsupported(&command.kind)),
+    };
+    if let Some(input) = input
+        && !*view_only
+    {
+        session.send_input(input).await?;
+    }
+    Ok(())
+}
+
+fn emit_input_source(id: &str, source: Option<&kd_sdk::InputSource>) {
+    emit(NativeEvent {
+        kind: "input_source".into(),
+        session_id: id.into(),
+        text: source.map_or_else(
+            || "null".into(),
+            |source| {
+                serde_json::json!({
+                    "id": source.id,
+                    "localized_name": source.localized_name,
+                    "ascii_capable": source.ascii_capable,
+                })
+                .to_string()
+            },
+        ),
+        ..Default::default()
+    });
+}
+
+fn emit_health(id: &str, link: kd_sdk::LinkStatus, input: kd_sdk::HostInputIssue) {
+    emit(NativeEvent { kind: "health".into(), session_id: id.into(), text: serde_json::json!({"link":match link.health { kd_sdk::LinkHealth::Good => "good", kd_sdk::LinkHealth::Stalled => "stalled", kd_sdk::LinkHealth::Reconnecting => "reconnecting" },"attempt":link.attempt,"input":match input { kd_sdk::HostInputIssue::Ok => "ok", kd_sdk::HostInputIssue::AccessibilityMissing => "accessibilityMissing", kd_sdk::HostInputIssue::SecureDesktop => "secureDesktop", kd_sdk::HostInputIssue::ElevatedWindow => "elevatedWindow", kd_sdk::HostInputIssue::InjectionFailed => "injectionFailed" }}).to_string(), ..Default::default() });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    #[test]
+    fn runtime_watchdog_reports_stall_and_recovery_once() {
+        use std::io::{self, Write};
+
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_target(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut stalled = false;
+            for idle_ms in [0, 10_000, 10_001, 11_000, 40, 1_000] {
+                kd_sdk::unstable_internal::internal::check_runtime_heartbeat(
+                    &mut stalled,
+                    Duration::from_millis(idle_ms),
+                );
+            }
+        });
+        let bytes = log.0.lock().unwrap();
+        let lines: Vec<_> = std::str::from_utf8(&bytes).unwrap().lines().collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("ERROR native runtime heartbeat stalled"));
+        assert!(lines[0].contains("idle_ms=10001"));
+        assert!(lines[1].contains("INFO native runtime heartbeat resumed"));
+    }
+
+    static SUBMITTED: AtomicUsize = AtomicUsize::new(0);
+    static UNREGISTERED: AtomicUsize = AtomicUsize::new(0);
+    static HASH: AtomicU64 = AtomicU64::new(0);
+    static CHANGED: AtomicBool = AtomicBool::new(false);
+    static NEXT_TEXTURE: AtomicU64 = AtomicU64::new(7);
+    static CAMERA_SUBMITTED: AtomicUsize = AtomicUsize::new(0);
+    static CAMERA_UNREGISTERED: AtomicBool = AtomicBool::new(false);
+
+    static SECOND_DISPLAY_SUBMITTED: AtomicUsize = AtomicUsize::new(0);
+    static SECOND_DISPLAY_UNREGISTERED: AtomicBool = AtomicBool::new(false);
+    #[derive(Default)]
+    struct RestartSystem(AtomicUsize);
+    struct Guard;
+    impl kd_sdk::PrivacyGuard for Guard {}
+    impl kd_sdk::SystemBackend for RestartSystem {
+        fn power(&self, action: kd_sdk::PowerAction) -> kd_assist::Result<()> {
+            assert_eq!(action, kd_sdk::PowerAction::Restart);
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn privacy(&self, _: bool) -> kd_assist::Result<Box<dyn kd_sdk::PrivacyGuard>> {
+            Ok(Box::new(Guard))
+        }
+        fn macs(&self) -> kd_assist::Result<Vec<[u8; 6]>> {
+            Ok(vec![])
+        }
+    }
+
+    unsafe extern "C" fn register() -> i64 {
+        NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed) as i64
+    }
+    unsafe extern "C" fn submit(
+        id: i64,
+        bytes: *const u8,
+        length: usize,
+        width: u32,
+        height: u32,
+        stride: usize,
+    ) -> bool {
+        assert_eq!(stride, width as usize * 4);
+        assert_eq!(length, stride * height as usize);
+        // SAFETY: the bridge retains the complete BGRA allocation for this call.
+        let pixels = unsafe { std::slice::from_raw_parts(bytes, length) };
+        assert!(pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
+        if id == 10 {
+            assert_eq!((width, height), (160, 90));
+            SECOND_DISPLAY_SUBMITTED.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        if id == 9 {
+            assert_eq!((width, height), (320, 180));
+            return true;
+        }
+        if id == 8 {
+            assert_eq!((width, height), (320, 240));
+            assert!(pixels[2] > pixels[0]);
+            CAMERA_SUBMITTED.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        assert_eq!(id, 7);
+        assert_eq!((width, height), (320, 180));
+        let hash = pixels.iter().fold(0_u64, |hash, value| {
+            hash.wrapping_mul(31).wrapping_add(u64::from(*value))
+        });
+        let previous = HASH.swap(hash, Ordering::Relaxed);
+        if previous != 0 && previous != hash {
+            CHANGED.store(true, Ordering::Relaxed);
+        }
+        SUBMITTED.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+    unsafe extern "C" fn unregister(id: i64) {
+        if id == 10 {
+            SECOND_DISPLAY_UNREGISTERED.store(true, Ordering::Relaxed);
+            return;
+        }
+        if id == 9 {
+            return;
+        }
+        if id == 8 {
+            CAMERA_UNREGISTERED.store(true, Ordering::Relaxed);
+            return;
+        }
+        assert_eq!(id, 7);
+        UNREGISTERED.fetch_add(1, Ordering::Relaxed);
+    }
+    fn command(kind: &str) -> SessionCommand {
+        SessionCommand {
+            kind: kind.into(),
+            x: 0.0,
+            y: 0.0,
+            code: 0,
+            down: false,
+            text: String::new(),
+            scroll_phase: None,
+            momentum_phase: None,
+        }
+    }
+
+    #[test]
+    fn decoded_video_uses_native_callbacks_and_drains_before_unregister() {
+        assert!(!unsafe { texture::kd_flutter_initialize(std::ptr::null()) });
+        let callbacks = texture::TextureCallbacks {
+            abi_version: 1,
+            struct_size: std::mem::size_of::<texture::TextureCallbacks>(),
+            register_texture: Some(register),
+            submit_bgra: Some(submit),
+            unregister_texture: Some(unregister),
+        };
+        // SAFETY: static callbacks and a readable table, lifecycle on this thread.
+        assert!(unsafe { texture::kd_flutter_initialize(&callbacks) });
+        let host_dir = tempfile::tempdir().unwrap();
+        let viewer_dir = tempfile::tempdir().unwrap();
+        kd_sdk::run(async {
+            let system = Arc::new(RestartSystem::default());
+            let host_node = KubeDesk::builder()
+                .data_dir(host_dir.path())
+                .server("")
+                .listen("127.0.0.1:0".parse().unwrap())
+                .build()
+                .unwrap();
+            let mut host = host_node
+                .host_with_resources(
+                    kd_sdk::HostOptions {
+                        approval: kd_sdk::Approval::Auto,
+                        pattern: true,
+                        assistance: kd_sdk::AssistanceOptions {
+                            system: system.clone(),
+                            camera: Some(Arc::new(kd_sdk::SyntheticCamera)),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    Rc::new(kd_sdk::unstable_internal::two_display_pattern_resources),
+                )
+                .await
+                .unwrap();
+            let viewer = KubeDesk::builder()
+                .data_dir(viewer_dir.path())
+                .server("")
+                .build()
+                .unwrap();
+            let sessions = Sessions::default();
+            let features = FeatureRegistry::default();
+            let info = open_session(
+                viewer,
+                Target::Peer {
+                    id: host_node.local_addr().unwrap().to_string(),
+                    password: None,
+                    remember_password: false,
+                },
+                connect_options(
+                    "native-test",
+                    None,
+                    "direct",
+                    false,
+                    false,
+                    String::new(),
+                    false,
+                    None,
+                )
+                .unwrap(),
+                sessions.clone(),
+                features.clone(),
+                viewer_dir.path().into(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(info.texture_id, 7);
+            assert!(info.mac_shortcut_mapping);
+            assert!(!info.remote_input_method);
+            #[cfg(target_os = "macos")]
+            assert_eq!(info.peer_platform.as_deref(), Some("macos"));
+            let sender = sessions
+                .borrow()
+                .get(&info.session_id)
+                .unwrap()
+                .commands
+                .clone();
+            let mut key = command("key");
+            key.code = 0x70004;
+            key.down = true;
+            for input in [key, command("release")] {
+                let (reply, received) = oneshot::channel();
+                sender.send((input, reply)).await.unwrap();
+                received.await.unwrap().unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while SUBMITTED.load(Ordering::Relaxed) < 30 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(CHANGED.load(Ordering::Relaxed));
+            let remote = features.borrow()[&info.session_id]
+                .handle()
+                .camera()
+                .unwrap();
+            let local = host.camera(&info.session_id).unwrap();
+            let mut consent = local.changes();
+            remote.open(1).await.unwrap();
+            let request = tokio::time::timeout(
+                Duration::from_secs(5),
+                consent.wait_for(|state| state.phase == kd_sdk::CameraPhase::AwaitingConsent),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+            local.answer(request, true).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while CAMERA_SUBMITTED.load(Ordering::Relaxed) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                TEST_EVENTS.with(|events| events.borrow().iter().any(|event| {
+                    event.kind == "camera_state"
+                        && serde_json::from_str::<serde_json::Value>(&event.text)
+                            .is_ok_and(|state| state["texture_id"] == 8)
+                }))
+            );
+            remote.close().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !CAMERA_UNREGISTERED.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(UNREGISTERED.load(Ordering::Relaxed), 0);
+            if info.supports_multiple_displays == Some(true) {
+                let display_commands = sessions.borrow()[&info.session_id].display_commands.clone();
+                let first = info.displays[0].id;
+                let second = info.displays[1].id;
+                let subscribe = |ids| {
+                    let display_commands = display_commands.clone();
+                    async move {
+                        let (reply, received) = oneshot::channel();
+                        display_commands
+                            .send((display_controls::Request::SubscribeDisplays { ids }, reply))
+                            .await
+                            .unwrap();
+                        received.await.unwrap().unwrap();
+                    }
+                };
+                subscribe(vec![first, second]).await;
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed) == 0 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                subscribe(vec![first]).await;
+                assert!(SECOND_DISPLAY_UNREGISTERED.load(Ordering::Relaxed));
+                let submitted = SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                assert_eq!(SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed), submitted);
+            }
+            let mut remote_mode = command("input_method_mode");
+            remote_mode.down = true;
+            for option in [remote_mode, command("mac_shortcut_mapping")] {
+                let (reply, received) = oneshot::channel();
+                sender.send((option, reply)).await.unwrap();
+                received.await.unwrap().unwrap();
+            }
+            let restart = || {
+                let mut request = command("assistance");
+                request.text = r#"{"kind":"restart","reconnect":true}"#.into();
+                request
+            };
+            let (reply, reconnected) = oneshot::channel();
+            sender.send((restart(), reply)).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while TEST_EVENTS.with(|events| {
+                    events
+                        .borrow()
+                        .iter()
+                        .filter(|event| event.kind == "reconnecting")
+                        .count()
+                }) < 1
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(system.0.load(Ordering::SeqCst), 1);
+            host.stop().await.unwrap();
+            host = host_node
+                .host(kd_sdk::HostOptions {
+                    approval: kd_sdk::Approval::Auto,
+                    pattern: true,
+                    assistance: kd_sdk::AssistanceOptions {
+                        system: system.clone(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), reconnected)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(sessions.borrow().contains_key(&info.session_id));
+            TEST_EVENTS.with(|events| {
+                let events = events.borrow();
+                let reconnected = events
+                    .iter()
+                    .find(|event| {
+                        event.kind == "reconnected" && event.session_id == info.session_id
+                    })
+                    .unwrap()
+                    .session
+                    .as_ref()
+                    .unwrap();
+                assert!(reconnected.remote_input_method);
+                assert!(!reconnected.mac_shortcut_mapping);
+            });
+            assert_eq!(UNREGISTERED.load(Ordering::Relaxed), 0);
+            let before = SUBMITTED.load(Ordering::Relaxed);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while SUBMITTED.load(Ordering::Relaxed) < before + 10 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let (reply, cancelled) = oneshot::channel();
+            sender.send((restart(), reply)).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while TEST_EVENTS.with(|events| {
+                    events
+                        .borrow()
+                        .iter()
+                        .filter(|event| event.kind == "reconnecting")
+                        .count()
+                }) < 2
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(system.0.load(Ordering::SeqCst), 2);
+            host.stop().await.unwrap();
+            let (reply, received) = oneshot::channel();
+            sender.send((command("close"), reply)).await.unwrap();
+            received.await.unwrap().unwrap();
+            assert_eq!(cancelled.await.unwrap().unwrap_err().code, "cancelled");
+            assert!(sessions.borrow().is_empty());
+            assert_eq!(UNREGISTERED.load(Ordering::Relaxed), 1);
+            let count = SUBMITTED.load(Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(SUBMITTED.load(Ordering::Relaxed), count);
+            host.stop().await.unwrap();
+        })
+        .unwrap();
+        texture::kd_flutter_shutdown();
+    }
+}

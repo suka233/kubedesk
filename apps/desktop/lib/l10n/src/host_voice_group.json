@@ -1,0 +1,73 @@
+{
+  "hostVoiceGroupTitle": {
+    "en": "Voice",
+    "zh": "语音",
+    "desc": "Title of the box on the controlled computer that lists who is in the voice call of several controllers"
+  },
+  "hostVoiceGroupCount": {
+    "en": "{count, plural, =1{1 person} other{{count} people}}",
+    "zh": "{count} 人",
+    "desc": "How many people are in the voice call, next to its title",
+    "placeholders": {"count": "int"}
+  },
+  "hostVoiceGroupLabel": {
+    "en": "Voice, {count}",
+    "zh": "语音，{count}",
+    "desc": "Screen reader label of the title row of the voice box. The count is already written out, such as 3 people",
+    "placeholders": {"count": "String"}
+  },
+  "hostVoiceGroupRowLabel": {
+    "en": "{name}, {status}",
+    "zh": "{name}，{status}",
+    "desc": "Screen reader label of one person in the voice box: the name, then what they are doing in the call",
+    "placeholders": {"name": "String", "status": "String"}
+  },
+  "hostVoiceGroupTalking": {"en": "Talking", "zh": "正在说话"},
+  "hostVoiceGroupInCall": {"en": "In the call", "zh": "在语音中"},
+  "hostVoiceGroupMuted": {"en": "Muted", "zh": "已静音"},
+  "hostVoiceGroupLocalIn": {
+    "en": "This computer is in the call",
+    "zh": "本机在语音中",
+    "desc": "Status of the line for this computer in the voice box, while it is neither talking nor muted"
+  },
+  "hostVoiceGroupLocalOut": {
+    "en": "Remote participants are on a call. This computer has not joined",
+    "zh": "远程参与者之间正在通话，本机未加入",
+    "desc": "Shown in place of the line for this computer while the controllers talk and this computer is not in the call"
+  },
+  "hostVoiceGroupJoin": {"en": "Join", "zh": "加入"},
+  "hostVoiceGroupJoinLabel": {
+    "en": "Join voice",
+    "zh": "加入语音",
+    "desc": "Tooltip and screen reader label of the Join button of this computer"
+  },
+  "hostVoiceGroupLeave": {"en": "Leave voice", "zh": "退出语音"},
+  "hostVoiceGroupMuteSomeone": {
+    "en": "Mute {name}",
+    "zh": "静音 {name}",
+    "desc": "Tooltip of the button that turns off the microphone of one controller",
+    "placeholders": {"name": "String"}
+  },
+  "hostVoiceGroupAlreadyMuted": {
+    "en": "{name} is muted and can unmute themselves",
+    "zh": "{name} 已静音，对方可以自己取消静音",
+    "desc": "Tooltip of the greyed-out mute button of a controller who is muted already",
+    "placeholders": {"name": "String"}
+  },
+  "hostVoiceGroupJoinEnded": {
+    "en": "This call has already ended",
+    "zh": "这次通话已经结束",
+    "desc": "Toast when the button that joins the running voice call is pressed after the call ended"
+  },
+  "hostVoiceGroupJoinUnavailable": {
+    "en": "The audio devices of this computer are not available right now",
+    "zh": "本机的音频设备现在无法使用",
+    "desc": "Toast when this computer could not open its microphone or speaker to join the running voice call"
+  },
+  "hostVoiceGroupMore": {
+    "en": "{count, plural, =1{1 more person} other{{count} more people}}",
+    "zh": "另外 {count} 人",
+    "desc": "Last line of the voice box in the small window when more people are in the call than it has room for",
+    "placeholders": {"count": "int"}
+  }
+}

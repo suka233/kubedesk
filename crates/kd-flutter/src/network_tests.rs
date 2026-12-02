@@ -1,0 +1,525 @@
+use super::*;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+async fn start_with_server(
+    root: &mut Root,
+    directory: &std::path::Path,
+    server: String,
+    pin: [u8; 32],
+) -> ClientInfo {
+    let started = Instant::now();
+    let info = tokio::time::timeout(
+        Duration::from_secs(1),
+        root.start(
+            directory.to_string_lossy().into_owned(),
+            server,
+            Some(pin.to_vec()),
+            ApprovalMode::AlwaysConfirm,
+            6,
+            vec!["view".into()],
+            false,
+            false,
+            None,
+        ),
+    )
+    .await
+    .expect("startup must return before waiting for the server")
+    .unwrap();
+    println!("local startup returned in {:?}", started.elapsed());
+    assert_eq!(info.status, "connecting");
+    assert!(info.start_error.is_none());
+    info
+}
+
+async fn stop_client(root: &mut Root) {
+    let (reply, result) = oneshot::channel();
+    tokio::time::timeout(Duration::from_secs(1), root.command(Command::Stop(reply)))
+        .await
+        .expect("stop must cancel pending startup");
+    result.await.unwrap().unwrap();
+}
+
+async fn wait_for_server(root: &mut Root, matches: impl FnMut(&HostServerStatus) -> bool) {
+    let status = tokio::time::timeout(
+        Duration::from_secs(8),
+        root.server_status.as_mut().unwrap().wait_for(matches),
+    )
+    .await
+    .expect("server registration status did not change")
+    .unwrap()
+    .clone();
+    root.host_server_status(status);
+}
+
+#[test]
+fn cold_start_returns_while_discovery_is_unreachable() {
+    kd_sdk::run(async {
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let pin =
+            kd_sdk::unstable_internal::internal::kd_crypto::DeviceIdentity::from_seed([3; 32])
+                .public_identity()
+                .to_bytes();
+        let mut root = Root::default();
+        start_with_server(&mut root, directory.path(), address.clone(), pin).await;
+        assert!(root.desk.as_ref().unwrap().local_addr().is_ok());
+        assert!(root.host.is_none());
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+            .await
+            .expect("startup should begin discovery")
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(stream.read_line(&mut line).await.unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        stream
+            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        root.await_startup().await;
+        wait_for_server(&mut root, |status| {
+            matches!(status, HostServerStatus::Connecting { retry_at: Some(_) })
+        })
+        .await;
+        let info = root.info.as_ref().unwrap();
+        assert_eq!(info.status, "connecting");
+        assert!(info.start_error.is_none());
+        assert!(info.retry_at_ms.is_some());
+        assert!(
+            root.host.is_some(),
+            "direct hosting should still be available"
+        );
+        stop_client(&mut root).await;
+
+        start_with_server(&mut root, directory.path(), address, pin).await;
+        let (_stalled, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+            .await
+            .expect("failed discovery should be retried on the next start")
+            .unwrap();
+        stop_client(&mut root).await;
+        assert!(root.startup.is_empty());
+        assert!(root.desk.is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn startup_recovers_registration_without_restarting_direct_hosting() {
+    kd_sdk::run(async {
+        let directory = tempfile::tempdir().unwrap();
+        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_listen = reserved.local_addr().unwrap();
+        drop(reserved);
+        let config = kd_server::Config {
+            data_dir: directory.path().join("server"),
+            http_listen,
+            public_url: "http://127.0.0.1:0".into(),
+            ..Default::default()
+        };
+        let pin = kd_server::load_identity(&config.data_dir)
+            .unwrap()
+            .0
+            .public_identity()
+            .to_bytes();
+        let mut root = Root::default();
+        start_with_server(
+            &mut root,
+            &directory.path().join("host"),
+            format!("http://{http_listen}"),
+            pin,
+        )
+        .await;
+        root.await_startup().await;
+        wait_for_server(&mut root, |status| {
+            matches!(status, HostServerStatus::Connecting { retry_at: Some(_) })
+        })
+        .await;
+        let password = root.info.as_ref().unwrap().one_time_password.clone();
+        let desk = root.desk.as_ref().unwrap();
+        let mut direct_addr = desk.local_addr().unwrap();
+        direct_addr.set_ip(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        let viewer = KubeDesk::builder()
+            .data_dir(directory.path().join("viewer"))
+            .server("")
+            .build()
+            .unwrap();
+        let connect = viewer.connect_direct(
+            direct_addr,
+            Some(desk.public_key()),
+            kd_sdk::ConnectOptions {
+                permissions: vec![kd_sdk::Permission::Chat],
+                ..Default::default()
+            },
+        );
+        let host = root.host.as_mut().unwrap();
+        let decision = async {
+            loop {
+                if let HostEvent::ConnectionRequest(request) = host.next_event().await.unwrap() {
+                    assert!(host.approve(request.request_id, true));
+                    break;
+                }
+            }
+        };
+        let (session, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(connect, decision)
+        })
+        .await
+        .unwrap();
+        let mut session = session.unwrap();
+        let server = kd_server::start(config).await.unwrap();
+        wait_for_server(&mut root, |status| {
+            matches!(status, HostServerStatus::Online)
+        })
+        .await;
+        let info = root.info.as_ref().unwrap();
+        assert!(info.device_id.is_some());
+        assert!(info.retry_at_ms.is_none());
+        assert_eq!(info.one_time_password, password);
+        assert_eq!(root.host.as_ref().unwrap().id(), info.device_id.as_deref());
+        session
+            .send_chat("direct session survived registration")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match root.host.as_mut().unwrap().next_event().await.unwrap() {
+                    HostEvent::Chat { text, .. } => {
+                        assert_eq!(text, "direct session survived registration");
+                        break;
+                    }
+                    HostEvent::SessionEnded { reason, .. } => {
+                        panic!("direct session ended: {reason}")
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        session.close().await.unwrap();
+        stop_client(&mut root).await;
+        server.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn permanent_startup_failure_waits_for_a_manual_retry() {
+    kd_sdk::run(async {
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_listen = listener.local_addr().unwrap();
+        let address = format!("http://{http_listen}");
+        let config = kd_server::Config {
+            data_dir: directory.path().join("server"),
+            http_listen: "127.0.0.1:0".parse().unwrap(),
+            public_url: "http://127.0.0.1:0".into(),
+            ..Default::default()
+        };
+        let server = kd_server::start(config).await.unwrap();
+        let pin = server.public_key().to_bytes();
+        let mut document = server.discovery_document();
+        let correct_key = document["server_key"].clone();
+        use kd_sdk::unstable_internal::internal::kd_crypto::DeviceIdentity;
+        let wrong_key = DeviceIdentity::from_seed([42; 32]).public_identity().to_bytes();
+        use base64::Engine;
+        document["server_key"] = base64::prelude::BASE64_STANDARD.encode(wrong_key).into();
+        let discovery = tokio::spawn(async move {
+            let mut document = document;
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let body = document.to_string();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                document["server_key"] = correct_key.clone();
+            }
+        });
+        let mut root = Root::default();
+        start_with_server(&mut root, &directory.path().join("host"), address, pin).await;
+        root.await_startup().await;
+        wait_for_server(&mut root, |status| matches!(status, HostServerStatus::Error { .. })).await;
+        let info = root.info.as_ref().unwrap();
+        assert_eq!(info.status, "error");
+        assert_eq!(info.start_error.as_ref().unwrap().code, "server_key_mismatch");
+        assert!(info.retry_at_ms.is_none());
+
+        root.desk.as_ref().unwrap().core_node().network_changed();
+        assert!(tokio::time::timeout(Duration::from_millis(1300), root.server_status.as_mut().unwrap().changed()).await.is_err());
+        let (reply, received) = oneshot::channel();
+        root.command(Command::ReconnectServer(reply)).await;
+        received.await.unwrap().unwrap();
+        wait_for_server(&mut root, |status| matches!(status, HostServerStatus::Online)).await;
+        stop_client(&mut root).await;
+        discovery.abort();
+        server.shutdown().await.unwrap();
+    }).unwrap();
+}
+
+#[test]
+fn network_changes_compare_address_sets() {
+    let mut previous = None;
+    let interface = |name: &str, address: &str| kd_overlay::InterfaceAddress {
+        name: name.into(),
+        address: address.parse().unwrap(),
+        prefix_len: 24,
+    };
+    let first = interface("eth0", "192.0.2.1");
+    let second = interface("eth1", "192.0.2.2");
+    assert!(!addresses_changed(
+        &mut previous,
+        vec![first.clone(), second.clone()]
+    ));
+    assert!(!addresses_changed(
+        &mut previous,
+        vec![second.clone(), first.clone(), second.clone()]
+    ));
+    assert!(addresses_changed(&mut previous, vec![second.clone()]));
+    assert!(!addresses_changed(
+        &mut previous,
+        vec![interface("eth2", "192.0.2.2")]
+    ));
+}
+
+#[test]
+fn slow_interface_enumeration_does_not_block_manual_reconnect() {
+    use std::sync::mpsc as thread_channel;
+
+    let (commands, receiver) = mpsc::channel(1);
+    let (reply, handled) = oneshot::channel();
+    let (finished, result) = thread_channel::channel();
+    let (started, enumerating) = thread_channel::channel();
+    let (release, wait) = thread_channel::channel();
+    let wait = Arc::new(Mutex::new(Some(wait)));
+    let runtime = std::thread::spawn(move || {
+        kd_sdk::run(async move {
+            let directory = tempfile::tempdir().unwrap();
+            let desk = KubeDesk::builder()
+                .data_dir(directory.path().to_owned())
+                .server("http://127.0.0.1:1")
+                .build()
+                .unwrap();
+            let root = Root {
+                desk: Some(desk),
+                ..Default::default()
+            };
+            let read_interfaces = move || {
+                let pending = wait.lock().unwrap().take();
+                if let Some(wait) = pending {
+                    started.send(()).unwrap();
+                    let _ = wait.recv();
+                }
+                Ok(Vec::new())
+            };
+            tokio::task::spawn_local(async move {
+                let _ = finished.send(handled.await);
+            });
+            root.run(receiver, read_interfaces).await;
+        })
+        .unwrap();
+    });
+
+    enumerating.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(commands.try_send(Command::ReconnectServer(reply)).is_ok());
+    let response = result.recv_timeout(Duration::from_secs(1));
+    let _ = release.send(());
+    drop(commands);
+    runtime.join().unwrap();
+    response
+        .expect("manual reconnect stalled behind interface enumeration")
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn control_disconnection_and_peer_offline_have_distinct_bridge_codes() {
+    use kd_sdk::unstable_internal::internal::{kd_proto::v1::ConnectErrorCode, kd_rendezvous};
+
+    for (error, code) in [
+        (kd_rendezvous::Error::Disconnected, "server_unavailable"),
+        (
+            kd_rendezvous::Error::ConnectRejected(ConnectErrorCode::Offline),
+            "offline",
+        ),
+    ] {
+        let error = kd_sdk::Error::from(kd_core::Error::Rendezvous(error));
+        assert_eq!(BridgeError::from(error).code, code);
+    }
+}
+
+#[test]
+fn cold_start_publishes_registration_and_reuses_the_local_id() {
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_test_writer()
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    kd_sdk::run(async {
+        let directory = tempfile::tempdir().unwrap();
+        let server = kd_server::start(kd_server::Config {
+            data_dir: directory.path().join("server"),
+            http_listen: "127.0.0.1:0".parse().unwrap(),
+            public_url: "http://127.0.0.1:0".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let address = format!("http://{}", server.http_addr);
+        let pin = server.public_key().to_bytes();
+        let mut root = Root::default();
+        let data = directory.path().join("app");
+        let info = start_with_server(&mut root, &data, address.clone(), pin).await;
+        assert!(info.device_id.is_none());
+        root.await_startup().await;
+        let info = root.info.clone().unwrap();
+        assert_eq!(info.status, "online");
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            assert_eq!(info.one_time_password.len(), 6);
+        }
+        let id = info.device_id.expect("server assigned an ID");
+        TEST_EVENTS.with(|events| {
+            assert!(events.borrow().iter().any(|event| {
+                event.kind == "client"
+                    && event.client.as_ref().is_some_and(|info| {
+                        info.status == "online" && info.device_id.as_deref() == Some(&id)
+                    })
+            }));
+        });
+        stop_client(&mut root).await;
+        let info = start_with_server(&mut root, &data, address, pin).await;
+        assert_eq!(info.device_id.as_deref(), Some(id.as_str()));
+        stop_client(&mut root).await;
+        server.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn discovery_verifies_certificates_without_platform_polling() {
+    assert!(initialize());
+    struct Shutdown;
+    impl Drop for Shutdown {
+        fn drop(&mut self) {
+            shutdown();
+        }
+    }
+    let _shutdown = Shutdown;
+    for use_proxy in [false, true] {
+        assert_discovery_uses_worker(use_proxy);
+    }
+}
+
+fn assert_discovery_uses_worker(use_proxy: bool) {
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![identity.cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der()).into(),
+    )
+    .unwrap();
+    let (accepted, connection) = std::sync::mpsc::channel();
+    let (verified, verification) = std::sync::mpsc::channel();
+    let (release, released) = oneshot::channel();
+    let request = EXECUTOR.with(|owner| {
+        let owner = owner.borrow();
+        let executor = owner.as_ref().unwrap();
+        let listener = executor
+            .runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        executor.runtime.spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            accepted.send(()).unwrap();
+            released.await.unwrap();
+            let mut stream = BufReader::new(stream);
+            if use_proxy {
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                assert_eq!(line, "CONNECT example.com:443 HTTP/1.1\r\n");
+                loop {
+                    line.clear();
+                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                stream
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+            let result = tokio_rustls::TlsAcceptor::from(Arc::new(tls))
+                .accept(stream)
+                .await;
+            // An alert proves the client processed and rejected the certificate.
+            let error = result.unwrap_err();
+            let rejected = matches!(
+                error
+                    .get_ref()
+                    .and_then(|source| source.downcast_ref::<rustls::Error>()),
+                Some(rustls::Error::AlertReceived(_))
+            );
+            let _ = verified.send((rejected, error.to_string()));
+        });
+        executor.local.spawn_local(async move {
+            use kd_sdk::unstable_internal::internal::kd_rendezvous::discover_with_proxy;
+
+            if use_proxy {
+                let proxy = format!("http://{address}").parse().unwrap();
+                discover_with_proxy("https://example.com", Some(&proxy)).await
+            } else {
+                discover_with_proxy(&format!("https://{address}"), None).await
+            }
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        poll();
+        if connection.try_recv().is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "discovery did not connect");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Complete the proxy negotiation and send the certificate without platform polling.
+    release.send(()).unwrap();
+    let (rejected, alert) = verification
+        .recv_timeout(Duration::from_secs(10))
+        .expect("certificate verification required platform polling");
+    assert!(rejected, "unexpected TLS error: {alert}");
+    while !request.is_finished() {
+        poll();
+        assert!(Instant::now() < deadline, "discovery did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    EXECUTOR.with(|owner| {
+        assert!(
+            owner
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .runtime
+                .block_on(request)
+                .unwrap()
+                .is_err()
+        );
+    });
+}

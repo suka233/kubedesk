@@ -1,0 +1,839 @@
+use super::*;
+use crate::workspace::{
+    InstalledApp, Placement, Process, RunningApp, Window, WindowMode, ZoomApp, application_paths,
+};
+use core_foundation::{bundle::CFBundle, url::CFURL};
+use core_graphics::{
+    event::{CGEvent, CGEventFlags},
+    event_source::{CGEventSource, CGEventSourceStateID},
+};
+use objc2_app_kit::{
+    NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication,
+    NSWorkspace,
+};
+use std::{ffi::c_char, path::Path, sync::OnceLock, time::Duration};
+
+type GetWindowId = unsafe extern "C" fn(CFTypeRef, *mut window::CGWindowID) -> i32;
+
+fn window_id_lookup() -> Option<GetWindowId> {
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    static LOOKUP: OnceLock<Option<GetWindowId>> = OnceLock::new();
+    *LOOKUP.get_or_init(|| {
+        // Darwin's special handle for looking up a symbol in loaded images.
+        const RTLD_DEFAULT: *mut c_void = ptr::without_provenance_mut((-2_isize) as usize);
+        // SAFETY: RTLD_DEFAULT is a valid dlsym handle and the symbol name is NUL-terminated.
+        let symbol = unsafe { dlsym(RTLD_DEFAULT, c"_AXUIElementGetWindow".as_ptr()) };
+        if symbol.is_null() {
+            return None;
+        }
+        // SAFETY: ApplicationServices exports this symbol with the GetWindowId ABI.
+        Some(unsafe { std::mem::transmute::<*mut c_void, GetWindowId>(symbol) })
+    })
+}
+
+/// Resolves the launch identity of an application process.
+pub fn process(pid: u32) -> Result<Process> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)
+        .ok_or(Error::WindowNotFound)?;
+    identity(&app).ok_or(Error::WindowNotFound)
+}
+
+fn identity(app: &NSRunningApplication) -> Option<Process> {
+    let pid = u32::try_from(app.processIdentifier()).ok()?;
+    let started = app.launchDate()?.timeIntervalSince1970().to_bits();
+    Some(Process { pid, started })
+}
+
+fn bounds(dictionary: &CFDictionary) -> Option<LogicalRect> {
+    let rect = dictionary_get(dictionary, "kCGWindowBounds")?.downcast::<CFDictionary>()?;
+    Some(LogicalRect {
+        x: dictionary_number(&rect, "X")?,
+        y: dictionary_number(&rect, "Y")?,
+        width: dictionary_number(&rect, "Width")?,
+        height: dictionary_number(&rect, "Height")?,
+    })
+}
+
+fn live(target: Window) -> Result<(LogicalRect, String)> {
+    let id = u32::try_from(target.id.0).map_err(|_| Error::WindowNotFound)?;
+    let raw = window::copy_window_info(window::kCGWindowListOptionIncludingWindow, id)
+        .ok_or_else(|| Error::Unavailable("Core Graphics window server".into()))?;
+    // SAFETY: The window server returns an array of CFDictionary values.
+    let windows = unsafe { CFArray::<CFType>::wrap_under_get_rule(raw.as_concrete_TypeRef()) };
+    for value in windows.iter() {
+        if let Some(dictionary) = value.downcast::<CFDictionary>()
+            && dictionary_number(&dictionary, "kCGWindowNumber") == Some(f64::from(id))
+            && dictionary_number(&dictionary, "kCGWindowOwnerPID")
+                == Some(f64::from(target.owner.pid))
+            && process(target.owner.pid)? == target.owner
+            && let Some(rect) = bounds(&dictionary)
+        {
+            let title = dictionary_get(&dictionary, "kCGWindowName")
+                .as_ref()
+                .and_then(cf_text)
+                .unwrap_or_default();
+            return Ok((rect, title));
+        }
+    }
+    Err(Error::WindowNotFound)
+}
+
+fn element(target: Window) -> Result<Element> {
+    reject_own_window(target.owner.pid)?;
+    let (bounds, title) = live(target)?;
+    if permissions().accessibility != PermissionStatus::Granted {
+        return Err(Error::PermissionDenied("macOS accessibility"));
+    }
+    let app = Element::application(target.owner.pid)?;
+    let windows = app.elements("AXWindows", app.count("AXWindows")?.min(10_000))?;
+    // Window IDs distinguish windows with identical frames or missing titles.
+    // Look up the private API at runtime so frame matching is still available on other releases.
+    let exact_id = window_id_lookup().map(|get_window_id| {
+        move |element: &Element| {
+            let mut id = window::kCGNullWindowID;
+            // SAFETY: The AX element is live and id is a writable CGWindowID output.
+            ax_result(unsafe { get_window_id(element.raw(), &mut id) })?;
+            Ok(id)
+        }
+    });
+    select_window(
+        windows,
+        target.id,
+        bounds,
+        &title,
+        exact_id,
+        Element::logical_bounds,
+        |window| window.text("AXTitle"),
+    )
+}
+
+fn select_window<W>(
+    windows: Vec<W>,
+    id: WindowId,
+    bounds: LogicalRect,
+    title: &str,
+    exact_id: Option<impl Fn(&W) -> Result<window::CGWindowID>>,
+    logical_bounds: impl Fn(&W) -> Option<LogicalRect>,
+    window_title: impl Fn(&W) -> Option<String>,
+) -> Result<W> {
+    let unidentified =
+        || Error::Unavailable("could not uniquely identify the accessibility window".into());
+    if let Some(exact_id) = exact_id {
+        for window in windows {
+            match exact_id(&window) {
+                Ok(candidate)
+                    if candidate != window::kCGNullWindowID && u64::from(candidate) == id.0 =>
+                {
+                    return Ok(window);
+                }
+                Err(error @ Error::PermissionDenied(_)) => return Err(error),
+                _ => {}
+            }
+        }
+        return Err(unidentified());
+    }
+
+    let matches_bounds = |rect: LogicalRect| {
+        (rect.x - bounds.x).abs() <= 1.0
+            && (rect.y - bounds.y).abs() <= 1.0
+            && (rect.width - bounds.width).abs() <= 1.0
+            && (rect.height - bounds.height).abs() <= 1.0
+    };
+    let mut candidates: Vec<_> = windows
+        .into_iter()
+        .filter(|window| logical_bounds(window).is_some_and(matches_bounds))
+        .collect();
+    if candidates.len() > 1 && !title.is_empty() {
+        candidates.retain(|window| window_title(window).as_deref() == Some(title));
+    }
+    if candidates.len() == 1 {
+        Ok(candidates.remove(0))
+    } else {
+        Err(unidentified())
+    }
+}
+
+/// Reads the current capture rectangle in desktop points.
+pub fn rect(window: Window) -> Result<LogicalRect> {
+    Ok(live(window)?.0)
+}
+
+fn application(owner: Process) -> Result<impl std::ops::Deref<Target = NSRunningApplication>> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(owner.pid as i32)
+        .ok_or(Error::WindowNotFound)?;
+    if identity(&app) != Some(owner) {
+        return Err(Error::WindowNotFound);
+    }
+    Ok(app)
+}
+
+/// Unminimizes and raises a window using the Accessibility API when available.
+pub fn activate(window: Window, _allow_input: bool) -> Result<()> {
+    reject_own_window(window.owner.pid)?;
+    live(window)?;
+    let app = application(window.owner)?;
+    if app.isHidden() {
+        app.unhide();
+    }
+    let raised = app.isActive() || app.activateWithOptions(NSApplicationActivationOptions::empty());
+    match element(window) {
+        Ok(element) => {
+            if element.boolean("AXMinimized") == Some(true) {
+                element.set("AXMinimized", &CFBoolean::false_value())?;
+            }
+            element.perform("AXRaise")?;
+            if raised || app.isActive() {
+                Ok(())
+            } else {
+                Err(Error::Platform("application denied activation".into()))
+            }
+        }
+        Err(Error::PermissionDenied(_))
+            if raised
+                && list_windows()?
+                    .iter()
+                    .any(|item| item.id == window.id && item.is_foreground) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Reads geometry and fullscreen state before changing the window.
+pub fn placement(window: Window) -> Result<Placement> {
+    let element = element(window)?;
+    let bounds = element
+        .logical_bounds()
+        .ok_or(Error::Unsupported("window geometry"))?;
+    let mode = if element.boolean("AXFullScreen") == Some(true) {
+        WindowMode::Fullscreen
+    } else {
+        WindowMode::Normal
+    };
+    Ok(Placement {
+        bounds,
+        normal_bounds: None,
+        mode,
+    })
+}
+
+fn fullscreen(element: &Element, enabled: bool) -> Result<()> {
+    if element.boolean("AXFullScreen") == Some(enabled) {
+        return Ok(());
+    }
+    element.set("AXFullScreen", &CFBoolean::from(enabled))?;
+    for _ in 0..20 {
+        if element.boolean("AXFullScreen") == Some(enabled) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    Err(Error::Platform(
+        "window fullscreen transition timed out".into(),
+    ))
+}
+
+/// Leaves fullscreen before resizing and returns the normal geometry.
+pub fn exit_special(window: Window) -> Result<LogicalRect> {
+    let element = element(window)?;
+    if element.boolean("AXFullScreen") == Some(true) {
+        fullscreen(&element, false)?;
+    }
+    element
+        .logical_bounds()
+        .ok_or(Error::Unsupported("window geometry"))
+}
+
+trait WindowFrame {
+    fn can_resize(&self) -> Result<bool>;
+    fn position(&self) -> Option<CGPoint>;
+    fn bounds(&self) -> Option<LogicalRect>;
+    fn set_position(&self, position: CGPoint) -> Result<()>;
+    fn set_size(&self, size: CGSize) -> Result<()>;
+}
+
+impl WindowFrame for Element {
+    fn can_resize(&self) -> Result<bool> {
+        Ok(self.settable("AXSize")? == Some(true))
+    }
+
+    fn position(&self) -> Option<CGPoint> {
+        self.logical_position()
+    }
+
+    fn bounds(&self) -> Option<LogicalRect> {
+        self.logical_bounds()
+    }
+
+    fn set_position(&self, position: CGPoint) -> Result<()> {
+        // SAFETY: AXValue type 1 expects a CGPoint.
+        set_geometry(self, "AXPosition", unsafe {
+            AXValueCreate(1, ptr::from_ref(&position).cast())
+        })
+    }
+
+    fn set_size(&self, size: CGSize) -> Result<()> {
+        // SAFETY: AXValue type 2 expects a CGSize.
+        set_geometry(self, "AXSize", unsafe {
+            AXValueCreate(2, ptr::from_ref(&size).cast())
+        })
+    }
+}
+
+fn set_geometry(element: &Element, name: &str, value: CFTypeRef) -> Result<()> {
+    if value.is_null() {
+        return Err(Error::Unsupported("window geometry"));
+    }
+    // SAFETY: The nonnull value was returned by AXValueCreate and transfers ownership.
+    let value = unsafe { CFType::wrap_under_create_rule(value) };
+    element.set(name, &value)
+}
+
+fn set_bounds(frame: &impl WindowFrame, rect: LogicalRect, resizable: bool) -> Result<()> {
+    let position = CGPoint::new(rect.x, rect.y);
+    // An application can clamp size to the current display and shift the origin while resizing.
+    frame.set_position(position)?;
+    if resizable {
+        frame.set_size(CGSize::new(rect.width, rect.height))?;
+        frame.set_position(position)?;
+    }
+    Ok(())
+}
+
+fn change_bounds(
+    frame: &impl WindowFrame,
+    rect: LogicalRect,
+    require_resizable: bool,
+) -> Result<(LogicalRect, bool)> {
+    let resizable = frame.can_resize()?;
+    if require_resizable && !resizable {
+        return Err(Error::Unsupported("window resizing"));
+    }
+    set_bounds(frame, rect, resizable)?;
+    let actual = frame
+        .bounds()
+        .ok_or(Error::Unsupported("window geometry"))?;
+    Ok((actual, resizable))
+}
+
+/// Attempts to set a window's frame; the application may impose a minimum size.
+pub fn resize(window: Window, rect: LogicalRect) -> Result<LogicalRect> {
+    change_bounds(&element(window)?, rect, true).map(|(actual, _)| actual)
+}
+
+/// Moves a window and resizes it when possible. Returns its actual frame and whether it is resizable.
+pub fn move_and_resize(window: Window, rect: LogicalRect) -> Result<(LogicalRect, bool)> {
+    change_bounds(&element(window)?, rect, false)
+}
+
+fn bounds_match(
+    frame: &impl WindowFrame,
+    rect: LogicalRect,
+    resizable: bool,
+    tolerance: f64,
+) -> bool {
+    let close = |actual: f64, saved: f64| (actual - saved).abs() <= tolerance;
+    let position_matches = |x, y| close(x, rect.x) && close(y, rect.y);
+    if !resizable {
+        return frame
+            .position()
+            .is_some_and(|point| position_matches(point.x, point.y));
+    }
+    frame.bounds().is_some_and(|actual| {
+        position_matches(actual.x, actual.y)
+            && close(actual.width, rect.width)
+            && close(actual.height, rect.height)
+    })
+}
+
+fn restore_bounds(frame: &impl WindowFrame, rect: LogicalRect) -> Result<()> {
+    let resizable = frame.can_resize()?;
+    if bounds_match(frame, rect, resizable, 0.0) {
+        return Ok(());
+    }
+    set_bounds(frame, rect, resizable)?;
+    if bounds_match(frame, rect, resizable, 2.0) {
+        Ok(())
+    } else {
+        Err(Error::Platform(
+            "application did not restore the original frame".into(),
+        ))
+    }
+}
+
+/// Restores the saved frame and fullscreen state.
+pub fn restore(window: Window, saved: Placement) -> Result<()> {
+    let element = element(window)?;
+    if saved.mode == WindowMode::Fullscreen {
+        if let Some(bounds) = saved.normal_bounds {
+            if element.boolean("AXFullScreen") == Some(true) {
+                return Ok(());
+            }
+            restore_bounds(&element, bounds)?;
+        }
+        fullscreen(&element, true)
+    } else {
+        if element.boolean("AXFullScreen") == Some(true) {
+            fullscreen(&element, false)?;
+        }
+        restore_bounds(&element, saved.bounds)
+    }
+}
+
+/// Requests a normal close through the application's window close button.
+pub fn close(window: Window) -> Result<()> {
+    let element = element(window)?;
+    element
+        .attribute("AXCloseButton")?
+        .and_then(Element::from_value)
+        .ok_or(Error::Unsupported("window close button"))?
+        .perform("AXPress")
+}
+
+/// Requests that the app quit through AppKit, including its normal save handling.
+pub fn quit(owner: Process, _windows: &[Window]) -> Result<()> {
+    reject_own_window(owner.pid)?;
+    if application(owner)?.terminate() {
+        Ok(())
+    } else {
+        Err(Error::Platform("application denied termination".into()))
+    }
+}
+
+/// Posts Cmd+N to the resolved application process and checks for a new window.
+pub fn new_window(owner: Process, _window: Option<Window>) -> Result<()> {
+    reject_own_window(owner.pid)?;
+    if permissions().accessibility != PermissionStatus::Granted {
+        return Err(Error::PermissionDenied("macOS accessibility"));
+    }
+    application(owner)?;
+    let app = Element::application(owner.pid)?;
+    let before = app.count("AXWindows")?;
+    post_shortcut(owner, 45, CGEventFlags::CGEventFlagCommand)?;
+    for _ in 0..12 {
+        std::thread::sleep(Duration::from_millis(60));
+        if app.count("AXWindows")? > before {
+            return Ok(());
+        }
+    }
+    Err(Error::Unsupported("new window was not observed"))
+}
+
+/// Sends one app zoom shortcut only while the resolved window is foreground.
+pub fn zoom_step(window: Window, app: ZoomApp, increase: bool) -> Result<()> {
+    let target = element(window)?;
+    let mut flags = CGEventFlags::CGEventFlagCommand;
+    let key = match (app, increase) {
+        (ZoomApp::MacTerminal | ZoomApp::ITerm2, true) => {
+            flags |= CGEventFlags::CGEventFlagShift;
+            24 // Equal key with Shift produces Plus.
+        }
+        (ZoomApp::MacVsCode, true) => 24,
+        (ZoomApp::MacTerminal | ZoomApp::ITerm2 | ZoomApp::MacVsCode, false) => 27,
+        _ => return Err(Error::Unsupported("application zoom")),
+    };
+    if !application(window.owner)?.isActive()
+        || Element::application(window.owner.pid)?.attribute("AXFocusedWindow")? != Some(target.0)
+    {
+        return Err(Error::Platform("workspace window is not foreground".into()));
+    }
+    post_shortcut(window.owner, key, flags)
+}
+
+fn post_shortcut(owner: Process, key: u16, flags: CGEventFlags) -> Result<()> {
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        .map_err(|()| Error::Platform("keyboard event source unavailable".into()))?;
+    let down = CGEvent::new_keyboard_event(source.clone(), key, true);
+    let up = CGEvent::new_keyboard_event(source, key, false);
+    let (Ok(down), Ok(up)) = (down, up) else {
+        return Err(Error::Platform("keyboard event creation failed".into()));
+    };
+    for event in [down, up] {
+        event.set_flags(flags);
+        event.post_to_pid(owner.pid as i32);
+    }
+    Ok(())
+}
+
+/// Enumerates running regular applications using the local workspace.
+pub fn running_apps(_: &[WindowInfo], _: &[InstalledApp]) -> Vec<RunningApp> {
+    NSWorkspace::sharedWorkspace()
+        .runningApplications()
+        .iter()
+        .filter(|app| {
+            app.activationPolicy() == NSApplicationActivationPolicy::Regular
+                && app.processIdentifier() as u32 != std::process::id()
+        })
+        .filter_map(|app| {
+            let url = app.bundleURL()?;
+            // SAFETY: NSURL is toll-free bridged to CFURL and retained for this scope.
+            let url = unsafe { CFURL::wrap_under_get_rule(std::ptr::from_ref(&*url).cast()) };
+            Some(RunningApp {
+                path: url.to_path()?,
+                name: app.localizedName()?.to_string(),
+                process: identity(&app)?,
+                identifier: app.bundleIdentifier().map(|value| value.to_string()),
+            })
+        })
+        .collect()
+}
+
+/// Lists application bundles under the system application library.
+pub fn installed_apps() -> Vec<InstalledApp> {
+    application_paths(&["/Applications".into()], "app", |_| {})
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .filter_map(|path| {
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            let identifier = CFURL::from_path(&path, true)
+                .and_then(CFBundle::new)
+                .and_then(|bundle| {
+                    bundle
+                        .info_dictionary()
+                        .find(CFString::from_static_string("CFBundleIdentifier"))?
+                        .downcast::<CFString>()
+                })
+                .map(|value| value.to_string());
+            Some(InstalledApp {
+                path,
+                name,
+                executable: None,
+                identifier,
+            })
+        })
+        .collect()
+}
+
+/// Opens a locally discovered application bundle using Launch Services.
+pub fn launch(path: &Path) -> Result<()> {
+    let url = CFURL::from_path(path, true).ok_or(Error::InvalidInput("application bundle URL"))?;
+    // SAFETY: CFURL is toll-free bridged to NSURL; the owned URL lives through the call.
+    if NSWorkspace::sharedWorkspace().openURL(unsafe { &*url.as_concrete_TypeRef().cast() }) {
+        Ok(())
+    } else {
+        Err(Error::Platform(
+            "Launch Services rejected the application".into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    const FRAME: LogicalRect = LogicalRect {
+        x: 10.0,
+        y: 20.0,
+        width: 800.0,
+        height: 600.0,
+    };
+
+    #[derive(Debug, PartialEq)]
+    enum FrameCall {
+        CheckSize,
+        ReadPosition,
+        ReadBounds,
+        SetPosition(f64, f64),
+        SetSize(f64, f64),
+    }
+
+    struct FakeFrame {
+        actual: Cell<LogicalRect>,
+        calls: RefCell<Vec<FrameCall>>,
+        resizable: bool,
+        y_offset: f64,
+    }
+
+    impl FakeFrame {
+        fn new(actual: LogicalRect, resizable: bool) -> Self {
+            Self {
+                actual: Cell::new(actual),
+                calls: RefCell::default(),
+                resizable,
+                y_offset: 0.0,
+            }
+        }
+    }
+
+    impl WindowFrame for FakeFrame {
+        fn can_resize(&self) -> Result<bool> {
+            self.calls.borrow_mut().push(FrameCall::CheckSize);
+            Ok(self.resizable)
+        }
+
+        fn position(&self) -> Option<CGPoint> {
+            self.calls.borrow_mut().push(FrameCall::ReadPosition);
+            let actual = self.actual.get();
+            Some(CGPoint::new(actual.x, actual.y))
+        }
+
+        fn bounds(&self) -> Option<LogicalRect> {
+            self.calls.borrow_mut().push(FrameCall::ReadBounds);
+            Some(self.actual.get())
+        }
+
+        fn set_position(&self, position: CGPoint) -> Result<()> {
+            self.calls
+                .borrow_mut()
+                .push(FrameCall::SetPosition(position.x, position.y));
+            self.actual.set(LogicalRect {
+                x: position.x,
+                y: position.y + self.y_offset,
+                ..self.actual.get()
+            });
+            Ok(())
+        }
+
+        fn set_size(&self, size: CGSize) -> Result<()> {
+            assert!(self.resizable);
+            self.calls
+                .borrow_mut()
+                .push(FrameCall::SetSize(size.width, size.height));
+            let actual = self.actual.get();
+            self.actual.set(LogicalRect {
+                y: actual.y + 4.0,
+                width: size.width,
+                height: size.height.min(1060.0 - actual.y),
+                ..actual
+            });
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn own_window_is_rejected_before_native_lookup() {
+        let owner = Process {
+            pid: std::process::id(),
+            started: 0,
+        };
+        let window = Window {
+            id: WindowId(u64::MAX),
+            owner,
+        };
+        let saved = Placement {
+            bounds: FRAME,
+            normal_bounds: None,
+            mode: WindowMode::Normal,
+        };
+        for (action, result) in [
+            ("AX application", Element::application(owner.pid).map(drop)),
+            ("activation", activate(window, true)),
+            ("placement", placement(window).map(drop)),
+            ("leave fullscreen", exit_special(window).map(drop)),
+            ("resize", resize(window, FRAME).map(drop)),
+            ("move", move_and_resize(window, FRAME).map(drop)),
+            ("restore", restore(window, saved)),
+            ("close", close(window)),
+            ("zoom", zoom_step(window, ZoomApp::MacTerminal, true)),
+            ("new window", new_window(owner, Some(window))),
+            ("quit", quit(owner, &[window])),
+        ] {
+            assert!(
+                matches!(result, Err(Error::Unsupported("own window"))),
+                "{action}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_positions_before_and_after_sizing() {
+        use FrameCall::*;
+
+        let saved = LogicalRect {
+            x: 0.0,
+            y: 67.0,
+            width: 1728.0,
+            height: 988.0,
+        };
+        let frame = FakeFrame::new(
+            LogicalRect {
+                y: 207.0,
+                height: 853.0,
+                ..saved
+            },
+            true,
+        );
+
+        restore_bounds(&frame, saved).unwrap();
+
+        assert_eq!(frame.actual.get(), saved);
+        assert_eq!(
+            *frame.calls.borrow(),
+            [
+                CheckSize,
+                ReadBounds,
+                SetPosition(0.0, 67.0),
+                SetSize(1728.0, 988.0),
+                SetPosition(0.0, 67.0),
+                ReadBounds
+            ]
+        );
+    }
+
+    #[test]
+    fn move_positions_before_and_after_sizing() {
+        use FrameCall::*;
+
+        let frame = FakeFrame::new(FRAME, true);
+        let target = LogicalRect {
+            x: 1904.0,
+            y: 40.0,
+            width: 900.0,
+            height: 700.0,
+        };
+
+        assert_eq!(
+            change_bounds(&frame, target, false).unwrap(),
+            (target, true)
+        );
+        assert_eq!(
+            *frame.calls.borrow(),
+            [
+                CheckSize,
+                SetPosition(1904.0, 40.0),
+                SetSize(900.0, 700.0),
+                SetPosition(1904.0, 40.0),
+                ReadBounds
+            ]
+        );
+    }
+
+    #[test]
+    fn fixed_size_window_moves_and_restores_by_position_only() {
+        use FrameCall::*;
+
+        let original = LogicalRect {
+            x: 0.0,
+            y: 213.0,
+            ..FRAME
+        };
+        let frame = FakeFrame::new(original, false);
+        let target = LogicalRect {
+            x: 1904.0,
+            y: 40.0,
+            width: 500.0,
+            height: 500.0,
+        };
+        let moved = LogicalRect {
+            x: target.x,
+            y: target.y,
+            ..original
+        };
+
+        assert_eq!(
+            change_bounds(&frame, target, false).unwrap(),
+            (moved, false)
+        );
+        assert_eq!(
+            *frame.calls.borrow(),
+            [CheckSize, SetPosition(1904.0, 40.0), ReadBounds]
+        );
+        frame.calls.borrow_mut().clear();
+
+        let saved = LogicalRect {
+            height: 700.0,
+            ..original
+        };
+        restore_bounds(&frame, saved).unwrap();
+
+        assert_eq!(frame.actual.get(), original);
+        assert_eq!(
+            *frame.calls.borrow(),
+            [
+                CheckSize,
+                ReadPosition,
+                SetPosition(0.0, 213.0),
+                ReadPosition
+            ]
+        );
+    }
+
+    #[test]
+    fn restore_verifies_the_actual_frame_with_two_point_tolerance() {
+        let saved = LogicalRect {
+            y: FRAME.y + 10.0,
+            ..FRAME
+        };
+        for resizable in [true, false] {
+            let mut frame = FakeFrame::new(FRAME, resizable);
+            frame.y_offset = 2.0;
+            restore_bounds(&frame, saved).unwrap();
+            frame.y_offset = 2.25;
+            assert!(matches!(
+                restore_bounds(&frame, saved),
+                Err(Error::Platform(_))
+            ));
+        }
+
+        let frame = FakeFrame::new(FRAME, true);
+        let too_tall = LogicalRect {
+            height: 1033.0,
+            ..saved
+        };
+        assert!(matches!(
+            restore_bounds(&frame, too_tall),
+            Err(Error::Platform(_))
+        ));
+    }
+
+    #[test]
+    fn identical_untitled_windows_are_selected_by_id() {
+        let windows = vec![41, 42];
+        assert_eq!(
+            select_window(
+                windows,
+                WindowId(42),
+                FRAME,
+                "",
+                Some(|id: &u32| Ok(*id)),
+                |_| Some(FRAME),
+                |_| None,
+            )
+            .unwrap(),
+            42
+        );
+    }
+
+    #[test]
+    fn missing_id_lookup_uses_the_frame_and_title() {
+        let windows = vec![
+            (FRAME, "Other"),
+            (LogicalRect { x: 11.0, ..FRAME }, "Target"),
+            (LogicalRect { x: 12.0, ..FRAME }, "Target"),
+        ];
+        assert_eq!(
+            select_window(
+                windows,
+                WindowId(42),
+                FRAME,
+                "Target",
+                None::<fn(&(LogicalRect, &str)) -> Result<window::CGWindowID>>,
+                |window| Some(window.0),
+                |window| Some(window.1.to_owned()),
+            )
+            .unwrap()
+            .0
+            .x,
+            11.0
+        );
+    }
+
+    #[test]
+    fn an_id_lookup_with_no_match_does_not_guess_from_the_frame() {
+        let result = select_window(
+            vec![41],
+            WindowId(42),
+            FRAME,
+            "",
+            Some(|id: &u32| Ok(*id)),
+            |_| Some(FRAME),
+            |_| None,
+        );
+        assert!(matches!(result, Err(Error::Unavailable(_))));
+    }
+}

@@ -1,0 +1,28 @@
+//! Physical key mappings and desktop input injection.
+//!
+//! Disable default features to use only the dependency-free mapping tables,
+//! including on WebAssembly. Native injection supports macOS, Windows, Linux X11
+//! and an application-owned Android accessibility service.
+
+#[cfg(all(feature = "native", any(target_os = "android", test)))]
+pub mod android;
+pub mod mapping;
+
+pub use mapping::HidUsage;
+
+#[cfg(feature = "native")]
+mod native;
+#[cfg(feature = "native")]
+pub use native::*;
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+mod linux;
+#[cfg(all(feature = "native", target_os = "macos"))]
+mod macos;
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub use macos::input_source as macos_input_source;
+#[cfg(all(feature = "native", target_os = "windows"))]
+mod windows;
+
+#[cfg(all(feature = "native", target_os = "windows"))]
+pub use windows::{InputBlock, InputDesktopGuard, block_local_input, switch_to_input_desktop};

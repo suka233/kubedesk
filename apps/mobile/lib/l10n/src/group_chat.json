@@ -1,0 +1,41 @@
+{
+  "chatGroupTitleName": {"en": "Group chat", "zh": "群聊", "desc": "Title of the chat sheet while several people are connected to the computer."},
+  "chatGroupTitleCount": {
+    "en": "{count} people",
+    "zh": "{count} 人",
+    "desc": "Number of people in the group chat, shown after the title.",
+    "placeholders": {"count": "int"}
+  },
+  "chatGroupTitle": {
+    "en": "Group chat, {count} people",
+    "zh": "群聊，{count} 人",
+    "desc": "Spoken form of the group chat title.",
+    "placeholders": {"count": "int"}
+  },
+  "chatGroupBeforeJoin": {
+    "en": "Messages from before you joined are not shown",
+    "zh": "你加入之前的消息不会显示"
+  },
+  "chatGroupEmptyBody": {
+    "en": "Messages here go to everyone connected to this computer",
+    "zh": "这里的消息会发给所有连着这台电脑的人"
+  },
+  "chatTagLocal": {"en": "This computer", "zh": "本机", "desc": "Marks messages written by the person at the computer."},
+  "chatTagAgent": {"en": "Agent", "zh": "智能体", "desc": "Marks messages written by an agent."},
+  "chatRateLimited": {
+    "en": "Sending too fast. Try again in a moment.",
+    "zh": "发送太快了，请稍后再发"
+  },
+  "chatUnreadCount": {
+    "en": "{count, plural, =1{1 unread message} other{{count} unread messages}}",
+    "zh": "{count} 条未读消息",
+    "placeholders": {"count": "int"}
+  },
+  "chatPreviewReading": {
+    "en": "{name}: {text}",
+    "zh": "{name}：{text}",
+    "desc": "Spoken form of the preview of a new message.",
+    "placeholders": {"name": "String", "text": "String"}
+  },
+  "chatPreviewOpenHint": {"en": "Open the chat", "zh": "打开聊天"}
+}

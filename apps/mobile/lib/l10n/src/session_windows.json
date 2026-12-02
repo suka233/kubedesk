@@ -1,0 +1,90 @@
+{
+  "winSessionConsole": {"en": "Console", "zh": "控制台"},
+  "winSessionRdp": {"en": "Remote Desktop", "zh": "远程桌面"},
+  "winSessionConsoleLogin": {"en": "Console (login screen)", "zh": "控制台（登录界面）"},
+  "winSessionLabel": {
+    "en": "{kind} · {user}",
+    "zh": "{kind} · {user}",
+    "placeholders": {"kind": "String", "user": "String"}
+  },
+  "winSessionDisconnectedShort": {"en": "disconnected", "zh": "已断开"},
+  "winSessionPickerTitle": {"en": "Choose a Windows session", "zh": "选择 Windows 会话"},
+  "winSessionPickerSwitchTitle": {"en": "Switch Windows session", "zh": "切换 Windows 会话"},
+  "winSessionPickerIntro": {
+    "en": "{name} has more than one Windows session. Choose the one you want to see and control.",
+    "zh": "{name} 上有不止一个 Windows 会话，选择你要查看和控制的那一个。",
+    "placeholders": {"name": "String"}
+  },
+  "winSessionPickerSwitchIntro": {
+    "en": "Choose another Windows session on {name}. The picture, keyboard, files and clipboard then belong to that session.",
+    "zh": "选择 {name} 上的另一个 Windows 会话。画面、键盘、文件和剪贴板都会改为那个会话的。",
+    "placeholders": {"name": "String"}
+  },
+  "winSessionStatusActive": {"en": "Active", "zh": "活动中"},
+  "winSessionStatusDisconnected": {"en": "Disconnected", "zh": "已断开"},
+  "winSessionLoggedOn": {
+    "en": "Signed in {time}",
+    "zh": "登录于 {time}",
+    "placeholders": {"time": "String"}
+  },
+  "winSessionNobody": {"en": "Nobody is signed in", "zh": "还没有人登录"},
+  "winSessionDisconnectedWhy": {
+    "en": "Disconnected, so there is no picture. It can be chosen again once the person reconnects.",
+    "zh": "已断开，没有画面可以显示。对方重新连接后可以再选。"
+  },
+  "winSessionCurrent": {"en": "Current", "zh": "当前"},
+  "winSessionErrDisconnected": {
+    "en": "That session just disconnected.",
+    "zh": "这个会话刚刚断开了。"
+  },
+  "winSessionErrStale": {
+    "en": "The list has changed. Choose again.",
+    "zh": "会话列表刚刚变了，请重新选择。"
+  },
+  "winSessionErrRejected": {
+    "en": "The other side did not allow switching to that session.",
+    "zh": "对方没有允许切换到这个会话。"
+  },
+  "winSessionErrBusy": {
+    "en": "A switch is already in progress. Try again in a moment.",
+    "zh": "正在切换中，请稍后再试。"
+  },
+  "winSessionErrUnavailable": {
+    "en": "That session cannot be used right now.",
+    "zh": "暂时无法使用这个会话。"
+  },
+  "winSessionErrOther": {"en": "Switching did not work.", "zh": "没能切换。"},
+  "winSessionMenuEntry": {"en": "Switch Windows session", "zh": "切换 Windows 会话"},
+  "winSessionMenuEntryHint": {
+    "en": "Choose another sign-in on the other computer.",
+    "zh": "选择对方电脑上的另一个登录会话。"
+  },
+  "winSessionNoticeDisconnected": {
+    "en": "The other side's remote desktop disconnected. The picture is paused.",
+    "zh": "对方的远程桌面已断开，画面暂停。"
+  },
+  "winSessionNoticeDisconnectedHint": {
+    "en": "It carries on by itself when they reconnect.",
+    "zh": "对方重新连接后会自动继续。"
+  },
+  "winSessionNoticePreparing": {
+    "en": "Getting that session's desktop ready…",
+    "zh": "正在准备这个会话的桌面…"
+  },
+  "sessionEndedWindowsSession": {
+    "en": "The Windows session you chose has ended.",
+    "zh": "你选择的 Windows 会话已经结束。"
+  },
+  "sessionEndedWindowsSessionHint": {
+    "en": "The person signed out there, or the session was replaced by another sign-in. Connect again to choose a session.",
+    "zh": "对方在那个会话里注销了，或者会话被别的登录替换了。重新连接后可以再选一个会话。"
+  },
+  "winSessionWhyVoiceRdp": {
+    "en": "Voice calls do not work in a Remote Desktop session. Switch to the console session to use them.",
+    "zh": "远程桌面会话里暂不支持语音通话。切换到控制台会话后可以使用。"
+  },
+  "winSessionWhyVoiceLogin": {
+    "en": "The console is at the sign-in screen. Voice calls work once somebody has signed in.",
+    "zh": "控制台停在登录界面，有人登录后才能语音通话。"
+  }
+}

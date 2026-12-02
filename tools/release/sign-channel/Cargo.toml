@@ -1,0 +1,17 @@
+[package]
+name = "sign-channel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+kd-core.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

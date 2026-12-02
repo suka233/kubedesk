@@ -1,0 +1,70 @@
+import 'client.dart';
+import 'models.dart';
+
+/// State of the authenticated update workflow.
+enum UpdatePhase { disabled, idle, checking, available, downloading, ready, installing, failed }
+
+/// Immutable UI snapshot; release text comes only from verified channel bytes.
+class UpdateStatus {
+  const UpdateStatus({required this.phase, this.version = '', this.notes = '', this.error = ''});
+  final UpdatePhase phase;
+  final String version;
+  final String notes;
+  final String error;
+  bool get busy =>
+      const {UpdatePhase.checking, UpdatePhase.downloading, UpdatePhase.installing}.contains(phase);
+}
+
+/// The login item's actual registration state and local host identity.
+class HostServiceStatus {
+  const HostServiceStatus({
+    this.registration = 'notRegistered',
+    this.enabled = false,
+    this.hasPassword = false,
+    this.deviceId = '',
+    this.sessions = 0,
+    this.error = '',
+  });
+  final String registration;
+  final bool enabled;
+  final bool hasPassword;
+  final String deviceId;
+  final int sessions;
+  final String error;
+}
+
+/// Optional desktop-only API, independent of viewer and file-channel contracts.
+abstract interface class DesktopMaintenance {
+  String get productName;
+  String get applicationId;
+  String get version;
+  bool get hostServiceSupported;
+  UpdateStatus get currentUpdate;
+  Stream<UpdateStatus> get updates;
+  Future<void> checkForUpdates();
+  Future<void> downloadUpdate();
+
+  /// Refuses active sessions, hands off to the installer and exits the desktop app.
+  Future<void> installUpdate();
+  Future<HostServiceStatus> hostServiceStatus();
+  Future<void> setHostServicePassword(String password);
+  Future<void> setHostServiceEnabled(bool enabled);
+  Future<void> uninstallHostService();
+  Future<void> openLoginSettings();
+  Future<SystemPermissionStatus> helperPermissions();
+  Future<void> openHelperSettings(SystemPermission permission);
+}
+
+/// Implemented by native desktop clients; mobile and mock clients remain compatible.
+abstract interface class DesktopMaintenanceClient {
+  DesktopMaintenance? get maintenance;
+}
+
+extension ClientMaintenance on KubeDeskClient {
+  DesktopMaintenance? get desktopMaintenance {
+    final client = this;
+    return client is DesktopMaintenanceClient
+        ? (client as DesktopMaintenanceClient).maintenance
+        : null;
+  }
+}

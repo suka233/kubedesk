@@ -1,0 +1,22 @@
+{
+  "name": "@kubedesk/web-viewer",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "pnpm --filter @kubedesk/web-sdk build:wasm && tsc --project tsconfig.json && vite build",
+    "lint": "biome check src index.html vite.config.ts package.json tsconfig.json e2e.mjs",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@kubedesk/web-sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2",
+    "vite": "8.3.8"
+  }
+}

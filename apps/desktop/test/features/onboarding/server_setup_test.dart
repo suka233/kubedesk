@@ -1,0 +1,190 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kubedesk_desktop/features/onboarding/server_setup.dart';
+
+import '_harness.dart';
+
+Future<void> _pumpPanel(
+  WidgetTester tester,
+  TestEnv env, {
+  String initial = '',
+  List<String>? trusted,
+  List<ServerSetupPhase>? phases,
+  Brightness brightness = Brightness.light,
+  Locale locale = const Locale('en'),
+}) async {
+  setTestSize(tester, const Size(700, 900));
+  await tester.pumpWidget(
+    harness(
+      SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ServerSetupPanel(
+          initialAddress: initial,
+          onTrusted: (a) => trusted?.add(a),
+          onPhaseChanged: (p) => phases?.add(p),
+        ),
+      ),
+      brightness: brightness,
+      locale: locale,
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _check(WidgetTester tester, String address) async {
+  await tester.enterText(find.byType(TextField), address);
+  await tester.pump();
+  await tester.tap(find.text('Check server'));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('the check button is disabled until an address is typed', (tester) async {
+    final env = await TestEnv.create();
+    await _pumpPanel(tester, env);
+    FilledButton button() => tester.widget(find.byType(FilledButton));
+    expect(button().onPressed, isNull);
+    await tester.enterText(find.byType(TextField), '   ');
+    await tester.pump();
+    expect(button().onPressed, isNull);
+    await tester.enterText(find.byType(TextField), 'example.com');
+    await tester.pump();
+    expect(button().onPressed, isNotNull);
+  });
+
+  testWidgets('trusting an https server stores its address in the settings', (tester) async {
+    final env = await TestEnv.create();
+    final trusted = <String>[];
+    final phases = <ServerSetupPhase>[];
+    await _pumpPanel(tester, env, trusted: trusted, phases: phases);
+    await _check(tester, '  Example.com  ');
+
+    expect(find.text('https://example.com'), findsWidgets);
+    expect(find.textContaining('Compare this fingerprint'), findsOneWidget);
+    expect(find.text('Trust and continue'), findsOneWidget);
+    // No http warning for an https address.
+    expect(find.text('This address uses plain http'), findsNothing);
+    expect(phases, [ServerSetupPhase.verify]);
+
+    await tester.tap(find.text('Trust and continue'));
+    await tester.pumpAndSettle();
+
+    expect(trusted, ['https://example.com']);
+    expect((await env.client.loadSettings()).serverAddress, 'https://example.com');
+    expect(env.settings.value.serverAddress, 'https://example.com');
+  });
+
+  testWidgets('an http server needs the fingerprint confirmation first', (tester) async {
+    final env = await TestEnv.create();
+    final trusted = <String>[];
+    await _pumpPanel(tester, env, trusted: trusted);
+    await _check(tester, 'http://192.0.2.10');
+
+    expect(find.text('This address uses plain http'), findsOneWidget);
+    FilledButton trustButton() =>
+        tester.widget(find.widgetWithText(FilledButton, 'Trust and continue'));
+    expect(trustButton().onPressed, isNull);
+
+    await tester.tap(find.byKey(const ValueKey('http-confirm')));
+    await tester.pump();
+    expect(trustButton().onPressed, isNotNull);
+
+    await tester.tap(find.text('Trust and continue'));
+    await tester.pumpAndSettle();
+    expect(trusted, ['http://192.0.2.10']);
+    expect(env.settings.value.serverAddress, 'http://192.0.2.10');
+  });
+
+  testWidgets('an already trusted server just continues', (tester) async {
+    final env = await TestEnv.create();
+    final probe = await env.client.probeServer('example.com');
+    await env.client.trustServer(probe.address, probe.fingerprint);
+    final trusted = <String>[];
+    await _pumpPanel(tester, env, trusted: trusted);
+    await _check(tester, 'example.com');
+
+    expect(find.textContaining('already trusted'), findsOneWidget);
+    expect(find.text('Trust and continue'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pumpAndSettle();
+    expect(trusted, ['https://example.com']);
+  });
+
+  testWidgets('a network error explains what to do and offers a retry', (tester) async {
+    final env = await TestEnv.create();
+    final trusted = <String>[];
+    await _pumpPanel(tester, env, trusted: trusted);
+    await _check(tester, 'unreachable.example.com');
+
+    expect(find.text('Cannot reach the server'), findsOneWidget);
+    expect(find.textContaining('http://'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(trusted, isEmpty);
+    // Still on the address view with the text kept.
+    expect(find.text('Check server'), findsOneWidget);
+    expect(find.text('unreachable.example.com'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'example.com');
+    await tester.pump();
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Trust and continue'), findsOneWidget);
+  });
+
+  testWidgets('a pinned-key mismatch blocks continuing', (tester) async {
+    final env = await TestEnv.create();
+    final trusted = <String>[];
+    await _pumpPanel(tester, env, trusted: trusted);
+    await _check(tester, 'badkey.example.com');
+
+    expect(find.text('The server key does not match'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+    expect(find.text('Trust and continue'), findsNothing);
+    expect(trusted, isEmpty);
+    expect(env.settings.value.serverAddress, isEmpty);
+  });
+
+  testWidgets('Enter in the address field checks the server', (tester) async {
+    final env = await TestEnv.create();
+    await _pumpPanel(tester, env);
+    await tester.enterText(find.byType(TextField), 'example.com');
+    await tester.testTextInput.receiveAction(TextInputAction.go);
+    await tester.pumpAndSettle();
+    expect(find.text('Trust and continue'), findsOneWidget);
+  });
+
+  testWidgets('Back returns to the address and keeps what was typed', (tester) async {
+    final env = await TestEnv.create();
+    final phases = <ServerSetupPhase>[];
+    await _pumpPanel(tester, env, phases: phases);
+    await _check(tester, 'example.com');
+    await tester.tap(find.text('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Check server'), findsOneWidget);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'example.com');
+    expect(phases, [ServerSetupPhase.verify, ServerSetupPhase.address]);
+  });
+
+  testWidgets('the initial address is prefilled', (tester) async {
+    final env = await TestEnv.create();
+    await _pumpPanel(tester, env, initial: 'prefilled.example.com');
+    expect(find.text('prefilled.example.com'), findsOneWidget);
+  });
+
+  testWidgets('renders the verify view in dark mode and Chinese without overflow', (tester) async {
+    final env = await TestEnv.create();
+    await _pumpPanel(
+      tester,
+      env,
+      brightness: Brightness.dark,
+      locale: const Locale('zh'),
+    );
+    await tester.enterText(find.byType(TextField), 'http://192.0.2.10');
+    await tester.pump();
+    await tester.tap(find.text('检查服务器'));
+    await tester.pumpAndSettle();
+    expect(find.text('此地址使用的是明文 http'), findsOneWidget);
+    expect(find.text('信任并继续'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}

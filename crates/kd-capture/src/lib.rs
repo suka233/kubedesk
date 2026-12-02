@@ -1,0 +1,421 @@
+//! Screen and cursor capture with a bounded, latest-frame stream.
+
+#[cfg(all(feature = "native", any(target_os = "android", test)))]
+pub mod android;
+#[cfg(feature = "camera")]
+pub mod camera;
+mod channel;
+#[cfg(any(all(feature = "native", target_os = "windows"), test))]
+mod cursor;
+mod frame;
+mod geometry;
+#[cfg(all(feature = "native", target_os = "linux"))]
+mod linux;
+#[cfg(any(all(feature = "native", target_os = "windows"), test))]
+mod rotation;
+
+#[cfg(all(feature = "native", target_os = "macos"))]
+mod macos;
+#[cfg(all(feature = "native", target_os = "windows"))]
+pub mod windows;
+#[cfg(any(test, all(feature = "native", target_os = "windows")))]
+mod worker;
+
+pub use channel::{FrameReceiver, FrameSender, frame_channel};
+pub use frame::{Frame, PixelFormat};
+pub use geometry::{LogicalPoint, MoveRect, Point, Rect, merge_dirty_rects, move_rects_to_dirty};
+
+use bytes::Bytes;
+
+/// Errors at the operating-system or caller-input boundary.
+#[derive(Debug, thiserror::Error)]
+pub enum CaptureError {
+    /// The current build has no backend for this platform.
+    #[error("screen capture is unsupported on this platform or disabled in this build")]
+    Unsupported,
+    /// Screen recording has not been authorized.
+    #[error("screen recording permission has not been granted")]
+    PermissionDenied,
+    /// The display was removed or its identifier is unknown.
+    #[error("display not found: {0}")]
+    DisplayNotFound(String),
+    /// The window has closed or is unavailable to the capture framework.
+    #[error("window no longer exists or is not capturable")]
+    WindowNotFound,
+    /// An option or pixel layout is invalid.
+    #[error("invalid capture input: {0}")]
+    InvalidInput(String),
+    /// A platform API failed.
+    #[error("capture platform error: {0}")]
+    Platform(String),
+    /// An operating-system callback did not complete in time.
+    #[error("capture operation timed out: {0}")]
+    Timeout(&'static str),
+    /// All slots for this kind of virtual display are in use.
+    #[error("virtual display limit reached")]
+    VirtualDisplayLimit,
+}
+
+/// A capture operation result.
+pub type Result<T> = std::result::Result<T, CaptureError>;
+
+/// A display's current geometry. Enumeration refreshes this information each time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayInfo {
+    /// Hardware UUID or monitor device path; independent of enumeration order.
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Capture width in physical pixels.
+    pub width: u32,
+    /// Capture height in physical pixels.
+    pub height: u32,
+    /// Physical pixels per logical point on this display.
+    pub scale_factor: f64,
+    /// Virtual-desktop origin in the display's physical-pixel coordinate space.
+    /// On mixed-scale desktops, use the conversion methods rather than subtracting
+    /// origins belonging to different displays.
+    pub position_pixels: Point,
+    /// Virtual-desktop origin in logical points, with a top-left origin.
+    pub position_points: LogicalPoint,
+    /// Whether this is the primary display.
+    pub is_primary: bool,
+    /// Whether this is a remote session's virtual display.
+    pub is_virtual: bool,
+}
+
+impl DisplayInfo {
+    /// Tests a physical desktop pixel against this display's bounds.
+    pub fn contains_pixel(&self, point: Point) -> bool {
+        let x = i64::from(point.x) - i64::from(self.position_pixels.x);
+        let y = i64::from(point.y) - i64::from(self.position_pixels.y);
+        (0..i64::from(self.width)).contains(&x) && (0..i64::from(self.height)).contains(&y)
+    }
+
+    /// Converts a display-local physical pixel position to desktop logical points.
+    pub fn local_pixel_to_point(&self, point: Point) -> LogicalPoint {
+        LogicalPoint {
+            x: self.position_points.x + f64::from(point.x) / self.scale_factor,
+            y: self.position_points.y + f64::from(point.y) / self.scale_factor,
+        }
+    }
+
+    /// Converts desktop logical points to display-local physical pixels.
+    pub fn point_to_local_pixel(&self, point: LogicalPoint) -> Point {
+        Point {
+            x: ((point.x - self.position_points.x) * self.scale_factor).round() as i32,
+            y: ((point.y - self.position_points.y) * self.scale_factor).round() as i32,
+        }
+    }
+}
+
+/// Options for one display stream. Windows produces BGRA regardless of preference.
+#[derive(Clone, Copy, Debug)]
+pub struct CaptureOptions {
+    /// Maximum requested frames per second. Must be nonzero and fit in an i32.
+    pub target_fps: u32,
+    /// Composite the cursor into the captured pixels. Defaults to false.
+    /// DXGI drivers that already bake a pointer into the desktop surface cannot
+    /// have that pointer removed through Desktop Duplication.
+    pub show_cursor: bool,
+    /// Preferred output format; inspect each frame for the actual format.
+    pub preferred_format: PixelFormat,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            target_fps: 30,
+            show_cursor: false,
+            preferred_format: PixelFormat::Bgra,
+        }
+    }
+}
+
+impl CaptureOptions {
+    /// Checks options supplied by the caller.
+    pub fn validate(self) -> Result<()> {
+        if self.target_fps == 0 || self.target_fps > i32::MAX as u32 {
+            return Err(CaptureError::InvalidInput(
+                "target_fps must be in 1..=i32::MAX".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Constructs a capturer on a worker, without moving the calling thread's resources.
+pub type DisplayCaptureFactory = Box<dyn FnOnce() -> Box<dyn Capturer> + Send>;
+
+/// One active display stream per capturer. Dropping the capturer stops capture.
+pub trait Capturer {
+    /// Enumerates currently attached displays without retaining an old snapshot.
+    fn displays(&self) -> Result<Vec<DisplayInfo>>;
+    /// Creates another capturer for a different display on the same desktop.
+    fn independent_display_capturer(&self) -> Option<Box<dyn Capturer>> {
+        None
+    }
+    /// Creates an owned display source for the same desktop on a worker.
+    fn display_capture_factory(&self) -> Option<DisplayCaptureFactory> {
+        None
+    }
+    /// Starts capture, replacing an existing stream. Startup may block on the OS.
+    fn start(&mut self, display_id: &str, options: CaptureOptions) -> Result<FrameReceiver>;
+    /// Captures a single window supplied by the host desktop backend.
+    fn start_window(
+        &mut self,
+        _window: WindowTarget,
+        _options: CaptureOptions,
+    ) -> Result<FrameReceiver> {
+        Err(CaptureError::Unsupported)
+    }
+    /// Captures the workspace display with only its selected window included.
+    fn start_virtual_workspace(
+        &mut self,
+        _display: u32,
+        _window: WindowTarget,
+        _options: CaptureOptions,
+    ) -> Result<FrameReceiver> {
+        Err(CaptureError::Unsupported)
+    }
+    /// Stops capture and closes the frame stream; safe to call more than once.
+    fn stop(&mut self) -> Result<()>;
+}
+
+/// Native window number and expected owner. Capture must verify the owner
+/// before binding a filter to a window that may have been closed since discovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowTarget {
+    pub id: u64,
+    pub owner_pid: u32,
+}
+
+/// Progress of a synchronous Windows Graphics Capture diagnostic.
+#[cfg(all(feature = "native", target_os = "windows"))]
+#[derive(Clone, Copy, Debug)]
+pub enum WindowCaptureProgress {
+    /// A platform step is about to start.
+    Started { step: &'static str },
+    /// A platform step returned.
+    Finished {
+        step: &'static str,
+        elapsed: std::time::Duration,
+        success: bool,
+    },
+}
+
+#[cfg(all(feature = "native", target_os = "windows"))]
+pub use windows::windows_first_window_frame;
+
+/// Whether the native single-window capture API is available.
+pub fn window_capture_supported() -> bool {
+    #[cfg(all(feature = "native", target_os = "macos"))]
+    return true;
+    #[cfg(all(feature = "native", target_os = "windows"))]
+    return windows::window_capture_supported();
+    #[cfg(not(all(feature = "native", any(target_os = "macos", target_os = "windows"))))]
+    false
+}
+
+/// Usable display rectangles in Quartz points, excluding the Dock and menu bar.
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub fn macos_work_areas() -> Result<Vec<Rect>> {
+    macos::work_areas()
+}
+
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub use macos::virtual_display::{DisplayArrangement, VirtualDisplay};
+
+#[cfg(all(target_os = "macos", feature = "native"))]
+pub use macos::annotation_filter::{AnnotationWindow, reserve_annotation_window};
+
+/// Tests availability of the macOS workspace display runtime.
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub fn macos_virtual_display_supported() -> bool {
+    macos::virtual_display::supported()
+}
+
+/// Whether the default capture backend supports independent streams for different displays.
+pub fn native_multi_display_supported() -> bool {
+    cfg!(all(
+        feature = "native",
+        any(target_os = "macos", target_os = "windows")
+    ))
+}
+
+/// Current physical display geometry in Quartz desktop points.
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub fn macos_physical_bounds() -> Result<Vec<(u32, Rect)>> {
+    macos::virtual_display::physical_bounds()
+}
+
+/// Lists on-screen Quartz windows and their owners without querying display modes.
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub fn macos_visible_windows() -> Result<Vec<WindowTarget>> {
+    macos::visible_windows()
+}
+
+/// Runs a synchronous desktop operation on its worker, with an autorelease
+/// pool on macOS for the native objects created during the call.
+pub fn with_platform_context<T>(work: impl FnOnce() -> T) -> T {
+    #[cfg(all(feature = "native", target_os = "macos"))]
+    return objc2::rc::autoreleasepool(|_| work());
+    #[cfg(not(all(feature = "native", target_os = "macos")))]
+    work()
+}
+
+/// Renders the local application's icon as 32×32 straight-alpha RGBA pixels.
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub fn macos_application_icon(path: &std::path::Path) -> Option<Vec<u8>> {
+    macos::application_icon(path)
+}
+
+/// A straight-alpha RGBA cursor bitmap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorShape {
+    /// Content-derived identifier; unchanged when the pixels and hotspot match.
+    pub id: u64,
+    /// Physical bitmap width.
+    pub width: u32,
+    /// Physical bitmap height.
+    pub height: u32,
+    /// Hotspot in physical bitmap pixels.
+    pub hotspot: Point,
+    /// Tightly packed RGBA bytes, top to bottom.
+    pub rgba: Bytes,
+    /// Optional one-byte-per-pixel mask. At marked pixels, XOR the destination RGB
+    /// with the RGB bytes in `rgba` instead of alpha blending. This preserves
+    /// classic monochrome inversion and masked color cursors exactly.
+    pub xor_mask: Option<Bytes>,
+}
+
+impl CursorShape {
+    /// Builds an RGBA shape and derives an identifier from its pixels and hotspot.
+    pub fn new(width: u32, height: u32, hotspot: Point, rgba: Bytes) -> Self {
+        Self::with_xor(width, height, hotspot, rgba, None)
+    }
+
+    pub(crate) fn with_xor(
+        width: u32,
+        height: u32,
+        hotspot: Point,
+        rgba: Bytes,
+        xor_mask: Option<Bytes>,
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (width, height, hotspot, &rgba, &xor_mask).hash(&mut hash);
+        Self {
+            id: hash.finish(),
+            width,
+            height,
+            hotspot,
+            rgba,
+            xor_mask,
+        }
+    }
+}
+
+/// A cursor snapshot. Position identifies the hotspot rather than the image corner.
+#[derive(Clone, Debug)]
+pub struct CursorState {
+    /// The latest known cursor shape, even while hidden.
+    pub shape: CursorShape,
+    /// Desktop physical-pixel position in the containing display's coordinate space.
+    pub position_pixels: Point,
+    /// Desktop position in logical points, with a top-left origin.
+    pub position_points: LogicalPoint,
+    /// Display containing the hotspot, when one can be identified.
+    pub display_id: Option<String>,
+    /// Whether the cursor is currently visible.
+    pub visible: bool,
+}
+
+/// Polls the current system cursor. macOS polling must run on the main thread.
+pub trait CursorSource {
+    /// Returns the current shape, hotspot, position and visibility.
+    fn poll(&mut self) -> Result<CursorState>;
+}
+
+/// Public APIs cannot distinguish a never-requested macOS grant from a denial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionStatus {
+    /// Screen capture is authorized.
+    Granted,
+    /// Screen capture is not currently authorized.
+    Denied,
+}
+
+/// Creates the native display capturer.
+pub fn default_capturer() -> Result<Box<dyn Capturer>> {
+    #[cfg(all(feature = "native", target_os = "android"))]
+    return Ok(Box::new(android::AndroidCapturer::default()));
+    #[cfg(all(feature = "native", target_os = "macos"))]
+    return Ok(Box::new(macos::MacCapturer::default()));
+    #[cfg(all(feature = "native", target_os = "windows"))]
+    return Ok(Box::new(windows::WindowsCapturer::default()));
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    return Ok(Box::new(linux::X11Capturer::default()));
+    #[cfg(not(all(
+        feature = "native",
+        any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "android"
+        )
+    )))]
+    Err(CaptureError::Unsupported)
+}
+
+/// Creates the native cursor source.
+pub fn default_cursor_source() -> Result<Box<dyn CursorSource>> {
+    #[cfg(all(feature = "native", target_os = "android"))]
+    return Ok(Box::new(android::HiddenCursor));
+    #[cfg(all(feature = "native", target_os = "macos"))]
+    return Ok(Box::new(macos::MacCursorSource));
+    #[cfg(all(feature = "native", target_os = "windows"))]
+    return Ok(Box::new(windows::WindowsCursorSource::default()));
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    return Ok(Box::new(linux::X11CursorSource::new()?));
+    #[cfg(not(all(
+        feature = "native",
+        any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "android"
+        )
+    )))]
+    Err(CaptureError::Unsupported)
+}
+
+/// Reads the Windows cursor with the caller's capture inventory for display lookup.
+#[cfg(all(feature = "native", target_os = "windows"))]
+pub fn windows_cursor_source_with_layout(
+    display_at: impl Fn(Point) -> Option<DisplayInfo> + 'static,
+) -> Box<dyn CursorSource> {
+    Box::new(windows::WindowsCursorSource::with_layout(display_at))
+}
+
+/// Checks screen-recording authorization without prompting.
+pub fn permission_status() -> PermissionStatus {
+    #[cfg(all(feature = "native", target_os = "android"))]
+    return if android::is_authorized() {
+        PermissionStatus::Granted
+    } else {
+        PermissionStatus::Denied
+    };
+    #[cfg(all(feature = "native", target_os = "macos"))]
+    return macos::permission_status();
+    #[cfg(not(all(feature = "native", any(target_os = "macos", target_os = "android"))))]
+    PermissionStatus::Granted
+}
+
+/// Requests screen-recording authorization on macOS; other platforms are granted.
+pub fn request_permission() -> PermissionStatus {
+    #[cfg(all(feature = "native", target_os = "macos"))]
+    return macos::request_permission();
+    #[cfg(not(all(feature = "native", target_os = "macos")))]
+    permission_status()
+}

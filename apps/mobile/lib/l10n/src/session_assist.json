@@ -1,0 +1,288 @@
+{
+  "sessionAssistSection": {
+    "en": "Remote computer",
+    "zh": "对方电脑"
+  },
+  "sessionAssistAudio": {
+    "en": "Remote sound",
+    "zh": "远程声音"
+  },
+  "sessionAssistAudioHint": {
+    "en": "Hear what the other computer plays",
+    "zh": "听到对方电脑播放的声音"
+  },
+  "sessionAssistVolume": {
+    "en": "Volume",
+    "zh": "音量"
+  },
+  "sessionAssistVolumePercent": {
+    "en": "{percent}%",
+    "zh": "{percent}%",
+    "placeholders": {
+      "percent": "int"
+    }
+  },
+  "sessionAssistPrivacy": {
+    "en": "Privacy mode",
+    "zh": "隐私模式"
+  },
+  "sessionAssistPrivacyHint": {
+    "en": "Blacks out the other computer's screen while you work",
+    "zh": "你操作时，对方电脑的屏幕会变黑"
+  },
+  "sessionAssistPrivacyBlock": {
+    "en": "Also lock their keyboard and mouse",
+    "zh": "同时锁定对方的键盘和鼠标"
+  },
+  "sessionAssistPrivacyBlockHint": {
+    "en": "Anyone at that computer cannot use it until you turn this off.",
+    "zh": "关闭之前，对方电脑旁的人无法操作它。"
+  },
+  "sessionAssistPrivacyUnsupported": {
+    "en": "The other computer does not support privacy mode.",
+    "zh": "对方电脑不支持隐私模式。"
+  },
+  "sessionAssistPrivacyBadge": {
+    "en": "Privacy mode on",
+    "zh": "隐私模式已开启"
+  },
+  "sessionAssistPower": {
+    "en": "Power",
+    "zh": "电源"
+  },
+  "sessionAssistPowerHint": {
+    "en": "Lock, sign out or restart",
+    "zh": "锁屏、注销或重启"
+  },
+  "sessionAssistLock": {
+    "en": "Lock screen",
+    "zh": "锁屏"
+  },
+  "sessionAssistLogout": {
+    "en": "Sign out",
+    "zh": "注销"
+  },
+  "sessionAssistRestart": {
+    "en": "Restart",
+    "zh": "重启"
+  },
+  "sessionAssistConfirmLockTitle": {
+    "en": "Lock the screen of {name}?",
+    "zh": "锁定 {name} 的屏幕？",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "sessionAssistConfirmLogoutTitle": {
+    "en": "Sign out on {name}?",
+    "zh": "在 {name} 上注销？",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "sessionAssistConfirmRestartTitle": {
+    "en": "Restart {name}?",
+    "zh": "重启 {name}？",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "sessionAssistConfirmLockBody": {
+    "en": "The other computer shows its lock screen. The password is needed to continue there.",
+    "zh": "对方电脑会显示锁屏界面，需要输入密码才能继续使用。"
+  },
+  "sessionAssistConfirmLogoutBody": {
+    "en": "The current user on the other computer is signed out. Unsaved work there may be lost.",
+    "zh": "对方电脑当前登录的用户会被注销，未保存的内容可能丢失。"
+  },
+  "sessionAssistConfirmRestartBody": {
+    "en": "The other computer restarts and this connection drops. Unsaved work there may be lost.",
+    "zh": "对方电脑会重启，当前连接会中断，未保存的内容可能丢失。"
+  },
+  "sessionAssistReconnect": {
+    "en": "Reconnect automatically after restart",
+    "zh": "重启后自动重新连接"
+  },
+  "sessionAssistReconnectHint": {
+    "en": "Waits up to 5 minutes for the computer to come back.",
+    "zh": "最多等待 5 分钟，等对方电脑重新上线。"
+  },
+  "sessionAssistWaitingTitle": {
+    "en": "Waiting for the other computer to restart…",
+    "zh": "正在等待对方电脑重启…"
+  },
+  "sessionAssistWaitingBody": {
+    "en": "The session continues by itself once it is back. It gives up after 5 minutes.",
+    "zh": "对方电脑重新上线后会自动继续会话，最多等待 5 分钟。"
+  },
+  "sessionAssistWaitingCancel": {
+    "en": "Cancel and disconnect",
+    "zh": "取消并断开"
+  },
+  "sessionAssistLockSent": {
+    "en": "Lock request sent",
+    "zh": "已发送锁屏请求"
+  },
+  "sessionAssistLogoutSent": {
+    "en": "Sign-out request sent",
+    "zh": "已发送注销请求"
+  },
+  "sessionAssistRestartSent": {
+    "en": "Restart request sent",
+    "zh": "已发送重启请求"
+  },
+  "sessionAssistNotAllowed": {
+    "en": "Not allowed by the other side",
+    "zh": "对方未允许"
+  },
+  "sessionAssistUnsupported": {
+    "en": "The other computer does not support this.",
+    "zh": "对方电脑不支持此功能。"
+  },
+  "sessionAssistFailed": {
+    "en": "That did not work. Please try again.",
+    "zh": "没有成功，请重试。"
+  },
+  "sessionAssistRecording": {
+    "en": "Recording",
+    "zh": "正在录像"
+  },
+  "sessionAssistViewOnlyByHost": {
+    "en": "The other side allows viewing only",
+    "zh": "对方只允许查看"
+  },
+  "sessionAssistPermsOff": {
+    "en": "The other side turned off: {list}",
+    "zh": "对方已关闭：{list}",
+    "placeholders": {
+      "list": "String"
+    }
+  },
+  "sessionAssistPermsOn": {
+    "en": "The other side turned on: {list}",
+    "zh": "对方已开启：{list}",
+    "placeholders": {
+      "list": "String"
+    }
+  },
+  "sessionAssistListSeparator": {
+    "en": ", ",
+    "zh": "、"
+  },
+  "sessionAssistPermView": {
+    "en": "View screen",
+    "zh": "查看屏幕"
+  },
+  "sessionAssistPermInput": {
+    "en": "Keyboard and mouse",
+    "zh": "键盘和鼠标"
+  },
+  "sessionAssistPermClipboardRead": {
+    "en": "Read clipboard",
+    "zh": "读取剪贴板"
+  },
+  "sessionAssistPermClipboardWrite": {
+    "en": "Write clipboard",
+    "zh": "写入剪贴板"
+  },
+  "sessionAssistPermFileRead": {
+    "en": "Read files",
+    "zh": "读取文件"
+  },
+  "sessionAssistPermFileWrite": {
+    "en": "Write files",
+    "zh": "写入文件"
+  },
+  "sessionAssistPermAudio": {
+    "en": "Sound",
+    "zh": "声音"
+  },
+  "sessionAssistPermRestart": {
+    "en": "Lock, sign out, restart",
+    "zh": "锁屏、注销、重启"
+  },
+  "sessionAssistPermPrivacy": {
+    "en": "Privacy mode",
+    "zh": "隐私模式"
+  },
+  "sessionAssistPermAnnotation": {
+    "en": "Annotations",
+    "zh": "批注"
+  },
+  "sessionAssistPermChat": {
+    "en": "Chat",
+    "zh": "聊天"
+  },
+  "sessionAssistPermTerminal": {
+    "en": "Terminal",
+    "zh": "终端"
+  },
+  "sessionAssistPermTunnel": {
+    "en": "Port forwarding",
+    "zh": "端口转发"
+  },
+
+  "sessionEndedDisconnectedByHost": {
+    "en": "The person at the other computer disconnected you.",
+    "zh": "对方断开了你的连接。"
+  },
+  "sessionEndedDisconnectedByHostHint": {
+    "en": "They did it on purpose. If you still need access, talk to them first.",
+    "zh": "这是对方主动断开的。如果还需要访问，请先和对方沟通。"
+  },
+  "sessionEndedHostShutdown": {
+    "en": "The other computer’s app or service quit, or the computer is shutting down.",
+    "zh": "对方的应用或服务退出了，或者电脑正在关机。"
+  },
+  "sessionEndedHostShutdownHint": {
+    "en": "You can connect again once it is switched back on and the app is running.",
+    "zh": "等对方重新开机、应用重新运行后，可以再连接。"
+  },
+  "sessionEndedByPolicy": {
+    "en": "A server or administrator rule ended this session.",
+    "zh": "服务器或管理员的规则结束了这次会话。"
+  },
+  "sessionEndedByPolicyHint": {
+    "en": "It is a rule, not a network fault. Ask your administrator if you need to continue.",
+    "zh": "这是规则限制，不是网络故障。需要继续的话请联系管理员。"
+  },
+  "sessionLinkStalled": {
+    "en": "Network unstable, waiting for the other side…",
+    "zh": "网络不稳定，正在等待对方的响应…"
+  },
+  "sessionLinkReconnecting": {"en": "Network unstable, reconnecting…", "zh": "网络不稳定，正在重连…"},
+  "sessionLinkReconnectingAttempt": {
+    "en": "Network unstable, reconnecting… (attempt {attempt})",
+    "zh": "网络不稳定，正在重连…（第 {attempt} 次）",
+    "placeholders": {"attempt": "int"}
+  },
+  "sessionLinkWillResume": {
+    "en": "The picture carries on by itself once the connection recovers.",
+    "zh": "连接恢复后画面会自动继续。"
+  },
+  "sessionHostInputBadge": {"en": "Your actions may not arrive", "zh": "对方可能收不到你的操作"},
+  "sessionTouchViewOnly": {
+    "en": "View-only mode is on, so touches are not sent.",
+    "zh": "当前是仅查看模式，触控不会发送到对方。"
+  },
+  "sessionTouchHostDenied": {
+    "en": "The other side has not allowed control. Ask them to switch on “Keyboard and mouse”.",
+    "zh": "对方没有授予键盘和鼠标权限。请对方在被控端打开“键盘和鼠标”。"
+  },
+  "sessionTouchIssueSecure": {
+    "en": "The other computer is showing a sign-in or administrator prompt. Your touches are still sent, but they may not reach it: only a computer with the background service installed can be controlled there.",
+    "zh": "对方正在登录界面或管理员确认窗口。你的触控仍会发送，但对方可能收不到：需要对方安装后台服务才能操作。"
+  },
+  "sessionTouchIssueAccess": {
+    "en": "The other Mac has not allowed Accessibility yet. Your touches are still sent, but may not arrive. Ask them to allow the app in System Settings → Privacy & Security.",
+    "zh": "对方的 Mac 还没给辅助功能权限。你的触控仍会发送，但对方可能收不到。请对方在“系统设置 → 隐私与安全性”里允许本应用。"
+  },
+  "sessionTouchIssueElevated": {
+    "en": "The other computer is showing an administrator window. Your touches are still sent, but the system there may block them. Ask them to close it, or to install the background service.",
+    "zh": "对方正在使用管理员权限的窗口。你的触控仍会发送，但系统可能会拦下。请对方关掉它，或安装后台服务。"
+  },
+  "sessionTouchIssueFailed": {
+    "en": "The other computer may not be receiving your touches. They are still sent; ask them to check the system permissions and restart the app.",
+    "zh": "对方的电脑可能没有收到你的触控。操作仍会发送；请对方检查系统权限并重启本应用。"
+  }
+}

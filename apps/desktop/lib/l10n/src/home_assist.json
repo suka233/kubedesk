@@ -1,0 +1,72 @@
+{
+  "homeLanTitle": {"en": "Devices on this network", "zh": "本地网络中的设备"},
+  "homeLanScan": {"en": "Scan", "zh": "扫描"},
+  "homeLanScanAgain": {"en": "Scan again", "zh": "重新扫描"},
+  "homeLanScanning": {"en": "Scanning…", "zh": "正在扫描…"},
+  "homeLanScanningHint": {
+    "en": "Looking for computers on this network…",
+    "zh": "正在查找本地网络中的电脑…"
+  },
+  "homeLanIdleHint": {
+    "en": "Scan to find computers on this network that you can connect to.",
+    "zh": "扫描一下，找出本地网络中可以连接的电脑。"
+  },
+  "homeLanEmptyTitle": {"en": "No devices found", "zh": "没有发现设备"},
+  "homeLanEmptyBody": {
+    "en": "Other computers need “Visible on the local network” switched on in Settings.",
+    "zh": "其他电脑需要在设置里打开「在局域网中可见」。"
+  },
+  "homeLanErrorTitle": {"en": "Couldn't scan the network", "zh": "无法扫描网络"},
+  "homeLanErrorBody": {
+    "en": "Check that this computer is connected to a local network, then try again.",
+    "zh": "请确认这台电脑已接入本地网络，然后重试。"
+  },
+  "homeLanUnsupportedBody": {
+    "en": "This computer cannot scan for devices on the local network.",
+    "zh": "这台电脑不支持扫描本地网络中的设备。"
+  },
+  "homeLanConnect": {"en": "Connect", "zh": "连接"},
+  "homeLanMoreAddresses": {
+    "en": "+{count} more",
+    "zh": "另有 {count} 个",
+    "placeholders": {"count": "int"}
+  },
+  "homeLanFingerprintTip": {
+    "en": "Fingerprint hint. It is verified when you connect.",
+    "zh": "指纹仅供参考，连接时才会验证。"
+  },
+  "homeWakeAction": {"en": "Wake up (Wake-on-LAN)", "zh": "唤醒（局域网唤醒）"},
+  "homeWakeSending": {"en": "Sending wake-up signal…", "zh": "正在发送唤醒信号…"},
+  "homeWakeSent": {
+    "en": "Wake-up signal sent to {name}. It may take a minute to come online.",
+    "zh": "已向 {name} 发送唤醒信号，它可能需要一分钟左右才会上线。",
+    "placeholders": {"name": "String"}
+  },
+  "homeWakeNotFoundTitle": {
+    "en": "Can't wake {name}",
+    "zh": "无法唤醒 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "homeWakeNotFoundBody": {
+    "en": "Its network address isn't known yet. Connect to it successfully once, then wake-up will work.",
+    "zh": "还不知道它的网络地址。请先成功连接它一次，之后就可以唤醒了。"
+  },
+  "homeWakeFailed": {
+    "en": "Couldn't send the wake-up signal to {name}. Check the network and try again.",
+    "zh": "无法向 {name} 发送唤醒信号，请检查网络后重试。",
+    "placeholders": {"name": "String"}
+  },
+  "homeGuestLinkHint": {
+    "en": "Guest link: you join as a guest and the other side still has to confirm.",
+    "zh": "访客链接：你将以访客身份加入，对方仍需确认。"
+  },
+  "homeGuestOptionsIgnored": {
+    "en": "Connection options do not apply to guest links.",
+    "zh": "访客链接不使用这些连接选项。"
+  },
+  "connectGuestRejectedExtra": {
+    "en": "The link may have expired or was already used.",
+    "zh": "链接可能已过期，或已被使用过。"
+  },
+  "connectGuestFallbackLabel": {"en": "guest link", "zh": "访客链接"}
+}

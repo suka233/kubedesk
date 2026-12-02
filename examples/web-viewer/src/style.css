@@ -1,0 +1,247 @@
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #172338;
+  background: #f2f4f8;
+  font-synthesis: none;
+  --accent: #4145b5;
+  --border: #d5dce7;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 1440px;
+  margin: auto;
+  padding: 36px;
+}
+header {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 28px;
+}
+.wordmark {
+  color: var(--accent);
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  font-weight: 750;
+}
+h1 {
+  margin: 6px 0 0;
+  font-size: 30px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+header p,
+.hint,
+footer {
+  color: #536178;
+  line-height: 1.5;
+}
+.workspace {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+aside {
+  padding: 24px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+h2 {
+  margin: 0 0 20px;
+  font-size: 17px;
+}
+label {
+  display: block;
+  margin: 18px 0 7px;
+  font-size: 14px;
+  font-weight: 600;
+}
+input,
+select,
+button {
+  width: 100%;
+  min-height: 44px;
+  font: inherit;
+  border-radius: 6px;
+}
+input,
+select {
+  padding: 10px 12px;
+  border: 1px solid #abb7c8;
+  background: #fff;
+  color: #172338;
+}
+button {
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 10px 16px;
+  margin-top: 14px;
+  transition: background 150ms;
+}
+button:hover {
+  background: #30338d;
+}
+button.secondary {
+  color: #30415c;
+  background: #fff;
+  border-color: #abb7c8;
+}
+button.secondary:hover {
+  background: #eef0f8;
+}
+button:disabled,
+select:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+:focus-visible {
+  outline: 3px solid #777bda;
+  outline-offset: 3px;
+}
+#status {
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#status[data-state="error"] {
+  color: #a82323;
+}
+#status[data-state="ready"] {
+  color: #166449;
+}
+#trust {
+  border-top: 1px solid var(--border);
+  margin-top: 20px;
+  padding-top: 20px;
+}
+#trust p {
+  line-height: 1.5;
+  font-size: 14px;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  padding: 12px;
+  border-radius: 6px;
+  background: #f1f2fa;
+  line-height: 1.8;
+}
+.options {
+  border-top: 1px solid var(--border);
+  margin-top: 20px;
+}
+.hint {
+  font-size: 13px;
+  margin: 20px 0 0;
+}
+.viewer {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+}
+.screen {
+  position: relative;
+  background: #111827;
+  min-height: 240px;
+  display: grid;
+  place-items: center;
+}
+canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+  object-fit: contain;
+}
+#placeholder {
+  position: absolute;
+  color: #c0cadc;
+  text-align: center;
+  padding: 20px;
+  pointer-events: none;
+}
+#stats {
+  display: block;
+  min-height: 48px;
+  padding: 15px 20px;
+  color: #43516a;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  line-height: 1.5;
+}
+footer {
+  padding-top: 24px;
+  font-size: 12px;
+}
+@media (max-width: 850px) {
+  main {
+    padding: 20px;
+  }
+  header {
+    display: block;
+  }
+  header p {
+    margin-top: 12px;
+  }
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+  aside {
+    padding: 20px;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: #e5e9f2;
+    background: #10151f;
+    --border: #35425a;
+    --accent: #6268d3;
+  }
+  aside,
+  .viewer {
+    background: #1b2331;
+  }
+  input,
+  select,
+  button.secondary {
+    color: #e5e9f2;
+    background: #222d40;
+    border-color: #66758f;
+  }
+  button.secondary:hover {
+    background: #2d3b53;
+  }
+  header p,
+  .hint,
+  footer,
+  #stats {
+    color: #bac5d8;
+  }
+  #status[data-state="ready"] {
+    color: #79d8ae;
+  }
+  #status[data-state="error"] {
+    color: #ffb0b0;
+  }
+  pre {
+    background: #282e4b;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+}

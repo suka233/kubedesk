@@ -1,0 +1,159 @@
+use super::*;
+use std::collections::BTreeMap;
+
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
+    windows: BTreeMap::new(),
+    streams: BTreeMap::new(),
+    next_stream: 0,
+});
+
+pub(super) struct Registry {
+    windows: BTreeMap<u32, Option<Shared<SCWindow>>>,
+    streams: BTreeMap<u64, (Shared<SCDisplay>, Shared<SCStream>)>,
+    next_stream: u64,
+}
+
+// SAFETY: SCWindow and SCDisplay are immutable capture metadata. SCStream's
+// asynchronous filter updates may be submitted from a different queue than
+// its sample handler. Registry access serializes updates and unregisters a
+// stream before it is stopped. No AppKit object is transferred here.
+struct Shared<T: objc2::Message>(Retained<T>);
+unsafe impl Send for Shared<SCWindow> {}
+unsafe impl Send for Shared<SCDisplay> {}
+unsafe impl Send for Shared<SCStream> {}
+
+pub(super) fn registry() -> std::sync::MutexGuard<'static, Registry> {
+    REGISTRY
+        .lock()
+        .expect("annotation capture registry poisoned")
+}
+
+pub(super) fn is_excluded(id: u64) -> bool {
+    u32::try_from(id).is_ok_and(|id| registry().windows.contains_key(&id))
+}
+
+impl Registry {
+    pub fn filter(&self, display: &SCDisplay) -> Retained<SCContentFilter> {
+        display_filter(display, self.exclusions())
+    }
+
+    fn exclusions(&self) -> impl Iterator<Item = &Retained<SCWindow>> {
+        self.windows
+            .values()
+            .filter_map(|window| window.as_ref().map(|window| &window.0))
+    }
+
+    pub fn add(
+        &mut self,
+        display: Retained<SCDisplay>,
+        stream: Retained<SCStream>,
+    ) -> DisplayStream {
+        self.next_stream += 1;
+        self.streams
+            .insert(self.next_stream, (Shared(display), Shared(stream)));
+        DisplayStream(self.next_stream)
+    }
+}
+
+fn display_filter<'a>(
+    display: &SCDisplay,
+    windows: impl Iterator<Item = &'a Retained<SCWindow>>,
+) -> Retained<SCContentFilter> {
+    let windows = windows.cloned().collect::<Vec<_>>();
+    // SAFETY: All arguments are retained ScreenCaptureKit snapshot objects.
+    unsafe {
+        SCContentFilter::initWithDisplay_excludingWindows(
+            SCContentFilter::alloc(),
+            display,
+            &NSArray::from_retained_slice(&windows),
+        )
+    }
+}
+
+pub(super) struct DisplayStream(u64);
+
+impl Drop for DisplayStream {
+    fn drop(&mut self) {
+        registry().streams.remove(&self.0);
+    }
+}
+
+/// Keeps an AppKit window excluded from this process's display capture streams.
+/// Order the window out before dropping this guard.
+pub struct AnnotationWindow(u32);
+
+impl Drop for AnnotationWindow {
+    fn drop(&mut self) {
+        registry().windows.remove(&self.0);
+    }
+}
+
+/// Registers an AppKit window before ordering it on screen.
+pub fn reserve_annotation_window(id: u32) -> AnnotationWindow {
+    registry().windows.insert(id, None);
+    AnnotationWindow(id)
+}
+
+impl AnnotationWindow {
+    /// Excludes the transparent window from all live display streams before it can draw.
+    pub fn exclude(&self) -> Result<()> {
+        let mut window = None;
+        // AppKit can order the new surface before WindowServer lists it in a snapshot.
+        for attempt in 0..4 {
+            if attempt != 0 {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            let content = shareable_content()?;
+            // SAFETY: The retained snapshot supplies live window records.
+            window = unsafe { content.windows() }
+                .into_iter()
+                .find(|window| unsafe { window.windowID() } == self.0);
+            if window.is_some() {
+                break;
+            }
+        }
+        let window = window.ok_or_else(|| {
+            CaptureError::Platform("annotation window absent from capture inventory".into())
+        })?;
+        let mut registry = registry();
+        for (display, stream) in registry.streams.values() {
+            let filter = display_filter(&display.0, registry.exclusions().chain(Some(&window)));
+            update_filter(&stream.0, &filter)?;
+        }
+        registry.windows.insert(self.0, Some(Shared(window)));
+        Ok(())
+    }
+}
+
+fn update_filter(stream: &SCStream, filter: &SCContentFilter) -> Result<()> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let callback = RcBlock::new(move |error: *mut NSError| {
+        // SAFETY: The framework provides a live error for the callback, or null.
+        let error =
+            unsafe { error.as_ref() }.map(|error| CaptureError::Platform(error.to_string()));
+        let _ = sender.send(error.map_or(Ok(()), Err));
+    });
+    // SAFETY: The stream and filter are retained and ScreenCaptureKit copies the block.
+    unsafe {
+        stream.updateContentFilter_completionHandler(filter, Some(&callback));
+    }
+    receiver
+        .recv_timeout(CALLBACK_TIMEOUT)
+        .map_err(|_| CaptureError::Timeout("excluding annotation from capture"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reserved_window_is_unavailable_to_direct_capture_before_it_is_visible() {
+        let id = u32::MAX;
+        assert!(!is_excluded(u64::from(id)));
+        let reservation = reserve_annotation_window(id);
+        assert!(is_excluded(u64::from(id)));
+        assert_eq!(registry().exclusions().count(), 0);
+        drop(reservation);
+        assert!(!is_excluded(u64::from(id)));
+    }
+}

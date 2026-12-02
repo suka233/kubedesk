@@ -1,0 +1,519 @@
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+
+use async_trait::async_trait;
+use kd_crypto::{KnownPeers, PublicIdentity, TofuResult};
+use kd_proto::NegotiatedCapabilities;
+use kd_proto::v1::{
+    AuthApprovalPending, AuthChoice, AuthMethod, AuthResult, AuthStatus, ChannelKind, CloseReason,
+    Hello, PasswordKind, Permission, SessionMessage, session_message::Payload,
+};
+
+use super::{SecureSession, SessionEnd, SessionInfo, SessionReady, media::video_codecs, message};
+use crate::{
+    Error, Result, Role,
+    core::{
+        ApprovalDecision, AuthContext, HostAuth, Password, SharedAuthPolicy, ViewerAuth,
+        negotiate_hello, permissions, requested_permissions,
+    },
+};
+
+/// Initial grants of an authorized reverse-control connection.
+pub const SWITCH_PERMISSIONS: [Permission; 4] = [
+    Permission::View,
+    Permission::Input,
+    Permission::ClipboardRead,
+    Permission::ClipboardWrite,
+];
+
+fn switch_media(negotiated: &NegotiatedCapabilities) -> bool {
+    negotiated.codec.is_some()
+        && [
+            ChannelKind::Video,
+            ChannelKind::Input,
+            ChannelKind::Clipboard,
+        ]
+        .iter()
+        .all(|channel| negotiated.channels.contains(channel))
+}
+
+fn switch_permissions(grants: &[Permission]) -> bool {
+    grants.len() == SWITCH_PERMISSIONS.len()
+        && SWITCH_PERMISSIONS
+            .iter()
+            .all(|permission| grants.contains(permission))
+}
+
+/// Authenticated controller metadata supplied to the local approval UI.
+#[derive(Clone, Debug)]
+pub struct ApprovalRequest {
+    pub controller_name: String,
+    pub controller_id: String,
+    /// Controller platform from the encrypted Hello.
+    pub controller_platform: kd_proto::v1::Platform,
+    pub fingerprint: String,
+    pub sas: String,
+    pub requested_permissions: Vec<Permission>,
+    /// Password factor verified by PAKE, if any.
+    pub password_kind: Option<PasswordKind>,
+    /// The controller's optional preference for directing local approval.
+    pub windows_session_hint: Option<super::WindowsSessionSelector>,
+}
+
+/// Host callbacks run on the thread polling the session, with bounded approval time.
+#[async_trait(?Send)]
+pub trait HostDelegate {
+    /// Whether the viewer should be notified that the local decision needs a person.
+    fn requires_confirmation(&self, _request: &ApprovalRequest) -> bool {
+        true
+    }
+    /// Makes the local authorization decision. The caller applies the policy timeout.
+    async fn approve(&self, request: ApprovalRequest) -> ApprovalDecision;
+    /// Atomically consumes a switch credential for the authenticated Noise identity.
+    fn redeem_switch_credential(&self, _peer: PublicIdentity, _credential: &[u8]) -> Result<()> {
+        Err(Error::Authentication(AuthStatus::InvalidCredentials))
+    }
+    /// The old one-time password has been removed. Install a fresh verifier in the shared policy.
+    async fn one_time_password_used(&self) {}
+    /// The fully authenticated runtime is starting.
+    async fn session_started(&self, _info: &SessionInfo, _permissions: &[Permission]) {}
+    /// Runtime cleanup has released input and stopped capture.
+    async fn session_ended(&self, _end: &SessionEnd) {}
+}
+
+/// Viewer callbacks for secrets, SAS display, and explicit approval of TOFU changes.
+#[async_trait(?Send)]
+pub trait ViewerDelegate {
+    /// Supplies an offered record. None selects local approval if offered as an alternative, otherwise cancels.
+    async fn password(&self, offered: &[PasswordKind]) -> Option<Password>;
+    /// Displays the six-digit SAS and first-use status for human comparison.
+    async fn show_sas(&self, info: &SessionInfo);
+    /// An authenticated host is waiting for its local approval decision.
+    async fn waiting_approval(&self, _timeout: Duration) {}
+    /// A changed cached key is never approved by default.
+    async fn confirm_peer_key_changed(&self, _info: &SessionInfo) -> bool {
+        false
+    }
+}
+
+fn monotonic_time() -> Duration {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed()
+}
+
+impl SecureSession {
+    fn peer_display_name(&self, hello: &Hello) -> String {
+        let name = if !hello.participant_name.trim().is_empty() {
+            hello.participant_name.as_str()
+        } else if !self.info.peer.name.trim().is_empty() {
+            self.info.peer.name.as_str()
+        } else {
+            self.info.peer.id.as_str()
+        };
+        super::collaboration::display_name(name)
+    }
+
+    fn auth_context(&self) -> AuthContext {
+        AuthContext {
+            local: self.info.local_identity,
+            peer: self.info.peer_identity,
+            handshake_hash: self.info.handshake_hash,
+        }
+    }
+
+    async fn exchange_hello(&self, hello: &mut Hello) -> Result<Hello> {
+        crate::core::validate_hello(hello)?;
+        let switch_credential = std::mem::take(&mut hello.switch_credential);
+        self.control_sender()
+            .send(message(Payload::Hello(Hello {
+                switch_credential,
+                ..hello.clone()
+            })))
+            .await?;
+        match self.recv_auth().await?.payload {
+            Some(Payload::Hello(hello)) => {
+                crate::core::validate_hello(&hello)?;
+                Ok(hello)
+            }
+            _ => Err(Error::Protocol("expected Hello")),
+        }
+    }
+
+    async fn recv_auth(&self) -> Result<SessionMessage> {
+        loop {
+            let message = self.recv_control().await?;
+            match message.payload {
+                None => continue,
+                Some(Payload::Close(_)) => return Err(Error::Closed),
+                _ => return Ok(message),
+            }
+        }
+    }
+
+    /// Negotiates Hello and applies the shared host policy. Failed/abandoned PAKE attempts consume quota.
+    pub async fn authenticate_host(
+        &mut self,
+        mut hello: Hello,
+        policy: SharedAuthPolicy,
+        delegate: &dyn HostDelegate,
+    ) -> Result<SessionReady> {
+        if self.info.role != Role::Device || self.ready.is_some() {
+            return Err(Error::Protocol("invalid authentication role or state"));
+        }
+        let mut guard = self.cancellation_guard();
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            self.host_auth_inner(&mut hello, policy, delegate),
+        )
+        .await
+        .map_err(|_| Error::Timeout)
+        .and_then(|result| result);
+        guard.disarm();
+        match result {
+            Ok(ready) => {
+                self.publish_ready(ready.clone());
+                Ok(ready)
+            }
+            Err(error @ (Error::Closed | Error::Disconnected)) => {
+                self.shutdown().await;
+                Err(error)
+            }
+            Err(error) => {
+                let status = auth_status(&error);
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    self.control_sender()
+                        .send_wait(message(Payload::AuthResult(AuthResult {
+                            status: status as i32,
+                            granted_permissions: Vec::new(),
+                        }))),
+                )
+                .await;
+                let _ = self.close(CloseReason::AuthFailed).await;
+                self.shutdown().await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn host_auth_inner(
+        &self,
+        hello: &mut Hello,
+        policy: SharedAuthPolicy,
+        delegate: &dyn HostDelegate,
+    ) -> Result<SessionReady> {
+        if let TofuResult::Changed { cached } = self.info.tofu {
+            return Err(Error::PeerKeyChanged {
+                cached,
+                presented: self.info.peer_identity,
+            });
+        }
+        let mut peer_hello = self.exchange_hello(hello).await?;
+        let credential = zeroize::Zeroizing::new(std::mem::take(&mut peer_hello.switch_credential));
+        if hello.recording_required && !peer_hello.recording_ready {
+            return Err(Error::PermissionDenied);
+        }
+        let negotiated = negotiate_hello(Role::Device, hello, &peer_hello)?;
+        let (requested, request) = if credential.is_empty() {
+            requested_permissions(&peer_hello, &negotiated)?
+        } else {
+            (permissions(&peer_hello.requested_permissions)?, Vec::new())
+        };
+        let result = if credential.is_empty() {
+            let windows_session_hint = if negotiated
+                .features
+                .contains(&kd_proto::v1::Feature::WindowsSessions)
+            {
+                peer_hello
+                    .windows_session_hint
+                    .as_ref()
+                    .map(super::WindowsSessionSelector::from_wire)
+                    .transpose()?
+            } else {
+                None
+            };
+            self.host_policy_auth(
+                policy,
+                delegate,
+                &requested,
+                &request,
+                &peer_hello,
+                windows_session_hint,
+            )
+            .await?
+        } else {
+            if credential.len() != 32
+                || !switch_permissions(&requested)
+                || !switch_media(&negotiated)
+            {
+                return Err(Error::Authentication(AuthStatus::InvalidCredentials));
+            }
+            delegate.redeem_switch_credential(self.info.peer_identity, &credential)?;
+            AuthResult {
+                status: AuthStatus::Success as i32,
+                granted_permissions: SWITCH_PERMISSIONS.iter().map(|p| *p as i32).collect(),
+            }
+        };
+        let grants = permissions(&result.granted_permissions)?;
+        self.control_sender()
+            .send_wait(message(Payload::AuthResult(result)))
+            .await?;
+        Ok(SessionReady {
+            peer_platform: kd_proto::v1::Platform::try_from(peer_hello.platform)
+                .unwrap_or_default(),
+            peer_display_name: self.peer_display_name(&peer_hello),
+            peer_participant_platform: if peer_hello.participant_is_cli {
+                kd_proto::v1::Platform::Cli
+            } else {
+                peer_hello.platform()
+            },
+            peer_elevation_mode: peer_hello.elevation_mode(),
+            session_health: hello.session_health && peer_hello.session_health,
+            permissions: grants,
+            requested_permissions: requested,
+            recording_required: hello.recording_required,
+            video_codecs: video_codecs(&peer_hello, hello, &negotiated),
+            negotiated,
+        })
+    }
+
+    async fn host_policy_auth(
+        &self,
+        policy: SharedAuthPolicy,
+        delegate: &dyn HostDelegate,
+        requested: &[Permission],
+        raw_permissions: &[i32],
+        hello: &Hello,
+        windows_session_hint: Option<super::WindowsSessionSelector>,
+    ) -> Result<AuthResult> {
+        let (mut auth, challenge) =
+            HostAuth::begin(self.auth_context(), policy.clone(), raw_permissions)?;
+        let sender = self.control_sender();
+        sender
+            .send(message(Payload::AuthChallenge(challenge)))
+            .await?;
+        if auth.needs_password() {
+            match self.recv_auth().await?.payload {
+                Some(Payload::AuthChoice(choice))
+                    if choice.method == AuthMethod::LocalApproval as i32 =>
+                {
+                    auth.choose_local_approval()?
+                }
+                Some(Payload::AuthPake(pake)) => {
+                    let (response, confirm) = auth.receive_pake(&pake, monotonic_time())?;
+                    sender.send(message(Payload::AuthPake(response))).await?;
+                    sender.send(message(Payload::AuthConfirm(confirm))).await?;
+                    let Some(Payload::AuthConfirm(confirm)) = self.recv_auth().await?.payload
+                    else {
+                        return Err(Error::Protocol("expected PAKE confirmation"));
+                    };
+                    if auth.receive_confirm(&confirm)? {
+                        delegate.one_time_password_used().await;
+                    }
+                }
+                _ => return Err(Error::Protocol("expected PAKE or authentication choice")),
+            }
+        }
+        let decision = if auth.needs_approval() {
+            let timeout = policy
+                .lock()
+                .expect("policy lock poisoned")
+                .approval_timeout
+                .min(Duration::from_secs(45));
+            let request = ApprovalRequest {
+                controller_name: self.peer_display_name(hello),
+                controller_platform: hello.platform(),
+                controller_id: self.info.peer.id.clone(),
+                fingerprint: self.info.peer_identity.fingerprint(),
+                sas: self.info.sas.clone(),
+                requested_permissions: requested.to_vec(),
+                password_kind: auth.authenticated_password_kind(),
+                windows_session_hint,
+            };
+            if delegate.requires_confirmation(&request) {
+                sender
+                    .send(message(Payload::AuthApprovalPending(AuthApprovalPending {
+                        timeout_seconds: timeout.as_secs().max(1) as u32,
+                    })))
+                    .await?;
+            }
+            tokio::select! {
+                biased;
+                control = self.recv_auth() => {
+                    control?;
+                    return Err(Error::Protocol("unexpected message during local approval"));
+                }
+                // Path recovery only becomes available after authentication.
+                _ = self.physical_link_closed() => return Err(Error::Disconnected),
+                decision = tokio::time::timeout(timeout, delegate.approve(request)) => {
+                    decision.map_err(|_| Error::Authentication(AuthStatus::TimedOut))?
+                }
+            }
+        } else {
+            ApprovalDecision::Allow(requested.to_vec())
+        };
+        auth.complete(decision)
+    }
+
+    /// Confirms cached key changes through the viewer UI before authentication or cache replacement.
+    pub async fn authenticate_viewer(
+        &mut self,
+        mut hello: Hello,
+        delegate: &dyn ViewerDelegate,
+        known_peers: &mut impl KnownPeers,
+    ) -> Result<SessionReady> {
+        if self.info.role != Role::Controller || self.ready.is_some() {
+            return Err(Error::Protocol("invalid authentication role or state"));
+        }
+        let mut guard = self.cancellation_guard();
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
+            delegate.show_sas(&self.info).await;
+            if matches!(self.info.tofu, TofuResult::Changed { .. }) {
+                let approved = delegate.confirm_peer_key_changed(&self.info).await;
+                self.confirm_peer_key(approved, known_peers)?;
+            }
+            self.viewer_auth_inner(&mut hello, delegate).await
+        })
+        .await
+        .map_err(|_| Error::Timeout)
+        .and_then(|result| result);
+        guard.disarm();
+        match result {
+            Ok(ready) => {
+                self.publish_ready(ready.clone());
+                Ok(ready)
+            }
+            Err(error) => {
+                let _ = self.close(CloseReason::AuthFailed).await;
+                self.shutdown().await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn viewer_auth_inner(
+        &self,
+        hello: &mut Hello,
+        delegate: &dyn ViewerDelegate,
+    ) -> Result<SessionReady> {
+        let switch_auth = !hello.switch_credential.is_empty();
+        let peer_hello = self.exchange_hello(hello).await?;
+        if peer_hello.recording_required && !hello.recording_ready {
+            return Err(Error::PermissionDenied);
+        }
+        let negotiated = negotiate_hello(Role::Controller, hello, &peer_hello)?;
+        if switch_auth {
+            let Some(Payload::AuthResult(result)) = self.recv_auth().await?.payload else {
+                return Err(Error::Authentication(AuthStatus::UnsupportedMethod));
+            };
+            let status = AuthStatus::try_from(result.status).unwrap_or(AuthStatus::Denied);
+            if status != AuthStatus::Success {
+                return Err(Error::Authentication(status));
+            }
+            let grants = permissions(&result.granted_permissions)?;
+            if !switch_permissions(&grants) || !switch_media(&negotiated) {
+                return Err(Error::PermissionDenied);
+            }
+            return Ok(SessionReady {
+                peer_platform: kd_proto::v1::Platform::try_from(peer_hello.platform)
+                    .unwrap_or_default(),
+                peer_display_name: self.peer_display_name(&peer_hello),
+                peer_participant_platform: if peer_hello.participant_is_cli {
+                    kd_proto::v1::Platform::Cli
+                } else {
+                    peer_hello.platform()
+                },
+                peer_elevation_mode: peer_hello.elevation_mode(),
+                session_health: hello.session_health && peer_hello.session_health,
+                requested_permissions: SWITCH_PERMISSIONS.to_vec(),
+                recording_required: peer_hello.recording_required,
+                permissions: grants,
+                video_codecs: video_codecs(hello, &peer_hello, &negotiated),
+                negotiated,
+            });
+        }
+        let (requested, request) = requested_permissions(hello, &negotiated)?;
+        let challenge = match self.recv_auth().await?.payload {
+            Some(Payload::AuthChallenge(challenge)) => challenge,
+            Some(Payload::AuthResult(result)) => {
+                return Err(Error::Authentication(
+                    AuthStatus::try_from(result.status).unwrap_or(AuthStatus::Denied),
+                ));
+            }
+            _ => return Err(Error::Protocol("expected authentication challenge")),
+        };
+        let offered = ViewerAuth::password_options(&challenge)?;
+        let password = if offered.is_empty() {
+            None
+        } else {
+            delegate.password(&offered).await
+        };
+        let sender = self.control_sender();
+        let (mut auth, pake) = if !offered.is_empty()
+            && password.is_none()
+            && !challenge.require_all
+            && challenge
+                .methods
+                .contains(&(AuthMethod::LocalApproval as i32))
+        {
+            let auth = ViewerAuth::local_approval(&challenge, &request)?;
+            sender
+                .send(message(Payload::AuthChoice(AuthChoice {
+                    method: AuthMethod::LocalApproval as i32,
+                })))
+                .await?;
+            (auth, None)
+        } else {
+            ViewerAuth::begin(self.auth_context(), &challenge, password, &request)?
+        };
+        if let Some(pake) = pake {
+            sender.send(message(Payload::AuthPake(pake))).await?;
+        }
+        loop {
+            match self.recv_auth().await?.payload {
+                Some(Payload::AuthPake(pake)) => {
+                    sender
+                        .send(message(Payload::AuthConfirm(auth.receive_pake(&pake)?)))
+                        .await?
+                }
+                Some(Payload::AuthConfirm(confirm)) => auth.receive_confirm(&confirm)?,
+                Some(Payload::AuthApprovalPending(pending)) if pending.timeout_seconds <= 45 => {
+                    delegate
+                        .waiting_approval(Duration::from_secs(u64::from(pending.timeout_seconds)))
+                        .await;
+                }
+                Some(Payload::AuthResult(result)) => {
+                    return Ok(SessionReady {
+                        peer_platform: kd_proto::v1::Platform::try_from(peer_hello.platform)
+                            .unwrap_or_default(),
+                        peer_display_name: self.peer_display_name(&peer_hello),
+                        peer_participant_platform: if peer_hello.participant_is_cli {
+                            kd_proto::v1::Platform::Cli
+                        } else {
+                            peer_hello.platform()
+                        },
+                        peer_elevation_mode: peer_hello.elevation_mode(),
+                        session_health: hello.session_health && peer_hello.session_health,
+                        requested_permissions: requested,
+                        recording_required: peer_hello.recording_required,
+                        permissions: auth.finish(&result)?,
+                        video_codecs: video_codecs(hello, &peer_hello, &negotiated),
+                        negotiated,
+                    });
+                }
+                _ => return Err(Error::Protocol("unexpected authentication message")),
+            }
+        }
+    }
+}
+
+fn auth_status(error: &Error) -> AuthStatus {
+    match error {
+        Error::Authentication(status) => *status,
+        Error::Crypto(kd_crypto::Error::RateLimited) => AuthStatus::RateLimited,
+        Error::Timeout => AuthStatus::TimedOut,
+        _ => AuthStatus::InvalidCredentials,
+    }
+}

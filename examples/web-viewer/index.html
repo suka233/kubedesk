@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>KubeDesk Web Viewer</title>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div><span class="wordmark">KUBEDESK</span><h1>Web Viewer</h1></div>
+        <p>Connect to your desktop, from your browser.</p>
+      </header>
+      <div class="workspace">
+        <aside>
+          <form id="connection">
+            <h2>Connection</h2>
+            <label for="server">Server address</label>
+            <input id="server" type="url" required autocomplete="url" placeholder="https://example.com" />
+            <label for="peer">Device ID</label>
+            <input id="peer" required minlength="2" maxlength="32" autocomplete="off" placeholder="device-one" />
+            <label for="password">Password</label>
+            <input id="password" type="password" autocomplete="off" placeholder="Device password" />
+            <button id="connect" type="submit">Connect</button>
+          </form>
+          <button id="disconnect" class="secondary" type="button" disabled>Disconnect</button>
+          <p id="status" role="status" data-state="idle">Ready to connect</p>
+          <section id="trust" role="dialog" aria-labelledby="trust-title" hidden>
+            <h2 id="trust-title">Verify the device</h2>
+            <p id="trust-message"></p>
+            <pre id="trust-details"></pre>
+            <button id="verify" type="button">Verified, continue</button>
+            <button id="cancel" class="secondary" type="button">Cancel</button>
+          </section>
+          <div class="options">
+            <label for="display">Display</label>
+            <select id="display" disabled><option value="">Waiting for a device</option></select>
+            <label for="quality">Quality</label>
+            <select id="quality" disabled>
+              <option value="balanced">Balanced</option><option value="low">Low bandwidth</option><option value="high">High quality</option>
+            </select>
+          </div>
+          <p class="hint">Click the display to control it. Ctrl + Alt + Escape releases the keyboard.</p>
+        </aside>
+        <section class="viewer" aria-label="Remote desktop">
+          <div class="screen">
+            <canvas id="display-canvas" width="1280" height="720" aria-label="Remote display"></canvas>
+            <p id="placeholder">Your remote display will appear here</p>
+          </div>
+          <output id="stats" data-json="{}">No video received</output>
+        </section>
+      </div>
+      <footer>End-to-end encrypted · Browser controller</footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

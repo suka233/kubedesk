@@ -1,0 +1,938 @@
+//! VideoToolbox owns the codec implementations; only frame/packet copies live here.
+
+use std::{
+    ffi::c_void,
+    ptr::{self, NonNull},
+    slice,
+    sync::Mutex,
+};
+
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+};
+use objc2_core_media::*;
+use objc2_core_video::*;
+use objc2_video_toolbox::*;
+
+use crate::{
+    CodecInfo, CodecKind, DecodedFrame, EncodedPacket, EncoderConfig, Error, PixelFormat, Plane,
+    RawFrame, Result, VideoDecoder, VideoEncoder,
+    native::{self, EncoderState},
+    to_i420,
+};
+
+fn timestamp(time: CMTime) -> Result<i64> {
+    if time.timescale <= 0 || !time.flags.contains(CMTimeFlags::Valid) {
+        return Err(Error::InvalidPacket("invalid native timestamp"));
+    }
+    i64::try_from(i128::from(time.value) * 1_000_000 / i128::from(time.timescale))
+        .map_err(|_| Error::InvalidPacket("native timestamp exceeds microsecond range"))
+}
+
+fn codec_type(kind: CodecKind) -> u32 {
+    match kind {
+        CodecKind::H264 => kCMVideoCodecType_H264,
+        CodecKind::H265 => kCMVideoCodecType_HEVC,
+        CodecKind::Av1 => kCMVideoCodecType_AV1,
+        _ => 0,
+    }
+}
+
+fn status(operation: &'static str, code: i32) -> Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(Error::Codec {
+            operation,
+            message: format!("VideoToolbox status {code}"),
+        })
+    }
+}
+
+fn missing(operation: &'static str) -> Error {
+    Error::Codec {
+        operation,
+        message: "missing native output".into(),
+    }
+}
+
+// SAFETY at call sites: each pointer is a retained +1 Core Foundation result.
+unsafe fn owned<T: objc2_core_foundation::Type>(
+    pointer: *mut T,
+    operation: &'static str,
+) -> Result<CFRetained<T>> {
+    // SAFETY: ownership and type are supplied by the corresponding Create call.
+    Ok(unsafe { CFRetained::from_raw(NonNull::new(pointer).ok_or_else(|| missing(operation))?) })
+}
+
+fn dictionary(entries: &[(&CFString, &CFType)]) -> CFRetained<CFDictionary<CFString, CFType>> {
+    let keys: Vec<_> = entries.iter().map(|&(key, _)| key).collect();
+    let values: Vec<_> = entries.iter().map(|&(_, value)| value).collect();
+    CFDictionary::from_slices(&keys, &values)
+}
+
+fn compression_property(
+    session: &VTCompressionSession,
+    key: &CFString,
+    value: &CFType,
+) -> Result<()> {
+    // SAFETY: compression sessions are valid VTSession objects and each caller
+    // supplies the documented CF value type for the property.
+    unsafe {
+        status(
+            "set encoder property",
+            VTSessionSetProperty(
+                &*(session as *const _ as *const VTSession),
+                key,
+                Some(value),
+            ),
+        )
+    }
+}
+
+fn set_bitrate(session: &VTCompressionSession, bitrate: u32) -> Result<()> {
+    let bits = CFNumber::new_i64(i64::from(bitrate) * 1000);
+    let bytes = CFNumber::new_i64(i64::from(bitrate) * 1000 / 8);
+    let seconds = CFNumber::new_i32(1);
+    let limits = CFArray::from_objects(&[&*bytes, &*seconds]);
+    // SAFETY: average rate is a CFNumber in bits/s and limits alternate bytes
+    // and seconds, as required by VideoToolbox's rate-control properties.
+    unsafe {
+        compression_property(
+            session,
+            kVTCompressionPropertyKey_AverageBitRate,
+            bits.as_ref(),
+        )?;
+        compression_property(
+            session,
+            kVTCompressionPropertyKey_DataRateLimits,
+            limits.as_ref(),
+        )
+    }
+}
+
+pub(crate) fn encoders() -> Vec<CodecInfo> {
+    [CodecKind::H264, CodecKind::H265, CodecKind::Av1]
+        .into_iter()
+        .filter_map(|kind| {
+            let info = CodecInfo {
+                kind,
+                hardware: true,
+            };
+            Encoder::new(info, EncoderConfig::default())
+                .ok()
+                .map(|_| info)
+        })
+        .collect()
+}
+
+pub(crate) fn decoders() -> Vec<CodecInfo> {
+    [CodecKind::H264, CodecKind::H265, CodecKind::Av1]
+        .into_iter()
+        .filter_map(|kind| {
+            // AV1 format descriptions use dav1d's validated sequence header parser.
+            if kind == CodecKind::Av1 && !cfg!(kd_dav1d) {
+                return None;
+            }
+            // SAFETY: queries an operating-system codec identifier, without a session.
+            let hardware = unsafe { VTIsHardwareDecodeSupported(codec_type(kind)) };
+            (hardware || cfg!(target_os = "ios") && kind == CodecKind::H264)
+                .then_some(CodecInfo { kind, hardware })
+        })
+        .collect()
+}
+
+struct EncodeOutput {
+    kind: CodecKind,
+    packets: Mutex<Vec<Result<EncodedPacket>>>,
+}
+
+pub(crate) struct Encoder {
+    session: CFRetained<VTCompressionSession>,
+    output: Box<EncodeOutput>,
+    state: EncoderState,
+}
+
+// SAFETY: sessions have no thread affinity. Calls require &mut self; callbacks
+// communicate only through the mutex and are completed before returning.
+unsafe impl Send for Encoder {}
+
+impl Encoder {
+    pub(crate) fn new(info: CodecInfo, config: EncoderConfig) -> Result<Self> {
+        if !info.hardware || codec_type(info.kind) == 0 {
+            return Err(Error::UnsupportedCodec(info.kind));
+        }
+        let state = EncoderState::new(config)?;
+        let mut output = Box::new(EncodeOutput {
+            kind: info.kind,
+            packets: Mutex::new(Vec::new()),
+        });
+        let mut session = ptr::null_mut();
+        // SAFETY: dictionaries use documented CF types, refcon points into a
+        // stable Box kept alive through session invalidation, and output is writable.
+        unsafe {
+            let specification = dictionary(&[(
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+                CFBoolean::new(true).as_ref(),
+            )]);
+            status(
+                "create hardware encoder",
+                VTCompressionSession::create(
+                    None,
+                    state.config.width as i32,
+                    state.config.height as i32,
+                    codec_type(info.kind),
+                    Some(specification.as_opaque()),
+                    None,
+                    None,
+                    Some(encoded),
+                    (&mut *output as *mut EncodeOutput).cast(),
+                    NonNull::from(&mut session),
+                ),
+            )?;
+        }
+        // SAFETY: Create returned a +1 compression session on success.
+        let encoder = Self {
+            session: unsafe { owned(session, "create encoder")? },
+            output,
+            state,
+        };
+        // On any configuration failure Drop invalidates the newly created session.
+        // SAFETY: constants belong to VideoToolbox, values have documented types.
+        unsafe {
+            let yes = CFBoolean::new(true);
+            let no = CFBoolean::new(false);
+            compression_property(
+                &encoder.session,
+                kVTCompressionPropertyKey_RealTime,
+                yes.as_ref(),
+            )?;
+            compression_property(
+                &encoder.session,
+                kVTCompressionPropertyKey_AllowFrameReordering,
+                no.as_ref(),
+            )?;
+            compression_property(
+                &encoder.session,
+                kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                CFNumber::new_i64(i64::from(encoder.state.config.keyframe_interval)).as_ref(),
+            )?;
+            compression_property(
+                &encoder.session,
+                kVTCompressionPropertyKey_ExpectedFrameRate,
+                CFNumber::new_i32(encoder.state.config.framerate as i32).as_ref(),
+            )?;
+            set_bitrate(&encoder.session, encoder.state.config.bitrate_kbps)?;
+            compression_property(
+                &encoder.session,
+                kVTCompressionPropertyKey_ColorPrimaries,
+                kCVImageBufferColorPrimaries_ITU_R_709_2.as_ref(),
+            )?;
+            compression_property(
+                &encoder.session,
+                kVTCompressionPropertyKey_TransferFunction,
+                kCVImageBufferTransferFunction_ITU_R_709_2.as_ref(),
+            )?;
+            compression_property(
+                &encoder.session,
+                kVTCompressionPropertyKey_YCbCrMatrix,
+                kCVImageBufferYCbCrMatrix_ITU_R_709_2.as_ref(),
+            )?;
+            status(
+                "prepare hardware encoder",
+                encoder.session.prepare_to_encode_frames(),
+            )?;
+        }
+        Ok(encoder)
+    }
+}
+
+impl VideoEncoder for Encoder {
+    fn encode(&mut self, frame: &RawFrame<'_>, force_keyframe: bool) -> Result<Vec<EncodedPacket>> {
+        let (relative, force) = self.state.prepare(frame, force_keyframe)?;
+        let bytes = native::nv12(frame)?;
+        let mut image = ptr::null_mut();
+        // SAFETY: the output pointer is writable; dimensions and NV12 data were
+        // validated. Pixel storage is allocated by CoreVideo and copied under a lock.
+        unsafe {
+            status(
+                "create input pixels",
+                CVPixelBufferCreate(
+                    None,
+                    frame.width as usize,
+                    frame.height as usize,
+                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                    None,
+                    NonNull::from(&mut image),
+                ),
+            )?;
+        }
+        // SAFETY: successful Create returns a +1 pixel buffer.
+        let image = unsafe { owned(image, "create input pixels")? };
+        let locked = PixelLock::new(&image, false)?;
+        let width = frame.width as usize;
+        for plane in 0..2 {
+            let rows = if plane == 0 {
+                frame.height as usize
+            } else {
+                frame.height as usize / 2
+            };
+            let offset = if plane == 0 {
+                0
+            } else {
+                width * frame.height as usize
+            };
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(&image, plane);
+            let base = CVPixelBufferGetBaseAddressOfPlane(&image, plane).cast::<u8>();
+            if base.is_null() || stride < width {
+                return Err(Error::InvalidFrame("invalid input pixel plane"));
+            }
+            for row in 0..rows {
+                // SAFETY: this locked, owned NV12 buffer has the validated rows
+                // and stride; the source is a packed NV12 frame of matching size.
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        bytes.as_ptr().add(offset + row * width),
+                        base.add(row * stride),
+                        width,
+                    );
+                }
+            }
+        }
+        drop(locked);
+        // SAFETY: the session retains pixels as necessary, dictionary is copied
+        // during submission, and callbacks write only into the stable mutex.
+        unsafe {
+            let properties = dictionary(&[(
+                kVTEncodeFrameOptionKey_ForceKeyFrame,
+                CFBoolean::new(force).as_ref(),
+            )]);
+            status(
+                "encode",
+                self.session.encode_frame(
+                    &image,
+                    CMTime::new(relative, 1_000_000),
+                    CMTime::new(1, self.state.config.framerate as i32),
+                    Some(properties.as_opaque()),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                ),
+            )?;
+            self.state.submitted(frame.pts, force);
+            status(
+                "complete encode",
+                self.session.complete_frames(kCMTimeInvalid),
+            )?;
+        }
+        let mut packets = self
+            .output
+            .packets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut output: Vec<EncodedPacket> = packets.drain(..).collect::<Result<_>>()?;
+        if output.is_empty() && force {
+            self.state.requested = true;
+        }
+        for packet in &mut output {
+            packet.pts = packet
+                .pts
+                .checked_add(self.state.first_pts.expect("submitted timestamp"))
+                .ok_or(Error::InvalidPacket("encoded timestamp overflow"))?;
+        }
+        Ok(output)
+    }
+
+    fn set_bitrate(&mut self, bitrate_kbps: u32) -> Result<()> {
+        if self.state.config.bitrate_kbps == bitrate_kbps {
+            return Ok(());
+        }
+        let updated = EncoderConfig {
+            bitrate_kbps,
+            ..self.state.config.clone()
+        };
+        updated.validate()?;
+        // SAFETY: the property takes a CFNumber of bits per second.
+        set_bitrate(&self.session, bitrate_kbps)?;
+        self.state.config = updated;
+        Ok(())
+    }
+
+    fn set_framerate(&mut self, framerate: u32) -> Result<()> {
+        if self.state.config.framerate == framerate {
+            return Ok(());
+        }
+        let updated = EncoderConfig {
+            framerate,
+            ..self.state.config.clone()
+        };
+        updated.validate()?;
+        // SAFETY: the property takes a CFNumber of frames per second.
+        compression_property(
+            &self.session,
+            unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
+            CFNumber::new_i32(framerate as i32).as_ref(),
+        )?;
+        self.state.config = updated;
+        Ok(())
+    }
+
+    fn request_keyframe(&mut self) {
+        self.state.requested = true;
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // SAFETY: invalidation ends callbacks while their Box is still alive.
+        unsafe {
+            self.session.invalidate();
+        }
+    }
+}
+
+unsafe extern "C-unwind" fn encoded(
+    context: *mut c_void,
+    _: *mut c_void,
+    code: i32,
+    flags: VTEncodeInfoFlags,
+    sample: *mut CMSampleBuffer,
+) {
+    // SAFETY: refcon belongs to the live encoder; VideoToolbox owns the sample
+    // for this callback, and the packet is copied before returning.
+    let output = unsafe { &*context.cast::<EncodeOutput>() };
+    if code == 0 && sample.is_null() && flags.contains(VTEncodeInfoFlags::FrameDropped) {
+        return;
+    }
+    let result = status("encode callback", code).and_then(|()| {
+        // SAFETY: a non-null callback sample is valid during this invocation.
+        let sample = unsafe { sample.as_ref() }.ok_or_else(|| missing("encode callback"))?;
+        sample_packet(sample, output.kind)
+    });
+    output
+        .packets
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(result);
+}
+
+fn sample_packet(sample: &CMSampleBuffer, kind: CodecKind) -> Result<EncodedPacket> {
+    // SAFETY: sample is retained by VideoToolbox for the callback. Its native
+    // metadata and data buffers remain valid throughout these bounded copies.
+    unsafe {
+        let buffer = sample
+            .data_buffer()
+            .ok_or_else(|| missing("encoded data"))?;
+        let mut bytes = vec![0; buffer.data_length()];
+        status(
+            "copy encoded data",
+            buffer.copy_data_bytes(
+                0,
+                bytes.len(),
+                NonNull::new(bytes.as_mut_ptr().cast()).ok_or_else(|| missing("encoded data"))?,
+            ),
+        )?;
+        let format = sample
+            .format_description()
+            .ok_or_else(|| missing("encoded format"))?;
+        let mut data = Vec::new();
+        let mut keyframe = false;
+        if kind == CodecKind::Av1 {
+            keyframe = true;
+            if let Some(attachments) = sample.sample_attachments_array(false)
+                && attachments.count() > 0
+            {
+                let dict = &*attachments
+                    .value_at_index(0)
+                    .cast::<CFDictionary<CFString, CFType>>();
+                keyframe = dict
+                    .get(kCMSampleAttachmentKey_NotSync)
+                    .and_then(|v| v.downcast::<CFBoolean>().ok())
+                    .is_none_or(|v| !v.as_bool());
+            }
+            if keyframe && native::av1_sequence(&bytes)?.is_none() {
+                let atoms = format
+                    .extension(kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms)
+                    .and_then(|value| value.downcast::<CFDictionary>().ok())
+                    .ok_or_else(|| missing("AV1 sample description"))?;
+                // The system documents sample-description atoms as string keys
+                // and property-list values; retaining/casting preserves ownership.
+                let atoms = CFRetained::cast_unchecked::<CFDictionary<CFString, CFType>>(atoms);
+                let config = atoms
+                    .get(&CFString::from_static_str("av1C"))
+                    .and_then(|value| value.downcast::<CFData>().ok())
+                    .ok_or_else(|| missing("AV1 configuration"))?
+                    .to_vec();
+                let obus = config
+                    .get(4..)
+                    .ok_or(Error::InvalidPacket("truncated AV1 configuration"))?;
+                data.extend_from_slice(
+                    native::av1_sequence(obus)?
+                        .ok_or(Error::InvalidPacket("AV1 sequence header required"))?,
+                );
+            }
+            data.extend_from_slice(&bytes);
+        } else {
+            let mut offset = 0;
+            let mut nalu_length = 4;
+            let mut parameter_count = 0;
+            let get_parameter = if kind == CodecKind::H264 {
+                CMVideoFormatDescriptionGetH264ParameterSetAtIndex
+            } else {
+                CMVideoFormatDescriptionGetHEVCParameterSetAtIndex
+            };
+            status(
+                "read parameter sets",
+                get_parameter(
+                    &format,
+                    0,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut parameter_count,
+                    &mut nalu_length,
+                ),
+            )?;
+            if !(1..=4).contains(&nalu_length) {
+                return Err(Error::InvalidPacket("invalid NAL length size"));
+            }
+            while offset < bytes.len() {
+                let length_bytes = bytes
+                    .get(offset..offset + nalu_length as usize)
+                    .ok_or(Error::InvalidPacket("truncated NAL length"))?;
+                let length = length_bytes
+                    .iter()
+                    .fold(0usize, |length, &byte| (length << 8) | usize::from(byte));
+                offset += nalu_length as usize;
+                let nal = bytes
+                    .get(
+                        offset
+                            ..offset
+                                .checked_add(length)
+                                .ok_or(Error::InvalidPacket("NAL length overflow"))?,
+                    )
+                    .filter(|nal| !nal.is_empty())
+                    .ok_or(Error::InvalidPacket("truncated NAL unit"))?;
+                let typ = native::nal_type(kind, nal);
+                keyframe |= if kind == CodecKind::H264 {
+                    typ == 5
+                } else {
+                    (16..=21).contains(&typ)
+                };
+                data.extend_from_slice(&[0, 0, 0, 1]);
+                data.extend_from_slice(nal);
+                offset += length;
+            }
+            if keyframe {
+                let mut parameters = Vec::new();
+                for index in 0..parameter_count {
+                    let mut pointer = ptr::null();
+                    let mut length = 0;
+                    status(
+                        "read parameter set",
+                        get_parameter(
+                            &format,
+                            index,
+                            &mut pointer,
+                            &mut length,
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                        ),
+                    )?;
+                    if pointer.is_null() {
+                        return Err(missing("parameter set"));
+                    }
+                    parameters.extend_from_slice(&[0, 0, 0, 1]);
+                    parameters.extend_from_slice(slice::from_raw_parts(pointer, length));
+                }
+                parameters.extend_from_slice(&data);
+                data = parameters;
+            }
+        }
+        let time = sample.presentation_time_stamp();
+        let pts = timestamp(time)?;
+        Ok(EncodedPacket {
+            data,
+            keyframe,
+            pts,
+        })
+    }
+}
+
+struct PixelLock<'a> {
+    image: &'a CVPixelBuffer,
+    flags: CVPixelBufferLockFlags,
+}
+
+impl<'a> PixelLock<'a> {
+    fn new(image: &'a CVPixelBuffer, read_only: bool) -> Result<Self> {
+        let flags = if read_only {
+            CVPixelBufferLockFlags::ReadOnly
+        } else {
+            CVPixelBufferLockFlags(0)
+        };
+        // SAFETY: image is live; the matching unlock occurs through Drop.
+        unsafe {
+            status("lock pixels", CVPixelBufferLockBaseAddress(image, flags))?;
+        }
+        Ok(Self { image, flags })
+    }
+}
+
+impl Drop for PixelLock<'_> {
+    fn drop(&mut self) {
+        // SAFETY: this guard holds the matching live lock and its exact flags.
+        unsafe {
+            CVPixelBufferUnlockBaseAddress(self.image, self.flags);
+        }
+    }
+}
+
+struct DecodeOutput(Mutex<Vec<Result<DecodedFrame>>>);
+
+pub(crate) struct Decoder {
+    kind: CodecKind,
+    hardware: bool,
+    session: Option<CFRetained<VTDecompressionSession>>,
+    format: Option<CFRetained<CMFormatDescription>>,
+    parameters: Vec<Vec<u8>>,
+    output: Box<DecodeOutput>,
+}
+
+// SAFETY: exclusive caller access and the callback mutex protect all state.
+unsafe impl Send for Decoder {}
+
+impl Decoder {
+    pub(crate) fn new(info: CodecInfo) -> Result<Self> {
+        if !decoders().contains(&info) {
+            return Err(Error::UnsupportedCodec(info.kind));
+        }
+        Ok(Self {
+            kind: info.kind,
+            hardware: info.hardware,
+            session: None,
+            format: None,
+            parameters: Vec::new(),
+            output: Box::new(DecodeOutput(Mutex::new(Vec::new()))),
+        })
+    }
+
+    fn configure(&mut self, parameters: Vec<Vec<u8>>) -> Result<()> {
+        if self.session.is_some() && parameters == self.parameters {
+            return Ok(());
+        }
+        let mut format = ptr::null();
+        // SAFETY: parameter buffers are bounded network slices copied into owned
+        // storage. CoreMedia parses and copies them before this method returns.
+        unsafe {
+            if self.kind == CodecKind::Av1 {
+                #[cfg(kd_dav1d)]
+                {
+                    let (width, height, config) = crate::dav1d::sequence(&parameters[0])?;
+                    let data = CFData::from_bytes(&config);
+                    let atoms = dictionary(&[(&CFString::from_static_str("av1C"), data.as_ref())]);
+                    let extensions = dictionary(&[(
+                        kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms,
+                        atoms.as_ref(),
+                    )]);
+                    status(
+                        "AV1 format",
+                        CMVideoFormatDescriptionCreate(
+                            None,
+                            codec_type(self.kind),
+                            width as i32,
+                            height as i32,
+                            Some(extensions.as_opaque()),
+                            NonNull::from(&mut format),
+                        ),
+                    )?;
+                }
+                #[cfg(not(kd_dav1d))]
+                return Err(Error::UnsupportedCodec(self.kind));
+            } else {
+                let mut pointers: Vec<_> = parameters
+                    .iter()
+                    .map(|p| NonNull::new(p.as_ptr().cast_mut()).expect("nonempty parameter"))
+                    .collect();
+                let mut lengths: Vec<_> = parameters.iter().map(Vec::len).collect();
+                let pointers = NonNull::new(pointers.as_mut_ptr())
+                    .ok_or(Error::InvalidPacket("missing parameter sets"))?;
+                let lengths = NonNull::new(lengths.as_mut_ptr()).expect("parameter lengths");
+                let code = if self.kind == CodecKind::H264 {
+                    CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                        None,
+                        parameters.len(),
+                        pointers,
+                        lengths,
+                        4,
+                        NonNull::from(&mut format),
+                    )
+                } else {
+                    CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                        None,
+                        parameters.len(),
+                        pointers,
+                        lengths,
+                        4,
+                        None,
+                        NonNull::from(&mut format),
+                    )
+                };
+                status("parse parameter sets", code)?;
+            }
+        }
+        // SAFETY: successful CoreMedia Create returned a +1 format description.
+        let format = unsafe { owned(format.cast_mut(), "decode format")? };
+        let dimensions = unsafe { CMVideoFormatDescriptionGetDimensions(&format) };
+        crate::frame::validate_dimensions(dimensions.width as u32, dimensions.height as u32)?;
+        let mut session = ptr::null_mut();
+        // SAFETY: dictionaries contain the expected boolean and number types.
+        // The callback record is copied; its refcon points to a stable live Box.
+        unsafe {
+            let specification = dictionary(&[(
+                kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
+                CFBoolean::new(self.hardware).as_ref(),
+            )]);
+            let pixel_format =
+                CFNumber::new_i64(i64::from(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange));
+            let attributes =
+                dictionary(&[(kCVPixelBufferPixelFormatTypeKey, pixel_format.as_ref())]);
+            let callback = VTDecompressionOutputCallbackRecord {
+                decompressionOutputCallback: Some(decoded),
+                decompressionOutputRefCon: (&mut *self.output as *mut DecodeOutput).cast(),
+            };
+            status(
+                "create hardware decoder",
+                VTDecompressionSession::create(
+                    None,
+                    &format,
+                    Some(specification.as_opaque()),
+                    Some(attributes.as_opaque()),
+                    &callback,
+                    NonNull::from(&mut session),
+                ),
+            )?;
+        }
+        // SAFETY: Create returned a +1 decompression session.
+        let session = unsafe { owned(session, "create decoder")? };
+        if let Some(previous) = self.session.take() {
+            // SAFETY: previous is live and callbacks still have their refcon.
+            unsafe {
+                previous.invalidate();
+            }
+        }
+        self.session = Some(session);
+        self.format = Some(format);
+        self.parameters = parameters;
+        Ok(())
+    }
+}
+
+impl VideoDecoder for Decoder {
+    fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
+        if packet.data.is_empty() {
+            return Err(Error::InvalidPacket("empty compressed data"));
+        }
+        let bytes = if self.kind == CodecKind::Av1 {
+            if self.session.is_none() || packet.keyframe {
+                self.configure(vec![packet.data.clone()])?;
+            }
+            packet.data.clone()
+        } else {
+            let units = native::annex_b(&packet.data)?;
+            let parameters: Vec<_> = units
+                .iter()
+                .filter(|nal| {
+                    let typ = native::nal_type(self.kind, nal);
+                    if self.kind == CodecKind::H264 {
+                        [7, 8, 13].contains(&typ)
+                    } else {
+                        [32, 33, 34].contains(&typ)
+                    }
+                })
+                .map(|nal| nal.to_vec())
+                .collect();
+            if !parameters.is_empty() {
+                self.configure(parameters)?;
+            }
+            let mut bytes = Vec::with_capacity(packet.data.len());
+            for nal in units {
+                let length = u32::try_from(nal.len())
+                    .map_err(|_| Error::InvalidPacket("NAL exceeds u32"))?;
+                bytes.extend_from_slice(&length.to_be_bytes());
+                bytes.extend_from_slice(nal);
+            }
+            bytes
+        };
+        let session = self.session.as_ref().ok_or(Error::InvalidPacket(
+            "keyframe with parameter sets required",
+        ))?;
+        let mut buffer = ptr::null_mut();
+        let mut sample = ptr::null_mut();
+        // SAFETY: CoreMedia allocates and owns this block; input is copied into
+        // it before constructing a retained sample with one timing and size entry.
+        unsafe {
+            status(
+                "create compressed buffer",
+                CMBlockBuffer::create_with_memory_block(
+                    None,
+                    ptr::null_mut(),
+                    bytes.len(),
+                    None,
+                    ptr::null(),
+                    0,
+                    bytes.len(),
+                    0,
+                    NonNull::from(&mut buffer),
+                ),
+            )?;
+        }
+        // SAFETY: the Create call returned a +1 block buffer.
+        let buffer = unsafe { owned(buffer, "compressed buffer")? };
+        // SAFETY: slices/timing live through Create and are copied. Wait completes
+        // callbacks before collecting output; the pixel callback copies its frame.
+        unsafe {
+            status(
+                "copy compressed bytes",
+                CMBlockBuffer::replace_data_bytes(
+                    NonNull::new(bytes.as_ptr().cast_mut().cast()).expect("nonempty packet"),
+                    &buffer,
+                    0,
+                    bytes.len(),
+                ),
+            )?;
+            let timing = CMSampleTimingInfo {
+                duration: kCMTimeInvalid,
+                presentationTimeStamp: CMTime::new(packet.pts, 1_000_000),
+                decodeTimeStamp: kCMTimeInvalid,
+            };
+            status(
+                "create decode sample",
+                CMSampleBuffer::create_ready(
+                    None,
+                    Some(&buffer),
+                    self.format.as_deref(),
+                    1,
+                    1,
+                    &timing,
+                    1,
+                    &bytes.len(),
+                    NonNull::from(&mut sample),
+                ),
+            )?;
+        }
+        // SAFETY: Create returned a +1 sample buffer.
+        let sample = unsafe { owned(sample, "decode sample")? };
+        // SAFETY: session and sample are valid and callbacks use a stable Box.
+        let (decode_status, wait_status) = unsafe {
+            let decode_status = session.decode_frame(
+                &sample,
+                VTDecodeFrameFlags(0),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            (decode_status, session.wait_for_asynchronous_frames())
+        };
+        let mut frames = self
+            .output
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Drain callback results even when submission failed so a malformed
+        // access unit cannot leave an old error queued for the next keyframe.
+        let output: Result<Vec<_>> = frames.drain(..).collect();
+        status("decode", decode_status)?;
+        status("wait for decode", wait_status)?;
+        let mut output = output?;
+        if output.len() > 1 {
+            return Err(Error::InvalidPacket(
+                "multiple display frames in one packet",
+            ));
+        }
+        Ok(output.pop())
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        if let Some(session) = &self.session {
+            // SAFETY: end all callbacks before freeing their refcon.
+            unsafe {
+                session.invalidate();
+            }
+        }
+    }
+}
+
+unsafe extern "C-unwind" fn decoded(
+    context: *mut c_void,
+    _: *mut c_void,
+    code: i32,
+    flags: VTDecodeInfoFlags,
+    image: *mut CVImageBuffer,
+    time: CMTime,
+    _: CMTime,
+) {
+    // SAFETY: the refcon lives until decoder invalidation; the callback image
+    // belongs to VideoToolbox and remains valid during the pixel copy.
+    let output = unsafe { &*context.cast::<DecodeOutput>() };
+    if code == 0 && image.is_null() && flags.contains(VTDecodeInfoFlags::FrameDropped) {
+        return;
+    }
+    let result = status("decode callback", code).and_then(|()| {
+        // SAFETY: non-null image supplied by VideoToolbox is a CVPixelBuffer.
+        let image = unsafe { image.as_ref() }.ok_or_else(|| missing("decoded pixels"))?;
+        pixel_frame(image, timestamp(time)?)
+    });
+    output
+        .0
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(result);
+}
+
+fn pixel_frame(image: &CVPixelBuffer, pts: i64) -> Result<DecodedFrame> {
+    let _lock = PixelLock::new(image, true)?;
+    if CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        || CVPixelBufferGetPlaneCount(image) != 2
+    {
+        return Err(Error::InvalidFrame(
+            "decoder did not return video-range NV12",
+        ));
+    }
+    let width = CVPixelBufferGetWidth(image) as u32;
+    let height = CVPixelBufferGetHeight(image) as u32;
+    crate::frame::validate_dimensions(width, height)?;
+    let mut planes = [Plane::default(); 3];
+    for (index, plane) in planes[..2].iter_mut().enumerate() {
+        let rows = if index == 0 {
+            height as usize
+        } else {
+            height.div_ceil(2) as usize
+        };
+        let row_bytes = if index == 0 {
+            width as usize
+        } else {
+            width.div_ceil(2) as usize * 2
+        };
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(image, index);
+        let base = CVPixelBufferGetBaseAddressOfPlane(image, index).cast::<u8>();
+        if base.is_null()
+            || stride < row_bytes
+            || CVPixelBufferGetHeightOfPlane(image, index) < rows
+        {
+            return Err(Error::InvalidFrame("invalid decoded pixel plane"));
+        }
+        // SAFETY: locked NV12 planes have the checked row count and positive
+        // stride. The slice is borrowed only until this function's I420 copy.
+        *plane = Plane {
+            data: unsafe { slice::from_raw_parts(base, (rows - 1) * stride + row_bytes) },
+            stride,
+        };
+    }
+    to_i420(&RawFrame {
+        width,
+        height,
+        format: PixelFormat::Nv12,
+        planes,
+        pts,
+    })
+}

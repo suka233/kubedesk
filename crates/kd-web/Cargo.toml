@@ -1,0 +1,43 @@
+[package]
+name = "kd-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kd-proto = { path = "../kd-proto", default-features = false }
+kd-crypto = { path = "../kd-crypto", default-features = false }
+kd-session = { workspace = true, features = ["no-runtime"] }
+kd-transport = { path = "../kd-transport", default-features = false }
+kd-input = { path = "../kd-input", default-features = false }
+bytes.workspace = true
+prost.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+serde = { workspace = true, features = ["derive"] }
+zeroize.workspace = true
+wasm-bindgen = "=0.2.130"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.80"
+wasm-bindgen-futures = "0.4.80"
+js-sys = "0.3.107"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+futures.workspace = true
+tokio-tungstenite.workspace = true
+kd-server = { path = "../kd-server" }
+kd-core.workspace = true
+tempfile.workspace = true
+async-trait.workspace = true
+anyhow.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[lints]
+workspace = true

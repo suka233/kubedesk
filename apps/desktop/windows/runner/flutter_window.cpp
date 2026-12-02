@@ -1,0 +1,163 @@
+#include "flutter_window.h"
+
+#include <flutter/plugin_registry.h>
+
+#include <optional>
+#include <utility>
+
+#include "accessibility_gate.h"
+#include "flutter/generated_plugin_registrant.h"
+#include "window_manager.h"
+
+namespace {
+
+// Hands out plugin registrars of a raw engine handle, so the generated plugin
+// registrant can be used without the C++ wrapper's engine class.
+class EngineRegistry : public flutter::PluginRegistry {
+ public:
+  explicit EngineRegistry(FlutterDesktopEngineRef engine) : engine_(engine) {}
+
+  FlutterDesktopPluginRegistrarRef GetRegistrarForPlugin(
+      const std::string& plugin_name) override {
+    return FlutterDesktopEngineGetPluginRegistrar(engine_, plugin_name.c_str());
+  }
+
+ private:
+  FlutterDesktopEngineRef engine_;
+};
+
+}  // namespace
+
+FlutterWindow::FlutterWindow(const flutter::DartProject& project)
+    : dart_arguments_(project.dart_entrypoint_arguments()) {}
+
+FlutterWindow::~FlutterWindow() {}
+
+bool FlutterWindow::OnCreate() {
+  if (!Win32Window::OnCreate()) {
+    return false;
+  }
+
+  RECT frame = GetClientArea();
+
+  std::vector<const char*> argv;
+  for (const std::string& arg : dart_arguments_) {
+    argv.push_back(arg.c_str());
+  }
+
+  // The same layout DartProject(L"data") describes.
+  FlutterDesktopEngineProperties properties = {};
+  properties.assets_path = L"data\\flutter_assets";
+  properties.icu_data_path = L"data\\icudtl.dat";
+  properties.aot_library_path = L"data\\app.so";
+  properties.dart_entrypoint = nullptr;
+  properties.dart_entrypoint_argc = static_cast<int>(argv.size());
+  properties.dart_entrypoint_argv = argv.empty() ? nullptr : argv.data();
+  properties.gpu_preference = NoPreference;
+  properties.ui_thread_policy = Default;
+  properties.accessibility_mode = DefaultAccessibilityMode;
+
+  FlutterDesktopEngineRef engine = FlutterDesktopEngineCreate(&properties);
+  if (!engine) {
+    return false;
+  }
+
+  // The window channel must exist before the engine runs any Dart code.
+  WindowManager::Instance().Initialize(engine);
+
+  // Takes ownership of |engine| and starts it. The size here must match the
+  // window dimensions to avoid unnecessary surface creation / destruction in
+  // the startup path.
+  controller_ = FlutterDesktopViewControllerCreate(
+      frame.right - frame.left, frame.bottom - frame.top, engine);
+  if (!controller_) {
+    return false;
+  }
+  engine_ = FlutterDesktopViewControllerGetEngine(controller_);
+
+  const HWND view_hwnd = FlutterDesktopViewGetHWND(
+      FlutterDesktopViewControllerGetView(controller_));
+  InstallAccessibilityGate(view_hwnd);
+
+  EngineRegistry registry(engine_);
+  RegisterPlugins(&registry);
+
+  SetChildContent(view_hwnd);
+  WindowManager::Instance().AttachMain(controller_, GetHandle());
+  if (!::SetPropW(GetHandle(), kInstanceWindow, this)) {
+    return false;
+  }
+
+  FlutterDesktopEngineSetNextFrameCallback(
+      engine_,
+      [](void* window) { static_cast<FlutterWindow*>(window)->Show(); }, this);
+
+  // Flutter can complete the first frame before the "show window" callback is
+  // registered. The following call ensures a frame is pending to ensure the
+  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  FlutterDesktopViewControllerForceRedraw(controller_);
+
+  return true;
+}
+
+void FlutterWindow::OnDestroy() {
+  // Extra windows hold views of the engine and must go first.
+  WindowManager::Instance().DestroyAll();
+  // Clear the member first; see ViewWindow::DestroyController.
+  if (FlutterDesktopViewControllerRef controller =
+          std::exchange(controller_, nullptr)) {
+    engine_ = nullptr;
+    FlutterDesktopViewControllerDestroy(controller);
+  }
+
+  Win32Window::OnDestroy();
+}
+
+LRESULT
+FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
+                              WPARAM const wparam,
+                              LPARAM const lparam) noexcept {
+  if (message == WM_DESTROY) {
+    ::RemovePropW(hwnd, kInstanceWindow);
+  }
+  if (message == WM_COPYDATA) {
+    const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+    if (data && data->dwData == kGuestLinkMessage) {
+      if (data->cbData > kMaxGuestLinkLength) return FALSE;
+      if (data->cbData != 0) {
+        if (!data->lpData) return FALSE;
+        std::string link(static_cast<const char*>(data->lpData), data->cbData);
+        if (!IsGuestLink(link)) return FALSE;
+        WindowManager::Instance().ReceiveGuestLink(std::move(link));
+      }
+      if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+      ::SetForegroundWindow(hwnd);
+      return TRUE;
+    }
+  }
+
+  LRESULT hooked = 0;
+  if (WindowManager::Instance().HandleMessage(hwnd, message, wparam, lparam,
+                                              &hooked)) {
+    return hooked;
+  }
+
+  // Give Flutter, including plugins, an opportunity to handle window messages.
+  if (controller_) {
+    LRESULT result = 0;
+    if (FlutterDesktopViewControllerHandleTopLevelWindowProc(
+            controller_, hwnd, message, wparam, lparam, &result)) {
+      return result;
+    }
+  }
+
+  switch (message) {
+    case WM_FONTCHANGE:
+      if (engine_) {
+        FlutterDesktopEngineReloadSystemFonts(engine_);
+      }
+      break;
+  }
+
+  return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+}

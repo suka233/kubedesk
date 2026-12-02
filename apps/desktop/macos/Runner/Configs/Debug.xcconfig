@@ -1,0 +1,7 @@
+#include "../../Flutter/Flutter-Debug.xcconfig"
+#include "Warnings.xcconfig"
+
+// The bundle audit run by the build expects the runner itself to link the
+// Flutter framework; Xcode's debug-dylib stub does not, so debug builds
+// produce a normal executable.
+ENABLE_DEBUG_DYLIB = NO

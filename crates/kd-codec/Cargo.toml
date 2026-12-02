@@ -1,0 +1,45 @@
+[package]
+name = "kd-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["libvpx", "platform", "dav1d"]
+libvpx = ["dep:cc", "dep:pkg-config"]
+platform = ["dep:cc","dep:objc2-core-foundation", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-video-toolbox", "dep:windows", "dep:windows-core"]
+dav1d = ["dep:cc", "dep:pkg-config"]
+
+[dependencies]
+thiserror.workspace = true
+yuv = "0.8.20"
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2-core-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CFArray", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-media = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "objc2-core-video"] }
+objc2-core-video = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-video-toolbox = { version = "0.3.2", optional = true, default-features = false, features = ["std", "VTCompressionSession", "VTCompressionProperties", "VTDecompressionSession", "VTDecompressionProperties", "VTSession", "VTErrors", "objc2-core-media", "objc2-core-video"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, optional = true, features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole"] }
+windows-core = { workspace = true, optional = true }
+
+[build-dependencies]
+cc = { version = "1.2", optional = true }
+pkg-config = { version = "0.3", optional = true }
+
+[dev-dependencies]
+anyhow.workspace = true
+
+[[example]]
+name = "bench"
+required-features = ["libvpx"]
+
+[[example]]
+name = "record_videotoolbox"
+required-features = ["platform"]
+
+[lints]
+workspace = true

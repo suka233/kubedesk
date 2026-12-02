@@ -1,0 +1,11 @@
+[
+  {"wait_ms": 500},
+  {"move": [100, 80]},
+  {"click": "left"},
+  {"double_click": "left"},
+  {"wheel": [0, 1]},
+  {"combo": ["ControlLeft", "KeyA"]},
+  {"text": "Hello 你好"},
+  {"wait_ms": 500},
+  {"snapshot": "after"}
+]

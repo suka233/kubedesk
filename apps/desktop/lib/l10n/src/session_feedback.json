@@ -1,0 +1,141 @@
+{
+  "sessionInputHintViewOnlyTitle": {
+    "en": "View-only mode is on",
+    "zh": "当前是仅查看模式"
+  },
+  "sessionInputHintViewOnlyBody": {
+    "en": "Clicks and keys are not sent to the other computer.",
+    "zh": "点击和按键不会发送到对方电脑。"
+  },
+  "sessionInputHintTurnOff": {"en": "Turn off", "zh": "关闭仅查看"},
+  "sessionInputHintDeniedTitle": {
+    "en": "The other side has not allowed control",
+    "zh": "对方没有授予键盘和鼠标权限"
+  },
+  "sessionInputHintDeniedBody": {
+    "en": "You can only watch the screen. Ask them to switch on “Keyboard and mouse” in the control window on their computer.",
+    "zh": "目前只能查看画面。请对方在被控端的控制窗口里打开“键盘和鼠标”。"
+  },
+  "sessionHostViewOnlyBadgeTip": {
+    "en": "You can watch but not control. Only the other side can change this.",
+    "zh": "你只能看，不能操作。需要对方在被控端调整。"
+  },
+  "sessionReconnect": {"en": "Reconnect", "zh": "重新连接"},
+  "sessionEndedPermissionDenied": {
+    "en": "The other side withdrew your access.",
+    "zh": "对方收回了你的访问权限。"
+  },
+  "sessionEndedPermissionDeniedHint": {
+    "en": "Ask them to allow it again, then reconnect.",
+    "zh": "请对方重新允许后再连接。"
+  },
+  "sessionEndedRemoteHint": {
+    "en": "They may have disconnected on purpose or closed the app.",
+    "zh": "对方可能主动断开了，或关闭了应用。"
+  },
+  "sessionEndedOfflineHint": {
+    "en": "Check that the other computer is on and online, then reconnect.",
+    "zh": "请确认对方电脑已开机并联网，再重新连接。"
+  },
+  "sessionEndedTimeoutHint": {
+    "en": "Make sure someone is there to allow the connection, or that unattended access is set up.",
+    "zh": "请确认对方有人在场允许连接，或已设置无人值守访问。"
+  },
+  "sessionEndedNetworkHint": {
+    "en": "Check your network, then reconnect.",
+    "zh": "请检查网络后重新连接。"
+  },
+  "sessionEndedUnknownHint": {
+    "en": "Reconnect. If it keeps happening, check the network and the other computer.",
+    "zh": "可以重新连接；如果反复出现，请检查网络和对方电脑。"
+  },
+
+  "sessionLinkStalled": {
+    "en": "Network unstable, waiting for the other side…",
+    "zh": "网络不稳定，正在等待对方的响应…"
+  },
+  "sessionLinkReconnecting": {"en": "Network unstable, reconnecting…", "zh": "网络不稳定，正在重连…"},
+  "sessionLinkReconnectingAttempt": {
+    "en": "Network unstable, reconnecting… (attempt {attempt})",
+    "zh": "网络不稳定，正在重连…（第 {attempt} 次）",
+    "placeholders": {"attempt": "int"}
+  },
+  "sessionLinkSilentFor": {
+    "en": "Nothing has arrived from the other side for {seconds} s. The picture carries on by itself once it recovers.",
+    "zh": "已有 {seconds} 秒没有收到对方的数据。恢复后画面会自动继续。",
+    "placeholders": {"seconds": "int"}
+  },
+  "sessionLinkWillResume": {
+    "en": "The picture carries on by itself once the connection recovers.",
+    "zh": "连接恢复后画面会自动继续。"
+  },
+  "sessionHostInputBadge": {"en": "Your actions may not arrive", "zh": "对方可能收不到你的操作"},
+  "sessionHostInputSecureTitle": {
+    "en": "The other computer is showing a sign-in or administrator prompt",
+    "zh": "对方正在登录界面或管理员确认窗口"
+  },
+  "sessionHostInputSecureBody": {
+    "en": "Your actions are still sent, but they may not reach it: only a computer with the background service installed can be controlled there. Ask them to install the service, or to deal with that window themselves.",
+    "zh": "你的操作仍会发送，但对方可能收不到：这类窗口只有安装了后台服务才能远程操作。请对方安装后台服务，或让对方自己处理这个窗口。"
+  },
+  "sessionHostInputAccessTitle": {
+    "en": "The other Mac has not allowed Accessibility yet",
+    "zh": "对方的 Mac 还没给辅助功能权限"
+  },
+  "sessionHostInputAccessBody": {
+    "en": "Your actions are still sent, but they may not arrive. Ask them to allow the app under System Settings → Privacy & Security → Accessibility.",
+    "zh": "你的操作仍会发送，但对方可能收不到。请对方在“系统设置 → 隐私与安全性 → 辅助功能”里允许本应用。"
+  },
+  "sessionHostInputElevatedTitle": {
+    "en": "The other computer is showing an administrator window",
+    "zh": "对方正在使用管理员权限的窗口"
+  },
+  "sessionHostInputElevatedBody": {
+    "en": "Your actions are still sent, but that window runs with more rights than this app, so the system may block them. Ask them to close it or to install the background service, or click another window to carry on.",
+    "zh": "你的操作仍会发送，但这个窗口的权限比本应用高，系统可能会拦下。请对方关掉它或安装后台服务，也可以点别的窗口继续操作。"
+  },
+  "sessionHostInputFailedTitle": {
+    "en": "The other computer may not be receiving your keyboard and mouse",
+    "zh": "对方的电脑可能没有收到你的键盘和鼠标操作"
+  },
+  "sessionHostInputFailedBody": {
+    "en": "Your actions are still sent, but input keeps failing there. Ask them to check the system permissions and restart the app. If it persists, they should look into it on their side.",
+    "zh": "你的操作仍会发送，但对方那边一直没能应用输入。请对方检查系统权限并重启本应用；仍然不行的话，需要对方那边排查。"
+  },
+  "sessionEndedDisconnectedByHost": {
+    "en": "The person at the other computer disconnected you.",
+    "zh": "对方断开了你的连接。"
+  },
+  "sessionEndedDisconnectedByHostHint": {
+    "en": "They did it on purpose. If you still need access, talk to them first.",
+    "zh": "这是对方主动断开的。如果还需要访问，请先和对方沟通。"
+  },
+  "sessionEndedHostShutdown": {
+    "en": "The other computer’s app or service quit, or the computer is shutting down.",
+    "zh": "对方的应用或服务退出了，或者电脑正在关机。"
+  },
+  "sessionEndedHostShutdownHint": {
+    "en": "You can connect again once it is switched back on and the app is running.",
+    "zh": "等对方重新开机、应用重新运行后，可以再连接。"
+  },
+  "sessionEndedByPolicy": {
+    "en": "A server or administrator rule ended this session.",
+    "zh": "服务器或管理员的规则结束了这次会话。"
+  },
+  "sessionEndedByPolicyHint": {
+    "en": "It is a rule, not a network fault. Ask your administrator if you need to continue.",
+    "zh": "这是规则限制，不是网络故障。需要继续的话请联系管理员。"
+  },
+  "sessionDisplaySwitched": {
+    "en": "Now showing: display {number} ({width} × {height})",
+    "zh": "当前：显示器 {number}（{width} × {height}）",
+    "placeholders": {"number": "int", "width": "int", "height": "int"}
+  },
+  "sessionDisplaySwitchedPlain": {
+    "en": "Now showing: display {number}",
+    "zh": "当前：显示器 {number}",
+    "placeholders": {"number": "int"}
+  },
+
+  "sessionToolbarMore": {"en": "More", "zh": "更多"}
+}

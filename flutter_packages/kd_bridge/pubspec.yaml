@@ -1,0 +1,30 @@
+name: kd_bridge
+description: Abstract client API between the Flutter user interface and the KubeDesk core, with a complete mock implementation.
+publish_to: none
+version: 0.1.0
+resolution: workspace
+
+environment:
+  sdk: ^3.12.2
+  flutter: ">=3.44.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_rust_bridge: 2.13.0
+  kd_texture:
+    path: ../kd_texture
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.usekube.kubedesk.clipboard
+        pluginClass: ClipboardImagesPlugin
+      ios:
+        pluginClass: ClipboardImagesPlugin

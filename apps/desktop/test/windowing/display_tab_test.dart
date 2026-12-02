@@ -1,0 +1,307 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/mock.dart';
+import 'package:kubedesk_desktop/features/session/session_displays.dart';
+import 'package:kubedesk_desktop/windowing/window_host.dart';
+import 'package:kubedesk_desktop/windowing/workspace.dart';
+
+import 'fake_window_host.dart';
+import 'pump.dart';
+import 'test_session.dart';
+
+MockRemoteSession _mac(String id) => MockRemoteSession(
+  options: const MockOptions.test(),
+  sessionId: id,
+  peerId: 'mac-$id',
+  peerName: 'Office Mac',
+  peerPlatform: DevicePlatform.macos,
+);
+
+void main() {
+  late FakeWindowHost host;
+  late Workspace ws;
+
+  setUp(() async {
+    host = FakeWindowHost();
+    host.addWindow(0, const Rect.fromLTWH(0, 0, 1100, 720), kind: WindowKind.main);
+    ws = Workspace(host: host);
+    Workspace.instance = ws;
+    await ws.init();
+  });
+
+  List<String> ids(WindowState w) => w.tabs.map((t) => t.id).toList();
+
+  Future<TabState> openDisplay(
+    RemoteSession session,
+    int display, {
+    void Function()? onClose,
+  }) async {
+    final opened = await ws.openDisplayWindow(
+      session,
+      displayId: display,
+      title: 'Office · Display $display',
+      onClose: onClose ?? () {},
+    );
+    expect(opened, isTrue);
+    return ws.tabById(Workspace.displayTabId(session, display))!;
+  }
+
+  group('opening', () {
+    test('a display gets a window of its own that shares the session', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      final tab = await openDisplay(a, 2);
+      expect(tab.kind, TabKind.display);
+      expect(tab.displayId, 2);
+      expect(tab.session, same(a));
+      expect(tab.title, 'Office · Display 2');
+      expect(ws.windows, hasLength(2));
+      final window = ws.windowOfTab(tab.id)!;
+      expect(window.isMain, isFalse);
+      expect(window.tabs, [tab]);
+      expect(window.activeTabId, tab.id);
+      expect(ids(ws.mainWindow), ['home', 'tab-a']);
+      expect(host.calls, contains('create:${window.viewId}'));
+    });
+
+    test('asking again for the same display brings its window forward', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      final first = await openDisplay(a, 2);
+      final window = ws.windowOfTab(first.id)!;
+      final second = await openDisplay(a, 2);
+      expect(second, same(first));
+      expect(ws.windows, hasLength(2));
+      expect(host.calls.last, 'focus:${window.viewId}');
+    });
+
+    test('two displays make two windows', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      await openDisplay(a, 2);
+      await openDisplay(a, 3);
+      expect(ws.windows, hasLength(3));
+    });
+
+    test('where windows cannot be opened it says so and opens none', () async {
+      final noWindows = FakeWindowHost(
+        caps: const WindowCapabilities(platform: 'windows', multiView: false),
+      )..addWindow(0, const Rect.fromLTWH(0, 0, 1100, 720), kind: WindowKind.main);
+      ws = Workspace(host: noWindows);
+      Workspace.instance = ws;
+      await ws.init();
+      final a = TestSession('a');
+      ws.openSession(a);
+      final before = ws.newWindowUnsupported.value;
+      final opened = await ws.openDisplayWindow(
+        a,
+        displayId: 2,
+        title: 't',
+        onClose: () {},
+      );
+      expect(opened, isFalse);
+      expect(ws.newWindowUnsupported.value, before + 1);
+      expect(ws.windows, hasLength(1));
+    });
+
+    test('a display tab is not counted as a session of its own', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      await openDisplay(a, 2);
+      expect(ws.windows.expand((w) => w.sessionTabs), hasLength(1));
+    });
+  });
+
+  group('closing', () {
+    test('closing the window lets go of the display and leaves the session running', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      var released = 0;
+      final tab = await openDisplay(a, 2, onClose: () => released++);
+      final window = ws.windowOfTab(tab.id)!;
+      await ws.closeTab(tab.id);
+      await Future<void>.delayed(Duration.zero);
+      expect(released, 1);
+      expect(a.closed, isFalse);
+      expect(ws.windows, hasLength(1));
+      expect(host.calls, contains('close:${window.viewId}'));
+    });
+
+    test(
+      'closing the session tab keeps the session for as long as a display window is open',
+      () async {
+        final a = TestSession('a');
+        ws.openSession(a);
+        final tab = await openDisplay(a, 2);
+        await ws.closeTab('tab-a');
+        await Future<void>.delayed(Duration.zero);
+        expect(a.closed, isFalse);
+        expect(ids(ws.mainWindow), ['home']);
+        expect(ws.tabById(tab.id), isNotNull);
+        // The last window that shows it ends it.
+        await ws.closeTab(tab.id);
+        await Future<void>.delayed(Duration.zero);
+        expect(a.closed, isTrue);
+      },
+    );
+
+    test('the last of several display windows ends the session, the others do not', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      final two = await openDisplay(a, 2);
+      final three = await openDisplay(a, 3);
+      await ws.closeTab('tab-a');
+      await ws.closeTab(two.id);
+      await Future<void>.delayed(Duration.zero);
+      expect(a.closed, isFalse);
+      await ws.closeTab(three.id);
+      await Future<void>.delayed(Duration.zero);
+      expect(a.closed, isTrue);
+    });
+
+    test('the camera of the session goes away with its last window', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      final tab = await openDisplay(a, 2);
+      ws.openCamera(a, title: 'Camera', onClose: () {});
+      await ws.closeTab('tab-a');
+      await ws.closeTab(tab.id);
+      await Future<void>.delayed(Duration.zero);
+      expect(a.closed, isTrue);
+      expect(ws.tabById('camera-a'), isNull);
+    });
+
+    test('closing the window the user asked to close behaves the same', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      var released = 0;
+      final tab = await openDisplay(a, 2, onClose: () => released++);
+      final window = ws.windowOfTab(tab.id)!;
+      await ws.closeWindowNow(window.viewId);
+      await Future<void>.delayed(Duration.zero);
+      expect(released, 1);
+      expect(a.closed, isFalse);
+      expect(ids(ws.mainWindow), ['home', 'tab-a']);
+    });
+
+    test('a window closed by the system lets go of its display too', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      var released = 0;
+      final tab = await openDisplay(a, 2, onClose: () => released++);
+      final window = ws.windowOfTab(tab.id)!;
+      host.emit(WindowClosed(window.viewId));
+      await Future<void>.delayed(Duration.zero);
+      expect(released, 1);
+      expect(a.closed, isFalse);
+      expect(ws.windows, hasLength(1));
+    });
+
+    test('quitting from the main window ends every session, display windows included', () async {
+      final a = TestSession('a');
+      final b = TestSession('b');
+      ws
+        ..openSession(a)
+        ..openSession(b);
+      await openDisplay(a, 2);
+      await ws.closeWindowNow(ws.mainWindow.viewId);
+      await Future<void>.delayed(Duration.zero);
+      expect(a.closed, isTrue);
+      expect(b.closed, isTrue);
+      expect(host.calls, contains('quit'));
+    });
+
+    test(
+      'what closing a window would end counts the sessions with no view left outside it',
+      () async {
+        final a = TestSession('a');
+        final b = TestSession('b');
+        ws
+          ..openSession(a)
+          ..openSession(b);
+        final tab = await openDisplay(a, 2);
+        final window = ws.windowOfTab(tab.id)!;
+        // Closing the display window leaves the session tab: nothing ends.
+        expect(ws.sessionsAffectedByClosing(window), 0);
+        // Quitting ends both sessions.
+        expect(ws.sessionsAffectedByClosing(ws.mainWindow), 2);
+        // Once the session tab is gone the display window is all that is left of it.
+        await ws.closeTab('tab-a');
+        expect(ws.sessionsAffectedByClosing(window), 1);
+        expect(ws.sessionsAffectedByClosing(ws.mainWindow), 2);
+      },
+    );
+
+    test('closing the window that is the last view asks first, like closing a session', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      final tab = await openDisplay(a, 2);
+      await ws.closeTab('tab-a');
+      final window = ws.windowOfTab(tab.id)!;
+      await ws.requestCloseWindow(window.viewId);
+      expect(window.closeRequested, isTrue);
+      expect(a.closed, isFalse);
+    });
+
+    test('closing a display window with the session tab still open does not ask', () async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      final tab = await openDisplay(a, 2);
+      final window = ws.windowOfTab(tab.id)!;
+      await ws.requestCloseWindow(window.viewId);
+      expect(ws.windows, hasLength(1));
+    });
+  });
+
+  group('with the displays of the session', () {
+    test('a window subscribes its display, and closing it lets go again', () async {
+      final s = _mac('m');
+      addTearDown(s.close);
+      ws.openSession(s);
+      final views = SessionDisplayViews.of(s)!..attachMain();
+      expect(
+        await views.openWindow(2, controls: ws.mainWindow.controls, title: 'Mac · Display 2'),
+        isTrue,
+      );
+      expect(s.subscribedDisplayIds, [1, 2]);
+      expect(views.windowDisplays, {2});
+      await ws.closeTab(Workspace.displayTabId(s, 2));
+      await Future<void>.delayed(Duration.zero);
+      expect(views.windowDisplays, isEmpty);
+      expect(s.subscribedDisplayIds, [1]);
+      expect(s.isClosed, isFalse);
+    });
+
+    test(
+      'the display window keeps the session when its tab is gone, and its closing ends it',
+      () async {
+        final s = _mac('n');
+        ws.openSession(s);
+        final views = SessionDisplayViews.of(s)!..attachMain();
+        await views.openWindow(2, controls: ws.mainWindow.controls, title: 'Mac · Display 2');
+        // The tab of the session goes (its page lets go), the window stays.
+        views.detachMain();
+        await ws.closeTab('tab-n');
+        await Future<void>.delayed(Duration.zero);
+        expect(s.isClosed, isFalse);
+        expect(s.subscribedDisplayIds, [2]);
+        await ws.closeTab(Workspace.displayTabId(s, 2));
+        await Future<void>.delayed(Duration.zero);
+        expect(s.isClosed, isTrue);
+      },
+    );
+  });
+
+  group('in the window', () {
+    testWidgets('the window shows the title with the computer and the display', (tester) async {
+      final a = TestSession('a');
+      ws.openSession(a);
+      final tab = await openDisplay(a, 2);
+      final window = ws.windowOfTab(tab.id)!;
+      await pumpShell(tester, ws, window);
+      expect(find.text('Office · Display 2'), findsOneWidget);
+      expect(host.titles[window.viewId], 'Office · Display 2');
+    });
+  });
+}

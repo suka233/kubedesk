@@ -1,0 +1,1838 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Weak},
+    time::{Duration, Instant},
+};
+
+use kd_codec::DecodedFrame;
+use kd_proto::v1::{self as wire, CloseReason, Permission, session_message::Payload};
+use tokio::{
+    sync::{broadcast, mpsc, oneshot, watch},
+    task::JoinSet,
+};
+
+use super::collaboration::{self, PresenceClient, SessionCollaboration};
+use super::secure::{RttSample, take_rtt};
+use super::windows_sessions::{
+    WindowsSessionCandidate, WindowsSessionPhase as Phase, WindowsSessionSelection as Selection,
+    WindowsSessions, validate_candidate, validate_inventory,
+};
+use super::{MessageReceiver, MessageSender, SecureSession, SessionEnd, SessionEvent, message};
+use crate::{
+    Error, Result, Role,
+    core::{self, ChannelKind, permissions},
+};
+
+mod keyboard;
+mod video;
+
+/// Owned decoded pixels and presentation metadata. Slow consumers receive the latest frame.
+#[derive(Clone, Debug)]
+pub struct PresentedFrame {
+    pub display_id: u64,
+    /// Physical-path generation that delivered this decoded frame.
+    pub path_generation: u64,
+    pub pixels: DecodedFrame,
+    pub decode_time: Duration,
+}
+
+/// A single-slot frame stream; overwritten frames never block network or decode work.
+#[derive(Clone)]
+pub struct FrameReceiver {
+    frames: watch::Receiver<Option<Arc<PresentedFrame>>>,
+}
+impl FrameReceiver {
+    /// Waits for a decoded frame without advancing the presentation receiver.
+    pub async fn wait_for_frame(&self) -> bool {
+        self.frames.clone().wait_for(Option::is_some).await.is_ok()
+    }
+
+    /// Receives the newest frame, skipping any overwritten intermediate frames.
+    pub async fn recv(&mut self) -> Option<Arc<PresentedFrame>> {
+        loop {
+            self.frames.changed().await.ok()?;
+            if let Some(frame) = self.frames.borrow_and_update().clone() {
+                return Some(frame);
+            }
+        }
+    }
+}
+
+/// Latest-frame stream for a particular display, independent of other displays' throughput.
+pub struct DisplayFrameReceiver {
+    display_id: u64,
+    frames: watch::Receiver<HashMap<u64, Arc<PresentedFrame>>>,
+    last: Option<Arc<PresentedFrame>>,
+}
+
+impl DisplayFrameReceiver {
+    /// Most recent decoded frame while the display is subscribed.
+    pub fn latest(&self) -> Option<Arc<PresentedFrame>> {
+        self.frames.borrow().get(&self.display_id).cloned()
+    }
+
+    /// Waits for a new frame for this display or the end of the session.
+    pub async fn recv(&mut self) -> Option<Arc<PresentedFrame>> {
+        loop {
+            let next = self
+                .frames
+                .borrow_and_update()
+                .get(&self.display_id)
+                .cloned();
+            if let Some(frame) = &next
+                && self
+                    .last
+                    .as_ref()
+                    .is_none_or(|last| !Arc::ptr_eq(last, frame))
+            {
+                self.last = next.clone();
+                return next;
+            }
+            self.last = next;
+            self.frames.changed().await.ok()?;
+        }
+    }
+}
+
+/// Measured viewer throughput and latency, sampled every 500 ms.
+#[derive(Clone, Debug, Default)]
+pub struct SessionStats {
+    pub decoded_frames: u64,
+    pub dropped_frames: u64,
+    pub fps: f64,
+    pub bitrate_bps: u64,
+    pub rtt: Duration,
+    pub mean_decode_time: Duration,
+    /// Codec of the presented display, initialized from negotiation.
+    pub codec: Option<wire::Codec>,
+}
+
+/// Latest cursor bitmap and visible position, including updates before subscription.
+#[derive(Clone, Debug, Default)]
+pub struct CursorSnapshot {
+    pub shape: Option<wire::CursorShape>,
+    /// None while the remote cursor is hidden or its position is still unknown.
+    pub position: Option<wire::CursorPosition>,
+}
+
+enum Command {
+    Input(Payload, u64, oneshot::Sender<Result<()>>),
+    Keyboard(keyboard::Change, oneshot::Sender<Result<()>>),
+    WindowsSession(WindowsSessionCandidate, oneshot::Sender<Selection>),
+    Select(u64, oneshot::Sender<Result<()>>),
+    Subscribe(Vec<u64>, oneshot::Sender<Result<()>>),
+    VirtualDisplay(VirtualDisplayAction, oneshot::Sender<Result<u64>>),
+    MatchWindow(
+        wire::MatchWindowAction,
+        Option<wire::MatchWindowSize>,
+        oneshot::Sender<Result<Option<wire::MatchedDisplay>>>,
+    ),
+    Quality(wire::QualityRequest),
+    PreferVideoCodec(
+        Option<wire::Codec>,
+        oneshot::Sender<Result<VideoCodecSwitchResult>>,
+    ),
+    #[cfg(feature = "recording")]
+    Keyframe(u64),
+    Close(CloseReason),
+}
+
+enum VirtualDisplayAction {
+    Add(u32, u32),
+    Remove(u64),
+}
+
+/// Local result of changing the viewer's preferred video codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoCodecSwitchResult {
+    /// The preference was sent on the control stream.
+    Sent,
+    /// The preference can be supplied to the next connection.
+    NextConnection,
+}
+
+/// Negotiated availability, active geometry and the latest failure for window matching.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatchWindowState {
+    /// Whether the host and viewer both support the feature.
+    pub supported: bool,
+    /// Current eligibility to start or resize a match.
+    pub availability: wire::VirtualDisplayStatus,
+    /// Current matched display, if active.
+    pub display: Option<super::MatchedDisplay>,
+    /// Latest unsuccessful operation or host-initiated end reason.
+    pub failure: Option<wire::VirtualDisplayStatus>,
+}
+
+/// Commands, current inventory, permissions and measurements for a viewer driver.
+#[derive(Clone)]
+pub struct ViewerHandle {
+    collaboration: Option<SessionCollaboration>,
+    session: Weak<SecureSession>,
+    commands: mpsc::Sender<Command>,
+    grants: watch::Receiver<Vec<Permission>>,
+    displays: watch::Receiver<Option<wire::DisplayList>>,
+    display_frames: watch::Receiver<HashMap<u64, Arc<PresentedFrame>>>,
+    selected: watch::Receiver<Option<Vec<u64>>>,
+    multi_display: bool,
+    virtual_display: bool,
+    match_window: watch::Receiver<MatchWindowState>,
+    cursor: watch::Receiver<CursorSnapshot>,
+    cursor_follow: bool,
+    stats: watch::Receiver<SessionStats>,
+    available_video_codecs: Vec<wire::Codec>,
+    preferred_video_codec: watch::Receiver<Option<wire::Codec>>,
+    supports_video_codec_switch: bool,
+    events: broadcast::Sender<SessionEvent>,
+    end: watch::Receiver<SessionEnd>,
+    link_status: watch::Receiver<super::LinkStatus>,
+    input_status: watch::Receiver<wire::HostInputIssue>,
+    input_source: watch::Receiver<Option<wire::InputSource>>,
+    input_method_supported: bool,
+    keyboard_settings: watch::Receiver<keyboard::Settings>,
+    windows_sessions: Option<watch::Receiver<WindowsSessions>>,
+    #[cfg(feature = "recording")]
+    recording: super::recording::RecordingControl,
+    #[cfg(feature = "recording")]
+    video_codecs: Arc<video::VideoCodecs>,
+}
+impl ViewerHandle {
+    /// Controls and streams for the negotiated collaboration channel.
+    pub fn collaboration(&self) -> Option<SessionCollaboration> {
+        self.collaboration.clone()
+    }
+
+    /// Whether keyboard shortcuts are configured to use Mac modifier positions.
+    pub fn mac_shortcut_mapping(&self) -> bool {
+        self.keyboard_settings.borrow().mac_shortcut_mapping
+    }
+
+    /// Changes the modifier mapping after releasing held remote input in order.
+    pub async fn set_mac_shortcut_mapping(&self, enabled: bool) -> Result<()> {
+        self.change_keyboard(keyboard::Change::MacShortcutMapping(enabled))
+            .await
+    }
+
+    /// Where text composition is currently performed.
+    pub fn input_method_mode(&self) -> wire::InputMethodMode {
+        self.keyboard_settings.borrow().input_method_mode
+    }
+
+    /// Changes where text composition is performed.
+    pub async fn set_input_method_mode(&self, mode: wire::InputMethodMode) -> Result<()> {
+        self.change_keyboard(keyboard::Change::InputMethodMode(mode))
+            .await
+    }
+
+    /// Whether local keyboard and pointer forwarding is suspended.
+    pub fn view_only(&self) -> bool {
+        self.keyboard_settings.borrow().view_only
+    }
+
+    /// Changes whether local keyboard and pointer forwarding is suspended.
+    pub async fn set_view_only(&self, enabled: bool) -> Result<()> {
+        self.change_keyboard(keyboard::Change::ViewOnly(enabled))
+            .await
+    }
+
+    async fn change_keyboard(&self, change: keyboard::Change) -> Result<()> {
+        let (done, received) = oneshot::channel();
+        self.commands
+            .send(Command::Keyboard(change, done))
+            .await
+            .map_err(|_| Error::Closed)?;
+        received.await.map_err(|_| Error::Closed)?
+    }
+
+    /// Observes the most recent input source reported by the host.
+    pub fn remote_input_source(&self) -> watch::Receiver<Option<wire::InputSource>> {
+        self.input_source.clone()
+    }
+
+    /// Requests the next host keyboard source when the peer supports it.
+    pub async fn switch_remote_input_source(&self) -> Result<()> {
+        if !self.input_method_supported {
+            return Ok(());
+        }
+        self.send_input(Payload::SwitchInputSource(wire::SwitchInputSource {}))
+            .await
+    }
+
+    /// Releases held remote keys and buttons through the ordered authorized input stream.
+    pub async fn release_input(&self) -> Result<()> {
+        self.send_input(Payload::InputRelease(wire::InputRelease {
+            refresh_cursor: self.cursor_follow,
+        }))
+        .await
+    }
+    /// Whether the host and this controller negotiated cursor echo suppression.
+    pub fn cursor_follow(&self) -> bool {
+        self.cursor_follow
+    }
+    /// The latest validated cursor state for a view that attaches mid-session.
+    pub fn cursor_snapshot(&self) -> CursorSnapshot {
+        self.cursor.borrow().clone()
+    }
+    /// Starts local recording and returns the destination with its container extension.
+    #[cfg(feature = "recording")]
+    pub async fn start_recording(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<std::path::PathBuf> {
+        if !self.permissions().contains(&Permission::View) {
+            return Err(Error::PermissionDenied);
+        }
+        let codec = self
+            .video_codecs
+            .current(self.recording.display().unwrap_or_default())
+            .ok_or(Error::Unsupported("video recording"))?;
+        let path = self
+            .recording
+            .attach(super::RecordingFile::create(path)?, Some(codec))?
+            .expect("known recording codec");
+        if let Some(display) = self.recording.display()
+            && self
+                .commands
+                .send(Command::Keyframe(display))
+                .await
+                .is_err()
+        {
+            self.recording.finish()?;
+            return Err(Error::Closed);
+        }
+        Ok(path)
+    }
+    /// Attaches a prepared private recording before media starts.
+    #[cfg(feature = "recording")]
+    pub fn attach_recording(&self, file: super::RecordingFile) -> Result<()> {
+        self.recording.attach(
+            file,
+            self.video_codecs
+                .current(self.recording.display().unwrap_or_default()),
+        )?;
+        Ok(())
+    }
+    /// Stops local recording unless host policy requires it for this session.
+    #[cfg(feature = "recording")]
+    pub fn stop_recording(&self) -> Result<()> {
+        self.recording.stop()
+    }
+    /// Whether original encoded video is currently being saved.
+    #[cfg(feature = "recording")]
+    pub fn is_recording(&self) -> bool {
+        self.recording.active()
+    }
+
+    /// Destination of the current recording segment, once its codec is known.
+    #[cfg(feature = "recording")]
+    pub fn recording_path(&self) -> Option<std::path::PathBuf> {
+        self.recording.path()
+    }
+
+    /// Segments opened by the last recording, available after it stops.
+    #[cfg(feature = "recording")]
+    pub fn recorded_paths(&self) -> Vec<std::path::PathBuf> {
+        self.recording.saved()
+    }
+
+    /// Checks local permissions and enqueues one ordered keyboard/pointer event.
+    pub async fn send_input(&self, event: Payload) -> Result<()> {
+        if !self.grants.borrow().contains(&Permission::Input) {
+            return Err(Error::PermissionDenied);
+        }
+        core::validate_channel(ChannelKind::Input, &message(event.clone()))?;
+        let epoch = match &self.windows_sessions {
+            Some(windows) if windows.borrow().status.phase() != Phase::Active => {
+                return Err(Error::Unavailable);
+            }
+            Some(windows) => windows.borrow().status.input_epoch,
+            None => 0,
+        };
+        // Pointer motion and wheel steps are superseded by the next event. The
+        // queue keeps their order with buttons and keys, but waiting for each
+        // write would limit input to one event per wake-up of the caller's
+        // executor, which on a UI-driven executor is one timer tick.
+        let superseded = matches!(event, Payload::MouseMove(_) | Payload::MouseWheel(_));
+        let (done, received) = oneshot::channel();
+        self.commands
+            .send(Command::Input(event, epoch, done))
+            .await
+            .map_err(|_| Error::Closed)?;
+        if superseded {
+            return Ok(());
+        }
+        received.await.map_err(|_| Error::Closed)?
+    }
+    /// Requests one display. The host validates the inventory and View permission.
+    pub async fn select_display(&self, id: u64) -> Result<()> {
+        if !self.grants.borrow().contains(&Permission::View) {
+            return Err(Error::PermissionDenied);
+        }
+        let (reply, received) = oneshot::channel();
+        self.commands
+            .send(Command::Select(id, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        received.await.map_err(|_| Error::Closed)?
+    }
+    /// Codecs supported by the host encoder and viewer decoder.
+    pub fn available_video_codecs(&self) -> &[wire::Codec] {
+        &self.available_video_codecs
+    }
+    /// Current preference, with `None` selecting automatic negotiation.
+    pub fn preferred_video_codec(&self) -> Option<wire::Codec> {
+        *self.preferred_video_codec.borrow()
+    }
+    /// Whether both endpoints negotiated in-session codec switching.
+    pub fn supports_video_codec_switch(&self) -> bool {
+        self.supports_video_codec_switch
+    }
+    /// Sets the viewer preference. `None` selects from the viewer's default codec order.
+    pub async fn set_preferred_video_codec(
+        &self,
+        codec: Option<wire::Codec>,
+    ) -> Result<VideoCodecSwitchResult> {
+        let preference = codec.filter(|&codec| codec != wire::Codec::Unspecified);
+        let (reply, received) = oneshot::channel();
+        self.commands
+            .send(Command::PreferVideoCodec(preference, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        received.await.map_err(|_| Error::Closed)?
+    }
+    /// Whether this connection can subscribe to several displays at once.
+    pub fn supports_multiple_displays(&self) -> bool {
+        self.multi_display
+    }
+    /// The host's current eligibility to create remote virtual displays.
+    pub fn virtual_display_status(&self) -> wire::VirtualDisplayStatus {
+        self.displays
+            .borrow()
+            .as_ref()
+            .map_or(wire::VirtualDisplayStatus::Unspecified, |list| {
+                list.virtual_display_status()
+            })
+    }
+    /// Current subscription in presentation order, with the main display first.
+    pub fn subscribed_displays(&self) -> Vec<u64> {
+        self.selected.borrow().clone().unwrap_or_default()
+    }
+    /// Observes frames for one display without consuming another display's frames.
+    pub fn frames_for_display(&self, id: u64) -> DisplayFrameReceiver {
+        DisplayFrameReceiver {
+            display_id: id,
+            frames: self.display_frames.clone(),
+            last: None,
+        }
+    }
+    /// Replaces the subscription set. A single display can also be selected on older hosts.
+    pub async fn subscribe_displays(&self, ids: Vec<u64>) -> Result<()> {
+        if !super::media::valid_display_subscription(&ids) {
+            return Err(Error::Protocol("invalid display subscription"));
+        }
+        if !self.grants.borrow().contains(&Permission::View) {
+            return Err(Error::PermissionDenied);
+        }
+        if !self.multi_display {
+            return match ids.as_slice() {
+                &[id] => self.select_display(id).await,
+                _ => Err(Error::Unsupported("multiple displays")),
+            };
+        }
+        let (reply, received) = oneshot::channel();
+        self.commands
+            .send(Command::Subscribe(ids, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        received.await.map_err(|_| Error::Closed)?
+    }
+    /// Requests a new extended display and returns its session-local ID.
+    pub async fn add_virtual_display(&self, width: u32, height: u32) -> Result<u64> {
+        self.virtual_display_request(VirtualDisplayAction::Add(width, height))
+            .await
+    }
+    /// Removes the virtual display owned by this connection.
+    pub async fn remove_virtual_display(&self, id: u64) -> Result<()> {
+        self.virtual_display_request(VirtualDisplayAction::Remove(id))
+            .await
+            .map(|_| ())
+    }
+    async fn virtual_display_request(&self, action: VirtualDisplayAction) -> Result<u64> {
+        if !self.virtual_display {
+            return Err(Error::VirtualDisplay(
+                wire::VirtualDisplayStatus::Unsupported,
+            ));
+        }
+        let (reply, received) = oneshot::channel();
+        self.commands
+            .send(Command::VirtualDisplay(action, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        tokio::time::timeout(Duration::from_secs(15), received)
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)?
+    }
+
+    /// Observes current and future window matching state.
+    pub fn match_window_changes(&self) -> watch::Receiver<MatchWindowState> {
+        self.match_window.clone()
+    }
+
+    /// Starts matching the controller's viewport on a dedicated virtual display.
+    pub async fn start_match_window(
+        &self,
+        size: wire::MatchWindowSize,
+    ) -> Result<super::MatchedDisplay> {
+        self.match_window_request(wire::MatchWindowAction::Start, Some(size))
+            .await?
+            .map(Into::into)
+            .ok_or(Error::Protocol("missing matched display"))
+    }
+
+    /// Resizes the current matched display, replacing it if needed.
+    pub async fn resize_match_window(
+        &self,
+        size: wire::MatchWindowSize,
+    ) -> Result<super::MatchedDisplay> {
+        self.match_window_request(wire::MatchWindowAction::Resize, Some(size))
+            .await?
+            .map(Into::into)
+            .ok_or(Error::Protocol("missing resized display"))
+    }
+
+    /// Ends window matching and restores the original desktop.
+    pub async fn end_match_window(&self) -> Result<()> {
+        self.match_window_request(wire::MatchWindowAction::End, None)
+            .await
+            .map(drop)
+    }
+
+    async fn match_window_request(
+        &self,
+        action: wire::MatchWindowAction,
+        size: Option<wire::MatchWindowSize>,
+    ) -> Result<Option<wire::MatchedDisplay>> {
+        if !self.match_window.borrow().supported {
+            return Err(Error::VirtualDisplay(
+                wire::VirtualDisplayStatus::Unsupported,
+            ));
+        }
+        let (reply, received) = oneshot::channel();
+        self.commands
+            .send(Command::MatchWindow(action, size, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        tokio::time::timeout(Duration::from_secs(30), received)
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)?
+    }
+    /// Requests quality targets, subject to host congestion adaptation.
+    pub async fn request_quality(&self, request: wire::QualityRequest) -> Result<()> {
+        if !self.grants.borrow().contains(&Permission::View) {
+            return Err(Error::PermissionDenied);
+        }
+        self.commands
+            .send(Command::Quality(request))
+            .await
+            .map_err(|_| Error::Closed)
+    }
+    /// Initiates encrypted Close.
+    pub async fn close(&self, reason: CloseReason) -> Result<()> {
+        self.commands
+            .send(Command::Close(reason))
+            .await
+            .map_err(|_| Error::Closed)
+    }
+    /// Waits for the first inventory; use events to observe subsequent replacements.
+    pub async fn wait_displays(&self) -> Result<wire::DisplayList> {
+        let mut displays = self.displays.clone();
+        loop {
+            if let Some(list) = displays.borrow_and_update().clone() {
+                return Ok(list);
+            }
+            displays.changed().await.map_err(|_| Error::Closed)?;
+        }
+    }
+    /// Current complete permission set.
+    pub fn permissions(&self) -> Vec<Permission> {
+        self.grants.borrow().clone()
+    }
+    /// Latest termination, including an authenticated host reason.
+    pub fn end(&self) -> SessionEnd {
+        self.end.borrow().clone()
+    }
+    /// Waits for an authenticated close or abnormal disconnect, including an existing end.
+    pub async fn ended(&self) -> SessionEnd {
+        let mut end = self.end.clone();
+        loop {
+            if *end.borrow_and_update() != SessionEnd::Open {
+                return end.borrow().clone();
+            }
+            if end.changed().await.is_err() {
+                return SessionEnd::Disconnected("session driver stopped".into());
+            }
+        }
+    }
+    /// Current path health, independent of video throughput.
+    pub fn link_status(&self) -> super::LinkStatus {
+        *self.link_status.borrow()
+    }
+    /// Latest authenticated host input status; older hosts remain at ok.
+    pub fn host_input_status(&self) -> wire::HostInputIssue {
+        *self.input_status.borrow()
+    }
+    /// Current statistics.
+    pub fn stats(&self) -> SessionStats {
+        self.stats.borrow().clone()
+    }
+    /// Takes transport and media timings accumulated since the previous sample.
+    pub fn take_diagnostics(&self) -> Option<super::SessionDiagnostics> {
+        self.session
+            .upgrade()
+            .map(|session| session.take_diagnostics())
+    }
+    /// Subsequent session and cursor events.
+    pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.events.subscribe()
+    }
+
+    /// Observes the current Windows desktop and candidate inventory when supported.
+    pub fn windows_sessions(&self) -> Option<watch::Receiver<WindowsSessions>> {
+        self.windows_sessions.clone()
+    }
+
+    /// Selects or switches to one exact login from the observed inventory.
+    pub async fn select_windows_session(
+        &self,
+        candidate: &WindowsSessionCandidate,
+    ) -> Result<Selection> {
+        if self.windows_sessions.is_none() {
+            return Err(Error::Unsupported("Windows session selection"));
+        }
+        validate_candidate(candidate)?;
+        let (reply, received) = oneshot::channel();
+        self.commands
+            .send(Command::WindowsSession(candidate.clone(), reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        tokio::time::timeout(Duration::from_secs(65), received)
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)
+    }
+}
+
+enum Inbound {
+    Frame {
+        channel: usize,
+        generation: u64,
+        codec: wire::Codec,
+        frame: PresentedFrame,
+        bytes: usize,
+        workspace_input_id: u64,
+    },
+    Dropped,
+    Cursor(usize, Payload),
+    CursorEnded,
+    Error(Error),
+    VideoEnded(usize),
+    DecodeFailed(u64),
+}
+
+#[cfg(feature = "workspace")]
+#[derive(Default)]
+struct WorkspaceVideo {
+    active: Option<u64>,
+    latest: u64,
+    pending: Option<(u64, PresentedFrame)>,
+    desktop: Option<PresentedFrame>,
+}
+
+#[cfg(feature = "workspace")]
+impl WorkspaceVideo {
+    fn update(&mut self, target: Option<&wire::WorkspaceTarget>) -> Result<Option<PresentedFrame>> {
+        use super::features::workspace::{VIDEO_ID, valid_dimensions};
+        if let Some(target) = target {
+            let id = target.input_id;
+            if id <= VIDEO_ID
+                || (id <= self.latest && self.active != Some(id))
+                || id >= 1 << 53
+                || !target
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.id != 0 && window.app_id != 0)
+                || !valid_dimensions(target.width, target.height)
+            {
+                return Err(Error::Protocol("invalid workspace target"));
+            }
+            self.latest = id;
+            if self.active.replace(id).is_none() {
+                self.desktop = None;
+            }
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|(pending, _)| *pending <= id)
+            {
+                return Ok(self
+                    .pending
+                    .take()
+                    .filter(|(pending, _)| *pending == id)
+                    .map(|(_, frame)| frame));
+            }
+            Ok(None)
+        } else {
+            self.active = None;
+            Ok(self.desktop.take())
+        }
+    }
+
+    fn frame(&mut self, input_id: u64, frame: PresentedFrame) -> Option<PresentedFrame> {
+        if input_id == 0 {
+            if self.active.is_none() {
+                return Some(frame);
+            }
+            self.desktop = Some(frame);
+        } else if self.active == Some(input_id) {
+            return Some(frame);
+        } else if input_id > self.latest {
+            self.pending = Some((input_id, frame));
+        }
+        None
+    }
+}
+
+/// Viewer driver; accepts and decodes bounded video streams and forwards cursor updates.
+pub struct ViewerSession {
+    collaboration: Option<PresenceClient>,
+    #[cfg(feature = "recording")]
+    recording: super::recording::RecordingControl,
+    session: Arc<SecureSession>,
+    video_codecs: Arc<video::VideoCodecs>,
+    commands: mpsc::Receiver<Command>,
+    grants: watch::Sender<Vec<Permission>>,
+    displays: watch::Sender<Option<wire::DisplayList>>,
+    display_frames: watch::Sender<HashMap<u64, Arc<PresentedFrame>>>,
+    failed_displays: HashSet<u64>,
+    selected: watch::Sender<Option<Vec<u64>>>,
+    match_window: watch::Sender<MatchWindowState>,
+    cursor: watch::Sender<CursorSnapshot>,
+    pending_cursor: Option<wire::CursorPosition>,
+    cursor_follow: bool,
+    stats: watch::Sender<SessionStats>,
+    preferred_video_codec: watch::Sender<Option<wire::Codec>>,
+    frames: watch::Sender<Option<Arc<PresentedFrame>>>,
+    link_status: watch::Sender<super::LinkStatus>,
+    input_status: watch::Sender<wire::HostInputIssue>,
+    input_source: watch::Sender<Option<wire::InputSource>>,
+    input_method_supported: bool,
+    keyboard: keyboard::Keyboard,
+    keyboard_settings: watch::Sender<keyboard::Settings>,
+    windows_sessions: Option<watch::Sender<WindowsSessions>>,
+    workers: JoinSet<()>,
+    features: Option<super::features::Features>,
+}
+
+impl ViewerSession {
+    /// Creates a runtime after `authenticate_viewer`, with a latest-frame presentation stream.
+    pub fn new(session: SecureSession) -> Result<(Self, ViewerHandle, FrameReceiver)> {
+        let session = Arc::new(session);
+        let ready = session
+            .ready()
+            .ok_or(Error::Protocol("session is not authenticated"))?;
+        if session.info().role != Role::Controller {
+            return Err(Error::Protocol("not a viewer session"));
+        }
+        let (commands, receiver) = mpsc::channel(32);
+        let grants = watch::channel(ready.permissions.clone()).0;
+        let (displays, observed_displays) = watch::channel(None);
+        let (display_frames, observed_display_frames) = watch::channel(HashMap::new());
+        let (selected, observed_selection) = watch::channel(None);
+        let multi_display = ready
+            .negotiated
+            .features
+            .contains(&wire::Feature::MultiDisplay)
+            && !ready.recording_required;
+        let virtual_display = ready
+            .negotiated
+            .features
+            .contains(&wire::Feature::VirtualDisplay);
+        let match_supported = ready.peer_platform == wire::Platform::Macos
+            && ready
+                .negotiated
+                .features
+                .contains(&wire::Feature::MatchWindow);
+        let (match_window, observed_match_window) = watch::channel(MatchWindowState {
+            supported: match_supported,
+            availability: if !match_supported {
+                wire::VirtualDisplayStatus::Unsupported
+            } else if !ready.permissions.contains(&Permission::View)
+                || !ready.permissions.contains(&Permission::Input)
+            {
+                wire::VirtualDisplayStatus::PermissionDenied
+            } else {
+                wire::VirtualDisplayStatus::Unspecified
+            },
+            display: None,
+            failure: None,
+        });
+        let (cursor, observed_cursor) = watch::channel(CursorSnapshot::default());
+        let cursor_follow = ready
+            .negotiated
+            .features
+            .contains(&wire::Feature::CursorFollow);
+        let (stats, observed_stats) = watch::channel(SessionStats {
+            codec: ready.negotiated.codec,
+            ..Default::default()
+        });
+        let (preferred_video_codec, observed_preferred_codec) = watch::channel(None);
+        let supports_video_codec_switch = ready.supports_video_codec_switch();
+        let (link_status, observed_link) =
+            watch::channel(super::LinkStatus::observe(Duration::ZERO, None));
+        let (input_status, observed_input) = watch::channel(wire::HostInputIssue::Ok);
+        let (input_source, observed_source) = watch::channel(None);
+        let (keyboard_settings, observed_keyboard) = watch::channel(keyboard::Settings::default());
+        let input_method_supported = ready
+            .negotiated
+            .features
+            .contains(&wire::Feature::InputMethod)
+            && ready
+                .negotiated
+                .channels
+                .contains(&wire::ChannelKind::Input);
+        let keyboard = keyboard::Keyboard::new(super::media::local_platform(), ready.peer_platform);
+        let (frames, observed_frames) = watch::channel(None);
+        let windows_sessions = ready
+            .negotiated
+            .features
+            .contains(&wire::Feature::WindowsSessions)
+            .then(|| watch::channel(WindowsSessions::default()).0);
+        #[cfg(feature = "recording")]
+        let recording = super::recording::RecordingControl::new(&session, ready.recording_required);
+        let video_codecs = Arc::new(video::VideoCodecs::new(
+            ready.video_fallback_codecs().collect(),
+            multi_display,
+            supports_video_codec_switch,
+        ));
+        let (collaboration, presence) = if collaboration::negotiated(&ready.negotiated) {
+            let (client, api) = PresenceClient::new();
+            (Some(client), Some(api))
+        } else {
+            (None, None)
+        };
+        let handle = ViewerHandle {
+            collaboration: presence,
+            session: Arc::downgrade(&session),
+            #[cfg(feature = "recording")]
+            recording: recording.clone(),
+            #[cfg(feature = "recording")]
+            video_codecs: video_codecs.clone(),
+            commands,
+            grants: session.permission_changes(),
+            displays: observed_displays,
+            display_frames: observed_display_frames,
+            selected: observed_selection,
+            multi_display,
+            virtual_display,
+            match_window: observed_match_window,
+            cursor: observed_cursor,
+            cursor_follow,
+            stats: observed_stats,
+            available_video_codecs: ready.video_codecs.clone(),
+            preferred_video_codec: observed_preferred_codec,
+            supports_video_codec_switch,
+            events: session.events.clone(),
+            end: session.ended(),
+            link_status: observed_link,
+            input_status: observed_input,
+            input_source: observed_source,
+            input_method_supported,
+            keyboard_settings: observed_keyboard,
+            windows_sessions: windows_sessions.as_ref().map(watch::Sender::subscribe),
+        };
+        Ok((
+            Self {
+                collaboration,
+                #[cfg(feature = "recording")]
+                recording,
+                session,
+                video_codecs,
+                commands: receiver,
+                grants,
+                displays,
+                display_frames,
+                failed_displays: HashSet::new(),
+                selected,
+                match_window,
+                cursor,
+                pending_cursor: None,
+                cursor_follow,
+                stats,
+                preferred_video_codec,
+                frames,
+                link_status,
+                input_status,
+                input_source,
+                input_method_supported,
+                keyboard,
+                keyboard_settings,
+                windows_sessions,
+                workers: JoinSet::new(),
+                features: None,
+            },
+            handle,
+            FrameReceiver {
+                frames: observed_frames,
+            },
+        ))
+    }
+
+    /// Stores the preference supplied during the initial Hello exchange.
+    pub fn with_preferred_video_codec(self, codec: Option<wire::Codec>) -> Self {
+        self.preferred_video_codec
+            .send_replace(codec.filter(|&codec| codec != wire::Codec::Unspecified));
+        self
+    }
+
+    /// Prepares viewer input preferences before the input stream opens.
+    pub fn with_keyboard_settings(
+        self,
+        mac_shortcut_mapping: bool,
+        input_method_mode: wire::InputMethodMode,
+        view_only: bool,
+    ) -> Self {
+        self.keyboard_settings.send_replace(keyboard::Settings {
+            mac_shortcut_mapping,
+            input_method_mode,
+            view_only,
+        });
+        self
+    }
+
+    async fn send_input_method(
+        &self,
+        input: &MessageSender,
+        settings: keyboard::Settings,
+    ) -> Result<()> {
+        if self.input_method_supported {
+            input
+                .send(message(Payload::SetInputMethodMode(
+                    wire::SetInputMethodMode {
+                        mode: settings.input_method_mode as i32,
+                        view_only: settings.view_only,
+                    },
+                )))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn change_keyboard(
+        &mut self,
+        change: keyboard::Change,
+        input: Option<&MessageSender>,
+    ) -> Result<()> {
+        let current = *self.keyboard_settings.borrow();
+        let next = current.apply(change);
+        if let Some(input) = input {
+            if !current.view_only
+                && (next.view_only || next.mac_shortcut_mapping != current.mac_shortcut_mapping)
+            {
+                input
+                    .send(message(Payload::InputRelease(wire::InputRelease {
+                        refresh_cursor: self.cursor_follow,
+                    })))
+                    .await?;
+                self.keyboard.release_all();
+            }
+            if next.view_only != current.view_only
+                || next.input_method_mode != current.input_method_mode
+            {
+                self.send_input_method(input, next).await?;
+            }
+        }
+        self.keyboard_settings.send_replace(next);
+        Ok(())
+    }
+
+    /// Attaches permission-aware application services.
+    pub fn with_features(mut self, options: super::FeatureOptions) -> (Self, super::FeatureHandle) {
+        let (features, handle) = super::features::Features::new(
+            self.session.clone(),
+            options,
+            None,
+            None,
+            #[cfg(all(feature = "audio", feature = "recording"))]
+            self.recording.clone(),
+        );
+        self.features = Some(features);
+        (self, handle)
+    }
+    /// Runs until Close/disconnect and joins every feature reader and I/O driver.
+    pub async fn run(mut self) -> Result<SessionEnd> {
+        let mut link_guard = self.session.cancellation_guard();
+        let mut rtt = self.session.start_heartbeat().await;
+        self.workers.spawn(super::health::monitor_link(
+            self.session.clone(),
+            self.link_status.clone(),
+        ));
+        let result = match self.run_inner(&mut rtt).await {
+            // A writer may stop before this driver observes the recorded session end.
+            Err(Error::Closed) if self.session.end() != SessionEnd::Open => Ok(()),
+            result => result,
+        };
+        self.workers.abort_all();
+        while self.workers.join_next().await.is_some() {}
+        if result.is_err() && self.session.end() == SessionEnd::Open {
+            let reason = if matches!(result, Err(Error::VideoDecode(_))) {
+                CloseReason::InternalError
+            } else {
+                CloseReason::ProtocolError
+            };
+            let _ = self.session.close(reason).await;
+        }
+        if let Some(features) = &self.features {
+            features.stop().await;
+        }
+        self.session.shutdown().await;
+        link_guard.disarm();
+        #[cfg(feature = "recording")]
+        let recorded = self.recording.finish();
+        result?;
+        #[cfg(feature = "recording")]
+        recorded?;
+        Ok(self.session.end())
+    }
+
+    async fn run_inner(&mut self, rtt: &mut watch::Receiver<Option<RttSample>>) -> Result<()> {
+        let ready = self
+            .session
+            .ready()
+            .expect("authenticated constructor")
+            .clone();
+        let supports_video_codec_switch = ready.supports_video_codec_switch();
+        let automatic_video_codec =
+            super::media::default_video_codec(super::media::local_platform(), &ready.video_codecs);
+        let mut announce_automatic_codec = supports_video_codec_switch
+            && automatic_video_codec == ready.negotiated.codec
+            && ready.video_codecs.iter().copied().any(|codec| {
+                Some(codec) != automatic_video_codec && super::media::hardware_encoder_codec(codec)
+            });
+        let presence = collaboration::negotiated(&ready.negotiated);
+        let ceiling = ready.requested_permissions;
+        let mut input: Option<(MessageSender, MessageReceiver)> = None;
+        if ready.permissions.contains(&Permission::Input)
+            && ready
+                .negotiated
+                .channels
+                .contains(&wire::ChannelKind::Input)
+        {
+            let channel = self.session.open_channel(ChannelKind::Input).await?;
+            let settings = *self.keyboard_settings.borrow();
+            self.send_input_method(&channel.0, settings).await?;
+            input = Some(channel);
+        }
+        if let Some(client) = self.collaboration.take() {
+            self.workers.spawn(client.run(self.session.clone()));
+        }
+        let sender = self.session.control_sender();
+        let (incoming, mut inbound) = mpsc::channel(8);
+        let mut streams = 0;
+        let mut video_workers = HashMap::new();
+        let mut migration = self.session.migration_status();
+        let mut video_generation = migration
+            .as_ref()
+            .map_or(0, |status| status.borrow().generation);
+        let mut cursor_candidates = 0usize;
+        let mut active_cursor = None;
+        let mut display_streams = HashMap::new();
+        let multi_display = ready
+            .negotiated
+            .features
+            .contains(&wire::Feature::MultiDisplay)
+            && !ready.recording_required;
+        let virtual_display = ready
+            .negotiated
+            .features
+            .contains(&wire::Feature::VirtualDisplay);
+        let mut virtual_requests = HashMap::<u64, oneshot::Sender<Result<u64>>>::new();
+        let mut virtual_nonce = 0_u64;
+        let match_window = self.match_window.borrow().supported;
+        // A macOS host can share a matched display even with single-display mobile viewers.
+        let macos_host = ready.peer_platform == wire::Platform::Macos;
+        let changing_displays = macos_host
+            || multi_display
+            || virtual_display
+            || match_window
+            || self.windows_sessions.is_some();
+        let mut match_requests =
+            HashMap::<u64, oneshot::Sender<Result<Option<wire::MatchedDisplay>>>>::new();
+        let mut match_nonce = 0_u64;
+        let mut display_codecs = HashMap::new();
+        let mut windows_request: Option<(u64, oneshot::Sender<Selection>)> = None;
+        let mut windows_nonce = 0;
+        #[cfg(feature = "workspace")]
+        let workspace = ready
+            .negotiated
+            .channels
+            .contains(&wire::ChannelKind::Workspace);
+        #[cfg(feature = "workspace")]
+        let mut window_video = WorkspaceVideo::default();
+        let mut sampled = Instant::now();
+        let mut count = 0_u64;
+        let mut bytes = 0_u64;
+        let mut decode_us = 0_u128;
+        let mut stats = self.stats.borrow().clone();
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut end = self.session.ended();
+        let mut commands_open = true;
+        loop {
+            if *end.borrow() != SessionEnd::Open {
+                self.stats.send_replace(stats);
+                return Ok(());
+            }
+            if announce_automatic_codec && self.grants.borrow().contains(&Permission::View) {
+                announce_automatic_codec = false;
+                if self.preferred_video_codec.borrow().is_none() {
+                    sender
+                        .send(video_codec_preference(wire::Codec::Unspecified))
+                        .await?;
+                }
+            }
+            let window_epoch = self.windows_sessions.as_ref().map_or(0, |windows| {
+                let windows = windows.borrow();
+                if windows.status.phase() == Phase::Active {
+                    windows.status.input_epoch
+                } else {
+                    0
+                }
+            });
+            let desktop_active = self.windows_sessions.is_none() || window_epoch != 0;
+            tokio::select! {
+                status = super::migration::next_status(&mut migration) => {
+                    if status.generation != video_generation {
+                        video_generation = status.generation;
+                        stats.rtt = Duration::ZERO;
+                        video_workers.retain(|_, (generation, worker): &mut (u64, tokio::task::AbortHandle)| { if *generation < status.generation { worker.abort(); false } else { true } });
+                        display_streams.clear();
+                        self.display_frames.send_replace(HashMap::new());
+                        for feedback in self.video_codecs.retry_requests() {
+                            sender.send(message(Payload::VideoFeedback(feedback))).await?;
+                        }
+                        #[cfg(feature = "workspace")]
+                        {
+                            window_video.pending = None;
+                            window_video.desktop = None;
+                            if window_video.active.is_some() {
+                                sender.send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
+                                    display_id: super::features::workspace::VIDEO_ID,
+                                }))).await?;
+                            }
+                        }
+                        let displays = self.displays.borrow().clone();
+                        if let Some(displays) = displays {
+                            for display in displays.displays {
+                                sender.send(message(Payload::KeyframeRequest(wire::KeyframeRequest { display_id: display.id }))).await?;
+                            }
+                        }
+                    }
+                }
+                control = self.session.recv_control() => {
+                    let control = match control { Ok(control) => control, Err(_) if self.session.end() != SessionEnd::Open => return Ok(()), Err(error) => return Err(error) };
+                    match control.payload {
+                        None => {}, Some(Payload::Close(_)) => return Ok(()),
+                        Some(Payload::Pong(_)) => {},
+                        Some(Payload::HostInputStatus(status)) if ready.session_health => {
+                            if let Ok(issue) = wire::HostInputIssue::try_from(status.issue)
+                                && *self.input_status.borrow() != issue {
+                                self.input_status.send_replace(issue);
+                                let _ = self.session.events.send(SessionEvent::HostInputStatus(issue));
+                            }
+                        }
+                        Some(Payload::InputSourceStatus(status)) => {
+                            if self.input_method_supported && self.grants.borrow().contains(&Permission::Input) {
+                                self.input_source.send_if_modified(|current| {
+                                    if *current == status.current { return false; }
+                                    *current = status.current;
+                                    true
+                                });
+                            }
+                        }
+                        Some(Payload::DisplayList(list)) => {
+                            validate_displays(&list)?;
+                            if match_window {
+                                self.match_window.send_if_modified(|state| {
+                                    let availability = list.match_window_status();
+                                    if state.availability == availability { return false; }
+                                    state.availability = availability;
+                                    true
+                                });
+                            }
+                            let present = |id: u64| list.displays.iter().any(|display| display.id == id);
+                            display_codecs.retain(|id, _| *id >= 1 << 40 || present(*id));
+                            let selection = self.selected.borrow().clone();
+                            if desktop_active && self.grants.borrow().contains(&Permission::View)
+                                && changing_displays
+                                && self.match_window.borrow().display.is_none()
+                            {
+                                let mut retained: Vec<_> = selection.iter().flatten().copied().filter(|&id| present(id)).collect();
+                                let fallback = (retained.is_empty()
+                                    && selection.as_ref().map_or(self.windows_sessions.is_some(), |ids| !ids.is_empty()))
+                                    .then(|| primary_display(&list));
+                                if let Some(id) = fallback { retained.push(id); }
+                                if let Some(selection) = selection.or_else(|| self.windows_sessions.as_ref().map(|_| Vec::new()))
+                                    && selection != retained
+                                {
+                                    self.set_selected(retained);
+                                }
+                                if let Some(display_id) = fallback {
+                                    sender.send(message(Payload::SelectDisplay(wire::SelectDisplay { display_id }))).await?;
+                                }
+                            }
+                            self.video_codecs.retain(|id| id >= 1 << 40 || present(id));
+                            self.failed_displays.retain(|&id| id == 1 << 40 || present(id));
+                            self.displays.send_replace(Some(list.clone()));
+                            let _ = self.session.events.send(SessionEvent::Displays(list));
+                            if let Some(position) = self.pending_cursor.take() {
+                                self.cursor_event(Payload::CursorPosition(position))?;
+                            }
+                        }
+                        Some(Payload::DisplayStreamFailure(failure)) if multi_display => {
+                            if failure.display_id != 0 && failure.status() != wire::DisplayStreamStatus::Unspecified {
+                                self.display_failed(failure);
+                            }
+                        }
+                        Some(Payload::VirtualDisplayResult(result)) if virtual_display || presence => {
+                            if let Some(reply) = virtual_requests.remove(&result.request_id) {
+                                let status = result.status();
+                                let outcome = match status {
+                                    wire::VirtualDisplayStatus::Success if result.display_id != 0 => Ok(result.display_id),
+                                    wire::VirtualDisplayStatus::Success | wire::VirtualDisplayStatus::Unspecified => Err(Error::Protocol("invalid virtual display response")),
+                                    wire::VirtualDisplayStatus::ControlRequired => Err(Error::ControlRequired),
+                                    status => Err(Error::VirtualDisplay(status)),
+                                };
+                                let _ = reply.send(outcome);
+                            }
+                        }
+                        Some(Payload::MatchWindowResult(result)) if match_window => {
+                            let response = self.update_match_window(&result)?;
+                            if let Some(subscription) = result.subscription {
+                                // The first keyframe can arrive on Video before this control reply.
+                                for display_id in subscription.display_ids {
+                                    sender.send(message(Payload::KeyframeRequest(wire::KeyframeRequest { display_id }))).await?;
+                                }
+                            }
+                            if let Some(reply) = match_requests.remove(&result.request_id) {
+                                let _ = reply.send(response);
+                            }
+                        }
+                        Some(Payload::WindowsSessionList(list)) if self.windows_sessions.is_some() => {
+                            validate_inventory(&list.candidates)?;
+                            self.update_windows(|state| state.candidates = list.candidates);
+                        }
+                        Some(Payload::WindowsSessionStatus(status)) if self.windows_sessions.is_some() => {
+                            let epoch = match status.phase() {
+                                Phase::Active if status.input_epoch > 0 && status.current.as_ref().is_some_and(super::windows_sessions::selectable) => status.input_epoch,
+                                Phase::Choosing if status.current.is_none() && status.input_epoch == 0 => 0,
+                                Phase::Disconnected if status.current.as_ref().is_some_and(|candidate| !super::windows_sessions::selectable(candidate)) => 0,
+                                Phase::Unavailable => 0,
+                                _ => return Err(Error::Protocol("invalid Windows session status")),
+                            };
+                            if let Some(current) = &status.current { validate_candidate(current)?; }
+                            if epoch != window_epoch {
+                                self.displays.send_replace(None);
+                                self.selected.send_replace(None);
+                                self.display_frames.send_replace(HashMap::new());
+                                self.video_codecs.retain(|id| id >= 1 << 40);
+                                self.failed_displays.retain(|&id| id == 1 << 40);
+                                display_codecs.retain(|id, _| *id >= 1 << 40);
+                                display_streams.retain(|id, _| *id >= 1 << 40);
+                                self.pending_cursor = None;
+                                self.cursor.send_replace(CursorSnapshot::default());
+                                let _ = self.session.events.send(SessionEvent::CursorHidden);
+                                #[cfg(feature = "workspace")]
+                                {
+                                    let _ = window_video.update(None)?;
+                                    window_video.pending = None;
+                                    if let Some(features) = &self.features { features.workspace_target(None); }
+                                }
+                            }
+                            self.session.set_windows_epoch(epoch);
+                            if epoch != 0 && epoch != window_epoch && let Some((input, _)) = &input {
+                                input.send(message(Payload::WindowsSessionEpoch(wire::WindowsSessionEpoch { epoch }))).await?;
+                            }
+                            self.update_windows(|state| state.status = status);
+                        }
+                        Some(Payload::WindowsSessionResult(result)) if self.windows_sessions.is_some() => {
+                            let selection = Selection::try_from(result.selection).ok().filter(|value| *value != Selection::Unspecified)
+                                .ok_or(Error::Protocol("unknown Windows selection result"))?;
+                            if let Some((request, reply)) = windows_request.take() {
+                                if request != result.request_id { return Err(Error::Protocol("unexpected Windows selection result")); }
+                                let _ = reply.send(selection);
+                            }
+                        }
+                        #[cfg(feature = "workspace")]
+                        Some(Payload::WorkspaceTargetUpdate(update)) if workspace => {
+                            let pending = window_video.update(update.target.as_ref())?;
+                            if let Some(features) = &self.features {
+                                features.workspace_target(update.target);
+                            }
+                            if desktop_active && self.grants.borrow().contains(&Permission::View) && let Some(frame) = pending {
+                                self.frames.send_replace(Some(Arc::new(frame)));
+                            }
+                        }
+                        Some(Payload::Permissions(update)) => {
+                            let updated = permissions(&update.granted_permissions)?;
+                            let had_input = self.grants.borrow().contains(&Permission::Input);
+                            if updated.iter().any(|grant| !ceiling.contains(grant)) { return Err(Error::Protocol("host expanded original authorization")); }
+                            if updated.contains(&Permission::Input) && input.is_none()
+                                && ready.negotiated.channels.contains(&wire::ChannelKind::Input) {
+                                input = Some(self.session.open_channel(ChannelKind::Input).await?);
+                                if window_epoch != 0 && let Some((input, _)) = &input {
+                                    input.send(message(Payload::WindowsSessionEpoch(wire::WindowsSessionEpoch { epoch: window_epoch }))).await?;
+                                }
+                            }
+                            if updated.contains(&Permission::Input) && !had_input && let Some((input, _)) = &input {
+                                let settings = *self.keyboard_settings.borrow();
+                                self.send_input_method(input, settings).await?;
+                            }
+                            if !updated.contains(&Permission::Input) && had_input {
+                                self.keyboard.release_all();
+                                self.input_source.send_replace(None);
+                            }
+                            if !updated.contains(&Permission::View) {
+                                self.frames.send_replace(None);
+                                self.display_frames.send_replace(HashMap::new());
+                            }
+                            if match_window && (!updated.contains(&Permission::View) || !updated.contains(&Permission::Input)) {
+                                self.match_window.send_if_modified(|state| {
+                                    if state.availability == wire::VirtualDisplayStatus::PermissionDenied { return false; }
+                                    state.availability = wire::VirtualDisplayStatus::PermissionDenied;
+                                    true
+                                });
+                            }
+                            if self.cursor_follow && !updated.contains(&Permission::View) {
+                                self.pending_cursor = None;
+                                self.cursor.send_replace(CursorSnapshot::default());
+                                let _ = self.session.events.send(SessionEvent::CursorHidden);
+                            }
+                            self.session.update_permissions(updated.clone());
+                            let _ = self.session.events.send(SessionEvent::Permissions(self.session.permissions()));
+                            self.grants.send_replace(updated);
+                        }
+                        _ => return Err(Error::Protocol("unexpected viewer control message")),
+                    }
+                }
+                channel = self.session.accept_channel() => {
+                    let (kind, channel_sender, receiver) = match channel { Ok(channel) => channel, Err(_) if self.session.end() != SessionEnd::Open => return Ok(()), Err(error) => return Err(error) };
+                    if !matches!(kind, ChannelKind::Video | ChannelKind::Cursor) && let Some(features) = &self.features {
+                        let _ = features.accept((kind, channel_sender, receiver));
+                        continue;
+                    }
+                    match kind {
+                        ChannelKind::Video if ready.negotiated.channels.contains(&wire::ChannelKind::Video) && video_workers.len() < 20 => {
+                            let mut receiver = receiver;
+                            if changing_displays { receiver.allow_orderly_finish(); }
+                            streams += 1;
+                            if ready.negotiated.codec.is_none() { return Err(Error::Protocol("video was not negotiated")); }
+                            let incoming = incoming.clone();
+                            let session = self.session.clone();
+                            let video_codecs = self.video_codecs.clone();
+                            let channel = streams;
+                            let generation = receiver.video_generation();
+                            let selection = self.selected.subscribe();
+                            #[cfg(feature = "recording")]
+                            let recording = self.recording.clone();
+                            let worker = self.workers.spawn(async move {
+                                let _keepalive = channel_sender;
+                                if let Err(error) = video::receive((channel, receiver), &session, &video_codecs, &incoming, selection, #[cfg(feature = "recording")] recording, video::StreamDecoder::create).await
+                                    && !matches!(error, Error::ChannelReplaced | Error::EmptyChannel) { let _ = incoming.send(Inbound::Error(error)).await; }
+                                let _ = incoming.send(Inbound::VideoEnded(channel)).await;
+                            });
+                            video_workers.insert(channel, (generation, worker));
+                        }
+                        ChannelKind::Cursor if cursor_candidates < 16 && ready.negotiated.channels.contains(&wire::ChannelKind::Cursor) => {
+                            cursor_candidates += 1;
+                            streams += 1;
+                            let channel=streams;
+                            let incoming = incoming.clone();
+                            self.workers.spawn(async move {
+                                let _keepalive = channel_sender;
+                                let mut receiver = receiver;
+                                loop {
+                                    match receiver.recv().await {
+                                        Ok(message) => if let Some(payload) = message.payload && incoming.send(Inbound::Cursor(channel,payload)).await.is_err() { return; },
+                                        Err(Error::EmptyChannel) => { let _ = _keepalive.finish().await; let _ = incoming.send(Inbound::CursorEnded).await; return; },
+                                        Err(error) => { let _ = incoming.send(Inbound::Error(error)).await; return; }
+                                    }
+                                }
+                            });
+                        }
+                        _ => return Err(Error::Protocol("unexpected viewer feature channel")),
+                    }
+                }
+                datagram = self.session.recv_datagram() => {
+                    match datagram {
+                        Ok(wire::SessionMessage { payload: Some(Payload::CursorPosition(position)) }) => {
+                            #[cfg(feature = "workspace")]
+                            if window_video.active.is_some() { continue; }
+                            if desktop_active && self.grants.borrow().contains(&Permission::View) {
+                                self.cursor_event(Payload::CursorPosition(position))?;
+                            }
+                        }
+                        Ok(_) => return Err(Error::Protocol("unexpected viewer datagram")),
+                        Err(Error::Transport(_)) if self.session.end() != SessionEnd::Open => return Ok(()),
+                        Err(Error::Transport(error)) => return Err(error.into()),
+                        Err(_) => {},
+                    }
+                }
+                command = self.commands.recv(), if commands_open => {
+                    match command {
+                        Some(Command::Input(event, epoch, done)) => {
+                            let stale_pointer = self.windows_sessions.is_some() && matches!(&event, Payload::MouseMove(movement)
+                                if movement.display_id < 1 << 40 && !self.displays.borrow().as_ref().is_some_and(|list| list.displays.iter().any(|display| display.id == movement.display_id)));
+                            let settings = *self.keyboard_settings.borrow();
+                            let result = if settings.view_only || !self.grants.borrow().contains(&Permission::Input) { Err(Error::PermissionDenied) }
+                                else if !desktop_active || epoch != window_epoch || stale_pointer { Err(Error::Unavailable) }
+                                else if let Some((sender, _receiver)) = &input {
+                                    if let Some(event) = self.keyboard.input(settings, event) {
+                                        sender.send(message(event)).await
+                                    } else { Ok(()) }
+                                }
+                                else { Err(Error::PermissionDenied) };
+                            let _ = done.send(result);
+                        }
+                        Some(Command::Keyboard(change, done)) => {
+                            let input = input.as_ref().map(|(sender, _)| sender)
+                                .filter(|_| desktop_active && self.grants.borrow().contains(&Permission::Input));
+                            let _ = done.send(self.change_keyboard(change, input).await);
+                        }
+                        Some(Command::WindowsSession(candidate, reply)) => {
+                            if windows_request.is_some() { let _ = reply.send(Selection::Busy); continue; }
+                            windows_nonce += 1;
+                            sender.send(message(Payload::SelectWindowsSession(wire::SelectWindowsSession {
+                                request_id: windows_nonce, id: candidate.id, key: candidate.key,
+                            }))).await?;
+                            windows_request = Some((windows_nonce, reply));
+                        }
+                        #[cfg(feature = "recording")]
+                        Some(Command::Keyframe(id)) => { sender.send(message(Payload::KeyframeRequest(wire::KeyframeRequest { display_id: id }))).await?; }
+                        Some(Command::Select(id, reply)) => {
+                            if !desktop_active || !self.grants.borrow().contains(&Permission::View) {
+                                let _ = reply.send(Err(Error::Unavailable));
+                                continue;
+                            }
+                            if self.match_window.borrow().display.is_some() || !match_requests.is_empty() {
+                                let _ = reply.send(Ok(()));
+                                continue;
+                            }
+                            let id = match self.displays.borrow().as_ref() {
+                                Some(list) if list.displays.iter().any(|display| display.id == id) => id,
+                                // The initial selection may have raced a display-list update.
+                                Some(list) if macos_host && self.selected.borrow().is_none() => primary_display(list),
+                                _ => {
+                                    let _ = reply.send(Err(kd_capture::CaptureError::DisplayNotFound(id.to_string()).into()));
+                                    continue;
+                                }
+                            };
+                            self.video_codecs.retry_displays(&[id]);
+                            self.set_selected(vec![id]);
+                            sender.send(message(Payload::SelectDisplay(wire::SelectDisplay { display_id: id }))).await?;
+                            let _ = reply.send(Ok(()));
+                        }
+                        Some(Command::Subscribe(ids, reply)) => {
+                            if !desktop_active || !self.grants.borrow().contains(&Permission::View) {
+                                let _ = reply.send(Err(Error::PermissionDenied));
+                                continue;
+                            }
+                            if self.match_window.borrow().display.is_some() || !match_requests.is_empty() {
+                                let _ = reply.send(Ok(()));
+                                continue;
+                            }
+                            if !self.displays.borrow().as_ref().is_some_and(|list| {
+                                ids.iter().all(|id| list.displays.iter().any(|display| display.id == *id))
+                            }) {
+                                let _ = reply.send(Err(Error::Protocol("unknown subscribed display")));
+                                continue;
+                            }
+                            self.video_codecs.retry_displays(&ids);
+                            self.set_selected(ids.clone());
+                            sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids: ids }))).await?;
+                            let _ = reply.send(Ok(()));
+                        }
+                        Some(Command::VirtualDisplay(action, reply)) => {
+                            virtual_requests.retain(|_, reply| !reply.is_closed());
+                            if virtual_requests.len() >= 4 {
+                                let _ = reply.send(Err(Error::QueueFull));
+                                continue;
+                            }
+                            if matches!(action, VirtualDisplayAction::Remove(0)) {
+                                let _ = reply.send(Err(Error::VirtualDisplay(wire::VirtualDisplayStatus::NotFound)));
+                                continue;
+                            }
+                            virtual_nonce += 1;
+                            let payload = match action {
+                                VirtualDisplayAction::Add(width, height) => Payload::AddVirtualDisplay(wire::AddVirtualDisplay { request_id: virtual_nonce, width, height }),
+                                VirtualDisplayAction::Remove(display_id) => Payload::RemoveVirtualDisplay(wire::RemoveVirtualDisplay { request_id: virtual_nonce, display_id }),
+                            };
+                            sender.send(message(payload)).await?;
+                            virtual_requests.insert(virtual_nonce, reply);
+                        }
+                        Some(Command::MatchWindow(action, size, reply)) => {
+                            match_requests.retain(|_, reply| !reply.is_closed());
+                            if match_requests.len() >= 4 {
+                                let _ = reply.send(Err(Error::QueueFull));
+                                continue;
+                            }
+                            match_nonce += 1;
+                            sender.send(message(Payload::MatchWindowRequest(wire::MatchWindowRequest {
+                                request_id: match_nonce, action: action as i32, size,
+                            }))).await?;
+                            match_requests.insert(match_nonce, reply);
+                        }
+                        Some(Command::Quality(request)) => {
+                            if self.grants.borrow().contains(&Permission::View) { sender.send(message(Payload::QualityRequest(request))).await?; }
+                        }
+                        Some(Command::PreferVideoCodec(preference, reply)) => {
+                            let result = async {
+                                if !self.grants.borrow().contains(&Permission::View) {
+                                    return Err(Error::PermissionDenied);
+                                }
+                                let outcome = if supports_video_codec_switch {
+                                    let codec = preference.or(automatic_video_codec).ok_or(Error::Unavailable)?;
+                                    let preferred = match preference {
+                                        Some(codec) => codec,
+                                        None if Some(codec) == ready.negotiated.codec => wire::Codec::Unspecified,
+                                        None => {
+                                            // Older hosts restore the Hello codec on Unspecified.
+                                            // Also request the default when Hello was ordered manually.
+                                            sender.send(video_codec_preference(wire::Codec::Unspecified)).await?;
+                                            codec
+                                        }
+                                    };
+                                    sender.send_wait(video_codec_preference(preferred)).await?;
+                                    VideoCodecSwitchResult::Sent
+                                } else {
+                                    VideoCodecSwitchResult::NextConnection
+                                };
+                                self.preferred_video_codec.send_replace(preference);
+                                Ok(outcome)
+                            }.await;
+                            let _ = reply.send(result);
+                        }
+                        Some(Command::Close(reason)) => {
+                            if self.session.migration_status().is_some() && let Some((input, _)) = &input {
+                                // The empty Input envelope is an ordered barrier
+                                // in native recovery mode. The host acknowledges
+                                // it only after earlier input has been applied.
+                                let barrier = async {
+                                    input.send_wait(wire::SessionMessage { payload: None }).await?;
+                                    loop {
+                                        match self.session.recv_control().await?.payload {
+                                            Some(Payload::Pong(pong)) if pong.timestamp_us == super::INPUT_BARRIER => return Ok::<_, Error>(()),
+                                            Some(Payload::Close(_)) => return Ok(()),
+                                            None | Some(Payload::Pong(_) | Payload::DisplayList(_) | Payload::Permissions(_) | Payload::HostInputStatus(_) | Payload::InputSourceStatus(_) | Payload::WorkspaceTargetUpdate(_) | Payload::WindowsSessionStatus(_) | Payload::WindowsSessionList(_) | Payload::WindowsSessionResult(_) | Payload::VirtualDisplayResult(_) | Payload::MatchWindowResult(_) | Payload::DisplayStreamFailure(_)) => {},
+                                            _ => return Err(Error::Protocol("unexpected input barrier response")),
+                                        }
+                                    }
+                                };
+                                tokio::time::timeout(Duration::from_secs(2), barrier).await.map_err(|_| Error::Timeout)??;
+                            }
+                            self.session.close(reason).await?; return Ok(());
+                        }
+                        None => commands_open = false,
+                    }
+                }
+                Some(event) = inbound.recv() => {
+                    match event {
+                        Inbound::Frame { channel, generation, codec, frame, bytes: size, workspace_input_id } => {
+                            if !desktop_active || migration.as_ref().is_some_and(|status| status.borrow().generation != generation) { continue; }
+                            if self.video_codecs.current(frame.display_id) != Some(codec) { continue; }
+                            #[cfg(feature = "workspace")]
+                            let window_frame = workspace && frame.display_id == super::features::workspace::VIDEO_ID;
+                            #[cfg(not(feature = "workspace"))]
+                            let window_frame = false;
+                            if window_frame != (workspace_input_id != 0) {
+                                return Err(Error::Protocol("unexpected workspace video"));
+                            }
+                            if !window_frame && !self.displays.borrow().as_ref().is_some_and(|list| list.displays.iter().any(|display| display.id == frame.display_id)) {
+                                if changing_displays { continue; }
+                                return Err(Error::Protocol("video for unknown display"));
+                            }
+                            if multi_display && !window_frame && !self.selected.borrow().as_ref().is_some_and(|ids| ids.contains(&frame.display_id)) { continue; }
+                            if !window_frame && let Some(display) = self.match_window.borrow().display
+                                && (frame.display_id, frame.pixels.width, frame.pixels.height) != (display.id, display.width, display.height) { continue; }
+                            if let Some(previous) = display_streams.insert(frame.display_id, channel) && previous != channel {
+                                return Err(Error::Protocol("multiple video streams for one display"));
+                            }
+                            #[cfg(feature = "workspace")]
+                            let Some(frame) = window_video.frame(workspace_input_id, frame) else { continue; };
+                            if self.grants.borrow().contains(&Permission::View) {
+                                let previous = display_codecs.insert(frame.display_id, codec).or(ready.negotiated.codec);
+                                if multi_display && previous != Some(codec) {
+                                    let _ = self.session.events.send(SessionEvent::DisplayCodecChanged { display_id: frame.display_id, codec });
+                                }
+                                if (!multi_display || window_frame
+                                    || self.selected.borrow().as_ref().and_then(|ids| ids.first()) == Some(&frame.display_id))
+                                    && stats.codec.replace(codec) != Some(codec)
+                                {
+                                    self.stats.send_modify(|stats| stats.codec = Some(codec));
+                                    let _ = self.session.events.send(SessionEvent::VideoCodecChanged(codec));
+                                }
+                                stats.decoded_frames += 1; count += 1; bytes += size as u64; decode_us += frame.decode_time.as_micros();
+                                let display_id = frame.display_id;
+                                let frame = Arc::new(frame);
+                                self.display_frames.send_modify(|frames| {
+                                    if !multi_display { frames.clear(); }
+                                    frames.insert(display_id, frame.clone());
+                                });
+                                self.frames.send_replace(Some(frame));
+                                if self.failed_displays.remove(&display_id) {
+                                    let _ = self.session.events.send(SessionEvent::DisplayStreamRecovered { display_id });
+                                }
+                            }
+                        }
+                        Inbound::DecodeFailed(display_id) => self.display_failed(wire::DisplayStreamFailure {
+                            display_id, status: wire::DisplayStreamStatus::DecodeFailed as i32,
+                        }),
+                        Inbound::Dropped => stats.dropped_frames += 1,
+                        Inbound::Cursor(channel,payload) => {
+                            match active_cursor {Some(active) if active != channel => return Err(Error::Protocol("multiple cursor streams")),None=>active_cursor=Some(channel),_=>{}}
+                            if desktop_active && self.grants.borrow().contains(&Permission::View) { self.cursor_event(payload)?; }
+                        }
+                        Inbound::CursorEnded => cursor_candidates -= 1,
+                        Inbound::Error(_) if self.session.end() != SessionEnd::Open => return Ok(()),
+                        Inbound::Error(error) => return Err(error),
+                        Inbound::VideoEnded(channel) => {
+                            video_workers.remove(&channel);
+                            display_streams.retain(|_, previous| *previous != channel);
+                        },
+                    }
+                }
+                _ = tick.tick() => {
+                    if migration.as_ref().is_none_or(|status| status.borrow().connected) {
+                        let selection = self.selected.borrow().clone();
+                        for display_id in self.video_codecs.check_timeouts(|id| {
+                            !multi_display && !supports_video_codec_switch || id >= 1 << 40
+                                || selection.as_ref().map_or(!multi_display, |ids| ids.contains(&id))
+                        })? {
+                            self.display_failed(wire::DisplayStreamFailure {
+                                display_id, status: wire::DisplayStreamStatus::DecodeFailed as i32,
+                            });
+                        }
+                    }
+                    #[cfg(feature = "recording")]
+                    self.recording.checkpoint()?;
+                    let elapsed = sampled.elapsed().as_secs_f64().max(0.001);
+                    stats.fps = count as f64 / elapsed;
+                    stats.bitrate_bps = (bytes as f64 * 8.0 / elapsed) as u64;
+                    stats.mean_decode_time = Duration::from_micros((decode_us / u128::from(count.max(1))).min(u128::from(u64::MAX)) as u64);
+                    if let Some(rtt) = take_rtt(rtt, video_generation) { stats.rtt = rtt; }
+                    self.stats.send_replace(stats.clone());
+                    count = 0; bytes = 0; decode_us = 0; sampled = Instant::now();
+                }
+                _ = end.changed() => return Ok(()),
+            }
+        }
+    }
+
+    fn update_windows(&self, change: impl FnOnce(&mut WindowsSessions)) {
+        if let Some(windows) = &self.windows_sessions {
+            let mut state = windows.borrow().clone();
+            change(&mut state);
+            windows.send_replace(state.clone());
+            let _ = self
+                .session
+                .events
+                .send(SessionEvent::WindowsSessions(state));
+        }
+    }
+
+    fn set_selected(&self, ids: Vec<u64>) {
+        self.display_frames
+            .send_modify(|frames| frames.retain(|id, _| *id >= 1 << 40 || ids.contains(id)));
+        self.selected.send_replace(Some(ids));
+    }
+
+    fn update_match_window(
+        &self,
+        result: &wire::MatchWindowResult,
+    ) -> Result<Result<Option<wire::MatchedDisplay>>> {
+        let status = result.status();
+        if status == wire::VirtualDisplayStatus::Unspecified {
+            return Err(Error::Protocol("invalid window match result"));
+        }
+        let inventory = self.displays.borrow();
+        let contains = |id, size: Option<(u32, u32)>| {
+            inventory.as_ref().is_some_and(|list| {
+                list.displays.iter().any(|display| {
+                    display.id == id
+                        && size.is_none_or(|size| {
+                            display.is_virtual && (display.width, display.height) == size
+                        })
+                })
+            })
+        };
+        if let Some(display) = result.display
+            && !contains(display.display_id, Some((display.width, display.height)))
+        {
+            return Err(Error::Protocol("invalid matched display"));
+        }
+        if let Some(subscription) = &result.subscription {
+            let ids = &subscription.display_ids;
+            if !super::media::valid_display_subscription(ids)
+                || !ids.iter().all(|&id| contains(id, None))
+                || result
+                    .display
+                    .is_some_and(|display| ids.as_slice() != [display.display_id])
+            {
+                return Err(Error::Protocol("invalid window match subscription"));
+            }
+            if let Some(previous) = self.match_window.borrow().display {
+                self.display_frames.send_modify(|frames| {
+                    frames.remove(&previous.id);
+                });
+            }
+            self.frames.send_replace(None);
+            self.set_selected(ids.clone());
+        }
+        let failure = (status != wire::VirtualDisplayStatus::Success).then_some(status);
+        let display = result.display.map(Into::into);
+        self.match_window.send_if_modified(|state| {
+            if state.display == display && state.failure == failure {
+                return false;
+            }
+            state.display = display;
+            state.failure = failure;
+            true
+        });
+        Ok(match failure {
+            Some(wire::VirtualDisplayStatus::ControlRequired) => Err(Error::ControlRequired),
+            Some(status) => Err(Error::VirtualDisplay(status)),
+            None => Ok(result.display),
+        })
+    }
+
+    fn display_failed(&mut self, failure: wire::DisplayStreamFailure) {
+        let display_id = failure.display_id;
+        if display_id == 1 << 40
+            || self
+                .displays
+                .borrow()
+                .as_ref()
+                .is_some_and(|list| list.displays.iter().any(|display| display.id == display_id))
+        {
+            self.failed_displays.insert(display_id);
+        }
+        self.display_frames
+            .send_if_modified(|frames| frames.remove(&display_id).is_some());
+        let _ = self
+            .session
+            .events
+            .send(SessionEvent::DisplayStreamFailed(failure));
+    }
+
+    fn cursor_event(&mut self, payload: Payload) -> Result<()> {
+        let event = match payload {
+            Payload::CursorShape(shape) => {
+                let count = u64::from(shape.width) * u64::from(shape.height);
+                if shape.width == 0
+                    || shape.height == 0
+                    || shape.width > 1024
+                    || shape.height > 1024
+                    || count * 4 != shape.rgba.len() as u64
+                    || shape.hotspot_x >= shape.width
+                    || shape.hotspot_y >= shape.height
+                    || (!shape.xor_mask.is_empty() && shape.xor_mask.len() as u64 != count)
+                {
+                    return Err(Error::Protocol("invalid cursor bitmap"));
+                }
+                self.cursor
+                    .send_modify(|cursor| cursor.shape = Some(shape.clone()));
+                SessionEvent::CursorShape(shape)
+            }
+            Payload::CursorPosition(mut position) => {
+                self.pending_cursor = None;
+                let inventory = self.displays.borrow();
+                let Some(display) = inventory.as_ref().and_then(|list| {
+                    list.displays
+                        .iter()
+                        .find(|display| display.id == position.display_id)
+                }) else {
+                    // The cursor stream and display inventory can arrive in either order.
+                    if self.cursor_follow {
+                        self.pending_cursor = Some(position);
+                    }
+                    return Ok(());
+                };
+                if position.x < 0 || position.y < 0 {
+                    return Err(Error::Protocol("cursor position outside display"));
+                }
+                if position.x as u32 >= display.width || position.y as u32 >= display.height {
+                    if !self.cursor_follow {
+                        return Err(Error::Protocol("cursor position outside display"));
+                    }
+                    self.pending_cursor = Some(position);
+                    return Ok(());
+                }
+                position.external_move &= self.cursor_follow;
+                self.cursor
+                    .send_modify(|cursor| cursor.position = Some(position));
+                SessionEvent::CursorPosition(position)
+            }
+            Payload::CursorHidden(_) => {
+                self.pending_cursor = None;
+                self.cursor.send_modify(|cursor| cursor.position = None);
+                SessionEvent::CursorHidden
+            }
+            _ => return Err(Error::Protocol("unexpected cursor payload")),
+        };
+        let _ = self.session.events.send(event);
+        Ok(())
+    }
+}
+
+fn video_codec_preference(codec: wire::Codec) -> wire::SessionMessage {
+    message(Payload::VideoFeedback(wire::VideoFeedback {
+        preferred_codec: Some(codec as i32),
+        ..Default::default()
+    }))
+}
+
+fn primary_display(list: &wire::DisplayList) -> u64 {
+    list.displays
+        .iter()
+        .find(|display| display.primary)
+        .or(list.displays.first())
+        .expect("validated display inventory")
+        .id
+}
+
+fn validate_displays(list: &wire::DisplayList) -> Result<()> {
+    if list.displays.is_empty() || list.displays.len() > 16 {
+        return Err(Error::Protocol("invalid display inventory"));
+    }
+    for (index, display) in list.displays.iter().enumerate() {
+        if display.width == 0
+            || display.height == 0
+            || display.width > 16383
+            || display.height > 16383
+            || u64::from(display.width) * u64::from(display.height) > 33_554_432
+            || display.name.len() > 1024
+            || !display.scale.is_finite()
+            || display.scale <= 0.0
+            || display.logical_x.is_some() != display.logical_y.is_some()
+            || display.logical_x.is_some_and(|x| !x.is_finite())
+            || display.logical_y.is_some_and(|y| !y.is_finite())
+            || list.displays[..index]
+                .iter()
+                .any(|previous| previous.id == display.id)
+        {
+            return Err(Error::Protocol("invalid display inventory"));
+        }
+    }
+    Ok(())
+}

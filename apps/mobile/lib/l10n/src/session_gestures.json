@@ -1,0 +1,122 @@
+{
+  "sessionMoreTouchMode": {
+    "en": "Touch mode",
+    "zh": "触控方式"
+  },
+  "sessionPickTouchMode": {
+    "en": "Touch mode",
+    "zh": "触控方式"
+  },
+  "sessionRecommended": {
+    "en": "Recommended",
+    "zh": "推荐"
+  },
+  "sessionGestureDoubleTap": {
+    "en": "Double tap",
+    "zh": "双击"
+  },
+  "sessionGestureHoldLift": {
+    "en": "Touch and hold, then lift",
+    "zh": "长按后松开"
+  },
+  "sessionGestureBarDrag": {
+    "en": "Drag the scroll bar",
+    "zh": "拖动滚动条"
+  },
+  "sessionGestureBarTap": {
+    "en": "Tap an arrow of the scroll bar",
+    "zh": "轻点滚动条的箭头"
+  },
+  "sessionGestureBarHold": {
+    "en": "Hold an arrow of the scroll bar",
+    "zh": "按住滚动条的箭头"
+  },
+  "sessionActionMoveCursor": {
+    "en": "Move the cursor; quick strokes go further",
+    "zh": "移动光标，滑得快走得远"
+  },
+  "sessionActionLeftClickAtCursor": {
+    "en": "Left click at the cursor",
+    "zh": "在光标处左键单击"
+  },
+  "sessionActionDoubleClickAtCursor": {
+    "en": "Double click at the cursor",
+    "zh": "在光标处双击"
+  },
+  "sessionActionMagnifier": {
+    "en": "A buzz and a magnifier round the cursor",
+    "zh": "轻震，光标处出现放大镜"
+  },
+  "sessionActionRightClickAtCursor": {
+    "en": "Right click at the cursor",
+    "zh": "在光标处右键单击"
+  },
+  "sessionActionDragAtCursor": {
+    "en": "Hold the left button and move the cursor; lift to let go",
+    "zh": "按住左键并移动光标，松开放开左键"
+  },
+  "sessionActionMovePicture": {
+    "en": "Move the picture anywhere; a quarter of it stays on screen",
+    "zh": "自由移动画面，至少留四分之一在屏幕内"
+  },
+  "sessionActionFitPicture": {
+    "en": "Fit the picture to the screen",
+    "zh": "画面复位，铺满屏幕"
+  },
+  "sessionActionBarDrag": {
+    "en": "Scroll, and glide on after a flick; drag sideways to scroll sideways",
+    "zh": "滚动，甩动后带惯性；横向拖动横向滚动"
+  },
+  "sessionActionBarTap": {
+    "en": "Scroll about three lines",
+    "zh": "滚动约三行"
+  },
+  "sessionActionBarHold": {
+    "en": "Keep scrolling, faster and faster",
+    "zh": "持续滚动，越来越快"
+  },
+  "sessionCoachBodyTouchpad": {
+    "en": "Slide to move the cursor, tap to click. Hold still, then lift for a right click. Two fingers move and zoom the picture; tapping with two fingers fits it. Scroll with the bar on the right.",
+    "zh": "滑动移动光标，轻点点击。长按不动再松开是右键。双指移动、缩放画面，双指轻点复位。滚动用右侧的滚动条。"
+  },
+  "sessionCoachBodyDirect": {
+    "en": "Tap to click where you touch, slide to drag, touch and hold to right-click. Slide with two fingers to scroll, pinch to zoom.",
+    "zh": "轻点在触点点击，滑动拖拽，长按右键。双指滑动滚动，双指捏合缩放。"
+  },
+  "sessionCoachChangedTitle": {
+    "en": "Touch gestures have changed",
+    "zh": "触控手势有调整",
+    "desc": "Title of the one-time hint after the touch modes were merged"
+  },
+  "sessionCoachChangedSlide": {
+    "en": "Sliding one finger now moves the cursor, like a laptop touchpad, and no longer scrolls: use the bar on the right.",
+    "zh": "单指滑动现在是移动光标，像笔记本触控板，不再滚动，滚动请用右侧的滚动条。"
+  },
+  "sessionCoachChangedTwoTap": {
+    "en": "Tapping with two fingers is no longer a right click: touch and hold, then lift. It now fits the picture to the screen.",
+    "zh": "双指轻点不再是右键，右键改为长按后松开；双指轻点现在是画面复位。"
+  },
+  "sessionLoupeHolding": {
+    "en": "Dragging",
+    "zh": "拖动中",
+    "desc": "Shown in the magnifier while the left button is held, after the finger slid"
+  },
+  "sessionLoupeRightClick": {
+    "en": "Right click",
+    "zh": "右键",
+    "desc": "Shown in the magnifier after a long press: lifting the finger right clicks"
+  },
+  "sessionScrollBar": {
+    "en": "Scroll bar",
+    "zh": "滚动条",
+    "desc": "Accessibility label of the scroll bar along the right edge of the picture"
+  },
+  "sessionScrollUp": {
+    "en": "Scroll up",
+    "zh": "向上滚动"
+  },
+  "sessionScrollDown": {
+    "en": "Scroll down",
+    "zh": "向下滚动"
+  }
+}

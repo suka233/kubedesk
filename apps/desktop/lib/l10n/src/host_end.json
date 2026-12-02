@@ -1,0 +1,140 @@
+{
+  "hostEndIdle": {
+    "en": "{name} had no activity for a long time and was disconnected automatically.",
+    "zh": "{name} 长时间没有操作，已自动断开。",
+    "desc": "Notice at the host when the idle limit ended an incoming session and its length is not known",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndIdleMinutes": {
+    "en": "{name} had no activity for {minutes, plural, =1{1 minute} other{{minutes} minutes}} and was disconnected automatically.",
+    "zh": "{name} 超过 {minutes} 分钟没有操作，已自动断开。",
+    "desc": "Same, with the idle limit that applied",
+    "placeholders": {"name": "String", "minutes": "int"}
+  },
+  "hostEndPolicy": {
+    "en": "{name} was disconnected by an administrator policy.",
+    "zh": "{name} 的连接被管理员策略结束。",
+    "desc": "Notice at the host when an administrator rule or a policy change ended an incoming session",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndEndedHere": {
+    "en": "You disconnected {name}.",
+    "zh": "你已断开 {name} 的连接。",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndShutdown": {
+    "en": "{name} was disconnected because KubeDesk quit.",
+    "zh": "KubeDesk 已退出，{name} 的连接随之结束。",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndControllerLeft": {
+    "en": "{name} ended the connection.",
+    "zh": "{name} 结束了连接。",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndNetwork": {
+    "en": "The connection to {name} dropped (network problem).",
+    "zh": "与 {name} 的连接中断了（网络问题）。",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndProtocol": {
+    "en": "The connection with {name} ended because of a protocol error.",
+    "zh": "与 {name} 的连接因协议错误而结束。",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndAuth": {
+    "en": "The connection with {name} ended because authentication failed.",
+    "zh": "与 {name} 的连接因认证失败而结束。",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndPermission": {
+    "en": "The connection with {name} ended because a permission was denied.",
+    "zh": "与 {name} 的连接因权限被拒绝而结束。",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndInternal": {
+    "en": "The connection with {name} ended because of an internal error.",
+    "zh": "与 {name} 的连接因内部错误而结束。",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndOther": {
+    "en": "The connection with {name} has ended.",
+    "zh": "与 {name} 的连接已结束。",
+    "placeholders": {"name": "String"}
+  },
+  "hostEndDismiss": {
+    "en": "Dismiss",
+    "zh": "关闭提示"
+  },
+  "hostRejectIp": {
+    "en": "A connection was refused: it is not on the IP allowlist.",
+    "zh": "有连接不在 IP 白名单里，已拒绝。",
+    "desc": "Notice at the host when the IP allowlist refused a connection whose source address is not known"
+  },
+  "hostRejectIpFrom": {
+    "en": "A connection from {address} was refused: it is not on the IP allowlist.",
+    "zh": "来自 {address} 的连接不在 IP 白名单里，已拒绝。",
+    "placeholders": {"address": "String"}
+  },
+  "hostRejectLimit": {
+    "en": "A connection was refused: too many connections are already open.",
+    "zh": "有连接已被拒绝：同时连接的数量已达上限。",
+    "desc": "Notice at the host when no free incoming connection slot was left"
+  },
+  "hostRejectLimitFrom": {
+    "en": "A connection from {address} was refused: too many connections are already open.",
+    "zh": "来自 {address} 的连接已被拒绝：同时连接的数量已达上限。",
+    "placeholders": {"address": "String"}
+  },
+  "hostRejectDenied": {
+    "en": "A connection request was refused: it was declined or does not fit the policy of this device.",
+    "zh": "有连接请求已被拒绝：被拒绝，或不符合本机的策略。",
+    "desc": "Notice at the host when the person here declined a request or the local policy refused it"
+  },
+  "hostRejectDeniedFrom": {
+    "en": "A connection request from {address} was refused: it was declined or does not fit the policy of this device.",
+    "zh": "来自 {address} 的连接请求已被拒绝：被拒绝，或不符合本机的策略。",
+    "placeholders": {"address": "String"}
+  },
+  "hostRejectTimeout": {
+    "en": "A connection request was refused: nobody confirmed it in time.",
+    "zh": "有连接请求因无人确认超时，已拒绝。",
+    "desc": "Notice at the host when a connection request was not confirmed before its deadline"
+  },
+  "hostRejectTimeoutFrom": {
+    "en": "A connection request from {address} was refused: nobody confirmed it in time.",
+    "zh": "来自 {address} 的连接请求因无人确认超时，已拒绝。",
+    "placeholders": {"address": "String"}
+  },
+  "hostRejectAuth": {
+    "en": "A connection was refused: authentication failed.",
+    "zh": "有连接认证失败，已拒绝。",
+    "desc": "Notice at the host when a connection failed to authenticate"
+  },
+  "hostRejectAuthFrom": {
+    "en": "A connection from {address} was refused: authentication failed.",
+    "zh": "来自 {address} 的连接认证失败，已拒绝。",
+    "placeholders": {"address": "String"}
+  },
+  "hostRejectAuthMany": {
+    "en": "{count} connections in a row failed to authenticate and were refused.",
+    "zh": "已连续 {count} 次有连接认证失败，均已拒绝。",
+    "desc": "Several failed authentications in a row, shown as one notice; the source address is not known or differs",
+    "placeholders": {"count": "int"}
+  },
+  "hostRejectAuthManyFrom": {
+    "en": "{count} connections in a row from {address} failed to authenticate and were refused.",
+    "zh": "来自 {address} 的连接已连续 {count} 次认证失败，均已拒绝。",
+    "placeholders": {"address": "String", "count": "int"}
+  },
+  "hostRejectOther": {
+    "en": "A connection was refused.",
+    "zh": "有连接已被拒绝。",
+    "desc": "Notice at the host for a refusal this version does not know"
+  },
+  "hostRejectOtherFrom": {
+    "en": "A connection from {address} was refused.",
+    "zh": "来自 {address} 的连接已被拒绝。",
+    "placeholders": {"address": "String"}
+  }
+}

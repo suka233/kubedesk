@@ -1,0 +1,44 @@
+{
+  "hostWindowTitle": {"en": "Incoming connection", "zh": "收到连接请求"},
+  "hostRequestHeadline": {
+    "en": "{name} wants to control this computer",
+    "zh": "{name} 请求控制这台电脑",
+    "placeholders": {"name": "String"}
+  },
+  "hostFieldName": {"en": "Name", "zh": "名称"},
+  "hostFieldId": {"en": "ID", "zh": "ID"},
+  "hostFieldFingerprint": {"en": "Fingerprint", "zh": "设备指纹"},
+  "hostSasLabel": {"en": "Security code", "zh": "安全码"},
+  "hostSasHint": {
+    "en": "Check that the other person sees the same code. If it differs, reject the request.",
+    "zh": "确认对方看到的是同一个码。如果不一致，请拒绝。"
+  },
+  "hostPermissionsTitle": {"en": "Allow", "zh": "授予权限"},
+  "hostPermissionLocked": {
+    "en": "Required for every connection",
+    "zh": "建立连接所必需"
+  },
+  "hostCountdown": {
+    "en": "Auto-rejects in {seconds} s",
+    "zh": "{seconds} 秒后自动拒绝",
+    "placeholders": {"seconds": "int"}
+  },
+  "hostReject": {"en": "Reject", "zh": "拒绝"},
+  "hostAllow": {"en": "Allow", "zh": "允许"},
+  "hostBannerOne": {
+    "en": "{name} is controlling this computer",
+    "zh": "{name} 正在控制这台电脑",
+    "placeholders": {"name": "String"}
+  },
+  "hostBannerMany": {
+    "en": "{name} and {count, plural, =1{1 other} other{{count} others}} are controlling this computer",
+    "zh": "{name} 等 {count} 个其他会话正在控制这台电脑",
+    "placeholders": {"name": "String", "count": "int"}
+  },
+  "hostBannerDisconnectName": {
+    "en": "Disconnect {name}",
+    "zh": "断开 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "hostBannerSessions": {"en": "Show sessions", "zh": "查看会话"}
+}

@@ -1,0 +1,39 @@
+{
+  "voiceGroupActive": {"en": "Voice in progress", "zh": "语音进行中"},
+  "voiceGroupCount": {
+    "en": "{count, plural, =1{1 person} other{{count} people}}",
+    "zh": "{count} 人",
+    "placeholders": {"count": "int"}
+  },
+  "voiceGroupJoinHint": {
+    "en": "{count, plural, =1{1 person is} other{{count} people are}} in the voice call. Tap to join",
+    "zh": "{count} 人在语音中，点一下加入",
+    "placeholders": {"count": "int"}
+  },
+  "voiceGroupJoin": {"en": "Join voice", "zh": "加入语音"},
+  "voiceGroupLeave": {"en": "Leave voice", "zh": "退出语音"},
+  "voiceGroupPanelActive": {
+    "en": "Voice call in progress, {count, plural, =1{1 person} other{{count} people}}",
+    "zh": "语音进行中，{count} 人",
+    "placeholders": {"count": "int"}
+  },
+  "voiceGroupPanelMine": {
+    "en": "You are in the voice call, {count, plural, =1{1 person} other{{count} people}}",
+    "zh": "你在语音中，{count} 人",
+    "placeholders": {"count": "int"}
+  },
+  "voiceGroupPanelJoining": {"en": "Joining the voice call…", "zh": "正在加入语音…"},
+  "voiceGroupLocalOut": {
+    "en": "This computer has not joined the voice call",
+    "zh": "本机未加入语音"
+  },
+  "voiceGroupTalking": {"en": "Talking", "zh": "正在说话"},
+  "voiceGroupInCall": {"en": "In the call", "zh": "在语音中"},
+  "voiceGroupMuted": {"en": "Muted", "zh": "已静音"},
+  "voiceGroupMutedByHost": {
+    "en": "This computer muted your microphone",
+    "zh": "本机把你的麦克风静音了"
+  },
+  "voiceGroupUnmute": {"en": "Unmute", "zh": "取消静音"},
+  "voiceGroupMute": {"en": "Mute", "zh": "静音"}
+}

@@ -1,0 +1,113 @@
+#include <flutter/dart_project.h>
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+
+#include "flutter_window.h"
+#include "utils.h"
+
+bool IsGuestLink(std::string_view link) {
+  constexpr std::string_view prefix = "kubedesk://guest";
+  return link.size() >= prefix.size() && link.size() <= kMaxGuestLinkLength &&
+         _strnicmp(link.data(), prefix.data(), prefix.size()) == 0;
+}
+
+namespace {
+
+HWND FindPrimaryWindow() {
+  HWND result = nullptr;
+  ::EnumWindows(
+      [](HWND hwnd, LPARAM opaque) -> BOOL {
+        if (!::GetPropW(hwnd, kInstanceWindow)) return TRUE;
+        *reinterpret_cast<HWND*>(opaque) = hwnd;
+        return FALSE;
+      },
+      reinterpret_cast<LPARAM>(&result));
+  return result;
+}
+
+bool ForwardToPrimary(HWND hwnd, std::string_view link) {
+  DWORD pid = 0;
+  ::GetWindowThreadProcessId(hwnd, &pid);
+  if (pid) ::AllowSetForegroundWindow(pid);
+  COPYDATASTRUCT data{kGuestLinkMessage, static_cast<DWORD>(link.size()),
+                      const_cast<char*>(link.data())};
+  DWORD_PTR handled = 0;
+  return ::SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
+                               reinterpret_cast<LPARAM>(&data),
+                               SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, &handled) &&
+         handled == TRUE;
+}
+
+}  // namespace
+
+int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
+                      _In_ wchar_t *command_line, _In_ int show_command) {
+  auto arguments = GetCommandLineArguments();
+  const std::unique_ptr<void, decltype(&::CloseHandle)> mutex(
+      ::CreateMutexW(nullptr, TRUE, kInstanceMutex), &::CloseHandle);
+  const bool already_running = ::GetLastError() == ERROR_ALREADY_EXISTS;
+  if (!mutex) return EXIT_FAILURE;
+  const auto handoff = std::find(arguments.begin(), arguments.end(),
+                                 "--wait-for-instance");
+  if (handoff != arguments.end()) {
+    arguments.erase(handoff);
+    if (already_running) {
+      const DWORD state = ::WaitForSingleObject(mutex.get(), 60000);
+      if (state != WAIT_OBJECT_0 && state != WAIT_ABANDONED) return EXIT_FAILURE;
+    }
+  } else if (already_running) {
+    const auto link = std::find_if(arguments.begin(), arguments.end(), IsGuestLink);
+    const auto deadline = ::GetTickCount64() + 5000;
+    // The first instance may still be creating its main window.
+    for (;;) {
+      if (HWND hwnd = FindPrimaryWindow()) {
+        const std::string_view target = link == arguments.end() ? std::string_view() : *link;
+        return ForwardToPrimary(hwnd, target) ? EXIT_SUCCESS : EXIT_FAILURE;
+      }
+      const DWORD state = ::WaitForSingleObject(mutex.get(), 50);
+      if (state == WAIT_OBJECT_0 || state == WAIT_ABANDONED) break;
+      if (state != WAIT_TIMEOUT || ::GetTickCount64() >= deadline) return EXIT_FAILURE;
+    }
+  }
+
+  // Attach to console when present (e.g., 'flutter run') or create a
+  // new console when running with a debugger.
+  if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
+    CreateAndAttachConsole();
+  }
+
+  // Initialize COM, so that it is available for use in the library and/or
+  // plugins.
+  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+  const auto directory = ExecutablePath().parent_path();
+  if (directory.empty() || !::SetCurrentDirectoryW(directory.c_str())) {
+    return EXIT_FAILURE;
+  }
+
+  flutter::DartProject project(L"data");
+
+  project.set_dart_entrypoint_arguments(std::move(arguments));
+
+  FlutterWindow window(project);
+  Win32Window::Point origin(10, 10);
+  Win32Window::Size size(1100, 720);
+  if (!window.Create(L"" KD_PRODUCT_NAME, origin, size)) {
+    return EXIT_FAILURE;
+  }
+  window.SetQuitOnClose(true);
+
+  ::MSG msg;
+  while (::GetMessage(&msg, nullptr, 0, 0)) {
+    ::TranslateMessage(&msg);
+    ::DispatchMessage(&msg);
+  }
+
+  ::CoUninitialize();
+  ::ReleaseMutex(mutex.get());
+  return EXIT_SUCCESS;
+}

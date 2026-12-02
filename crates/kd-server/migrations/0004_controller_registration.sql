@@ -1,0 +1,1 @@
+ALTER TABLE devices ADD COLUMN controller_only INTEGER NOT NULL DEFAULT 0;

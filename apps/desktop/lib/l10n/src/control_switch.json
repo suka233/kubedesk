@@ -1,0 +1,124 @@
+{
+  "controlSwitchEntry": {"en": "Swap control direction", "zh": "互换控制方向"},
+  "controlSwitchEntryHint": {
+    "en": "Let the other side control this computer instead.",
+    "zh": "让对方来控制这台电脑，你变成被控方。"
+  },
+  "controlSwitchChecking": {"en": "Checking…", "zh": "正在检查…"},
+  "controlSwitchWhyPeerUnsupported": {
+    "en": "The other side does not support swapping.",
+    "zh": "对方的系统或版本不支持互换控制方向。"
+  },
+  "controlSwitchWhyHostUnavailable": {
+    "en": "Hosting is not running on this computer, so the other side cannot control it. Turn it on first.",
+    "zh": "这台电脑的被控功能没有运行，对方无法反过来控制你。请先开启被控。"
+  },
+  "controlSwitchWhyUnsupportedPlatform": {
+    "en": "Swapping works only in the desktop app on macOS and Windows.",
+    "zh": "只有 macOS 和 Windows 桌面版支持互换控制方向。"
+  },
+  "controlSwitchWhyBusy": {
+    "en": "A swap request is already in progress.",
+    "zh": "互换请求正在进行中。"
+  },
+  "controlSwitchWhyUnavailable": {
+    "en": "Swapping is not available right now.",
+    "zh": "现在无法互换控制方向。"
+  },
+
+  "controlSwitchWaiting": {
+    "en": "Waiting for {name} to agree to swap. You can keep working meanwhile.",
+    "zh": "等待 {name} 同意互换，期间可以继续操作。",
+    "placeholders": {"name": "String"}
+  },
+  "controlSwitchConnecting": {
+    "en": "{name} agreed. Setting up the new connection…",
+    "zh": "{name} 已同意，正在建立新连接…",
+    "placeholders": {"name": "String"}
+  },
+  "controlSwitchDeclined": {
+    "en": "{name} declined. This connection is unchanged.",
+    "zh": "{name} 拒绝了互换。当前连接没有变化。",
+    "placeholders": {"name": "String"}
+  },
+  "controlSwitchTimedOut": {
+    "en": "{name} did not answer in time. This connection is unchanged.",
+    "zh": "{name} 没有及时回应，互换已取消。当前连接没有变化。",
+    "placeholders": {"name": "String"}
+  },
+  "controlSwitchFailed": {
+    "en": "The new connection could not be set up. This connection is unchanged. Try again later.",
+    "zh": "没能建立新连接。当前连接没有变化，请稍后再试。"
+  },
+  "controlSwitchRequestFailed": {
+    "en": "The request could not be sent. This connection is unchanged.",
+    "zh": "没能发出互换请求，当前连接没有变化。"
+  },
+  "controlSwitchDone": {
+    "en": "Swapped: {name} now controls this computer. This window closes by itself.",
+    "zh": "已互换：现在由 {name} 控制这台电脑。这个窗口会自动关闭。",
+    "placeholders": {"name": "String"}
+  },
+  "controlSwitchNowController": {
+    "en": "You are now controlling {name}'s computer.",
+    "zh": "现在由你控制 {name} 的电脑。",
+    "placeholders": {"name": "String"}
+  },
+
+  "controlSwitchWindowTitle": {"en": "Swap control direction", "zh": "互换控制方向"},
+  "controlSwitchHeadline": {
+    "en": "The other side wants you to control their computer",
+    "zh": "对方想让你来控制他的电脑"
+  },
+  "controlSwitchFieldName": {"en": "Name", "zh": "名称"},
+  "controlSwitchIntro": {
+    "en": "They are asking to swap: now they control this computer, after agreeing you control theirs.",
+    "zh": "对方请求互换：现在是对方在控制这台电脑，同意后改为由你来控制对方的电脑。"
+  },
+  "controlSwitchStepSee": {
+    "en": "You will see and operate their computer: screen, keyboard, mouse and clipboard.",
+    "zh": "你将能看到并操作对方的电脑：画面、键盘、鼠标和剪贴板。"
+  },
+  "controlSwitchStepEnd": {
+    "en": "Their control of this computer ends. The current connection closes once the new one is up.",
+    "zh": "对方对这台电脑的控制会随之结束，当前连接在新连接建立后自动关闭。"
+  },
+  "controlSwitchStepMore": {
+    "en": "Files, audio and other permissions can be asked for in the new session as usual.",
+    "zh": "文件、声音等其他权限，可以在新连接里按平时的方式申请。"
+  },
+  "controlSwitchAgree": {"en": "Agree and take control", "zh": "同意并开始控制"},
+  "controlSwitchConnectingTitle": {
+    "en": "Connecting to {name}…",
+    "zh": "正在连接 {name}…",
+    "placeholders": {"name": "String"}
+  },
+  "controlSwitchConnectingBody": {
+    "en": "The new session opens by itself. Until then this computer stays as it is.",
+    "zh": "新会话会自动打开。在那之前，这台电脑保持原来的状态。"
+  },
+  "controlSwitchFailedTitle": {
+    "en": "Could not take control",
+    "zh": "没能开始控制"
+  },
+  "controlSwitchFailedBody": {
+    "en": "This computer is still connected as before.",
+    "zh": "这台电脑仍然保持原来的连接。"
+  },
+  "controlSwitchFailedReasonTimeout": {
+    "en": "The request ran out of time.",
+    "zh": "请求已超时。"
+  },
+  "controlSwitchFailedReasonCredential": {
+    "en": "The one-time pass for the new connection expired or was refused.",
+    "zh": "新连接用的一次性凭据已过期或被拒绝。"
+  },
+  "controlSwitchFailedReasonConnection": {
+    "en": "The connection to their computer could not be set up.",
+    "zh": "没能连上对方的电脑。"
+  },
+  "controlSwitchFailedReasonOther": {
+    "en": "Swapping is not available right now.",
+    "zh": "现在无法互换控制方向。"
+  }
+}

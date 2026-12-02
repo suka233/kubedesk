@@ -1,0 +1,17 @@
+{
+  "sessionPrefShowCursor": {
+    "en": "Show remote cursor",
+    "zh": "显示远端光标",
+    "desc": "Menu entry that draws or hides the other computer's mouse cursor in the picture"
+  },
+  "sessionPrefSwapButtons": {
+    "en": "Swap mouse buttons",
+    "zh": "交换鼠标左右键",
+    "desc": "Menu entry that exchanges the left and right mouse buttons sent to the other computer"
+  },
+  "sessionPrefThisSessionOnly": {
+    "en": "This session only. The starting value is in Settings.",
+    "zh": "只对本次会话生效，默认值在设置里修改。",
+    "desc": "Tooltip of the session-local display options"
+  }
+}

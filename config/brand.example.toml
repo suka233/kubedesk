@@ -1,0 +1,15 @@
+# Default identity for development builds without KD_BRAND_FILE.
+# Set KD_BRAND_FILE to the channel's brand TOML when packaging for distribution.
+product_name = "KubeDesk Dev"
+
+# Reverse-domain application identifier used for platform packaging.
+application_id = "com.usekube.kubedesk.dev"
+
+# Default server address. Empty means no server is preconfigured.
+default_server = ""
+
+# Fixed, trusted server public key. Empty means no key is preconfigured.
+server_public_key = ""
+
+# Update-channel metadata URL. Empty disables a preconfigured update source.
+update_channel_url = ""

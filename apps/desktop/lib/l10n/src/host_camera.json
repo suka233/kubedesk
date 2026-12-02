@@ -1,0 +1,84 @@
+{
+  "hostCameraWindowTitle": {"en": "Camera request", "zh": "摄像头请求"},
+  "hostCameraHeadline": {
+    "en": "The other side will see your camera",
+    "zh": "对方将看到你的摄像头画面"
+  },
+  "hostCameraFieldName": {"en": "Asked by", "zh": "请求方"},
+  "hostCameraFieldCamera": {"en": "Camera", "zh": "摄像头"},
+  "hostCameraIntro": {
+    "en": "If you allow it, they see what this camera sees until you or they close it.",
+    "zh": "同意后，对方会一直看到这个摄像头拍到的画面，直到你或对方关闭它。"
+  },
+  "hostCameraStepPicture": {
+    "en": "They get the picture only, no sound. Talking takes a separate voice call.",
+    "zh": "对方只能看到画面，听不到声音；说话要另外发起语音通话。"
+  },
+  "hostCameraStepVisible": {
+    "en": "While it is on, the control window shows a notice that you can close with one press, and the camera light turns on.",
+    "zh": "摄像头开着时，「正在被控制」面板会一直显示提示，你可以一键关闭；摄像头的指示灯也会亮起。"
+  },
+  "hostCameraStepAsk": {
+    "en": "They have to ask every time. Allowing now does not allow the next time.",
+    "zh": "每次查看都要重新请求，这次同意不代表下次也同意。"
+  },
+  "hostCameraAllow": {"en": "Allow viewing", "zh": "允许查看"},
+  "hostCameraStartingTitle": {"en": "Opening the camera…", "zh": "正在打开摄像头…"},
+  "hostCameraStartingBody": {
+    "en": "If the system asks whether KubeDesk may use the camera, choose Allow.",
+    "zh": "如果系统询问 KubeDesk 能否使用摄像头，请选择允许。"
+  },
+  "hostCameraFailedTitle": {"en": "The camera could not be opened", "zh": "没能打开摄像头"},
+  "hostCameraFailedPermission": {
+    "en": "The system has not allowed KubeDesk to use the camera. Allow it in the system settings first.",
+    "zh": "系统没有允许 KubeDesk 使用摄像头，请先在系统设置里允许。"
+  },
+  "hostCameraFailedBusy": {
+    "en": "Another program is using the camera. Close it, then ask them to try again.",
+    "zh": "摄像头正被别的程序占用。关闭那个程序后，请对方再试一次。"
+  },
+  "hostCameraFailedNotFound": {
+    "en": "This camera is not there any more.",
+    "zh": "找不到这个摄像头了。"
+  },
+  "hostCameraFailedOther": {
+    "en": "Something went wrong while opening the camera.",
+    "zh": "打开摄像头时出了问题。"
+  },
+  "hostCameraFailedNote": {"en": "They have seen nothing.", "zh": "对方没有看到任何画面。"},
+  "hostCameraOpenSettings": {"en": "Open camera settings", "zh": "打开摄像头设置"},
+  "hostCameraNoteTitle": {"en": "Your camera is on", "zh": "你的摄像头正开着"},
+  "hostCameraNoteViewedBy": {
+    "en": "{name} can see what it sees right now.",
+    "zh": "{name} 正在看着它拍到的画面。",
+    "placeholders": {"name": "String"}
+  },
+  "hostCameraNoteStarting": {
+    "en": "Opening your camera for {name}…",
+    "zh": "正在为 {name} 打开摄像头…",
+    "placeholders": {"name": "String"}
+  },
+  "hostCameraNoteSlim": {
+    "en": "{name} sees your camera",
+    "zh": "{name} 正在看你的摄像头",
+    "placeholders": {"name": "String"}
+  },
+  "hostCameraNoteWhich": {
+    "en": "Camera: {camera}",
+    "zh": "摄像头：{camera}",
+    "placeholders": {"camera": "String"}
+  },
+  "hostCameraClose": {"en": "Turn off camera", "zh": "关闭摄像头"},
+  "hostCameraCloseFailed": {
+    "en": "The camera could not be turned off. Disconnect the session to stop it.",
+    "zh": "没能关闭摄像头，可以断开这个会话来停止。"
+  },
+  "settingsHostSecCameraTitle": {
+    "en": "Allow viewing the camera when nobody is here",
+    "zh": "无人值守时允许查看摄像头"
+  },
+  "settingsHostSecCameraHint": {
+    "en": "On: someone who connects without anybody here to approve (a saved password, a trusted device) can turn on this computer's camera and see the room, with no question asked. Off (the default): every camera request needs somebody here to agree. Either way the control window shows while the camera is on and turns it off with one press.",
+    "zh": "开启：无人在场确认就连进来的人（固定密码、受信任的设备等）可以直接打开这台电脑的摄像头，看到周围的环境，不会弹出确认。关闭（默认）：每次摄像头请求都需要在场的人同意。无论开关，摄像头开着时「正在被控制」面板都会显示提示，并可以一键关闭。"
+  }
+}

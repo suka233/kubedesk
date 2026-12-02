@@ -1,0 +1,1 @@
+ALTER TABLE devices ADD COLUMN pending_approval INTEGER NOT NULL DEFAULT 0;

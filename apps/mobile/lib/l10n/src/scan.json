@@ -1,0 +1,177 @@
+{
+  "scanTitleAny": {"en": "Scan QR code", "zh": "扫描二维码", "desc": "Title of the scanner page when no camera preview is shown."},
+  "scanTitleLogin": {"en": "Scan sign-in code", "zh": "扫码登录"},
+  "scanTitleConnect": {"en": "Scan to connect", "zh": "扫码连接"},
+  "scanHintAny": {"en": "Scan a KubeDesk QR code", "zh": "扫描 KubeDesk 二维码"},
+  "scanHintLogin": {"en": "Scan the sign-in code on the web console", "zh": "扫描网页后台的登录二维码"},
+  "scanHintConnect": {"en": "Scan the code on the device you want to control", "zh": "扫描要控制的设备上显示的二维码"},
+  "scanClose": {"en": "Close scanner", "zh": "关闭扫描"},
+  "scanTorchOn": {"en": "Turn on flashlight", "zh": "打开手电筒"},
+  "scanTorchOff": {"en": "Turn off flashlight", "zh": "关闭手电筒"},
+  "scanEnterManually": {"en": "Enter code manually", "zh": "手动输入"},
+  "scanManualTitle": {"en": "Enter code manually", "zh": "手动输入"},
+  "scanManualLabel": {"en": "Code text", "zh": "二维码内容"},
+  "scanManualHint": {"en": "Paste the text of the code", "zh": "粘贴二维码中的文本"},
+  "scanManualPaste": {"en": "Paste", "zh": "粘贴"},
+  "scanResolving": {"en": "Reading code…", "zh": "正在读取…"},
+  "scanCameraStarting": {"en": "Starting camera…", "zh": "正在启动相机…"},
+  "scanDeniedTitle": {"en": "Camera access is off", "zh": "未允许使用相机"},
+  "scanDeniedBody": {
+    "en": "KubeDesk uses the camera only to read QR codes. Open the system Settings, find this app, allow Camera, then come back here.",
+    "zh": "KubeDesk 只用相机读取二维码。请打开系统设置，找到本应用并允许使用相机，然后回到这里。"
+  },
+  "scanDeniedRetry": {"en": "I allowed it, try again", "zh": "已允许，重试"},
+  "scanNoCameraTitle": {"en": "No camera available", "zh": "没有可用的相机"},
+  "scanNoCameraBody": {
+    "en": "This device has no camera. You can still enter the code by hand.",
+    "zh": "这台设备没有相机。你仍然可以手动输入二维码内容。"
+  },
+  "scanFailedTitle": {"en": "The camera could not start", "zh": "相机无法启动"},
+  "scanFailedBody": {
+    "en": "Another app may be using it. Close other camera apps and try again.",
+    "zh": "可能被其他应用占用。请关闭其他相机应用后重试。"
+  },
+  "scanNoticeInvalid": {"en": "This is not a KubeDesk code.", "zh": "这不是 KubeDesk 的二维码。"},
+  "scanNoticeExpired": {
+    "en": "This code has expired. Show a new one and scan again.",
+    "zh": "二维码已过期，请刷新后重新扫描。"
+  },
+  "scanNoticeGeneric": {
+    "en": "Could not read the code ({code}).",
+    "zh": "无法读取二维码（{code}）。",
+    "placeholders": {"code": "String"}
+  },
+  "scanNoticeNeedLogin": {
+    "en": "That is a connection code. Scan the sign-in code shown on the web console instead.",
+    "zh": "这是连接二维码。请扫描网页后台显示的登录二维码。"
+  },
+  "scanNoticeNeedConnect": {
+    "en": "That is a sign-in code. Scan the code shown on the device you want to control instead.",
+    "zh": "这是登录二维码。请扫描要控制的设备上显示的二维码。"
+  },
+  "scanLoginTitle": {"en": "Sign in to web console", "zh": "登录网页后台"},
+  "scanLoginBody": {
+    "en": "A web page is asking to sign in with your account. Approve only if you opened it yourself.",
+    "zh": "有网页正在请求使用你的账号登录。只有确认是你本人操作时才批准。"
+  },
+  "scanLoginClient": {"en": "Browser", "zh": "浏览器"},
+  "scanLoginServer": {"en": "Server", "zh": "服务器"},
+  "scanLoginAccount": {"en": "Account", "zh": "账号"},
+  "scanLoginExpiresIn": {
+    "en": "Expires in {time}",
+    "zh": "{time} 后过期",
+    "placeholders": {"time": "String"}
+  },
+  "scanLoginExpired": {
+    "en": "This code has expired. Refresh the web page and scan again.",
+    "zh": "二维码已过期。请刷新网页后重新扫描。"
+  },
+  "scanLoginNoAccountTitle": {"en": "This phone is not signed in", "zh": "这台手机尚未登录账号"},
+  "scanLoginNoAccountBody": {
+    "en": "Sign in to an account in this app first, then scan again.",
+    "zh": "请先在本应用里登录账号，然后重新扫描。"
+  },
+  "scanLoginApprove": {"en": "Approve sign-in", "zh": "批准登录"},
+  "scanLoginReject": {"en": "Reject", "zh": "拒绝"},
+  "scanLoginApproving": {"en": "Signing in…", "zh": "正在登录…"},
+  "scanLoginDone": {"en": "Signed in on the web console", "zh": "已登录网页后台"},
+  "scanLoginDoneBody": {"en": "You can go back to your browser.", "zh": "现在可以回到浏览器了。"},
+  "scanLoginErrorTitle": {"en": "Sign-in did not go through", "zh": "登录没有成功"},
+  "scanLoginErrorExpired": {
+    "en": "Code expired, refresh the page and scan again.",
+    "zh": "二维码已过期，请刷新网页后重新扫描。"
+  },
+  "scanLoginErrorNotSignedIn": {
+    "en": "This phone is not signed in to an account.",
+    "zh": "这台手机尚未登录账号。"
+  },
+  "scanLoginErrorNetwork": {
+    "en": "Network problem. Check the connection and try again.",
+    "zh": "网络出错，请检查网络后重试。"
+  },
+  "scanLoginErrorGeneric": {
+    "en": "Sign-in failed ({code}).",
+    "zh": "登录失败（{code}）。",
+    "placeholders": {"code": "String"}
+  },
+  "scanConnectTitle": {"en": "Connect to this device?", "zh": "连接到这台设备？"},
+  "scanConnectId": {"en": "ID", "zh": "ID"},
+  "scanConnectOneTime": {
+    "en": "The code includes a one-time password, so you will not be asked for one.",
+    "zh": "二维码里带有一次性密码，无需再输入密码。"
+  },
+  "scanConnectNoCode": {
+    "en": "The code has no password. You may be asked for one.",
+    "zh": "二维码里没有密码，连接时可能需要输入。"
+  },
+  "scanConnectServerTitle": {"en": "Different server", "zh": "服务器不同"},
+  "scanConnectServerBody": {
+    "en": "This device is registered on {server}, which is not the server set up in this app. The connection may fail.",
+    "zh": "这台设备注册在 {server}，不是本应用当前设置的服务器，连接可能失败。",
+    "placeholders": {"server": "String"}
+  },
+  "scanConnectButton": {"en": "Connect", "zh": "连接"},
+  "scanAdminTitle": {"en": "Approve admin sign-in", "zh": "批准管理登录"},
+  "scanAdminWarnTitle": {
+    "en": "If you approve, this browser can manage the whole server for 30 minutes.",
+    "zh": "批准后，这个浏览器可以管理整个服务端（30 分钟）"
+  },
+  "scanAdminWarnBody": {
+    "en": "Approve only if you started this sign-in yourself, from the browser described below.",
+    "zh": "只有确认是你本人在下面这个浏览器上发起的，才批准。"
+  },
+  "scanAdminIp": {"en": "IP address", "zh": "IP 地址"},
+  "scanAdminUnknown": {"en": "Not provided", "zh": "未提供"},
+  "scanAdminApprove": {"en": "Approve", "zh": "批准"},
+  "scanAdminConfirmTitle": {"en": "Approve admin sign-in?", "zh": "确认批准管理登录？"},
+  "scanAdminConfirmBody": {
+    "en": "The browser at {ip} will be able to manage the whole server for 30 minutes.",
+    "zh": "来自 {ip} 的浏览器将可以管理整个服务端，30 分钟内有效。",
+    "placeholders": {"ip": "String"}
+  },
+  "scanAdminConfirmBodyNoIp": {
+    "en": "This browser will be able to manage the whole server for 30 minutes.",
+    "zh": "这个浏览器将可以管理整个服务端，30 分钟内有效。"
+  },
+  "scanAdminDone": {"en": "Admin sign-in approved", "zh": "已批准管理登录"},
+  "scanAdminDoneBody": {
+    "en": "The browser can manage the server for 30 minutes. You can go back to it now.",
+    "zh": "这个浏览器现在可以管理服务端，30 分钟内有效。可以回到浏览器了。"
+  },
+  "scanAdminNeedTwoStepTitle": {
+    "en": "Approving from outside your network needs two-step verification",
+    "zh": "在外网批准管理登录，需要先开启两步验证"
+  },
+  "scanAdminNeedTwoStepBody": {
+    "en": "Turn it on, then sign out and sign in again with your password and a code.",
+    "zh": "开启后退出，再用密码和验证码重新登录。"
+  },
+  "scanAdminNeedTwoStepOr": {
+    "en": "You can also sign in to the app on your home or office network.",
+    "zh": "也可以在家里或公司内网登录 App。"
+  },
+  "scanAdminNeedTwoStepAction": {
+    "en": "Turn on two-step verification",
+    "zh": "去开启两步验证"
+  },
+  "scanAdminNeedCodeTitle": {
+    "en": "This sign-in did not use a code",
+    "zh": "这次登录没有用验证码"
+  },
+  "scanAdminNeedCodeBody": {
+    "en": "Sign out, sign in again with your password and a code, then scan again.",
+    "zh": "请退出后，用密码和验证码重新登录，再扫码。"
+  },
+  "scanAdminNeedCodeAction": {
+    "en": "Sign out and sign in again",
+    "zh": "退出并重新登录"
+  },
+  "scanAdminNotAdminTitle": {
+    "en": "This account is not an administrator",
+    "zh": "这个账号不是管理员"
+  },
+  "scanAdminNotAdminBody": {
+    "en": "Sign in to an administrator account on your home or office network first, then scan again to approve.",
+    "zh": "请先用管理员账号，在家里或公司内网登录 KubeDesk App，再扫码批准。"
+  }
+}

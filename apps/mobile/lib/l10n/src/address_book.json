@@ -1,0 +1,173 @@
+{
+  "addressBookTitle": {
+    "en": "Address books",
+    "zh": "地址簿"
+  },
+  "addressBookLinkHint": {
+    "en": "Devices you saved to your account",
+    "zh": "保存在账号里的设备",
+    "desc": "Subtitle of the home page row that opens the address books, when signed in"
+  },
+  "addressBookLinkSignedOut": {
+    "en": "Sign in to use them",
+    "zh": "登录后使用",
+    "desc": "Same, when signed out"
+  },
+  "addressBookSignedOutTitle": {
+    "en": "Sign in to open your address books",
+    "zh": "登录后查看你的地址簿"
+  },
+  "addressBookSignedOutBody": {
+    "en": "Address books keep your devices under your account, so they are there on every phone and computer you sign in on.",
+    "zh": "地址簿把常用设备保存在账号里，在你登录的每台手机和电脑上都能用。"
+  },
+  "addressBookLoading": {
+    "en": "Loading your address books…",
+    "zh": "正在加载地址簿…"
+  },
+  "addressBookLoadErrorTitle": {
+    "en": "Couldn't load the address books",
+    "zh": "没能加载地址簿"
+  },
+  "addressBookNoBooksTitle": {
+    "en": "No address books yet",
+    "zh": "还没有地址簿"
+  },
+  "addressBookNoBooksBody": {
+    "en": "Make one to keep your devices together.",
+    "zh": "新建一个，把常用设备放在一起。"
+  },
+  "addressBookCreate": {
+    "en": "New address book",
+    "zh": "新建地址簿"
+  },
+  "addressBookCreateAction": {
+    "en": "Create",
+    "zh": "创建"
+  },
+  "addressBookSwitchTitle": {
+    "en": "Address books",
+    "zh": "地址簿"
+  },
+  "addressBookSwitchTip": {
+    "en": "Choose address book",
+    "zh": "选择地址簿"
+  },
+  "addressBookCount": {
+    "en": "{count, plural, =0{No devices} =1{1 device} other{{count} devices}}",
+    "zh": "{count, plural, =0{没有设备} other{{count} 台设备}}",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "addressBookDelete": {
+    "en": "Delete this address book",
+    "zh": "删除这个地址簿"
+  },
+  "addressBookDeleteTitle": {
+    "en": "Delete “{name}”?",
+    "zh": "删除“{name}”？",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "addressBookDeleteBody": {
+    "en": "The devices in it are taken out of the book. The devices themselves are not affected.",
+    "zh": "里面的设备会从地址簿移除，设备本身不受影响。"
+  },
+  "addressBookEmptyTitle": {
+    "en": "This address book is empty",
+    "zh": "这个地址簿还是空的"
+  },
+  "addressBookEmptyBody": {
+    "en": "Add devices you have connected to before.",
+    "zh": "从以前连接过的设备里添加。"
+  },
+  "addressBookAddRecent": {
+    "en": "Add from recent connections",
+    "zh": "从最近连接添加"
+  },
+  "addressBookAliasTitle": {
+    "en": "Alias in “{book}”",
+    "zh": "“{book}”里的别名",
+    "placeholders": {
+      "book": "String"
+    }
+  },
+  "addressBookAliasHelper": {
+    "en": "The alias is saved in the address book, so it follows your account.",
+    "zh": "别名保存在地址簿里，会跟着你的账号走。"
+  },
+  "addressBookRemove": {
+    "en": "Remove from address book",
+    "zh": "从地址簿移除"
+  },
+  "addressBookRemoveTitle": {
+    "en": "Remove “{name}”?",
+    "zh": "移除“{name}”？",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "addressBookRemoveBody": {
+    "en": "Only this entry is removed. The device and your recent connections are not affected.",
+    "zh": "只移除这一条，设备和最近连接不受影响。"
+  },
+  "addressBookRemoved": {
+    "en": "Removed from the address book",
+    "zh": "已从地址簿移除"
+  },
+  "addressBookPickerTitle": {
+    "en": "Add from recent connections",
+    "zh": "从最近连接添加"
+  },
+  "addressBookPickerSubtitle": {
+    "en": "Adding to “{book}”",
+    "zh": "添加到“{book}”",
+    "placeholders": {
+      "book": "String"
+    }
+  },
+  "addressBookPickerNoRecent": {
+    "en": "No recent connections yet. Connect to a device first, then add it here.",
+    "zh": "还没有最近连接。先连接一台设备，再回来添加。"
+  },
+  "addressBookPickerAllIn": {
+    "en": "Every recent device is already in this address book.",
+    "zh": "最近连接的设备都已经在这个地址簿里了。"
+  },
+  "addressBookPickerAlready": {
+    "en": "Already added",
+    "zh": "已添加"
+  },
+  "addressBookPickerAdded": {
+    "en": "Added",
+    "zh": "已添加"
+  },
+  "addressBookPickerFailed": {
+    "en": "Couldn't add",
+    "zh": "没能添加"
+  },
+  "addressBookPickerAdd": {
+    "en": "{count, plural, =0{Add} =1{Add 1 device} other{Add {count} devices}}",
+    "zh": "{count, plural, =0{添加} other{添加 {count} 台}}",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "addressBookPickerPartial": {
+    "en": "Added {added}, but {failed} could not be added. Try again?",
+    "zh": "已添加 {added} 台，{failed} 台没能添加，要重试吗？",
+    "placeholders": {
+      "added": "int",
+      "failed": "int"
+    }
+  },
+  "addressBookDone": {
+    "en": "{count, plural, =1{Added 1 device} other{Added {count} devices}}",
+    "zh": "{count, plural, other{已添加 {count} 台设备}}",
+    "placeholders": {
+      "count": "int"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "deviceClaimAction": {
+    "en": "Add this phone to My devices",
+    "zh": "把这台手机加入我的设备"
+  },
+  "deviceClaimAdded": {
+    "en": "This phone is now in My devices.",
+    "zh": "已把这台手机加入我的设备"
+  },
+  "deviceClaimOwnedByAnother": {
+    "en": "This phone belongs to another account. Ask an administrator.",
+    "zh": "这台手机在另一个账号下，需要管理员处理"
+  },
+  "deviceClaimPending": {
+    "en": "Can't reach the server. It will be added when the connection is back.",
+    "zh": "暂时连不上服务器，连上后会自动加入"
+  },
+  "deviceClaimFailed": {
+    "en": "Couldn't add this phone to My devices.",
+    "zh": "没能把这台手机加入我的设备"
+  },
+  "myDevicesRemove": {"en": "Remove from My devices", "zh": "从我的设备移除"},
+  "myDevicesRemoveConfirm": {"en": "Remove", "zh": "移除"},
+  "myDevicesRemoveTitle": {
+    "en": "Remove “{name}” from My devices?",
+    "zh": "把「{name}」从我的设备移除？",
+    "placeholders": {"name": "String"}
+  },
+  "myDevicesRemoveBody": {
+    "en": "Removing it from My devices doesn't delete the device or disconnect it. It just stops showing in your list. Sign in on that device again, or add it manually, to bring it back.",
+    "zh": "从我的设备移除后，这台设备不会被删除，也不会断开，只是不再显示在你的列表里。之后在那台设备上重新登录或手动加入，可以再加回来。"
+  },
+  "myDevicesRemoved": {"en": "Removed from My devices", "zh": "已从我的设备移除"},
+  "myDevicesRemoveFailed": {"en": "Couldn't remove it. Try again.", "zh": "没能移除，请重试"},
+  "myDevicesControlOnly": {
+    "en": "Can only control other devices",
+    "zh": "只能控制别的设备"
+  }
+}

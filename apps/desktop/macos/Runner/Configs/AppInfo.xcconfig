@@ -1,0 +1,23 @@
+// Application-level settings for the Runner target. The development identity
+// matches lib/brand.dart and config/brand.example.toml.
+
+// The application's name. By default this is also the title of the Flutter window.
+PRODUCT_NAME = KubeDesk Dev
+
+// The application's bundle identifier
+PRODUCT_BUNDLE_IDENTIFIER = com.usekube.kubedesk.dev
+
+// The copyright displayed in application information
+PRODUCT_COPYRIGHT = Copyright © 2026 KubeDesk. All rights reserved.
+
+// Rust and native library packaging run as part of the application build.
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+
+// Use the host ABI supported by the Flutter engine.
+KD_NATIVE_ARCH_arm64 = arm64
+KD_NATIVE_ARCH_arm64e = arm64
+KD_NATIVE_ARCH_x86_64 = x86_64
+ARCHS = $(KD_NATIVE_ARCH_$(NATIVE_ARCH_ACTUAL))
+
+// Packaging generates these overrides from KD_BRAND_FILE.
+#include? "Brand.generated.xcconfig"

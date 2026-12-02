@@ -1,0 +1,105 @@
+#[cfg(feature = "runtime")]
+use kd_proto::v1::{ChannelKind, Feature};
+use kd_proto::{
+    NegotiatedCapabilities, negotiate_capabilities,
+    v1::{Hello, Permission},
+};
+
+use crate::{Error, Result, Role};
+
+/// Validates an untrusted complete permission set without using enum defaults.
+pub fn permissions(values: &[i32]) -> Result<Vec<Permission>> {
+    if values.len() > 32 {
+        return Err(Error::Protocol("too many permissions"));
+    }
+    let mut result = Vec::new();
+    for value in values {
+        let permission = Permission::try_from(*value)
+            .ok()
+            .filter(|value| *value != Permission::Unspecified)
+            .ok_or(Error::Protocol("unknown permission"))?;
+        if !result.contains(&permission) {
+            result.push(permission);
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn requested_permissions(
+    hello: &Hello,
+    negotiated: &NegotiatedCapabilities,
+) -> Result<(Vec<Permission>, Vec<i32>)> {
+    let mut requested = permissions(&hello.requested_permissions)?;
+    let voice = hello.request_voice || requested.contains(&Permission::Voice);
+    let annotation = hello.annotation_requested
+        || requested.contains(&Permission::Annotation)
+        || requested.contains(&Permission::Input);
+    // Camera consent belongs to an individual camera stream, never to the
+    // initial authentication result (even if the peer requests it here).
+    requested.retain(|value| {
+        !matches!(
+            value,
+            Permission::Voice | Permission::Annotation | Permission::Camera
+        )
+    });
+    if voice
+        && negotiated.channels.contains(&ChannelKind::Voice)
+        && (negotiated.features.contains(&Feature::Voice)
+            || negotiated.features.contains(&Feature::GroupVoice)
+                && negotiated.features.contains(&Feature::Collaboration)
+                && negotiated.channels.contains(&ChannelKind::Presence))
+    {
+        requested.push(Permission::Voice);
+    }
+    if annotation && annotation_negotiated(negotiated) {
+        requested.push(Permission::Annotation);
+    }
+    let raw = requested
+        .iter()
+        .map(|permission| *permission as i32)
+        .collect();
+    Ok((requested, raw))
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn annotation_negotiated(caps: &NegotiatedCapabilities) -> bool {
+    caps.channels.contains(&ChannelKind::Annotation) && caps.features.contains(&Feature::Annotation)
+}
+
+/// Checks a Hello before capability negotiation or authentication.
+pub fn validate_hello(hello: &Hello) -> Result<()> {
+    if hello.protocol_version != kd_proto::PROTOCOL_VERSION {
+        return Err(Error::Protocol("unsupported protocol version"));
+    }
+    let caps = hello
+        .capabilities
+        .as_ref()
+        .ok_or(Error::Protocol("missing capabilities"))?;
+    if hello.product_version.len() > 128
+        || hello.participant_name.len() > 128
+        || hello.participant_name.chars().any(char::is_control)
+        || caps.codecs.len() > 32
+        || caps.channels.len() > 32
+        || caps.features.len() > 32
+        || !caps.channels.contains(&0)
+    {
+        return Err(Error::Protocol("invalid capabilities"));
+    }
+    permissions(&hello.requested_permissions)?;
+    Ok(())
+}
+
+/// Chooses the host encoder/viewer decoder intersection in viewer preference order.
+pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<NegotiatedCapabilities> {
+    validate_hello(local)?;
+    validate_hello(peer)?;
+    let (controller, device) = match role {
+        Role::Controller => (local, peer),
+        Role::Device => (peer, local),
+    };
+    Ok(negotiate_capabilities(
+        controller.capabilities.as_ref().expect("validated Hello"),
+        device.capabilities.as_ref().expect("validated Hello"),
+    ))
+}

@@ -1,0 +1,23 @@
+{
+  "name": "kubedesk-workspace",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.15.0",
+  "engines": {
+    "node": ">=24.0.0 <25"
+  },
+  "scripts": {
+    "lint": "turbo run lint lint:root",
+    "lint:root": "biome check biome.json package.json turbo.json tsconfig.base.json scripts",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "licenses:check": "node scripts/check-licenses.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "spdx-satisfies": "6.0.1",
+    "turbo": "2.11.11"
+  }
+}

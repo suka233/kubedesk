@@ -1,0 +1,12 @@
+name: kubedesk_workspace
+description: Dart workspace for the KubeDesk Flutter applications and shared packages.
+publish_to: none
+
+environment:
+  sdk: ^3.12.2
+
+workspace:
+  - apps/desktop
+  - apps/mobile
+  - flutter_packages/kd_bridge
+  - flutter_packages/kd_ui

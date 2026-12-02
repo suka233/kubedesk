@@ -1,0 +1,347 @@
+{
+  "settingsErrLocked": {
+    "en": "Settings are locked. Enter your PIN first.",
+    "zh": "设置已锁定，请先输入 PIN"
+  },
+  "settingsErrWrongPin": {
+    "en": "That PIN is not correct",
+    "zh": "PIN 不正确"
+  },
+  "settingsErrRateLimited": {
+    "en": "Too many wrong attempts. Please wait about a minute and try again.",
+    "zh": "输错次数太多，已暂时锁定，请约 1 分钟后再试"
+  },
+  "settingsErrManaged": {
+    "en": "This is set by your administrator and cannot be changed here.",
+    "zh": "这一项由管理员设置，不能在这里修改"
+  },
+  "settingsErrInvalid": {
+    "en": "That value is not valid. Please check it and try again.",
+    "zh": "输入的内容不符合要求，请检查后重试"
+  },
+  "settingsErrNetwork": {
+    "en": "Cannot reach the server. Check your connection and try again.",
+    "zh": "连不上服务器，请检查网络后重试"
+  },
+  "settingsErrGeneric": {
+    "en": "That didn’t work. Please try again.",
+    "zh": "没能完成，请稍后重试"
+  },
+  "settingsSavedUnreachable": {
+    "en": "Saved, but the server can’t be reached right now.",
+    "zh": "设置已保存，但暂时连不上服务器"
+  },
+  "settingsAcceptTitle": {
+    "en": "How to accept connections",
+    "zh": "接受连接的方式"
+  },
+  "settingsAcceptHint": {
+    "en": "When someone connects to this computer: let them straight in, or wait for you to confirm here.",
+    "zh": "有人连接这台电脑时，是直接放行，还是等你在本机点确认。"
+  },
+  "settingsAcceptRecommended": {
+    "en": "Recommended",
+    "zh": "推荐"
+  },
+  "settingsAcceptManaged": {
+    "en": "Required by your administrator",
+    "zh": "由管理员要求"
+  },
+  "settingsAcceptFixedTitle": {
+    "en": "Fixed password connects directly; one-time passwords need confirmation",
+    "zh": "固定密码直接连接，一次性密码需要确认"
+  },
+  "settingsAcceptFixedHint": {
+    "en": "People using the fixed password go straight in, which suits unattended access. Anyone using a one-time password, or no password, needs you to confirm on this computer.",
+    "zh": "用固定密码连接的人直接进入，适合你不在电脑旁的无人值守。用一次性密码或没输密码的，要你在本机点确认。"
+  },
+  "settingsAcceptPasswordTitle": {
+    "en": "Connect directly when the password is correct",
+    "zh": "密码正确就直接连接"
+  },
+  "settingsAcceptPasswordHint": {
+    "en": "Neither the fixed nor the one-time password needs a confirmation: a correct password gets in. Choose this only if one-time passwords stay with the right people.",
+    "zh": "固定密码和一次性密码都不需要确认，密码对了就进。只在你确定一次性密码不会外泄时选它。"
+  },
+  "settingsAcceptAlwaysTitle": {
+    "en": "Always ask me to confirm",
+    "zh": "每次都需要我确认"
+  },
+  "settingsAcceptAlwaysHint": {
+    "en": "Every connection waits for your click on this computer, even with the right password. Nobody can get in while you are away.",
+    "zh": "所有连接都要你在本机点确认，包括输了正确密码的。你不在电脑旁时没人能连进来。"
+  },
+  "settingsUnlockTitle": {
+    "en": "Enter your PIN to unlock settings",
+    "zh": "输入 PIN 解锁设置"
+  },
+  "settingsUnlockBody": {
+    "en": "This setting is protected by the settings lock. Once unlocked, you can make changes for 5 minutes.",
+    "zh": "这项设置受设置锁保护。解锁后 5 分钟内可以修改。"
+  },
+  "settingsUnlockAction": {
+    "en": "Unlock",
+    "zh": "解锁"
+  },
+  "settingsLockPinLabel": {
+    "en": "PIN",
+    "zh": "PIN"
+  },
+  "settingsLockedBannerTitle": {
+    "en": "Settings are locked",
+    "zh": "设置已锁定"
+  },
+  "settingsLockedBannerBody": {
+    "en": "Enter your PIN to change the server, proxy and security settings.",
+    "zh": "输入 PIN 才能修改服务器、代理和安全相关的设置。"
+  },
+  "settingsLockedMarkTip": {
+    "en": "Locked: enter your PIN before changing this",
+    "zh": "设置已锁定，修改前需要输入 PIN"
+  },
+  "settingsLockSection": {
+    "en": "Settings lock",
+    "zh": "设置锁"
+  },
+  "settingsLockTitle": {
+    "en": "Protect settings with a PIN",
+    "zh": "用 PIN 保护设置"
+  },
+  "settingsLockHint": {
+    "en": "With a PIN set, changing the server, proxy and security settings needs the PIN first. An unlock lasts 5 minutes and ends when the app quits. It stops casual changes; it is not strong isolation. For strict control, use administrator policy.",
+    "zh": "设置 PIN 后，修改服务器、代理、本机安全这些设置前要先输入 PIN。解锁后 5 分钟有效，退出应用即失效。它只防别人随手改动，不是强隔离；需要严格管控请用管理后台策略。"
+  },
+  "settingsLockStatusOff": {
+    "en": "No PIN set",
+    "zh": "未设置 PIN"
+  },
+  "settingsLockStatusLocked": {
+    "en": "Locked",
+    "zh": "已锁定"
+  },
+  "settingsLockStatusUnlocked": {
+    "en": "Unlocked",
+    "zh": "已解锁"
+  },
+  "settingsLockStatusUnlockedLeft": {
+    "en": "Unlocked · {time} left",
+    "zh": "已解锁 · 剩余 {time}",
+    "placeholders": {
+      "time": "String"
+    }
+  },
+  "settingsLockSetAction": {
+    "en": "Set PIN…",
+    "zh": "设置 PIN…"
+  },
+  "settingsLockChangeAction": {
+    "en": "Change PIN…",
+    "zh": "修改 PIN…"
+  },
+  "settingsLockNowAction": {
+    "en": "Lock now",
+    "zh": "立即锁定"
+  },
+  "settingsLockClearAction": {
+    "en": "Remove PIN",
+    "zh": "清除 PIN"
+  },
+  "settingsLockedToast": {
+    "en": "Settings locked",
+    "zh": "设置已锁定"
+  },
+  "settingsLockPinSaved": {
+    "en": "PIN saved. Settings are now locked.",
+    "zh": "PIN 已设置，设置现已锁定"
+  },
+  "settingsLockPinCleared": {
+    "en": "PIN removed",
+    "zh": "已清除 PIN"
+  },
+  "settingsLockClearTitle": {
+    "en": "Remove the PIN?",
+    "zh": "清除 PIN？"
+  },
+  "settingsLockClearBody": {
+    "en": "Without a PIN, anyone who can use this computer can change these settings.",
+    "zh": "清除后，任何能操作这台电脑的人都可以修改这些设置。"
+  },
+  "settingsLockSetTitle": {
+    "en": "Set a PIN",
+    "zh": "设置 PIN"
+  },
+  "settingsLockChangeTitle": {
+    "en": "Change the PIN",
+    "zh": "修改 PIN"
+  },
+  "settingsLockPinRequirement": {
+    "en": "Use 4 to 12 digits.",
+    "zh": "PIN 由 4 到 12 位数字组成。"
+  },
+  "settingsLockPinNew": {
+    "en": "New PIN",
+    "zh": "新 PIN"
+  },
+  "settingsLockPinConfirm": {
+    "en": "Enter it again",
+    "zh": "再输一次"
+  },
+  "settingsLockPinInvalid": {
+    "en": "The PIN needs 4 to 12 digits",
+    "zh": "PIN 需要 4 到 12 位数字"
+  },
+  "settingsLockPinMismatch": {
+    "en": "The PINs do not match",
+    "zh": "两次输入的 PIN 不一致"
+  },
+  "settingsHostSecTitle": {
+    "en": "Host security",
+    "zh": "被控端安全"
+  },
+  "settingsHostSecManaged": {
+    "en": "Set by your administrator",
+    "zh": "由管理员设置"
+  },
+  "settingsHostSecErrIdle": {
+    "en": "Enter a number of minutes from 0 to 1440.",
+    "zh": "请输入 0 到 1440 之间的分钟数"
+  },
+  "settingsHostSecErrAllowlist": {
+    "en": "The list contains an address that is not valid.",
+    "zh": "名单里有无效的地址，请检查"
+  },
+  "settingsHostSecErrDirectory": {
+    "en": "That folder path is not valid.",
+    "zh": "这个文件夹路径无效"
+  },
+  "settingsHostSecMinutes": {
+    "en": "min",
+    "zh": "分钟"
+  },
+  "settingsHostSecIdleTitle": {
+    "en": "Disconnect when idle",
+    "zh": "空闲自动断开"
+  },
+  "settingsHostSecIdleHint": {
+    "en": "End the session when the other side has done nothing for this long. 0 turns it off.",
+    "zh": "对方连续这么久没有任何操作时，自动结束连接。填 0 表示不启用。"
+  },
+  "settingsHostSecIdleNone": {
+    "en": "Idle disconnect is off.",
+    "zh": "目前没有启用空闲断开。"
+  },
+  "settingsHostSecIdleLocalOnly": {
+    "en": "In effect: {minutes} min, set on this computer.",
+    "zh": "生效：本机设置的 {minutes} 分钟。",
+    "placeholders": {
+      "minutes": "int"
+    }
+  },
+  "settingsHostSecIdleServerOnly": {
+    "en": "In effect: {minutes} min from the server policy (nothing set here).",
+    "zh": "生效：服务器策略规定的 {minutes} 分钟（本机没有设置）。",
+    "placeholders": {
+      "minutes": "int"
+    }
+  },
+  "settingsHostSecIdleBoth": {
+    "en": "Server policy {server} min, this computer {local} min. The shorter one, {effective} min, applies.",
+    "zh": "服务器策略 {server} 分钟，本机 {local} 分钟，生效的是较短的 {effective} 分钟。",
+    "placeholders": {
+      "server": "int",
+      "local": "int",
+      "effective": "int"
+    }
+  },
+  "settingsHostSecAllowlistTitle": {
+    "en": "IP allowlist",
+    "zh": "IP 白名单"
+  },
+  "settingsHostSecAllowlistHint": {
+    "en": "Only accept connections from these addresses. Use an IP address or a network range; leave it empty for no limit.",
+    "zh": "只接受来源地址在名单内的连接。填 IP 或网段，留空表示不限制。"
+  },
+  "settingsHostSecAllowlistInvalid": {
+    "en": "Not a valid IP or network, for example 192.0.2.10 or 192.0.2.0/24",
+    "zh": "这不是有效的 IP 或网段，例如 192.0.2.10 或 192.0.2.0/24"
+  },
+  "settingsHostSecAllowlistDuplicate": {
+    "en": "Already in the list",
+    "zh": "已经在名单里了"
+  },
+  "settingsHostSecAllowlistFull": {
+    "en": "At most {max} entries",
+    "zh": "最多 {max} 条",
+    "placeholders": {
+      "max": "int"
+    }
+  },
+  "settingsHostSecAllowlistRemove": {
+    "en": "Remove {entry}",
+    "zh": "移除 {entry}",
+    "placeholders": {
+      "entry": "String"
+    }
+  },
+  "settingsHostSecAllowlistAdd": {
+    "en": "Add",
+    "zh": "添加"
+  },
+  "settingsHostSecAllowlistProxyWarning": {
+    "en": "Servers behind a reverse proxy may not see the real source address; once the list is on, those connections are refused.",
+    "zh": "经反向代理的服务器可能拿不到真实来源地址，开启后连接会被拒绝。"
+  },
+  "settingsHostSecAllowlistOnTitle": {
+    "en": "Allowlist is on: other addresses are refused",
+    "zh": "名单已启用：名单外的来源一律拒绝"
+  },
+  "settingsHostSecLockTitle": {
+    "en": "Lock the screen after a session",
+    "zh": "会话结束后锁屏"
+  },
+  "settingsHostSecLockHint": {
+    "en": "When the last session that could control this computer ends, its screen is locked.",
+    "zh": "最后一个有操作权限的会话结束时，自动锁定这台电脑的屏幕。"
+  },
+  "settingsHostSecAwakeTitle": {
+    "en": "Stay awake while being controlled",
+    "zh": "被控期间阻止休眠"
+  },
+  "settingsHostSecAwakeHint": {
+    "en": "Keeps this computer and its display awake while someone controls it, and restores normal sleep afterwards. A computer that is already asleep still can’t be reached.",
+    "zh": "有人正在控制时，不让电脑睡眠或关闭显示器，会话全部结束后恢复。已经睡着的电脑仍然连不上。"
+  },
+  "settingsHostSecRecordTitle": {
+    "en": "Record incoming sessions automatically",
+    "zh": "自动录制接入的会话"
+  },
+  "settingsHostSecRecordHint": {
+    "en": "While someone controls this computer, record what this computer shows, on this computer.",
+    "zh": "有人控制这台电脑时，在本机录下这台电脑发出的画面。"
+  },
+  "settingsHostSecDirTitle": {
+    "en": "Recording folder",
+    "zh": "录像保存位置"
+  },
+  "settingsHostSecDirHint": {
+    "en": "Type a folder on this computer. Leave it empty to use the default (the recordings folder in the data directory).",
+    "zh": "填写本机上的文件夹路径；留空使用默认位置（数据目录下的 recordings 文件夹）。"
+  },
+  "settingsHostSecDirDefault": {
+    "en": "Default folder",
+    "zh": "默认位置"
+  },
+  "settingsHostSecDirReset": {
+    "en": "Use default",
+    "zh": "恢复默认"
+  },
+  "settingsHostSecVirtualTitle": {
+    "en": "Experimental: host the phone workspace on a virtual display",
+    "zh": "实验性：用虚拟屏承载手机工作区",
+    "desc": "macOS only. Switch that makes the windows a phone workspace shows live on a virtual display instead of resizing them on the real screen"
+  },
+  "settingsHostSecVirtualHint": {
+    "en": "When on, the windows a phone workspace uses are moved to a virtual display, and the window layout on your real screens stays as it is.\nThis relies on an undocumented system feature, which may stop working after a system update. If that happens, it switches back to resizing the windows directly, automatically. Applies to new connections.",
+    "zh": "开启后，手机工作区的窗口会移到一块虚拟显示器上，真实屏幕上的窗口布局不变。\n这是系统的非公开功能，系统升级后可能失效；失效时会自动退回直接调整窗口大小的方式。对新的连接生效。"
+  }
+}

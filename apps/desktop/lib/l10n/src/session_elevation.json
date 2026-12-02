@@ -1,0 +1,51 @@
+{
+  "sessionElevateEntry": {"en": "Request administrator permission", "zh": "请求管理员权限"},
+  "sessionElevateEntryBusy": {"en": "A request is in progress", "zh": "请求正在进行中"},
+  "sessionElevateWaiting": {
+    "en": "Waiting for the other side to approve…",
+    "zh": "等待对方同意…"
+  },
+  "sessionElevateRejected": {
+    "en": "The other side declined the request.",
+    "zh": "对方拒绝了请求。"
+  },
+  "sessionElevateWorking": {
+    "en": "Switching to administrator mode. The other side has to confirm the Windows prompt (UAC).",
+    "zh": "正在提权。对方需要确认 Windows 弹出的管理员确认框（UAC）。"
+  },
+  "sessionElevateReconnecting": {"en": "Reconnecting…", "zh": "正在重新连接…"},
+  "sessionElevateOn": {"en": "Administrator mode is on", "zh": "已是管理员模式"},
+  "sessionElevateFailedConsent": {
+    "en": "The other side did not respond in time, so the request was cancelled.",
+    "zh": "对方没有及时回应，请求已取消。"
+  },
+  "sessionElevateFailedUacCancelled": {
+    "en": "The other side cancelled the Windows confirmation (UAC).",
+    "zh": "对方取消了 Windows 的管理员确认（UAC）。"
+  },
+  "sessionElevateFailedUacTimeout": {
+    "en": "The other side did not finish the Windows confirmation (UAC) in time.",
+    "zh": "对方没有及时完成 Windows 的管理员确认（UAC）。"
+  },
+  "sessionElevateFailedLauncher": {
+    "en": "The program file on the other computer changed, so it cannot switch to administrator mode. Ask them to reopen the program and try again.",
+    "zh": "对方的程序文件发生了变化，无法提权。请让对方重新打开程序后再试。"
+  },
+  "sessionElevateFailedService": {
+    "en": "Administrator mode did not start. Try again later, or ask them to reopen the program.",
+    "zh": "管理员模式没有启动成功。请稍后再试，或让对方重新打开程序。"
+  },
+  "sessionElevateFailedHostState": {
+    "en": "The other computer changed state, so the request was cancelled. Try again later.",
+    "zh": "对方电脑的状态发生了变化，请求已取消。请稍后再试。"
+  },
+  "sessionElevateFailed": {
+    "en": "Could not turn on administrator mode. Try again later.",
+    "zh": "没能开启管理员模式，请稍后再试。"
+  },
+  "sessionElevateBadge": {"en": "Administrator", "zh": "管理员模式"},
+  "sessionElevateBadgeTip": {
+    "en": "Administrator mode: you can operate administrator windows, UAC prompts and the lock screen.",
+    "zh": "管理员模式：可以操作管理员窗口、UAC 弹窗和锁屏。"
+  }
+}

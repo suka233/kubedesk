@@ -1,0 +1,315 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui';
+
+import 'package:flutter/foundation.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+
+import '../../shell/match_window_memory.dart';
+
+/// Pauses after the last change of the window before the other computer is
+/// asked for a new size.
+const Duration kMatchWindowDebounce = Duration(milliseconds: 400);
+
+/// The smallest picture that is asked for. A window smaller than this keeps
+/// this size and the picture is letterboxed in it.
+const Size kMatchWindowMinSize = Size(320, 180);
+
+/// Scaling from which the automatic HiDPI choice is on.
+const double kMatchWindowHiDpiScale = 1.75;
+
+/// Where the picture is drawn: its area, and the screen it is drawn on.
+@immutable
+class MatchArea {
+  const MatchArea({required this.size, required this.pixelRatio, required this.screen});
+
+  /// The content area of the session in logical pixels, without the tab strip
+  /// (the floating toolbar does not take room from it).
+  final Size size;
+
+  /// Physical pixels per logical pixel of the screen the window is on.
+  final double pixelRatio;
+
+  /// Resolution of that screen in physical pixels.
+  final Size screen;
+
+  @override
+  bool operator ==(Object other) =>
+      other is MatchArea &&
+      other.size == size &&
+      other.pixelRatio == pixelRatio &&
+      other.screen == screen;
+
+  @override
+  int get hashCode => Object.hash(size, pixelRatio, screen);
+}
+
+/// The size to ask the other computer for so that its screen is as large as
+/// [area] in physical pixels: even, at least [kMatchWindowMinSize], and at most
+/// the resolution of the screen the window is on, which is also the limit that
+/// is sent along. Null while there is no area to speak of.
+MatchWindowSize? matchWindowSizeFor(MatchArea area, MatchHiDpi hiDpi) {
+  final ratio = area.pixelRatio;
+  if (area.size.isEmpty || ratio <= 0) return null;
+  // A product like 1456.0000000001 or 1455.9999999 is the whole pixel.
+  int even(double pixels) => (pixels + 0.001).floor() ~/ 2 * 2;
+  final width = area.size.width * ratio;
+  final height = area.size.height * ratio;
+  final maxWidth = area.screen.isEmpty ? width.ceil() : area.screen.width.floor();
+  final maxHeight = area.screen.isEmpty ? height.ceil() : area.screen.height.floor();
+  return MatchWindowSize(
+    width: even(math.min(math.max(width, kMatchWindowMinSize.width), maxWidth.toDouble())),
+    height: even(math.min(math.max(height, kMatchWindowMinSize.height), maxHeight.toDouble())),
+    hiDpi: switch (hiDpi) {
+      MatchHiDpi.on => true,
+      MatchHiDpi.off => false,
+      MatchHiDpi.auto => ratio >= kMatchWindowHiDpiScale,
+    },
+    maxWidth: maxWidth,
+    maxHeight: maxHeight,
+  );
+}
+
+/// The resolution in physical pixels of the screen [view] is on; empty while
+/// the engine cannot say.
+///
+/// Windows names the screen a window is on by its handle, and the engine keeps
+/// a list of screens of its own, so the window can be on one that is not
+/// listed (the engine logs that it did not find the monitor). Asking the view
+/// for its display then fails with a null check. A change of the list is
+/// reported as a change of metrics, which is when the page asks again.
+Size screenSizeOf(FlutterView view) {
+  try {
+    return view.display.size;
+  } on Error {
+    return Size.zero;
+  }
+}
+
+bool _sameSize(MatchWindowSize a, MatchWindowSize b) =>
+    a.width == b.width &&
+    a.height == b.height &&
+    a.hiDpi == b.hiDpi &&
+    a.maxWidth == b.maxWidth &&
+    a.maxHeight == b.maxHeight;
+
+/// What the user is told about matching the window, for the page to say.
+enum MatchWindowNoticeKind {
+  /// Switching it on failed; the normal picture is shown.
+  startFailed,
+
+  /// The new size was not taken; the screen keeps its last size.
+  resizeFailed,
+
+  /// Switching it off failed.
+  endFailed,
+
+  /// The other computer ended it (its person, a revoked permission).
+  hostEnded,
+}
+
+@immutable
+class MatchWindowNotice {
+  const MatchWindowNotice(this.kind, [this.code]);
+
+  final MatchWindowNoticeKind kind;
+
+  /// The error code behind it, where there is one.
+  final String? code;
+}
+
+/// Matching the other computer's screen to the window of one session.
+///
+/// Like [SessionViewState], one is kept per session, so it survives moving the
+/// tab to another window. It holds the choice (on or off, HiDPI), asks the
+/// other computer for the size the window needs and follows the window as it
+/// changes: whatever changes the area (resizing, full screen, another monitor)
+/// starts the same pause, and the other computer is asked once it ended.
+class SessionMatchWindow extends ChangeNotifier {
+  SessionMatchWindow._(this.session, this.access) {
+    _choice = MatchWindowMemory.instance?.of(session.peerId) ?? const MatchWindowChoice();
+    _on = _choice.on;
+    _wasActive = access.matchWindowState.enabled;
+    access.matchWindowChanges.listen(_onState);
+    session.state.listen((state) {
+      if (state.isClosed) _timer?.cancel();
+    });
+  }
+
+  static final Expando<SessionMatchWindow> _all = Expando('SessionMatchWindow');
+
+  /// The matching of [session], or null where the session has no such thing.
+  /// Whether the other computer can do it is [MatchWindowState.supported].
+  static SessionMatchWindow? of(RemoteSession session) {
+    final access = session.displayAccess?.matchWindow;
+    if (access == null) return null;
+    return _all[session] ??= SessionMatchWindow._(session, access);
+  }
+
+  final RemoteSession session;
+  final MatchWindowAccess access;
+
+  late MatchWindowChoice _choice;
+  bool _on = false;
+  bool _wasActive = false;
+  bool _busy = false;
+  bool _starting = false;
+  bool _again = false;
+  MatchArea? _area;
+  MatchWindowSize? _requested;
+  Timer? _timer;
+  final _notices = StreamController<MatchWindowNotice>.broadcast();
+
+  /// What the other computer says now: whether it can do it, and the screen.
+  MatchWindowState get state => access.matchWindowState;
+
+  /// The screen of the other computer that matches the window is up.
+  bool get active => state.enabled;
+
+  /// Switching it on is under way.
+  bool get starting => _starting;
+
+  /// The switch shows on while it is on or coming on.
+  bool get switchedOn => active || starting;
+
+  MatchHiDpi get hiDpi => _choice.hiDpi;
+
+  /// Things to tell the user: a failure, or the other side ending it.
+  Stream<MatchWindowNotice> get notices => _notices.stream;
+
+  /// The page tells where the picture is drawn, each time that changes. It is
+  /// the one input all changes share: the pause starts again with each.
+  void updateArea(MatchArea area) {
+    if (_area == area) return;
+    _area = area;
+    if (active) {
+      _timer?.cancel();
+      _timer = Timer(kMatchWindowDebounce, () => unawaited(_resize()));
+    } else {
+      _maybeStart();
+    }
+  }
+
+  /// The switch of the menu.
+  Future<void> setOn(bool on) async {
+    if (_busy || on == switchedOn) return;
+    _choice = MatchWindowChoice(on: on, hiDpi: _choice.hiDpi);
+    _remember();
+    _on = on;
+    if (on) {
+      await _start();
+      return;
+    }
+    _timer?.cancel();
+    if (!active) return;
+    _busy = true;
+    notifyListeners();
+    try {
+      await access.endMatchWindow();
+    } on Object catch (error) {
+      _notices.add(MatchWindowNotice(MatchWindowNoticeKind.endFailed, _codeOf(error)));
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// The HiDPI option of the menu. While it is on, the other computer rebuilds
+  /// its screen at once: this is a click, not a window being dragged.
+  Future<void> setHiDpi(MatchHiDpi value) async {
+    if (value == _choice.hiDpi) return;
+    _choice = MatchWindowChoice(on: _choice.on, hiDpi: value);
+    _remember();
+    notifyListeners();
+    if (active) {
+      _timer?.cancel();
+      await _resize();
+    }
+  }
+
+  void _remember() => MatchWindowMemory.instance?.remember(session.peerId, _choice);
+
+  /// Starts when it is wanted (chosen last time, or just now), the other
+  /// computer can do it and the window has an area.
+  void _maybeStart() {
+    final s = state;
+    if (_on && !active && !_busy && s.supported && s.available && _area != null) {
+      unawaited(_start());
+    }
+  }
+
+  Future<void> _start() async {
+    final size = _area == null ? null : matchWindowSizeFor(_area!, _choice.hiDpi);
+    if (size == null || _busy || session.currentState.isClosed) return;
+    _busy = _starting = true;
+    notifyListeners();
+    try {
+      await access.startMatchWindow(size);
+      _requested = size;
+    } on Object catch (error) {
+      // The normal picture stays. What was chosen is not forgotten: the next
+      // session tries again.
+      _on = false;
+      _notices.add(MatchWindowNotice(MatchWindowNoticeKind.startFailed, _codeOf(error)));
+    } finally {
+      _busy = _starting = false;
+      notifyListeners();
+    }
+    if (_again) _afterRequest();
+  }
+
+  /// Asks for the size the area has now, unless that is what was asked for. The
+  /// size the other computer made of it can differ (it may have had to pick
+  /// another mode); that is shown as it is and not asked for again.
+  Future<void> _resize() async {
+    if (!_on || !active || session.currentState.isClosed) return;
+    if (_busy) {
+      _again = true;
+      return;
+    }
+    final size = _area == null ? null : matchWindowSizeFor(_area!, _choice.hiDpi);
+    final requested = _requested;
+    if (size == null || (requested != null && _sameSize(size, requested))) return;
+    _busy = true;
+    try {
+      await access.resizeMatchWindow(size);
+      _requested = size;
+    } on Object catch (error) {
+      if (access.matchWindowState.enabled) {
+        _notices.add(MatchWindowNotice(MatchWindowNoticeKind.resizeFailed, _codeOf(error)));
+      } else {
+        // The screen is gone: it ended without us.
+        _onState(access.matchWindowState);
+      }
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+    if (_again) _afterRequest();
+  }
+
+  /// A change came in while a request was out: look at the area again.
+  void _afterRequest() {
+    _again = false;
+    unawaited(_resize());
+  }
+
+  void _onState(MatchWindowState next) {
+    final ended = _wasActive && !next.enabled;
+    _wasActive = next.enabled;
+    if (ended) {
+      _timer?.cancel();
+      _requested = null;
+      // Ended by the user's own switch it is not news; so is a session that
+      // is over. Otherwise the other side did it, and the user is told once.
+      if (_on && !session.currentState.isClosed) {
+        _on = false;
+        _notices.add(MatchWindowNotice(MatchWindowNoticeKind.hostEnded, next.failureCode));
+      }
+    }
+    notifyListeners();
+    _maybeStart();
+  }
+
+  static String? _codeOf(Object error) => error is KdError ? error.code : null;
+}

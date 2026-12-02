@@ -1,0 +1,94 @@
+{
+  "hostServiceTitle": {
+    "en": "Background running: status and permissions",
+    "zh": "后台运行：状态与权限"
+  },
+  "hostServiceBody": {
+    "en": "The background process needs its own Screen Recording and Accessibility permissions. Turn it on or off with “Run in the background” above.",
+    "zh": "后台程序需要单独授予屏幕录制和辅助功能权限。开启或关闭请用上面的「后台运行」。"
+  },
+  "hostServiceRunning": {
+    "en": "Running in the background",
+    "zh": "后台运行中"
+  },
+  "hostServiceStopped": {
+    "en": "Not running in the background",
+    "zh": "后台运行未开启"
+  },
+  "hostServiceNeedsApproval": {
+    "en": "Allow the login item in System Settings to start it automatically.",
+    "zh": "请在系统设置中允许此登录项自动运行。"
+  },
+  "hostServiceLoginSettings": {
+    "en": "Login item settings",
+    "zh": "登录项设置"
+  },
+  "hostServiceUninstall": {
+    "en": "Turn off and remove the background process",
+    "zh": "停用并卸载后台程序"
+  },
+  "updateTitle": {
+    "en": "Software updates",
+    "zh": "软件更新"
+  },
+  "updateDisabled": {
+    "en": "No signed update channel is configured for this build.",
+    "zh": "此构建未配置签名更新通道。"
+  },
+  "updateCurrent": {
+    "en": "You are up to date. Checks run at startup and every six hours.",
+    "zh": "当前已是最新版本。启动时及每 6 小时检查一次。"
+  },
+  "updateChecking": {
+    "en": "Checking the signed channel…",
+    "zh": "正在检查签名通道…"
+  },
+  "updateAvailable": {
+    "en": "Version {version} is available",
+    "zh": "有新版本 {version} 可用",
+    "placeholders": {
+      "version": "String"
+    }
+  },
+  "updateDownloading": {
+    "en": "Downloading and verifying the installer…",
+    "zh": "正在下载并校验安装包…"
+  },
+  "updateReady": {
+    "en": "Version {version} is verified. End all sessions before installing.",
+    "zh": "版本 {version} 已校验。请结束所有会话后安装。",
+    "placeholders": {
+      "version": "String"
+    }
+  },
+  "updateInstalling": {
+    "en": "Preparing installation and restart…",
+    "zh": "正在准备安装并重启…"
+  },
+  "updateCheck": {
+    "en": "Check for updates",
+    "zh": "检查更新"
+  },
+  "updateDownload": {
+    "en": "Download update",
+    "zh": "下载更新"
+  },
+  "updateInstall": {
+    "en": "Install and restart",
+    "zh": "安装并重启"
+  },
+  "permissionGuideHelperHint": {
+    "en": "Grant permissions to {product} Agent. Without Accessibility, it shares the screen in view-only mode and ignores remote input.",
+    "zh": "请将权限授予 {product} Agent。缺少辅助功能权限时仍可共享画面，但只允许查看，远程输入会被丢弃。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuideDesktopHint": {
+    "en": "Grant permissions to {product} for sharing while this window is open. The background process is authorised separately.",
+    "zh": "请将权限授予 {product}，用于窗口打开时的共享。后台程序需要单独授权。",
+    "placeholders": {
+      "product": "String"
+    }
+  }
+}

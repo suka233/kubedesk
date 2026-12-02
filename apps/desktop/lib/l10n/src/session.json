@@ -1,0 +1,224 @@
+{
+  "sessionToolbarDisplays": {"en": "Switch display", "zh": "切换显示器"},
+  "sessionDisplayItem": {
+    "en": "{name} ({width}×{height})",
+    "zh": "{name}（{width}×{height}）",
+    "placeholders": {"name": "String", "width": "int", "height": "int"}
+  },
+  "sessionDisplayPrimary": {"en": "primary", "zh": "主屏"},
+  "sessionToolbarScaleMode": {"en": "Display mode", "zh": "显示方式"},
+  "sessionScaleFit": {"en": "Fit to window", "zh": "适应窗口"},
+  "sessionScaleOriginal": {"en": "Original size", "zh": "原始大小"},
+  "sessionScaleStretch": {"en": "Stretch to window", "zh": "拉伸填满"},
+  "sessionToolbarQuality": {"en": "Picture quality", "zh": "画质"},
+  "sessionQualityAuto": {"en": "Automatic", "zh": "自动"},
+  "sessionQualitySpeed": {"en": "Speed first", "zh": "速度优先"},
+  "sessionQualityBalanced": {"en": "Balanced", "zh": "均衡"},
+  "sessionQualityQuality": {"en": "Quality first", "zh": "画质优先"},
+  "sessionQualityCustom": {"en": "Custom", "zh": "自定义"},
+  "sessionQualityFps": {
+    "en": "Frame rate: {fps} fps",
+    "zh": "帧率：{fps} fps",
+    "placeholders": {"fps": "int"}
+  },
+  "sessionQualityBitrate": {
+    "en": "Bitrate: {kbps} kbps",
+    "zh": "码率：{kbps} kbps",
+    "placeholders": {"kbps": "int"}
+  },
+  "sessionToolbarViewOnly": {"en": "View only", "zh": "仅查看"},
+  "sessionViewOnlyOnHint": {
+    "en": "View only is on. Click to take control.",
+    "zh": "当前仅查看，点击后可以操作。"
+  },
+  "sessionViewOnlyOffHint": {
+    "en": "Click to switch to view only.",
+    "zh": "点击切换为仅查看。"
+  },
+  "sessionViewOnlyBadge": {"en": "View only", "zh": "仅查看"},
+  "sessionToolbarKeyboard": {"en": "Keyboard mode", "zh": "键盘模式"},
+  "sessionKeyboardMapped": {"en": "Mapped keys", "zh": "按键映射"},
+  "sessionKeyboardMappedHint": {
+    "en": "Sends physical keys. Best for shortcuts and games.",
+    "zh": "按物理键位发送，适合快捷键和游戏。"
+  },
+  "sessionKeyboardTranslate": {"en": "Translate characters", "zh": "字符翻译"},
+  "sessionKeyboardTranslateHint": {
+    "en": "Sends the characters you type, following your own layout.",
+    "zh": "按输入的字符发送，遵循本机键盘布局。"
+  },
+  "sessionCtrlAltDel": {"en": "Send Ctrl+Alt+Del", "zh": "发送 Ctrl+Alt+Del"},
+  "sessionCtrlAltDelSent": {"en": "Ctrl+Alt+Del sent", "zh": "已发送 Ctrl+Alt+Del"},
+  "sessionClipboardOn": {"en": "Clipboard sync is on", "zh": "剪贴板同步已开启"},
+  "sessionClipboardOff": {"en": "Clipboard sync is off", "zh": "剪贴板同步已关闭"},
+  "sessionClipboardSent": {
+    "en": "Last sent: {summary}",
+    "zh": "最近发送：{summary}",
+    "placeholders": {"summary": "String"}
+  },
+  "sessionClipboardReceived": {
+    "en": "Last received: {summary}",
+    "zh": "最近收到：{summary}",
+    "placeholders": {"summary": "String"}
+  },
+  "sessionFiles": {"en": "File transfer", "zh": "文件传输"},
+  "sessionChat": {"en": "Chat", "zh": "聊天"},
+  "sessionFullscreen": {"en": "Full screen", "zh": "全屏"},
+  "sessionExitFullscreen": {"en": "Exit full screen", "zh": "退出全屏"},
+  "sessionExitFullscreenHint": {"en": "Or press Esc twice.", "zh": "也可以连按两次 Esc。"},
+  "sessionInfo": {"en": "Connection info", "zh": "连接信息"},
+  "sessionDisconnect": {"en": "Disconnect", "zh": "断开连接"},
+  "sessionPinToolbar": {"en": "Keep toolbar visible", "zh": "固定工具栏"},
+  "sessionUnpinToolbar": {"en": "Hide toolbar automatically", "zh": "自动隐藏工具栏"},
+  "sessionToolbarLabel": {"en": "Session toolbar", "zh": "会话工具栏"},
+  "sessionHideToolbar": {"en": "Hide toolbar", "zh": "隐藏工具栏"},
+  "sessionHideToolbarHint": {
+    "en": "Hidden for this session only. Press Ctrl+Alt+Shift+T, or use the tab's right-click menu, to bring it back.",
+    "zh": "只对当前会话有效。按 Ctrl+Alt+Shift+T，或在窗口标签的右键菜单里，可以叫回来。"
+  },
+  "sessionToolbarHiddenNote": {
+    "en": "Toolbar hidden. Press Ctrl+Alt+Shift+T to bring it back.",
+    "zh": "工具栏已隐藏，按 Ctrl+Alt+Shift+T 可以叫回来。"
+  },
+  "sessionToolbarDrag": {"en": "Drag to move the toolbar", "zh": "拖动以移动工具栏"},
+  "sessionCollapseToolbar": {"en": "Collapse toolbar", "zh": "收起工具栏"},
+  "sessionCollapseToolbarHint": {
+    "en": "Click the bar at the top edge, or press Ctrl+Alt+Shift+T, to bring it back.",
+    "zh": "点顶部的小条，或按 Ctrl+Alt+Shift+T，可以再展开。"
+  },
+  "sessionInfoPeer": {"en": "Remote device", "zh": "远端设备"},
+  "sessionInfoPath": {"en": "Connection", "zh": "连接方式"},
+  "sessionPathDirect": {"en": "Direct", "zh": "直连"},
+  "sessionPathRelayQuic": {"en": "Relay (QUIC)", "zh": "中继 (QUIC)"},
+  "sessionPathRelayWs": {"en": "Relay (WebSocket)", "zh": "中继 (WebSocket)"},
+  "sessionPathLan": {"en": "LAN direct", "zh": "局域网直连"},
+  "sessionPathInternet": {"en": "Internet direct", "zh": "公网直连"},
+  "sessionPathOverlay": {"en": "Overlay network", "zh": "组网直连"},
+  "sessionPathLanShort": {"en": "LAN", "zh": "局域网"},
+  "sessionPathInternetShort": {"en": "Internet", "zh": "公网"},
+  "sessionPathOverlayShort": {"en": "Overlay", "zh": "组网"},
+  "sessionPathHintLan": {
+    "en": "A direct link inside the same local network. Usually the fastest kind.",
+    "zh": "同一局域网内的点对点连接，通常最快。"
+  },
+  "sessionPathHintInternet": {
+    "en": "A direct link between the two devices, made by punching through NAT. No server forwards the data.",
+    "zh": "两台设备经打洞建立的点对点连接，数据不经服务器转发。"
+  },
+  "sessionPathHintOverlay": {
+    "en": "Data goes through an overlay network tool, VPN or proxy (such as Tailscale). They may be relaying as well, so this is not always faster than a relay.",
+    "zh": "数据经组网工具、VPN 或代理（例如 Tailscale）转发。它们自己也可能在走中继，所以不一定比中继快。"
+  },
+  "sessionPathHintDirect": {
+    "en": "A direct link between the two devices. No server forwards the data.",
+    "zh": "两台设备之间的点对点连接，数据不经服务器转发。"
+  },
+  "sessionPathHintRelayQuic": {
+    "en": "Data is forwarded by a relay server over QUIC. Used when no direct link works.",
+    "zh": "数据经中继服务器（QUIC）转发，直连走不通时使用。"
+  },
+  "sessionPathHintRelayWs": {
+    "en": "Data is forwarded by a relay server over WebSocket, for networks that block UDP. Latency is usually higher.",
+    "zh": "数据经中继服务器（WebSocket）转发，用于限制 UDP 的网络，延迟通常更高。"
+  },
+  "sessionInfoRtt": {"en": "Latency", "zh": "延迟"},
+  "sessionInfoFps": {"en": "Frame rate", "zh": "帧率"},
+  "sessionInfoBitrate": {"en": "Bitrate", "zh": "码率"},
+  "sessionInfoTraffic": {"en": "Traffic (approx.)", "zh": "流量（约）"},
+  "sessionTrafficValue": {
+    "en": "↑\u00A0{sent}  ↓\u00A0{received}",
+    "zh": "↑\u00A0{sent}  ↓\u00A0{received}",
+    "desc": "Bytes sent (up arrow) and received (down arrow) in this session, each already formatted with its unit",
+    "placeholders": {"sent": "String", "received": "String"}
+  },
+  "sessionTrafficHint": {
+    "en": "Data sent (↑) and received (↓) in this session. Counted after encryption, without the overhead of the connection itself, so the figure is approximate.",
+    "zh": "本次会话已发送（↑）和已接收（↓）的数据量。按加密后的应用层数据统计，不含连接本身的封装开销，所以只是约数。"
+  },
+  "sessionTrafficSpoken": {
+    "en": "Sent {sent}, received {received}",
+    "zh": "已发送 {sent}，已接收 {received}",
+    "desc": "Spoken form of the sent and received byte counts of a session",
+    "placeholders": {"sent": "String", "received": "String"}
+  },
+  "sessionInfoCodec": {"en": "Codec", "zh": "编码"},
+  "sessionInfoDecode": {"en": "Decode time", "zh": "解码耗时"},
+  "sessionInfoSas": {"en": "Security code", "zh": "安全码"},
+  "sessionSasHint": {
+    "en": "Compare this code with the one shown on the other computer. If they differ, someone may be intercepting the connection.",
+    "zh": "与对方电脑上显示的安全码比对。如果不一致，连接可能被中间人拦截。"
+  },
+  "sessionInfoStatsOverlay": {"en": "Show statistics on the picture", "zh": "在画面上显示统计信息"},
+  "sessionUnitMs": {
+    "en": "{value} ms",
+    "zh": "{value} 毫秒",
+    "placeholders": {"value": "int"}
+  },
+  "sessionUnitFps": {
+    "en": "{value} fps",
+    "zh": "{value} 帧/秒",
+    "placeholders": {"value": "int"}
+  },
+  "sessionUnitKbps": {
+    "en": "{value} kbps",
+    "zh": "{value} kbps",
+    "placeholders": {"value": "int"}
+  },
+  "sessionUnitDecodeMs": {
+    "en": "{value} ms",
+    "zh": "{value} 毫秒",
+    "placeholders": {"value": "String"}
+  },
+  "sessionConnecting": {
+    "en": "Connecting to {name}…",
+    "zh": "正在连接 {name}…",
+    "placeholders": {"name": "String"}
+  },
+  "sessionAuthenticating": {"en": "Verifying identity…", "zh": "正在验证身份…"},
+  "sessionWaitingApproval": {
+    "en": "Waiting for {name} to accept…",
+    "zh": "等待 {name} 确认连接…",
+    "placeholders": {"name": "String"}
+  },
+  "sessionWaitingApprovalHint": {
+    "en": "Someone at the other computer needs to click Allow.",
+    "zh": "需要对方电脑上的用户点击“允许”。"
+  },
+  "sessionWaitingPicture": {"en": "Waiting for the first picture…", "zh": "正在等待画面…"},
+  "sessionEndedTitle": {"en": "Session ended", "zh": "会话已结束"},
+  "sessionEndedLocal": {"en": "You disconnected.", "zh": "你已断开连接。"},
+  "sessionEndedRemote": {"en": "The other side ended the session.", "zh": "对方结束了会话。"},
+  "sessionEndedOffline": {"en": "The device went offline.", "zh": "设备已离线。"},
+  "sessionEndedNotFound": {"en": "The device could not be found.", "zh": "找不到该设备。"},
+  "sessionEndedWrongPassword": {"en": "The password was rejected.", "zh": "密码被拒绝。"},
+  "sessionEndedRejected": {"en": "The request was declined.", "zh": "对方拒绝了请求。"},
+  "sessionEndedTimeout": {
+    "en": "The other side did not respond in time.",
+    "zh": "对方没有及时响应。"
+  },
+  "sessionEndedPeerKeyChanged": {
+    "en": "The identity key of the device changed. Reconnect and review the warning.",
+    "zh": "设备的身份密钥发生了变化。请重新连接并查看警告。"
+  },
+  "sessionEndedServerKeyMismatch": {
+    "en": "The server identity does not match the trusted one.",
+    "zh": "服务器身份与已信任的不一致。"
+  },
+  "sessionEndedRateLimited": {
+    "en": "Too many attempts. Try again later.",
+    "zh": "尝试次数过多，请稍后再试。"
+  },
+  "sessionEndedNetwork": {"en": "The network connection was lost.", "zh": "网络连接已中断。"},
+  "sessionEndedUnknown": {"en": "The session ended unexpectedly.", "zh": "会话意外结束。"},
+  "sessionCloseTab": {"en": "Close tab", "zh": "关闭标签页"},
+  "sessionDisconnectConfirmTitle": {"en": "Disconnect now?", "zh": "确定要断开吗？"},
+  "sessionDisconnectConfirmBody": {
+    "en": "{count, plural, =1{A file transfer is still running. It will stop.} other{{count} file transfers are still running. They will stop.}}",
+    "zh": "{count, plural, other{还有 {count} 个文件传输正在进行，断开后会停止。}}",
+    "placeholders": {"count": "int"}
+  },
+  "sessionPanelFiles": {"en": "Files", "zh": "文件"},
+  "sessionPanelChat": {"en": "Chat", "zh": "聊天"},
+  "sessionClosePanel": {"en": "Close panel", "zh": "关闭面板"},
+  "sessionResizePanel": {"en": "Resize panel", "zh": "调整面板大小"}
+}

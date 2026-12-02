@@ -1,0 +1,75 @@
+{
+  "settingsHostSecRemoteVirtualTitle": {
+    "en": "Allow controllers to use virtual displays (experimental)",
+    "zh": "允许控制端使用虚拟显示器（实验性）",
+    "desc": "macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window"
+  },
+  "settingsHostSecRemoteVirtualHint": {
+    "en": "When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller's window, the windows on this computer's screen are moved onto it, and they are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer's screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.",
+    "zh": "开启后，你允许控制这台电脑的桌面控制端在这里使用虚拟显示器：可以添加一块虚拟显示器并在上面操作，也可以让画面匹配它的窗口——这台电脑会建一块和控制端窗口一样大的虚拟主屏，本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原。\n虚拟屏上的操作，坐在这台电脑前的人看不到。使用期间，控制窗口会一直提示，并且可以随时结束。\n画面匹配窗口还需要「辅助功能」权限，用来搬动窗口。\n它依赖 macOS 的私有接口，系统升级后可能失效。默认关闭。"
+  },
+  "hostVirtualDisplayTitle": {
+    "en": "Virtual display in use {width}×{height}",
+    "zh": "虚拟显示器使用中 {width}×{height}",
+    "placeholders": {
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "hostVirtualDisplayBody": {
+    "en": "{name} added it. What happens on it cannot be seen on this computer's screens.",
+    "zh": "{name} 添加了这块虚拟显示器，上面的操作在这台电脑的屏幕上看不到。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "hostVirtualDisplaySlim": {
+    "en": "Virtual display in use {width}×{height} · {name}",
+    "zh": "虚拟显示器使用中 {width}×{height} · {name}",
+    "placeholders": {
+      "width": "int",
+      "height": "int",
+      "name": "String"
+    }
+  },
+  "hostVirtualDisplayRemove": {
+    "en": "Remove",
+    "zh": "移除"
+  },
+  "hostVirtualDisplayRemoveFailed": {
+    "en": "The virtual display could not be removed. Try again.",
+    "zh": "没能移除虚拟显示器，请再试一次。"
+  },
+  "hostMatchWindowTitle": {
+    "en": "Window matching in use {width}×{height}",
+    "zh": "画面匹配窗口使用中 {width}×{height}",
+    "placeholders": {
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "hostMatchWindowBody": {
+    "en": "{name} has this screen match their window. Your windows were moved to the virtual screen and are put back when it ends.",
+    "zh": "{name} 正让屏幕匹配自己的窗口。本机的窗口已搬到虚拟屏上，结束后会还原。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "hostMatchWindowSlim": {
+    "en": "Window matching in use {width}×{height} · {name}",
+    "zh": "画面匹配窗口使用中 {width}×{height} · {name}",
+    "placeholders": {
+      "width": "int",
+      "height": "int",
+      "name": "String"
+    }
+  },
+  "hostMatchWindowEnd": {
+    "en": "End",
+    "zh": "结束"
+  },
+  "hostMatchWindowEndFailed": {
+    "en": "Window matching could not be ended. Try again.",
+    "zh": "没能结束画面匹配窗口，请再试一次。"
+  }
+}

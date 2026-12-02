@@ -1,0 +1,143 @@
+{
+  "cameraMenuEntry": {"en": "View camera", "zh": "查看摄像头"},
+  "cameraMenuEntryHint": {
+    "en": "Look at a camera of the other computer in a tab of its own.",
+    "zh": "在单独的标签页里查看对方电脑的摄像头。"
+  },
+  "cameraMenuEntryOpen": {
+    "en": "The camera is open in its own tab. Press to go there.",
+    "zh": "摄像头已经在单独的标签页里打开，点按可以切换过去。"
+  },
+  "cameraTabTitle": {
+    "en": "Camera · {name}",
+    "zh": "摄像头 · {name}",
+    "placeholders": {"name": "String"}
+  },
+  "cameraDeviceFallback": {
+    "en": "Camera {number}",
+    "zh": "摄像头 {number}",
+    "placeholders": {"number": "int"}
+  },
+  "cameraPickerTitle": {
+    "en": "Camera of {name}",
+    "zh": "{name} 的摄像头",
+    "placeholders": {"name": "String"}
+  },
+  "cameraPickerIntro": {
+    "en": "Choose the camera to look at. The other side has to agree every time you open one. You get the picture only, no sound; to talk, use a voice call.",
+    "zh": "选择要查看的摄像头。每次打开都需要对方同意。只有画面，没有声音；要说话请用语音通话。"
+  },
+  "cameraPickerLoading": {"en": "Asking for the cameras…", "zh": "正在查询对方的摄像头…"},
+  "cameraPickerEmptyTitle": {"en": "No camera found", "zh": "没有找到摄像头"},
+  "cameraPickerEmptyBody": {
+    "en": "The other computer has no camera it can use, or none is plugged in.",
+    "zh": "对方这台电脑没有可用的摄像头，或者摄像头没有接上。"
+  },
+  "cameraPickerError": {
+    "en": "The other computer's cameras could not be listed.",
+    "zh": "没能列出对方电脑的摄像头。"
+  },
+  "cameraPickerPolicy": {
+    "en": "An administrator rule on the other computer does not allow looking at its camera.",
+    "zh": "对方电脑的管理员策略不允许查看摄像头。"
+  },
+  "cameraResolutionUpTo": {
+    "en": "Up to {size}",
+    "zh": "最高 {size}",
+    "placeholders": {"size": "String"}
+  },
+  "cameraRequestFailed": {
+    "en": "The request to see the camera could not be sent.",
+    "zh": "没能发出查看摄像头的请求。"
+  },
+  "cameraPageSwitch": {"en": "Switch camera", "zh": "切换摄像头"},
+  "cameraPageClose": {"en": "Close camera", "zh": "关闭摄像头"},
+  "cameraPageLive": {"en": "Camera of the other computer", "zh": "对方电脑的摄像头"},
+  "cameraPageRequesting": {"en": "Sending the request…", "zh": "正在发出请求…"},
+  "cameraPageWaiting": {
+    "en": "Waiting for {name} to agree…",
+    "zh": "等待 {name} 同意…",
+    "placeholders": {"name": "String"}
+  },
+  "cameraPageWaitingHint": {
+    "en": "A question is on their screen. It is cancelled after 30 seconds without an answer.",
+    "zh": "对方的屏幕上会弹出确认。30 秒没有回应就会自动取消。"
+  },
+  "cameraPageStarting": {"en": "Opening the camera…", "zh": "正在打开摄像头…"},
+  "cameraPageStartingHint": {
+    "en": "If their system asks whether KubeDesk may use the camera, they have to allow it there.",
+    "zh": "如果对方的系统询问 KubeDesk 能否使用摄像头，需要对方在那边选择允许。"
+  },
+  "cameraPageNoPicture": {"en": "Waiting for the first picture…", "zh": "等待第一帧画面…"},
+  "cameraPageClosedTitle": {"en": "Camera closed", "zh": "摄像头已关闭"},
+  "cameraPageClosedBody": {
+    "en": "Choose a camera to look again. The other side has to agree again.",
+    "zh": "重新选择一个摄像头就可以再看，需要对方再次同意。"
+  },
+  "cameraPageChoose": {"en": "Choose a camera", "zh": "选择摄像头"},
+  "cameraPageAskAgain": {"en": "Ask again", "zh": "重新请求"},
+  "cameraPageEndedTitle": {"en": "The connection ended", "zh": "连接已结束"},
+  "cameraPageEndedBody": {
+    "en": "The camera cannot be seen any more. You can close this tab.",
+    "zh": "无法再查看对方的摄像头，可以关闭这个标签页。"
+  },
+  "cameraFailDeniedTitle": {"en": "They declined", "zh": "对方拒绝了"},
+  "cameraFailDeniedBody": {
+    "en": "{name} did not agree to show their camera.",
+    "zh": "{name} 没有同意让你查看摄像头。",
+    "placeholders": {"name": "String"}
+  },
+  "cameraFailPermissionTitle": {
+    "en": "KubeDesk has no camera access there",
+    "zh": "对方没有给 KubeDesk 摄像头权限"
+  },
+  "cameraFailPermissionBody": {
+    "en": "The system on {name} has not allowed KubeDesk to use the camera. They can allow it in the system settings (macOS: Privacy & Security > Camera; Windows: Settings > Privacy & security > Camera). Then ask again.",
+    "zh": "{name} 的系统还没有允许 KubeDesk 使用摄像头。请对方在系统设置里允许（macOS：隐私与安全性 > 摄像头；Windows：设置 > 隐私和安全性 > 相机），然后再请求一次。",
+    "placeholders": {"name": "String"}
+  },
+  "cameraFailBusyTitle": {
+    "en": "The camera is used by another program",
+    "zh": "摄像头被别的程序占用"
+  },
+  "cameraFailBusyBody": {
+    "en": "Ask them to close the program that uses it (a video call, for example), then ask again.",
+    "zh": "请对方关闭正在使用摄像头的程序（比如视频会议），然后再请求一次。"
+  },
+  "cameraFailRevokedTitle": {"en": "They turned the camera off", "zh": "对方关掉了摄像头"},
+  "cameraFailRevokedBody": {
+    "en": "{name} closed the camera on their computer, or took the permission back. Looking again needs their agreement again.",
+    "zh": "{name} 在自己的电脑上关闭了摄像头，或收回了权限。再次查看需要对方重新同意。",
+    "placeholders": {"name": "String"}
+  },
+  "cameraFailNotFoundTitle": {"en": "Camera not found", "zh": "找不到这个摄像头"},
+  "cameraFailNotFoundBody": {
+    "en": "It may have been unplugged or switched off. Choose another one.",
+    "zh": "它可能被拔掉或停用了，换一个摄像头试试。"
+  },
+  "cameraFailPolicyTitle": {"en": "Cameras are off by policy", "zh": "摄像头被管理员策略禁用"},
+  "cameraFailPolicyBody": {
+    "en": "An administrator rule on {name} does not allow looking at its camera.",
+    "zh": "{name} 的管理员策略不允许查看摄像头。",
+    "placeholders": {"name": "String"}
+  },
+  "cameraFailTimeoutTitle": {"en": "No answer", "zh": "对方没有回应"},
+  "cameraFailTimeoutBody": {
+    "en": "{name} did not answer in time. Ask again when they are at their computer.",
+    "zh": "{name} 没有及时回应。等对方在电脑前时再请求一次。",
+    "placeholders": {"name": "String"}
+  },
+  "cameraFailUnavailableTitle": {
+    "en": "The camera cannot be seen right now",
+    "zh": "现在无法查看摄像头"
+  },
+  "cameraFailUnavailableBody": {
+    "en": "The connection changed, or the other side does not support it at the moment.",
+    "zh": "连接发生了变化，或者对方暂时不支持。"
+  },
+  "cameraFailTitle": {"en": "The camera did not work", "zh": "摄像头出错了"},
+  "cameraFailBody": {
+    "en": "Something went wrong on the other computer while opening it. You can try again or choose another camera.",
+    "zh": "对方电脑打开摄像头时出了问题。可以重试，或者换一个摄像头。"
+  }
+}

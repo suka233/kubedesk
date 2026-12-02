@@ -1,0 +1,15 @@
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let sources = [
+        "proto/kubedesk/v1/common.proto",
+        "proto/kubedesk/v1/rendezvous.proto",
+        "proto/kubedesk/v1/session.proto",
+    ];
+    for source in sources {
+        println!("cargo:rerun-if-changed={source}");
+    }
+    let descriptors = protox::compile(sources, ["proto"])?;
+    prost_build::Config::new()
+        .boxed(".kubedesk.v1.IncomingConnection.agent_authorization")
+        .compile_fds(descriptors)?;
+    Ok(())
+}

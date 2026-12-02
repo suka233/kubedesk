@@ -1,0 +1,62 @@
+[package]
+name = "kd-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+default = ["screen", "input", "clipboard", "files", "terminal", "tunnel", "codec-platform", "codec-av1", "audio", "assist", "recording", "agent", "workspace"]
+screen = ["kd-core/screen"]
+input = ["kd-core/input"]
+clipboard = ["kd-core/clipboard"]
+files = ["kd-core/files"]
+terminal = ["kd-core/terminal"]
+tunnel = ["kd-core/tunnel"]
+codec-platform = ["kd-core/codec-platform"]
+codec-av1 = ["kd-core/codec-av1"]
+unstable-internal = []
+
+audio = ["kd-core/audio"]
+assist = ["kd-core/assist"]
+agent = ["kd-core/agent"]
+recording = ["kd-core/recording"]
+workspace = ["kd-core/workspace"]
+
+[dependencies]
+kd-core = { path = "../kd-core", default-features = false }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile.workspace = true
+zeroize.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+
+[dev-dependencies]
+kd-assist = { workspace = true, features = ["assist"] }
+kd-testkit.workspace = true
+tempfile.workspace = true
+kd-server = { path = "../kd-server" }
+ring.workspace = true
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "zeroize"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Memory", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10.1"
+
+[[example]]
+name = "audio_loopback"
+required-features = ["audio", "assist"]
+
+[lints]
+workspace = true

@@ -1,0 +1,8 @@
+<resources>
+    <string name="kd_input_description">允许已批准的远程会话点按、滑动和输入文字。仅在需要共享手机控制权时开启。</string>
+    <string name="kd_input_label">KubeDesk 远程输入</string>
+    <string name="kd_host_channel">屏幕共享</string>
+    <string name="kd_host_active">正在被远程控制</string>
+    <string name="kd_host_notice">屏幕正在共享给已批准的远程会话。</string>
+    <string name="kd_host_stop">停止共享</string>
+</resources>

@@ -1,0 +1,1236 @@
+//! Service-owned local control state and approval routing.
+
+use crate::control_protocol::{self as wire, *};
+use kd_core::{
+    AgentEvent, ApprovalRequest, HostEvent, HostHandle, HostServerStatus, Node, Permission,
+    SwitchEndpoint, SwitchError, SwitchIssuer,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    io,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{broadcast, mpsc, watch},
+    task::{AbortHandle, JoinSet},
+};
+
+static NEXT_HOST: AtomicU64 = AtomicU64::new(1);
+
+/// Native consent used only when no desktop control connection owns the request.
+#[async_trait::async_trait(?Send)]
+pub trait Fallback {
+    async fn approve(&self, request: ApprovalRequest) -> bool;
+    async fn agent(&self, id: u64, method: String, params: serde_json::Value) -> bool;
+    fn attached(&self, _attached: bool) {}
+    fn controllers(&self, _controllers: Vec<(String, String)>) {}
+    fn sessions(&self, _active: usize, _agents: usize) {}
+}
+
+/// Fail-closed fallback for a helper without a native prompt implementation.
+pub struct Deny;
+#[async_trait::async_trait(?Send)]
+impl Fallback for Deny {
+    async fn approve(&self, _: ApprovalRequest) -> bool {
+        false
+    }
+    async fn agent(&self, _: u64, _: String, _: serde_json::Value) -> bool {
+        false
+    }
+}
+
+/// One host's control surface. Dropping it retires every connection and observer.
+pub struct Panel {
+    host: Rc<HostHandle>,
+    node: Arc<Node>,
+    states: watch::Sender<Snapshot>,
+    events: broadcast::Sender<PanelEvent>,
+    pending: RefCell<HashMap<String, u64>>,
+    confirmations: RefCell<HashMap<String, u64>>,
+    paused: RefCell<HashSet<String>>,
+    attached: Cell<Option<u64>>,
+    healthy: Cell<bool>,
+    next_connection: Cell<u64>,
+    epoch: u64,
+    observer: RefCell<Option<AbortHandle>>,
+    fallback: Rc<dyn Fallback>,
+    require_fixed: bool,
+    switch_ready: Cell<bool>,
+    switch_links: RefCell<JoinSet<()>>,
+}
+impl Drop for Panel {
+    fn drop(&mut self) {
+        self.host.switch_responder().set_available(false);
+        if let Some(task) = self.observer.get_mut().take() {
+            task.abort();
+        }
+        self.fallback.attached(false);
+    }
+}
+
+fn snapshot_collaboration(
+    states: &watch::Sender<Snapshot>,
+    rooms: &[kd_core::HostCollaborationState],
+) {
+    let collaboration = kd_core::collaboration::desktops(rooms);
+    states.send_if_modified(|snapshot| {
+        if snapshot.collaboration == collaboration {
+            return false;
+        }
+        snapshot.collaboration = collaboration;
+        true
+    });
+}
+
+impl Panel {
+    /// Observes the existing host; neither authentication nor remote policy is duplicated here.
+    pub fn start(
+        node: &Arc<Node>,
+        host: Rc<HostHandle>,
+        agent_enabled: bool,
+        require_fixed: bool,
+        fallback: Rc<dyn Fallback>,
+    ) -> kd_core::Result<Rc<Self>> {
+        let mut snapshot = Snapshot {
+            host_security: host.host_security(),
+            host_security_supported: true,
+            switch_supported: true,
+            server: node.server_address().unwrap_or_default().into(),
+            server_key: node.server_public_key()?.map(Vec::from),
+            device_name: node.name(),
+            device_id: host.id().map(str::to_owned),
+            fingerprint: node.fingerprint(),
+            reconnect_supported: true,
+            claim_supported: true,
+            group_chat_supported: true,
+            one_time_password: host.refresh_one_time_password()?,
+            has_fixed_password: host.has_fixed_password(),
+            approval_mode: host.approval_mode(),
+            agent_enabled,
+            ..Default::default()
+        };
+        let mut server_status = host.server_status();
+        snapshot.update_server_status(&server_status.borrow_and_update());
+        snapshot.update_settings_lock(host.settings_lock_state());
+        let (states, _) = watch::channel(snapshot);
+        let mut events = host.subscribe();
+        let mut agents = host.agent_events();
+        let collaboration = host.collaboration();
+        let mut collaboration_changes = collaboration.changes();
+        let mut collaboration_events = collaboration.events();
+        let mut group_chat = host.group_chat().messages();
+        snapshot_collaboration(&states, &collaboration_changes.latest());
+        let panel = Rc::new(Self {
+            host,
+            node: node.clone(),
+            states,
+            events: broadcast::channel(128).0,
+            pending: RefCell::new(HashMap::new()),
+            confirmations: RefCell::new(HashMap::new()),
+            paused: RefCell::new(HashSet::new()),
+            attached: Cell::new(None),
+            healthy: Cell::new(true),
+            next_connection: Cell::new(0),
+            epoch: NEXT_HOST.fetch_add(1, Ordering::Relaxed),
+            observer: RefCell::new(None),
+            fallback,
+            require_fixed,
+            switch_ready: Cell::new(false),
+            switch_links: Default::default(),
+        });
+        let weak = Rc::downgrade(&panel);
+        let task = tokio::task::spawn_local(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(100));
+            loop {
+                enum Update {
+                    Host(Result<HostEvent, tokio::sync::broadcast::error::RecvError>),
+                    Agent(Result<AgentEvent, tokio::sync::broadcast::error::RecvError>),
+                    Server,
+                    Collaboration(Arc<Vec<kd_core::HostCollaborationState>>),
+                    CollaborationNotice(kd_core::HostCollaborationEvent),
+                    GroupChat(kd_core::HostGroupChatMessage),
+                    Tick,
+                }
+                let update = tokio::select! {
+                    event = events.recv() => Update::Host(event),
+                    event = agents.recv() => Update::Agent(event),
+                    Ok(()) = server_status.changed() => Update::Server,
+                    Ok(update) = collaboration_changes.changed() => Update::Collaboration(update),
+                    notice = collaboration_events.recv() => match notice {
+                        Ok(notice) => Update::CollaborationNotice(notice),
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                    message = group_chat.recv() => match message {
+                        Ok(message) => Update::GroupChat(message),
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                    _ = tick.tick() => Update::Tick,
+                };
+                let Some(panel) = weak.upgrade() else {
+                    break;
+                };
+                match update {
+                    Update::Host(Ok(event)) => panel.host_event(event),
+                    Update::Agent(Ok(event)) => panel.agent_event(event),
+                    Update::Server => {
+                        let status = server_status.borrow_and_update().clone();
+                        panel.change(|state| {
+                            state.update_server_status(&status);
+                            if matches!(status, HostServerStatus::Online) {
+                                state.device_id = panel.node.registered_id();
+                                if let Ok(Some(key)) = panel.node.server_public_key() {
+                                    state.server_key = Some(key.into());
+                                }
+                            }
+                        });
+                    }
+                    Update::Host(Err(error)) | Update::Agent(Err(error)) => {
+                        panel.host.disconnect_all();
+                        panel.detach_current();
+                        panel.paused.borrow_mut().clear();
+                        panel.change(|state| {
+                            state.sessions.clear();
+                            state.agent_paused = false;
+                        });
+                        if matches!(error, tokio::sync::broadcast::error::RecvError::Closed) {
+                            panel.healthy.set(false);
+                            break;
+                        }
+                    }
+                    Update::Collaboration(rooms) => snapshot_collaboration(&panel.states, &rooms),
+                    Update::CollaborationNotice(notice) => {
+                        let _ = panel.events.send(PanelEvent::Collaboration(
+                            kd_core::collaboration::host_event(&notice),
+                        ));
+                    }
+                    Update::GroupChat(message) => {
+                        let _ = panel.events.send(PanelEvent::GroupChat {
+                            desktop_id: message.desktop_id,
+                            message: kd_core::collaboration::host_chat_message(&message),
+                        });
+                    }
+                    Update::Tick => panel.refresh(),
+                }
+            }
+        });
+        *panel.observer.borrow_mut() = Some(task.abort_handle());
+        Ok(panel)
+    }
+
+    fn change(&self, update: impl FnOnce(&mut Snapshot)) {
+        let changed = self.states.send_if_modified(|snapshot| {
+            let before = snapshot.clone();
+            update(snapshot);
+            *snapshot != before
+        });
+        if changed {
+            let state = self.states.borrow();
+            self.fallback.controllers(
+                state
+                    .sessions
+                    .iter()
+                    .map(|session| {
+                        (
+                            session.controller_name.clone(),
+                            session.controller_id.clone(),
+                        )
+                    })
+                    .collect(),
+            );
+            self.fallback.sessions(
+                state.sessions.len(),
+                state
+                    .sessions
+                    .iter()
+                    .filter(|session| session.permissions.contains(&(Permission::Agent as i32)))
+                    .count(),
+            );
+        }
+    }
+
+    /// Marks a login item that owns the application's canonical host state.
+    pub fn use_shared_host_state(&self) {
+        self.change(|snapshot| snapshot.shared_host_state = true);
+    }
+    fn key(&self, id: u64) -> String {
+        format!("{}-{id}", self.epoch)
+    }
+    fn host_event(&self, event: HostEvent) {
+        match event {
+            HostEvent::ControlSwitch(event) if self.switch_ready.get() => {
+                let _ = self.events.send(PanelEvent::ControlSwitch(event));
+            }
+            HostEvent::ConnectionRequest(request) => {
+                if self.host.approval_permissions(request.request_id).is_none() {
+                    return;
+                }
+                if self.attached.get().is_some() {
+                    let id = self.key(request.request_id);
+                    self.pending
+                        .borrow_mut()
+                        .insert(id.clone(), request.request_id);
+                    self.change(|state| {
+                        state.incoming.push(Incoming {
+                            id,
+                            controller_id: request.peer.id,
+                            controller_name: request.peer.name,
+                            fingerprint: request.peer.fingerprint,
+                            sas: request.peer.sas,
+                            permissions: encode(&request.requested_permissions),
+                            expires_at_ms: wire::milliseconds(request.expires_at),
+                            online_participants: request
+                                .online_participants
+                                .into_iter()
+                                .map(|p| (p.display_name, p.platform))
+                                .collect(),
+                        })
+                    });
+                } else {
+                    let fallback = self.fallback.clone();
+                    let host = Rc::downgrade(&self.host);
+                    tokio::task::spawn_local(async move {
+                        let id = request.request_id;
+                        let lifetime = request.clone();
+                        let approved = tokio::select! {
+                            biased;
+                            _ = lifetime.closed() => return,
+                            approved = fallback.approve(request) => approved,
+                        };
+                        if let Some(host) = host.upgrade() {
+                            host.approve(id, approved);
+                        }
+                    });
+                }
+            }
+            HostEvent::ConnectionRequestClosed { request_id } => {
+                let id = self.key(request_id);
+                if self.pending.borrow_mut().remove(&id).is_some() {
+                    self.change(|state| state.incoming.retain(|request| request.id != id));
+                }
+            }
+            HostEvent::SessionStarted {
+                session_id,
+                peer,
+                path,
+                bytes_sent,
+                bytes_received,
+                permissions,
+                controller_platform,
+                approval,
+            } => {
+                let annotation = self.host.annotation_status(&session_id);
+                let voice = self
+                    .host
+                    .features(&session_id)
+                    .and_then(|features| features.voice())
+                    .map(|voice| voice.state());
+                let camera = self
+                    .host
+                    .features(&session_id)
+                    .and_then(|features| features.camera())
+                    .map(|camera| camera.state());
+                self.change(|state| {
+                    state.sessions.push(Session {
+                        id: session_id,
+                        controller_id: peer.id,
+                        controller_name: peer.name,
+                        controller_platform: format!("{controller_platform:?}")
+                            .to_ascii_lowercase(),
+                        approval: match approval {
+                            kd_core::SessionApproval::User => "user",
+                            kd_core::SessionApproval::Automatic => "automatic",
+                        }
+                        .into(),
+                        started_at_ms: wire::milliseconds(SystemTime::now()),
+                        path: path.as_str().into(),
+                        direct_route: path.direct_route(),
+                        bytes_sent,
+                        bytes_received,
+                        permissions: encode(&permissions),
+                        max_permissions: encode(&permissions),
+                        workspace_adjustment: None,
+                        virtual_display: None,
+                        matched_display: None,
+                        annotation,
+                        voice,
+                        camera,
+                    })
+                });
+            }
+            HostEvent::SessionTraffic {
+                session_id,
+                path,
+                bytes_sent,
+                bytes_received,
+            } => self.change(|state| {
+                if let Some(session) = state
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                {
+                    session.path = path.as_str().into();
+                    session.direct_route = path.direct_route();
+                    session.bytes_sent = bytes_sent;
+                    session.bytes_received = bytes_received;
+                }
+            }),
+            HostEvent::SessionEnded {
+                session_id,
+                reason,
+                reason_code,
+                ..
+            } => self.change(|state| {
+                state.ended_sessions.push(EndedSession {
+                    id: session_id.clone(),
+                    reason,
+                    reason_code: Some(reason_code.into()),
+                });
+                if state.ended_sessions.len() > 50 {
+                    state.ended_sessions.remove(0);
+                }
+                state.sessions.retain(|session| session.id != session_id);
+                state
+                    .confirmations
+                    .retain(|confirmation| confirmation.session_id != session_id);
+            }),
+            HostEvent::Rejected(rejection) => {
+                let _ = self.events.send(PanelEvent::Rejection(rejection.into()));
+            }
+            HostEvent::Chat { session_id, text } => {
+                let _ = self.events.send(PanelEvent::Chat { session_id, text });
+            }
+            HostEvent::Voice { session_id, state } => self.change(|snapshot| {
+                if let Some(session) = snapshot
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                {
+                    session.voice = Some(state);
+                }
+            }),
+            HostEvent::Camera { session_id, state } => self.change(|snapshot| {
+                if let Some(session) = snapshot
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                {
+                    session.camera = Some(state);
+                    if let Ok(permissions) = self.host.session_permissions(&session_id) {
+                        session.permissions = encode(&permissions);
+                    }
+                    update_camera_permission(session);
+                }
+            }),
+            HostEvent::Activity {
+                session_id,
+                kind,
+                at,
+            } => {
+                let _ = self.events.send(PanelEvent::Activity {
+                    session_id,
+                    kind: match kind {
+                        kd_core::ActivityKind::Input => "input",
+                        kd_core::ActivityKind::Clipboard => "clipboard",
+                        kd_core::ActivityKind::FileTransfer => "fileTransfer",
+                        kd_core::ActivityKind::Terminal => "terminal",
+                    }
+                    .into(),
+                    at_ms: wire::milliseconds(at),
+                });
+            }
+            HostEvent::Annotation { session_id, status } => {
+                self.change(|state| {
+                    if let Some(session) = state
+                        .sessions
+                        .iter_mut()
+                        .find(|session| session.id == session_id)
+                    {
+                        session.annotation = Some(status);
+                    }
+                });
+            }
+            HostEvent::WorkspaceAdjusted { session_id, window } => {
+                self.change(|state| {
+                    if let Some(session) = state
+                        .sessions
+                        .iter_mut()
+                        .find(|session| session.id == session_id)
+                    {
+                        session.workspace_adjustment = window;
+                    }
+                });
+            }
+            HostEvent::VirtualDisplay {
+                session_id,
+                display,
+            } => self.change(|snapshot| {
+                if let Some(session) = snapshot
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                {
+                    session.virtual_display = display;
+                }
+            }),
+            HostEvent::MatchWindow {
+                session_id,
+                display,
+            } => self.change(|snapshot| {
+                if let Some(session) = snapshot
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                {
+                    session.matched_display = display;
+                }
+            }),
+            HostEvent::OneTimePassword(password) => {
+                self.change(|state| state.one_time_password = password)
+            }
+            _ => {}
+        }
+    }
+    fn agent_event(&self, event: AgentEvent) {
+        match event {
+            AgentEvent::Confirmation {
+                approval_id,
+                session_id,
+                method,
+                params,
+                requested_at,
+                expires_at,
+            } => {
+                if self.attached.get().is_some() {
+                    let id = self.key(approval_id);
+                    self.confirmations
+                        .borrow_mut()
+                        .insert(id.clone(), approval_id);
+                    self.change(|state| {
+                        state.confirmations.push(Confirmation {
+                            id,
+                            session_id,
+                            method,
+                            params,
+                            requested_at_ms: wire::milliseconds(requested_at),
+                            expires_at_ms: wire::milliseconds(expires_at),
+                        })
+                    });
+                } else {
+                    let fallback = self.fallback.clone();
+                    let host = Rc::downgrade(&self.host);
+                    tokio::task::spawn_local(async move {
+                        let approved = fallback.agent(approval_id, method, params).await;
+                        if let Some(host) = host.upgrade() {
+                            host.confirm_agent_action(approval_id, approved);
+                        }
+                    });
+                }
+            }
+            AgentEvent::ConfirmationClosed { approval_id } => {
+                let id = self.key(approval_id);
+                self.confirmations.borrow_mut().remove(&id);
+                self.change(|state| {
+                    state
+                        .confirmations
+                        .retain(|confirmation| confirmation.id != id)
+                });
+            }
+            AgentEvent::Paused { session_id } => {
+                self.paused.borrow_mut().insert(session_id);
+                self.change(|state| state.agent_paused = true);
+            }
+            AgentEvent::Resumed { session_id } | AgentEvent::Stopped { session_id } => {
+                self.paused.borrow_mut().remove(&session_id);
+                self.change(|state| state.agent_paused = !self.paused.borrow().is_empty());
+            }
+            AgentEvent::Activity {
+                session_id,
+                peer_name,
+                method,
+                allowed,
+                status,
+                at,
+            } => self.change(|state| {
+                let sequence = state.activity.last().map_or(1, |last| last.sequence + 1);
+                state.activity.push(Activity {
+                    sequence,
+                    session_id,
+                    peer_name,
+                    method,
+                    allowed,
+                    status: format!("{status:?}"),
+                    at_ms: wire::milliseconds(at),
+                });
+                if state.activity.len() > 50 {
+                    state.activity.remove(0);
+                }
+            }),
+            _ => {}
+        }
+    }
+    fn refresh(&self) {
+        while self.switch_links.borrow_mut().try_join_next().is_some() {}
+        let now = wire::milliseconds(SystemTime::now());
+        self.change(|state| {
+            state.host_security = self.host.host_security();
+            state.update_settings_lock(self.host.settings_lock_state());
+            state.has_fixed_password = self.host.has_fixed_password();
+            state.incoming.retain(|request| {
+                request.expires_at_ms > now
+                    && self
+                        .pending
+                        .borrow()
+                        .get(&request.id)
+                        .is_some_and(|id| self.host.approval_permissions(*id).is_some())
+            });
+            state
+                .confirmations
+                .retain(|request| request.expires_at_ms > now);
+            for session in &mut state.sessions {
+                if let Ok(permissions) = self.host.session_permissions(&session.id) {
+                    session.permissions = encode(&permissions);
+                }
+                if let Some(voice) = self
+                    .host
+                    .features(&session.id)
+                    .and_then(|features| features.voice())
+                {
+                    session.voice = Some(voice.state());
+                }
+                if let Some(camera) = self
+                    .host
+                    .features(&session.id)
+                    .and_then(|features| features.camera())
+                {
+                    session.camera = Some(camera.state());
+                    update_camera_permission(session);
+                }
+            }
+        });
+        let state = self.states.borrow();
+        self.pending
+            .borrow_mut()
+            .retain(|id, _| state.incoming.iter().any(|request| &request.id == id));
+        self.confirmations
+            .borrow_mut()
+            .retain(|id, _| state.confirmations.iter().any(|request| &request.id == id));
+    }
+    fn detach_current(&self) {
+        self.switch_ready.set(false);
+        self.host.switch_responder().set_available(false);
+        self.host.switch_issuer().revoke_pending();
+        self.switch_links.borrow_mut().abort_all();
+        self.host.lock_settings();
+        self.attached.set(None);
+        self.fallback.attached(false);
+        for (_, id) in self.pending.borrow_mut().drain() {
+            self.host.approve(id, false);
+        }
+        for (_, id) in self.confirmations.borrow_mut().drain() {
+            self.host.confirm_agent_action(id, false);
+        }
+        self.change(|state| {
+            state.incoming.clear();
+            state.confirmations.clear();
+        });
+    }
+    async fn call(
+        &self,
+        command: Command,
+        console_login: Option<u64>,
+    ) -> Result<serde_json::Value, Failure> {
+        let security_command = matches!(
+            &command,
+            Command::HostSecurity { .. }
+                | Command::DeviceId { .. }
+                | Command::UnlockSettings { .. }
+                | Command::LockSettings
+                | Command::SetSettingsPin { .. }
+                | Command::CheckSettingsUnlocked
+        );
+        let expired = || Failure::new("timeout", "Confirmation expired or already answered");
+        match command {
+            Command::HostSecurity { settings } => {
+                self.host.set_host_security(settings).map_err(core_error)?
+            }
+            Command::DeviceId { id } => {
+                let registered = self.host.set_device_id(&id).await.map_err(core_error)?;
+                self.change(|state| state.device_id = Some(registered));
+            }
+            Command::DeviceName { name } => {
+                let result = self.host.set_device_name(&name).await;
+                self.change(|state| state.device_name = self.host.device_name());
+                return result.map(serde_json::Value::String).map_err(core_error);
+            }
+            Command::ApprovalMode { mode } => {
+                self.host.set_approval_mode(mode).map_err(core_error)?;
+                self.change(|state| state.approval_mode = self.host.approval_mode());
+            }
+            Command::UnlockSettings { pin } => {
+                self.host.unlock_settings(&pin).map_err(core_error)?
+            }
+            Command::LockSettings => self.host.lock_settings(),
+            Command::SetSettingsPin { pin } => self
+                .host
+                .set_settings_pin(pin.as_deref())
+                .map_err(core_error)?,
+            Command::CheckSettingsUnlocked => {
+                self.host.require_settings_unlocked().map_err(core_error)?
+            }
+            Command::ReconnectServer => self.node.reconnect_server(),
+            Command::PublishClaimCode { device_id } => {
+                return match self.node.publish_device_claim_code(&device_id).await {
+                    Ok(code) => Ok(serde_json::Value::String(code.to_string())),
+                    Err(error) => {
+                        let code = match &error {
+                            kd_core::Error::Settings { code, .. } => code,
+                            kd_core::Error::Rendezvous(error) => {
+                                error.permanent_code().unwrap_or("server_unavailable")
+                            }
+                            _ => "claim_failed",
+                        };
+                        Err(Failure::new(code, &error.to_string()))
+                    }
+                };
+            }
+            Command::RefreshPassword => {
+                let password = self.host.refresh_one_time_password().map_err(core_error)?;
+                self.change(|state| state.one_time_password = password.clone());
+                return Ok(serde_json::Value::String(password));
+            }
+            Command::SetPassword { password } => {
+                self.host.require_settings_unlocked().map_err(core_error)?;
+                if password
+                    .as_ref()
+                    .is_some_and(|value| value.len() < 8 || value.len() > 4096)
+                {
+                    return Err(Failure::new(
+                        "invalid_argument",
+                        "Use a password of 8 to 4096 bytes",
+                    ));
+                }
+                if password.is_none() && self.require_fixed {
+                    self.host.require_confirmation();
+                }
+                self.host.set_password(password).map_err(core_error)?;
+                self.refresh();
+            }
+            Command::Permissions {
+                session_id,
+                permissions,
+            } => self
+                .host
+                .set_session_permissions(&session_id, decode(&permissions)?)
+                .map_err(core_error)?,
+            Command::Collaboration { desktop_id, action } => self
+                .host
+                .collaboration()
+                .control(desktop_id, action)
+                .await
+                .map_err(|error| core_error(error.into()))?,
+            Command::AnnotationClear => self.host.clear_annotations().map_err(core_error)?,
+            Command::AnnotationClose => self.host.close_annotations().map_err(core_error)?,
+            Command::Voice { session_id, action } => {
+                return voice_action(action, self.host.features(&session_id)).await;
+            }
+            Command::Camera { session_id, action } => {
+                return camera_action(action, self.host.features(&session_id)).await;
+            }
+            Command::Disconnect { session_id } => {
+                if !self.host.disconnect_session(&session_id) {
+                    return Err(Failure::new("closed", "Session ended"));
+                }
+            }
+            Command::RemoveVirtualDisplay {
+                session_id,
+                display_id,
+            } => {
+                if !self.host.remove_virtual_display(&session_id, display_id) {
+                    return Err(Failure::new("closed", "Session ended"));
+                }
+            }
+            Command::EndMatchWindow { session_id } => {
+                if !self.host.end_match_window(&session_id) {
+                    return Err(Failure::new("closed", "Session ended"));
+                }
+            }
+            Command::Approve { id, permissions } => {
+                let grants = permissions
+                    .map(|permissions| decode(&permissions))
+                    .transpose()?;
+                let raw = self.pending.borrow_mut().remove(&id).ok_or_else(expired)?;
+                if !self.host.approve_permissions(raw, grants) {
+                    return Err(expired());
+                }
+                self.change(|state| state.incoming.retain(|request| request.id != id));
+            }
+            Command::AgentAnswer { id, allow } => {
+                let raw = self
+                    .confirmations
+                    .borrow_mut()
+                    .remove(&id)
+                    .ok_or_else(expired)?;
+                if !self.host.confirm_agent_action(raw, allow) {
+                    return Err(expired());
+                }
+                self.change(|state| state.confirmations.retain(|request| request.id != id));
+            }
+            Command::AgentEnabled { enabled } => {
+                self.host.require_settings_unlocked().map_err(core_error)?;
+                self.host.set_agent_enabled(enabled).map_err(core_error)?;
+                self.change(|state| state.agent_enabled = enabled);
+            }
+            Command::LanDiscovery { enabled } => {
+                self.host.set_lan_discovery(enabled).map_err(core_error)?;
+                self.change(|state| state.lan_discovery = enabled);
+            }
+            Command::Chat { session_id, text } => self
+                .host
+                .send_chat(&session_id, text)
+                .await
+                .map_err(core_error)?,
+            Command::GroupChat { text } => self
+                .host
+                .group_chat()
+                .send(console_login.unwrap_or_default(), text)
+                .map_err(|error| core_error(error.into()))?,
+            Command::SwitchReady => {
+                self.switch_ready.set(true);
+                let responder = self.host.switch_responder();
+                if let Some(login) = console_login {
+                    responder.set_console_available(login);
+                } else {
+                    responder.set_available(true);
+                }
+            }
+            Command::SwitchCheck { direct } => {
+                self.require_switch_ready()?;
+                self.host
+                    .switch_issuer()
+                    .check(direct)
+                    .map_err(switch_failure)?;
+            }
+            Command::SwitchIssue {
+                digest,
+                peer,
+                direct,
+            } => {
+                self.require_switch_ready()?;
+                let destination = self
+                    .host
+                    .switch_issuer()
+                    .issue(digest, peer, direct)
+                    .await
+                    .map_err(switch_failure)?;
+                return to_json(destination);
+            }
+            Command::SwitchCommit { digest, session_id } => {
+                self.require_switch_ready()?;
+                self.host
+                    .switch_issuer()
+                    .commit(digest, &session_id)
+                    .await
+                    .map_err(switch_failure)?;
+            }
+            Command::SwitchRevoke { digest } => self.host.switch_issuer().revoke(digest).await,
+            Command::SwitchAnswer {
+                session_id,
+                request_id,
+                allow,
+            } => {
+                self.require_switch_ready()?;
+                self.host
+                    .switch_responder()
+                    .answer(&session_id, request_id, allow)
+                    .map_err(switch_failure)?;
+            }
+            Command::SwitchConnect {
+                session_id,
+                request_id,
+                desktop,
+            } => {
+                self.require_switch_ready()?;
+                let mut links = self.switch_links.borrow_mut();
+                if links.len() >= 16 {
+                    return Err(switch_failure(SwitchError::Busy));
+                }
+                let responder = self.host.switch_responder();
+                let endpoint = SwitchEndpoint::new().map_err(core_error)?;
+                let address = endpoint.address().map_err(core_error)?;
+                let target = responder
+                    .take_target(&session_id, request_id)
+                    .map_err(switch_failure)?;
+                let node = self.node.clone();
+                links.spawn_local(async move {
+                    let failure = match endpoint.serve(desktop, &node, target).await {
+                        Ok(()) => SwitchError::ConnectionFailed,
+                        Err(error) => SwitchError::from_connection(&error),
+                    };
+                    let _ = responder.connected(&session_id, request_id, Err(failure));
+                });
+                return to_json(address);
+            }
+            Command::SwitchConnected {
+                session_id,
+                request_id,
+                result,
+            } => {
+                self.require_switch_ready()?;
+                self.host
+                    .switch_responder()
+                    .connected(&session_id, request_id, result)
+                    .map_err(switch_failure)?;
+            }
+        }
+        self.refresh();
+        if security_command {
+            return Ok(self.states.borrow().security_state());
+        }
+        Ok(serde_json::Value::Null)
+    }
+
+    fn require_switch_ready(&self) -> Result<(), Failure> {
+        if self.switch_ready.get() {
+            Ok(())
+        } else {
+            Err(switch_failure(SwitchError::Unavailable))
+        }
+    }
+
+    /// Serves one authenticated desktop. Authorization is rechecked before each command and every 100 ms.
+    pub async fn serve<S>(
+        self: Rc<Self>,
+        stream: S,
+        authorized: impl Fn() -> bool + 'static,
+    ) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + 'static,
+    {
+        self.serve_with_console(stream, None, authorized).await
+    }
+
+    pub(crate) async fn serve_with_console<S>(
+        self: Rc<Self>,
+        mut stream: S,
+        console_login: Option<u64>,
+        authorized: impl Fn() -> bool + 'static,
+    ) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + 'static,
+    {
+        if !self.healthy.get() {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        let (live_events, host_rejections, group_chat) =
+            match tokio::time::timeout(Duration::from_secs(3), wire::read(&mut stream)).await {
+                Ok(Ok(ClientMessage::Hello {
+                    version: VERSION,
+                    events,
+                    host_rejections,
+                    group_chat,
+                })) => (events, host_rejections, group_chat),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unsupported control handshake",
+                    ));
+                }
+            };
+        if self.attached.get().is_some() || !authorized() || !self.healthy.get() {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        let lease = self.next_connection.get() + 1;
+        self.next_connection.set(lease);
+        self.attached.set(Some(lease));
+        self.fallback.attached(true);
+        struct Lease(Rc<Panel>, u64);
+        impl Drop for Lease {
+            fn drop(&mut self) {
+                if self.0.attached.get() == Some(self.1) {
+                    self.0.detach_current();
+                }
+            }
+        }
+        let _lease = Lease(self.clone(), lease);
+        let mut events = self.events.subscribe();
+        let mut states = self.states.subscribe();
+        let initial = states.borrow_and_update().clone();
+        wire::write(&mut stream, &ServerMessage::State(Box::new(initial))).await?;
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        let (requests, mut incoming) = mpsc::channel(16);
+        let reader = tokio::task::spawn_local(async move {
+            while let Ok(request) = wire::read::<ClientMessage>(&mut reader).await {
+                if requests.send(request).await.is_err() {
+                    break;
+                }
+            }
+        });
+        struct Reader(AbortHandle);
+        impl Drop for Reader {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let _reader = Reader(reader.abort_handle());
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        loop {
+            let response = tokio::select! {
+                request = incoming.recv() => {
+                    if !authorized() || self.attached.get() != Some(lease) || !self.healthy.get() { break; }
+                    match request {
+                        Some(ClientMessage::Call { id, command }) => ServerMessage::Reply { id, result: self.call(command, console_login).await },
+                        _ => break,
+                    }
+                }
+                event = events.recv(), if live_events => {
+                    match event {
+                        Ok(PanelEvent::Rejection(_)) if !host_rejections => continue,
+                        Ok(PanelEvent::GroupChat { desktop_id, .. })
+                            if !group_chat || desktop_id != console_login.unwrap_or_default() => continue,
+                        Ok(event) => ServerMessage::Event(event),
+                        Err(_) => break,
+                    }
+                }
+                state = states.changed() => {
+                    if state.is_err() { break; }
+                    ServerMessage::State(Box::new(states.borrow_and_update().clone()))
+                }
+                _ = tick.tick() => {
+                    if !authorized() || self.attached.get() != Some(lease) { break; }
+                    continue;
+                }
+            };
+            if !authorized() || self.attached.get() != Some(lease) || !self.healthy.get() {
+                break;
+            }
+            // Session metadata must reach the app before its first live message.
+            if matches!(response, ServerMessage::Event(_)) && states.has_changed().unwrap_or(false)
+            {
+                let state = ServerMessage::State(Box::new(states.borrow_and_update().clone()));
+                tokio::time::timeout(Duration::from_secs(3), wire::write(&mut writer, &state))
+                    .await
+                    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+                if !authorized() || self.attached.get() != Some(lease) || !self.healthy.get() {
+                    break;
+                }
+            }
+            tokio::time::timeout(Duration::from_secs(3), wire::write(&mut writer, &response))
+                .await
+                .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        }
+        Ok(())
+    }
+}
+
+fn switch_failure(error: SwitchError) -> Failure {
+    Failure::new(error.code(), &error.to_string())
+}
+
+fn to_json(value: impl serde::Serialize) -> Result<serde_json::Value, Failure> {
+    serde_json::to_value(value).map_err(|_| switch_failure(SwitchError::ConnectionFailed))
+}
+
+fn update_camera_permission(session: &mut Session) {
+    let camera = Permission::Camera as i32;
+    session
+        .max_permissions
+        .retain(|permission| *permission != camera);
+    if session.permissions.contains(&camera) {
+        session.max_permissions.push(camera);
+    }
+}
+
+/// Executes camera actions for an in-process SDK bridge or its authenticated local panel.
+pub async fn camera_action(
+    action: wire::CameraAction,
+    feature: Option<kd_core::FeatureHandle>,
+) -> Result<serde_json::Value, Failure> {
+    use wire::CameraAction::*;
+    let camera = feature.and_then(|features| features.camera());
+    if matches!(action, State) {
+        return Ok(serde_json::json!(camera.map(|camera| camera.state())));
+    }
+    let result = async {
+        let camera = camera.ok_or(kd_core::CameraError::Unavailable)?;
+        match action {
+            State => unreachable!(),
+            List => return Ok(serde_json::json!(camera.list().await?)),
+            Open { device_id } => camera.open(device_id).await?,
+            Switch { device_id } => camera.switch(device_id).await?,
+            Close => camera.close().await?,
+            Answer { id, allow } => camera.answer(id, allow)?,
+        }
+        Ok(serde_json::Value::Null)
+    }
+    .await;
+    result.map_err(|error: kd_core::CameraError| Failure::new(error.code(), &error.to_string()))
+}
+
+/// Encodes the existing permission enum without adding a second permission model.
+pub fn encode(permissions: &[Permission]) -> Vec<i32> {
+    permissions
+        .iter()
+        .map(|permission| *permission as i32)
+        .collect()
+}
+/// Rejects unknown values at the local protocol trust boundary.
+pub fn decode(permissions: &[i32]) -> Result<Vec<Permission>, Failure> {
+    permissions
+        .iter()
+        .map(|value| {
+            Permission::try_from(*value)
+                .map_err(|_| Failure::new("invalid_argument", "Unknown permission"))
+        })
+        .collect()
+}
+/// Executes the same voice action for a local panel and an in-process bridge.
+pub async fn voice_action(
+    action: wire::VoiceAction,
+    feature: Option<kd_core::FeatureHandle>,
+) -> Result<serde_json::Value, Failure> {
+    use kd_core::internal::kd_session::Error;
+    use wire::VoiceAction::*;
+    let voice = feature.and_then(|features| features.voice());
+    let result: kd_core::internal::kd_session::Result<serde_json::Value> = async {
+        if matches!(action, State) {
+            return Ok(serde_json::json!(voice.as_ref().map(|voice| voice.state())));
+        }
+        let voice = voice.ok_or(Error::Unsupported("voice calls"))?;
+        match action {
+            State => unreachable!(),
+            Call => return Ok(serde_json::json!(voice.call().await?)),
+            Answer { id } => voice.answer(id).await?,
+            Reject { id } => voice.reject(id).await?,
+            HangUp { id } => voice.hang_up(id).await?,
+            Mute { id, muted } => voice.set_muted(id, muted).await?,
+            MicrophonePermission => {
+                return Ok(serde_json::json!(voice.microphone_permission().await?));
+            }
+            RequestMicrophone => return Ok(serde_json::json!(voice.request_microphone().await?)),
+        }
+        Ok(serde_json::Value::Null)
+    }
+    .await;
+    result.map_err(|error| {
+        let code = match error {
+            Error::Assistance(kd_assist::Error::MicrophonePermission) => {
+                "microphone_permission_denied"
+            }
+            Error::Assistance(kd_assist::Error::VoiceBusy) => "voice_busy",
+            Error::Unavailable => "unavailable",
+            Error::Unsupported(_) => "unsupported",
+            Error::PermissionDenied => "permission_denied",
+            Error::Closed => "closed",
+            Error::Timeout => "timeout",
+            Error::QueueFull => "rate_limited",
+            _ => "voice_media_error",
+        };
+        Failure::new(code, &error.to_string())
+    })
+}
+
+fn core_error(error: kd_core::Error) -> Failure {
+    use kd_core::internal::kd_session;
+    let code = match &error {
+        kd_core::Error::Settings { code, .. } => code,
+        kd_core::Error::Session(kd_session::Error::PermissionDenied) => "permission_denied",
+        kd_core::Error::Session(kd_session::Error::RateLimited) => "rate_limited",
+        kd_core::Error::Session(kd_session::Error::Protocol(_)) => "invalid_argument",
+        kd_core::Error::Session(kd_session::Error::Unavailable) => "unavailable",
+        kd_core::Error::Session(kd_session::Error::NoActiveGroupVoice) => "no_active_group_voice",
+        kd_core::Error::Session(kd_session::Error::Assistance(
+            kd_assist::Error::MicrophonePermission,
+        )) => "microphone_permission_denied",
+        kd_core::Error::Session(kd_session::Error::Assistance(kd_assist::Error::VoiceBusy)) => {
+            "voice_busy"
+        }
+        kd_core::Error::Session(kd_session::Error::Closed) => "closed",
+        kd_core::Error::Closed => "closed",
+        _ => "network",
+    };
+    Failure {
+        code: code.into(),
+        message: error.to_string(),
+    }
+}
+
+/// A private Unix listener whose accepted connections are retired when dropped.
+#[cfg(unix)]
+pub struct LocalListener {
+    task: tokio::task::JoinHandle<()>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    path: std::path::PathBuf,
+}
+#[cfg(unix)]
+impl LocalListener {
+    /// Releases panel connections before handing the host state to another process.
+    pub async fn shutdown(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        let _ = (&mut self.task).await;
+    }
+}
+#[cfg(unix)]
+impl Drop for LocalListener {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+/// Binds a 0600 socket in an existing private directory and validates every peer UID.
+#[cfg(unix)]
+pub fn listen_unix(
+    path: &std::path::Path,
+    panel: Rc<Panel>,
+    authorized: impl Fn() -> bool + Clone + 'static,
+) -> io::Result<LocalListener> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    let parent = std::fs::symlink_metadata(
+        path.parent()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+    )?;
+    if !parent.is_dir() || parent.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    if let Ok(metadata) = std::fs::symlink_metadata(path) {
+        if !metadata.file_type().is_socket() || metadata.uid() != parent.uid() {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        std::fs::remove_file(path)?;
+    }
+    let listener = tokio::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    let uid = parent.uid();
+    let (stop, mut stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::task::spawn_local(async move {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                _ = &mut stopped => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break; };
+                    if !stream.peer_cred().is_ok_and(|peer| peer.uid() == uid) || !authorized() { continue; }
+                    let panel = panel.clone(); let authorized = authorized.clone();
+                    connections.spawn_local(async move { let _ = panel.serve(stream, authorized).await; });
+                }
+                _ = connections.join_next(), if !connections.is_empty() => {}
+            }
+        }
+        connections.shutdown().await;
+    });
+    Ok(LocalListener {
+        task,
+        stop: Some(stop),
+        path: path.into(),
+    })
+}

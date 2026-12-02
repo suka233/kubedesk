@@ -1,0 +1,381 @@
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use futures::FutureExt;
+use kd_sdk::unstable_internal::SessionDiagnostics;
+use kd_sdk::{
+    DisplayFrameReceiver, MatchWindowSize, MatchWindowState, MatchedDisplay, RemoteSession,
+    Statistics, VideoCodec, VideoFrame, VirtualDisplayStatus,
+};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::{sync::watch, task::JoinHandle};
+
+use crate::{
+    api::{BridgeError, NativeEvent},
+    runtime::emit,
+    texture,
+};
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Request {
+    SubscribeDisplays { ids: Vec<u64> },
+    AddVirtualDisplay { width: u32, height: u32 },
+    RemoveVirtualDisplay { id: u64 },
+    StartMatchWindow { size: Viewport },
+    ResizeMatchWindow { size: Viewport },
+    EndMatchWindow,
+    SetPreferredVideoCodec { codec: String },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Viewport {
+    width: u32,
+    height: u32,
+    hi_dpi: bool,
+    max_width: u32,
+    max_height: u32,
+}
+
+impl From<Viewport> for MatchWindowSize {
+    fn from(value: Viewport) -> Self {
+        Self {
+            width: value.width,
+            height: value.height,
+            hi_dpi: value.hi_dpi,
+            max_width: value.max_width,
+            max_height: value.max_height,
+        }
+    }
+}
+
+pub(crate) fn request(payload: &str) -> Option<Result<Request, BridgeError>> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    match value.get("kind")?.as_str()? {
+        "subscribe_displays"
+        | "add_virtual_display"
+        | "remove_virtual_display"
+        | "start_match_window"
+        | "resize_match_window"
+        | "end_match_window"
+        | "set_preferred_video_codec" => Some(
+            serde_json::from_value(value)
+                .map_err(|error| BridgeError::new("invalid_argument", error.to_string())),
+        ),
+        _ => None,
+    }
+}
+
+pub(crate) fn video_codec_name(codec: VideoCodec) -> Option<&'static str> {
+    match codec {
+        VideoCodec::Av1 => Some("av1"),
+        VideoCodec::Vp9 => Some("vp9"),
+        VideoCodec::H264 => Some("h264"),
+        VideoCodec::H265 => Some("hevc"),
+        VideoCodec::Vp8 | VideoCodec::Unspecified => None,
+    }
+}
+
+pub(crate) fn parse_video_codec(name: &str) -> Result<Option<VideoCodec>, BridgeError> {
+    match name {
+        "auto" => Ok(None),
+        "av1" => Ok(Some(VideoCodec::Av1)),
+        "vp9" => Ok(Some(VideoCodec::Vp9)),
+        "h264" => Ok(Some(VideoCodec::H264)),
+        "hevc" => Ok(Some(VideoCodec::H265)),
+        _ => Err(BridgeError::new("invalid_argument", "Unknown video codec")),
+    }
+}
+
+pub(crate) fn emit_failure(id: &str, display: u64, code: &str) {
+    emit(NativeEvent {
+        kind: "display_failed".into(),
+        session_id: id.into(),
+        text: json!({ "id": display, "code": code }).to_string(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn emit_recovery(id: &str, display: u64) {
+    emit(NativeEvent {
+        kind: "display_recovered".into(),
+        session_id: id.into(),
+        text: json!({ "id": display }).to_string(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn emit_host(id: String, display: Option<kd_sdk::RemoteVirtualDisplay>) {
+    emit(NativeEvent {
+        kind: "host_virtual_display".into(),
+        session_id: id,
+        text: json!(display).to_string(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn virtual_display_available(status: VirtualDisplayStatus) -> bool {
+    status == VirtualDisplayStatus::Success
+}
+
+pub(crate) fn virtual_display_code(status: VirtualDisplayStatus) -> String {
+    let suffix = status
+        .as_str_name()
+        .trim_start_matches("VIRTUAL_DISPLAY_STATUS_")
+        .to_ascii_lowercase();
+    format!("virtual_display_{suffix}")
+}
+
+pub(crate) fn emit_match_window(id: &str, state: MatchWindowState) {
+    let available = state.availability == VirtualDisplayStatus::Success;
+    let unavailable = (state.availability != VirtualDisplayStatus::Unspecified && !available)
+        .then(|| virtual_display_code(state.availability));
+    emit(NativeEvent {
+        kind: "match_window".into(),
+        session_id: id.into(),
+        text: json!({ "supported": state.supported, "available": available, "display": state.display,
+            "unavailable_code": unavailable, "failure_code": state.failure.map(virtual_display_code) }).to_string(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn emit_host_match_window(id: String, display: Option<MatchedDisplay>) {
+    emit(NativeEvent {
+        kind: "host_match_window".into(),
+        session_id: id,
+        text: json!(display).to_string(),
+        ..Default::default()
+    });
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Presentation {
+    pub(crate) frames: u64,
+    pub(crate) decode_ms: f64,
+    pub(crate) conversion_ms: f64,
+    pub(crate) submit_ms: f64,
+}
+
+pub(crate) struct Output {
+    texture_id: i64,
+    pub(crate) frames: watch::Sender<Option<Arc<VideoFrame>>>,
+    worker: JoinHandle<()>,
+    metrics: Arc<Mutex<Presentation>>,
+    logged_frames: u64,
+}
+
+impl Output {
+    pub(crate) fn new(texture_id: i64) -> Self {
+        let (frames, mut received) = watch::channel::<Option<Arc<VideoFrame>>>(None);
+        let metrics = Arc::new(Mutex::new(Presentation::default()));
+        let worker_metrics = metrics.clone();
+        let started = Instant::now();
+        let worker = tokio::spawn(async move {
+            while received.changed().await.is_ok() {
+                let Some(frame) = received.borrow_and_update().clone() else {
+                    continue;
+                };
+                let metrics = worker_metrics.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    let start = Instant::now();
+                    let pixels = kd_sdk::frame_bgra(&frame)?;
+                    let converted = Instant::now();
+                    let submitted = texture::submit(texture_id, &pixels, frame.width, frame.height);
+                    let mut metrics = metrics.lock().expect("presentation metrics poisoned");
+                    if submitted {
+                        if metrics.frames == 0 {
+                            tracing::info!(target: "kd_codec", elapsed_ms = started.elapsed().as_millis(),
+                                display_id = frame.display_id, "submitted first video frame to texture");
+                        }
+                        metrics.frames += 1;
+                    }
+                    metrics.decode_ms = frame.decode_time.as_secs_f64() * 1000.0;
+                    metrics.conversion_ms = (converted - start).as_secs_f64() * 1000.0;
+                    metrics.submit_ms = converted.elapsed().as_secs_f64() * 1000.0;
+                    Ok::<_, kd_sdk::Error>(())
+                }).await;
+                if !matches!(result, Ok(Ok(()))) {
+                    break;
+                }
+            }
+        });
+        Self {
+            texture_id,
+            frames,
+            worker,
+            metrics,
+            logged_frames: 0,
+        }
+    }
+
+    pub(crate) fn presentation(&self) -> Presentation {
+        *self.metrics.lock().expect("presentation metrics poisoned")
+    }
+
+    pub(crate) fn log_presentation(
+        &mut self,
+        session_id: &str,
+        display_id: Option<u64>,
+        elapsed: Duration,
+        stats: &Statistics,
+        diagnostics: Option<SessionDiagnostics>,
+    ) {
+        let metrics = self.presentation();
+        let native_fps = (metrics.frames - self.logged_frames) as f64 / elapsed.as_secs_f64();
+        self.logged_frames = metrics.frames;
+        let quic = diagnostics.and_then(|value| value.quic);
+        tracing::info!(
+            session = %session_id,
+            display_id,
+            texture_id = self.texture_id,
+            submitted_frames = metrics.frames,
+            native_fps,
+            session_decoded_fps = stats.fps,
+            codec = %stats.codec,
+            bitrate_bps = stats.bitrate_bps,
+            rtt_ms = stats.rtt_ms,
+            local_addr = ?diagnostics.and_then(|value| value.local_addr),
+            peer_addr = ?diagnostics.and_then(|value| value.peer_addr),
+            interval_ms = elapsed.as_millis(),
+            path_generation = diagnostics.map(|value| value.path_generation),
+            heartbeat_max_ms = diagnostics.map(|value| value.heartbeat_max.as_secs_f64() * 1000.0),
+            quic_rtt_ms = quic.map(|path| path.rtt.as_secs_f64() * 1000.0),
+            quic_cwnd_bytes = quic.map(|path| path.cwnd),
+            quic_lost_packets = quic.map(|path| path.lost_packets),
+            quic_congestion_events = quic.map(|path| path.congestion_events),
+            quic_mtu = quic.map(|path| path.mtu),
+            video_read_max_ms = diagnostics.map(|value| value.video_read_max.as_secs_f64() * 1000.0),
+            decode_max_ms = diagnostics.map(|value| value.decode_max.as_secs_f64() * 1000.0),
+            decode_pending_max_frames = diagnostics.map(|value| value.decode_pending_max_frames),
+            control_write_max_ms = diagnostics.map(|value| value.control_write_max.as_secs_f64() * 1000.0),
+            decode_ms = metrics.decode_ms,
+            conversion_ms = metrics.conversion_ms,
+            submit_ms = metrics.submit_ms,
+            dart_pixel_bytes = 0,
+            "native texture presentation"
+        );
+    }
+
+    pub(crate) async fn close(self) {
+        drop(self.frames);
+        let _ = self.worker.await;
+        texture::unregister(self.texture_id);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Textures {
+    pub(crate) enabled: bool,
+    ids: Vec<u64>,
+    streams: BTreeMap<u64, (DisplayFrameReceiver, Output)>,
+}
+
+impl Textures {
+    pub(crate) async fn reconcile(&mut self, session: &RemoteSession, session_id: &str) {
+        let ids = session.subscribed_displays();
+        if ids == self.ids {
+            return;
+        }
+        self.ids = ids;
+        if self.enabled {
+            let removed: Vec<_> = self
+                .streams
+                .keys()
+                .filter(|id| !self.ids.contains(id))
+                .copied()
+                .collect();
+            for id in removed {
+                if let Some((_, output)) = self.streams.remove(&id) {
+                    output.close().await;
+                }
+            }
+            for &id in &self.ids {
+                if let std::collections::btree_map::Entry::Vacant(entry) = self.streams.entry(id) {
+                    match texture::register() {
+                        Ok(texture_id) => {
+                            entry.insert((session.frames_for_display(id), Output::new(texture_id)));
+                        }
+                        Err(error) => {
+                            tracing::warn!(session = %session_id, display_id = id, %error, "could not register display texture");
+                            emit_failure(session_id, id, "texture_unavailable");
+                        }
+                    }
+                }
+            }
+        }
+        let textures: BTreeMap<_, _> = self
+            .streams
+            .iter()
+            .map(|(&id, (_, output))| (id, output.texture_id))
+            .collect();
+        emit(NativeEvent {
+            kind: "display_textures".into(),
+            session_id: session_id.into(),
+            text: json!({ "ids": self.ids, "textures": textures }).to_string(),
+            ..Default::default()
+        });
+    }
+
+    /// Presents the next decoded frame of any subscribed display as soon as it
+    /// arrives, so a frame never waits for another display or session frame.
+    pub(crate) async fn present_next(&mut self, main: &Output, main_id: u64) {
+        if self.streams.is_empty() {
+            return std::future::pending().await;
+        }
+        let waits = self.streams.iter_mut().map(|(&id, (frames, output))| {
+            Box::pin(async move { (id, frames.recv().await, output) })
+        });
+        let ((id, frame, output), _, _) = futures::future::select_all(waits).await;
+        // A closed stream means the session is ending; its other branches finish it.
+        let Some(frame) = frame else {
+            return std::future::pending().await;
+        };
+        if id == main_id {
+            main.frames.send_replace(Some(frame.clone()));
+        }
+        output.frames.send_replace(Some(frame));
+    }
+
+    pub(crate) fn present(&mut self, main: &Output, main_id: u64) {
+        for (&id, (frames, output)) in &mut self.streams {
+            if let Some(Some(frame)) = frames.recv().now_or_never() {
+                if id == main_id {
+                    main.frames.send_replace(Some(frame.clone()));
+                }
+                output.frames.send_replace(Some(frame));
+            }
+        }
+    }
+
+    pub(crate) fn log_presentation(
+        &mut self,
+        session_id: &str,
+        elapsed: Duration,
+        stats: &Statistics,
+        diagnostics: Option<SessionDiagnostics>,
+    ) -> bool {
+        for (&id, (_, output)) in &mut self.streams {
+            output.log_presentation(session_id, Some(id), elapsed, stats, diagnostics);
+        }
+        !self.streams.is_empty()
+    }
+
+    pub(crate) fn enable(&mut self) {
+        if !self.enabled {
+            self.enabled = true;
+            self.ids.clear();
+        }
+    }
+
+    pub(crate) async fn clear(&mut self) {
+        for (_, (_, output)) in std::mem::take(&mut self.streams) {
+            output.close().await;
+        }
+        *self = Self::default();
+    }
+}

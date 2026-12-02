@@ -1,0 +1,14 @@
+/target/
+node_modules/
+dist/
+.dart_tool/
+build/
+.turbo/
+coverage/
+*.tsbuildinfo
+*.local.toml
+/config/brand.toml
+.DS_Store
+.flutter-plugins
+.flutter-plugins-dependencies
+__pycache__/

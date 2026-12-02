@@ -1,0 +1,168 @@
+{
+  "hostAgentCountdown": {
+    "en": "Refused automatically in {seconds} s",
+    "zh": "{seconds} 秒后自动拒绝",
+    "placeholders": {"seconds": "int"}
+  },
+  "hostAgentCountdownExpired": {
+    "en": "Time is up. The request was refused.",
+    "zh": "已超时，请求已被拒绝。"
+  },
+  "hostSessionsTitle": {"en": "Controlling this computer", "zh": "正在控制这台电脑"},
+  "hostSessionsSince": {
+    "en": "Since {time} · {elapsed}",
+    "zh": "{time} 起，已持续 {elapsed}",
+    "placeholders": {"time": "String", "elapsed": "String"}
+  },
+  "hostSessionsSummary": {
+    "en": "{allowed} of {total} permissions on",
+    "zh": "已开启 {allowed}/{total} 项权限",
+    "placeholders": {"allowed": "int", "total": "int"}
+  },
+  "hostSessionsShowPermissions": {"en": "Show permissions", "zh": "显示权限"},
+  "hostSessionsHidePermissions": {"en": "Hide permissions", "zh": "收起权限"},
+  "hostSessionsPermissionsHint": {
+    "en": "Switch an item off to narrow access right away. You can switch back on only what you approved at the start.",
+    "zh": "关闭某一项即可立即收窄权限；只能重新打开你最初批准过的项目。"
+  },
+  "hostSessionsOutsideApproved": {
+    "en": "Not part of what you approved",
+    "zh": "不在你最初批准的范围内"
+  },
+  "hostSessionsChangeFailed": {
+    "en": "Could not change this permission. Try again.",
+    "zh": "无法修改这项权限，请重试。"
+  },
+
+  "settingsAssistSection": {"en": "Discovery and agents", "zh": "发现与智能体"},
+  "settingsAssistLan": {"en": "Visible on the local network", "zh": "在局域网中可见"},
+  "settingsAssistLanHint": {
+    "en": "Other KubeDesk devices on this network can find this computer. Connecting still needs your password or approval.",
+    "zh": "同一网络中的其他 KubeDesk 设备可以发现这台电脑；连接时仍需要密码或你的确认。"
+  },
+  "settingsAssistLanFailed": {
+    "en": "Could not change visibility on the local network.",
+    "zh": "无法更改局域网可见性。"
+  },
+  "settingsAssistAgent": {
+    "en": "Allow AI agents to use this computer",
+    "zh": "允许 AI 智能体使用这台电脑"
+  },
+  "settingsAssistAgentHint": {
+    "en": "Off by default. Agents connect through a verified session, and you confirm sensitive actions one by one.",
+    "zh": "默认关闭。智能体通过认证过的会话连接，敏感操作需要你逐个确认。"
+  },
+  "settingsAssistAgentOff": {
+    "en": "Agent access is off; agent sessions were disconnected.",
+    "zh": "已关闭智能体访问，所有智能体会话已断开。"
+  },
+  "settingsAssistAgentFailed": {
+    "en": "Could not change agent access. Try again.",
+    "zh": "无法更改智能体访问设置，请重试。"
+  },
+  "settingsAssistActivityTitle": {"en": "Recent agent activity", "zh": "智能体最近活动"},
+  "settingsAssistActivityEmpty": {"en": "No agent activity yet", "zh": "还没有智能体活动"},
+  "settingsAssistActivityAllowed": {"en": "Allowed", "zh": "已允许"},
+  "settingsAssistActivityDenied": {"en": "Denied", "zh": "已拒绝"},
+
+  "hostAgentPaused": {
+    "en": "Someone is using this computer. The agent's mouse and keyboard are paused.",
+    "zh": "检测到本机有人操作，智能体的鼠标键盘已暂停"
+  },
+  "hostAgentRiskTitle": {
+    "en": "Allow AI agents to use this computer?",
+    "zh": "允许 AI 智能体使用这台电脑？"
+  },
+  "hostAgentRiskIntro": {
+    "en": "An agent is a program, often driven by an AI model, that works on this computer on someone else's behalf. Before you allow it, know that:",
+    "zh": "智能体是替他人在这台电脑上工作的程序，通常由 AI 模型驱动。开启之前请了解："
+  },
+  "hostAgentRiskSee": {
+    "en": "It can see your screen and everything on it.",
+    "zh": "它能看到你的屏幕和屏幕上的全部内容。"
+  },
+  "hostAgentRiskAct": {
+    "en": "It can move the mouse, type, run commands and move files, within what you allow.",
+    "zh": "它可以在你允许的范围内移动鼠标、输入文字、运行命令和传输文件。"
+  },
+  "hostAgentRiskConfirm": {
+    "en": "Every sensitive action asks for your confirmation, one by one.",
+    "zh": "每个敏感操作都会逐个请你确认。"
+  },
+  "hostAgentRiskPause": {
+    "en": "When you use the computer yourself, the agent's mouse and keyboard pause automatically.",
+    "zh": "你自己操作电脑时，智能体的鼠标键盘会自动暂停。"
+  },
+  "hostAgentRiskOff": {
+    "en": "You can switch this off at any time. All agent sessions then disconnect.",
+    "zh": "你可以随时关闭，关闭后所有智能体会话会立即断开。"
+  },
+  "hostAgentRiskAllow": {"en": "Allow agent access", "zh": "允许智能体访问"},
+
+  "hostAgentWindowTitle": {"en": "Agent confirmation", "zh": "智能体确认"},
+  "hostAgentHeadline": {
+    "en": "{agent} asks for your confirmation",
+    "zh": "{agent} 请求你的确认",
+    "placeholders": {"agent": "String"}
+  },
+  "hostAgentFieldAction": {"en": "Action", "zh": "操作"},
+  "hostAgentFieldDetails": {"en": "Details", "zh": "详情"},
+  "hostAgentFieldRequested": {"en": "Requested", "zh": "发起时间"},
+  "hostAgentNoDetails": {"en": "No details were given.", "zh": "没有附带详情。"},
+  "hostAgentWarning": {
+    "en": "Only allow what you recognise. The agent waits for your answer; if time runs out, the request is refused.",
+    "zh": "只允许你认得的操作。智能体会等你回答，超时后请求会被自动拒绝。"
+  },
+  "hostAgentDeny": {"en": "Deny", "zh": "拒绝"},
+  "hostAgentAllow": {"en": "Allow", "zh": "允许"},
+
+  "hostShareRowTitle": {"en": "Invite a guest", "zh": "邀请访客"},
+  "hostShareRowHint": {
+    "en": "Create a one-time link with limited access",
+    "zh": "生成权限受限的一次性链接"
+  },
+  "hostShareRowButton": {"en": "Create link", "zh": "生成链接"},
+  "hostShareTitle": {"en": "Invite a guest", "zh": "邀请访客"},
+  "hostShareIntro": {
+    "en": "The guest opens the link in KubeDesk. You still approve the connection on this computer.",
+    "zh": "访客在 KubeDesk 中打开链接，你仍需要在这台电脑上确认连接。"
+  },
+  "hostShareAccess": {"en": "What the guest can do", "zh": "访客可以做什么"},
+  "hostShareValidity": {"en": "Link valid for", "zh": "链接有效期"},
+  "hostShareFiveMinutes": {"en": "5 min", "zh": "5 分钟"},
+  "hostShareFifteenMinutes": {"en": "15 min", "zh": "15 分钟"},
+  "hostShareOneHour": {"en": "1 hour", "zh": "1 小时"},
+  "hostShareCreate": {"en": "Create link", "zh": "生成链接"},
+  "hostShareCreating": {"en": "Creating…", "zh": "正在生成…"},
+  "hostShareLink": {"en": "Guest link", "zh": "访客链接"},
+  "hostShareCopyLink": {"en": "Copy link", "zh": "复制链接"},
+  "hostShareQrLabel": {"en": "QR code of the guest link", "zh": "访客链接的二维码"},
+  "hostShareExpiresAt": {
+    "en": "Expires at {time}",
+    "zh": "{time} 过期",
+    "placeholders": {"time": "String"}
+  },
+  "hostShareRemaining": {
+    "en": "{remaining} left",
+    "zh": "剩余 {remaining}",
+    "placeholders": {"remaining": "String"}
+  },
+  "hostShareExpired": {"en": "This link has expired", "zh": "这个链接已过期"},
+  "hostShareOnce": {
+    "en": "The link works once and you still have to confirm the connection.",
+    "zh": "链接只能使用一次，连接时你仍需要确认。"
+  },
+  "hostShareAnother": {"en": "Create another", "zh": "再生成一个"},
+  "hostShareGrants": {"en": "Access given", "zh": "已授予的访问权限"},
+  "hostShareSignInTitle": {"en": "Sign-in required", "zh": "需要先登录"},
+  "hostShareSignInBody": {
+    "en": "Creating guest links needs a signed-in account on your server.",
+    "zh": "生成访客链接需要先登录服务器上的账号。"
+  },
+  "hostShareSignInAction": {"en": "Sign in", "zh": "登录"},
+  "hostShareFailedTitle": {"en": "Could not create the link", "zh": "无法生成链接"},
+  "hostShareFailedBody": {
+    "en": "Check the connection to your server, then try again.",
+    "zh": "请检查与服务器的连接，然后重试。"
+  }
+}

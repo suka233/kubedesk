@@ -1,0 +1,128 @@
+{
+  "connectBoxListLabel": {"en": "Matching devices", "zh": "匹配的设备"},
+  "connectBoxSourceId": {"en": "ID", "zh": "ID"},
+  "connectBoxSourceAlias": {"en": "Alias", "zh": "别名"},
+  "connectBoxSourceBook": {"en": "Address book", "zh": "地址簿"},
+  "connectBoxSourceMine": {"en": "My device", "zh": "我的设备"},
+  "connectBoxSourceRecent": {"en": "Recent", "zh": "最近"},
+  "connectBoxCount": {
+    "en": "{count, plural, =1{1 matching device} other{{count} matching devices}}",
+    "zh": "{count} 个匹配的设备",
+    "placeholders": {"count": "int"}
+  },
+  "connectBoxKeys": {"en": "↑↓ choose · ↵ connect", "zh": "↑↓ 选择 · ↵ 连接"},
+  "connectBoxChooseOne": {
+    "en": "Several devices match. Choose one.",
+    "zh": "有多台设备匹配，请选一台。"
+  },
+  "connectBoxPickOne": {
+    "en": "Not an exact match. Pick the device you mean.",
+    "zh": "没有完全匹配的设备，请选择你要连的那台。"
+  },
+  "connectBoxNoMatchId": {
+    "en": "No matching device. Enter connects with the ID you typed.",
+    "zh": "没有匹配的设备，回车将按你输入的 ID 连接。"
+  },
+  "connectBoxNoMatchName": {"en": "No matching device.", "zh": "没有匹配的设备。"},
+  "connectBoxNotFound": {
+    "en": "No device named “{name}”. Check the name, or type the device ID.",
+    "zh": "找不到名为「{name}」的设备。请检查名称，或直接输入设备 ID。",
+    "placeholders": {"name": "String"}
+  },
+
+  "recentSetAlias": {"en": "Set alias…", "zh": "设置别名…"},
+  "recentEditAlias": {"en": "Edit alias…", "zh": "修改别名…"},
+  "recentAliasTitle": {"en": "Alias", "zh": "别名"},
+  "recentAliasLabel": {"en": "Alias", "zh": "别名"},
+  "recentAliasHelper": {
+    "en": "Only kept on this computer. Leave empty to remove. Device: {name} · {id}",
+    "zh": "只保存在这台电脑上，留空即清除。设备：{name} · {id}",
+    "placeholders": {"name": "String", "id": "String"}
+  },
+  "recentAliasSaved": {"en": "Alias saved", "zh": "别名已保存"},
+  "recentAliasCleared": {"en": "Alias removed", "zh": "已清除别名"},
+  "recentAliasFailed": {
+    "en": "Couldn't save the alias. Try again.",
+    "zh": "无法保存别名，请重试。"
+  },
+  "recentAliasInvalid": {"en": "This alias can't be used.", "zh": "这个别名不能使用。"},
+  "recentPinAction": {"en": "Pin to top", "zh": "置顶"},
+  "recentUnpinAction": {"en": "Unpin", "zh": "取消置顶"},
+  "recentPinned": {"en": "Pinned", "zh": "已置顶"},
+  "recentPinFailed": {
+    "en": "Couldn't change the pin. Try again.",
+    "zh": "无法更改置顶，请重试。"
+  },
+  "recentGone": {
+    "en": "This entry is no longer in the list.",
+    "zh": "这条记录已经不在列表里了。"
+  },
+  "recentAddToBook": {"en": "Add to address book…", "zh": "加入地址簿…"},
+
+  "addToBookTitle": {"en": "Add to address book", "zh": "加入地址簿"},
+  "addToBookChoose": {"en": "Which address book?", "zh": "加入哪个地址簿？"},
+  "addToBookNew": {"en": "New address book", "zh": "新建地址簿"},
+  "addToBookNewName": {"en": "Name of the new address book", "zh": "新地址簿的名称"},
+  "addToBookAlready": {"en": "Already in this book", "zh": "已在该地址簿中"},
+  "addToBookCreateAndAdd": {"en": "Create and add", "zh": "创建并加入"},
+  "addToBookDone": {
+    "en": "Added to “{book}”. Find it under Address books on the home page.",
+    "zh": "已加入地址簿「{book}」，可在主页的“地址簿”里找到。",
+    "placeholders": {"book": "String"}
+  },
+  "addToBookLoadFailed": {
+    "en": "Couldn't load your address books.",
+    "zh": "无法加载你的地址簿。"
+  },
+  "addToBookSignInTitle": {"en": "Sign in to use address books", "zh": "登录后才能使用地址簿"},
+  "addToBookSignInBody": {
+    "en": "Address books are kept in your account, so they follow you to every device.",
+    "zh": "地址簿保存在你的账号里，登录后可以在每台设备上使用。"
+  },
+  "addToBookSignIn": {"en": "Sign in…", "zh": "登录…"},
+  "addToBookSignedOut": {
+    "en": "You were signed out. Sign in again to use address books.",
+    "zh": "登录已失效，请重新登录后再使用地址簿。"
+  },
+
+  "bookFromRecent": {"en": "Add from recent connections…", "zh": "从最近连接添加…"},
+  "bookPickerTitle": {"en": "Add from recent connections", "zh": "从最近连接添加"},
+  "bookPickerSubtitle": {
+    "en": "Adding to “{book}”",
+    "zh": "加入「{book}」",
+    "placeholders": {"book": "String"}
+  },
+  "bookPickerEmptyTitle": {"en": "Nothing to add", "zh": "没有可添加的设备"},
+  "bookPickerEmptyBody": {
+    "en": "Every device you connected to recently is already in this address book.",
+    "zh": "最近连接过的设备都已经在这个地址簿里了。"
+  },
+  "bookPickerNoRecentBody": {
+    "en": "Devices you connect to show up here, ready to add.",
+    "zh": "连接过的设备会出现在这里，可以直接添加。"
+  },
+  "bookPickerSelectAll": {"en": "Select all", "zh": "全选"},
+  "bookPickerSelected": {
+    "en": "{count} selected",
+    "zh": "已选 {count} 台",
+    "placeholders": {"count": "int"}
+  },
+  "bookPickerAdd": {
+    "en": "Add {count}",
+    "zh": "添加 {count} 台",
+    "placeholders": {"count": "int"}
+  },
+  "bookPickerAlready": {"en": "Already in the book", "zh": "已在地址簿中"},
+  "bookPickerAdded": {"en": "Added", "zh": "已添加"},
+  "bookPickerFailed": {"en": "Failed", "zh": "添加失败"},
+  "bookPickerDone": {
+    "en": "{count, plural, =1{Added 1 device} other{Added {count} devices}}",
+    "zh": "已添加 {count} 台设备",
+    "placeholders": {"count": "int"}
+  },
+  "bookPickerPartial": {
+    "en": "Added {added}, {failed} failed. Select the failed ones to try again.",
+    "zh": "已添加 {added} 台，{failed} 台失败。可以再选中失败的重试。",
+    "placeholders": {"added": "int", "failed": "int"}
+  }
+}

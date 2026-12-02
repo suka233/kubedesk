@@ -1,0 +1,158 @@
+{
+  "hostEntryTitle": {
+    "en": "Share this phone",
+    "zh": "共享本机"
+  },
+  "hostExperimental": {
+    "en": "Experimental",
+    "zh": "实验性"
+  },
+  "hostIntroTitle": {
+    "en": "Let others control this phone",
+    "zh": "让他人控制这台手机"
+  },
+  "hostIntroBody": {
+    "en": "Share your screen and allow taps, swipes and text in focused fields. This experimental mode stops when sharing ends or the screen rotates.",
+    "zh": "共享屏幕，允许点按、滑动和在已聚焦的输入框中输入文字。此实验性模式会在停止共享或屏幕旋转时结束。"
+  },
+  "hostStepsTitle": {
+    "en": "Permissions",
+    "zh": "所需权限"
+  },
+  "hostScreenTitle": {
+    "en": "Screen capture",
+    "zh": "屏幕录制"
+  },
+  "hostScreenWhy": {
+    "en": "Lets the other person see this screen. Android asks for your consent every time sharing starts and shows a recording indicator while it runs.",
+    "zh": "让对方看到这台手机的屏幕。每次开始共享时 Android 都会再次征求你的同意，共享期间系统会显示录屏标识。"
+  },
+  "hostAccessibilityTitle": {
+    "en": "Accessibility service",
+    "zh": "无障碍服务"
+  },
+  "hostAccessibilityWhy": {
+    "en": "Lets the other person tap and type on this phone. Nothing is installed, and you can turn it off at any time in the system accessibility settings.",
+    "zh": "让对方可以在这台手机上点按和输入。不会安装任何东西，你可以随时在系统的无障碍设置里关闭。"
+  },
+  "hostGranted": {
+    "en": "Granted",
+    "zh": "已授权"
+  },
+  "hostMissing": {
+    "en": "Not granted",
+    "zh": "未授权"
+  },
+  "hostAuthorise": {
+    "en": "Authorise",
+    "zh": "去授权"
+  },
+  "hostOpenSettings": {
+    "en": "Open settings",
+    "zh": "打开设置"
+  },
+  "hostRecheck": {
+    "en": "Check again",
+    "zh": "重新检查"
+  },
+  "hostChecking": {
+    "en": "Checking…",
+    "zh": "检查中…"
+  },
+  "hostPrivacyTitle": {
+    "en": "What the other person can see",
+    "zh": "对方能看到什么"
+  },
+  "hostPrivacyBody": {
+    "en": "While sharing, the other person sees everything on this screen, including notifications, and can tap and type. You can stop at any time, from the notification or from this page.",
+    "zh": "共享期间，对方能看到这块屏幕上的一切（包括通知），并可以点按和输入。你可以随时在通知栏或这个页面停止共享。"
+  },
+  "hostPhoneTitle": {
+    "en": "This phone",
+    "zh": "本机"
+  },
+  "hostPhoneId": {
+    "en": "Device ID",
+    "zh": "设备 ID"
+  },
+  "hostPhoneIdMissing": {
+    "en": "Not registered yet",
+    "zh": "尚未注册"
+  },
+  "hostPhoneOtp": {
+    "en": "One-time password",
+    "zh": "一次性密码"
+  },
+  "hostQrTitle": {
+    "en": "Connection code",
+    "zh": "连接二维码"
+  },
+  "hostQrBody": {
+    "en": "Another device scans this code to connect without typing the ID and password. The code is short-lived; refresh it if a scan fails.",
+    "zh": "另一台设备扫描此二维码即可连接，无需输入 ID 和密码。二维码有效期很短，扫描失败时请刷新。"
+  },
+  "hostQrLoading": {
+    "en": "Creating the code…",
+    "zh": "正在生成二维码…"
+  },
+  "hostQrError": {
+    "en": "Could not create the code",
+    "zh": "无法生成二维码"
+  },
+  "hostQrRefresh": {
+    "en": "Refresh code",
+    "zh": "刷新二维码"
+  },
+  "hostQrSemantics": {
+    "en": "QR code for connecting to this phone",
+    "zh": "用于连接这台手机的二维码"
+  },
+  "hostStart": {
+    "en": "Start sharing",
+    "zh": "开始共享"
+  },
+  "hostStartBlocked": {
+    "en": "Grant both permissions above to start sharing.",
+    "zh": "授予上面两项权限后才能开始共享。"
+  },
+  "hostNotReadyTitle": {
+    "en": "Sharing is not available yet",
+    "zh": "暂时还不能开始共享"
+  },
+  "hostNotReadyBody": {
+    "en": "Screen sharing and remote input are delivered by the native module, which is not part of this build. Nothing was started.",
+    "zh": "屏幕共享和远程输入由原生模块提供，当前版本还不包含它。没有任何内容被启动。"
+  },
+  "hostUnsupportedTitle": {
+    "en": "This device cannot be controlled",
+    "zh": "这台设备不能被控制"
+  },
+  "hostUnsupportedBody": {
+    "en": "iPhone and iPad can control other devices but cannot be controlled.",
+    "zh": "iPhone 和 iPad 可以控制其他设备，但不能被控制。"
+  },
+  "hostStop": {
+    "en": "Stop sharing",
+    "zh": "停止共享"
+  },
+  "hostWorking": {
+    "en": "Updating sharing…",
+    "zh": "正在更新共享状态…"
+  },
+  "hostActiveTitle": {
+    "en": "Screen sharing is active",
+    "zh": "屏幕共享已开启"
+  },
+  "hostActiveBody": {
+    "en": "Only approved connections can view and control this phone. Stop sharing here or from the notification.",
+    "zh": "只有通过认证和审批的连接才能查看并控制本机。可在此处或通知栏停止共享。"
+  },
+  "hostErrorTitle": {
+    "en": "Could not update screen sharing",
+    "zh": "无法更新屏幕共享"
+  },
+  "hostErrorBody": {
+    "en": "Check the permissions and server connection, then try again.",
+    "zh": "请检查授权和服务器连接后重试。"
+  }
+}

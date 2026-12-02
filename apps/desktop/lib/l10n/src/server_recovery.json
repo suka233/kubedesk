@@ -1,0 +1,89 @@
+{
+  "homeServerRetryNow": {
+    "en": "Retry now",
+    "zh": "立即重试"
+  },
+  "settingsServerReconnect": {
+    "en": "Reconnect",
+    "zh": "重新连接"
+  },
+  "connectServerUnavailableTitle": {
+    "en": "Can't reach the server",
+    "zh": "连不上服务器"
+  },
+  "connectServerUnavailableBody": {
+    "en": "The connection to your server is down, so {id} couldn't be looked up. The device itself may be fine.",
+    "zh": "与你的服务器之间的连接断开了，没能查找 {id}。对方设备本身可能没有问题。",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectServerUnavailableHint": {
+    "en": "The app keeps trying to reconnect. Try again in a moment, or check the network and the server address.",
+    "zh": "应用会一直尝试重新连接。稍后再试，或检查网络和服务器地址。"
+  },
+  "accountListStale": {
+    "en": "Can't reach the server. Showing the last list.",
+    "zh": "暂时连不上服务器，显示的是上次的列表"
+  },
+  "hostServiceOtherSessionTitle": {
+    "en": "Hosted by the background service",
+    "zh": "由后台服务托管"
+  },
+  "hostServiceOtherSessionBody": {
+    "en": "This computer is hosted by the background service, which serves whoever is signed in at the computer. You're signed in through Remote Desktop, so its ID and password aren't shown here.",
+    "zh": "这台电脑由后台服务托管，它服务的是在电脑前登录的用户。你现在是通过远程桌面登录的，所以这里不显示它的 ID 和密码。"
+  },
+  "hostServiceOtherSessionMore": {
+    "en": "Connecting to other devices works as usual. Once you sign in at the computer itself, this card switches to the ID and password automatically.",
+    "zh": "连接别的设备的功能照常可用。你在电脑前登录后，这里会自动切换成显示 ID 和一次性密码。"
+  },
+  "hostServiceLearnMore": {
+    "en": "Learn more",
+    "zh": "了解更多"
+  },
+  "hostServiceLearnLess": {
+    "en": "Show less",
+    "zh": "收起"
+  },
+  "hostServiceStarting": {
+    "en": "Connecting to the background service…",
+    "zh": "正在连接后台服务…"
+  },
+  "serverErrorKeyMismatch": {
+    "en": "The server's identity doesn't match the one this device remembers. The server may have been reinstalled, or someone may be posing as it. Check with your administrator, then trust it again in the server settings.",
+    "zh": "服务器的身份和这台设备记住的不一致，可能是服务器重装过，也可能有人冒充。请向管理员确认后，在服务器设置里重新信任。"
+  },
+  "serverErrorProtocol": {
+    "en": "The server's version isn't compatible with this app. Update the app or the server.",
+    "zh": "服务器版本和这个 App 不兼容，请更新 App 或服务器。"
+  },
+  "serverErrorRejected": {
+    "en": "The server refused this device. Contact your administrator.",
+    "zh": "服务器拒绝了这台设备，请联系管理员。"
+  },
+  "serverErrorInvalidArgument": {
+    "en": "The server address or device ID is invalid. Check the server settings.",
+    "zh": "服务器地址或设备 ID 无效，请检查服务器设置。"
+  },
+  "serverErrorInvalidKey": {
+    "en": "The server doesn't accept this device's identity. Contact your administrator.",
+    "zh": "服务器不接受这台设备的身份，请联系管理员。"
+  },
+  "serverErrorIdTaken": {
+    "en": "This device's ID is already in use. Contact your administrator.",
+    "zh": "这台设备的 ID 已被占用，请联系管理员。"
+  },
+  "serverErrorGeneric": {
+    "en": "Can't reach the server, and the app has stopped retrying. Check the network and the server settings, then try again.",
+    "zh": "连不上服务器，应用已停止自动重试。请检查网络和服务器设置，然后重试。"
+  },
+  "serverErrorShow": {
+    "en": "Show details",
+    "zh": "查看详情"
+  },
+  "serverErrorHide": {
+    "en": "Hide details",
+    "zh": "收起"
+  }
+}

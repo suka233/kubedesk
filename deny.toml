@@ -1,0 +1,38 @@
+[advisories]
+# Unmaintained notices fail only for direct dependencies; vulnerabilities always fail.
+unmaintained = "workspace"
+ignore = [
+    # sqlx 0.9.0 caps libsqlite3-sys below the fixed release. The server only opens
+    # databases in its own data directory; remove once sqlx allows >= 0.39.
+    { id = "RUSTSEC-2026-0459", reason = "server-owned database files only; waiting for sqlx release" },
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "0BSD",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+
+[sources]
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+unknown-registry = "deny"
+unknown-git = "deny"

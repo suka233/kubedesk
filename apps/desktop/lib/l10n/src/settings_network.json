@@ -1,0 +1,174 @@
+{
+  "settingsProxyTitle": {
+    "en": "Network proxy",
+    "zh": "网络代理"
+  },
+  "settingsProxyHint": {
+    "en": "Reach the network through a SOCKS5 or HTTP proxy.",
+    "zh": "通过 SOCKS5 或 HTTP 代理上网。"
+  },
+  "settingsProxyOnHint": {
+    "en": "On: connections only go through the server relay, never direct.",
+    "zh": "已启用：只经服务器中继，不直连。"
+  },
+  "settingsProxyOff": {
+    "en": "Off",
+    "zh": "未启用"
+  },
+  "settingsProxyEdit": {
+    "en": "Set up…",
+    "zh": "设置…"
+  },
+  "settingsProxySaved": {
+    "en": "Proxy saved",
+    "zh": "代理已保存"
+  },
+  "settingsProxySavedOff": {
+    "en": "Proxy turned off",
+    "zh": "代理已关闭"
+  },
+  "settingsProxyKindNone": {
+    "en": "None",
+    "zh": "不使用"
+  },
+  "settingsProxyRelayNote": {
+    "en": "When on, connections only go through the server relay, never direct. Speed depends on the server, and local-network and direct connections are not used.",
+    "zh": "开启后只经服务器中继，不直连：延迟和带宽取决于服务器，局域网直连和打洞都不再使用。"
+  },
+  "settingsProxyHost": {
+    "en": "Host",
+    "zh": "主机"
+  },
+  "settingsProxyPort": {
+    "en": "Port",
+    "zh": "端口"
+  },
+  "settingsProxyUser": {
+    "en": "User name",
+    "zh": "用户名"
+  },
+  "settingsProxyPassword": {
+    "en": "Password",
+    "zh": "密码"
+  },
+  "settingsProxyOptional": {
+    "en": "Optional",
+    "zh": "可选"
+  },
+  "settingsProxyErrHost": {
+    "en": "Enter a valid proxy host, for example proxy.example.com",
+    "zh": "请填写有效的代理主机，例如 proxy.example.com"
+  },
+  "settingsProxyErrPort": {
+    "en": "The port must be between 1 and 65535",
+    "zh": "端口需要在 1 到 65535 之间"
+  },
+  "settingsProxySavedUnreachableTitle": {
+    "en": "Proxy saved, but the server can’t be reached yet",
+    "zh": "代理已保存，但暂时连不上服务器"
+  },
+  "settingsProxySavedUnreachableBody": {
+    "en": "Check the proxy address, port and account. You can fix them and save again.",
+    "zh": "请检查代理地址、端口和账号，改好后可以再点保存。"
+  },
+  "settingsDisplayScale": {
+    "en": "Default scaling",
+    "zh": "默认缩放方式"
+  },
+  "settingsDisplayScaleHint": {
+    "en": "New sessions start with this. You can still change it inside a session without touching this setting.",
+    "zh": "新开的会话先用这个方式显示，会话里仍可临时调整，不会改动这里。"
+  },
+  "settingsDisplayScaleFit": {
+    "en": "Fit window",
+    "zh": "适应窗口"
+  },
+  "settingsDisplayScaleOriginal": {
+    "en": "Original size",
+    "zh": "原始大小"
+  },
+  "settingsDisplayScaleStretch": {
+    "en": "Stretch to fill",
+    "zh": "拉伸填满"
+  },
+  "settingsDisplayCursor": {
+    "en": "Show the remote cursor",
+    "zh": "显示对方的鼠标指针"
+  },
+  "settingsDisplayCursorHint": {
+    "en": "Turn off to see only your own pointer. Applies to sessions opened afterwards.",
+    "zh": "关闭后只看到自己的指针。只对之后新开的会话生效。"
+  },
+  "settingsDisplaySwapButtons": {
+    "en": "Swap left and right mouse buttons",
+    "zh": "交换鼠标左右键"
+  },
+  "settingsDisplaySwapButtonsHint": {
+    "en": "The left button acts as the right one and the other way round. Applies to sessions opened afterwards.",
+    "zh": "左键当右键用，右键当左键用。只对之后新开的会话生效。"
+  },
+  "settingsDeviceNameTitle": {
+    "en": "Device name",
+    "zh": "设备名称"
+  },
+  "settingsDeviceNameRowHint": {
+    "en": "This is the name other people see in their lists.",
+    "zh": "别人在连接列表里看到的就是这个名字。"
+  },
+  "settingsDeviceNameEdit": {
+    "en": "Rename…",
+    "zh": "修改…"
+  },
+  "settingsDeviceNameHint": {
+    "en": "The name syncs to the server, so others see the new name too. Your device ID does not change.",
+    "zh": "名字会同步到服务器，别人看到的名称也会随之改变。设备 ID 不会变。"
+  },
+  "settingsDeviceNameLabel": {
+    "en": "Device name",
+    "zh": "设备名称"
+  },
+  "settingsDeviceNameInvalid": {
+    "en": "The name can’t be empty or longer than 128 bytes (a Chinese character takes about 3)",
+    "zh": "名称不能为空，也不能超过 128 个字节（一个汉字约 3 个字节）"
+  },
+  "settingsDeviceNameSaved": {
+    "en": "Device name updated",
+    "zh": "设备名称已更新"
+  },
+  "settingsBackgroundTitle": {
+    "en": "Run in the background (unattended)",
+    "zh": "后台运行（无人值守）"
+  },
+  "settingsBackgroundMacHint": {
+    "en": "Runs in the background after you log in, so this computer can still be reached when this window is closed. It keeps the same device ID.",
+    "zh": "开启后，登录电脑就会在后台运行，关闭本窗口后仍能被连接。对外仍是同一个设备 ID。"
+  },
+  "settingsBackgroundWindowsHint": {
+    "en": "The installed edition runs as a system service, so the lock screen and sign-in screen can be controlled too.",
+    "zh": "安装版以系统服务运行，锁屏和登录界面也能被控制。"
+  },
+  "settingsBackgroundAfterInstall": {
+    "en": "Available after installing",
+    "zh": "安装后可用"
+  },
+  "settingsBackgroundAfterInstallHint": {
+    "en": "The portable edition can only be controlled while the app is open and you are signed in. Installing enables background running.",
+    "zh": "免安装版只在 App 开着、你已登录时能被控制。安装后才能在后台运行。"
+  },
+  "settingsBackgroundRunning": {
+    "en": "Running",
+    "zh": "运行中"
+  },
+  "settingsBackgroundStopped": {
+    "en": "Not running",
+    "zh": "未运行"
+  },
+  "settingsDeviceNameEditTip": {
+    "en": "Rename this device",
+    "zh": "修改设备名称"
+  },
+  "settingsProxyErrLogin": {
+    "en": "Login not accepted: a password needs a user name, an HTTP user name cannot contain a colon, and a SOCKS5 login needs both a user name and a password.",
+    "zh": "账号不被接受：有密码就要有用户名；HTTP 的用户名不能含冒号；SOCKS5 的用户名和密码都要填写。"
+  }
+}

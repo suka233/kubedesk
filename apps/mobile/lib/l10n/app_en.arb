@@ -1,0 +1,3044 @@
+{
+  "@@locale": "en",
+  "signInTitle": "Sign in",
+  "signInAction": "Sign in",
+  "signInBusy": "Signing in…",
+  "signInServerLabel": "Server",
+  "signInNoServerTitle": "No server set",
+  "signInNoServerBody": "Set a server in Settings before you sign in.",
+  "signInHttpNotice": "This connection does not use https. Use it only on a local or private network.",
+  "signInUsername": "User name",
+  "signInPassword": "Password",
+  "signInCodeTitle": "Two-step verification",
+  "signInCodeBody": "Enter the 6-digit code from your authenticator app to finish signing in as {username}.",
+  "@signInCodeBody": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "signInCodeLabel": "Verification code",
+  "signInVerify": "Verify",
+  "signInVerifying": "Verifying…",
+  "signInErrorTitle": "Couldn't sign in",
+  "signInErrorCredentials": "The user name or password is wrong. Check them and try again.",
+  "signInErrorCode": "That code is wrong or has expired. Enter the current code.",
+  "signInErrorNetwork": "Can't reach the server. Check your network and try again.",
+  "signInErrorInsecure": "This server uses http outside a local or private network, so signing in was refused. Use an https address in Settings.",
+  "signInErrorForbidden": "This account isn't allowed to sign in on this server.",
+  "signInErrorOther": "Sign-in failed ({code}). Try again.",
+  "@signInErrorOther": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "signInDone": "Signed in as {name}",
+  "@signInDone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "accountSection": "Account",
+  "accountRestoring": "Restoring your account…",
+  "accountNotSignedIn": "Not signed in",
+  "accountNotSignedInHint": "Sign in to see your devices and create guest links.",
+  "accountUsername": "@{username}",
+  "@accountUsername": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "accountAdmin": "Administrator",
+  "accountTwoStep": "Two-step verification",
+  "accountSignOut": "Sign out",
+  "accountSignedOut": "Signed out",
+  "accountSignOutFailed": "Couldn't sign out. Check your network and try again.",
+  "accountMenuSettings": "Account settings",
+  "accountHeaderTooltip": "Account: {name}",
+  "@accountHeaderTooltip": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "myDevicesTitle": "My devices",
+  "myDevicesSignedOutTitle": "See your devices here",
+  "myDevicesSignedOutBody": "Sign in to list the computers on your account and connect with one tap.",
+  "myDevicesLoading": "Loading your devices…",
+  "myDevicesEmptyTitle": "No devices yet",
+  "myDevicesEmptyBody": "Devices that use this account show up here.",
+  "myDevicesErrorTitle": "Couldn't load your devices",
+  "myDevicesErrorNetwork": "Can't reach the server.",
+  "myDevicesErrorExpired": "Your sign-in has expired. Sign in again.",
+  "myDevicesErrorOther": "Something went wrong. Try again.",
+  "myDevicesOnline": "Online",
+  "myDevicesOffline": "Offline",
+  "myDevicesLastSeen": "Last seen {time}",
+  "@myDevicesLastSeen": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "myDevicesSubtitle": "{id} · {status}",
+  "@myDevicesSubtitle": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      },
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "myDevicesThisDevice": "This device",
+  "myDevicesShowAll": "Show all {count} devices",
+  "@myDevicesShowAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "myDevicesShowFewer": "Show fewer",
+  "signInCaptchaLabel": "Verification image",
+  "signInCaptchaHint": "Not case sensitive.",
+  "signInCaptchaRefresh": "Try another",
+  "signInCaptchaImageLabel": "Verification image. Tap for a new one.",
+  "signInCaptchaLoadFailed": "Couldn't load the image",
+  "signInCaptchaNeededTitle": "Enter the verification image",
+  "signInCaptchaNeededBody": "Several attempts failed. Enter the characters in the image to continue.",
+  "signInCaptchaWrongTitle": "That wasn't right",
+  "signInCaptchaWrongBody": "A new image is ready. Try again.",
+  "signInLockedTitle": "Too many attempts",
+  "signInLockedBody": "Try again in {wait}.",
+  "@signInLockedBody": {
+    "placeholders": {
+      "wait": {
+        "type": "String"
+      }
+    }
+  },
+  "signInLockedStatus": "Signing in is paused for a while because of too many attempts.",
+  "signInLockEnded": "The wait is over. You can try again.",
+  "signInWaitSeconds": "{n, plural, =1{1 second} other{{n} seconds}}",
+  "@signInWaitSeconds": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "signInWaitMinutes": "{minutes} min {seconds} s",
+  "@signInWaitMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      },
+      "seconds": {
+        "type": "String"
+      }
+    }
+  },
+  "recentLoginsTitle": "Recent sign-ins",
+  "recentLoginsHint": "The latest sign-ins to this account, newest first.",
+  "recentLoginsOpen": "View",
+  "recentLoginsEmpty": "No sign-ins recorded yet",
+  "recentLoginsFailed": "Couldn't load the sign-in history",
+  "recentLoginsUnknownDevice": "Unknown device",
+  "recentLoginsIpUnknown": "IP unknown",
+  "loginResultSuccess": "Success",
+  "loginResultFailure": "Failed",
+  "loginResultCaptchaRequired": "Image required",
+  "loginResultLocked": "Cooldown",
+  "loginResultQrApproved": "Scan approved",
+  "loginResultQrDenied": "Scan declined",
+  "loginResultTotpFailed": "Two-step failed",
+  "loginMethodPassword": "Password",
+  "loginMethodTotp": "Two-step code",
+  "loginMethodQr": "Scan",
+  "loginMethodRefresh": "Renewal",
+  "loginMethodExternal": "Identity provider",
+  "twoStepTitle": "Two-step verification",
+  "twoStepRowOff": "Add a code from an authenticator app to your password when you sign in.",
+  "twoStepRowOn": "On. Signing in needs your password and a code from your authenticator app.",
+  "twoStepEnableAction": "Turn on",
+  "twoStepDisableAction": "Turn off",
+  "twoStepOffTitle": "Two-step verification is off",
+  "twoStepOffBody": "Two-step verification must be on before your phone can approve admin sign-ins from outside your network.",
+  "twoStepOffAction": "Turn on now",
+  "twoStepAgainTitle": "Sign in again to finish",
+  "twoStepAgainBody": "Sign out, then sign in with your password and a verification code. After that your phone can approve admin sign-ins from outside your network.",
+  "twoStepAgainAction": "Sign in again now",
+  "twoStepSetupTitle": "Turn on two-step verification",
+  "twoStepSetupPreparing": "Getting a key from the server…",
+  "twoStepSetupFailedTitle": "Couldn't start setup",
+  "twoStepStepAdd": "Add it to your authenticator app",
+  "twoStepStepConfirm": "Enter the code to confirm",
+  "twoStepKeyLabel": "Setup key",
+  "twoStepKeyCopy": "Copy key",
+  "twoStepKeyCopied": "Key copied",
+  "twoStepQrLabel": "QR code for your authenticator app",
+  "twoStepCodeHint": "The 6-digit code your authenticator app shows right now.",
+  "twoStepConfirmAction": "Confirm and turn on",
+  "twoStepConfirmBusy": "Turning on…",
+  "twoStepNewKey": "Get a new key",
+  "twoStepDoneTitle": "Turned on",
+  "twoStepDoneAgainBody": "Sign out and sign in again with “password + verification code”. Only then can your phone approve admin sign-ins from outside your network.",
+  "twoStepDonePlainBody": "From now on, signing in needs your password and the 6-digit code from your authenticator app.",
+  "twoStepDoneLater": "Later",
+  "twoStepDisableTitle": "Turn off two-step verification",
+  "twoStepDisableBody": "After this, signing in needs only your password, and your account is easier to break into.",
+  "twoStepDisableAdminTitle": "Phone approval will stop",
+  "twoStepDisableAdminBody": "As an administrator you will also no longer be able to approve admin sign-ins from outside your network with your phone.",
+  "twoStepDisableCodeHint": "Enter the current code from your authenticator app to confirm.",
+  "twoStepDisableConfirm": "Turn off",
+  "twoStepDisableBusy": "Turning off…",
+  "twoStepDisabledToast": "Two-step verification is off",
+  "twoStepErrorCodeTitle": "That code didn't work",
+  "twoStepErrorCodeBody": "Enter the current 6-digit code from your authenticator app. If it was just used to sign in or to turn this on, wait for the next one.",
+  "twoStepErrorExpiredTitle": "The key has expired",
+  "twoStepErrorExpiredBody": "A key works for 10 minutes. Get a new one and add it to your authenticator app again.",
+  "twoStepErrorRateTitle": "Too many attempts",
+  "twoStepErrorRateBody": "Wait a few minutes, then try again.",
+  "twoStepErrorAlreadyOnTitle": "Already turned on",
+  "twoStepErrorAlreadyOnBody": "Two-step verification is already on for this account.",
+  "twoStepErrorNotOnTitle": "It isn't turned on",
+  "twoStepErrorNotOnBody": "There is nothing to turn off.",
+  "twoStepErrorSignedOutTitle": "You've been signed out",
+  "twoStepErrorSignedOutBody": "Sign in again, then try once more.",
+  "twoStepErrorNetworkTitle": "Can't reach the server",
+  "twoStepErrorNetworkBody": "Check your network connection and try again.",
+  "twoStepErrorUntrustedTitle": "Not available from this network",
+  "twoStepErrorUntrustedBody": "An administrator account has to turn on two-step verification from your home or office network, or ask your server administrator to allow it once.",
+  "twoStepErrorOtherTitle": "Something went wrong",
+  "twoStepErrorOtherBody": "Try again. ({code})",
+  "@twoStepErrorOtherBody": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "twoStepPhoneHint": "Is your authenticator app on this phone? Copy the key, open the app, choose “Enter a setup key” and paste it.",
+  "twoStepScanOther": "Or scan this code from another device",
+  "addressBookTitle": "Address books",
+  "addressBookLinkHint": "Devices you saved to your account",
+  "@addressBookLinkHint": {
+    "description": "Subtitle of the home page row that opens the address books, when signed in"
+  },
+  "addressBookLinkSignedOut": "Sign in to use them",
+  "@addressBookLinkSignedOut": {
+    "description": "Same, when signed out"
+  },
+  "addressBookSignedOutTitle": "Sign in to open your address books",
+  "addressBookSignedOutBody": "Address books keep your devices under your account, so they are there on every phone and computer you sign in on.",
+  "addressBookLoading": "Loading your address books…",
+  "addressBookLoadErrorTitle": "Couldn't load the address books",
+  "addressBookNoBooksTitle": "No address books yet",
+  "addressBookNoBooksBody": "Make one to keep your devices together.",
+  "addressBookCreate": "New address book",
+  "addressBookCreateAction": "Create",
+  "addressBookSwitchTitle": "Address books",
+  "addressBookSwitchTip": "Choose address book",
+  "addressBookCount": "{count, plural, =0{No devices} =1{1 device} other{{count} devices}}",
+  "@addressBookCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "addressBookDelete": "Delete this address book",
+  "addressBookDeleteTitle": "Delete “{name}”?",
+  "@addressBookDeleteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "addressBookDeleteBody": "The devices in it are taken out of the book. The devices themselves are not affected.",
+  "addressBookEmptyTitle": "This address book is empty",
+  "addressBookEmptyBody": "Add devices you have connected to before.",
+  "addressBookAddRecent": "Add from recent connections",
+  "addressBookAliasTitle": "Alias in “{book}”",
+  "@addressBookAliasTitle": {
+    "placeholders": {
+      "book": {
+        "type": "String"
+      }
+    }
+  },
+  "addressBookAliasHelper": "The alias is saved in the address book, so it follows your account.",
+  "addressBookRemove": "Remove from address book",
+  "addressBookRemoveTitle": "Remove “{name}”?",
+  "@addressBookRemoveTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "addressBookRemoveBody": "Only this entry is removed. The device and your recent connections are not affected.",
+  "addressBookRemoved": "Removed from the address book",
+  "addressBookPickerTitle": "Add from recent connections",
+  "addressBookPickerSubtitle": "Adding to “{book}”",
+  "@addressBookPickerSubtitle": {
+    "placeholders": {
+      "book": {
+        "type": "String"
+      }
+    }
+  },
+  "addressBookPickerNoRecent": "No recent connections yet. Connect to a device first, then add it here.",
+  "addressBookPickerAllIn": "Every recent device is already in this address book.",
+  "addressBookPickerAlready": "Already added",
+  "addressBookPickerAdded": "Added",
+  "addressBookPickerFailed": "Couldn't add",
+  "addressBookPickerAdd": "{count, plural, =0{Add} =1{Add 1 device} other{Add {count} devices}}",
+  "@addressBookPickerAdd": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "addressBookPickerPartial": "Added {added}, but {failed} could not be added. Try again?",
+  "@addressBookPickerPartial": {
+    "placeholders": {
+      "added": {
+        "type": "int"
+      },
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
+  "addressBookDone": "{count, plural, =1{Added 1 device} other{Added {count} devices}}",
+  "@addressBookDone": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "collabActionCancelRequest": "Cancel request",
+  "collabActionCancelRequestFor": "Cancel the request for control from {name}",
+  "@collabActionCancelRequestFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "chatTitle": "Chat · {name}",
+  "@chatTitle": {
+    "description": "Title of the chat sheet; name is the remote device name.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "chatEmptyTitle": "No messages yet",
+  "chatEmptyBody": "Messages sent here are only seen by the other side of this session.",
+  "chatComposerHint": "Write a message…",
+  "chatSend": "Send",
+  "chatToday": "Today",
+  "chatYesterday": "Yesterday",
+  "chatNewMessages": "New messages",
+  "chatSendFailed": "The message was not sent. Try again.",
+  "chatFromYou": "You",
+  "chatFromPeer": "{name} said",
+  "@chatFromPeer": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "chatCopyMessage": "Copy message",
+  "collabYou": "You",
+  "collabLocalName": "This computer",
+  "collabUnnamed": "Unnamed device",
+  "collabPlatformCli": "Command line",
+  "collabAgentName": "Agent",
+  "collabStackLabel": "{count} people in this session. Show who is here.",
+  "@collabStackLabel": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "collabStackMore": "+{count}",
+  "@collabStackMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "collabTitle": "Collaboration · {count} people",
+  "@collabTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "collabTitleName": "Collaboration",
+  "collabTitleCount": "{count} people",
+  "@collabTitleCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "collabListLabel": "People in this session",
+  "collabRoleOperating": "Operating",
+  "collabRoleLocked": "Control locked",
+  "collabRoleViewing": "Viewing",
+  "collabRoleLocal": "At the computer",
+  "collabRoleAgent": "Agent",
+  "collabRoleRequesting": "Asking for control",
+  "collabRoleViewOnly": "View only",
+  "collabStatusOperating": "{name} is operating",
+  "@collabStatusOperating": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabStatusLocked": "{name} locked control",
+  "@collabStatusLocked": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabStatusLocal": "Someone at the computer is using it",
+  "collabStatusMine": "You are operating",
+  "collabStatusMineLocked": "You hold control",
+  "collabActionRequest": "Request control",
+  "collabActionTake": "Take control",
+  "collabActionWaiting": "Waiting for {name} to approve…",
+  "@collabActionWaiting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabActionGiveBack": "Give back control",
+  "collabActionLock": "Lock my control",
+  "collabActionUnlock": "Unlock my control",
+  "collabActionAllow": "Allow",
+  "collabActionDecline": "Decline",
+  "collabActionAllowFor": "Allow {name} to take control",
+  "@collabActionAllowFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabActionDeclineFor": "Decline {name}'s request",
+  "@collabActionDeclineFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabHintMine": "You are operating. Others can point, but cannot click until you hand over.",
+  "collabHintMineLocked": "Control is locked. Others have to ask you first.",
+  "collabHintTakeOver": "Once they stop, tap the screen to take over.",
+  "collabHintLocked": "{name} locked control. Ask to take it over.",
+  "@collabHintLocked": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabHintIdle": "Nobody is operating. Tap the screen to start.",
+  "collabHintLocal": "Someone at the computer is using it. Your input resumes once they stop.",
+  "collabHintViewOnly": "You can only view this computer.",
+  "collabRequestTitle": "{name} wants control",
+  "@collabRequestTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabBlockedOperating": "{name} is operating · tap again once they stop",
+  "@collabBlockedOperating": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabBlockedLocal": "Someone at the computer is using it · input resumes when they stop",
+  "collabBlockedLocked": "{name} locked control",
+  "@collabBlockedLocked": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabRejected": "{name} declined your request",
+  "@collabRejected": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabFailed": "That did not work. Please try again.",
+  "collabJoinedOne": "{a} joined",
+  "@collabJoinedOne": {
+    "placeholders": {
+      "a": {
+        "type": "String"
+      }
+    }
+  },
+  "collabJoinedTwo": "{a} and {b} joined",
+  "@collabJoinedTwo": {
+    "placeholders": {
+      "a": {
+        "type": "String"
+      },
+      "b": {
+        "type": "String"
+      }
+    }
+  },
+  "collabJoinedMany": "{count} people joined, including {a}",
+  "@collabJoinedMany": {
+    "placeholders": {
+      "a": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "collabLeftOne": "{a} left",
+  "@collabLeftOne": {
+    "placeholders": {
+      "a": {
+        "type": "String"
+      }
+    }
+  },
+  "collabLeftTwo": "{a} and {b} left",
+  "@collabLeftTwo": {
+    "placeholders": {
+      "a": {
+        "type": "String"
+      },
+      "b": {
+        "type": "String"
+      }
+    }
+  },
+  "collabLeftMany": "{count} people left, including {a}",
+  "@collabLeftMany": {
+    "placeholders": {
+      "a": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "collabSharedMatchWindow": "{name} matched the picture to a window",
+  "@collabSharedMatchWindow": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabSharedVirtualDisplay": "{name} changed a virtual display",
+  "@collabSharedVirtualDisplay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabSharedSwitchDirection": "{name} swapped the control direction",
+  "@collabSharedSwitchDirection": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabSharedLockScreen": "{name} locked the screen",
+  "@collabSharedLockScreen": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabSharedLogout": "{name} signed out of the computer",
+  "@collabSharedLogout": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabSharedRestart": "{name} restarted the computer",
+  "@collabSharedRestart": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabSharedOther": "{name} changed the computer",
+  "@collabSharedOther": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabElsewhere": "{name} is on {display}",
+  "@collabElsewhere": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "display": {
+        "type": "String"
+      }
+    }
+  },
+  "collabDisplayNumber": "display {number}",
+  "@collabDisplayNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "collabSharedRestricted": "While several people are connected, the person operating uses this.",
+  "collabPowerOthers": "{count, plural, =1{This will disconnect 1 other person.} other{This will disconnect {count} other people.}}",
+  "@collabPowerOthers": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "collabHostTitle": "People connected",
+  "collabHostStatusIdle": "Nobody is operating",
+  "collabHostStatusLocalSelf": "You are operating",
+  "collabHostTransfer": "Hand over",
+  "collabHostTransferFor": "Hand control over to {name}",
+  "@collabHostTransferFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabHostReclaim": "Take back",
+  "collabHostReclaimFor": "Take control back from {name}",
+  "@collabHostReclaimFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabHostUnlock": "Unlock",
+  "collabHostUnlockFor": "Unlock {name}'s control",
+  "@collabHostUnlockFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabHostNoInput": "View only",
+  "appName": "KubeDesk",
+  "@appName": {
+    "description": "Product name shown in window titles."
+  },
+  "actionCancel": "Cancel",
+  "actionOk": "OK",
+  "actionClose": "Close",
+  "actionSave": "Save",
+  "actionRetry": "Retry",
+  "startupFailedTitle": "Couldn't start",
+  "startupFailedBody": "The app didn't finish starting. Try again; if it keeps failing, close and reopen the app.",
+  "actionContinue": "Continue",
+  "actionBack": "Back",
+  "actionDelete": "Delete",
+  "actionRename": "Rename",
+  "actionCopy": "Copy",
+  "actionCopied": "Copied",
+  "actionRefresh": "Refresh",
+  "actionShow": "Show",
+  "actionHide": "Hide",
+  "actionDone": "Done",
+  "actionDisconnect": "Disconnect",
+  "platformWindows": "Windows",
+  "platformMacos": "macOS",
+  "platformLinux": "Linux",
+  "platformAndroid": "Android",
+  "platformIos": "iOS",
+  "platformWeb": "Web",
+  "platformUnknown": "Unknown system",
+  "permissionView": "View screen",
+  "permissionInput": "Keyboard and mouse",
+  "permissionClipboard": "Clipboard",
+  "permissionFile": "File transfer",
+  "permissionAudio": "Audio",
+  "permissionVoice": "Voice calls",
+  "permissionCamera": "Camera",
+  "permissionTerminal": "Terminal",
+  "permissionTunnel": "Port forwarding",
+  "permissionRestart": "Restart device",
+  "permissionAgent": "Agent access",
+  "deviceUnnamed": "Unnamed device",
+  "deviceUnnamedPlatform": "{platform} device",
+  "@deviceUnnamedPlatform": {
+    "placeholders": {
+      "platform": {
+        "type": "String"
+      }
+    }
+  },
+  "connectProgressTitle": "Connecting to {id}",
+  "@connectProgressTitle": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectStageConnecting": "Contacting the server and the device…",
+  "connectStageAuthenticating": "Verifying identity…",
+  "connectStageWaiting": "Waiting for the other side to accept…",
+  "connectStageWaitingHint": "Ask the person at that device to accept the connection.",
+  "connectOpenServerSettings": "Open server settings",
+  "connectOfflineTitle": "Device is offline",
+  "connectOfflineBody": "{id} cannot be reached through the server right now.",
+  "@connectOfflineBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectOfflineHint": "Make sure it is powered on, awake and connected to the internet, then try again.",
+  "connectNotFoundTitle": "Device not found",
+  "connectNotFoundBody": "No device is registered with the ID {id}.",
+  "@connectNotFoundBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectNotFoundHint": "Check the ID for typos. IDs may contain letters, digits, hyphens and underscores.",
+  "connectWrongPasswordTitle": "Password required",
+  "connectWrongPasswordRetryTitle": "Wrong password",
+  "connectWrongPasswordBody": "Enter the password of {id} to continue.",
+  "@connectWrongPasswordBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectWrongPasswordHint": "Use its one-time password or its fixed password.",
+  "connectPasswordLabel": "Password",
+  "connectPasswordRejected": "That password was not accepted. Check it and try again.",
+  "connectPasswordShow": "Show password",
+  "connectPasswordHide": "Hide password",
+  "connectRejectedTitle": "Connection declined",
+  "connectRejectedBody": "The person using {id} declined the request.",
+  "@connectRejectedBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectRejectedHint": "Ask them to accept the request, then try again.",
+  "connectPendingApprovalTitle": "This device is not approved yet",
+  "connectPendingApprovalBody": "The server requires device approval, and this device cannot be connected to until it is approved.",
+  "connectPendingApprovalHint": "Ask an administrator to approve it in the admin console, or switch device registration to open.",
+  "connectTimeoutTitle": "No answer",
+  "connectTimeoutBody": "{id} did not respond in time.",
+  "@connectTimeoutBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectTimeoutHint": "Check that the device is awake and that someone is there to accept the connection, then retry.",
+  "connectPeerKeyChangedTitle": "Device identity changed",
+  "connectPeerKeyChangedBody": "The security key of {id} is different from the one you connected to before. The device may have been reinstalled, or someone may be pretending to be it.",
+  "@connectPeerKeyChangedBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectPeerKeyChangedHint": "Verify the new identity with the device owner through another channel, such as a phone call, before you connect.",
+  "connectPeerKeyChangedConfirm": "I verified the new identity through a trusted channel",
+  "connectPeerKeyChangedAnyway": "Connect anyway",
+  "connectServerKeyTitle": "Server identity does not match",
+  "connectServerKeyBody": "The server presented a key that differs from the one you trusted. Continuing could expose your connection to an impostor.",
+  "connectServerKeyHint": "Do not continue. Check the server address in the settings and ask your administrator whether the key was changed.",
+  "connectRateLimitedTitle": "Too many attempts",
+  "connectRateLimitedBody": "The server is limiting connection attempts to {id}.",
+  "@connectRateLimitedBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectRateLimitedHint": "Wait a minute and try again.",
+  "connectNetworkTitle": "Network problem",
+  "connectNetworkBody": "The connection to the server or to {id} was interrupted.",
+  "@connectNetworkBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectNetworkHint": "Check your internet connection and the server address, then retry.",
+  "connectGuestLabel": "guest link",
+  "connectGuestUnavailableBody": "This guest link is invalid, expired or already used.",
+  "connectGuestUnavailableHint": "Ask the other side to send a new guest link.",
+  "connectUnknownTitle": "Could not connect",
+  "connectUnknownBody": "Something unexpected happened (code: {code}).",
+  "@connectUnknownBody": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "connectUnknownHint": "Try again. If it keeps happening, check the server address in the settings.",
+  "connectSwitchToPassword": "Use a password instead",
+  "connectRememberPassword": "Remember this device's password",
+  "connectRememberPasswordHint": "Only a fixed password is remembered, and it stays on this device.",
+  "connectPasswordRemembered": "Remembered the password of {name}",
+  "@connectPasswordRemembered": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "connectSavedPasswordRejected": "The saved password no longer works. Asking the other side to confirm instead.",
+  "connectSavedPasswordRejectedAsk": "The saved password no longer works. Enter the password again to continue.",
+  "forgetPasswordAction": "Forget password",
+  "forgetPasswordTitle": "Forget the saved password of {name}?",
+  "@forgetPasswordTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "forgetPasswordBody": "Next time you will have to enter the password again or ask the other side to confirm.",
+  "forgetPasswordDone": "Password forgotten",
+  "forgetPasswordFailed": "Could not forget the password. Try again.",
+  "targetsCandCount": "{count, plural, =1{1 matching device} other{{count} matching devices}}",
+  "@targetsCandCount": {
+    "description": "Caption above the suggestions under the connect field.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "targetsCandPick": "Several devices match. Tap the one you mean.",
+  "@targetsCandPick": {
+    "description": "Shown when pressing Go does not connect because the choice is ambiguous."
+  },
+  "targetsCandPickOne": "Not an exact match. Tap the device you mean.",
+  "@targetsCandPickOne": {
+    "description": "Shown when pressing Go does not connect because the only match is just the start of a name."
+  },
+  "targetsCandList": "Matching devices",
+  "@targetsCandList": {
+    "description": "Spoken name of the list of suggestions."
+  },
+  "targetsCandSourceId": "ID",
+  "@targetsCandSourceId": {
+    "description": "Tag on a suggestion that matched the device ID."
+  },
+  "targetsCandSourceAlias": "Alias",
+  "@targetsCandSourceAlias": {
+    "description": "Tag on a suggestion that matched a local alias."
+  },
+  "targetsCandSourceAddressBook": "Address book",
+  "@targetsCandSourceAddressBook": {
+    "description": "Tag on a suggestion that came from an address book."
+  },
+  "targetsCandSourceMyDevice": "My device",
+  "@targetsCandSourceMyDevice": {
+    "description": "Tag on a suggestion that is one of the signed-in account's devices."
+  },
+  "targetsCandSourceRecent": "Recent",
+  "@targetsCandSourceRecent": {
+    "description": "Tag on a suggestion that came from the recent connections."
+  },
+  "targetsCandNone": "No matches. Tap Connect to use it as an ID.",
+  "@targetsCandNone": {
+    "description": "Hint when what was typed looks like an ID but matches nothing known."
+  },
+  "targetsCandNoneName": "No matching device.",
+  "@targetsCandNoneName": {
+    "description": "Hint when what was typed is a name (not an ID) and matches nothing."
+  },
+  "targetsCandNotFound": "No device named “{name}”. Check the name, or enter the device ID.",
+  "@targetsCandNotFound": {
+    "description": "Shown after Connect was pressed with a name that matches nothing.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "targetsRecentPinned": "Pinned",
+  "@targetsRecentPinned": {
+    "description": "Spoken label and tooltip of the pin mark on a recent connection."
+  },
+  "targetsActionAlias": "Set alias…",
+  "@targetsActionAlias": {
+    "description": "Action of a recent connection without an alias."
+  },
+  "targetsActionAliasEdit": "Edit alias…",
+  "@targetsActionAliasEdit": {
+    "description": "Action of a recent connection that has an alias."
+  },
+  "targetsActionPin": "Pin to top",
+  "@targetsActionPin": {
+    "description": "Keeps a recent connection above the others."
+  },
+  "targetsActionUnpin": "Unpin",
+  "targetsActionAddBook": "Add to address book…",
+  "targetsPinned": "“{name}” pinned to the top",
+  "@targetsPinned": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "targetsUnpinned": "“{name}” unpinned",
+  "@targetsUnpinned": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "targetsPinFailed": "Couldn't change the pin. Try again.",
+  "targetsAliasTitle": "Alias",
+  "targetsAliasLabel": "Alias",
+  "targetsAliasHint": "For example: Dad's laptop",
+  "targetsAliasHelper": "Device name: {name}. Only you see the alias, and it stays on this phone.",
+  "@targetsAliasHelper": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "targetsAliasRemove": "Remove alias",
+  "targetsAliasSaved": "Alias saved",
+  "targetsAliasRemoved": "Alias removed",
+  "targetsAliasFailed": "Couldn't save the alias. Try again.",
+  "targetsBookTitle": "Add to address book",
+  "targetsBookPick": "Which address book?",
+  "@targetsBookPick": {
+    "description": "Caption above the list of address books."
+  },
+  "targetsBookAlias": "Alias in the address book",
+  "targetsBookAliasHint": "Optional",
+  "targetsBookAlreadyAdded": "Already in this book",
+  "targetsBookAdd": "Add",
+  "targetsBookAdded": "Added to “{book}”",
+  "@targetsBookAdded": {
+    "placeholders": {
+      "book": {
+        "type": "String"
+      }
+    }
+  },
+  "targetsBookNone": "You don't have an address book yet. Create one to save this device.",
+  "targetsBookNameLabel": "Address book name",
+  "targetsBookNameDefault": "Favorites",
+  "@targetsBookNameDefault": {
+    "description": "Suggested name for a new address book."
+  },
+  "targetsBookCreate": "Create and add",
+  "targetsBookLoadFailed": "Couldn't load your address books.",
+  "targetsBookErrNetwork": "Couldn't reach the server. Check the connection and try again.",
+  "targetsBookErrExists": "This device is already in that address book.",
+  "targetsBookErrSignedOut": "You've been signed out. Sign in again and retry.",
+  "targetsBookErrForbidden": "You can't change that address book.",
+  "targetsBookErrOther": "Couldn't add the device. Try again.",
+  "targetsBookSignInTitle": "Sign in to use address books",
+  "targetsBookSignInBody": "Address books belong to your account, so you need to sign in first. Your recent connections stay on this phone.",
+  "targetsBookSignInAction": "Sign in",
+  "targetsBookNotNow": "Not now",
+  "deviceClaimAction": "Add this phone to My devices",
+  "deviceClaimAdded": "This phone is now in My devices.",
+  "deviceClaimOwnedByAnother": "This phone belongs to another account. Ask an administrator.",
+  "deviceClaimPending": "Can't reach the server. It will be added when the connection is back.",
+  "deviceClaimFailed": "Couldn't add this phone to My devices.",
+  "myDevicesRemove": "Remove from My devices",
+  "myDevicesRemoveConfirm": "Remove",
+  "myDevicesRemoveTitle": "Remove “{name}” from My devices?",
+  "@myDevicesRemoveTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "myDevicesRemoveBody": "Removing it from My devices doesn't delete the device or disconnect it. It just stops showing in your list. Sign in on that device again, or add it manually, to bring it back.",
+  "myDevicesRemoved": "Removed from My devices",
+  "myDevicesRemoveFailed": "Couldn't remove it. Try again.",
+  "myDevicesControlOnly": "Can only control other devices",
+  "filesPageTitle": "Files · {name}",
+  "@filesPageTitle": {
+    "description": "Title of the file transfer page; name is the remote device name.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "filesTabLocal": "This phone",
+  "@filesTabLocal": {
+    "description": "Segment that shows the files on this phone."
+  },
+  "filesTabRemote": "Remote",
+  "@filesTabRemote": {
+    "description": "Segment that shows the files on the remote device."
+  },
+  "filesRefresh": "Refresh",
+  "filesNewFolder": "New folder",
+  "filesRename": "Rename",
+  "filesDelete": "Delete",
+  "filesSelectAll": "Select all",
+  "filesCancelSelection": "Cancel selection",
+  "filesPathBar": "Current folder",
+  "filesItemsCount": "{count, plural, =0{Empty} =1{1 item} other{{count} items}}",
+  "@filesItemsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "filesSelectedCount": "{count} selected",
+  "@filesSelectedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "filesEmptyFolder": "This folder is empty",
+  "filesEmptyFolderHint": "Pull down to refresh.",
+  "filesLoading": "Loading…",
+  "filesErrorTitleNotFound": "Folder not found",
+  "filesErrorBodyNotFound": "It may have been moved or deleted.",
+  "filesErrorTitleConnection": "Connection problem",
+  "filesErrorBodyConnection": "Check the connection to the remote device and try again.",
+  "filesErrorTitleGeneric": "Can't open this folder",
+  "filesErrorBodyGeneric": "Something went wrong while reading the folder.",
+  "filesGoUp": "Up one level",
+  "filesUpload": "Upload",
+  "filesUploadHere": "Upload to the remote folder",
+  "filesDownload": "Download",
+  "filesDownloadHere": "Download to this phone",
+  "filesNewFolderTitle": "New folder",
+  "filesNewFolderDefault": "New folder",
+  "filesNewFolderCreate": "Create",
+  "filesNameLabel": "Name",
+  "filesRenameTitle": "Rename",
+  "filesNameInvalid": "Enter a name without slashes.",
+  "filesNameExists": "An item with this name already exists.",
+  "filesDeleteTitle": "{count, plural, =1{Delete 1 item?} other{Delete {count} items?}}",
+  "@filesDeleteTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "filesDeleteBody": "The selected items will be permanently deleted on the remote device. This can't be undone.",
+  "filesOpFailed": "That didn't work. Check the connection and try again.",
+  "filesDetailsKindFolder": "Folder",
+  "filesDetailsKindFile": "File",
+  "filesDetailsKind": "Type",
+  "filesDetailsSize": "Size",
+  "filesDetailsModified": "Modified",
+  "filesDetailsPath": "Location",
+  "filesDetailsCopyPath": "Copy path",
+  "filesTransfers": "Transfers",
+  "filesTransfersOpen": "Show transfers",
+  "filesTransfersEmpty": "No transfers yet",
+  "filesTransfersEmptyHint": "Select items and tap Upload or Download.",
+  "filesClearFinished": "Clear finished",
+  "filesStripActive": "{count, plural, =1{1 transfer running} other{{count} transfers running}}",
+  "@filesStripActive": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "filesStripPaused": "Transfers paused",
+  "filesStripConflict": "A transfer needs a decision",
+  "filesStripFailed": "{count, plural, =1{1 transfer failed} other{{count} transfers failed}}",
+  "@filesStripFailed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "filesStripDone": "All transfers finished",
+  "filesJobTo": "to {path}",
+  "@filesJobTo": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "filesJobProgress": "{done} of {total}",
+  "@filesJobProgress": {
+    "placeholders": {
+      "done": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "filesJobEta": "{time} left",
+  "@filesJobEta": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "filesDurationS": "{s} s",
+  "@filesDurationS": {
+    "placeholders": {
+      "s": {
+        "type": "int"
+      }
+    }
+  },
+  "filesDurationMS": "{m} min {s} s",
+  "@filesDurationMS": {
+    "placeholders": {
+      "m": {
+        "type": "int"
+      },
+      "s": {
+        "type": "int"
+      }
+    }
+  },
+  "filesDurationHM": "{h} h {m} min",
+  "@filesDurationHM": {
+    "placeholders": {
+      "h": {
+        "type": "int"
+      },
+      "m": {
+        "type": "int"
+      }
+    }
+  },
+  "filesStateQueued": "Queued",
+  "filesStateRunning": "Transferring",
+  "filesStatePaused": "Paused",
+  "filesStateDone": "Done",
+  "filesStateFailed": "Failed",
+  "filesStateConflict": "Needs a decision",
+  "filesJobUploading": "Upload",
+  "filesJobDownloading": "Download",
+  "filesPause": "Pause",
+  "filesResume": "Resume",
+  "filesCancelJob": "Cancel transfer",
+  "filesResolve": "Resolve",
+  "filesJobErrorNotFound": "The file or folder was not found.",
+  "filesJobErrorConnection": "The connection was lost.",
+  "filesJobErrorCancelled": "The transfer was cancelled.",
+  "filesJobErrorGeneric": "The transfer could not be completed.",
+  "filesConflictTitle": "File already exists",
+  "filesConflictBody": "“{name}” already exists in the destination folder.",
+  "@filesConflictBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "filesConflictExisting": "Existing file",
+  "filesConflictIncoming": "Incoming file",
+  "filesConflictNewer": "Newer",
+  "filesConflictOverwrite": "Replace",
+  "filesConflictSkip": "Skip",
+  "filesConflictKeepBoth": "Keep both",
+  "filesConflictHint": "“Keep both” saves the incoming file under a new name.",
+  "filesConflictApplyAll": "Apply to all remaining conflicts",
+  "followTitle": "Follow the operator",
+  "followFollowing": "Following {name}",
+  "@followFollowing": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "followFollowingLocal": "Following this computer",
+  "followNobody": "The view stays put while no one is operating",
+  "followMine": "You are operating, so you are not following anyone",
+  "followPaused": "Paused because you moved the view yourself",
+  "followOff": "With this off, the view never switches by itself",
+  "followResume": "Resume",
+  "followSwitched": "Following {name} to display {number}",
+  "@followSwitched": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "followPausedPill": "Paused following {name}",
+  "@followPausedPill": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "followResumeAction": "Resume following",
+  "chatGroupTitleName": "Group chat",
+  "@chatGroupTitleName": {
+    "description": "Title of the chat sheet while several people are connected to the computer."
+  },
+  "chatGroupTitleCount": "{count} people",
+  "@chatGroupTitleCount": {
+    "description": "Number of people in the group chat, shown after the title.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatGroupTitle": "Group chat, {count} people",
+  "@chatGroupTitle": {
+    "description": "Spoken form of the group chat title.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatGroupBeforeJoin": "Messages from before you joined are not shown",
+  "chatGroupEmptyBody": "Messages here go to everyone connected to this computer",
+  "chatTagLocal": "This computer",
+  "@chatTagLocal": {
+    "description": "Marks messages written by the person at the computer."
+  },
+  "chatTagAgent": "Agent",
+  "@chatTagAgent": {
+    "description": "Marks messages written by an agent."
+  },
+  "chatRateLimited": "Sending too fast. Try again in a moment.",
+  "chatUnreadCount": "{count, plural, =1{1 unread message} other{{count} unread messages}}",
+  "@chatUnreadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatPreviewReading": "{name}: {text}",
+  "@chatPreviewReading": {
+    "description": "Spoken form of the preview of a new message.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "text": {
+        "type": "String"
+      }
+    }
+  },
+  "chatPreviewOpenHint": "Open the chat",
+  "homeServerOnline": "Server connected",
+  "homeServerConnecting": "Reconnecting…",
+  "homeServerOffline": "Not connected",
+  "homeServerNotSet": "No server set",
+  "homeServerError": "Can't reach the server",
+  "homeServerSettings": "Server settings",
+  "homeYourId": "Your ID",
+  "homeIdCopy": "Copy ID",
+  "homeIdCopied": "ID copied",
+  "homeIdMissing": "Not registered",
+  "homeIdRegistering": "Registering…",
+  "homeOtpLabel": "One-time password",
+  "homeOtpShow": "Show password",
+  "homeOtpHide": "Hide password",
+  "homeOtpRefresh": "Generate a new password",
+  "homeOtpCopy": "Copy password",
+  "homeOtpCopied": "Password copied",
+  "homeConnectTitle": "Connect to a remote device",
+  "homeConnectHint": "Remote ID",
+  "homeConnectButton": "Connect",
+  "homeConnectClear": "Clear",
+  "homeOptionViewOnly": "View only",
+  "homeOptionViewOnlyTip": "Watch the screen without sending keyboard or mouse input.",
+  "homeOptionPath": "Route",
+  "homePathAuto": "Auto",
+  "homePathDirect": "Direct",
+  "homePathRelay": "Relay",
+  "homePathTip": "Auto picks the best route and upgrades it when possible. Direct only tries a peer-to-peer link. Relay always goes through the server.",
+  "homeRecentTitle": "Recent connections",
+  "homeRecentEmptyTitle": "No recent connections",
+  "homeRecentEmptyBody": "Devices you connect to will appear here.",
+  "homeRecentConnect": "Connect",
+  "homeRecentConnectViewOnly": "Connect (view only)",
+  "homeRecentFill": "Use this ID",
+  "homeRecentRemove": "Remove from list",
+  "homeRecentMore": "More actions",
+  "homeRecentOnline": "Online",
+  "homeRecentOffline": "Offline",
+  "homeTimeNow": "Just now",
+  "homeTimeMinutes": "{count, plural, =1{1 minute ago} other{{count} minutes ago}}",
+  "@homeTimeMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeTimeHours": "{count, plural, =1{1 hour ago} other{{count} hours ago}}",
+  "@homeTimeHours": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeTimeYesterday": "Yesterday",
+  "homeTimeDays": "{count, plural, =1{1 day ago} other{{count} days ago}}",
+  "@homeTimeDays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeSettingsTooltip": "Settings",
+  "homeThisDevice": "This device",
+  "homeConnectSubtitle": "Enter the ID shown on the other device, or scan its QR code.",
+  "homeConnectPaste": "Paste ID",
+  "homeScanButton": "Scan QR code",
+  "homeScanTooltip": "Scan a QR code",
+  "homeOptionsToggle": "Connection options",
+  "homeIdMissingHint": "Connect to a server to get an ID for this phone.",
+  "homeOtpHelp": "Give it to the person who connects to this phone. Refresh it to invalidate the old one.",
+  "homeHostEntryTitle": "Let others control this phone",
+  "homeHostEntrySubtitle": "Share the screen with a connection code",
+  "homeExperimental": "Experimental",
+  "homeRecentSubtitle": "{id} · {time}",
+  "@homeRecentSubtitle": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "homeServerStatusSemantics": "Server status: {status}. Opens the server settings.",
+  "@homeServerStatusSemantics": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "serverErrorShow": "Show details",
+  "serverErrorHide": "Hide details",
+  "hostEntryTitle": "Share this phone",
+  "hostExperimental": "Experimental",
+  "hostIntroTitle": "Let others control this phone",
+  "hostIntroBody": "Share your screen and allow taps, swipes and text in focused fields. This experimental mode stops when sharing ends or the screen rotates.",
+  "hostStepsTitle": "Permissions",
+  "hostScreenTitle": "Screen capture",
+  "hostScreenWhy": "Lets the other person see this screen. Android asks for your consent every time sharing starts and shows a recording indicator while it runs.",
+  "hostAccessibilityTitle": "Accessibility service",
+  "hostAccessibilityWhy": "Lets the other person tap and type on this phone. Nothing is installed, and you can turn it off at any time in the system accessibility settings.",
+  "hostGranted": "Granted",
+  "hostMissing": "Not granted",
+  "hostAuthorise": "Authorise",
+  "hostOpenSettings": "Open settings",
+  "hostRecheck": "Check again",
+  "hostChecking": "Checking…",
+  "hostPrivacyTitle": "What the other person can see",
+  "hostPrivacyBody": "While sharing, the other person sees everything on this screen, including notifications, and can tap and type. You can stop at any time, from the notification or from this page.",
+  "hostPhoneTitle": "This phone",
+  "hostPhoneId": "Device ID",
+  "hostPhoneIdMissing": "Not registered yet",
+  "hostPhoneOtp": "One-time password",
+  "hostQrTitle": "Connection code",
+  "hostQrBody": "Another device scans this code to connect without typing the ID and password. The code is short-lived; refresh it if a scan fails.",
+  "hostQrLoading": "Creating the code…",
+  "hostQrError": "Could not create the code",
+  "hostQrRefresh": "Refresh code",
+  "hostQrSemantics": "QR code for connecting to this phone",
+  "hostStart": "Start sharing",
+  "hostStartBlocked": "Grant both permissions above to start sharing.",
+  "hostNotReadyTitle": "Sharing is not available yet",
+  "hostNotReadyBody": "Screen sharing and remote input are delivered by the native module, which is not part of this build. Nothing was started.",
+  "hostUnsupportedTitle": "This device cannot be controlled",
+  "hostUnsupportedBody": "iPhone and iPad can control other devices but cannot be controlled.",
+  "hostStop": "Stop sharing",
+  "hostWorking": "Updating sharing…",
+  "hostActiveTitle": "Screen sharing is active",
+  "hostActiveBody": "Only approved connections can view and control this phone. Stop sharing here or from the notification.",
+  "hostErrorTitle": "Could not update screen sharing",
+  "hostErrorBody": "Check the permissions and server connection, then try again.",
+  "hostEndIdle": "{name} had no activity for a long time and was disconnected automatically.",
+  "@hostEndIdle": {
+    "description": "Notice at the host when the idle limit ended an incoming session and its length is not known",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndIdleMinutes": "{name} had no activity for {minutes, plural, =1{1 minute} other{{minutes} minutes}} and was disconnected automatically.",
+  "@hostEndIdleMinutes": {
+    "description": "Same, with the idle limit that applied",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "hostEndPolicy": "{name} was disconnected by an administrator policy.",
+  "@hostEndPolicy": {
+    "description": "Notice at the host when an administrator rule or a policy change ended an incoming session",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndEndedHere": "You disconnected {name}.",
+  "@hostEndEndedHere": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndShutdown": "{name} was disconnected because KubeDesk closed.",
+  "@hostEndShutdown": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndControllerLeft": "{name} ended the connection.",
+  "@hostEndControllerLeft": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndNetwork": "The connection to {name} dropped (network problem).",
+  "@hostEndNetwork": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndProtocol": "The connection with {name} ended because of a protocol error.",
+  "@hostEndProtocol": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndAuth": "The connection with {name} ended because authentication failed.",
+  "@hostEndAuth": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndPermission": "The connection with {name} ended because a permission was denied.",
+  "@hostEndPermission": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndInternal": "The connection with {name} ended because of an internal error.",
+  "@hostEndInternal": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndOther": "The connection with {name} has ended.",
+  "@hostEndOther": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostEndDismiss": "Dismiss",
+  "hostRejectIp": "A connection was refused: it is not on the IP allowlist.",
+  "@hostRejectIp": {
+    "description": "Notice at the host when the IP allowlist refused a connection whose source address is not known"
+  },
+  "hostRejectIpFrom": "A connection from {address} was refused: it is not on the IP allowlist.",
+  "@hostRejectIpFrom": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "hostRejectLimit": "A connection was refused: too many connections are already open.",
+  "@hostRejectLimit": {
+    "description": "Notice at the host when no free incoming connection slot was left"
+  },
+  "hostRejectLimitFrom": "A connection from {address} was refused: too many connections are already open.",
+  "@hostRejectLimitFrom": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "hostRejectDenied": "A connection request was refused: it was declined or does not fit the policy of this device.",
+  "@hostRejectDenied": {
+    "description": "Notice at the host when the person here declined a request or the local policy refused it"
+  },
+  "hostRejectDeniedFrom": "A connection request from {address} was refused: it was declined or does not fit the policy of this device.",
+  "@hostRejectDeniedFrom": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "hostRejectTimeout": "A connection request was refused: nobody confirmed it in time.",
+  "@hostRejectTimeout": {
+    "description": "Notice at the host when a connection request was not confirmed before its deadline"
+  },
+  "hostRejectTimeoutFrom": "A connection request from {address} was refused: nobody confirmed it in time.",
+  "@hostRejectTimeoutFrom": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "hostRejectAuth": "A connection was refused: authentication failed.",
+  "@hostRejectAuth": {
+    "description": "Notice at the host when a connection failed to authenticate"
+  },
+  "hostRejectAuthFrom": "A connection from {address} was refused: authentication failed.",
+  "@hostRejectAuthFrom": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "hostRejectAuthMany": "{count} connections in a row failed to authenticate and were refused.",
+  "@hostRejectAuthMany": {
+    "description": "Several failed authentications in a row, shown as one notice; the source address is not known or differs",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "hostRejectAuthManyFrom": "{count} connections in a row from {address} failed to authenticate and were refused.",
+  "@hostRejectAuthManyFrom": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "hostRejectOther": "A connection was refused.",
+  "@hostRejectOther": {
+    "description": "Notice at the host for a refusal this version does not know"
+  },
+  "hostRejectOtherFrom": "A connection from {address} was refused.",
+  "@hostRejectOtherFrom": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "serverSetupAddressLabel": "Server address",
+  "serverSetupAddressHint": "example.com",
+  "serverSetupAddressHelp": "A domain name or an http(s) address. Nothing else needs to be filled in.",
+  "serverSetupCheck": "Check server",
+  "serverSetupChecking": "Checking…",
+  "serverSetupVerifyBody": "Compare this fingerprint with the one published by the server's owner. If they match, you are talking to the right server.",
+  "serverSetupServerName": "Server",
+  "serverSetupAddress": "Address",
+  "serverSetupFingerprint": "Fingerprint",
+  "serverSetupCopyFingerprint": "Copy fingerprint",
+  "serverSetupHttpTitle": "This address uses plain http",
+  "serverSetupHttpBody": "The connection is not encrypted, so the fingerprint cannot be authenticated by the transport. Verify it through another trusted channel before you continue.",
+  "serverSetupHttpConfirm": "I compared this fingerprint through a trusted channel",
+  "serverSetupAlreadyTrusted": "This server is already trusted. Its fingerprint matches the one you confirmed before.",
+  "serverSetupTrust": "Trust and continue",
+  "serverSetupContinue": "Continue",
+  "serverSetupSaving": "Saving…",
+  "serverSetupErrorNetworkTitle": "Cannot reach the server",
+  "serverSetupErrorNetworkBody": "The server did not answer. Check the address for typos and make sure this device is online. If the server only offers plain http, type the address with http:// in front.",
+  "serverSetupErrorKeyTitle": "The server key does not match",
+  "serverSetupErrorKeyBody": "This server presents a different key than the one pinned for it. The key was either replaced on purpose or someone is intercepting the connection. Do not continue; ask the server's owner for the current fingerprint.",
+  "serverSetupErrorGenericTitle": "The server check failed",
+  "serverSetupErrorGenericBody": "Something went wrong (code: {code}). Try again in a moment.",
+  "@serverSetupErrorGenericBody": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "onboardingWelcome": "Welcome to {product}",
+  "@onboardingWelcome": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "onboardingWelcomeBody": "Point the app at your server and you are ready to connect. It takes about a minute.",
+  "onboardingStepServer": "Server",
+  "onboardingStepVerify": "Verify",
+  "onboardingStepSemantics": "Step {current} of {total}: {name}",
+  "@onboardingStepSemantics": {
+    "placeholders": {
+      "current": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "onboardingLater": "Set up later",
+  "serverSetupBack": "Use another address",
+  "powerCountChanged": "The number of people connected changed. Please confirm again",
+  "scanTitleAny": "Scan QR code",
+  "@scanTitleAny": {
+    "description": "Title of the scanner page when no camera preview is shown."
+  },
+  "scanTitleLogin": "Scan sign-in code",
+  "scanTitleConnect": "Scan to connect",
+  "scanHintAny": "Scan a KubeDesk QR code",
+  "scanHintLogin": "Scan the sign-in code on the web console",
+  "scanHintConnect": "Scan the code on the device you want to control",
+  "scanClose": "Close scanner",
+  "scanTorchOn": "Turn on flashlight",
+  "scanTorchOff": "Turn off flashlight",
+  "scanEnterManually": "Enter code manually",
+  "scanManualTitle": "Enter code manually",
+  "scanManualLabel": "Code text",
+  "scanManualHint": "Paste the text of the code",
+  "scanManualPaste": "Paste",
+  "scanResolving": "Reading code…",
+  "scanCameraStarting": "Starting camera…",
+  "scanDeniedTitle": "Camera access is off",
+  "scanDeniedBody": "KubeDesk uses the camera only to read QR codes. Open the system Settings, find this app, allow Camera, then come back here.",
+  "scanDeniedRetry": "I allowed it, try again",
+  "scanNoCameraTitle": "No camera available",
+  "scanNoCameraBody": "This device has no camera. You can still enter the code by hand.",
+  "scanFailedTitle": "The camera could not start",
+  "scanFailedBody": "Another app may be using it. Close other camera apps and try again.",
+  "scanNoticeInvalid": "This is not a KubeDesk code.",
+  "scanNoticeExpired": "This code has expired. Show a new one and scan again.",
+  "scanNoticeGeneric": "Could not read the code ({code}).",
+  "@scanNoticeGeneric": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "scanNoticeNeedLogin": "That is a connection code. Scan the sign-in code shown on the web console instead.",
+  "scanNoticeNeedConnect": "That is a sign-in code. Scan the code shown on the device you want to control instead.",
+  "scanLoginTitle": "Sign in to web console",
+  "scanLoginBody": "A web page is asking to sign in with your account. Approve only if you opened it yourself.",
+  "scanLoginClient": "Browser",
+  "scanLoginServer": "Server",
+  "scanLoginAccount": "Account",
+  "scanLoginExpiresIn": "Expires in {time}",
+  "@scanLoginExpiresIn": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "scanLoginExpired": "This code has expired. Refresh the web page and scan again.",
+  "scanLoginNoAccountTitle": "This phone is not signed in",
+  "scanLoginNoAccountBody": "Sign in to an account in this app first, then scan again.",
+  "scanLoginApprove": "Approve sign-in",
+  "scanLoginReject": "Reject",
+  "scanLoginApproving": "Signing in…",
+  "scanLoginDone": "Signed in on the web console",
+  "scanLoginDoneBody": "You can go back to your browser.",
+  "scanLoginErrorTitle": "Sign-in did not go through",
+  "scanLoginErrorExpired": "Code expired, refresh the page and scan again.",
+  "scanLoginErrorNotSignedIn": "This phone is not signed in to an account.",
+  "scanLoginErrorNetwork": "Network problem. Check the connection and try again.",
+  "scanLoginErrorGeneric": "Sign-in failed ({code}).",
+  "@scanLoginErrorGeneric": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "scanConnectTitle": "Connect to this device?",
+  "scanConnectId": "ID",
+  "scanConnectOneTime": "The code includes a one-time password, so you will not be asked for one.",
+  "scanConnectNoCode": "The code has no password. You may be asked for one.",
+  "scanConnectServerTitle": "Different server",
+  "scanConnectServerBody": "This device is registered on {server}, which is not the server set up in this app. The connection may fail.",
+  "@scanConnectServerBody": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  },
+  "scanConnectButton": "Connect",
+  "scanAdminTitle": "Approve admin sign-in",
+  "scanAdminWarnTitle": "If you approve, this browser can manage the whole server for 30 minutes.",
+  "scanAdminWarnBody": "Approve only if you started this sign-in yourself, from the browser described below.",
+  "scanAdminIp": "IP address",
+  "scanAdminUnknown": "Not provided",
+  "scanAdminApprove": "Approve",
+  "scanAdminConfirmTitle": "Approve admin sign-in?",
+  "scanAdminConfirmBody": "The browser at {ip} will be able to manage the whole server for 30 minutes.",
+  "@scanAdminConfirmBody": {
+    "placeholders": {
+      "ip": {
+        "type": "String"
+      }
+    }
+  },
+  "scanAdminConfirmBodyNoIp": "This browser will be able to manage the whole server for 30 minutes.",
+  "scanAdminDone": "Admin sign-in approved",
+  "scanAdminDoneBody": "The browser can manage the server for 30 minutes. You can go back to it now.",
+  "scanAdminNeedTwoStepTitle": "Approving from outside your network needs two-step verification",
+  "scanAdminNeedTwoStepBody": "Turn it on, then sign out and sign in again with your password and a code.",
+  "scanAdminNeedTwoStepOr": "You can also sign in to the app on your home or office network.",
+  "scanAdminNeedTwoStepAction": "Turn on two-step verification",
+  "scanAdminNeedCodeTitle": "This sign-in did not use a code",
+  "scanAdminNeedCodeBody": "Sign out, sign in again with your password and a code, then scan again.",
+  "scanAdminNeedCodeAction": "Sign out and sign in again",
+  "scanAdminNotAdminTitle": "This account is not an administrator",
+  "scanAdminNotAdminBody": "Sign in to an administrator account on your home or office network first, then scan again to approve.",
+  "homeServerRetryNow": "Retry now",
+  "settingsServerReconnect": "Reconnect",
+  "connectServerUnavailableTitle": "Can't reach the server",
+  "connectServerUnavailableBody": "The connection to your server is down, so {id} couldn't be looked up. The device itself may be fine.",
+  "@connectServerUnavailableBody": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "connectServerUnavailableHint": "The app keeps trying to reconnect. Try again in a moment, or check the network and the server address.",
+  "accountListStale": "Can't reach the server. Showing the last list.",
+  "serverErrorKeyMismatch": "The server's identity doesn't match the one this device remembers. The server may have been reinstalled, or someone may be posing as it. Check with your administrator, then trust it again in the server settings.",
+  "serverErrorProtocol": "The server's version isn't compatible with this app. Update the app or the server.",
+  "serverErrorRejected": "The server refused this device. Contact your administrator.",
+  "serverErrorInvalidArgument": "The server address or device ID is invalid. Check the server settings.",
+  "serverErrorInvalidKey": "The server doesn't accept this device's identity. Contact your administrator.",
+  "serverErrorIdTaken": "This device's ID is already in use. Contact your administrator.",
+  "serverErrorGeneric": "Can't reach the server, and the app has stopped retrying. Check the network and the server settings, then try again.",
+  "sessionQualityAuto": "Automatic",
+  "sessionQualitySpeed": "Speed first",
+  "sessionQualityBalanced": "Balanced",
+  "sessionQualityQuality": "Quality first",
+  "sessionKeyboardMapped": "Mapped keys",
+  "sessionKeyboardMappedHint": "Sends physical keys. Best for shortcuts and games.",
+  "sessionKeyboardTranslate": "Translate characters",
+  "sessionKeyboardTranslateHint": "Sends the characters you type, following your own layout.",
+  "sessionClipboardOn": "Clipboard sync is on",
+  "sessionClipboardOff": "Clipboard sync is off",
+  "sessionInfoPeer": "Remote device",
+  "sessionInfoPath": "Connection",
+  "sessionPathDirect": "Direct",
+  "sessionPathRelayQuic": "Relay (QUIC)",
+  "sessionPathRelayWs": "Relay (WebSocket)",
+  "sessionPathLan": "LAN direct",
+  "sessionPathInternet": "Internet direct",
+  "sessionPathOverlay": "Overlay network",
+  "sessionPathHintLan": "A direct link inside the same local network. Usually the fastest kind.",
+  "sessionPathHintInternet": "A direct link between the two devices, made by punching through NAT. No server forwards the data.",
+  "sessionPathHintOverlay": "Data goes through an overlay network tool, VPN or proxy (such as Tailscale). They may be relaying as well, so this is not always faster than a relay.",
+  "sessionPathHintDirect": "A direct link between the two devices. No server forwards the data.",
+  "sessionPathHintRelayQuic": "Data is forwarded by a relay server over QUIC. Used when no direct link works.",
+  "sessionPathHintRelayWs": "Data is forwarded by a relay server over WebSocket, for networks that block UDP. Latency is usually higher.",
+  "sessionInfoRtt": "Latency",
+  "sessionInfoFps": "Frame rate",
+  "sessionInfoBitrate": "Bitrate",
+  "sessionInfoTraffic": "Traffic (approx.)",
+  "sessionTrafficValue": "↑ {sent}  ↓ {received}",
+  "@sessionTrafficValue": {
+    "description": "Bytes sent (up arrow) and received (down arrow) in this session, each already formatted with its unit",
+    "placeholders": {
+      "sent": {
+        "type": "String"
+      },
+      "received": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionTrafficHint": "Data sent (↑) and received (↓) in this session. Counted after encryption, without the overhead of the connection itself, so the figure is approximate.",
+  "sessionTrafficSpoken": "Sent {sent}, received {received}",
+  "@sessionTrafficSpoken": {
+    "description": "Spoken form of the sent and received byte counts of a session",
+    "placeholders": {
+      "sent": {
+        "type": "String"
+      },
+      "received": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionInfoCodec": "Codec",
+  "sessionInfoDecode": "Decode time",
+  "sessionInfoSas": "Security code",
+  "sessionSasHint": "Compare this code with the one shown on the other computer. If they differ, someone may be intercepting the connection.",
+  "sessionUnitMs": "{value} ms",
+  "@sessionUnitMs": {
+    "placeholders": {
+      "value": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionUnitFps": "{value} fps",
+  "@sessionUnitFps": {
+    "placeholders": {
+      "value": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionUnitKbps": "{value} kbps",
+  "@sessionUnitKbps": {
+    "placeholders": {
+      "value": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionUnitDecodeMs": "{value} ms",
+  "@sessionUnitDecodeMs": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionWaitingPicture": "Waiting for the first picture…",
+  "sessionEndedTitle": "Session ended",
+  "sessionEndedLocal": "You disconnected.",
+  "sessionEndedRemote": "The other side ended the session.",
+  "sessionEndedOffline": "The device went offline.",
+  "sessionEndedNotFound": "The device could not be found.",
+  "sessionEndedWrongPassword": "The password was rejected.",
+  "sessionEndedRejected": "The request was declined.",
+  "sessionEndedTimeout": "The other side did not respond in time.",
+  "sessionEndedPeerKeyChanged": "The identity key of the device changed. Reconnect and review the warning.",
+  "sessionEndedServerKeyMismatch": "The server identity does not match the trusted one.",
+  "sessionEndedRateLimited": "Too many attempts. Try again later.",
+  "sessionEndedNetwork": "The network connection was lost.",
+  "sessionEndedPermissionDenied": "The other side withdrew your access. Ask them to allow it again, then reconnect.",
+  "sessionEndedVideoDecode": "The remote video could not be decoded.",
+  "sessionEndedUnknown": "The session ended unexpectedly.",
+  "sessionCtrlAltDelSent": "Ctrl+Alt+Del sent",
+  "sessionDisplayItem": "{name} ({width}×{height})",
+  "@sessionDisplayItem": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionDisplayPrimary": "primary",
+  "sessionClipboardSent": "Last sent: {summary}",
+  "@sessionClipboardSent": {
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionClipboardReceived": "Last received: {summary}",
+  "@sessionClipboardReceived": {
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionModeTouchpad": "Touchpad mode",
+  "sessionModeDirect": "Direct tap",
+  "sessionModeTouchpadHint": "Slide to move the cursor like on a laptop touchpad, tap to click. Hold still and lift for a right click, or hold and slide to drag. Scroll with the bar on the right.",
+  "sessionModeDirectHint": "The cursor jumps to where your finger touches the screen.",
+  "sessionToolbarMode": "Touch mode: {mode}. Tap to change.",
+  "@sessionToolbarMode": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionToolbarKeyboardShow": "Show keyboard",
+  "sessionToolbarKeyboardHide": "Hide keyboard",
+  "sessionToolbarKeys": "Special keys",
+  "sessionToolbarKeysHide": "Hide special keys",
+  "sessionToolbarMore": "More",
+  "sessionToolbarCollapse": "Hide toolbar",
+  "sessionToolbarExpand": "Show toolbar",
+  "sessionToolbarZoomReset": "Fit to screen",
+  "sessionKeysMore": "More keys",
+  "sessionKeysLess": "Fewer keys",
+  "sessionKeysModifierHint": "Tap a modifier for the next key only. Press and hold to keep it down.",
+  "sessionKeyOnce": "on for the next key",
+  "sessionKeyLocked": "held down",
+  "sessionMoreTitle": "Session options",
+  "sessionMoreSectionPicture": "Picture",
+  "sessionMoreSectionInput": "Input",
+  "sessionMoreSectionTools": "Tools",
+  "sessionMoreDisplays": "Display",
+  "sessionMoreQuality": "Picture quality",
+  "sessionMoreViewOnly": "View only",
+  "sessionMoreViewOnlyHint": "Block touch and keyboard input.",
+  "sessionMoreKeyboardMode": "Keyboard mode",
+  "sessionMoreClipboard": "Clipboard sync",
+  "sessionMoreFiles": "File transfer",
+  "sessionMoreChat": "Chat",
+  "sessionMoreZoom": "Zoom {percent}%",
+  "@sessionMoreZoom": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionMoreFit": "Fit to screen",
+  "sessionMoreActual": "Actual size",
+  "sessionMoreSpeed": "Cursor speed",
+  "sessionMoreNatural": "Natural scrolling",
+  "sessionMoreNaturalHint": "In direct tap mode, two fingers scroll the content the way they move.",
+  "sessionMoreHelp": "Touch gestures",
+  "sessionMoreInfo": "Connection details",
+  "sessionMoreCtrlAltDel": "Send Ctrl+Alt+Del",
+  "sessionMoreDisconnect": "Disconnect",
+  "sessionDisconnectTitle": "Disconnect from {name}?",
+  "@sessionDisconnectTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionDisconnectBody": "The remote session will end.",
+  "sessionKeepConnected": "Stay connected",
+  "sessionEndedBack": "Back to home",
+  "sessionViewOnlyBadge": "View only",
+  "sessionPickQuality": "Picture quality",
+  "sessionPickDisplay": "Choose a display",
+  "sessionHelpTitle": "Touch gestures",
+  "sessionGestureSlide": "Slide one finger",
+  "sessionGestureTap": "Tap",
+  "sessionGestureTwoTap": "Tap with two fingers",
+  "sessionGestureHold": "Touch and hold",
+  "sessionGestureHoldSlide": "Touch and hold, then slide",
+  "sessionGestureTwoSlide": "Slide two fingers",
+  "sessionGesturePinch": "Pinch",
+  "sessionActionLeftClickHere": "Left click where you touch",
+  "sessionActionRightClick": "Right click",
+  "sessionActionDragHere": "Drag from where you touched",
+  "sessionActionScrollOrMove": "Scroll; a zoomed-in picture moves first, then scrolls at its edge",
+  "sessionActionZoom": "Zoom and move the picture",
+  "sessionCoachMore": "All gestures",
+  "sessionCoachGotIt": "Got it",
+  "sessionAssistSection": "Remote computer",
+  "sessionAssistAudio": "Remote sound",
+  "sessionAssistAudioHint": "Hear what the other computer plays",
+  "sessionAssistVolume": "Volume",
+  "sessionAssistVolumePercent": "{percent}%",
+  "@sessionAssistVolumePercent": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionAssistPrivacy": "Privacy mode",
+  "sessionAssistPrivacyHint": "Blacks out the other computer's screen while you work",
+  "sessionAssistPrivacyBlock": "Also lock their keyboard and mouse",
+  "sessionAssistPrivacyBlockHint": "Anyone at that computer cannot use it until you turn this off.",
+  "sessionAssistPrivacyUnsupported": "The other computer does not support privacy mode.",
+  "sessionAssistPrivacyBadge": "Privacy mode on",
+  "sessionAssistPower": "Power",
+  "sessionAssistPowerHint": "Lock, sign out or restart",
+  "sessionAssistLock": "Lock screen",
+  "sessionAssistLogout": "Sign out",
+  "sessionAssistRestart": "Restart",
+  "sessionAssistConfirmLockTitle": "Lock the screen of {name}?",
+  "@sessionAssistConfirmLockTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionAssistConfirmLogoutTitle": "Sign out on {name}?",
+  "@sessionAssistConfirmLogoutTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionAssistConfirmRestartTitle": "Restart {name}?",
+  "@sessionAssistConfirmRestartTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionAssistConfirmLockBody": "The other computer shows its lock screen. The password is needed to continue there.",
+  "sessionAssistConfirmLogoutBody": "The current user on the other computer is signed out. Unsaved work there may be lost.",
+  "sessionAssistConfirmRestartBody": "The other computer restarts and this connection drops. Unsaved work there may be lost.",
+  "sessionAssistReconnect": "Reconnect automatically after restart",
+  "sessionAssistReconnectHint": "Waits up to 5 minutes for the computer to come back.",
+  "sessionAssistWaitingTitle": "Waiting for the other computer to restart…",
+  "sessionAssistWaitingBody": "The session continues by itself once it is back. It gives up after 5 minutes.",
+  "sessionAssistWaitingCancel": "Cancel and disconnect",
+  "sessionAssistLockSent": "Lock request sent",
+  "sessionAssistLogoutSent": "Sign-out request sent",
+  "sessionAssistRestartSent": "Restart request sent",
+  "sessionAssistNotAllowed": "Not allowed by the other side",
+  "sessionAssistUnsupported": "The other computer does not support this.",
+  "sessionAssistFailed": "That did not work. Please try again.",
+  "sessionAssistRecording": "Recording",
+  "sessionAssistViewOnlyByHost": "The other side allows viewing only",
+  "sessionAssistPermsOff": "The other side turned off: {list}",
+  "@sessionAssistPermsOff": {
+    "placeholders": {
+      "list": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionAssistPermsOn": "The other side turned on: {list}",
+  "@sessionAssistPermsOn": {
+    "placeholders": {
+      "list": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionAssistListSeparator": ", ",
+  "sessionAssistPermView": "View screen",
+  "sessionAssistPermInput": "Keyboard and mouse",
+  "sessionAssistPermClipboardRead": "Read clipboard",
+  "sessionAssistPermClipboardWrite": "Write clipboard",
+  "sessionAssistPermFileRead": "Read files",
+  "sessionAssistPermFileWrite": "Write files",
+  "sessionAssistPermAudio": "Sound",
+  "sessionAssistPermRestart": "Lock, sign out, restart",
+  "sessionAssistPermPrivacy": "Privacy mode",
+  "sessionAssistPermAnnotation": "Annotations",
+  "sessionAssistPermChat": "Chat",
+  "sessionAssistPermTerminal": "Terminal",
+  "sessionAssistPermTunnel": "Port forwarding",
+  "sessionEndedDisconnectedByHost": "The person at the other computer disconnected you.",
+  "sessionEndedDisconnectedByHostHint": "They did it on purpose. If you still need access, talk to them first.",
+  "sessionEndedHostShutdown": "The other computer’s app or service quit, or the computer is shutting down.",
+  "sessionEndedHostShutdownHint": "You can connect again once it is switched back on and the app is running.",
+  "sessionEndedByPolicy": "A server or administrator rule ended this session.",
+  "sessionEndedByPolicyHint": "It is a rule, not a network fault. Ask your administrator if you need to continue.",
+  "sessionLinkStalled": "Network unstable, waiting for the other side…",
+  "sessionLinkReconnecting": "Network unstable, reconnecting…",
+  "sessionLinkReconnectingAttempt": "Network unstable, reconnecting… (attempt {attempt})",
+  "@sessionLinkReconnectingAttempt": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionLinkWillResume": "The picture carries on by itself once the connection recovers.",
+  "sessionHostInputBadge": "Your actions may not arrive",
+  "sessionTouchViewOnly": "View-only mode is on, so touches are not sent.",
+  "sessionTouchHostDenied": "The other side has not allowed control. Ask them to switch on “Keyboard and mouse”.",
+  "sessionTouchIssueSecure": "The other computer is showing a sign-in or administrator prompt. Your touches are still sent, but they may not reach it: only a computer with the background service installed can be controlled there.",
+  "sessionTouchIssueAccess": "The other Mac has not allowed Accessibility yet. Your touches are still sent, but may not arrive. Ask them to allow the app in System Settings → Privacy & Security.",
+  "sessionTouchIssueElevated": "The other computer is showing an administrator window. Your touches are still sent, but the system there may block them. Ask them to close it, or to install the background service.",
+  "sessionTouchIssueFailed": "The other computer may not be receiving your touches. They are still sent; ask them to check the system permissions and restart the app.",
+  "cameraEntry": "View camera",
+  "cameraEntryHint": "Look at a camera of the other computer. They have to agree each time.",
+  "cameraDeviceFallback": "Camera {number}",
+  "@cameraDeviceFallback": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "cameraPageTitle": "Camera",
+  "cameraPickerIntro": "Choose the camera to look at. The other side has to agree every time you open one. You get the picture only, no sound; to talk, use a voice call.",
+  "cameraPickerLoading": "Asking for the cameras…",
+  "cameraPickerEmptyTitle": "No camera found",
+  "cameraPickerEmptyBody": "The other computer has no camera it can use, or none is plugged in.",
+  "cameraPickerError": "The other computer's cameras could not be listed.",
+  "cameraPickerPolicy": "An administrator rule on the other computer does not allow looking at its camera.",
+  "cameraResolutionUpTo": "Up to {size}",
+  "@cameraResolutionUpTo": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "cameraRequestFailed": "The request to see the camera could not be sent.",
+  "cameraPageSwitch": "Switch camera",
+  "cameraPageClose": "Close camera",
+  "cameraPageLive": "Camera of the other computer",
+  "cameraPageRequesting": "Sending the request…",
+  "cameraPageWaiting": "Waiting for {name} to agree…",
+  "@cameraPageWaiting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "cameraPageWaitingHint": "A question is on their screen. It is cancelled after 30 seconds without an answer.",
+  "cameraPageStarting": "Opening the camera…",
+  "cameraPageStartingHint": "If their system asks whether KubeDesk may use the camera, they have to allow it there.",
+  "cameraPageNoPicture": "Waiting for the first picture…",
+  "cameraPageClosedTitle": "Camera closed",
+  "cameraPageClosedBody": "Choose a camera to look again. The other side has to agree again.",
+  "cameraPageChoose": "Choose a camera",
+  "cameraPageAskAgain": "Ask again",
+  "cameraPageCancel": "Cancel request",
+  "cameraPageBack": "Back to the session",
+  "cameraPageEndedTitle": "The connection ended",
+  "cameraPageEndedBody": "The camera cannot be seen any more.",
+  "cameraFailDeniedTitle": "They declined",
+  "cameraFailDeniedBody": "{name} did not agree to show their camera.",
+  "@cameraFailDeniedBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "cameraFailPermissionTitle": "KubeDesk has no camera access there",
+  "cameraFailPermissionBody": "The system on {name} has not allowed KubeDesk to use the camera. They can allow it in the system settings (macOS: Privacy & Security > Camera; Windows: Settings > Privacy & security > Camera). Then ask again.",
+  "@cameraFailPermissionBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "cameraFailBusyTitle": "The camera is used by another program",
+  "cameraFailBusyBody": "Ask them to close the program that uses it (a video call, for example), then ask again.",
+  "cameraFailRevokedTitle": "They turned the camera off",
+  "cameraFailRevokedBody": "{name} closed the camera on their computer, or took the permission back. Looking again needs their agreement again.",
+  "@cameraFailRevokedBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "cameraFailNotFoundTitle": "Camera not found",
+  "cameraFailNotFoundBody": "It may have been unplugged or switched off. Choose another one.",
+  "cameraFailPolicyTitle": "Cameras are off by policy",
+  "cameraFailPolicyBody": "An administrator rule on {name} does not allow looking at its camera.",
+  "@cameraFailPolicyBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "cameraFailTimeoutTitle": "No answer",
+  "cameraFailTimeoutBody": "{name} did not answer in time. Ask again when they are at their computer.",
+  "@cameraFailTimeoutBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "cameraFailUnavailableTitle": "The camera cannot be seen right now",
+  "cameraFailUnavailableBody": "The connection changed, or the other side does not support it at the moment.",
+  "cameraFailTitle": "The camera did not work",
+  "cameraFailBody": "Something went wrong on the other computer while opening it. You can try again or choose another camera.",
+  "sessionToolbarSendClipboard": "Send clipboard",
+  "sessionClipCopied": "Copied to this phone",
+  "sessionClipSentNote": "Clipboard sent to the computer",
+  "sessionClipEmpty": "This phone’s clipboard is empty",
+  "sessionClipSyncOff": "Clipboard sync is off. Turn it on under More.",
+  "sessionClipNotAllowedNote": "The other side doesn’t allow sending the clipboard",
+  "sessionClipUnsupportedNote": "What the computer copied can’t be synced. For files, use file transfer.",
+  "sessionClipWriteFailed": "Couldn’t copy to this phone’s clipboard",
+  "sessionClipReadFailed": "Couldn’t read this phone’s clipboard",
+  "sessionClipImageTooLarge": "The image is too large to send",
+  "sessionClipTooLarge": "Too large to send",
+  "sessionClipBusy": "The last item is still being sent",
+  "sessionClipSendFailed": "Couldn’t send the clipboard",
+  "sessionClipOffSummary": "Off. Turn on to copy text and images between this phone and the computer.",
+  "sessionClipOnSummary": "On. Text and images are copied both ways.",
+  "sessionClipHow": "This phone’s clipboard is sent when you come back to the app, when you tap the clipboard button, and before a paste shortcut. The system may show a notice when the app reads it.",
+  "sessionClipHowManual": "This phone’s clipboard is sent when you tap the clipboard button and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.",
+  "sessionClipImage": "Image",
+  "sessionClipUnsupportedTitle": "This can’t be copied",
+  "sessionClipUnsupportedBody": "The clipboard syncs text and images only. To move files, use file transfer.",
+  "sessionClipToggleFailed": "Couldn’t change clipboard sync. Try again.",
+  "sessionCodecTitle": "Codec",
+  "@sessionCodecTitle": {
+    "description": "Row of the options sheet that chooses which video codec the picture of the session uses"
+  },
+  "sessionCodecAuto": "Auto",
+  "@sessionCodecAuto": {
+    "description": "Codec choice that leaves the pick to the two computers"
+  },
+  "sessionCodecVp9": "VP9",
+  "@sessionCodecVp9": {
+    "description": "Name of the VP9 video codec"
+  },
+  "sessionCodecVp8": "VP8",
+  "@sessionCodecVp8": {
+    "description": "Name of the VP8 video codec"
+  },
+  "sessionCodecAv1": "AV1",
+  "@sessionCodecAv1": {
+    "description": "Name of the AV1 video codec"
+  },
+  "sessionCodecH264": "H.264",
+  "@sessionCodecH264": {
+    "description": "Name of the H.264 video codec"
+  },
+  "sessionCodecHevc": "HEVC (H.265)",
+  "@sessionCodecHevc": {
+    "description": "Name of the HEVC video codec, also known as H.265"
+  },
+  "sessionCodecInUse": "In use",
+  "@sessionCodecInUse": {
+    "description": "Tag on the codec that the picture is using right now"
+  },
+  "sessionCodecCurrent": "Using {codec}",
+  "@sessionCodecCurrent": {
+    "description": "Line under the codec row: the codec the picture uses",
+    "placeholders": {
+      "codec": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionCodecSwitching": "{chosen} selected, still on {current}",
+  "@sessionCodecSwitching": {
+    "description": "Line under the codec row while a chosen codec has not taken over yet",
+    "placeholders": {
+      "chosen": {
+        "type": "String"
+      },
+      "current": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionCodecNextTime": "{chosen} selected for the next connection",
+  "@sessionCodecNextTime": {
+    "description": "Line under the codec row when the other computer cannot switch during a session",
+    "placeholders": {
+      "chosen": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionCodecSingleNote": "The other computer supports only this codec, so there is nothing else to pick.",
+  "@sessionCodecSingleNote": {
+    "description": "Note under the codec choices when the other computer offers a single codec"
+  },
+  "sessionCodecLegacyNote": "The other computer runs an older version. A choice applies on the next connection.",
+  "@sessionCodecLegacyNote": {
+    "description": "Note under the codec choices when the other computer cannot switch during a session"
+  },
+  "sessionCodecNextToast": "The other computer is an older version. This applies on the next connection.",
+  "@sessionCodecNextToast": {
+    "description": "Toast after a codec was chosen that the other computer can only use from the next connection"
+  },
+  "sessionCodecFailed": "Could not change the codec",
+  "@sessionCodecFailed": {
+    "description": "Toast when the request to change the codec failed"
+  },
+  "sessionElevateEntry": "Request administrator permission",
+  "sessionElevateEntryHint": "Windows asks the person at the computer to confirm.",
+  "sessionElevateEntryBusy": "A request is in progress",
+  "sessionElevateWaiting": "Waiting for the other side to approve…",
+  "sessionElevateRejected": "The other side declined the request.",
+  "sessionElevateWorking": "Switching to administrator mode. The other side has to confirm the Windows prompt (UAC).",
+  "sessionElevateReconnecting": "Reconnecting…",
+  "sessionElevateOn": "Administrator mode is on",
+  "sessionElevateFailedConsent": "The other side did not respond in time, so the request was cancelled.",
+  "sessionElevateFailedUacCancelled": "The other side cancelled the Windows confirmation (UAC).",
+  "sessionElevateFailedUacTimeout": "The other side did not finish the Windows confirmation (UAC) in time.",
+  "sessionElevateFailedLauncher": "The program file on the other computer changed, so it cannot switch to administrator mode. Ask them to reopen the program and try again.",
+  "sessionElevateFailedService": "Administrator mode did not start. Try again later, or ask them to reopen the program.",
+  "sessionElevateFailedHostState": "The other computer changed state, so the request was cancelled. Try again later.",
+  "sessionElevateFailed": "Could not turn on administrator mode. Try again later.",
+  "sessionElevateBadge": "Administrator",
+  "sessionMoreTouchMode": "Touch mode",
+  "sessionPickTouchMode": "Touch mode",
+  "sessionRecommended": "Recommended",
+  "sessionGestureDoubleTap": "Double tap",
+  "sessionGestureHoldLift": "Touch and hold, then lift",
+  "sessionGestureBarDrag": "Drag the scroll bar",
+  "sessionGestureBarTap": "Tap an arrow of the scroll bar",
+  "sessionGestureBarHold": "Hold an arrow of the scroll bar",
+  "sessionActionMoveCursor": "Move the cursor; quick strokes go further",
+  "sessionActionLeftClickAtCursor": "Left click at the cursor",
+  "sessionActionDoubleClickAtCursor": "Double click at the cursor",
+  "sessionActionMagnifier": "A buzz and a magnifier round the cursor",
+  "sessionActionRightClickAtCursor": "Right click at the cursor",
+  "sessionActionDragAtCursor": "Hold the left button and move the cursor; lift to let go",
+  "sessionActionMovePicture": "Move the picture anywhere; a quarter of it stays on screen",
+  "sessionActionFitPicture": "Fit the picture to the screen",
+  "sessionActionBarDrag": "Scroll, and glide on after a flick; drag sideways to scroll sideways",
+  "sessionActionBarTap": "Scroll about three lines",
+  "sessionActionBarHold": "Keep scrolling, faster and faster",
+  "sessionCoachBodyTouchpad": "Slide to move the cursor, tap to click. Hold still, then lift for a right click. Two fingers move and zoom the picture; tapping with two fingers fits it. Scroll with the bar on the right.",
+  "sessionCoachBodyDirect": "Tap to click where you touch, slide to drag, touch and hold to right-click. Slide with two fingers to scroll, pinch to zoom.",
+  "sessionCoachChangedTitle": "Touch gestures have changed",
+  "@sessionCoachChangedTitle": {
+    "description": "Title of the one-time hint after the touch modes were merged"
+  },
+  "sessionCoachChangedSlide": "Sliding one finger now moves the cursor, like a laptop touchpad, and no longer scrolls: use the bar on the right.",
+  "sessionCoachChangedTwoTap": "Tapping with two fingers is no longer a right click: touch and hold, then lift. It now fits the picture to the screen.",
+  "sessionLoupeHolding": "Dragging",
+  "@sessionLoupeHolding": {
+    "description": "Shown in the magnifier while the left button is held, after the finger slid"
+  },
+  "sessionLoupeRightClick": "Right click",
+  "@sessionLoupeRightClick": {
+    "description": "Shown in the magnifier after a long press: lifting the finger right clicks"
+  },
+  "sessionScrollBar": "Scroll bar",
+  "@sessionScrollBar": {
+    "description": "Accessibility label of the scroll bar along the right edge of the picture"
+  },
+  "sessionScrollUp": "Scroll up",
+  "sessionScrollDown": "Scroll down",
+  "sessionPrefShowCursor": "Show cursor",
+  "@sessionPrefShowCursor": {
+    "description": "Switch in the session options that draws or hides the cursor"
+  },
+  "sessionPrefShowCursorHint": "Draws the cursor on the picture. This session only.",
+  "sessionPrefShowCursorOffTouchpad": "In touchpad mode you will not see where a click lands. This session only.",
+  "sessionPrefSwapButtons": "Swap mouse buttons",
+  "sessionPrefSwapHint": "A tap acts as a right click and a two-finger tap as a left click. This session only.",
+  "sessionMacShortcuts": "Mac-style shortcuts",
+  "@sessionMacShortcuts": {
+    "description": "Switch in the session options, shown when the phone controls a Mac and a hardware keyboard may be attached"
+  },
+  "sessionMacShortcutsHint": "On a hardware keyboard, Ctrl acts as Command. This session only.",
+  "sessionMacShortcutsFailed": "Could not change the shortcut mapping",
+  "@sessionMacShortcutsFailed": {
+    "description": "Toast when the session did not take the change"
+  },
+  "sessionVoiceEntry": "Voice call",
+  "sessionVoiceEntryHint": "Talk with the other side through your microphone. Separate from Remote audio.",
+  "sessionVoiceEntryBusy": "A call is already going",
+  "sessionVoiceCalling": "Calling {name}…",
+  "@sessionVoiceCalling": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionVoiceConnecting": "Connecting the call…",
+  "sessionVoiceInCallWith": "In a call with {name}",
+  "@sessionVoiceInCallWith": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionVoiceYouMuted": "You are muted",
+  "sessionVoicePeerMuted": "The other side is muted",
+  "sessionVoiceMute": "Mute microphone",
+  "sessionVoiceUnmute": "Unmute microphone",
+  "sessionVoiceHangUp": "Hang up",
+  "sessionVoiceCancelCall": "Cancel call",
+  "sessionVoiceAnswer": "Answer",
+  "sessionVoiceDecline": "Decline",
+  "sessionVoiceIncoming": "{name} is calling you",
+  "@sessionVoiceIncoming": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionVoiceIncomingCountdown": "Stops ringing in {seconds} s",
+  "@sessionVoiceIncomingCountdown": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionVoiceEndPeerRejected": "The other side declined the call.",
+  "sessionVoiceEndNoAnswer": "The other side did not answer.",
+  "sessionVoiceEndMissed": "Missed call.",
+  "sessionVoiceEndPeerHungUp": "The other side hung up.",
+  "sessionVoiceEndBusy": "The other side is busy with another call. Try again later.",
+  "sessionVoiceEndPeerMic": "The other side has not allowed KubeDesk to use the microphone, so the call could not connect. Ask them to allow it in the system settings.",
+  "sessionVoiceEndRevoked": "Voice calls were turned off, so the call ended.",
+  "sessionVoiceEndUnavailable": "The other computer cannot take calls right now.",
+  "sessionVoiceEndMedia": "The audio device failed and the call ended. Check the microphone and speakers, then try again.",
+  "sessionVoiceEndMicDenied": "KubeDesk is not allowed to use the microphone, so the call could not start.",
+  "sessionVoiceErrPermission": "Voice calls are not allowed in this session.",
+  "sessionVoiceErrBusy": "A call is already in progress.",
+  "sessionVoiceErrUnavailable": "The other computer cannot take calls right now.",
+  "sessionVoiceErrGeneric": "The call did not work. Try again.",
+  "sessionVoiceMicExplainTitle": "Use your microphone for calls?",
+  "sessionVoiceMicExplainBody": "A call lets the other side hear you, so KubeDesk needs your microphone while the call is on. Next, the system asks you to confirm.",
+  "sessionVoiceMicContinue": "Continue",
+  "sessionVoiceMicNotNow": "Not now",
+  "sessionVoiceMicDeniedTitle": "Microphone access is off",
+  "sessionVoiceMicDeniedBodyAndroid": "KubeDesk is not allowed to use the microphone. Open the app settings, go to Permissions > Microphone and allow it, then try again.",
+  "sessionVoiceMicDeniedBodyIos": "KubeDesk is not allowed to use the microphone. Open Settings, find KubeDesk and turn on Microphone, then try again.",
+  "sessionVoiceMicOpenSettings": "Open settings",
+  "sessionVoiceMicSettingsFailed": "Could not open the settings. Open them yourself and allow the microphone for KubeDesk.",
+  "winSessionConsole": "Console",
+  "winSessionRdp": "Remote Desktop",
+  "winSessionConsoleLogin": "Console (login screen)",
+  "winSessionLabel": "{kind} · {user}",
+  "@winSessionLabel": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      },
+      "user": {
+        "type": "String"
+      }
+    }
+  },
+  "winSessionDisconnectedShort": "disconnected",
+  "winSessionPickerTitle": "Choose a Windows session",
+  "winSessionPickerSwitchTitle": "Switch Windows session",
+  "winSessionPickerIntro": "{name} has more than one Windows session. Choose the one you want to see and control.",
+  "@winSessionPickerIntro": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "winSessionPickerSwitchIntro": "Choose another Windows session on {name}. The picture, keyboard, files and clipboard then belong to that session.",
+  "@winSessionPickerSwitchIntro": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "winSessionStatusActive": "Active",
+  "winSessionStatusDisconnected": "Disconnected",
+  "winSessionLoggedOn": "Signed in {time}",
+  "@winSessionLoggedOn": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "winSessionNobody": "Nobody is signed in",
+  "winSessionDisconnectedWhy": "Disconnected, so there is no picture. It can be chosen again once the person reconnects.",
+  "winSessionCurrent": "Current",
+  "winSessionErrDisconnected": "That session just disconnected.",
+  "winSessionErrStale": "The list has changed. Choose again.",
+  "winSessionErrRejected": "The other side did not allow switching to that session.",
+  "winSessionErrBusy": "A switch is already in progress. Try again in a moment.",
+  "winSessionErrUnavailable": "That session cannot be used right now.",
+  "winSessionErrOther": "Switching did not work.",
+  "winSessionMenuEntry": "Switch Windows session",
+  "winSessionMenuEntryHint": "Choose another sign-in on the other computer.",
+  "winSessionNoticeDisconnected": "The other side's remote desktop disconnected. The picture is paused.",
+  "winSessionNoticeDisconnectedHint": "It carries on by itself when they reconnect.",
+  "winSessionNoticePreparing": "Getting that session's desktop ready…",
+  "sessionEndedWindowsSession": "The Windows session you chose has ended.",
+  "sessionEndedWindowsSessionHint": "The person signed out there, or the session was replaced by another sign-in. Connect again to choose a session.",
+  "winSessionWhyVoiceRdp": "Voice calls do not work in a Remote Desktop session. Switch to the console session to use them.",
+  "winSessionWhyVoiceLogin": "The console is at the sign-in screen. Voice calls work once somebody has signed in.",
+  "settingsTitle": "Settings",
+  "settingsSectionServer": "Server",
+  "settingsSectionAppearance": "Appearance",
+  "settingsSectionConnection": "Connection defaults",
+  "settingsSectionAbout": "About",
+  "settingsServerAddress": "Server address",
+  "settingsServerNotConfigured": "Not configured",
+  "settingsServerChange": "Change server…",
+  "settingsServerSetUp": "Set up server…",
+  "settingsServerChangeTitle": "Change server",
+  "settingsServerChanged": "Server updated",
+  "settingsServerNote": "The address is the only thing to configure; everything else is discovered from it.",
+  "settingsServerOnline": "Online",
+  "settingsServerConnecting": "Connecting…",
+  "settingsServerOffline": "Offline",
+  "settingsServerError": "Connection problem",
+  "settingsTheme": "Theme",
+  "settingsThemeHint": "Follow the system setting or keep a fixed look.",
+  "settingsThemeSystem": "System",
+  "settingsThemeLight": "Light",
+  "settingsThemeDark": "Dark",
+  "settingsLanguage": "Language",
+  "settingsLanguageHint": "Applies immediately.",
+  "settingsLanguageSystem": "System",
+  "settingsLanguageZh": "中文",
+  "settingsLanguageEn": "English",
+  "settingsQuality": "Default quality",
+  "settingsQualityAuto": "Auto",
+  "settingsQualitySpeed": "Speed",
+  "settingsQualityBalanced": "Balanced",
+  "settingsQualityQuality": "Quality",
+  "settingsKeyboard": "Keyboard mode",
+  "settingsKeyboardHint": "Mapped sends the physical keys; translate sends the characters you type.",
+  "settingsKeyboardMapped": "Mapped",
+  "settingsKeyboardTranslate": "Translate",
+  "settingsOtpLength": "One-time password length",
+  "settingsOtpLengthHint": "Applies to newly generated passwords.",
+  "settingsFixedPassword": "Fixed password",
+  "settingsFixedPasswordHint": "Stays valid until you change or clear it.",
+  "settingsFixedPasswordIsSet": "Set",
+  "settingsFixedPasswordNotSet": "Not set",
+  "settingsFixedPasswordClearAction": "Clear",
+  "settingsFixedPasswordClearTitle": "Clear the fixed password?",
+  "settingsFixedPasswordClearBody": "The old password stops working. Connections that are already open are not affected.",
+  "settingsFixedPasswordCleared": "Fixed password cleared",
+  "settingsFixedPasswordSaved": "Fixed password saved",
+  "settingsFixedPasswordDialogTitle": "Fixed password",
+  "settingsFixedPasswordNew": "New password",
+  "settingsFixedPasswordConfirm": "Confirm password",
+  "settingsFixedPasswordTooShort": "Use at least {min} characters",
+  "@settingsFixedPasswordTooShort": {
+    "placeholders": {
+      "min": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsFixedPasswordMismatch": "The passwords do not match",
+  "settingsFixedPasswordRequirement": "At least {min} characters. The current password is never shown.",
+  "@settingsFixedPasswordRequirement": {
+    "placeholders": {
+      "min": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsFixedPasswordRemove": "Remove fixed password",
+  "settingsFixedPasswordKeep": "Keep it",
+  "settingsAboutProduct": "Product",
+  "settingsAboutVersion": "Version",
+  "settingsAboutDeviceName": "Device name",
+  "settingsAboutDeviceId": "Device ID",
+  "settingsAboutNotRegistered": "Not registered",
+  "settingsAboutPlatform": "System",
+  "settingsAboutFingerprint": "Device fingerprint",
+  "settingsAboutFingerprintHint": "Others can compare it to be sure they reach this device.",
+  "settingsAboutDescription": "Remote desktop for your own devices and your team.",
+  "settingsQualityHint": "Used by new sessions; you can change it during a session.",
+  "settingsSectionTouch": "Touch control",
+  "settingsTouchMode": "Default touch mode",
+  "settingsPointerSpeed": "Cursor speed",
+  "settingsPointerSpeedHint": "How far the cursor travels for a finger movement in touchpad mode.",
+  "settingsPointerSpeedValue": "{value}×",
+  "@settingsPointerSpeedValue": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsPointerSpeedReset": "Reset",
+  "settingsNaturalScroll": "Natural scrolling",
+  "settingsNaturalScrollHint": "In direct tap mode, scrolling with two fingers moves the content with them, like on a phone. Turn it off for the classic mouse-wheel direction.",
+  "settingsHaptics": "Vibration feedback",
+  "settingsHapticsHint": "A short vibration on a long press and a right click.",
+  "settingsQualityCustom": "Custom",
+  "settingsSectionHost": "Share this phone",
+  "settingsExperimental": "Experimental",
+  "settingsHostEntry": "Let others control this phone",
+  "settingsHostEntryHint": "Permissions, connection code and status.",
+  "settingsAboutLicenses": "Open-source licences",
+  "settingsLockTitle": "Settings lock",
+  "settingsLockHint": "A PIN is asked for before the server, proxy, connection rules and device name are changed. It stops someone who picks up your phone from changing them; it is not strong protection.",
+  "settingsLockStatusNone": "No PIN set",
+  "settingsLockStatusLocked": "Locked",
+  "settingsLockStatusUnlocked": "Unlocked",
+  "settingsLockStatusUnlockedLeft": "Unlocked, {time} left",
+  "@settingsLockStatusUnlockedLeft": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsLockSet": "Set a PIN…",
+  "settingsLockChange": "Change PIN…",
+  "settingsLockRemove": "Remove PIN…",
+  "settingsLockNow": "Lock now",
+  "settingsLockUnlock": "Unlock",
+  "settingsLockBannerTitle": "Settings are locked",
+  "settingsLockBannerBody": "Enter the PIN to change protected settings.",
+  "settingsLockedBadge": "Locked",
+  "settingsLockUnlockTitle": "Enter the PIN",
+  "settingsLockUnlockBody": "Protected settings stay open for 5 minutes after you unlock.",
+  "settingsLockPinLabel": "PIN",
+  "settingsLockPinHelp": "4 to 12 digits",
+  "settingsLockWrong": "That PIN is not right.",
+  "settingsLockRateLimited": "Too many wrong attempts. Try again in about a minute.",
+  "settingsLockUnlockedToast": "Settings unlocked",
+  "settingsLockLockedToast": "Settings locked",
+  "settingsLockSetTitle": "Set a PIN",
+  "settingsLockChangeTitle": "Change the PIN",
+  "settingsLockNewPin": "New PIN",
+  "settingsLockConfirmPin": "Enter it again",
+  "settingsLockPinInvalid": "Use 4 to 12 digits.",
+  "settingsLockPinMismatch": "The two PINs do not match.",
+  "settingsLockPinSaved": "PIN saved",
+  "settingsLockPinRemoved": "PIN removed",
+  "settingsLockRemoveTitle": "Remove the PIN?",
+  "settingsLockRemoveBody": "Anyone who can open the app will be able to change these settings.",
+  "settingsLockRemoveAction": "Remove PIN",
+  "settingsErrLocked": "The settings are locked. Enter the PIN first.",
+  "settingsErrManaged": "Your administrator controls this setting.",
+  "settingsErrInvalid": "That value is not valid. Check it and try again.",
+  "settingsErrNetwork": "The server cannot be reached right now.",
+  "settingsErrOffline": "Not connected to the server.",
+  "settingsErrGeneric": "That did not work. Please try again.",
+  "settingsAcceptTitle": "Accepting connections",
+  "settingsAcceptFixedTitle": "Fixed password connects directly; one-time passwords need confirmation",
+  "settingsAcceptFixedHint": "A connection that uses the fixed password goes straight in, which suits unattended access. Anyone using a one-time password, or no password, needs you to tap Allow on this phone.",
+  "settingsAcceptRecommended": "Recommended",
+  "settingsAcceptPasswordTitle": "Connect directly when the password is correct",
+  "settingsAcceptPasswordHint": "Neither the fixed nor the one-time password needs a confirmation. Use this only if one-time passwords go to people you trust.",
+  "settingsAcceptAlwaysTitle": "Always ask me to confirm",
+  "settingsAcceptAlwaysHint": "Every connection needs a tap on this phone, even with the right password.",
+  "settingsAcceptManaged": "Required by your administrator",
+  "settingsHostSecTitle": "Host security",
+  "settingsManagedBadge": "Set by your administrator",
+  "settingsIdleTitle": "Disconnect when idle",
+  "settingsIdleOff": "Off",
+  "settingsIdleMinutes": "{minutes} min",
+  "@settingsIdleMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsIdleHint": "End a session when the other side sends no input, clipboard, files or chat for this long. Only watching the screen counts as idle.",
+  "settingsIdleField": "Minutes (0 turns it off)",
+  "settingsIdleInvalid": "Enter a whole number from 0 to 1440.",
+  "settingsIdleServer": "Server policy: {value}",
+  "@settingsIdleServer": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsIdleEffective": "In effect: {value}",
+  "@settingsIdleEffective": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsIdleEffectiveNote": "When both are set, the shorter time applies.",
+  "settingsIdleNone": "none",
+  "settingsAllowTitle": "IP allowlist",
+  "settingsAllowOff": "No limit",
+  "settingsAllowCount": "{count, plural, =1{1 entry} other{{count} entries}}",
+  "@settingsAllowCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsAllowHint": "Only controllers whose address is on the list can connect. Leave it empty for no limit.",
+  "settingsAllowWarnTitle": "Check this before you turn it on",
+  "settingsAllowWarn": "Through a server behind a reverse proxy the real source address may be unavailable, and then every connection is refused.",
+  "settingsAllowField": "IP address or range",
+  "settingsAllowAdd": "Add",
+  "settingsAllowInvalid": "Not a valid IP address or range, for example 192.0.2.10 or 192.0.2.0/24.",
+  "settingsAllowDuplicate": "Already on the list.",
+  "settingsAllowFull": "The list is full (256 entries).",
+  "settingsAllowEmpty": "The list is empty, so connections from any address are accepted.",
+  "settingsAllowRemove": "Remove {entry}",
+  "@settingsAllowRemove": {
+    "placeholders": {
+      "entry": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsAllowOnly": "Only these addresses can connect:",
+  "settingsProxyTitle": "Network proxy",
+  "settingsProxyOff": "Off",
+  "settingsProxyKindNone": "Off",
+  "settingsProxyKindSocks": "SOCKS5",
+  "settingsProxyKindHttp": "HTTP",
+  "settingsProxyNote": "When on, connections go only through the server relay, never directly, so speed depends on the server.",
+  "settingsProxyHost": "Proxy address",
+  "settingsProxyPort": "Port",
+  "settingsProxyUser": "Username (optional)",
+  "settingsProxyPassword": "Password",
+  "settingsProxyHostRequired": "Enter the proxy address.",
+  "settingsProxyHostInvalid": "That address does not look right.",
+  "settingsProxyPortInvalid": "Use a port from 1 to 65535.",
+  "settingsProxyLoginInvalid": "Login not accepted: a password needs a username, an HTTP username cannot contain a colon, and a SOCKS5 login needs both parts.",
+  "settingsProxySaved": "Proxy saved",
+  "settingsProxySavedNetwork": "Proxy saved, but the server cannot be reached through it yet. Check the address, port and login.",
+  "settingsProxyInvalidArg": "The proxy settings are not valid. Check them and try again.",
+  "settingsScale": "Default view of a session",
+  "settingsScaleFit": "Fit",
+  "settingsScaleOriginal": "Original",
+  "settingsScaleStretch": "Stretch",
+  "settingsScaleHint": "Fit keeps the proportions, Original shows real pixels, Stretch fills the screen. Applies to sessions you open from now on; you can still change it during a session.",
+  "settingsShowCursor": "Show cursor",
+  "settingsShowCursorHint": "Draw the cursor on the picture.",
+  "settingsSwapButtons": "Swap left and right mouse buttons",
+  "settingsSwapButtonsHint": "Left-button actions are sent as right-button actions and the other way round.",
+  "settingsDeviceNameEdit": "Rename device",
+  "settingsDeviceNameSheetTitle": "Rename this device",
+  "settingsDeviceNameHint": "Other people see this name in their lists. It does not change the device ID.",
+  "settingsDeviceNameInvalid": "The name cannot be empty and can be at most 128 bytes (about 40 Chinese characters).",
+  "settingsDeviceNameSaved": "Device name changed",
+  "settingsThisPhone": "This phone",
+  "inkClearedAll": "{name} cleared all ink",
+  "@inkClearedAll": {
+    "description": "Note shown when somebody else wipes all annotations from the computer.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceGroupActive": "Voice in progress",
+  "voiceGroupCount": "{count, plural, =1{1 person} other{{count} people}}",
+  "@voiceGroupCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "voiceGroupJoinHint": "{count, plural, =1{1 person is} other{{count} people are}} in the voice call. Tap to join",
+  "@voiceGroupJoinHint": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "voiceGroupJoin": "Join voice",
+  "voiceGroupLeave": "Leave voice",
+  "voiceGroupPanelActive": "Voice call in progress, {count, plural, =1{1 person} other{{count} people}}",
+  "@voiceGroupPanelActive": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "voiceGroupPanelMine": "You are in the voice call, {count, plural, =1{1 person} other{{count} people}}",
+  "@voiceGroupPanelMine": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "voiceGroupPanelJoining": "Joining the voice call…",
+  "voiceGroupLocalOut": "This computer has not joined the voice call",
+  "voiceGroupTalking": "Talking",
+  "voiceGroupInCall": "In the call",
+  "voiceGroupMuted": "Muted",
+  "voiceGroupMutedByHost": "This computer muted your microphone",
+  "voiceGroupUnmute": "Unmute",
+  "voiceGroupMute": "Mute",
+  "wsEntryTitle": "Window workspace",
+  "@wsEntryTitle": {
+    "description": "Options row and picker tile that start the mode in which the phone shows one window of the other computer at a time"
+  },
+  "wsEntryHint": "One window at a time, resized for your phone",
+  "wsExitTitle": "Leave window workspace",
+  "wsExitHint": "Back to the whole screen",
+  "wsModeLocked": "The window workspace always uses touchpad gestures",
+  "wsEnterFailed": "Couldn’t start the window workspace. Try again.",
+  "wsToolbarWindows": "Apps and windows",
+  "wsBarPick": "Choose a window",
+  "wsBarOriginal": "Shown at original size",
+  "wsBarSwitch": "Switch window. Now showing {title}",
+  "@wsBarSwitch": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "wsBarShot": "Screenshot",
+  "wsBarLeave": "Leave workspace",
+  "wsTargetGone": "That window was closed. Choose another one.",
+  "wsResizeFailed": "Can’t resize this window, so it’s shown at its original size.",
+  "wsResizeNoInput": "No keyboard and mouse permission, so the window can’t be resized and is shown at its original size.",
+  "wsFocusFailed": "Couldn’t bring the window to the front on the computer, but you can still see it.",
+  "wsSwitcherTitle": "Apps and windows",
+  "@wsSwitcherTitle": {
+    "description": "Title of the native page that lists the running apps with their windows and every app that can be opened"
+  },
+  "wsSearchHint": "Search windows and apps",
+  "wsSearchClear": "Clear search",
+  "wsTabRunning": "Running",
+  "wsTabAll": "All apps",
+  "wsSectionWindows": "Windows",
+  "wsSectionApps": "Apps",
+  "wsWindowCount": "{count, plural, =1{1 window} other{{count} windows}}",
+  "@wsWindowCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "wsNoWindows": "No open windows",
+  "wsMinimized": "Minimized",
+  "wsCurrent": "Current",
+  "wsRunningTag": "Running",
+  "wsUntitled": "Untitled window",
+  "wsOtherApp": "Other",
+  "wsEmptyRunningTitle": "No apps are running",
+  "wsEmptyRunningHint": "Open one from All apps.",
+  "wsEmptyAllTitle": "No apps to open",
+  "wsEmptyAllHint": "The computer didn’t list any apps.",
+  "wsEmptySearchTitle": "Nothing matches “{query}”",
+  "@wsEmptySearchTitle": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "wsEmptySearchHint": "Try the name, its pinyin or the first letters of the pinyin.",
+  "wsLoadFailedTitle": "Couldn’t load the apps and windows",
+  "wsLoadFailedStale": "Couldn’t refresh. Showing the last list.",
+  "wsViewOnlyNote": "Keyboard and mouse aren’t allowed right now. You can switch windows, but not open, create, close or quit.",
+  "wsActionOpen": "Open {name}",
+  "@wsActionOpen": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "wsActionNewWindow": "New window",
+  "wsActionNewWindowHint": "Not every app supports this",
+  "wsActionCloseWindow": "Close window",
+  "wsActionQuitApp": "Quit {app}",
+  "@wsActionQuitApp": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "wsActionMore": "More for {name}",
+  "@wsActionMore": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "wsQuitTitle": "Quit {app}?",
+  "@wsQuitTitle": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "wsQuitBody": "The app may ask whether to save changes. You’ll need to answer on the screen.",
+  "wsQuitConfirm": "Quit app",
+  "wsFailUnsupported": "The computer doesn’t support this.",
+  "wsFailNewWindow": "This app doesn’t support new windows. Not every app does.",
+  "wsFailPermission": "Not allowed: the computer hasn’t granted keyboard and mouse.",
+  "wsFailWindowGone": "That window no longer exists.",
+  "wsFailAppGone": "That app can’t be found any more.",
+  "wsFailSystem": "The computer’s system refused this. You may need to allow it on the computer first.",
+  "wsFailInvalid": "The request wasn’t accepted. Refresh the list and try again.",
+  "wsFailBusy": "The computer is busy. Try again in a moment.",
+  "wsFailConfirm": "This needs your confirmation first.",
+  "wsFailUnavailable": "The workspace isn’t available right now. Check the connection.",
+  "wsFailTimeout": "The computer didn’t answer in time. Try again.",
+  "wsFailClipboard": "The computer hasn’t allowed writing to its clipboard.",
+  "wsFailZoom": "This app can’t be zoomed from here.",
+  "wsShotTitle": "Screenshot",
+  "wsShotToPhone": "Save to Photos",
+  "wsShotToPhoneHint": "A full-size PNG of this window",
+  "wsShotToClipboard": "Put on the computer’s clipboard",
+  "wsShotToClipboardHint": "Paste it into any app on the computer",
+  "wsShotWorking": "Taking a screenshot…",
+  "wsShotSaved": "Saved to Photos",
+  "wsShotCopied": "Put on the computer’s clipboard",
+  "wsShotNoWindow": "Choose a window first.",
+  "wsShotFailed": "Couldn’t take the screenshot.",
+  "wsShotSaveFailed": "Couldn’t save the screenshot.",
+  "wsShotNoSpace": "Not enough storage on this phone.",
+  "wsShotDeniedTitle": "Can’t save to Photos",
+  "wsShotDeniedIos": "KubeDesk isn’t allowed to add photos. Open Settings, choose KubeDesk, then Photos, allow adding photos, and try again.",
+  "wsShotDeniedAndroid": "KubeDesk isn’t allowed to save to your gallery. Open Settings, choose Apps, then KubeDesk, then Permissions, allow access to photos or storage, and try again.",
+  "wsZoomIn": "Bigger text",
+  "@wsZoomIn": {
+    "description": "Button on the window picture that zooms the app in the window one step (terminals and editors)"
+  },
+  "wsZoomOut": "Smaller text",
+  "@wsZoomOut": {
+    "description": "Button that zooms the app in the window out one step"
+  },
+  "wsZoomLevel": "Zoom level {level}",
+  "@wsZoomLevel": {
+    "description": "Spoken name of the number between the zoom buttons; the level reads like +2, −1 or 0",
+    "placeholders": {
+      "level": {
+        "type": "String"
+      }
+    }
+  },
+  "wsZoomRestore": "Restore original size",
+  "@wsZoomRestore": {
+    "description": "Menu item of the zoom control: undo every zoom step of this app"
+  },
+  "wsVirtualFallback": "This computer’s virtual display isn’t available, so windows are resized directly instead.",
+  "@wsVirtualFallback": {
+    "description": "Said once per session when the other computer could not use its virtual display for the workspace and fell back to resizing the window itself"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "collabActionCancelRequest": {"en": "Cancel request", "zh": "取消请求"},
+  "collabActionCancelRequestFor": {
+    "en": "Cancel the request for control from {name}",
+    "zh": "取消向 {name} 请求控制",
+    "placeholders": {"name": "String"}
+  }
+}

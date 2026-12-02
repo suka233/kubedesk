@@ -1,0 +1,1163 @@
+use std::{
+    collections::{HashMap, hash_map::RandomState},
+    hash::{BuildHasher, Hasher},
+    sync::{Arc, LazyLock, Mutex},
+    time::Duration,
+};
+
+use futures::StreamExt;
+use kd_crypto::{DeviceIdentity, PublicIdentity};
+use kd_proto::v1::{
+    AddressCandidate, ConnectErrorCode, ConnectPlan, ConnectRequest, DeviceClaim, Heartbeat,
+    IncomingConnection, PeerRole, Platform, PolicyUpdate, Register, RegisterStatus, RelayBind,
+    SessionReport, TerminateSession, rendezvous_message::Payload,
+};
+use kd_transport::{
+    Connector, Link, Target, TransportKind,
+    proxy::ProxyConfig,
+    quic::{QuicEndpoint, QuicOptions},
+    websocket::WebSocketConnector,
+};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{Notify, broadcast, mpsc, oneshot, watch},
+    task::JoinHandle,
+    time::{Instant, MissedTickBehavior},
+};
+
+use crate::{Error, Result, ServerInfo, local_candidates, wire::Channel};
+
+const QUIC_LEAD: Duration = Duration::from_millis(300);
+const WEBSOCKET_PREFERENCE_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+type QuicDestination = (String, [u8; 32]);
+
+/// Exponential reconnect delay with independent jitter on each wait.
+pub struct ReconnectBackoff(Duration);
+
+impl Default for ReconnectBackoff {
+    fn default() -> Self {
+        Self(Duration::from_secs(1))
+    }
+}
+
+impl ReconnectBackoff {
+    /// Schedules the next wait. An approval wait starts at the capped interval.
+    pub fn next_attempt(&mut self, pending_approval: bool) -> Instant {
+        let base = if pending_approval {
+            MAX_RECONNECT_DELAY
+        } else {
+            self.0
+        };
+        self.0 = (base * 2).min(MAX_RECONNECT_DELAY);
+        // Use process-randomized hash seeds for scheduling jitter.
+        let sample = RandomState::new().build_hasher().finish() as f64 / u64::MAX as f64;
+        Instant::now() + base.mul_f64(0.8 + 0.4 * sample)
+    }
+}
+
+/// Wakes a waiting reconnect attempt without queuing work for later.
+#[derive(Default)]
+pub struct ReconnectTrigger {
+    manual: Notify,
+    network: Notify,
+}
+
+impl ReconnectTrigger {
+    /// Requests an attempt during backoff or after automatic retries have stopped.
+    pub fn reconnect_now(&self) {
+        self.manual.notify_waiters();
+    }
+
+    /// Shortens an automatic retry's wait after a change of local addresses.
+    pub fn network_changed(&self) {
+        self.network.notify_waiters();
+    }
+
+    /// Arms the wakeups before publishing the wait state.
+    pub async fn wait(&self, retry_at: Option<Instant>, publish: impl FnOnce()) {
+        let manual = self.manual.notified();
+        let network = self.network.notified();
+        publish();
+        if let Some(retry_at) = retry_at {
+            tokio::select! {
+                _ = tokio::time::sleep_until(retry_at) => {},
+                _ = manual => {},
+                _ = network => {},
+            }
+        } else {
+            manual.await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct WebSocketPreferences {
+    expires_at: HashMap<QuicDestination, Instant>,
+    generation: u64,
+}
+
+static WEBSOCKET_PREFERENCES: LazyLock<Mutex<WebSocketPreferences>> = LazyLock::new(Mutex::default);
+
+/// Clears the cached WebSocket preferences for future control and relay dials.
+pub fn clear_websocket_preferences() {
+    let mut preferences = WEBSOCKET_PREFERENCES
+        .lock()
+        .expect("transport preference poisoned");
+    preferences.expires_at.clear();
+    preferences.generation += 1;
+}
+
+/// Reusable UDP endpoint and WebSocket fallback policy.
+#[derive(Clone)]
+pub struct Transports {
+    pub quic: Option<QuicEndpoint>,
+    pub websocket: bool,
+    pub quic_timeout: Duration,
+    pub websocket_timeout: Duration,
+}
+
+impl Transports {
+    /// Creates one dual-stack endpoint for control, relay, and later direct links.
+    pub fn new(identity: &DeviceIdentity) -> Result<Self> {
+        let endpoint = QuicEndpoint::bind(
+            "[::]:0".parse().expect("literal socket address"),
+            *identity.to_seed(),
+            QuicOptions::default(),
+        )?;
+        Ok(Self {
+            quic: Some(endpoint),
+            websocket: true,
+            quic_timeout: Duration::from_secs(3),
+            websocket_timeout: Duration::from_secs(10),
+        })
+    }
+
+    /// Uses only a system-trusted WebSocket connection.
+    pub fn websocket_only() -> Self {
+        Self {
+            quic: None,
+            websocket: true,
+            quic_timeout: Duration::from_secs(3),
+            websocket_timeout: Duration::from_secs(10),
+        }
+    }
+
+    fn candidates(&self) -> Result<Vec<AddressCandidate>> {
+        self.quic
+            .as_ref()
+            .map(local_candidates)
+            .transpose()
+            .map(|v| v.unwrap_or_default())
+    }
+}
+
+/// The latest successful registration, retained across reconnects.
+#[derive(Clone, Debug)]
+pub struct Registration {
+    pub id: String,
+    pub observed_candidate: Option<AddressCandidate>,
+    /// Registered as an outgoing controller only.
+    pub controller_only: bool,
+}
+
+/// Asynchronous control events. Subscribe before registering to receive invitations.
+#[derive(Clone, Debug)]
+pub enum Event {
+    IncomingConnection(IncomingConnection),
+    PolicyUpdate(PolicyUpdate),
+    TerminateSession(TerminateSession),
+    Disconnected,
+    Reconnected,
+}
+
+/// Current availability of the authenticated control channel.
+#[derive(Clone, Debug)]
+pub enum ControlStatus {
+    Connected(TransportKind),
+    Connecting { retry_at: Option<Instant> },
+    Error(Arc<Error>),
+}
+
+enum Response {
+    Registered(String),
+    Plan(ConnectPlan),
+    Acknowledged,
+}
+
+struct Command {
+    payload: Payload,
+    reply: oneshot::Sender<Result<Response>>,
+}
+
+struct Pending {
+    command: Command,
+    deadline: Instant,
+}
+
+/// An encrypted control connection with heartbeats and exponential reconnects.
+pub struct ControlConnection {
+    policy: watch::Sender<Option<PolicyUpdate>>,
+    policy_task: JoinHandle<()>,
+    commands: mpsc::Sender<Command>,
+    events: broadcast::Sender<Event>,
+    registration: watch::Receiver<Option<Registration>>,
+    status: watch::Receiver<ControlStatus>,
+    reconnect: Arc<ReconnectTrigger>,
+    task: JoinHandle<()>,
+    info: watch::Receiver<ServerInfo>,
+    identity: Arc<DeviceIdentity>,
+    transports: Transports,
+    proxy: Option<ProxyConfig>,
+}
+
+impl ControlConnection {
+    /// Connects using a verified discovery key, trying QUIC before WebSocket.
+    pub async fn connect(
+        info: ServerInfo,
+        identity: Arc<DeviceIdentity>,
+        transports: Transports,
+    ) -> Result<Self> {
+        Self::connect_using(info, identity, transports, None).await
+    }
+
+    /// Connects and reconnects exclusively over WebSocket through the configured proxy.
+    pub async fn connect_with_proxy(
+        info: ServerInfo,
+        identity: Arc<DeviceIdentity>,
+        proxy: ProxyConfig,
+    ) -> Result<Self> {
+        Self::connect_using(info, identity, Transports::websocket_only(), Some(proxy)).await
+    }
+
+    async fn connect_using(
+        info: ServerInfo,
+        identity: Arc<DeviceIdentity>,
+        transports: Transports,
+        proxy: Option<ProxyConfig>,
+    ) -> Result<Self> {
+        let channel = establish(&info, &identity, &transports, proxy.as_ref(), false).await?;
+        let (commands, receiver) = mpsc::channel(32);
+        let (events, mut observed) = broadcast::channel(64);
+        let policy = watch::channel(None).0;
+        let updates = policy.clone();
+        let policy_task = tokio::spawn(async move {
+            loop {
+                match observed.recv().await {
+                    Ok(Event::PolicyUpdate(value)) => {
+                        updates.send_replace(Some(value));
+                    }
+                    Ok(Event::Disconnected) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        updates.send_replace(None);
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                    _ => {}
+                }
+            }
+        });
+        let (registration_tx, registration) = watch::channel(None);
+        let (status_tx, status) =
+            watch::channel(ControlStatus::Connected(channel.link.metrics().kind));
+        let (info_tx, info) = watch::channel(info);
+        let reconnect = Arc::new(ReconnectTrigger::default());
+        let task = tokio::spawn(actor(
+            channel,
+            info_tx,
+            identity.clone(),
+            transports.clone(),
+            proxy.clone(),
+            receiver,
+            events.clone(),
+            registration_tx,
+            status_tx,
+            reconnect.clone(),
+        ));
+        Ok(Self {
+            policy,
+            policy_task,
+            commands,
+            events,
+            registration,
+            status,
+            reconnect,
+            task,
+            info,
+            identity,
+            transports,
+            proxy,
+        })
+    }
+
+    /// Subscribes to invitations and connection lifetime events.
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+    /// Waits for the current registration's policy, including updates received before a
+    /// subscriber attached. Hosting must resolve it before authorizing media.
+    pub async fn policy(&self) -> Result<PolicyUpdate> {
+        let mut updates = self.policy.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(policy) = updates.borrow_and_update().clone() {
+                    return Ok(policy);
+                }
+                updates.changed().await.map_err(|_| Error::Disconnected)?;
+            }
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+    }
+
+    /// Returns the latest normalized ID and observed UDP candidate.
+    pub fn registration(&self) -> Option<Registration> {
+        self.registration.borrow().clone()
+    }
+
+    /// Returns the active transport, or `None` during reconnection.
+    pub fn transport_kind(&self) -> Option<TransportKind> {
+        match *self.status.borrow() {
+            ControlStatus::Connected(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
+    /// Watches reconnect deadlines, attempts, and permanent failures.
+    pub fn status(&self) -> watch::Receiver<ControlStatus> {
+        self.status.clone()
+    }
+
+    /// Requests a reconnect if the connection is waiting for another attempt.
+    pub fn reconnect_now(&self) {
+        self.reconnect.reconnect_now();
+    }
+
+    /// Wakes an automatic retry after a local network change.
+    pub fn network_changed(&self) {
+        self.reconnect.network_changed();
+    }
+
+    /// Closes control and stops automatic registration restoration.
+    pub fn disconnect(&self) {
+        self.task.abort();
+        self.policy_task.abort();
+    }
+
+    /// Registers an optional ID; interface candidates are added automatically.
+    pub async fn register(
+        &self,
+        id: Option<String>,
+        name: impl Into<String>,
+        platform: Platform,
+        candidates: Vec<AddressCandidate>,
+    ) -> Result<String> {
+        self.register_with_role(id, name.into(), platform, candidates, false)
+            .await
+    }
+
+    /// Registers an outgoing controller without listing it as a reachable device.
+    pub async fn register_controller(
+        &self,
+        id: Option<String>,
+        name: impl Into<String>,
+        platform: Platform,
+        candidates: Vec<AddressCandidate>,
+    ) -> Result<String> {
+        if !self.info.borrow().controller_only {
+            return Err(Error::Protocol(
+                "server does not support controller-only registration",
+            ));
+        }
+        self.register_with_role(id, name.into(), platform, candidates, true)
+            .await
+    }
+
+    async fn register_with_role(
+        &self,
+        id: Option<String>,
+        name: String,
+        platform: Platform,
+        mut candidates: Vec<AddressCandidate>,
+        controller_only: bool,
+    ) -> Result<String> {
+        if !controller_only {
+            self.policy.send_replace(None);
+        }
+        if self.proxy.is_some() {
+            candidates.clear();
+        } else {
+            merge_candidates(&mut candidates, self.transports.candidates()?);
+        }
+        let payload = Payload::Register(Register {
+            id: id.unwrap_or_default(),
+            ed25519_public_key: self.identity.public_identity().to_bytes().to_vec(),
+            device_name: name,
+            platform: platform as i32,
+            local_candidates: candidates,
+            capabilities: None,
+            nat_hint: 0,
+            os_version: String::new(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            controller_only,
+        });
+        match self.request(payload).await? {
+            Response::Registered(id) => Ok(id),
+            _ => Err(Error::Protocol("unexpected registration response")),
+        }
+    }
+
+    /// Requests a plan. An unregistered controller is automatically registered.
+    /// Calls are serialized because the protocol has no request correlation IDs.
+    pub async fn connect_request(
+        &self,
+        target_id: impl Into<String>,
+        candidates: Vec<AddressCandidate>,
+    ) -> Result<ConnectPlan> {
+        self.connect_request_with_code(target_id, candidates, String::new())
+            .await
+    }
+
+    /// Requests a plan with an optional one-use server authorization code.
+    pub async fn connect_request_with_code(
+        &self,
+        target_id: impl Into<String>,
+        mut candidates: Vec<AddressCandidate>,
+        connect_code: String,
+    ) -> Result<ConnectPlan> {
+        if self.registration().is_none() {
+            self.register(None, "Controller", Platform::Unspecified, Vec::new())
+                .await?;
+        }
+        if self.proxy.is_some() {
+            candidates.clear();
+        } else {
+            merge_candidates(&mut candidates, self.transports.candidates()?);
+            if let Some(observed) = self.registration().and_then(|v| v.observed_candidate) {
+                merge_candidates(&mut candidates, vec![observed]);
+            }
+        }
+        match self
+            .request(Payload::ConnectRequest(ConnectRequest {
+                target_id: target_id.into(),
+                candidates,
+                connect_code,
+            }))
+            .await?
+        {
+            Response::Plan(plan) => Ok(plan),
+            _ => Err(Error::Protocol("unexpected plan response")),
+        }
+    }
+
+    /// Reports a controlled session's chosen path or cumulative final byte count.
+    pub async fn report_session(&self, report: SessionReport) -> Result<()> {
+        match self.request(Payload::SessionReport(report)).await? {
+            Response::Acknowledged => Ok(()),
+            _ => Err(Error::Protocol("unexpected report response")),
+        }
+    }
+
+    /// Sends a confirmation code for the HTTP device claim.
+    /// The server stores it for up to five minutes when the device has no owner.
+    pub async fn publish_claim_code(&self, code: String) -> Result<()> {
+        match self
+            .request(Payload::DeviceClaim(DeviceClaim { code }))
+            .await?
+        {
+            Response::Acknowledged => Ok(()),
+            _ => Err(Error::Protocol("unexpected claim response")),
+        }
+    }
+
+    /// Authenticates a new relay link with this connection's identity and transports.
+    pub async fn relay_bind(&self, token: &[u8], role: PeerRole) -> Result<Box<dyn Link>> {
+        let info = self.info.borrow().clone();
+        relay_bind_using(
+            &info,
+            token,
+            role,
+            &self.identity,
+            &self.transports,
+            self.proxy.as_ref(),
+        )
+        .await
+    }
+
+    async fn request(&self, payload: Payload) -> Result<Response> {
+        if self.transport_kind().is_none() {
+            return Err(Error::Disconnected);
+        }
+        let (reply, receive) = oneshot::channel();
+        self.commands
+            .send(Command { payload, reply })
+            .await
+            .map_err(|_| Error::Disconnected)?;
+        receive.await.map_err(|_| Error::Disconnected)?
+    }
+}
+
+impl Drop for ControlConnection {
+    fn drop(&mut self) {
+        self.disconnect();
+    }
+}
+
+pub(crate) fn merge_candidates(
+    into: &mut Vec<AddressCandidate>,
+    candidates: Vec<AddressCandidate>,
+) {
+    for candidate in candidates {
+        if !into.contains(&candidate) {
+            into.push(candidate);
+        }
+    }
+}
+
+async fn establish(
+    info: &ServerInfo,
+    identity: &DeviceIdentity,
+    transports: &Transports,
+    proxy: Option<&ProxyConfig>,
+    relay: bool,
+) -> Result<Channel> {
+    let started = Instant::now();
+    let pin = info.pinned_key()?;
+    let quic_address = if relay { &info.relay.quic } else { &info.quic };
+    let ws_address = if relay { &info.relay.ws } else { &info.ws };
+    let websocket = async {
+        let started = Instant::now();
+        let attempt = async {
+            let link = if let Some(proxy) = proxy {
+                WebSocketConnector
+                    .connect_via_proxy(ws_address, proxy)
+                    .await?
+            } else {
+                WebSocketConnector
+                    .connect(&Target::WebSocket(ws_address.clone()))
+                    .await?
+            };
+            Channel::connect(link, identity, pin).await
+        };
+        let result = tokio::time::timeout(transports.websocket_timeout, attempt)
+            .await
+            .unwrap_or_else(|_| {
+                if proxy.is_some() {
+                    Err(
+                        kd_transport::Error::from(kd_transport::proxy::Error::ConnectTimeout)
+                            .into(),
+                    )
+                } else {
+                    Err(Error::Timeout)
+                }
+            });
+        tracing::info!(
+            stage = "server_transport",
+            transport = "WebSocket",
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            success = result.is_ok(),
+            "server transport attempt finished"
+        );
+        result
+    };
+    let channel = match transports.quic.as_ref().filter(|_| proxy.is_none()) {
+        Some(endpoint) => {
+            if endpoint.public_key() != identity.public_identity().to_bytes() {
+                return Err(Error::Protocol("UDP endpoint and Noise identities differ"));
+            }
+            let quic = async {
+                let started = Instant::now();
+                let attempt = async {
+                    let mut last = std::io::Error::new(
+                        std::io::ErrorKind::AddrNotAvailable,
+                        "QUIC address resolved to no endpoints",
+                    )
+                    .into();
+                    for addr in tokio::net::lookup_host(quic_address).await? {
+                        match endpoint.connect(addr, pin.to_bytes()).await {
+                            Ok(link) => {
+                                return Channel::connect(Box::new(link), identity, pin).await;
+                            }
+                            Err(error) => last = error.into(),
+                        }
+                    }
+                    Err(last)
+                };
+                let result = tokio::time::timeout(transports.quic_timeout, attempt)
+                    .await
+                    .unwrap_or(Err(Error::Timeout));
+                tracing::info!(
+                    stage = "server_transport",
+                    transport = "QUIC",
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    success = result.is_ok(),
+                    "server transport attempt finished"
+                );
+                result
+            };
+            if transports.websocket {
+                let destination = (quic_address.clone(), pin.to_bytes());
+                race_transports(destination, quic, websocket).await?
+            } else {
+                quic.await?
+            }
+        }
+        None if transports.websocket => websocket.await?,
+        None => return Err(Error::Protocol("no transport enabled")),
+    };
+    if !relay {
+        tracing::debug!(
+            stage = "server_connected",
+            transport = match channel.link.metrics().kind {
+                TransportKind::Quic => "QUIC",
+                _ => "WebSocket",
+            },
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "server control connected"
+        );
+    }
+    Ok(channel)
+}
+
+async fn race_transports<T>(
+    destination: QuicDestination,
+    quic: impl Future<Output = Result<T>>,
+    websocket: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let (skip_quic, generation) = {
+        let mut preferences = WEBSOCKET_PREFERENCES
+            .lock()
+            .expect("transport preference poisoned");
+        let now = Instant::now();
+        preferences.expires_at.retain(|_, expiry| *expiry > now);
+        (
+            preferences.expires_at.contains_key(&destination),
+            preferences.generation,
+        )
+    };
+    if skip_quic {
+        return websocket.await;
+    }
+
+    let websocket = async {
+        let channel = websocket.await?;
+        let mut preferences = WEBSOCKET_PREFERENCES
+            .lock()
+            .expect("transport preference poisoned");
+        // A race started before a clear can finish using the old endpoint.
+        if preferences.generation == generation {
+            preferences
+                .expires_at
+                .insert(destination, Instant::now() + WEBSOCKET_PREFERENCE_TTL);
+        }
+        Ok(channel)
+    };
+    tokio::pin!(quic, websocket);
+    // Poll QUIC first. A definitive QUIC failure can start WebSocket immediately.
+    tokio::select! {
+        biased;
+        result = &mut quic => return match result {
+            Ok(channel) => Ok(channel),
+            Err(quic_error) => websocket.await.map_err(|error| prefer_transport_error(quic_error, error)),
+        },
+        _ = tokio::time::sleep(QUIC_LEAD) => {}
+    }
+    tokio::select! {
+        biased;
+        result = &mut quic => match result {
+            Ok(channel) => Ok(channel),
+            Err(quic_error) => websocket.await.map_err(|error| prefer_transport_error(quic_error, error)),
+        },
+        result = &mut websocket => match result {
+            Ok(channel) => Ok(channel),
+            Err(error) => quic.await.map_err(|quic_error| prefer_transport_error(quic_error, error)),
+        },
+    }
+}
+
+fn prefer_transport_error(quic: Error, websocket: Error) -> Error {
+    if quic.can_retry() { websocket } else { quic }
+}
+
+/// Opens an authenticated relay link. Identity and transports also support callers
+/// without a persistent control handle. Both participants must bind concurrently.
+pub async fn relay_bind(
+    info: &ServerInfo,
+    token: &[u8],
+    role: PeerRole,
+    identity: &DeviceIdentity,
+    transports: &Transports,
+) -> Result<Box<dyn Link>> {
+    relay_bind_using(info, token, role, identity, transports, None).await
+}
+
+async fn relay_bind_using(
+    info: &ServerInfo,
+    token: &[u8],
+    role: PeerRole,
+    identity: &DeviceIdentity,
+    transports: &Transports,
+    proxy: Option<&ProxyConfig>,
+) -> Result<Box<dyn Link>> {
+    if token.len() != 16 || !matches!(role, PeerRole::Controller | PeerRole::Device) {
+        return Err(Error::Protocol("invalid relay binding"));
+    }
+    let mut channel = establish(info, identity, transports, proxy, true).await?;
+    let result = tokio::time::timeout(Duration::from_secs(35), async {
+        channel
+            .send(Payload::RelayBind(RelayBind {
+                token: token.to_vec(),
+                role: role as i32,
+            }))
+            .await?;
+        if !matches!(
+            channel.receive().await?.payload,
+            Some(Payload::RelayBound(_))
+        ) {
+            return Err(Error::Protocol("expected relay acknowledgement"));
+        }
+        channel.writer.shutdown().await?;
+        if channel.reader.next().await.transpose()?.is_some() {
+            return Err(Error::Protocol("unexpected relay bootstrap data"));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| Error::Timeout)?;
+    if let Err(error) = result {
+        channel.link.close("relay binding failed");
+        return Err(error);
+    }
+    // This is the sole remaining owner; no bootstrap stream is forwarded.
+    Ok(Box::new(SharedLink(channel.link)))
+}
+
+struct SharedLink(Arc<dyn Link>);
+
+#[async_trait::async_trait]
+impl Link for SharedLink {
+    async fn open_stream(
+        &self,
+    ) -> kd_transport::Result<(kd_transport::BoxSendStream, kd_transport::BoxRecvStream)> {
+        self.0.open_stream().await
+    }
+    async fn accept_stream(
+        &self,
+    ) -> kd_transport::Result<(kd_transport::BoxSendStream, kd_transport::BoxRecvStream)> {
+        self.0.accept_stream().await
+    }
+    fn max_datagram_size(&self) -> Option<usize> {
+        self.0.max_datagram_size()
+    }
+    async fn send_datagram(&self, data: bytes::Bytes) -> kd_transport::Result<()> {
+        self.0.send_datagram(data).await
+    }
+    async fn recv_datagram(&self) -> kd_transport::Result<bytes::Bytes> {
+        self.0.recv_datagram().await
+    }
+    fn metrics(&self) -> kd_transport::LinkMetrics {
+        self.0.metrics()
+    }
+    fn close(&self, reason: &str) {
+        self.0.close(reason);
+    }
+    async fn closed(&self) {
+        self.0.closed().await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn actor(
+    mut channel: Channel,
+    info: watch::Sender<ServerInfo>,
+    identity: Arc<DeviceIdentity>,
+    transports: Transports,
+    proxy: Option<ProxyConfig>,
+    mut commands: mpsc::Receiver<Command>,
+    events: broadcast::Sender<Event>,
+    registration: watch::Sender<Option<Registration>>,
+    status: watch::Sender<ControlStatus>,
+    reconnect: Arc<ReconnectTrigger>,
+) {
+    let mut saved = None;
+    loop {
+        let mut error = match connected(
+            &mut channel,
+            &mut commands,
+            &events,
+            &registration,
+            &mut saved,
+        )
+        .await
+        {
+            Ok(()) => {
+                channel.link.close("control handle closed");
+                return;
+            }
+            Err(error) => error,
+        };
+        tracing::info!(%error, "server control disconnected");
+        channel.link.close("control reconnecting");
+        status.send_replace(ControlStatus::Connecting { retry_at: None });
+        let _ = events.send(Event::Disconnected);
+        let mut backoff = ReconnectBackoff::default();
+        let retry = async {
+            loop {
+                let retry_at = error.can_retry().then(|| {
+                    backoff.next_attempt(matches!(
+                        error,
+                        Error::ConnectRejected(ConnectErrorCode::PendingApproval)
+                    ))
+                });
+                reconnect
+                    .wait(retry_at, || {
+                        status.send_replace(if retry_at.is_some() {
+                            ControlStatus::Connecting { retry_at }
+                        } else {
+                            tracing::info!(%error, "automatic server reconnect stopped");
+                            ControlStatus::Error(Arc::new(error))
+                        });
+                    })
+                    .await;
+                status.send_replace(ControlStatus::Connecting { retry_at: None });
+                tracing::debug!("retrying server control connection");
+                let current = info.borrow().clone();
+                match establish(&current, &identity, &transports, proxy.as_ref(), false).await {
+                    Ok(mut next) => {
+                        match restore(&mut next, saved.as_ref(), &registration, &events).await {
+                            Ok(()) => break next,
+                            Err(cause) => {
+                                next.link.close("registration restore failed");
+                                error = cause;
+                            }
+                        }
+                    }
+                    Err(cause) => {
+                        error = cause;
+                        if error.can_retry() {
+                            match current.rediscover(proxy.as_ref()).await {
+                                Ok(Some(next)) => {
+                                    info.send_replace(next);
+                                }
+                                Err(cause) if !cause.can_retry() => error = cause,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                tracing::debug!(%error, "server control reconnect failed");
+            }
+        };
+        channel = tokio::select! {
+            channel = retry => channel,
+            () = reject_disconnected(&mut commands) => return,
+        };
+        let kind = channel.link.metrics().kind;
+        status.send_replace(ControlStatus::Connected(kind));
+        tracing::info!(transport = ?kind, "server control reconnected");
+        let _ = events.send(Event::Reconnected);
+    }
+}
+
+async fn reject_disconnected(commands: &mut mpsc::Receiver<Command>) {
+    while let Some(command) = commands.recv().await {
+        let _ = command.reply.send(Err(Error::Disconnected));
+    }
+}
+
+async fn restore(
+    channel: &mut Channel,
+    saved: Option<&Register>,
+    registration: &watch::Sender<Option<Registration>>,
+    events: &broadcast::Sender<Event>,
+) -> Result<()> {
+    let Some(saved) = saved else { return Ok(()) };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        channel.send(Payload::Register(saved.clone())).await?;
+        loop {
+            match channel.receive().await?.payload {
+                Some(Payload::RegisterResult(result)) => {
+                    let status = RegisterStatus::try_from(result.status)
+                        .map_err(|_| Error::Protocol("unknown registration status"))?;
+                    if status != RegisterStatus::Success {
+                        return Err(Error::RegistrationRejected(status));
+                    }
+                    validate_id(&result.id)?;
+                    if result.id != saved.id {
+                        return Err(Error::Protocol("restored ID differs from requested ID"));
+                    }
+                    if let Some(candidate) = &result.observed_candidate {
+                        validate_candidates(std::slice::from_ref(candidate))?;
+                    }
+                    registration.send_replace(Some(Registration {
+                        id: result.id,
+                        observed_candidate: result.observed_candidate,
+                        controller_only: saved.controller_only,
+                    }));
+                    return Ok(());
+                }
+                Some(Payload::IncomingConnection(incoming)) => {
+                    validate_invitation(&incoming)?;
+                    let _ = events.send(Event::IncomingConnection(incoming));
+                }
+                Some(Payload::PolicyUpdate(policy)) => {
+                    let _ = events.send(Event::PolicyUpdate(policy));
+                }
+                Some(Payload::TerminateSession(message)) => {
+                    let _ = events.send(Event::TerminateSession(message));
+                }
+                _ => return Err(Error::Protocol("registration restore rejected")),
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
+}
+
+async fn connected(
+    channel: &mut Channel,
+    commands: &mut mpsc::Receiver<Command>,
+    events: &broadcast::Sender<Event>,
+    registration: &watch::Sender<Option<Registration>>,
+    saved: &mut Option<Register>,
+) -> Result<()> {
+    let mut pending: Option<Pending> = None;
+    let mut heartbeat = tokio::time::interval_at(
+        Instant::now() + Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut last_received = Instant::now();
+    loop {
+        let deadline = pending
+            .as_ref()
+            .map_or(last_received + Duration::from_secs(15), |p| {
+                p.deadline.min(last_received + Duration::from_secs(15))
+            });
+        tokio::select! {
+            bytes = channel.reader.next() => {
+                let bytes = bytes.ok_or(Error::Disconnected)??;
+                let message = channel.decode(&bytes)?;
+                last_received = Instant::now();
+                match message.payload {
+                    Some(Payload::Heartbeat(_)) | None => {},
+                    Some(Payload::IncomingConnection(incoming)) => {
+                        validate_invitation(&incoming)?;
+                        let _ = events.send(Event::IncomingConnection(incoming));
+                    }
+                    Some(Payload::PolicyUpdate(policy))=>{let _=events.send(Event::PolicyUpdate(policy));}
+                    Some(Payload::TerminateSession(message))=>{let _=events.send(Event::TerminateSession(message));}
+                    Some(Payload::SessionReport(_))|Some(Payload::DeviceClaim(_))=>{
+                        let pending=pending.take().ok_or(Error::Protocol("unsolicited control acknowledgement"))?;
+                        if !matches!(pending.command.payload,Payload::SessionReport(_)|Payload::DeviceClaim(_)){return Err(Error::Protocol("control acknowledgement out of order"))}
+                        let _=pending.command.reply.send(Ok(Response::Acknowledged));
+                    }
+                    Some(Payload::RegisterResult(result)) => {
+                        let pending = pending.take().ok_or(Error::Protocol("unsolicited registration response"))?;
+                        let Payload::Register(mut request) = pending.command.payload else { return Err(Error::Protocol("registration response out of order")) };
+                        let status = RegisterStatus::try_from(result.status).map_err(|_| Error::Protocol("unknown registration status"))?;
+                        let response = if status == RegisterStatus::Success {
+                            validate_id(&result.id)?;
+                            if !request.id.is_empty() && request.id.to_ascii_lowercase() != result.id {
+                                return Err(Error::Protocol("assigned ID differs from requested ID"));
+                            }
+                            if let Some(candidate) = &result.observed_candidate { validate_candidates(std::slice::from_ref(candidate))?; }
+                            request.id.clone_from(&result.id);
+                            let controller_only = request.controller_only;
+                            *saved = Some(request);
+                            registration.send_replace(Some(Registration { id: result.id.clone(), observed_candidate: result.observed_candidate, controller_only }));
+                            Ok(Response::Registered(result.id))
+                        } else { Err(Error::RegistrationRejected(status)) };
+                        let _ = pending.command.reply.send(response);
+                    }
+                    Some(Payload::ConnectPlan(plan)) => {
+                        validate_plan(&plan)?;
+                        respond(&mut pending, Ok(Response::Plan(plan)))?;
+                    }
+                    Some(Payload::ConnectError(error)) => {
+                        let code = ConnectErrorCode::try_from(error.code).map_err(|_| Error::Protocol("unknown connection status"))?;
+                        respond(&mut pending, Err(Error::ConnectRejected(code)))?;
+                    }
+                    _ => return Err(Error::Protocol("unexpected control message")),
+                }
+            }
+            command = commands.recv(), if pending.is_none() => {
+                let Some(command) = command else { return Ok(()) };
+                channel.send(command.payload.clone()).await?;
+                pending = Some(Pending { command, deadline: Instant::now() + Duration::from_secs(10) });
+            }
+            _ = heartbeat.tick() => channel.send(Payload::Heartbeat(Heartbeat {})).await?,
+            _ = tokio::time::sleep_until(deadline) => return Err(Error::Timeout),
+            _ = channel.link.closed() => return Err(Error::Disconnected),
+        }
+    }
+}
+
+fn respond(pending: &mut Option<Pending>, response: Result<Response>) -> Result<()> {
+    let pending = pending
+        .take()
+        .ok_or(Error::Protocol("unsolicited connection response"))?;
+    if !matches!(pending.command.payload, Payload::ConnectRequest(_)) {
+        return Err(Error::Protocol("connection response out of order"));
+    }
+    let _ = pending.command.reply.send(response);
+    Ok(())
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    kd_proto::validate_device_id(id).map_err(|_| Error::Protocol("invalid assigned ID"))?;
+    if id != id.to_ascii_lowercase() {
+        return Err(Error::Protocol("assigned ID is not normalized"));
+    }
+    Ok(())
+}
+
+fn validate_key(key: &[u8]) -> Result<()> {
+    PublicIdentity::from_bytes(
+        key.try_into()
+            .map_err(|_| Error::Protocol("invalid peer key length"))?,
+    )?;
+    Ok(())
+}
+
+fn validate_plan(plan: &ConnectPlan) -> Result<()> {
+    if plan.token.len() != 16 {
+        return Err(Error::Protocol("invalid token length"));
+    }
+    validate_key(&plan.device_public_key)?;
+    validate_candidates(&plan.device_candidates)
+}
+
+fn validate_invitation(incoming: &IncomingConnection) -> Result<()> {
+    if incoming.token.len() != 16 {
+        return Err(Error::Protocol("invalid token length"));
+    }
+    validate_key(&incoming.controller_public_key)?;
+    validate_candidates(&incoming.controller_candidates)
+}
+
+fn validate_candidates(candidates: &[AddressCandidate]) -> Result<()> {
+    if candidates.len() > 256 {
+        return Err(Error::Protocol("too many peer candidates"));
+    }
+    for candidate in candidates {
+        let ip: std::net::IpAddr = candidate
+            .address
+            .parse()
+            .map_err(|_| Error::Protocol("invalid candidate address"))?;
+        if ip.is_unspecified() || ip.is_multicast() || !(1..=65535).contains(&candidate.port) {
+            return Err(Error::Protocol("invalid candidate address"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::Cell,
+        future::{pending, ready},
+    };
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnect_waits_double_with_jitter_and_cap() {
+        for _ in 0..32 {
+            let mut backoff = ReconnectBackoff::default();
+            for seconds in [1, 2, 4, 8, 16, 30, 30, 30] {
+                let base = Duration::from_secs(seconds);
+                let delay = backoff.next_attempt(false) - Instant::now();
+                assert!((base.mul_f64(0.8)..=base.mul_f64(1.2)).contains(&delay));
+            }
+            let delay = ReconnectBackoff::default().next_attempt(true) - Instant::now();
+            assert!((Duration::from_secs(24)..=Duration::from_secs(36)).contains(&delay));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnect_wakeups_only_apply_to_the_current_wait() {
+        let trigger = ReconnectTrigger::default();
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(30);
+        trigger.reconnect_now();
+        let wait = trigger.wait(Some(deadline), || ());
+        tokio::pin!(wait);
+        assert!(futures::poll!(wait.as_mut()).is_pending());
+        trigger.reconnect_now();
+        wait.await;
+        assert_eq!(Instant::now(), start);
+
+        trigger
+            .wait(Some(deadline), || trigger.network_changed())
+            .await;
+        assert_eq!(Instant::now(), start);
+
+        let stopped = trigger.wait(None, || ());
+        tokio::pin!(stopped);
+        assert!(futures::poll!(stopped.as_mut()).is_pending());
+        trigger.network_changed();
+        assert!(futures::poll!(stopped.as_mut()).is_pending());
+        trigger.reconnect_now();
+        stopped.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn websocket_preferences_expire_and_can_be_cleared() {
+        let destination = ("example.com:443".into(), [1; 32]);
+        let quic = || ready(Ok(TransportKind::Quic));
+        let websocket = || ready(Ok(TransportKind::WebSocket));
+        assert_eq!(
+            race_transports(destination.clone(), ready(Err(Error::Timeout)), websocket())
+                .await
+                .unwrap(),
+            TransportKind::WebSocket
+        );
+
+        tokio::time::advance(Duration::from_secs(599)).await;
+        assert_eq!(
+            race_transports(destination.clone(), quic(), websocket())
+                .await
+                .unwrap(),
+            TransportKind::WebSocket
+        );
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let quic_started = Cell::new(false);
+        let started = Instant::now();
+        let race = race_transports(
+            destination.clone(),
+            async {
+                quic_started.set(true);
+                pending().await
+            },
+            websocket(),
+        );
+        tokio::pin!(race);
+        assert!(futures::poll!(&mut race).is_pending());
+        assert!(quic_started.get());
+        tokio::time::advance(Duration::from_millis(299)).await;
+        assert!(futures::poll!(&mut race).is_pending());
+        assert_eq!(race.await.unwrap(), TransportKind::WebSocket);
+        assert!(started.elapsed() <= Duration::from_millis(301));
+        assert_eq!(
+            race_transports(destination.clone(), quic(), websocket())
+                .await
+                .unwrap(),
+            TransportKind::WebSocket
+        );
+
+        let other = (destination.0.clone(), [2; 32]);
+        let in_flight = race_transports(other.clone(), pending(), websocket());
+        tokio::pin!(in_flight);
+        assert!(futures::poll!(&mut in_flight).is_pending());
+        clear_websocket_preferences();
+        assert_eq!(in_flight.await.unwrap(), TransportKind::WebSocket);
+        for destination in [destination, other] {
+            assert_eq!(
+                race_transports(destination, quic(), websocket())
+                    .await
+                    .unwrap(),
+                TransportKind::Quic
+            );
+        }
+    }
+}

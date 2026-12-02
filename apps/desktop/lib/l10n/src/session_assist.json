@@ -1,0 +1,133 @@
+{
+  "sessionAssistNotAllowed": {"en": "Not allowed by the other side", "zh": "对方未授权"},
+  "sessionAssistActionFailed": {"en": "That did not work. Try again.", "zh": "操作没有成功，请重试。"},
+  "sessionAssistDenied": {
+    "en": "The other side did not allow this.",
+    "zh": "对方没有允许这个操作。"
+  },
+  "sessionAssistUnsupported": {
+    "en": "The other computer does not support this.",
+    "zh": "对方电脑不支持这个功能。"
+  },
+
+  "sessionAssistAudio": {"en": "Remote audio", "zh": "远程声音"},
+  "sessionAssistAudioSwitch": {"en": "Remote audio", "zh": "远程声音"},
+  "sessionAssistAudioHint": {
+    "en": "Play the sound of the other computer here. Voice calls are a separate switch.",
+    "zh": "在本机播放对方电脑的声音。语音通话是另一个独立的开关。"
+  },
+  "sessionAssistVolume": {"en": "Volume", "zh": "音量"},
+
+  "sessionAssistPrivacy": {"en": "Privacy mode", "zh": "隐私模式"},
+  "sessionAssistPrivacyHint": {
+    "en": "Blanks the other computer's screen while you work. You still see everything.",
+    "zh": "对方电脑的屏幕会变黑，你仍然可以正常查看和操作。"
+  },
+  "sessionAssistPrivacyBlockInput": {
+    "en": "Also lock the other computer's keyboard and mouse",
+    "zh": "同时锁定对方电脑的键盘和鼠标"
+  },
+  "sessionAssistPrivacyBlockInputHint": {
+    "en": "Whoever sits there cannot take over while it is on.",
+    "zh": "开启期间，对方电脑前的人无法操作。"
+  },
+  "sessionAssistPrivacyBadge": {"en": "Privacy mode on", "zh": "隐私模式已开启"},
+  "sessionAssistPrivacyBadgeTip": {
+    "en": "The other computer's screen is black for people there.",
+    "zh": "对方电脑前的人看到的是黑屏。"
+  },
+  "sessionAssistPrivacyUnsupported": {
+    "en": "The other computer does not support privacy mode.",
+    "zh": "对方电脑不支持隐私模式。"
+  },
+
+  "sessionAssistRecordTooltip": {"en": "Record session", "zh": "录像"},
+  "sessionAssistRecordingBadge": {"en": "Recording", "zh": "录像中"},
+  "sessionAssistRecordTitle": {"en": "Record this session", "zh": "录制本次会话"},
+  "sessionAssistRecordBody": {
+    "en": "The picture is saved on this computer as it arrives. The file is not encrypted.",
+    "zh": "画面会原样保存在本机，录像文件没有加密。"
+  },
+  "sessionAssistRecordFolder": {"en": "Save to folder", "zh": "保存到文件夹"},
+  "sessionAssistRecordChoose": {"en": "Choose…", "zh": "选择…"},
+  "sessionAssistRecordStart": {"en": "Start recording", "zh": "开始录像"},
+  "sessionAssistRecordStop": {"en": "Stop recording", "zh": "停止录像"},
+  "sessionAssistRecordingTo": {"en": "Recording to", "zh": "正在保存到"},
+  "sessionAssistRecordCopyPath": {"en": "Copy path", "zh": "复制路径"},
+  "sessionAssistRecordReveal": {"en": "Show in folder", "zh": "打开所在文件夹"},
+  "sessionAssistRecordRevealFailed": {
+    "en": "Could not open the folder.",
+    "zh": "无法打开所在文件夹。"
+  },
+  "sessionAssistRecordRequired": {
+    "en": "The other computer's policy requires this session to be recorded, so it cannot be stopped.",
+    "zh": "对方的策略要求录制本次会话，所以无法停止。"
+  },
+
+  "sessionAssistFolderTitle": {"en": "Choose a folder", "zh": "选择文件夹"},
+  "sessionAssistFolderUp": {"en": "Up one level", "zh": "上一级"},
+  "sessionAssistFolderSelect": {"en": "Use this folder", "zh": "使用此文件夹"},
+  "sessionAssistFolderEmpty": {"en": "No subfolders here", "zh": "这里没有子文件夹"},
+  "sessionAssistFolderError": {"en": "This folder cannot be read.", "zh": "无法读取这个文件夹。"},
+
+  "sessionAssistPower": {"en": "Remote power", "zh": "远程电源"},
+  "sessionAssistPowerLock": {"en": "Lock screen", "zh": "锁定屏幕"},
+  "sessionAssistPowerLogout": {"en": "Sign out", "zh": "注销"},
+  "sessionAssistPowerRestart": {"en": "Restart", "zh": "重启"},
+  "sessionAssistLockTitle": {"en": "Lock the other computer?", "zh": "锁定对方电脑？"},
+  "sessionAssistLockBody": {
+    "en": "Its screen locks and whoever is there needs the password to continue. You stay connected and see the lock screen.",
+    "zh": "对方的屏幕会被锁定，需要输入密码才能继续使用。连接不会断开，你会看到锁屏界面。"
+  },
+  "sessionAssistLockConfirm": {"en": "Lock", "zh": "锁定"},
+  "sessionAssistLogoutTitle": {"en": "Sign out of the other computer?", "zh": "注销对方电脑？"},
+  "sessionAssistLogoutBody": {
+    "en": "The signed-in user is signed out. Unsaved work in their open apps may be lost, and this connection may end.",
+    "zh": "当前登录的用户会被注销，打开的应用里未保存的内容可能丢失，连接也可能随之断开。"
+  },
+  "sessionAssistLogoutConfirm": {"en": "Sign out", "zh": "注销"},
+  "sessionAssistRestartTitle": {"en": "Restart the other computer?", "zh": "重启对方电脑？"},
+  "sessionAssistRestartBody": {
+    "en": "It restarts right away. Unsaved work in open apps may be lost.",
+    "zh": "对方电脑会立即重启，打开的应用里未保存的内容可能丢失。"
+  },
+  "sessionAssistRestartReconnect": {
+    "en": "Reconnect automatically after restart",
+    "zh": "重启后自动重连"
+  },
+  "sessionAssistRestartReconnectHint": {
+    "en": "KubeDesk waits up to 5 minutes for it to come back and resumes this session. The other computer must start KubeDesk by itself at boot.",
+    "zh": "KubeDesk 最多等待 5 分钟，对方恢复后自动继续本次会话。需要对方电脑开机时自动启动 KubeDesk。"
+  },
+  "sessionAssistRestartConfirm": {"en": "Restart", "zh": "重启"},
+
+  "sessionAssistRestartWaiting": {
+    "en": "Waiting for the other computer to restart…",
+    "zh": "等待对方重启…"
+  },
+  "sessionAssistRestartWaitingHint": {
+    "en": "The session resumes automatically once it is back. It gives up after 5 minutes.",
+    "zh": "对方恢复后会自动继续会话，5 分钟内没有恢复则放弃。"
+  },
+  "sessionAssistRestartCancel": {"en": "Cancel and disconnect", "zh": "取消并断开"},
+  "sessionAssistRestartTimedOut": {
+    "en": "The other computer did not come back after restarting.",
+    "zh": "对方重启后没有重新上线。"
+  },
+
+  "sessionAssistHostViewOnlyBadge": {
+    "en": "The other side allows viewing only",
+    "zh": "对方只允许查看"
+  },
+  "sessionAssistPermissionsOff": {
+    "en": "The other side turned off: {list}",
+    "zh": "对方已关闭：{list}",
+    "placeholders": {"list": "String"}
+  },
+  "sessionAssistPermissionsOn": {
+    "en": "The other side turned on: {list}",
+    "zh": "对方已开启：{list}",
+    "placeholders": {"list": "String"}
+  },
+  "sessionAssistListSeparator": {"en": ", ", "zh": "、"}
+}

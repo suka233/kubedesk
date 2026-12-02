@@ -1,0 +1,154 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/kd-assist",
+    "crates/kd-proto",
+    "crates/kd-crypto",
+    "crates/kd-transport",
+    "crates/kd-overlay",
+    "crates/kd-capture",
+    "crates/kd-a11y",
+    "crates/kd-codec",
+    "crates/kd-input",
+    "crates/kd-clipboard",
+    "crates/kd-fs",
+    "crates/kd-session",
+    "crates/kd-core",
+    "crates/kd-sdk",
+    "crates/kd-flutter",
+    "crates/kd-sidecar",
+    "crates/kd-agent",
+    "crates/kd-server",
+    "crates/kd-rendezvous",
+    "crates/kd-cli",
+    "crates/kd-web",
+    "crates/kd-testkit",
+    "examples/sdk-echo",
+    "examples/remote-probe",
+    "tools/release/sign-channel",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.94.1"
+publish = false
+
+[workspace.dependencies]
+kd-assist = { path = "crates/kd-assist", default-features = false }
+opus = "0.4.0"
+cpal = "0.15.3"
+mdns-sd = "=0.21.3"
+mac_address = "1.1.8"
+kd-proto = { path = "crates/kd-proto" }
+kd-crypto = { path = "crates/kd-crypto" }
+kd-transport = { path = "crates/kd-transport" }
+kd-rendezvous = { path = "crates/kd-rendezvous" }
+kd-overlay = { path = "crates/kd-overlay" }
+kd-capture = { path = "crates/kd-capture", default-features = false }
+kd-a11y = { path = "crates/kd-a11y" }
+kd-codec = { path = "crates/kd-codec", default-features = false }
+kd-input = { path = "crates/kd-input" }
+kd-clipboard = { path = "crates/kd-clipboard" }
+kd-fs = { path = "crates/kd-fs" }
+kd-session = { path = "crates/kd-session", default-features = false }
+kd-core = { path = "crates/kd-core" }
+kd-sdk = { path = "crates/kd-sdk" }
+kd-web = { path = "crates/kd-web" }
+kd-testkit = { path = "crates/kd-testkit" }
+
+tokio = "1.54.1"
+bytes = "1.12.1"
+thiserror = "2.0.21"
+anyhow = "1.0.104"
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+serde = "1.0.229"
+serde_json = "1.0.154"
+async-trait = "0.1.92"
+futures = "0.3.34"
+prost = "0.14.6"
+prost-build = "0.14.6"
+protox = "0.10.0"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring", "pem"] }
+snow = "0.10.0"
+ed25519-dalek = "3.0.0"
+x25519-dalek = "3.0.0"
+curve25519-dalek = "5.0.0"
+spake2 = "0.4.0"
+argon2 = "0.6.0"
+hkdf = "0.13.0"
+sha2 = "0.11.1"
+hmac = "0.13.0"
+chacha20poly1305 = "0.11.0"
+zeroize = "1.9.1"
+subtle = "2.6.1"
+rand = "0.10.4"
+axum = "0.8.9"
+tokio-tungstenite = "0.30.0"
+sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio", "tls-rustls"] }
+clap = "4.6.7"
+getrandom = "0.2.17"
+image = { version = "0.25.10", default-features = false, features = ["png", "tiff"] }
+tempfile = "3.27.0"
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false }
+objc2-app-kit = { version = "0.3.2", default-features = false }
+windows = "0.62.2"
+windows-core = "0.62.2"
+unicode-normalization = "0.1.25"
+blake3 = "=1.8.7"
+cap-std = "4.0.3"
+cap-fs-ext = "4.0.3"
+base64 = "0.22.1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls-platform-verifier = "0.7.1"
+tokio-util = { version = "0.7.20", features = ["codec", "rt"] }
+axum-server = { version = "0.8.0", default-features = false, features = ["tls-rustls-no-provider"] }
+if-addrs = "0.15"
+toml = "0.9"
+sqlx-storage = { package = "sqlx", version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
+x11rb = "0.14.0"
+libc = "0.2.191"
+ring = "0.17.14"
+time = { version = "0.3.47", features = ["formatting", "parsing"] }
+tower = { version = "0.5.3", features = ["util"] }
+tower-http = { version = "0.6.11", features = ["fs"] }
+winit = { version = "0.30.12", default-features = false, features = ["rwh_06", "x11"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen"] }
+atspi = { version = "0.30.0", default-features = false, features = ["connection", "proxies", "zbus", "tokio"] }
+socket2 = "0.6.5"
+portable-pty = "0.9.0"
+crossterm = "0.29.0"
+nix = { version = "0.28.0", default-features = false, features = ["signal", "process"] }
+flutter_rust_bridge = "=2.13.0"
+windows-service = "0.8.1"
+semver = "1.0.28"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[profile.dev]
+# Keep build directories small: line tables are enough for backtraces.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.release-small]
+inherits = "release"
+opt-level = "z"
+lto = true
+panic = "abort"

@@ -1,0 +1,34 @@
+{
+  "hostElevateWindowTitle": {"en": "Administrator access request", "zh": "管理员权限请求"},
+  "hostElevateHeadline": {
+    "en": "{name} is asking for administrator access",
+    "zh": "{name} 请求管理员权限",
+    "placeholders": {"name": "String"}
+  },
+  "hostElevateIntro": {
+    "en": "They want to use this computer with administrator rights.",
+    "zh": "对方想在这台电脑上使用管理员权限。"
+  },
+  "hostElevateStepUac": {
+    "en": "If you allow it, Windows asks you to confirm (UAC). A standard account also needs an administrator's password, which only you can enter.",
+    "zh": "同意后，Windows 会弹出管理员确认（UAC），需要你在本机确认；标准账户还要由你输入管理员的密码。"
+  },
+  "hostElevateStepScope": {
+    "en": "They will be able to operate administrator windows, UAC prompts and the lock screen.",
+    "zh": "对方将能操作管理员窗口、UAC 弹窗和锁屏界面。"
+  },
+  "hostElevateStepRestore": {
+    "en": "When you press End administrator mode or quit the app, this computer goes back to normal automatically.",
+    "zh": "你点「结束管理员模式」或退出应用后，这台电脑会自动恢复为普通模式。"
+  },
+  "hostAdminModeTitle": {"en": "Administrator mode", "zh": "管理员模式"},
+  "hostAdminModeHint": {
+    "en": "They can operate administrator windows, UAC prompts and the lock screen.",
+    "zh": "对方可以操作管理员窗口、UAC 弹窗和锁屏。"
+  },
+  "hostAdminModeEnd": {"en": "End administrator mode", "zh": "结束管理员模式"},
+  "hostAdminModeEndFailed": {
+    "en": "Could not end administrator mode. Try again.",
+    "zh": "没能结束管理员模式，请重试。"
+  }
+}

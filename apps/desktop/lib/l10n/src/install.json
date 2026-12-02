@@ -1,0 +1,315 @@
+{
+  "installPortableNote": {
+    "en": "Running without installing: it can’t be reached after you sign out or restart, and it can’t operate UAC prompts or the sign-in screen.",
+    "zh": "免安装运行：注销、重启后连不上，也不能操作 UAC 窗口和登录界面。",
+    "desc": "Quiet note on the home device card while the app runs without being installed."
+  },
+  "installAction": {
+    "en": "Install on this computer",
+    "zh": "安装到这台电脑",
+    "desc": "Link under the portable note on the home device card; opens the install dialog."
+  },
+  "installActionShort": {
+    "en": "Install…",
+    "zh": "安装…",
+    "desc": "Button that opens the install dialog (settings and setup guide)."
+  },
+  "installReinstall": {
+    "en": "Reinstall…",
+    "zh": "重新安装…",
+    "desc": "Button that opens the install dialog when the app is installed without the service."
+  },
+  "installedNoServiceHint": {
+    "en": "Installed without the unattended service. Install again with the service option on to turn it on.",
+    "zh": "已安装，但没有启用无人值守服务。重新安装并打开「无人值守服务」即可启用。"
+  },
+  "installDialogTitle": {
+    "en": "Install KubeDesk",
+    "zh": "安装 KubeDesk"
+  },
+  "installIntro": {
+    "en": "Once installed on this computer:",
+    "zh": "安装到这台电脑后："
+  },
+  "installBenefitStartup": {
+    "en": "KubeDesk runs automatically at startup",
+    "zh": "开机自动运行"
+  },
+  "installBenefitLock": {
+    "en": "The lock screen and sign-in screen can be controlled",
+    "zh": "锁屏和登录界面也能控制"
+  },
+  "installBenefitUac": {
+    "en": "UAC administrator prompts can be operated",
+    "zh": "能操作 UAC 管理员确认窗口"
+  },
+  "installBenefitShortcut": {
+    "en": "A Start menu shortcut",
+    "zh": "开始菜单快捷方式"
+  },
+  "installBenefitNeedsService": {
+    "en": "needs the service",
+    "zh": "需要服务"
+  },
+  "installOptionsTitle": {
+    "en": "Options",
+    "zh": "选项"
+  },
+  "installOptionShortcut": {
+    "en": "Desktop shortcut",
+    "zh": "桌面快捷方式"
+  },
+  "installOptionShortcutHint": {
+    "en": "Put a KubeDesk icon on the desktop.",
+    "zh": "在桌面放一个 KubeDesk 图标。"
+  },
+  "installOptionService": {
+    "en": "Unattended service",
+    "zh": "无人值守服务"
+  },
+  "installOptionServiceHint": {
+    "en": "Runs at startup so this computer can be reached any time, even at the lock screen.",
+    "zh": "开机就运行，随时都能连上这台电脑，锁屏时也可以。"
+  },
+  "installNoteUac": {
+    "en": "Windows will ask for administrator confirmation once.",
+    "zh": "安装时 Windows 会弹出一次管理员确认。"
+  },
+  "installNoteId": {
+    "en": "The device ID stays the same. If this computer had the service installed before, that ID is kept.",
+    "zh": "设备 ID 保持不变；如果这台电脑以前装过服务，就沿用当时的 ID。"
+  },
+  "installNoteFirewall": {
+    "en": "Installing adds the firewall rule, so Windows stops asking about the firewall.",
+    "zh": "安装后会自动添加防火墙规则，不再弹防火墙提示。"
+  },
+  "installButton": {
+    "en": "Install",
+    "zh": "安装"
+  },
+  "installStepElevating": {
+    "en": "Waiting for administrator approval",
+    "zh": "等待管理员确认"
+  },
+  "installStepElevatingHint": {
+    "en": "The Windows prompt can sit behind other windows. Look for it on the taskbar.",
+    "zh": "Windows 的确认窗口可能被其他窗口挡住，请在任务栏里找一下。"
+  },
+  "installStepCopying": {
+    "en": "Copying files",
+    "zh": "复制文件"
+  },
+  "installStepService": {
+    "en": "Installing the service",
+    "zh": "安装服务"
+  },
+  "installStepDone": {
+    "en": "Finished",
+    "zh": "完成"
+  },
+  "installStepState": {
+    "en": "{step}, {state, select, done{done} active{in progress} other{waiting}}",
+    "zh": "{step}，{state, select, done{已完成} active{进行中} other{等待中}}",
+    "desc": "Spoken description of one install step.",
+    "placeholders": {
+      "step": "String",
+      "state": "String"
+    }
+  },
+  "installKeepOpen": {
+    "en": "Keep KubeDesk open until this finishes.",
+    "zh": "安装期间请保持 KubeDesk 开着。"
+  },
+  "installDoneTitle": {
+    "en": "Installed",
+    "zh": "安装完成"
+  },
+  "installDoneBody": {
+    "en": "Reopen KubeDesk from where it was installed. This window closes and the installed copy opens.",
+    "zh": "请从安装位置重新打开 KubeDesk。这个窗口会关闭，并打开已安装的版本。"
+  },
+  "installRelaunch": {
+    "en": "Reopen installed app",
+    "zh": "从安装位置重新打开"
+  },
+  "installRelaunching": {
+    "en": "Reopening…",
+    "zh": "正在重新打开…"
+  },
+  "installLater": {
+    "en": "Later",
+    "zh": "稍后"
+  },
+  "installFailedTitle": {
+    "en": "The installation didn’t finish",
+    "zh": "安装没有完成"
+  },
+  "installRelaunchFailedTitle": {
+    "en": "Couldn’t reopen KubeDesk",
+    "zh": "没能重新打开 KubeDesk"
+  },
+  "installBusyTitle": {
+    "en": "A remote session is still running",
+    "zh": "还有进行中的会话"
+  },
+  "installBusyBody": {
+    "en": "End the active sessions first, then try again.",
+    "zh": "请先结束正在进行的会话，再重试。"
+  },
+  "installLauncherMissingTitle": {
+    "en": "Can’t install from here",
+    "zh": "这里无法安装"
+  },
+  "installLauncherMissingBody": {
+    "en": "This copy wasn’t started from the single-file launcher (a development build, for example), so it can’t be installed from inside the app.",
+    "zh": "这份 App 不是从单文件启动器运行的（例如开发构建），不能在 App 里安装。"
+  },
+  "uninstallTileTitle": {
+    "en": "Uninstall KubeDesk",
+    "zh": "卸载 KubeDesk"
+  },
+  "uninstallTileHint": {
+    "en": "Removes the program and its background service from this computer. Your device identity and settings are kept.",
+    "zh": "把程序和后台服务从这台电脑移除。默认保留设备身份和设置。"
+  },
+  "uninstallTileButton": {
+    "en": "Uninstall…",
+    "zh": "卸载…"
+  },
+  "uninstallDialogTitle": {
+    "en": "Uninstall KubeDesk?",
+    "zh": "卸载 KubeDesk？"
+  },
+  "uninstallBodyRemoves": {
+    "en": "The program, its Start menu and desktop shortcuts and the background service will be removed from this computer.",
+    "zh": "程序、开始菜单和桌面快捷方式，以及后台服务，都会从这台电脑移除。"
+  },
+  "uninstallBodyKeeps": {
+    "en": "Your device identity and settings are kept. If you install again later, this computer keeps the same ID.",
+    "zh": "默认保留设备身份和设置，以后重新安装，这台电脑还是同一个设备 ID。"
+  },
+  "uninstallBodyExit": {
+    "en": "KubeDesk quits while it uninstalls, and Windows asks for administrator confirmation once.",
+    "zh": "卸载期间 KubeDesk 会退出，Windows 会弹出一次管理员确认。"
+  },
+  "uninstallButton": {
+    "en": "Uninstall",
+    "zh": "卸载"
+  },
+  "uninstallWorking": {
+    "en": "Uninstalling…",
+    "zh": "正在卸载…"
+  },
+  "uninstallDoneTitle": {
+    "en": "Uninstalled",
+    "zh": "已卸载"
+  },
+  "uninstallDoneBody": {
+    "en": "KubeDesk was removed. Your device identity and settings were kept.",
+    "zh": "KubeDesk 已移除，设备身份和设置已保留。"
+  },
+  "uninstallFailedTitle": {
+    "en": "The uninstall didn’t finish",
+    "zh": "卸载没有完成"
+  },
+  "installCancel": {
+    "en": "Cancel install",
+    "zh": "取消安装"
+  },
+  "installCancelling": {
+    "en": "Cancelling…",
+    "zh": "正在取消…"
+  },
+  "installCancelTooLate": {
+    "en": "Setup has already started, so it can no longer be cancelled.",
+    "zh": "安装已经开始，现在不能取消了。"
+  },
+  "installTimeoutElevatingTitle": {
+    "en": "The approval prompt timed out",
+    "zh": "等待管理员确认超时"
+  },
+  "installTimeoutElevatingBody": {
+    "en": "The Windows administrator prompt wasn’t answered in time, so nothing was changed. Try again and look for the prompt on the taskbar.",
+    "zh": "没有在规定时间内确认 Windows 的管理员提示，所以没有做任何更改。请重试，并在任务栏里找一下确认窗口。"
+  },
+  "installTimeoutSetupTitle": {
+    "en": "This is taking longer than expected",
+    "zh": "耗时比预期长"
+  },
+  "installTimeoutSetupBody": {
+    "en": "The setup program didn’t report back in time. It may still be working in the background, and this window follows what it does.",
+    "zh": "安装程序没有及时回报，可能仍在后台进行。这个窗口会跟着它的状态变化。"
+  },
+  "installStalledWait": {
+    "en": "You can close this window. Trying again is possible once setup has stopped.",
+    "zh": "可以先关闭这个窗口。等安装程序停下来之后才能重试。"
+  },
+  "installDetails": {
+    "en": "Details",
+    "zh": "详细信息"
+  },
+  "installDetailsHide": {
+    "en": "Hide details",
+    "zh": "收起详细信息"
+  },
+  "installDetailsNote": {
+    "en": "As reported by the installer, in English:",
+    "zh": "安装程序返回的原文（英文）："
+  },
+  "installReasonUnsupportedWindows": {
+    "en": "This version of Windows isn’t supported.",
+    "zh": "这个版本的 Windows 不受支持。"
+  },
+  "installReasonInvalidDirectory": {
+    "en": "The folder to install into can’t be used. Check that it exists and that you may write to it.",
+    "zh": "安装目录不可用。请确认它存在，并且有写入权限。"
+  },
+  "installReasonRuntimeMissing": {
+    "en": "A runtime component this app needs is missing from this computer.",
+    "zh": "这台电脑缺少应用需要的运行库。"
+  },
+  "installReasonRegistry": {
+    "en": "Windows didn’t accept the registration of the app.",
+    "zh": "Windows 没有接受应用的注册信息。"
+  },
+  "installReasonFilesInUse": {
+    "en": "Some files couldn’t be written or removed because they are in use. Close other programs that use KubeDesk and try again.",
+    "zh": "有些文件正在被占用，无法写入或删除。请关闭其他在用 KubeDesk 的程序后重试。"
+  },
+  "installReasonServiceStop": {
+    "en": "The background service couldn’t be stopped.",
+    "zh": "后台服务没能停止。"
+  },
+  "installReasonServiceInstall": {
+    "en": "The background service couldn’t be installed.",
+    "zh": "后台服务没能安装。"
+  },
+  "installReasonServiceStart": {
+    "en": "The background service was installed but didn’t start.",
+    "zh": "后台服务已安装，但没能启动。"
+  },
+  "installReasonServiceRemove": {
+    "en": "The background service couldn’t be removed.",
+    "zh": "后台服务没能移除。"
+  },
+  "installReasonFirewall": {
+    "en": "The firewall rule couldn’t be set up.",
+    "zh": "防火墙规则没能设置好。"
+  },
+  "installReasonShortcuts": {
+    "en": "The shortcuts couldn’t be set up.",
+    "zh": "快捷方式没能处理好。"
+  },
+  "installReasonBusy": {
+    "en": "Another setup step is still running. Try again in a moment.",
+    "zh": "安装程序还在忙别的步骤，请稍后再试。"
+  },
+  "installReasonAppExit": {
+    "en": "The installed KubeDesk didn’t close in time. Close it yourself and try again.",
+    "zh": "已安装的 KubeDesk 没有及时退出。请手动关闭后重试。"
+  },
+  "installReasonUnknown": {
+    "en": "The setup program stopped for a reason it didn’t name.",
+    "zh": "安装程序因为未说明的原因停止了。"
+  }
+}

@@ -1,0 +1,689 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+import 'package:flutter/widgets.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+
+import '../util/labels.dart' show nameOrId;
+import 'drag_controller.dart';
+import 'window_controls.dart';
+import 'window_host.dart';
+
+enum TabKind {
+  home,
+  session,
+
+  /// The picture of the other computer's camera, next to the session it was
+  /// asked on.
+  camera,
+
+  /// One display of a session, in a window of its own. It shares the session
+  /// with the tab that opened it.
+  display,
+}
+
+/// One tab. The same [TabState] (and the [RemoteSession] it holds) is moved
+/// between windows; it is never recreated.
+class TabState extends ChangeNotifier {
+  TabState({
+    required this.id,
+    required this.kind,
+    this.session,
+    this.displayId,
+    String title = '',
+    this.onClose,
+  }) : _defaultTitle = title;
+
+  final String id;
+  final TabKind kind;
+  final RemoteSession? session;
+
+  /// The display a [TabKind.display] tab shows.
+  final int? displayId;
+
+  /// What closing the tab does instead of ending [session]: a camera tab
+  /// closes the camera and leaves the session as it is; a display tab lets go
+  /// of its display, and ends the session only when no other view of it is left.
+  final FutureOr<void> Function()? onClose;
+  String _defaultTitle;
+  String? _customTitle;
+
+  /// User-chosen title, or the default one.
+  String get title => _customTitle ?? _defaultTitle;
+  bool get isRenamed => _customTitle != null;
+
+  /// The home tab cannot be closed or dragged.
+  bool get pinned => kind == TabKind.home;
+
+  set defaultTitle(String v) {
+    _defaultTitle = v;
+    notifyListeners();
+  }
+
+  /// Empty or null resets to the default title.
+  void rename(String? value) {
+    final v = value?.trim();
+    _customTitle = (v == null || v.isEmpty) ? null : v;
+    notifyListeners();
+  }
+}
+
+/// One top-level window and its tabs.
+class WindowState extends ChangeNotifier {
+  WindowState({
+    required this.viewId,
+    required this.isMain,
+    required this.host,
+  }) {
+    controls = _WindowControlsImpl(this);
+  }
+
+  /// Flutter view identifier of the window.
+  final int viewId;
+  final bool isMain;
+  final WindowHost host;
+  final List<TabState> tabs = [];
+  String? activeTabId;
+
+  /// Whether the window has keyboard focus.
+  final ValueNotifier<bool> focused = ValueNotifier(false);
+  final ValueNotifier<bool> fullscreen = ValueNotifier(false);
+
+  /// Set when the user asked to close the window and a confirmation is needed.
+  bool closeRequested = false;
+
+  late final WindowControls controls;
+
+  TabState? get activeTab {
+    for (final t in tabs) {
+      if (t.id == activeTabId) return t;
+    }
+    return tabs.isEmpty ? null : tabs.first;
+  }
+
+  int indexOf(String tabId) => tabs.indexWhere((t) => t.id == tabId);
+
+  Iterable<TabState> get sessionTabs => tabs.where((t) => t.kind == TabKind.session);
+
+  void touch() => notifyListeners();
+}
+
+class _WindowControlsImpl implements WindowControls {
+  _WindowControlsImpl(this._window);
+
+  final WindowState _window;
+
+  @override
+  int get viewId => _window.viewId;
+  @override
+  ValueListenable<bool> get focused => _window.focused;
+  @override
+  ValueListenable<bool> get fullscreen => _window.fullscreen;
+  @override
+  Future<void> setFullscreen(bool value) => _window.host.setFullscreen(_window.viewId, value);
+  @override
+  void closeTab(String tabId) => unawaited(Workspace.instance.closeTab(tabId));
+  @override
+  void openCameraTab(
+    RemoteSession session, {
+    required String title,
+    required FutureOr<void> Function() onClose,
+  }) => Workspace.instance.openCamera(session, title: title, onClose: onClose);
+  @override
+  Future<bool> openDisplayWindow(
+    RemoteSession session, {
+    required int displayId,
+    required String title,
+    required FutureOr<void> Function() onClose,
+  }) => Workspace.instance.openDisplayWindow(
+    session,
+    displayId: displayId,
+    title: title,
+    onClose: onClose,
+  );
+}
+
+/// A small separate window opened with [Workspace.openAuxWindow].
+class AuxWindowState {
+  AuxWindowState({
+    required this.viewId,
+    required this.title,
+    required this.builder,
+    this.onClosed,
+  });
+
+  final int viewId;
+  final String title;
+  final WidgetBuilder builder;
+  final VoidCallback? onClosed;
+}
+
+/// Identifier of the home tab.
+const homeTabId = 'home';
+
+/// The set of windows and tabs of the process.
+///
+/// All windows live in one Flutter engine and one isolate, so a [TabState]
+/// can be handed from one [WindowState] to another directly.
+class Workspace extends ChangeNotifier {
+  Workspace({WindowHost? host}) : host = host ?? NativeWindowHost() {
+    drag = DragController(this);
+  }
+
+  /// Process-wide instance, created at start-up (or by tests).
+  static late Workspace instance;
+
+  final WindowHost host;
+  late final DragController drag;
+  final List<WindowState> windows = [];
+  final Map<int, AuxWindowState> auxWindows = {};
+  WindowCapabilities capabilities = const WindowCapabilities();
+
+  /// Incremented whenever the user asked for a new window that this system
+  /// cannot open; window shells show a notice.
+  final ValueNotifier<int> newWindowUnsupported = ValueNotifier(0);
+  StreamSubscription<WindowEvent>? _events;
+  int _focusedViewId = -1;
+
+  /// Default size of windows created for torn-off tabs.
+  static const sessionWindowSize = Size(1100, 720);
+  static const sessionWindowMinSize = Size(640, 420);
+
+  /// Reads the capabilities and creates the main window with the home tab.
+  Future<void> init() async {
+    capabilities = await host.capabilities();
+    final main = WindowState(
+      viewId: capabilities.mainViewId,
+      isMain: true,
+      host: host,
+    );
+    main.tabs.add(TabState(id: homeTabId, kind: TabKind.home));
+    main.activeTabId = homeTabId;
+    main.focused.value = true;
+    windows.add(main);
+    _focusedViewId = main.viewId;
+    _events = host.events.listen(_onEvent);
+    // The system can have put the window in full screen before the interface
+    // started (a window restored as it was left): no event tells of that.
+    try {
+      final screen = await host.snapshot();
+      if (screen.byViewId(main.viewId)?.fullscreen ?? false) main.fullscreen.value = true;
+    } on Object {
+      // Without native windows there is nothing to ask.
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    unawaited(_events?.cancel());
+    super.dispose();
+  }
+
+  // Lookup -------------------------------------------------------------------
+
+  WindowState get mainWindow => windows.firstWhere((w) => w.isMain);
+
+  WindowState? windowByView(int viewId) {
+    for (final w in windows) {
+      if (w.viewId == viewId) return w;
+    }
+    return null;
+  }
+
+  WindowState? windowOfTab(String tabId) {
+    for (final w in windows) {
+      if (w.indexOf(tabId) >= 0) return w;
+    }
+    return null;
+  }
+
+  TabState? tabById(String tabId) => windowOfTab(tabId)?.tabs.firstWhere((t) => t.id == tabId);
+
+  /// The window that currently has keyboard focus, if it is one of ours.
+  WindowState? get focusedWindow => windowByView(_focusedViewId);
+
+  /// Whether this system can show more than one window.
+  bool get canCreateWindows => capabilities.multiView;
+
+  // Tabs ---------------------------------------------------------------------
+
+  /// Opens [session] in a new tab of the main window (or of [viewId]) and
+  /// activates it.
+  TabState openSession(RemoteSession session, {int? viewId, String? title}) {
+    final window = (viewId != null ? windowByView(viewId) : null) ?? mainWindow;
+    final tab = TabState(
+      id: 'tab-${session.sessionId}',
+      kind: TabKind.session,
+      session: session,
+      // A name that only repeats the ID says nothing more than the ID.
+      title: title ?? nameOrId(session.peerName, session.peerId),
+    );
+    window.tabs.add(tab);
+    window.activeTabId = tab.id;
+    window.touch();
+    notifyListeners();
+    unawaited(host.focusWindow(window.viewId));
+    return tab;
+  }
+
+  /// Opens the tab that shows the camera of [session], right after the tab of
+  /// the session itself, and brings it forward; one that is open already is only
+  /// brought forward. Closing it calls [onClose], and does not end the session.
+  TabState openCamera(
+    RemoteSession session, {
+    required String title,
+    required FutureOr<void> Function() onClose,
+  }) {
+    final id = 'camera-${session.sessionId}';
+    final open = tabById(id);
+    if (open != null) {
+      activateTab(id);
+      final window = windowOfTab(id);
+      if (window != null) unawaited(host.focusWindow(window.viewId));
+      return open;
+    }
+    final sessionTab = 'tab-${session.sessionId}';
+    final window = windowOfTab(sessionTab) ?? mainWindow;
+    final tab = TabState(
+      id: id,
+      kind: TabKind.camera,
+      session: session,
+      title: title,
+      onClose: onClose,
+    );
+    final after = window.indexOf(sessionTab);
+    window.tabs.insert(after < 0 ? window.tabs.length : after + 1, tab);
+    window.activeTabId = tab.id;
+    window.touch();
+    notifyListeners();
+    unawaited(host.focusWindow(window.viewId));
+    return tab;
+  }
+
+  /// Identifier of the tab that shows [displayId] of [session].
+  static String displayTabId(RemoteSession session, int displayId) =>
+      'display-${session.sessionId}-$displayId';
+
+  /// Opens a window that shows one display of [session] and nothing else. The
+  /// window shares the session with the tab that is open already; closing it
+  /// runs [onClose], and ends the session only when it was the last view of it.
+  ///
+  /// A window for that display that is open already is brought forward. Returns
+  /// false when this system cannot open another window.
+  Future<bool> openDisplayWindow(
+    RemoteSession session, {
+    required int displayId,
+    required String title,
+    required FutureOr<void> Function() onClose,
+  }) async {
+    final id = displayTabId(session, displayId);
+    final open = tabById(id);
+    if (open != null) {
+      activateTab(id);
+      final window = windowOfTab(id);
+      if (window != null) unawaited(host.focusWindow(window.viewId));
+      return true;
+    }
+    if (!canCreateWindows) {
+      newWindowUnsupported.value++;
+      return false;
+    }
+    final viewId = await host.createWindow(
+      CreateWindowSpec(
+        kind: WindowKind.session,
+        size: sessionWindowSize,
+        title: title,
+        minSize: sessionWindowMinSize,
+        minimizable: true,
+      ),
+    );
+    final window = WindowState(viewId: viewId, isMain: false, host: host);
+    final tab = TabState(
+      id: id,
+      kind: TabKind.display,
+      session: session,
+      displayId: displayId,
+      title: title,
+      onClose: onClose,
+    );
+    window.tabs.add(tab);
+    window.activeTabId = tab.id;
+    windows.add(window);
+    notifyListeners();
+    return true;
+  }
+
+  void activateTab(String tabId) {
+    final w = windowOfTab(tabId);
+    if (w == null || w.activeTabId == tabId) return;
+    w.activeTabId = tabId;
+    w.touch();
+    notifyListeners();
+  }
+
+  void renameTab(String tabId, String? title) => tabById(tabId)?.rename(title);
+
+  /// Smallest index a tab may take in [w]; the home tab stays first.
+  int _minIndex(WindowState w) => w.isMain ? 1 : 0;
+
+  void reorderTab(String tabId, int index) {
+    final w = windowOfTab(tabId);
+    if (w == null) return;
+    final from = w.indexOf(tabId);
+    final tab = w.tabs[from];
+    if (tab.pinned) return;
+    final to = index.clamp(_minIndex(w), w.tabs.length - 1);
+    if (to == from) return;
+    w.tabs
+      ..removeAt(from)
+      ..insert(to, tab);
+    w.touch();
+    notifyListeners();
+  }
+
+  /// Moves a tab into window [toViewId] at [index] (end when null).
+  Future<void> moveTab(String tabId, int toViewId, {int? index}) async {
+    final src = windowOfTab(tabId);
+    final dst = windowByView(toViewId);
+    if (src == null || dst == null) return;
+    if (src == dst) {
+      if (index != null) reorderTab(tabId, index);
+      return;
+    }
+    final tab = src.tabs.firstWhere((t) => t.id == tabId);
+    if (tab.pinned) return;
+    _removeFromWindow(src, tab);
+    final at = (index ?? dst.tabs.length).clamp(
+      _minIndex(dst),
+      dst.tabs.length,
+    );
+    dst.tabs.insert(at, tab);
+    dst.activeTabId = tab.id;
+    dst.touch();
+    notifyListeners();
+    unawaited(host.focusWindow(dst.viewId));
+    if (src.tabs.isEmpty && !src.isMain) await _destroyWindow(src);
+  }
+
+  /// Gives the tab a window of its own with its top-left corner at [topLeft]
+  /// (screen units). A non-main window that only holds this tab is moved
+  /// instead. Returns the window now holding the tab.
+  Future<WindowState?> detachTab(String tabId, {Offset? topLeft}) async {
+    final src = windowOfTab(tabId);
+    if (src == null) return null;
+    final tab = src.tabs.firstWhere((t) => t.id == tabId);
+    if (tab.pinned) return null;
+    if (src.tabs.length == 1 && !src.isMain) {
+      if (topLeft != null) await host.moveWindow(src.viewId, topLeft);
+      await host.focusWindow(src.viewId);
+      return src;
+    }
+    if (!canCreateWindows) {
+      newWindowUnsupported.value++;
+      return null;
+    }
+    final viewId = await host.createWindow(
+      CreateWindowSpec(
+        kind: WindowKind.session,
+        size: sessionWindowSize,
+        topLeft: topLeft,
+        title: tab.title,
+        minSize: sessionWindowMinSize,
+        minimizable: true,
+      ),
+    );
+    final dst = WindowState(viewId: viewId, isMain: false, host: host);
+    windows.add(dst);
+    _removeFromWindow(src, tab);
+    dst.tabs.add(tab);
+    dst.activeTabId = tab.id;
+    dst.touch();
+    notifyListeners();
+    return dst;
+  }
+
+  /// Closes a tab. A session tab ends its session; the last tab of a
+  /// secondary window closes that window. The home tab cannot be closed.
+  Future<void> closeTab(String tabId) async {
+    final w = windowOfTab(tabId);
+    if (w == null) return;
+    final tab = w.tabs.firstWhere((t) => t.id == tabId);
+    if (tab.pinned) return;
+    _removeFromWindow(w, tab);
+    final ended = _endTab(tab, {tab});
+    notifyListeners();
+    if (w.tabs.isEmpty && !w.isMain) await _destroyWindow(w);
+    // The camera of a session that is over has nothing left to show.
+    if (ended) await _closeCameraTabsOf(tab.session);
+  }
+
+  Future<void> _closeCameraTabsOf(RemoteSession? session) async {
+    if (session == null) return;
+    final open = [
+      for (final w in windows)
+        for (final t in w.tabs)
+          if (t.kind == TabKind.camera && t.session == session) t.id,
+    ];
+    for (final id in open) {
+      await closeTab(id);
+    }
+  }
+
+  Future<void> closeOtherTabs(String tabId) async {
+    final w = windowOfTab(tabId);
+    if (w == null) return;
+    for (final t in [...w.tabs]) {
+      if (t.id != tabId && !t.pinned) await closeTab(t.id);
+    }
+  }
+
+  void _removeFromWindow(WindowState w, TabState tab) {
+    final i = w.indexOf(tab.id);
+    if (i < 0) return;
+    w.tabs.removeAt(i);
+    if (w.activeTabId == tab.id) {
+      w.activeTabId = w.tabs.isEmpty ? null : w.tabs[(i - 1).clamp(0, w.tabs.length - 1)].id;
+    }
+    w.touch();
+  }
+
+  /// Whether a tab of another kind than camera shows [session], not counting
+  /// the tabs in [closing].
+  bool _viewed(RemoteSession session, Set<TabState> closing) => windows.any(
+    (w) => w.tabs.any(
+      (t) =>
+          t.session == session &&
+          (t.kind == TabKind.session || t.kind == TabKind.display) &&
+          !closing.contains(t),
+    ),
+  );
+
+  /// Ends what a tab stands for: its own way (a camera is closed, a display is
+  /// let go), and its session unless another tab still shows it ([closing] are
+  /// the tabs that go away together with this one). Returns whether the session
+  /// was ended.
+  bool _endTab(TabState tab, Set<TabState> closing) {
+    final onClose = tab.onClose;
+    if (onClose != null) {
+      unawaited(Future<void>.sync(onClose).catchError((Object _) {}));
+      if (tab.kind != TabKind.display) return false;
+    }
+    final s = tab.session;
+    if (s == null || _viewed(s, closing)) return false;
+    unawaited(s.close().catchError((Object _) {}));
+    return true;
+  }
+
+  /// [_endTab] for tabs that are closed together.
+  Set<RemoteSession> _endTabs(Iterable<TabState> tabs) {
+    final closing = tabs.toSet();
+    return {
+      for (final tab in closing)
+        if (_endTab(tab, closing)) tab.session!,
+    };
+  }
+
+  Future<void> _destroyWindow(WindowState w) async {
+    windows.remove(w);
+    notifyListeners();
+    await host.closeWindow(w.viewId);
+  }
+
+  // Window closing -----------------------------------------------------------
+
+  /// Number of open sessions that closing [w] would end: those that have no
+  /// view left outside it (all of them for the main window, which quits the
+  /// application).
+  int sessionsAffectedByClosing(WindowState w) {
+    final closing = (w.isMain ? windows : [w]).expand((x) => x.tabs).toSet();
+    return {
+      for (final t in closing)
+        if ((t.kind == TabKind.session || t.kind == TabKind.display) &&
+            !(t.session?.currentState.isClosed ?? true) &&
+            !_viewed(t.session!, closing))
+          t.session,
+    }.length;
+  }
+
+  /// How many people control this computer right now. Set by whoever hosts
+  /// sessions; null when nobody can.
+  int Function()? hostSessionCount;
+
+  /// Number of people controlling this computer whom closing [w] would
+  /// disconnect: quitting the application ends their sessions too.
+  int hostSessionsAffectedByClosing(WindowState w) =>
+      w.isMain ? (hostSessionCount?.call() ?? 0) : 0;
+
+  /// Handles a close request from the user. Asks for confirmation (through
+  /// [WindowState.closeRequested]) when sessions would be ended.
+  Future<void> requestCloseWindow(int viewId) async {
+    if (auxWindows.containsKey(viewId)) {
+      closeAuxWindow(viewId);
+      return;
+    }
+    final w = windowByView(viewId);
+    if (w == null) {
+      await host.closeWindow(viewId);
+      return;
+    }
+    if (sessionsAffectedByClosing(w) == 0 && hostSessionsAffectedByClosing(w) == 0) {
+      await closeWindowNow(viewId);
+      return;
+    }
+    w.closeRequested = true;
+    w.touch();
+    unawaited(host.focusWindow(viewId));
+  }
+
+  void cancelCloseRequest(int viewId) {
+    final w = windowByView(viewId);
+    if (w == null || !w.closeRequested) return;
+    w.closeRequested = false;
+    w.touch();
+  }
+
+  /// Closes the window without asking; quits the application for the main one.
+  Future<void> closeWindowNow(int viewId) async {
+    final w = windowByView(viewId);
+    if (w == null) return;
+    if (w.isMain) {
+      _endTabs([
+        for (final other in windows) ...other.tabs.where((t) => !t.pinned),
+      ]);
+      await host.quit();
+      return;
+    }
+    final gone = [...w.tabs.where((t) => !t.pinned)];
+    final ended = _endTabs(gone);
+    w.tabs.clear();
+    await _destroyWindow(w);
+    for (final session in ended) {
+      await _closeCameraTabsOf(session);
+    }
+  }
+
+  // Aux windows --------------------------------------------------------------
+
+  /// Opens a small separate window (for example the confirmation window for an
+  /// incoming connection) that shows [builder]. Returns its view id.
+  ///
+  /// [topLeft] is the screen position of the window (centred when null).
+  /// With [activate] false the window appears without taking keyboard focus.
+  Future<int> openAuxWindow({
+    required String title,
+    required Size size,
+    required WidgetBuilder builder,
+    bool alwaysOnTop = true,
+    bool resizable = false,
+    bool minimizable = false,
+    bool activate = true,
+    Offset? topLeft,
+    VoidCallback? onClosed,
+  }) async {
+    final viewId = await host.createWindow(
+      CreateWindowSpec(
+        kind: WindowKind.aux,
+        size: size,
+        topLeft: topLeft,
+        title: title,
+        alwaysOnTop: alwaysOnTop,
+        resizable: resizable,
+        minimizable: minimizable,
+        activate: activate,
+        minSize: resizable ? size : Size.zero,
+      ),
+    );
+    auxWindows[viewId] = AuxWindowState(
+      viewId: viewId,
+      title: title,
+      builder: builder,
+      onClosed: onClosed,
+    );
+    notifyListeners();
+    return viewId;
+  }
+
+  /// Closes a window opened with [openAuxWindow].
+  void closeAuxWindow(int viewId) {
+    final aux = auxWindows.remove(viewId);
+    if (aux == null) return;
+    notifyListeners();
+    unawaited(host.closeWindow(viewId));
+    aux.onClosed?.call();
+  }
+
+  // Native events ------------------------------------------------------------
+
+  void _onEvent(WindowEvent e) {
+    switch (e) {
+      case WindowFocusChanged(:final viewId, :final focused):
+        windowByView(viewId)?.focused.value = focused;
+        if (focused) _focusedViewId = viewId;
+      case WindowCloseRequested(:final viewId):
+        unawaited(requestCloseWindow(viewId));
+      case WindowClosed(:final viewId):
+        final w = windowByView(viewId);
+        if (w != null) {
+          // Closed without going through us: end what it held.
+          final gone = [...w.tabs.where((t) => !t.pinned)];
+          final ended = _endTabs(gone);
+          w.tabs.clear();
+          windows.remove(w);
+          notifyListeners();
+          for (final session in ended) {
+            unawaited(_closeCameraTabsOf(session));
+          }
+        }
+        final aux = auxWindows.remove(viewId);
+        if (aux != null) {
+          notifyListeners();
+          aux.onClosed?.call();
+        }
+      case WindowFullscreenChanged(:final viewId, :final value):
+        windowByView(viewId)?.fullscreen.value = value;
+      case QuitRequested():
+        unawaited(requestCloseWindow(mainWindow.viewId));
+    }
+  }
+}

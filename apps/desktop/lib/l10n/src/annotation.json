@@ -1,0 +1,140 @@
+{
+  "annotateEntry": {"en": "Annotate", "zh": "批注"},
+  "annotateEntryHint": {
+    "en": "Draw on the other screen to show what you mean",
+    "zh": "在对方的屏幕上画，指给对方看"
+  },
+  "annotateExit": {"en": "Close annotation", "zh": "关闭批注"},
+  "annotateExitHint": {
+    "en": "Your marks go away and the mouse controls the other computer again",
+    "zh": "你画的笔迹会消失，鼠标恢复为操作对方的电脑"
+  },
+  "annotateUnavailable": {
+    "en": "The other side cannot take annotations right now. Try again in a moment.",
+    "zh": "对方这边暂时不能批注，请稍后再试。"
+  },
+  "annotateBarLabel": {"en": "Annotation tools", "zh": "批注工具"},
+  "annotateToolPen": {"en": "Pen", "zh": "画笔"},
+  "annotateToolHighlighter": {"en": "Highlighter", "zh": "荧光笔"},
+  "annotateToolArrow": {"en": "Arrow", "zh": "箭头"},
+  "annotateToolRectangle": {"en": "Rectangle", "zh": "矩形"},
+  "annotateToolEraser": {"en": "Eraser", "zh": "橡皮擦"},
+  "annotateToolEraserHint": {
+    "en": "Removes the whole stroke it touches",
+    "zh": "碰到的整条笔画都会擦掉"
+  },
+  "annotateClear": {"en": "Clear whiteboard", "zh": "清空白板"},
+  "annotateClearHint": {
+    "en": "Removes every mark on the other screen, including other people's",
+    "zh": "清掉对方屏幕上的所有笔迹，包括别人画的"
+  },
+  "annotateClearMenu": {"en": "Clear ink", "zh": "清空笔迹"},
+  "annotateClearMenuHint": {
+    "en": "Clear your own ink or everyone's",
+    "zh": "清掉你画的，或者清掉所有人画的"
+  },
+  "annotateClearMine": {"en": "Clear my ink", "zh": "清空我的笔迹"},
+  "annotateClearMineHint": {
+    "en": "Removes only what you drew",
+    "zh": "只擦掉你画的，别人的保留"
+  },
+  "annotateClearAll": {"en": "Clear all ink", "zh": "清空全部笔迹"},
+  "annotateClearAllHint": {
+    "en": "Removes everyone's ink, including other people's",
+    "zh": "擦掉所有人的笔迹，包括别人画的"
+  },
+  "annotateClearAllOther": {
+    "en": "Only {name}, who is operating, and this computer can clear all ink",
+    "zh": "只有操作者 {name} 和本机可以清空全部",
+    "placeholders": {"name": "String"}
+  },
+  "annotateClearAllLocal": {
+    "en": "This computer is in use. Only it can clear all ink",
+    "zh": "本机正在操作，只有本机可以清空全部"
+  },
+  "annotateClearAllIdle": {
+    "en": "Nobody is operating. Take control to clear all ink",
+    "zh": "现在没人操作，获取控制后才能清空全部"
+  },
+  "annotateColorMine": {"en": "My color", "zh": "我的颜色"},
+  "annotateColorRed": {"en": "Red", "zh": "红色"},
+  "annotateColorYellow": {"en": "Yellow", "zh": "黄色"},
+  "annotateColorGreen": {"en": "Green", "zh": "绿色"},
+  "annotateColorBlue": {"en": "Blue", "zh": "蓝色"},
+  "annotateColorWhite": {"en": "White", "zh": "白色"},
+  "annotateWidthThin": {"en": "Thin", "zh": "细"},
+  "annotateWidthMedium": {"en": "Medium", "zh": "中"},
+  "annotateWidthThick": {"en": "Thick", "zh": "粗"},
+  "annotateFade": {
+    "en": "Fade after {seconds} s",
+    "zh": "{seconds} 秒后淡出",
+    "placeholders": {"seconds": "int"}
+  },
+  "annotateFadeHint": {
+    "en": "A mark disappears by itself {seconds} seconds after you finish it",
+    "zh": "笔迹画完 {seconds} 秒后自动消失",
+    "placeholders": {"seconds": "int"}
+  },
+  "annotateCloseLabel": {"en": "Close", "zh": "关闭"},
+  "annotateCloseTip": {
+    "en": "Close annotation and remove your marks (Esc)",
+    "zh": "关闭批注并清掉你画的笔迹（Esc）"
+  },
+  "annotateNoticeCleared": {
+    "en": "The other side cleared the whiteboard. Annotation is closed.",
+    "zh": "对方清空了白板，批注已关闭。"
+  },
+  "annotateNoticeClosed": {
+    "en": "The other side closed annotation, so it is closed here too.",
+    "zh": "对方关闭了批注，这边也已关闭。"
+  },
+  "annotateNoticeRevoked": {
+    "en": "You are no longer allowed to annotate. Annotation is closed.",
+    "zh": "对方收回了批注权限，批注已关闭。"
+  },
+  "annotateNoticeFailed": {
+    "en": "Your marks could not be sent, so the other side may not see them.",
+    "zh": "笔迹没能发送给对方，对方可能看不到。"
+  },
+  "annotateNoticeClearDenied": {
+    "en": "Only whoever is operating, and this computer, can clear all ink.",
+    "zh": "只有正在操作的人和本机可以清空全部笔迹。"
+  },
+  "annotateNoticeDismiss": {"en": "Dismiss", "zh": "知道了"},
+  "inkClearedAll": {
+    "en": "{name} cleared all ink",
+    "zh": "{name} 清空了全部笔迹",
+    "placeholders": {"name": "String"}
+  },
+
+  "hostAnnotationTitle": {
+    "en": "{name} is annotating",
+    "zh": "{name} 正在批注",
+    "placeholders": {"name": "String"}
+  },
+  "hostAnnotationTitleMany": {
+    "en": "{name} and {others} more are annotating",
+    "zh": "{name} 和另外 {others} 人正在批注",
+    "placeholders": {"name": "String", "others": "int"}
+  },
+  "hostAnnotationHint": {
+    "en": "Their marks show on this screen. Clicks go through them.",
+    "zh": "批注的笔迹显示在这块屏幕上，点击会穿过笔迹。"
+  },
+  "hostAnnotationClear": {"en": "Clear everyone's ink", "zh": "清空所有人的笔迹"},
+  "hostAnnotationClearHint": {
+    "en": "Removes everyone's ink from this screen. They can keep drawing.",
+    "zh": "清掉屏幕上所有人的笔迹，大家仍可继续画。"
+  },
+  "hostAnnotationClearShort": {"en": "Clear all", "zh": "清空全部"},
+  "hostAnnotationClose": {"en": "Close annotation", "zh": "关闭批注"},
+  "hostAnnotationCloseShort": {"en": "Close", "zh": "关闭批注"},
+  "hostAnnotationCloseHint": {
+    "en": "Removes everyone's ink and stops annotation in the connections running now. A new connection asks again.",
+    "zh": "清掉所有人的笔迹，并停止现有连接的批注。新的连接会重新授权。"
+  },
+  "hostAnnotationFailed": {
+    "en": "That did not work. Try again.",
+    "zh": "没有成功，请再试一次。"
+  }
+}

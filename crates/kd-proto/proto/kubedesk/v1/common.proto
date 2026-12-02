@@ -1,0 +1,153 @@
+syntax = "proto3";
+
+package kubedesk.v1;
+
+// Peer operating platform. Wire identifiers are permanent; reserve retired values.
+enum Platform {
+  PLATFORM_UNSPECIFIED = 0;
+  PLATFORM_WINDOWS = 1;
+  PLATFORM_MACOS = 2;
+  PLATFORM_LINUX = 3;
+  PLATFORM_ANDROID = 4;
+  PLATFORM_IOS = 5;
+  PLATFORM_WEB = 6;
+  PLATFORM_CLI = 7;
+}
+
+// Advertised formats describe interoperability, not bundled implementations.
+enum Codec {
+  CODEC_UNSPECIFIED = 0;
+  CODEC_AV1 = 1;
+  CODEC_VP9 = 2;
+  CODEC_VP8 = 3;
+  CODEC_H264 = 4;
+  CODEC_H265 = 5;
+}
+
+// Values also identify the channel in the encrypted stream preamble.
+// Zero is a real control channel. Reset streams with unknown channel values.
+enum ChannelKind {
+  CHANNEL_KIND_CONTROL = 0;
+  CHANNEL_KIND_VIDEO = 1;
+  CHANNEL_KIND_INPUT = 2;
+  CHANNEL_KIND_CURSOR = 3;
+  CHANNEL_KIND_CLIPBOARD = 4;
+  CHANNEL_KIND_FILE = 5;
+  CHANNEL_KIND_TERMINAL = 6;
+  CHANNEL_KIND_TUNNEL = 7;
+  CHANNEL_KIND_AUDIO = 8;
+  CHANNEL_KIND_CHAT = 9;
+  CHANNEL_KIND_AGENT = 10;
+  CHANNEL_KIND_SYSTEM = 11;
+  CHANNEL_KIND_WORKSPACE = 12;
+  CHANNEL_KIND_VOICE = 13;
+  CHANNEL_KIND_CAMERA = 14;
+  CHANNEL_KIND_ANNOTATION = 15;
+  CHANNEL_KIND_PRESENCE = 16;
+}
+
+// Optional behavior within an advertised channel; not authorization grants.
+enum Feature {
+  FEATURE_UNSPECIFIED = 0;
+  FEATURE_HTML_CLIPBOARD = 1;
+  FEATURE_PNG_CLIPBOARD = 2;
+  FEATURE_FILES_CLIPBOARD = 3;
+  FEATURE_TEXT_INPUT = 4;
+  FEATURE_WORKSPACE_LIST = 5;
+  FEATURE_WORKSPACE_SELECT = 6;
+  FEATURE_WORKSPACE_RESIZE = 7;
+  FEATURE_WORKSPACE_OPEN_APP = 8;
+  FEATURE_WORKSPACE_NEW_WINDOW = 9;
+  FEATURE_WORKSPACE_CLOSE_WINDOW = 10;
+  FEATURE_WORKSPACE_QUIT_APP = 11;
+  FEATURE_WORKSPACE_SCREENSHOT = 12;
+  FEATURE_WORKSPACE_CLIPBOARD = 13;
+  FEATURE_WORKSPACE_ZOOM = 14;
+  FEATURE_WORKSPACE_VIRTUAL_DISPLAY = 15;
+  FEATURE_ELEVATION = 16;
+  // The controller can show a local pointer while the device suppresses its echoes.
+  FEATURE_CURSOR_FOLLOW = 17;
+  FEATURE_VOICE = 18;
+  FEATURE_CAMERA = 19;
+  FEATURE_CONTROL_SWITCH = 20;
+  FEATURE_WINDOWS_SESSIONS = 21;
+  FEATURE_ANNOTATION = 22;
+  FEATURE_MULTI_DISPLAY = 23;
+  FEATURE_VIRTUAL_DISPLAY = 24;
+  FEATURE_INPUT_METHOD = 25;
+  FEATURE_MATCH_WINDOW = 26;
+  FEATURE_VIDEO_CODEC_SWITCH = 27;
+  FEATURE_COLLABORATION = 28;
+  FEATURE_SHARED_ANNOTATION = 29;
+  FEATURE_GROUP_CHAT = 30;
+  FEATURE_GROUP_VOICE = 31;
+}
+
+// Each peer lists only capabilities it can use in its role in this session.
+message Capabilities {
+  // Highest preference first. The controller's ordering wins negotiation.
+  repeated Codec codecs = 1;
+  repeated ChannelKind channels = 2;
+  repeated Feature features = 3;
+}
+
+// Operations a device may grant independently of advertised capabilities.
+enum Permission {
+  PERMISSION_UNSPECIFIED = 0;
+  PERMISSION_VIEW = 1;
+  PERMISSION_INPUT = 2;
+  PERMISSION_CLIPBOARD_READ = 3;
+  PERMISSION_CLIPBOARD_WRITE = 4;
+  PERMISSION_FILE_READ = 5;
+  PERMISSION_FILE_WRITE = 6;
+  PERMISSION_TERMINAL = 7;
+  PERMISSION_TUNNEL = 8;
+  PERMISSION_CHAT = 9;
+  PERMISSION_AUDIO = 10;
+  PERMISSION_AGENT = 11;
+  PERMISSION_RESTART = 12;
+  PERMISSION_PRIVACY = 13;
+  PERMISSION_VOICE = 14;
+  PERMISSION_CAMERA = 15;
+  PERMISSION_ANNOTATION = 16;
+}
+
+// A QUIC candidate. The address is an IPv4/IPv6 literal, without IPv6 brackets;
+// port is 1..65535. The receiver validates network-supplied addresses.
+message AddressCandidate {
+  string address = 1;
+  uint32 port = 2;
+}
+
+// Transport used to reach a relay endpoint.
+enum TransportKind {
+  TRANSPORT_KIND_UNSPECIFIED = 0;
+  TRANSPORT_KIND_QUIC = 1;
+  TRANSPORT_KIND_WEB_SOCKET = 2;
+  TRANSPORT_KIND_TCP = 3;
+}
+
+// QUIC/TCP addresses use host:port (bracket IPv6); WebSocket uses a ws/wss URL.
+message RelayEndpoint {
+  TransportKind transport = 1;
+  string address = 2;
+}
+
+// Entry kind; consumers decide whether following a symlink is allowed.
+enum FileKind {
+  FILE_KIND_UNSPECIFIED = 0;
+  FILE_KIND_REGULAR = 1;
+  FILE_KIND_DIRECTORY = 2;
+  FILE_KIND_SYMLINK = 3;
+}
+
+// A directory or clipboard entry. Paths use '/' separators. Clipboard paths
+// are relative to the offered root; directory paths are relative to ListDir.
+// Consumers enforce their filesystem root and symlink policy before access.
+message FileEntry {
+  string name = 1;
+  uint64 size = 2;
+  optional int64 modified_unix_ms = 3;
+  string relative_path = 4;
+  FileKind kind = 5;
+}

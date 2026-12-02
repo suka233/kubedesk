@@ -1,0 +1,331 @@
+{
+  "settingsTitle": {
+    "en": "Settings",
+    "zh": "设置"
+  },
+  "settingsSectionServer": {
+    "en": "Server",
+    "zh": "服务器"
+  },
+  "settingsSectionAppearance": {
+    "en": "Appearance",
+    "zh": "外观"
+  },
+  "settingsSectionConnection": {
+    "en": "Connection defaults",
+    "zh": "连接默认值"
+  },
+  "settingsSectionAbout": {
+    "en": "About",
+    "zh": "关于"
+  },
+  "settingsServerAddress": {
+    "en": "Server address",
+    "zh": "服务器地址"
+  },
+  "settingsServerNotConfigured": {
+    "en": "Not configured",
+    "zh": "尚未配置"
+  },
+  "settingsServerChange": {
+    "en": "Change server…",
+    "zh": "更改服务器…"
+  },
+  "settingsServerSetUp": {
+    "en": "Set up server…",
+    "zh": "设置服务器…"
+  },
+  "settingsServerChangeTitle": {
+    "en": "Change server",
+    "zh": "更改服务器"
+  },
+  "settingsServerChanged": {
+    "en": "Server updated",
+    "zh": "服务器已更新"
+  },
+  "settingsServerNote": {
+    "en": "The address is the only thing to configure; everything else is discovered from it.",
+    "zh": "只需填写服务器地址，其余配置会自动获取。"
+  },
+  "settingsServerOnline": {
+    "en": "Online",
+    "zh": "在线"
+  },
+  "settingsServerConnecting": {
+    "en": "Connecting…",
+    "zh": "连接中…"
+  },
+  "settingsServerOffline": {
+    "en": "Offline",
+    "zh": "离线"
+  },
+  "settingsServerError": {
+    "en": "Connection problem",
+    "zh": "连接异常"
+  },
+  "settingsTheme": {
+    "en": "Theme",
+    "zh": "主题"
+  },
+  "settingsThemeHint": {
+    "en": "Follow the system setting or keep a fixed look.",
+    "zh": "跟随系统设置，或固定为某一种外观。"
+  },
+  "settingsThemeSystem": {
+    "en": "System",
+    "zh": "跟随系统"
+  },
+  "settingsThemeLight": {
+    "en": "Light",
+    "zh": "浅色"
+  },
+  "settingsThemeDark": {
+    "en": "Dark",
+    "zh": "深色"
+  },
+  "settingsLanguage": {
+    "en": "Language",
+    "zh": "语言"
+  },
+  "settingsLanguageHint": {
+    "en": "Applies immediately.",
+    "zh": "立即生效。"
+  },
+  "settingsLanguageSystem": {
+    "en": "System",
+    "zh": "跟随系统"
+  },
+  "settingsLanguageZh": {
+    "en": "中文",
+    "zh": "中文"
+  },
+  "settingsLanguageEn": {
+    "en": "English",
+    "zh": "English"
+  },
+  "settingsQuality": {
+    "en": "Default quality",
+    "zh": "默认画质"
+  },
+  "settingsQualityAuto": {
+    "en": "Auto",
+    "zh": "自动"
+  },
+  "settingsQualitySpeed": {
+    "en": "Speed",
+    "zh": "流畅优先"
+  },
+  "settingsQualityBalanced": {
+    "en": "Balanced",
+    "zh": "均衡"
+  },
+  "settingsQualityQuality": {
+    "en": "Quality",
+    "zh": "画质优先"
+  },
+  "settingsKeyboard": {
+    "en": "Keyboard mode",
+    "zh": "键盘模式"
+  },
+  "settingsKeyboardHint": {
+    "en": "Mapped sends the physical keys; translate sends the characters you type.",
+    "zh": "映射模式发送物理按键；翻译模式发送你输入的字符。"
+  },
+  "settingsKeyboardMapped": {
+    "en": "Mapped",
+    "zh": "映射"
+  },
+  "settingsKeyboardTranslate": {
+    "en": "Translate",
+    "zh": "翻译"
+  },
+  "settingsOtpLength": {
+    "en": "One-time password length",
+    "zh": "一次性密码长度"
+  },
+  "settingsOtpLengthHint": {
+    "en": "Applies to newly generated passwords.",
+    "zh": "对新生成的密码生效。"
+  },
+  "settingsFixedPassword": {
+    "en": "Fixed password",
+    "zh": "固定密码"
+  },
+  "settingsFixedPasswordHint": {
+    "en": "Stays valid until you change or clear it.",
+    "zh": "长期有效，直到你修改或清除。"
+  },
+  "settingsFixedPasswordIsSet": {
+    "en": "Set",
+    "zh": "已设置"
+  },
+  "settingsFixedPasswordNotSet": {
+    "en": "Not set",
+    "zh": "未设置"
+  },
+  "settingsFixedPasswordClearAction": {
+    "en": "Clear",
+    "zh": "清除"
+  },
+  "settingsFixedPasswordClearTitle": {
+    "en": "Clear the fixed password?",
+    "zh": "清除固定密码？"
+  },
+  "settingsFixedPasswordClearBody": {
+    "en": "The old password stops working. Connections that are already open are not affected.",
+    "zh": "旧密码将不能再使用，已建立的连接不受影响。"
+  },
+  "settingsFixedPasswordCleared": {
+    "en": "Fixed password cleared",
+    "zh": "固定密码已清除"
+  },
+  "settingsFixedPasswordSaved": {
+    "en": "Fixed password saved",
+    "zh": "固定密码已保存"
+  },
+  "settingsFixedPasswordDialogTitle": {
+    "en": "Fixed password",
+    "zh": "固定密码"
+  },
+  "settingsFixedPasswordNew": {
+    "en": "New password",
+    "zh": "新密码"
+  },
+  "settingsFixedPasswordConfirm": {
+    "en": "Confirm password",
+    "zh": "确认密码"
+  },
+  "settingsFixedPasswordTooShort": {
+    "en": "Use at least {min} characters",
+    "zh": "至少需要 {min} 个字符",
+    "placeholders": {
+      "min": "int"
+    }
+  },
+  "settingsFixedPasswordMismatch": {
+    "en": "The passwords do not match",
+    "zh": "两次输入的密码不一致"
+  },
+  "settingsFixedPasswordRequirement": {
+    "en": "At least {min} characters. The current password is never shown.",
+    "zh": "至少 {min} 个字符。出于安全考虑不会显示当前的密码。",
+    "placeholders": {
+      "min": "int"
+    }
+  },
+  "settingsFixedPasswordRemove": {
+    "en": "Remove fixed password",
+    "zh": "移除固定密码"
+  },
+  "settingsFixedPasswordKeep": {
+    "en": "Keep it",
+    "zh": "保留"
+  },
+  "settingsAboutProduct": {
+    "en": "Product",
+    "zh": "产品"
+  },
+  "settingsAboutVersion": {
+    "en": "Version",
+    "zh": "版本"
+  },
+  "settingsAboutDeviceName": {
+    "en": "Device name",
+    "zh": "设备名称"
+  },
+  "settingsAboutDeviceId": {
+    "en": "Device ID",
+    "zh": "设备 ID"
+  },
+  "settingsAboutNotRegistered": {
+    "en": "Not registered",
+    "zh": "未注册"
+  },
+  "settingsAboutPlatform": {
+    "en": "System",
+    "zh": "系统"
+  },
+  "settingsAboutFingerprint": {
+    "en": "Device fingerprint",
+    "zh": "设备指纹"
+  },
+  "settingsAboutFingerprintHint": {
+    "en": "Others can compare it to be sure they reach this device.",
+    "zh": "对方可以据此确认连接到的是这台设备。"
+  },
+  "settingsAboutDescription": {
+    "en": "Remote desktop for your own devices and your team.",
+    "zh": "面向个人设备和团队的远程桌面。"
+  },
+  "settingsQualityHint": {
+    "en": "Used by new sessions; you can change it during a session.",
+    "zh": "新会话使用此画质，会话中可以随时调整。"
+  },
+  "settingsSectionTouch": {
+    "en": "Touch control",
+    "zh": "触控"
+  },
+  "settingsTouchMode": {
+    "en": "Default touch mode",
+    "zh": "默认触控模式"
+  },
+  "settingsPointerSpeed": {
+    "en": "Cursor speed",
+    "zh": "光标速度"
+  },
+  "settingsPointerSpeedHint": {
+    "en": "How far the cursor travels for a finger movement in touchpad mode.",
+    "zh": "触控板模式下，手指移动时光标跟随的幅度。"
+  },
+  "settingsPointerSpeedValue": {
+    "en": "{value}×",
+    "zh": "{value}×",
+    "placeholders": {
+      "value": "String"
+    }
+  },
+  "settingsPointerSpeedReset": {
+    "en": "Reset",
+    "zh": "恢复默认"
+  },
+  "settingsNaturalScroll": {
+    "en": "Natural scrolling",
+    "zh": "自然滚动"
+  },
+  "settingsNaturalScrollHint": {
+    "en": "In direct tap mode, scrolling with two fingers moves the content with them, like on a phone. Turn it off for the classic mouse-wheel direction.",
+    "zh": "直接点击模式下，双指滚动时内容跟随手指移动，和手机一样。关闭后使用传统的鼠标滚轮方向。"
+  },
+  "settingsHaptics": {
+    "en": "Vibration feedback",
+    "zh": "振动反馈"
+  },
+  "settingsHapticsHint": {
+    "en": "A short vibration on a long press and a right click.",
+    "zh": "长按和右键点击时轻微振动。"
+  },
+  "settingsQualityCustom": {
+    "en": "Custom",
+    "zh": "自定义"
+  },
+  "settingsSectionHost": {
+    "en": "Share this phone",
+    "zh": "共享本机"
+  },
+  "settingsExperimental": {
+    "en": "Experimental",
+    "zh": "实验性"
+  },
+  "settingsHostEntry": {
+    "en": "Let others control this phone",
+    "zh": "允许他人控制这台手机"
+  },
+  "settingsHostEntryHint": {
+    "en": "Permissions, connection code and status.",
+    "zh": "所需权限、连接二维码和状态。"
+  },
+  "settingsAboutLicenses": {
+    "en": "Open-source licences",
+    "zh": "开源许可"
+  }
+}

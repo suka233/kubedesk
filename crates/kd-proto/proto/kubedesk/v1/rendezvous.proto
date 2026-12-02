@@ -1,0 +1,170 @@
+syntax = "proto3";
+
+package kubedesk.v1;
+
+import "kubedesk/v1/common.proto";
+import "kubedesk/v1/session.proto";
+
+// Messages travel inside an authenticated client/server connection.
+// Unknown envelope branches decode with no payload and can be ignored.
+message RendezvousMessage {
+  oneof payload {
+    Register register = 1;
+    RegisterResult register_result = 2;
+    Heartbeat heartbeat = 3;
+    ConnectRequest connect_request = 4;
+    ConnectPlan connect_plan = 5;
+    IncomingConnection incoming_connection = 6;
+    ConnectError connect_error = 7;
+    RelayBind relay_bind = 8;
+    RelayBound relay_bound = 9;
+    SessionReport session_report = 10;
+    TerminateSession terminate_session = 11;
+    PolicyUpdate policy_update = 12;
+    DeviceClaim device_claim = 13;
+  }
+}
+
+// Advisory network classification; connectivity races remain authoritative.
+enum NatHint {
+  NAT_HINT_UNSPECIFIED = 0;
+  NAT_HINT_OPEN = 1;
+  NAT_HINT_CONE = 2;
+  NAT_HINT_PORT_RESTRICTED = 3;
+  NAT_HINT_SYMMETRIC = 4;
+}
+
+// Registration binds the id to the authenticated 32-byte Ed25519 public key.
+// Controllers also register before requesting connections.
+message Register {
+  string id = 1;
+  bytes ed25519_public_key = 2;
+  string device_name = 3;
+  Platform platform = 4;
+  repeated AddressCandidate local_candidates = 5;
+  Capabilities capabilities = 6;
+  NatHint nat_hint = 7;
+  string os_version = 8;
+  string app_version = 9;
+  // May request sessions, but is not published as a connection target.
+  bool controller_only = 10;
+}
+
+// Registration outcome. An existing id cannot be rebound to another key.
+enum RegisterStatus {
+  REGISTER_STATUS_UNSPECIFIED = 0;
+  REGISTER_STATUS_SUCCESS = 1;
+  REGISTER_STATUS_ID_TAKEN = 2;
+  REGISTER_STATUS_INVALID_ID = 3;
+  REGISTER_STATUS_INVALID_KEY = 4;
+  REGISTER_STATUS_INTERNAL_ERROR = 5;
+  REGISTER_STATUS_REJECTED = 6;
+}
+
+// An observed UDP candidate is present only when the transport supplies one.
+message RegisterResult {
+  RegisterStatus status = 1;
+  AddressCandidate observed_candidate = 2;
+  // Assigned or confirmed normalized device ID; present on success.
+  string id = 3;
+}
+
+// Keeps an existing registration alive; scheduling is a server policy.
+message Heartbeat {}
+
+// One outstanding request per control connection; a reply is ConnectPlan or
+// ConnectError. Candidates include available local and observed UDP addresses.
+message ConnectRequest {
+  string target_id = 1;
+  repeated AddressCandidate candidates = 2;
+  // A one-use server-issued authorization code; empty uses device authentication.
+  string connect_code = 3;
+}
+
+// A token is 16 random bytes, expires after 60 seconds and pairs only once.
+message ConnectPlan {
+  bytes token = 1;
+  bytes device_public_key = 2;
+  repeated AddressCandidate device_candidates = 3;
+  repeated RelayEndpoint relay_endpoints = 4;
+  string session_id = 5;
+}
+
+// Controller display metadata comes from its authenticated registration;
+// the key, rather than the name or id, is the authorization identity.
+message IncomingConnection {
+  bytes token = 1;
+  bytes controller_public_key = 2;
+  repeated AddressCandidate controller_candidates = 3;
+  string controller_id = 4;
+  string controller_name = 5;
+  bool server_authorized = 6;
+  repeated string scopes = 7;
+  string session_id = 8;
+  AgentAuthorization agent_authorization = 9;
+  // Socket-observed controller IP on the authenticated control connection.
+  // Empty when unavailable; candidates and forwarded HTTP headers are not trusted.
+  string controller_source_ip = 10;
+}
+
+// Reason a pending connection request could not produce a plan.
+enum ConnectErrorCode {
+  CONNECT_ERROR_CODE_UNSPECIFIED = 0;
+  CONNECT_ERROR_CODE_OFFLINE = 1;
+  CONNECT_ERROR_CODE_NOT_FOUND = 2;
+  CONNECT_ERROR_CODE_REJECTED = 3;
+  CONNECT_ERROR_CODE_INTERNAL_ERROR = 4;
+  // The target's registration is awaiting administrator approval.
+  // Older clients handle this unknown value as a connection failure.
+  CONNECT_ERROR_CODE_PENDING_APPROVAL = 5;
+}
+
+// Errors refer to the outstanding ConnectRequest.
+message ConnectError {
+  ConnectErrorCode code = 1;
+}
+
+// Authenticated participant's role in a relayed session.
+enum PeerRole {
+  PEER_ROLE_UNSPECIFIED = 0;
+  PEER_ROLE_CONTROLLER = 1;
+  PEER_ROLE_DEVICE = 2;
+}
+
+// The relay authenticates this role against the identities attached to token.
+message RelayBind {
+  bytes token = 1;
+  PeerRole role = 2;
+}
+
+// Sent to both peers once the pair is bound. Subsequent streams carry only
+// end-to-end encrypted session traffic.
+message RelayBound {}
+
+// Only the authenticated controlled device may report a matched session.
+// Byte counts are cumulative. ended=false confirms the chosen path.
+message SessionReport {
+  string session_id = 1;
+  bool ended = 2;
+  string path = 3;
+  uint64 bytes = 4;
+  AgentAudit agent_action = 5;
+}
+
+// An administrative request to close one session, delivered to both peers.
+message TerminateSession {
+  string session_id = 1;
+  string reason = 2;
+}
+
+// Complete effective policy, encoded as the HTTP API policy JSON object.
+// Sent after registration and whenever the effective policy changes.
+message PolicyUpdate {
+  string policy_json = 1;
+}
+
+// The controlled device presents a locally displayed confirmation code.
+// The server stores its digest for five minutes and consumes it on claim.
+message DeviceClaim {
+  string code = 1;
+}

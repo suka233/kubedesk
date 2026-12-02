@@ -1,0 +1,86 @@
+{
+  "sessionToolbarSendClipboard": {
+    "en": "Send clipboard",
+    "zh": "发送剪贴板"
+  },
+  "sessionClipCopied": {
+    "en": "Copied to this phone",
+    "zh": "已复制到手机"
+  },
+  "sessionClipSentNote": {
+    "en": "Clipboard sent to the computer",
+    "zh": "已把剪贴板发送到电脑"
+  },
+  "sessionClipEmpty": {
+    "en": "This phone’s clipboard is empty",
+    "zh": "手机剪贴板是空的"
+  },
+  "sessionClipSyncOff": {
+    "en": "Clipboard sync is off. Turn it on under More.",
+    "zh": "剪贴板同步已关闭，请在“更多”里开启。"
+  },
+  "sessionClipNotAllowedNote": {
+    "en": "The other side doesn’t allow sending the clipboard",
+    "zh": "对方不允许发送剪贴板"
+  },
+  "sessionClipUnsupportedNote": {
+    "en": "What the computer copied can’t be synced. For files, use file transfer.",
+    "zh": "电脑上复制的内容无法同步，文件请用文件传输。"
+  },
+  "sessionClipWriteFailed": {
+    "en": "Couldn’t copy to this phone’s clipboard",
+    "zh": "无法写入手机剪贴板"
+  },
+  "sessionClipReadFailed": {
+    "en": "Couldn’t read this phone’s clipboard",
+    "zh": "无法读取手机剪贴板"
+  },
+  "sessionClipImageTooLarge": {
+    "en": "The image is too large to send",
+    "zh": "图片太大，无法发送"
+  },
+  "sessionClipTooLarge": {
+    "en": "Too large to send",
+    "zh": "内容太大，无法发送"
+  },
+  "sessionClipBusy": {
+    "en": "The last item is still being sent",
+    "zh": "上一项还在发送"
+  },
+  "sessionClipSendFailed": {
+    "en": "Couldn’t send the clipboard",
+    "zh": "剪贴板发送失败"
+  },
+  "sessionClipOffSummary": {
+    "en": "Off. Turn on to copy text and images between this phone and the computer.",
+    "zh": "已关闭。开启后，文字和图片可以在手机和电脑之间复制。"
+  },
+  "sessionClipOnSummary": {
+    "en": "On. Text and images are copied both ways.",
+    "zh": "已开启。文字和图片双向复制。"
+  },
+  "sessionClipHow": {
+    "en": "This phone’s clipboard is sent when you come back to the app, when you tap the clipboard button, and before a paste shortcut. The system may show a notice when the app reads it.",
+    "zh": "手机剪贴板会在你回到 App、点工具栏的剪贴板按钮、发送粘贴快捷键之前发给电脑。读取时系统可能弹出提示。"
+  },
+  "sessionClipHowManual": {
+    "en": "This phone’s clipboard is sent when you tap the clipboard button and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.",
+    "zh": "手机剪贴板会在你点工具栏的剪贴板按钮、发送粘贴快捷键之前发给电脑。App 每次读取剪贴板时，iOS 都会请你确认。"
+  },
+  "sessionClipImage": {
+    "en": "Image",
+    "zh": "图片"
+  },
+  "sessionClipUnsupportedTitle": {
+    "en": "This can’t be copied",
+    "zh": "这个内容无法复制"
+  },
+  "sessionClipUnsupportedBody": {
+    "en": "The clipboard syncs text and images only. To move files, use file transfer.",
+    "zh": "剪贴板只同步文字和图片。要传文件，请使用文件传输。"
+  },
+  "sessionClipToggleFailed": {
+    "en": "Couldn’t change clipboard sync. Try again.",
+    "zh": "无法更改剪贴板同步，请重试。"
+  }
+}

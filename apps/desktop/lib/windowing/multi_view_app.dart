@@ -1,0 +1,179 @@
+import 'dart:async';
+import 'dart:ui' show FlutterView;
+
+import 'package:flutter/material.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+
+import '../features/camera/camera_page.dart';
+import '../features/connect/guest_link_route.dart';
+import '../features/home/home_page.dart';
+import '../features/session/session_page.dart';
+import '../shell/kd_app.dart';
+import '../shell/settings_controller.dart';
+import 'shortcuts.dart';
+import 'window_controls.dart';
+import 'window_shell.dart';
+import 'workspace.dart';
+
+/// Root of the application: one Flutter view per native window, all in the
+/// same isolate, each with its own [KdApp].
+///
+/// Pass it to `runWidget`. Views that the native layer created but the
+/// [Workspace] does not know yet render nothing until they are registered.
+class MultiViewApp extends StatefulWidget {
+  const MultiViewApp({
+    super.key,
+    required this.workspace,
+    this.homeBuilder,
+    this.sessionBuilder,
+    this.cameraBuilder,
+    this.displayBuilder,
+    this.bannerBuilder,
+    this.launchArguments,
+  });
+
+  final Workspace workspace;
+
+  /// Content of the home tab; defaults to [HomePage].
+  final WidgetBuilder? homeBuilder;
+
+  /// Content of a session tab; defaults to [SessionPage].
+  final Widget Function(BuildContext context, RemoteSession session)? sessionBuilder;
+
+  /// Content of a camera tab; defaults to [CameraPage].
+  final Widget Function(BuildContext context, RemoteSession session)? cameraBuilder;
+
+  /// Content of a tab that shows one display; defaults to [SessionPage] on that
+  /// display.
+  final Widget Function(BuildContext context, RemoteSession session, int displayId)? displayBuilder;
+
+  /// Bar shown above the content of every tabbed window.
+  final WidgetBuilder? bannerBuilder;
+  final List<String>? launchArguments;
+
+  @override
+  State<MultiViewApp> createState() => _MultiViewAppState();
+}
+
+class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver {
+  late final TabShortcuts _shortcuts = TabShortcuts(widget.workspace);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _shortcuts.install();
+    SettingsController.instance.addListener(_syncAppearance);
+    _syncAppearance();
+  }
+
+  @override
+  void dispose() {
+    _shortcuts.uninstall();
+    SettingsController.instance.removeListener(_syncAppearance);
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Native title bars follow the theme chosen in the settings.
+  void _syncAppearance() {
+    final value = switch (SettingsController.instance.value.theme) {
+      ThemeSetting.system => 'system',
+      ThemeSetting.light => 'light',
+      ThemeSetting.dark => 'dark',
+    };
+    unawaited(widget.workspace.host.setAppearance(value));
+  }
+
+  /// Views appear and disappear together with a metrics change.
+  @override
+  void didChangeMetrics() => setState(() {});
+
+  Widget _tabContent(BuildContext context, TabState tab) => switch (tab.kind) {
+    TabKind.home => widget.homeBuilder?.call(context) ?? const HomePage(),
+    TabKind.session =>
+      widget.sessionBuilder?.call(context, tab.session!) ?? SessionPage(session: tab.session!),
+    TabKind.camera =>
+      widget.cameraBuilder?.call(context, tab.session!) ?? CameraPage(session: tab.session!),
+    TabKind.display =>
+      widget.displayBuilder?.call(context, tab.session!, tab.displayId!) ??
+          SessionPage(session: tab.session!, displayId: tab.displayId),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final ws = widget.workspace;
+    return ListenableBuilder(
+      listenable: ws,
+      builder: (context, _) {
+        final views = <Widget>[];
+        for (final FlutterView view in WidgetsBinding.instance.platformDispatcher.views) {
+          final window = ws.windowByView(view.viewId);
+          final aux = ws.auxWindows[view.viewId];
+          if (window != null) {
+            views.add(
+              View(
+                key: ValueKey('view-${view.viewId}'),
+                view: view,
+                child: KdApp(
+                  home: WindowScope(
+                    controls: window.controls,
+                    child: _TabbedWindow(
+                      workspace: ws,
+                      window: window,
+                      tabBuilder: _tabContent,
+                      bannerBuilder: widget.bannerBuilder,
+                      launchArguments: window.isMain ? widget.launchArguments : null,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          } else if (aux != null) {
+            views.add(
+              View(
+                key: ValueKey('view-${view.viewId}'),
+                view: view,
+                child: KdApp(home: Builder(builder: aux.builder)),
+              ),
+            );
+          }
+        }
+        return ViewCollection(views: views);
+      },
+    );
+  }
+}
+
+class _TabbedWindow extends StatelessWidget {
+  const _TabbedWindow({
+    required this.workspace,
+    required this.window,
+    required this.tabBuilder,
+    this.bannerBuilder,
+    this.launchArguments,
+  });
+
+  final Workspace workspace;
+  final WindowState window;
+  final TabContentBuilder tabBuilder;
+  final WidgetBuilder? bannerBuilder;
+  final List<String>? launchArguments;
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = SettingsController.instance;
+    final shell = ListenableBuilder(
+      listenable: settings,
+      builder: (context, _) => WindowShell(
+        workspace: workspace,
+        window: window,
+        tabBarPosition: settings.value.tabBarPosition,
+        tabBuilder: tabBuilder,
+        bannerBuilder: bannerBuilder,
+      ),
+    );
+    final arguments = launchArguments;
+    return arguments == null ? shell : GuestLinkRoute(arguments: arguments, child: shell);
+  }
+}

@@ -1,0 +1,43 @@
+name: ${COMPOSE_PROJECT_NAME:-kubedesk}
+services:
+  server:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: ${SERVER_IMAGE:-kubedesk-server:local}
+    platform: linux/amd64
+    restart: unless-stopped
+    # Host ports can use high values such as 8080 and 8443.
+    # For a host reverse proxy, use "127.0.0.1:${HTTP_PORT:-443}:8080/tcp".
+    # Set a fixed Docker subnet and gateway via network IPAM, then add the
+    # gateway IP to TRUSTED_PROXIES.
+    ports:
+      - "${HTTP_PORT:-443}:8080/tcp"
+      - "${QUIC_PORT:-443}:8080/udp"
+    volumes:
+      - data:/data
+    command:
+      - --data-dir
+      - /data
+      - --http-listen
+      - 0.0.0.0:8080
+      - --web-root
+      - /opt/web
+      - --public-url
+      # HTTP is plain unless TLS files are configured. A TLS proxy can supply HTTPS.
+      - "${PUBLIC_URL:-http://example.com:${HTTP_PORT:-443}}"
+      - --public-quic-address
+      - "${PUBLIC_QUIC_ADDRESS:-example.com:${QUIC_PORT:-443}}"
+      # Add LAN or tailnet CIDRs to ADMIN_ALLOWLIST for admin login without a QR code.
+      - --admin-allowlist
+      - "${ADMIN_ALLOWLIST:-127.0.0.0/8,::1/128}"
+      - --trusted-proxies
+      - "${TRUSTED_PROXIES:-127.0.0.0/8,::1/128}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 10s
+    environment:
+      KD_BOOTSTRAP_ADMIN: ${KD_BOOTSTRAP_ADMIN:-}
+volumes:
+  data:
+    name: ${DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-kubedesk}-server-data}

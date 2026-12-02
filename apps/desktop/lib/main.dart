@@ -1,0 +1,134 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/widgets.dart';
+import 'package:kd_bridge/error_reporting.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/mock.dart';
+import 'package:kd_bridge/native.dart';
+
+import 'brand.dart';
+import 'features/host/host_banner.dart';
+import 'features/host/host_coordinator.dart';
+import 'features/settings/maintenance_notice.dart';
+import 'shell/clipboard_memory.dart';
+import 'shell/codec_memory.dart';
+import 'shell/match_window_memory.dart';
+import 'shell/settings_controller.dart';
+import 'shell/startup_gate.dart';
+import 'shell/toolbar_memory.dart';
+import 'windowing/e2e_driver.dart';
+import 'windowing/multi_view_app.dart';
+import 'windowing/workspace.dart';
+
+Future<void> main(List<String> arguments) => launchDesktop(arguments: arguments);
+
+/// Boots one shared engine with the selected core implementation.
+Future<void> launchDesktop({
+  List<String> arguments = const [],
+  ConnectRequest? initialConnection,
+}) async {
+  final elapsed = Stopwatch()..start();
+  final binding = WidgetsFlutterBinding.ensureInitialized();
+  installDartErrorReporting();
+
+  final useMock =
+      arguments.contains('--mock') ||
+      Platform.environment['KD_MOCK'] == '1' ||
+      const bool.fromEnvironment('KD_MOCK');
+  // Each attempt gets its own client, settings and workspace: a native client
+  // that failed halfway cannot be started again. The failed client is released
+  // first, as far as it can be.
+  KubeDeskClient? attempted;
+  Future<void> startup() async {
+    final failed = attempted;
+    if (failed is NativeKubeDeskClient) {
+      try {
+        await failed.dispose();
+      } on Object {
+        // Whatever it holds cannot be released any further.
+      }
+    }
+    final KubeDeskClient client = useMock
+        ? MockKubeDeskClient()
+        : NativeKubeDeskClient(
+            serverAddress: Platform.environment['KD_SERVER'],
+            serverKey: Platform.environment['KD_SERVER_KEY'],
+            // The session picture keeps the user's own pointer and the other
+            // computer stops echoing its position back.
+            cursorFollow: true,
+          );
+    attempted = client;
+    KubeDeskClient.instance = client;
+    final settings = SettingsController.instance = SettingsController(client);
+    final workspace = Workspace.instance = Workspace();
+    try {
+      final dataDir =
+          Platform.environment['KD_DATA_DIR'] ??
+          (useMock
+              ? (await Directory.systemTemp.createTemp('kubedesk-')).path
+              : await NativeKubeDeskClient.defaultDataDir());
+      await client.start(dataDir: dataDir);
+      ToolbarMemory.instance = await ToolbarMemory.open(dataDir);
+      MatchWindowMemory.instance = await MatchWindowMemory.open(dataDir);
+      ClipboardMemory.instance = await ClipboardMemory.open(dataDir);
+      CodecMemory.instance = await CodecMemory.open(dataDir);
+      final maintenance = client.desktopMaintenance;
+      if (maintenance != null && maintenance.productName.isNotEmpty) {
+        Brand.productName = maintenance.productName;
+        Brand.applicationId = maintenance.applicationId;
+        Brand.version = maintenance.version;
+      }
+      await settings.load(
+        initial: client is NativeKubeDeskClient ? await client.loadSettings(localOnly: true) : null,
+      );
+      await applyE2eSettings(settings);
+      await workspace.init();
+      HostCoordinator(client: client, workspace: workspace).start();
+      debugPrint('stage=dart_local elapsed_ms=${elapsed.elapsedMilliseconds}');
+    } on Object catch (error) {
+      final message = 'stage=dart_local_failed error=$error';
+      debugPrint(message);
+      try {
+        NativeKubeDeskClient.logDartError(message);
+      } on Object {
+        // Keep the original startup error if logging fails.
+      }
+      rethrow;
+    }
+  }
+
+  final first = startup()..ignore();
+  runWidget(
+    StartupGate(
+      initial: first,
+      retry: startup,
+      ready: (context) {
+        final client = KubeDeskClient.instance;
+        final settings = SettingsController.instance;
+        final workspace = Workspace.instance;
+        if (elapsed.isRunning) {
+          binding.addPostFrameCallback((_) {
+            elapsed.stop();
+            debugPrint('stage=flutter_first_frame elapsed_ms=${elapsed.elapsedMilliseconds}');
+            startE2eIfRequested(workspace);
+            if (client is NativeKubeDeskClient && Platform.isMacOS) {
+              unawaited(settings.load());
+            }
+          });
+        }
+        return MultiViewApp(
+          workspace: workspace,
+          launchArguments: arguments,
+          bannerBuilder: (context) => const Column(children: [HostBanner(), MaintenanceNotice()]),
+        );
+      },
+    ),
+  );
+  // Only a run that must open a connection waits; otherwise the page shows
+  // a failure and offers a retry.
+  if (initialConnection == null) return;
+  await first;
+  final session = await KubeDeskClient.instance.connect(initialConnection);
+  Workspace.instance.openSession(session);
+}

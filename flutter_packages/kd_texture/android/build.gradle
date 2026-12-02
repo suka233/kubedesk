@@ -1,0 +1,45 @@
+group 'com.usekube.kubedesk.texture'
+version '1.0'
+
+apply plugin: 'com.android.library'
+
+// Match the JVM component to the Rust dependency selected by Cargo.
+def verifierVersion = providers.fileContents(layout.projectDirectory.file('../../../Cargo.lock')).asText.map { lock ->
+    def entry = lock =~ /(?m)^name = "rustls-platform-verifier-android"\r?\nversion = "([^"]+)"/
+    if (!entry.find()) throw new GradleException('Android certificate verifier missing from Cargo.lock')
+    entry.group(1)
+}
+dependencies {
+    implementation "org.rustls:rustls-platform-verifier:${verifierVersion.get()}"
+}
+
+android {
+    namespace 'com.usekube.kubedesk.texture'
+    compileSdk 36
+    ndkVersion '28.2.13676358'
+    defaultConfig {
+        minSdk 26
+        consumerProguardFiles 'consumer-rules.pro'
+        externalNativeBuild { cmake { cppFlags '-std=c++17 -Wall -Wextra -Werror' } }
+    }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }
+    sourceSets.main.jniLibs.srcDirs += [layout.buildDirectory.dir('native-libs')]
+}
+
+def buildRust = tasks.register('buildRust', Exec) {
+    workingDir '../../..'
+    inputs.files(fileTree('../../../crates') { include '**/*.rs', '**/*.toml', '**/*.c', '**/*.h', '**/*.proto' })
+    inputs.files('../../../Cargo.toml', '../../../Cargo.lock')
+    def brandPath = providers.environmentVariable('KD_BRAND_FILE').orNull
+    def brandFile = workingDir.toPath().resolve(brandPath == null ? 'config/brand.example.toml' : brandPath).toFile()
+    inputs.file(brandFile)
+    if (brandPath != null) environment('KD_BRAND_FILE', brandFile.absolutePath)
+    outputs.dir(layout.buildDirectory.dir('native-libs'))
+    def requested = (project.findProperty('target-platform') ?: 'android-arm64,android-x64').split(',')
+    def targets = requested.collect { ['android-arm64': 'arm64-v8a', 'android-x64': 'x86_64'][it] }.findAll { it != null }
+    inputs.property('rustTargets', targets)
+    commandLine(['cargo', 'ndk'] + targets.collectMany { ['-t', it] } + ['-p', '26',
+        '-o', layout.buildDirectory.dir('native-libs').get().asFile.absolutePath,
+        'build', '-p', 'kd-flutter'])
+}
+tasks.named('preBuild').configure { dependsOn buildRust }

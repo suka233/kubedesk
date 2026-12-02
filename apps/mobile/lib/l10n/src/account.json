@@ -1,0 +1,604 @@
+{
+  "signInTitle": {
+    "en": "Sign in",
+    "zh": "登录"
+  },
+  "signInAction": {
+    "en": "Sign in",
+    "zh": "登录"
+  },
+  "signInBusy": {
+    "en": "Signing in…",
+    "zh": "正在登录…"
+  },
+  "signInServerLabel": {
+    "en": "Server",
+    "zh": "服务器"
+  },
+  "signInNoServerTitle": {
+    "en": "No server set",
+    "zh": "还没有设置服务器"
+  },
+  "signInNoServerBody": {
+    "en": "Set a server in Settings before you sign in.",
+    "zh": "请先在设置里设置服务器，再登录。"
+  },
+  "signInHttpNotice": {
+    "en": "This connection does not use https. Use it only on a local or private network.",
+    "zh": "当前连接未使用 https，仅限局域网或组网内使用。"
+  },
+  "signInUsername": {
+    "en": "User name",
+    "zh": "用户名"
+  },
+  "signInPassword": {
+    "en": "Password",
+    "zh": "密码"
+  },
+  "signInCodeTitle": {
+    "en": "Two-step verification",
+    "zh": "两步验证"
+  },
+  "signInCodeBody": {
+    "en": "Enter the 6-digit code from your authenticator app to finish signing in as {username}.",
+    "zh": "输入验证器应用里的 6 位验证码，完成 {username} 的登录。",
+    "placeholders": {
+      "username": "String"
+    }
+  },
+  "signInCodeLabel": {
+    "en": "Verification code",
+    "zh": "验证码"
+  },
+  "signInVerify": {
+    "en": "Verify",
+    "zh": "验证"
+  },
+  "signInVerifying": {
+    "en": "Verifying…",
+    "zh": "正在验证…"
+  },
+  "signInErrorTitle": {
+    "en": "Couldn't sign in",
+    "zh": "无法登录"
+  },
+  "signInErrorCredentials": {
+    "en": "The user name or password is wrong. Check them and try again.",
+    "zh": "账号或密码错误，请检查后重试。"
+  },
+  "signInErrorCode": {
+    "en": "That code is wrong or has expired. Enter the current code.",
+    "zh": "验证码不正确或已过期，请输入当前的验证码。"
+  },
+  "signInErrorNetwork": {
+    "en": "Can't reach the server. Check your network and try again.",
+    "zh": "无法连接服务器。请检查网络后重试。"
+  },
+  "signInErrorInsecure": {
+    "en": "This server uses http outside a local or private network, so signing in was refused. Use an https address in Settings.",
+    "zh": "该服务器使用 http 且不在局域网或组网内，已拒绝登录。请在设置里改用 https 地址。"
+  },
+  "signInErrorForbidden": {
+    "en": "This account isn't allowed to sign in on this server.",
+    "zh": "该账号不允许登录此服务器。"
+  },
+  "signInErrorOther": {
+    "en": "Sign-in failed ({code}). Try again.",
+    "zh": "登录失败（{code}），请重试。",
+    "placeholders": {
+      "code": "String"
+    }
+  },
+  "signInDone": {
+    "en": "Signed in as {name}",
+    "zh": "已登录为 {name}",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "accountSection": {
+    "en": "Account",
+    "zh": "账号"
+  },
+  "accountRestoring": {
+    "en": "Restoring your account…",
+    "zh": "正在恢复账号…"
+  },
+  "accountNotSignedIn": {
+    "en": "Not signed in",
+    "zh": "未登录"
+  },
+  "accountNotSignedInHint": {
+    "en": "Sign in to see your devices and create guest links.",
+    "zh": "登录后可查看你的设备，并创建访客链接。"
+  },
+  "accountUsername": {
+    "en": "@{username}",
+    "zh": "@{username}",
+    "placeholders": {
+      "username": "String"
+    }
+  },
+  "accountAdmin": {
+    "en": "Administrator",
+    "zh": "管理员"
+  },
+  "accountTwoStep": {
+    "en": "Two-step verification",
+    "zh": "两步验证"
+  },
+  "accountSignOut": {
+    "en": "Sign out",
+    "zh": "退出登录"
+  },
+  "accountSignedOut": {
+    "en": "Signed out",
+    "zh": "已退出登录"
+  },
+  "accountSignOutFailed": {
+    "en": "Couldn't sign out. Check your network and try again.",
+    "zh": "无法退出登录。请检查网络后重试。"
+  },
+  "accountMenuSettings": {
+    "en": "Account settings",
+    "zh": "账号设置"
+  },
+  "accountHeaderTooltip": {
+    "en": "Account: {name}",
+    "zh": "账号：{name}",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "myDevicesTitle": {
+    "en": "My devices",
+    "zh": "我的设备"
+  },
+  "myDevicesSignedOutTitle": {
+    "en": "See your devices here",
+    "zh": "在这里查看你的设备"
+  },
+  "myDevicesSignedOutBody": {
+    "en": "Sign in to list the computers on your account and connect with one tap.",
+    "zh": "登录后，这里会列出账号下的电脑，一点即可连接。"
+  },
+  "myDevicesLoading": {
+    "en": "Loading your devices…",
+    "zh": "正在加载设备…"
+  },
+  "myDevicesEmptyTitle": {
+    "en": "No devices yet",
+    "zh": "还没有设备"
+  },
+  "myDevicesEmptyBody": {
+    "en": "Devices that use this account show up here.",
+    "zh": "使用此账号的设备会显示在这里。"
+  },
+  "myDevicesErrorTitle": {
+    "en": "Couldn't load your devices",
+    "zh": "无法加载设备"
+  },
+  "myDevicesErrorNetwork": {
+    "en": "Can't reach the server.",
+    "zh": "无法连接服务器。"
+  },
+  "myDevicesErrorExpired": {
+    "en": "Your sign-in has expired. Sign in again.",
+    "zh": "登录已失效，请重新登录。"
+  },
+  "myDevicesErrorOther": {
+    "en": "Something went wrong. Try again.",
+    "zh": "出了点问题，请重试。"
+  },
+  "myDevicesOnline": {
+    "en": "Online",
+    "zh": "在线"
+  },
+  "myDevicesOffline": {
+    "en": "Offline",
+    "zh": "离线"
+  },
+  "myDevicesLastSeen": {
+    "en": "Last seen {time}",
+    "zh": "最后在线 {time}",
+    "placeholders": {
+      "time": "String"
+    }
+  },
+  "myDevicesSubtitle": {
+    "en": "{id} · {status}",
+    "zh": "{id} · {status}",
+    "placeholders": {
+      "id": "String",
+      "status": "String"
+    }
+  },
+  "myDevicesThisDevice": {
+    "en": "This device",
+    "zh": "本机"
+  },
+  "myDevicesShowAll": {
+    "en": "Show all {count} devices",
+    "zh": "显示全部 {count} 台设备",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "myDevicesShowFewer": {
+    "en": "Show fewer",
+    "zh": "收起"
+  },
+  "signInCaptchaLabel": {
+    "en": "Verification image",
+    "zh": "图形验证码"
+  },
+  "signInCaptchaHint": {
+    "en": "Not case sensitive.",
+    "zh": "不区分大小写。"
+  },
+  "signInCaptchaRefresh": {
+    "en": "Try another",
+    "zh": "换一张"
+  },
+  "signInCaptchaImageLabel": {
+    "en": "Verification image. Tap for a new one.",
+    "zh": "验证码图片，点按换一张。"
+  },
+  "signInCaptchaLoadFailed": {
+    "en": "Couldn't load the image",
+    "zh": "验证码图片加载失败"
+  },
+  "signInCaptchaNeededTitle": {
+    "en": "Enter the verification image",
+    "zh": "请输入图形验证码"
+  },
+  "signInCaptchaNeededBody": {
+    "en": "Several attempts failed. Enter the characters in the image to continue.",
+    "zh": "多次登录失败，请输入图中的字符后继续。"
+  },
+  "signInCaptchaWrongTitle": {
+    "en": "That wasn't right",
+    "zh": "验证码不对"
+  },
+  "signInCaptchaWrongBody": {
+    "en": "A new image is ready. Try again.",
+    "zh": "已换了一张新图，请重新输入。"
+  },
+  "signInLockedTitle": {
+    "en": "Too many attempts",
+    "zh": "尝试次数过多"
+  },
+  "signInLockedBody": {
+    "en": "Try again in {wait}.",
+    "zh": "请在 {wait} 后再试。",
+    "placeholders": {
+      "wait": "String"
+    }
+  },
+  "signInLockedStatus": {
+    "en": "Signing in is paused for a while because of too many attempts.",
+    "zh": "尝试次数过多，登录暂时被暂停。"
+  },
+  "signInLockEnded": {
+    "en": "The wait is over. You can try again.",
+    "zh": "等待结束，可以再试一次了。"
+  },
+  "signInWaitSeconds": {
+    "en": "{n, plural, =1{1 second} other{{n} seconds}}",
+    "zh": "{n} 秒",
+    "placeholders": {
+      "n": "int"
+    }
+  },
+  "signInWaitMinutes": {
+    "en": "{minutes} min {seconds} s",
+    "zh": "{minutes} 分 {seconds} 秒",
+    "placeholders": {
+      "minutes": "int",
+      "seconds": "String"
+    }
+  },
+  "recentLoginsTitle": {
+    "en": "Recent sign-ins",
+    "zh": "最近登录"
+  },
+  "recentLoginsHint": {
+    "en": "The latest sign-ins to this account, newest first.",
+    "zh": "这个账号最近的登录记录，最新的在前。"
+  },
+  "recentLoginsOpen": {
+    "en": "View",
+    "zh": "查看"
+  },
+  "recentLoginsEmpty": {
+    "en": "No sign-ins recorded yet",
+    "zh": "还没有登录记录"
+  },
+  "recentLoginsFailed": {
+    "en": "Couldn't load the sign-in history",
+    "zh": "无法加载登录记录"
+  },
+  "recentLoginsUnknownDevice": {
+    "en": "Unknown device",
+    "zh": "未知设备"
+  },
+  "recentLoginsIpUnknown": {
+    "en": "IP unknown",
+    "zh": "IP 未知"
+  },
+  "loginResultSuccess": {
+    "en": "Success",
+    "zh": "成功"
+  },
+  "loginResultFailure": {
+    "en": "Failed",
+    "zh": "失败"
+  },
+  "loginResultCaptchaRequired": {
+    "en": "Image required",
+    "zh": "需要验证码"
+  },
+  "loginResultLocked": {
+    "en": "Cooldown",
+    "zh": "冷却"
+  },
+  "loginResultQrApproved": {
+    "en": "Scan approved",
+    "zh": "扫码批准"
+  },
+  "loginResultQrDenied": {
+    "en": "Scan declined",
+    "zh": "扫码拒绝"
+  },
+  "loginResultTotpFailed": {
+    "en": "Two-step failed",
+    "zh": "两步验证失败"
+  },
+  "loginMethodPassword": {
+    "en": "Password",
+    "zh": "密码"
+  },
+  "loginMethodTotp": {
+    "en": "Two-step code",
+    "zh": "两步验证"
+  },
+  "loginMethodQr": {
+    "en": "Scan",
+    "zh": "扫码"
+  },
+  "loginMethodRefresh": {
+    "en": "Renewal",
+    "zh": "刷新"
+  },
+  "loginMethodExternal": {
+    "en": "Identity provider",
+    "zh": "外部身份源"
+  },
+  "twoStepTitle": {
+    "en": "Two-step verification",
+    "zh": "两步验证"
+  },
+  "twoStepRowOff": {
+    "en": "Add a code from an authenticator app to your password when you sign in.",
+    "zh": "登录时，除了密码，还要输入验证器应用里的验证码。"
+  },
+  "twoStepRowOn": {
+    "en": "On. Signing in needs your password and a code from your authenticator app.",
+    "zh": "已开启。登录时需要密码，再加验证器应用里的验证码。"
+  },
+  "twoStepEnableAction": {
+    "en": "Turn on",
+    "zh": "开启"
+  },
+  "twoStepDisableAction": {
+    "en": "Turn off",
+    "zh": "关闭"
+  },
+  "twoStepOffTitle": {
+    "en": "Two-step verification is off",
+    "zh": "尚未开启两步验证"
+  },
+  "twoStepOffBody": {
+    "en": "Two-step verification must be on before your phone can approve admin sign-ins from outside your network.",
+    "zh": "开启两步验证后，才能在外网用手机批准管理登录。"
+  },
+  "twoStepOffAction": {
+    "en": "Turn on now",
+    "zh": "立即开启"
+  },
+  "twoStepAgainTitle": {
+    "en": "Sign in again to finish",
+    "zh": "请重新登录以完成设置"
+  },
+  "twoStepAgainBody": {
+    "en": "Sign out, then sign in with your password and a verification code. After that your phone can approve admin sign-ins from outside your network.",
+    "zh": "请退出后用「密码 + 验证码」重新登录，之后才能在外网用手机批准管理登录。"
+  },
+  "twoStepAgainAction": {
+    "en": "Sign in again now",
+    "zh": "现在重新登录"
+  },
+  "twoStepSetupTitle": {
+    "en": "Turn on two-step verification",
+    "zh": "开启两步验证"
+  },
+  "twoStepSetupPreparing": {
+    "en": "Getting a key from the server…",
+    "zh": "正在向服务器申请密钥…"
+  },
+  "twoStepSetupFailedTitle": {
+    "en": "Couldn't start setup",
+    "zh": "无法开始设置"
+  },
+  "twoStepStepAdd": {
+    "en": "Add it to your authenticator app",
+    "zh": "添加到验证器应用"
+  },
+  "twoStepStepConfirm": {
+    "en": "Enter the code to confirm",
+    "zh": "输入验证码确认"
+  },
+  "twoStepKeyLabel": {
+    "en": "Setup key",
+    "zh": "密钥"
+  },
+  "twoStepKeyCopy": {
+    "en": "Copy key",
+    "zh": "复制密钥"
+  },
+  "twoStepKeyCopied": {
+    "en": "Key copied",
+    "zh": "密钥已复制"
+  },
+  "twoStepQrLabel": {
+    "en": "QR code for your authenticator app",
+    "zh": "验证器应用的二维码"
+  },
+  "twoStepCodeHint": {
+    "en": "The 6-digit code your authenticator app shows right now.",
+    "zh": "验证器应用里当前显示的 6 位数字。"
+  },
+  "twoStepConfirmAction": {
+    "en": "Confirm and turn on",
+    "zh": "确认开启"
+  },
+  "twoStepConfirmBusy": {
+    "en": "Turning on…",
+    "zh": "正在开启…"
+  },
+  "twoStepNewKey": {
+    "en": "Get a new key",
+    "zh": "重新生成密钥"
+  },
+  "twoStepDoneTitle": {
+    "en": "Turned on",
+    "zh": "已开启"
+  },
+  "twoStepDoneAgainBody": {
+    "en": "Sign out and sign in again with “password + verification code”. Only then can your phone approve admin sign-ins from outside your network.",
+    "zh": "请退出后用「密码 + 验证码」重新登录，之后才能在外网用手机批准管理登录。"
+  },
+  "twoStepDonePlainBody": {
+    "en": "From now on, signing in needs your password and the 6-digit code from your authenticator app.",
+    "zh": "之后登录时，除了密码，还要输入验证器应用里的 6 位验证码。"
+  },
+  "twoStepDoneLater": {
+    "en": "Later",
+    "zh": "稍后"
+  },
+  "twoStepDisableTitle": {
+    "en": "Turn off two-step verification",
+    "zh": "关闭两步验证"
+  },
+  "twoStepDisableBody": {
+    "en": "After this, signing in needs only your password, and your account is easier to break into.",
+    "zh": "关闭后，登录只需要密码，账号会更容易被盗用。"
+  },
+  "twoStepDisableAdminTitle": {
+    "en": "Phone approval will stop",
+    "zh": "手机批准将停用"
+  },
+  "twoStepDisableAdminBody": {
+    "en": "As an administrator you will also no longer be able to approve admin sign-ins from outside your network with your phone.",
+    "zh": "你是管理员，关闭后也不能再在外网用手机批准管理登录。"
+  },
+  "twoStepDisableCodeHint": {
+    "en": "Enter the current code from your authenticator app to confirm.",
+    "zh": "输入验证器应用里当前的验证码来确认。"
+  },
+  "twoStepDisableConfirm": {
+    "en": "Turn off",
+    "zh": "确认关闭"
+  },
+  "twoStepDisableBusy": {
+    "en": "Turning off…",
+    "zh": "正在关闭…"
+  },
+  "twoStepDisabledToast": {
+    "en": "Two-step verification is off",
+    "zh": "已关闭两步验证"
+  },
+  "twoStepErrorCodeTitle": {
+    "en": "That code didn't work",
+    "zh": "验证码不对"
+  },
+  "twoStepErrorCodeBody": {
+    "en": "Enter the current 6-digit code from your authenticator app. If it was just used to sign in or to turn this on, wait for the next one.",
+    "zh": "请输入验证器应用里当前的 6 位验证码。如果这组码刚用过，请等下一组再试。"
+  },
+  "twoStepErrorExpiredTitle": {
+    "en": "The key has expired",
+    "zh": "密钥已过期"
+  },
+  "twoStepErrorExpiredBody": {
+    "en": "A key works for 10 minutes. Get a new one and add it to your authenticator app again.",
+    "zh": "密钥只在 10 分钟内有效。请重新生成，并在验证器应用里重新添加。"
+  },
+  "twoStepErrorRateTitle": {
+    "en": "Too many attempts",
+    "zh": "尝试次数过多"
+  },
+  "twoStepErrorRateBody": {
+    "en": "Wait a few minutes, then try again.",
+    "zh": "请等几分钟再试。"
+  },
+  "twoStepErrorAlreadyOnTitle": {
+    "en": "Already turned on",
+    "zh": "已经开启"
+  },
+  "twoStepErrorAlreadyOnBody": {
+    "en": "Two-step verification is already on for this account.",
+    "zh": "这个账号已经开启了两步验证。"
+  },
+  "twoStepErrorNotOnTitle": {
+    "en": "It isn't turned on",
+    "zh": "两步验证并未开启"
+  },
+  "twoStepErrorNotOnBody": {
+    "en": "There is nothing to turn off.",
+    "zh": "没有需要关闭的内容。"
+  },
+  "twoStepErrorSignedOutTitle": {
+    "en": "You've been signed out",
+    "zh": "登录已失效"
+  },
+  "twoStepErrorSignedOutBody": {
+    "en": "Sign in again, then try once more.",
+    "zh": "请重新登录后再试。"
+  },
+  "twoStepErrorNetworkTitle": {
+    "en": "Can't reach the server",
+    "zh": "无法连接服务器"
+  },
+  "twoStepErrorNetworkBody": {
+    "en": "Check your network connection and try again.",
+    "zh": "请检查网络连接后重试。"
+  },
+  "twoStepErrorUntrustedTitle": {
+    "en": "Not available from this network",
+    "zh": "当前网络不能开启两步验证"
+  },
+  "twoStepErrorUntrustedBody": {
+    "en": "An administrator account has to turn on two-step verification from your home or office network, or ask your server administrator to allow it once.",
+    "zh": "管理员账号要在家里或公司内网开启两步验证，或者请服务器管理员放行一次。"
+  },
+  "twoStepErrorOtherTitle": {
+    "en": "Something went wrong",
+    "zh": "出了点问题"
+  },
+  "twoStepErrorOtherBody": {
+    "en": "Try again. ({code})",
+    "zh": "请重试。（{code}）",
+    "placeholders": {
+      "code": "String"
+    }
+  },
+  "twoStepPhoneHint": {
+    "en": "Is your authenticator app on this phone? Copy the key, open the app, choose “Enter a setup key” and paste it.",
+    "zh": "验证器应用就在这台手机上？复制密钥，打开验证器应用，选择「手动输入密钥」并粘贴。"
+  },
+  "twoStepScanOther": {
+    "en": "Or scan this code from another device",
+    "zh": "也可以在另一台设备上用验证器扫描"
+  }
+}

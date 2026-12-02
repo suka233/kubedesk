@@ -1,0 +1,24 @@
+[package]
+name = "kd-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+kd-transport.workspace = true
+kd-capture.workspace = true
+kd-codec.workspace = true
+bytes.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "net", "test-util"] }
+rand.workspace = true
+
+[dev-dependencies]
+kd-transport = { workspace = true, features = ["axum"] }
+tokio-tungstenite.workspace = true
+axum = { workspace = true, features = ["ws"] }
+
+[lints]
+workspace = true

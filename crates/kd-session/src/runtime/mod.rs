@@ -1,0 +1,117 @@
+//! Tokio session drivers. Platform objects stay on the thread polling `run`.
+
+mod auth;
+mod codec_worker;
+mod collaboration;
+#[cfg(feature = "agent")]
+pub use collaboration::{AgentCollaboration, AgentInputPermit};
+pub use collaboration::{
+    CollaborationChanges, CollaborationHost, HostCollaborationEvent, HostCollaborationHandle,
+    HostCollaborationState, HostControl, HostGroupChat, HostGroupChatMessage, SessionCollaboration,
+    display_name as collaboration_display_name,
+};
+pub use kd_proto::v1::{
+    ControlMode, GroupChatJoined, GroupChatMessage, Participant, ParticipantKind, PresenceEvent,
+    PresenceEventKind, PresencePoint, PresencePointer, PresenceState, SharedAction,
+};
+mod diagnostics;
+pub use diagnostics::SessionDiagnostics;
+mod features;
+#[cfg(feature = "audio")]
+pub use features::AudioBackend;
+#[cfg(feature = "assist")]
+pub use features::SystemBackend;
+pub use features::annotation::{
+    AnnotationHost, AnnotationPoint, AnnotationReader, AnnotationSender, AnnotationStatus,
+    AnnotationStroke, AnnotationStyle, AnnotationSubscription, AnnotationTool, AnnotationUpdate,
+    advertise_annotation, advertise_annotation_view,
+};
+#[cfg(feature = "assist")]
+pub use features::elevation::{
+    ElevationProgress, ElevationResume, HostElevation, HostElevationRequest, PortableElevation,
+};
+#[cfg(feature = "workspace")]
+pub use features::workspace::{
+    WORKSPACE_ZOOM_LIMIT, Workspace, WorkspaceDesktop, WorkspaceDisplay, WorkspaceGeometry,
+    WorkspaceReply, WorkspaceScreenshotBackend, WorkspaceSelection, WorkspaceZoomPreferences,
+    advertise_workspace,
+};
+#[cfg(feature = "agent")]
+pub use features::{AgentCall, AgentCallOrigin, AgentReply};
+#[cfg(feature = "screen")]
+pub use features::{CameraHandle, CameraPhase, CameraPolicy, CameraState};
+pub use features::{
+    ClipboardState, Direction, FeatureEvent, FeatureHandle, FeatureOptions, FileTransfer,
+    GroupChat, GroupChatUpdate, PortForward, TaskId, Terminal, TerminalEvent, TransferEvent,
+    TransferJob, TransferProgress, TransferState,
+};
+#[cfg(feature = "audio")]
+pub use features::{VoiceEnd, VoiceHandle, VoicePhase, VoiceState};
+#[cfg(feature = "workspace")]
+pub use host::WorkspaceCaptureFactory;
+#[cfg(feature = "assist")]
+pub use kd_proto::v1::ElevationMode;
+mod health;
+pub use health::{ActivityKind, LinkHealth, LinkStatus};
+mod host;
+mod media;
+#[cfg(feature = "screen")]
+pub use media::advertise_camera;
+#[cfg(feature = "audio")]
+pub use media::{advertise_group_voice, advertise_voice};
+mod migration;
+pub use migration::{MigrationStatus, PathPreference, RecoveryHandle, overlay_is_faster};
+#[cfg(feature = "recording")]
+mod recording;
+mod secure;
+mod viewer;
+mod windows_sessions;
+#[cfg(feature = "recording")]
+pub use recording::RecordingFile;
+
+pub use auth::{ApprovalRequest, HostDelegate, SWITCH_PERMISSIONS, ViewerDelegate};
+pub use features::{
+    ClipboardFactory, FeatureAvailability, FeatureLease, FileBackend, NativeTerminal,
+    SpawnedTerminal, TerminalBackend, TerminalProcess,
+};
+pub use host::{
+    CongestionController, CongestionSample, HostHandle, HostResources, HostSession, InputRebuilder,
+    MatchWindowBackend, MatchWindowLease, MatchedDisplay, RemoteVirtualDisplay,
+    VirtualDisplayBackend, VirtualDisplayLease,
+};
+pub use kd_proto::v1::{
+    DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize, VirtualDisplayStatus,
+};
+pub use media::{
+    DisplayMap, EncoderFactory, MAX_SUBSCRIBED_DISPLAYS, RegistryEncoderFactory,
+    advertise_cursor_follow, advertise_match_window, advertise_multi_display,
+    advertise_virtual_display, available_permissions, capture_frame, codec_kind, host_hello,
+    prefer_video_codec, viewer_hello,
+};
+pub use secure::{
+    Channel, ControllerHandoff, ExpectedPeer, MessageReceiver, MessageSender, SecureSession,
+    SessionEnd, SessionEvent, SessionIdentity, SessionInfo, SessionReady, SessionTraffic,
+    SwitchChannel,
+};
+pub use viewer::{
+    CursorSnapshot, DisplayFrameReceiver, FrameReceiver, MatchWindowState, PresentedFrame,
+    SessionStats, VideoCodecSwitchResult, ViewerHandle, ViewerSession,
+};
+#[cfg(feature = "workspace")]
+pub use windows_sessions::WindowsWorkspace;
+pub use windows_sessions::{
+    WindowsDesktop, WindowsLoginState, WindowsSessionCandidate, WindowsSessionConnection,
+    WindowsSessionHost, WindowsSessionKind, WindowsSessionPhase, WindowsSessionSelection,
+    WindowsSessionSelector, WindowsSessionStatus, WindowsSessions, default_windows_session,
+    selectable as windows_session_selectable, windows_console_user, windows_login_state,
+};
+
+use kd_proto::v1::{SessionMessage, session_message::Payload};
+
+const INPUT_BARRIER: u64 = u64::MAX - 1;
+
+fn message(payload: Payload) -> SessionMessage {
+    SessionMessage {
+        payload: Some(payload),
+    }
+}

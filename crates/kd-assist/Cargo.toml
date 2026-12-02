@@ -1,0 +1,56 @@
+[package]
+name = "kd-assist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["audio", "assist"]
+audio = ["dep:opus", "dep:cpal", "dep:pkg-config", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-media", "dep:objc2-core-audio-types", "dep:objc2-screen-capture-kit", "dep:block2", "dep:dispatch2", "dep:async-trait", "dep:cc", "dep:windows"]
+assist = ["dep:mdns-sd", "dep:mac_address", "dep:kd-input", "dep:windows-sys"]
+annotation = ["dep:tiny-skia", "dep:windows-sys", "dep:kd-capture", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics", "dep:objc2-core-foundation", "dep:dispatch2"]
+
+[[example]]
+name = "native_audio"
+required-features = ["audio"]
+
+[dependencies]
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "net", "time", "macros", "rt"] }
+tracing.workspace = true
+opus = { workspace = true, optional = true }
+cpal = { workspace = true, optional = true }
+mdns-sd = { workspace = true, optional = true }
+kd-input = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"] }
+tiny-skia = { version = "0.12.0", optional = true, default-features = false, features = ["std", "simd"] }
+async-trait = { workspace = true, optional = true }
+
+[build-dependencies]
+pkg-config = { version = "0.3", optional = true }
+cc = { version = "1", optional = true }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+mac_address = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+kd-capture = { workspace = true, optional = true, features = ["native"] }
+objc2 = { workspace = true, optional = true }
+objc2-app-kit = { workspace = true, optional = true, features = ["std", "NSWindow", "NSApplication", "NSResponder", "NSControl", "NSScreen", "NSView", "NSColor", "NSGraphics", "NSImage", "NSImageView", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGDataProvider"] }
+objc2-core-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std"] }
+objc2-foundation = { optional = true, workspace = true, features = ["std", "NSArray", "NSError", "NSString", "NSObject", "NSProcessInfo", "NSEnumerator"] }
+objc2-core-media = { optional = true, version = "0.3.2", features = ["CMSampleBuffer", "CMBlockBuffer", "CMFormatDescription"] }
+objc2-core-audio-types = { version = "0.3.2", optional = true }
+objc2-screen-capture-kit = { optional = true, version = "0.3.2", default-features = false, features = ["std", "SCShareableContent", "SCStream", "block2", "dispatch2", "objc2-core-media", "objc2-core-graphics"] }
+block2 = { version = "0.6.2", optional = true }
+dispatch2 = { version = "0.3.0", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, optional = true, features = ["Security_Authorization_AppCapabilityAccess", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem"] }
+windows-sys = { optional = true, version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Shutdown", "Win32_System_RemoteDesktop", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
+
+[lints]
+workspace = true

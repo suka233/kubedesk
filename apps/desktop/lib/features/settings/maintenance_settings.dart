@@ -1,0 +1,201 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_ui/kd_ui.dart';
+
+import '../../l10n/l10n.dart';
+import '../../shell/settings_controller.dart';
+import '../onboarding/permission_guide.dart';
+import 'settings_errors.dart';
+import 'settings_lock.dart';
+import 'settings_widgets.dart';
+
+/// Uses the existing settings rows for update and host-service actions.
+class MaintenanceSettings extends StatefulWidget {
+  const MaintenanceSettings({super.key, required this.maintenance});
+  final DesktopMaintenance maintenance;
+  @override
+  State<MaintenanceSettings> createState() => _MaintenanceSettingsState();
+}
+
+class _MaintenanceSettingsState extends State<MaintenanceSettings> {
+  HostServiceStatus? _service;
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.maintenance.hostServiceSupported) unawaited(_refresh());
+    SettingsController.instance.addListener(_settingsChanged);
+  }
+
+  void _settingsChanged() {
+    if (widget.maintenance.hostServiceSupported) unawaited(_refresh());
+  }
+
+  @override
+  void dispose() {
+    SettingsController.instance.removeListener(_settingsChanged);
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final state = await widget.maintenance.hostServiceStatus();
+      if (mounted) setState(() => _service = state);
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    }
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await action();
+      if (widget.maintenance.hostServiceSupported) await _refresh();
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = isSettingsGateError(error)
+              ? settingsErrorText(context.l10n, error)
+              : '$error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final maintenance = widget.maintenance;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (maintenance.hostServiceSupported)
+          SettingTile(
+            title: l.hostServiceTitle,
+            hint: l.hostServiceBody,
+            block: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_service == null && _error == null) const LinearProgressIndicator(),
+                if (_service != null) ...[
+                  Text(_service!.enabled ? l.hostServiceRunning : l.hostServiceStopped),
+                  if (_service!.registration == 'requiresApproval')
+                    Text(l.hostServiceNeedsApproval),
+                  if (_service!.error.isNotEmpty)
+                    Text(_service!.error, style: TextStyle(color: context.kd.danger)),
+                ],
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _busy
+                          ? null
+                          : () => unawaited(showPermissionGuideDialog(context, forService: true)),
+                      child: Text(l.permissionGuideDialogTitle),
+                    ),
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => unawaited(_run(maintenance.openLoginSettings)),
+                      child: Text(l.hostServiceLoginSettings),
+                    ),
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => unawaited(
+                              _run(() async {
+                                // The PIN comes first: removing the process halfway
+                                // would leave the switch on a service that is gone.
+                                if (!await ensureUnlocked(this.context)) return;
+                                await maintenance.uninstallHostService();
+                                if (!mounted) return;
+                                await runUnlocked(
+                                  this.context,
+                                  () => SettingsController.instance.update(
+                                    (settings) => settings.copyWith(launchAtLogin: false),
+                                  ),
+                                );
+                              }),
+                            ),
+                      child: Text(l.hostServiceUninstall),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        StreamBuilder<UpdateStatus>(
+          stream: maintenance.updates,
+          initialData: maintenance.currentUpdate,
+          builder: (context, snapshot) {
+            final status = snapshot.data!;
+            final description = switch (status.phase) {
+              UpdatePhase.disabled => l.updateDisabled,
+              UpdatePhase.idle => l.updateCurrent,
+              UpdatePhase.checking => l.updateChecking,
+              UpdatePhase.available => l.updateAvailable(status.version),
+              UpdatePhase.downloading => l.updateDownloading,
+              UpdatePhase.ready => l.updateReady(status.version),
+              UpdatePhase.installing => l.updateInstalling,
+              UpdatePhase.failed => status.error,
+            };
+            return SettingTile(
+              title: l.updateTitle,
+              hint: description,
+              block: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (status.notes.isNotEmpty) Text(status.notes),
+                  if (status.busy)
+                    const LinearProgressIndicator()
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (status.phase != UpdatePhase.disabled)
+                          OutlinedButton(
+                            onPressed: () => unawaited(_run(maintenance.checkForUpdates)),
+                            child: Text(l.updateCheck),
+                          ),
+                        if (status.phase == UpdatePhase.available)
+                          FilledButton(
+                            onPressed: () => unawaited(_run(maintenance.downloadUpdate)),
+                            child: Text(l.updateDownload),
+                          ),
+                        if (status.phase == UpdatePhase.ready)
+                          FilledButton(
+                            onPressed: () => unawaited(_run(maintenance.installUpdate)),
+                            child: Text(l.updateInstall),
+                          ),
+                      ],
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+        if (_busy) const LinearProgressIndicator(),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(_error!, style: TextStyle(color: context.kd.danger)),
+          ),
+      ],
+    );
+  }
+}

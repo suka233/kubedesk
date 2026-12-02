@@ -1,0 +1,167 @@
+use kd_proto::v1::{self as wire, DisplayStreamStatus as Status, session_message::Payload};
+
+use super::*;
+
+impl HostSession {
+    pub(super) fn multi_display(&self) -> bool {
+        self.session
+            .ready()
+            .expect("authenticated")
+            .negotiated
+            .features
+            .contains(&wire::Feature::MultiDisplay)
+    }
+
+    pub(super) async fn display_failure(&self, id: u64, status: Status) -> Result<()> {
+        self.session
+            .control_sender()
+            .send(message(Payload::DisplayStreamFailure(
+                wire::DisplayStreamFailure {
+                    display_id: id,
+                    status: status as i32,
+                },
+            )))
+            .await
+    }
+
+    pub(super) async fn subscribe_displays(
+        &mut self,
+        requested: &[u64],
+        captures: &mut Vec<Capture>,
+        outputs: &mut HashMap<u64, VideoOutput>,
+        target: &CongestionSample,
+    ) -> Result<()> {
+        captures.retain(|active| {
+            !active.ended
+                && requested.contains(&active.id)
+                && self.displays.get(active.id).is_some_and(|display| {
+                    (display.width, display.height) == active.dimensions
+                        && active
+                            .shared
+                            .as_ref()
+                            .is_none_or(|stream| stream.matches(display))
+                })
+        });
+        let total_area = requested
+            .iter()
+            .filter_map(|&id| self.displays.get(id))
+            .map(|display| u64::from(display.width) * u64::from(display.height))
+            .sum();
+        for &id in requested {
+            if captures.iter().any(|capture| capture.id == id) {
+                continue;
+            }
+            let Some(display) = self.displays.get(id) else {
+                self.display_failure(id, Status::DisplayNotFound).await?;
+                continue;
+            };
+            let dimensions = (display.width, display.height);
+            let rate = display_rate(
+                target,
+                u64::from(display.width) * u64::from(display.height),
+                total_area,
+            );
+            let (codec, encoder) = match self.create_display_encoder(id, dimensions, &rate).await {
+                Ok(encoder) => encoder,
+                Err(error) => {
+                    tracing::warn!(display_id = id, %error, "could not start display encoder");
+                    self.display_failure(id, Status::EncodeFailed).await?;
+                    continue;
+                }
+            };
+            let (frames, source, shared) = if let Some((frames, shared)) =
+                self.shared_capture(display)
+            {
+                (frames, None, Some(shared))
+            } else {
+                let Some(mut source) = self.resources.capturer.independent_display_capturer()
+                else {
+                    self.display_failure(id, Status::Unavailable).await?;
+                    continue;
+                };
+                match source.start(
+                    &display.id,
+                    CaptureOptions {
+                        target_fps: 60,
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(frames) => (frames, Some(source), None),
+                    Err(error) => {
+                        tracing::warn!(display_id = id, %error, "could not start display capture");
+                        self.display_failure(id, Status::CaptureFailed).await?;
+                        continue;
+                    }
+                }
+            };
+            self.video_output(id, outputs).await?;
+            captures.push(Capture {
+                id,
+                codec,
+                frames,
+                encoder,
+                dimensions,
+                last_pts: -1,
+                need_keyframe: true,
+                ended: false,
+                workspace_input_id: 0,
+                first: None,
+                last_frame: None,
+                bitrate_hint: 0,
+                tried_overload_switch: false,
+                _source: source,
+                shared,
+                #[cfg(feature = "workspace")]
+                worker: None,
+            });
+        }
+        captures.sort_by_key(|capture| requested.iter().position(|id| *id == capture.id));
+        apply_display_rates(captures, target);
+        Ok(())
+    }
+}
+
+pub(super) fn apply_display_rates(captures: &mut [Capture], target: &CongestionSample) {
+    let total_area = captures.iter().map(Capture::area).sum();
+    for capture in captures {
+        capture.set_rate(&display_rate(target, capture.area(), total_area));
+    }
+}
+
+pub(super) fn display_rate(
+    sample: &CongestionSample,
+    area: u64,
+    total_area: u64,
+) -> CongestionSample {
+    let mut target = sample.clone();
+    if total_area > 0 {
+        target.bitrate_bps =
+            ((u128::from(sample.bitrate_bps) * u128::from(area)) / u128::from(total_area)) as u64;
+    }
+    target
+}
+
+pub(super) async fn next_video(
+    single: &mut Option<Capture>,
+    captures: &mut [Capture],
+    outputs: &HashMap<u64, VideoOutput>,
+    next: usize,
+    timing: &super::super::diagnostics::Timing,
+    capture_frames: bool,
+) -> (u64, VideoEvent) {
+    if let Some(active) = single {
+        return active
+            .next_video(&outputs[&active.id].sender, timing, capture_frames)
+            .await;
+    }
+    if captures.is_empty() {
+        return std::future::pending().await;
+    }
+    let index = next % captures.len();
+    let (before, after) = captures.split_at_mut(index);
+    let futures = after.iter_mut().chain(before).map(|capture| {
+        let output = &outputs[&capture.id].sender;
+        Box::pin(capture.next_video(output, timing, capture_frames))
+    });
+    futures::future::select_all(futures).await.0
+}

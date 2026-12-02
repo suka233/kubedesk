@@ -1,0 +1,492 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_ui/kd_ui.dart';
+
+import '../../l10n/l10n.dart';
+import '../../shell/settings_controller.dart';
+import '../install/install_dialog.dart';
+import '../install/windows_install.dart';
+import '../onboarding/permission_guide.dart';
+import 'fixed_password_dialog.dart';
+import 'settings_errors.dart';
+import 'settings_lock.dart';
+import 'settings_widgets.dart';
+import 'unattended_status.dart';
+
+/// Short name of one condition, for the summary line.
+String unattendedKindName(AppLocalizations l, UnattendedKind kind) => switch (kind) {
+  UnattendedKind.fixedPassword => l.settingsUnattendedKindFixed,
+  UnattendedKind.background => l.settingsUnattendedKindBackground,
+  UnattendedKind.permissions => l.settingsUnattendedKindPermissions,
+  UnattendedKind.approval => l.settingsUnattendedKindApproval,
+};
+
+/// "3 items left: fixed password, ..." or the ready sentence.
+String unattendedSummary(AppLocalizations l, UnattendedReadiness r) {
+  if (r.ready) return l.settingsUnattendedReady;
+  final names = [
+    for (final i in r.items)
+      if (!i.met) unattendedKindName(l, i.kind),
+  ].join(l.settingsUnattendedSeparator);
+  return l.settingsUnattendedMissing(r.missing, names);
+}
+
+/// The settings row that opens the wizard. Renders nothing while the status is
+/// unknown or when the client cannot report it.
+class UnattendedSettingTile extends StatelessWidget {
+  const UnattendedSettingTile({super.key});
+
+  @override
+  Widget build(BuildContext context) => UnattendedReadinessBuilder(
+    builder: (context, r) {
+      if (r == null) return const SizedBox.shrink();
+      final l = context.l10n;
+      return SettingTile(
+        title: l.settingsUnattendedTitle,
+        hint: unattendedSummary(l, r),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            KdStatusPill(
+              key: const ValueKey('settings-unattended-pill'),
+              label: r.ready
+                  ? l.settingsUnattendedPillReady
+                  : l.settingsUnattendedPillMissing(r.missing),
+              tone: r.ready ? KdTone.success : KdTone.warning,
+            ),
+            const SizedBox(width: KdTokens.s12),
+            OutlinedButton(
+              key: const ValueKey('settings-unattended-open'),
+              onPressed: () => unawaited(showUnattendedWizard(context)),
+              child: Text(l.settingsUnattendedOpen),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+/// A quiet line on the home device card. Renders nothing while the status is
+/// unknown or when the client cannot report it.
+class UnattendedHomeRow extends StatelessWidget {
+  const UnattendedHomeRow({super.key});
+
+  @override
+  Widget build(BuildContext context) => UnattendedReadinessBuilder(
+    builder: (context, r) {
+      if (r == null) return const SizedBox.shrink();
+      final l = context.l10n;
+      final t = context.kd;
+      return Column(
+        key: const ValueKey('home-unattended-row'),
+        children: [
+          KdSettingRow(
+            title: l.settingsUnattendedTitle,
+            leading: Icon(
+              r.ready ? Icons.verified_user_outlined : Icons.shield_outlined,
+              size: 18,
+              color: r.ready ? t.success : t.textTertiary,
+            ),
+            subtitle: unattendedSummary(l, r),
+            trailing: OutlinedButton(
+              key: const ValueKey('home-unattended-open'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(64, KdTokens.compactControlHeight),
+              ),
+              onPressed: () => unawaited(showUnattendedWizard(context)),
+              child: Text(r.ready ? l.settingsUnattendedCheck : l.settingsUnattendedSetUp),
+            ),
+          ),
+          const Divider(),
+        ],
+      );
+    },
+  );
+}
+
+Future<void> showUnattendedWizard(BuildContext context) =>
+    showDialog<void>(context: context, builder: (_) => const _UnattendedWizard());
+
+class _UnattendedWizard extends StatefulWidget {
+  const _UnattendedWizard();
+
+  @override
+  State<_UnattendedWizard> createState() => _UnattendedWizardState();
+}
+
+class _UnattendedWizardState extends State<_UnattendedWizard> {
+  final GlobalKey<UnattendedReadinessBuilderState> _status = GlobalKey();
+  UnattendedKind? _busy;
+  bool _acting = false;
+  String? _error;
+
+  /// Runs one action. [spin] shows the button as busy; actions that open a
+  /// dialog of their own leave it off, since the dialog is the activity.
+  Future<void> _run(
+    UnattendedKind kind,
+    Future<void> Function() action, {
+    bool spin = true,
+  }) async {
+    if (_acting) return;
+    setState(() {
+      _acting = true;
+      _busy = spin ? kind : null;
+      _error = null;
+    });
+    try {
+      await action();
+    } on Object catch (error) {
+      if (mounted) _error = settingsErrorText(context.l10n, error);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _acting = false;
+          _busy = null;
+        });
+        unawaited(_status.currentState?.reload());
+      }
+    }
+  }
+
+  Future<void> _change(AppSettings Function(AppSettings s) change) async {
+    await runUnlocked(context, () => SettingsController.instance.update(change));
+  }
+
+  Future<void> _act(UnattendedItem item, UnattendedReadiness r) => switch (item.kind) {
+    UnattendedKind.fixedPassword => _run(
+      item.kind,
+      () => showFixedPasswordDialog(context),
+      spin: false,
+    ),
+    UnattendedKind.background => _run(
+      item.kind,
+      () => _change((s) => s.copyWith(launchAtLogin: true)),
+    ),
+    UnattendedKind.permissions => _run(
+      item.kind,
+      () => showPermissionGuideDialog(context, forService: r.backgroundEnabled),
+      spin: false,
+    ),
+    UnattendedKind.approval => _run(
+      item.kind,
+      () => _change((s) => s.copyWith(approvalMode: ApprovalMode.fixedPasswordDirect)),
+    ),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    return KdDialog(
+      title: l.settingsUnattendedTitle,
+      icon: Icons.shield_outlined,
+      maxWidth: 560,
+      actions: [
+        FilledButton(
+          autofocus: true,
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l.actionDone),
+        ),
+      ],
+      child: UnattendedReadinessBuilder(
+        key: _status,
+        builder: (context, r) {
+          if (r == null) {
+            return const Padding(
+              padding: EdgeInsets.symmetric(vertical: KdTokens.s24),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2.4)),
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                l.settingsUnattendedIntro,
+                style: text.bodyMedium!.copyWith(color: t.textSecondary),
+              ),
+              const SizedBox(height: KdTokens.s12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: KdStatusPill(
+                  key: const ValueKey('wizard-summary'),
+                  label: r.ready
+                      ? l.settingsUnattendedPillReady
+                      : l.settingsUnattendedPillMissing(r.missing),
+                  tone: r.ready ? KdTone.success : KdTone.warning,
+                ),
+              ),
+              const SizedBox(height: KdTokens.s8),
+              for (final item in r.items)
+                _ItemRow(
+                  item: item,
+                  busy: _busy == item.kind,
+                  disabled: _acting,
+                  platform: r.platform,
+                  onAction: () => unawaited(_act(item, r)),
+                  onInstall: () => unawaited(
+                    _run(item.kind, () => showInstallDialog(context), spin: false),
+                  ),
+                ),
+              if (_error != null) ...[
+                const SizedBox(height: KdTokens.s8),
+                Text(_error!, style: text.bodySmall!.copyWith(color: t.danger)),
+              ],
+              const SizedBox(height: KdTokens.s12),
+              const _SleepReminder(),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ItemRow extends StatelessWidget {
+  const _ItemRow({
+    required this.item,
+    required this.busy,
+    required this.disabled,
+    required this.platform,
+    required this.onAction,
+    required this.onInstall,
+  });
+
+  final UnattendedItem item;
+  final bool busy;
+  final bool disabled;
+  final DevicePlatform platform;
+  final VoidCallback onAction;
+
+  /// Opens the install dialog (Windows without the service).
+  final VoidCallback onInstall;
+
+  String _title(AppLocalizations l) => switch (item.kind) {
+    UnattendedKind.fixedPassword => l.settingsUnattendedFixedTitle,
+    UnattendedKind.background => l.settingsBackgroundTitle,
+    UnattendedKind.permissions => l.settingsUnattendedPermissionsTitle,
+    UnattendedKind.approval => l.settingsUnattendedApprovalTitle,
+  };
+
+  String _detail(AppLocalizations l) {
+    switch (item.kind) {
+      case UnattendedKind.fixedPassword:
+        return item.met ? l.settingsUnattendedFixedMet : l.settingsUnattendedFixedMissing;
+      case UnattendedKind.background:
+        if (item.met) return l.settingsUnattendedBackgroundMet;
+        return switch (item.block) {
+          UnattendedBlock.afterInstall =>
+            WindowsInstall.of(KubeDeskClient.instance)?.state == WindowsInstallState.installed
+                ? l.installedNoServiceHint
+                : l.settingsBackgroundAfterInstallHint,
+          UnattendedBlock.serviceStopped => l.settingsUnattendedBackgroundStopped,
+          _ => l.settingsUnattendedBackgroundMissing,
+        };
+      case UnattendedKind.permissions:
+        return item.met
+            ? l.settingsUnattendedPermissionsMet
+            : l.settingsUnattendedPermissionsMissing;
+      case UnattendedKind.approval:
+        if (item.met) return l.settingsUnattendedApprovalMet;
+        return item.block == UnattendedBlock.managed
+            ? l.settingsUnattendedApprovalManaged
+            : l.settingsUnattendedApprovalMissing;
+    }
+  }
+
+  String _action(AppLocalizations l) => switch (item.kind) {
+    UnattendedKind.fixedPassword => l.settingsUnattendedFixedAction,
+    UnattendedKind.background => l.settingsUnattendedBackgroundAction,
+    UnattendedKind.permissions => l.settingsUnattendedPermissionsAction,
+    UnattendedKind.approval => l.settingsUnattendedApprovalAction,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    final blocked = !item.met && item.block != UnattendedBlock.none;
+    final tone = item.met ? t.success : (blocked ? t.textTertiary : t.warning);
+    return Semantics(
+      container: true,
+      label: '${_title(l)}, ${item.met ? l.settingsUnattendedPillReady : _detail(l)}',
+      child: Padding(
+        key: ValueKey('wizard-item-${item.kind.name}'),
+        padding: const EdgeInsets.symmetric(vertical: KdTokens.s8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(
+                item.met
+                    ? Icons.check_circle_rounded
+                    : blocked
+                    ? Icons.schedule_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                size: 20,
+                color: tone,
+              ),
+            ),
+            const SizedBox(width: KdTokens.s12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _title(l),
+                    style: text.bodyLarge!.copyWith(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(_detail(l), style: text.bodySmall!.copyWith(color: t.textSecondary)),
+                ],
+              ),
+            ),
+            if (item.actionable) ...[
+              const SizedBox(width: KdTokens.s12),
+              OutlinedButton(
+                key: ValueKey('wizard-action-${item.kind.name}'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(64, KdTokens.compactControlHeight),
+                  foregroundColor: t.textPrimary,
+                ),
+                onPressed: disabled ? null : onAction,
+                child: busy
+                    ? SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: t.textTertiary),
+                      )
+                    : Text(_action(l)),
+              ),
+            ] else if (item.block == UnattendedBlock.afterInstall) ...[
+              const SizedBox(width: KdTokens.s12),
+              WindowsInstallBuilder(
+                builder: (context, install) => install == null
+                    ? KdStatusPill(
+                        key: const ValueKey('wizard-after-install'),
+                        label: l.settingsBackgroundAfterInstall,
+                        dot: false,
+                        icon: Icons.download_for_offline_outlined,
+                      )
+                    : OutlinedButton(
+                        key: const ValueKey('wizard-install'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(64, KdTokens.compactControlHeight),
+                          foregroundColor: t.textPrimary,
+                        ),
+                        onPressed: disabled || install.state == WindowsInstallState.installing
+                            ? null
+                            : onInstall,
+                        child: Text(
+                          install.state == WindowsInstallState.installed
+                              ? l.installReinstall
+                              : l.installButton,
+                        ),
+                      ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A computer that went to sleep cannot be reached. Says so, and offers the
+/// "keep awake while controlled" switch right here when the client has it.
+class _SleepReminder extends StatefulWidget {
+  const _SleepReminder();
+
+  @override
+  State<_SleepReminder> createState() => _SleepReminderState();
+}
+
+class _SleepReminderState extends State<_SleepReminder> {
+  Future<void> _toggle(HostSecurityAccess access, bool value) async {
+    final l = context.l10n;
+    try {
+      await runUnlocked(
+        context,
+        () => access.setHostSecurity(access.hostSecurity.copyWith(keepAwake: value)),
+      );
+    } on KdError catch (error) {
+      if (mounted) showKdToast(context, settingsErrorText(l, error), tone: KdTone.danger);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    final access = KubeDeskClient.instance.hostSecurityAccess;
+    return Container(
+      key: const ValueKey('wizard-sleep-reminder'),
+      padding: const EdgeInsets.all(KdTokens.s16),
+      decoration: BoxDecoration(
+        color: t.surfaceSunken,
+        borderRadius: BorderRadius.circular(KdTokens.rControl + 2),
+        border: Border.all(color: t.outline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.bedtime_outlined, size: 20, color: t.textSecondary),
+              const SizedBox(width: KdTokens.s12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l.settingsUnattendedSleepTitle,
+                      style: text.bodyLarge!.copyWith(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      l.settingsUnattendedSleepBody,
+                      style: text.bodySmall!.copyWith(color: t.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (access != null) ...[
+            const SizedBox(height: KdTokens.s8),
+            StreamBuilder<HostSecuritySettings>(
+              initialData: access.hostSecurity,
+              stream: access.hostSecurityChanges,
+              builder: (context, snapshot) {
+                final s = snapshot.data ?? access.hostSecurity;
+                final managed = s.managed.contains('keepAwake');
+                return Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        l.settingsHostSecAwakeTitle,
+                        style: text.bodyMedium!.copyWith(fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                    Switch(
+                      key: const ValueKey('wizard-keep-awake'),
+                      value: s.keepAwake,
+                      onChanged: managed ? null : (v) => unawaited(_toggle(access, v)),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

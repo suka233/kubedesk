@@ -1,0 +1,278 @@
+{
+  "connectProgressTitle": {
+    "en": "Connecting to {id}",
+    "zh": "正在连接 {id}",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectStageConnecting": {
+    "en": "Contacting the server and the device…",
+    "zh": "正在联系服务器和对方设备…"
+  },
+  "connectStageAuthenticating": {
+    "en": "Verifying identity…",
+    "zh": "正在验证身份…"
+  },
+  "connectStageWaiting": {
+    "en": "Waiting for the other side to accept…",
+    "zh": "等待对方确认…"
+  },
+  "connectStageWaitingHint": {
+    "en": "Ask the person at that device to accept the connection.",
+    "zh": "请让对方在那台设备上点击「允许」。"
+  },
+  "connectOpenServerSettings": {
+    "en": "Open server settings",
+    "zh": "打开服务器设置"
+  },
+  "connectOfflineTitle": {
+    "en": "Device is offline",
+    "zh": "对方设备不在线"
+  },
+  "connectOfflineBody": {
+    "en": "{id} cannot be reached through the server right now.",
+    "zh": "服务器目前联系不上 {id}。",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectOfflineHint": {
+    "en": "Make sure it is powered on, awake and connected to the internet, then try again.",
+    "zh": "请确认它已开机、未休眠且已联网，然后重试。"
+  },
+  "connectNotFoundTitle": {
+    "en": "Device not found",
+    "zh": "找不到该设备"
+  },
+  "connectNotFoundBody": {
+    "en": "No device is registered with the ID {id}.",
+    "zh": "没有使用 ID {id} 的设备。",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectNotFoundHint": {
+    "en": "Check the ID for typos. IDs may contain letters, digits, hyphens and underscores.",
+    "zh": "请检查 ID 是否输错。ID 可包含字母、数字、连字符和下划线。"
+  },
+  "connectWrongPasswordTitle": {
+    "en": "Password required",
+    "zh": "需要输入密码"
+  },
+  "connectWrongPasswordRetryTitle": {
+    "en": "Wrong password",
+    "zh": "密码不正确"
+  },
+  "connectWrongPasswordBody": {
+    "en": "Enter the password of {id} to continue.",
+    "zh": "请输入 {id} 的密码以继续。",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectWrongPasswordHint": {
+    "en": "Use its one-time password or its fixed password.",
+    "zh": "可以使用对方的一次性密码或固定密码。"
+  },
+  "connectPasswordLabel": {
+    "en": "Password",
+    "zh": "密码"
+  },
+  "connectPasswordRejected": {
+    "en": "That password was not accepted. Check it and try again.",
+    "zh": "密码没有通过验证，请检查后重试。"
+  },
+  "connectPasswordShow": {
+    "en": "Show password",
+    "zh": "显示密码"
+  },
+  "connectPasswordHide": {
+    "en": "Hide password",
+    "zh": "隐藏密码"
+  },
+  "connectRejectedTitle": {
+    "en": "Connection declined",
+    "zh": "对方拒绝了连接"
+  },
+  "connectRejectedBody": {
+    "en": "The person using {id} declined the request.",
+    "zh": "{id} 的使用者拒绝了这次连接请求。",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectRejectedHint": {
+    "en": "Ask them to accept the request, then try again.",
+    "zh": "请联系对方，请其允许后再重试。"
+  },
+  "connectPendingApprovalTitle": {
+    "en": "This device is not approved yet",
+    "zh": "这台设备还没被管理员批准"
+  },
+  "connectPendingApprovalBody": {
+    "en": "The server requires device approval, and this device cannot be connected to until it is approved.",
+    "zh": "服务器开启了设备审批，这台设备批准前不能被连接。"
+  },
+  "connectPendingApprovalHint": {
+    "en": "Ask an administrator to approve it in the admin console, or switch device registration to open.",
+    "zh": "请管理员在管理端批准它，或把设备注册方式改为开放。"
+  },
+  "connectTimeoutTitle": {
+    "en": "No answer",
+    "zh": "对方没有响应"
+  },
+  "connectTimeoutBody": {
+    "en": "{id} did not respond in time.",
+    "zh": "{id} 没有在规定时间内响应。",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectTimeoutHint": {
+    "en": "Check that the device is awake and that someone is there to accept the connection, then retry.",
+    "zh": "请确认设备未休眠，并且现场有人可以确认连接，然后重试。"
+  },
+  "connectPeerKeyChangedTitle": {
+    "en": "Device identity changed",
+    "zh": "设备身份发生了变化"
+  },
+  "connectPeerKeyChangedBody": {
+    "en": "The security key of {id} is different from the one you connected to before. The device may have been reinstalled, or someone may be pretending to be it.",
+    "zh": "{id} 的安全密钥与你上次连接时不同。可能是该设备重装了系统，也可能有人在冒充它。",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectPeerKeyChangedHint": {
+    "en": "Verify the new identity with the device owner through another channel, such as a phone call, before you connect.",
+    "zh": "请先通过其他渠道（例如电话）向设备所有者核实，再决定是否连接。"
+  },
+  "connectPeerKeyChangedConfirm": {
+    "en": "I verified the new identity through a trusted channel",
+    "zh": "我已通过可信渠道核实了新的设备身份"
+  },
+  "connectPeerKeyChangedAnyway": {
+    "en": "Connect anyway",
+    "zh": "仍然连接"
+  },
+  "connectServerKeyTitle": {
+    "en": "Server identity does not match",
+    "zh": "服务器身份与已信任的不一致"
+  },
+  "connectServerKeyBody": {
+    "en": "The server presented a key that differs from the one you trusted. Continuing could expose your connection to an impostor.",
+    "zh": "服务器提供的密钥与你之前信任的不同。继续连接可能让冒充者截获你的连接。"
+  },
+  "connectServerKeyHint": {
+    "en": "Do not continue. Check the server address in the settings and ask your administrator whether the key was changed.",
+    "zh": "请不要继续。到设置中核对服务器地址，并向管理员确认密钥是否被更换。"
+  },
+  "connectRateLimitedTitle": {
+    "en": "Too many attempts",
+    "zh": "尝试次数过多"
+  },
+  "connectRateLimitedBody": {
+    "en": "The server is limiting connection attempts to {id}.",
+    "zh": "服务器正在限制对 {id} 的连接尝试。",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectRateLimitedHint": {
+    "en": "Wait a minute and try again.",
+    "zh": "请等待一分钟后再试。"
+  },
+  "connectNetworkTitle": {
+    "en": "Network problem",
+    "zh": "网络出现问题"
+  },
+  "connectNetworkBody": {
+    "en": "The connection to the server or to {id} was interrupted.",
+    "zh": "与服务器或 {id} 之间的连接中断了。",
+    "placeholders": {
+      "id": "String"
+    }
+  },
+  "connectNetworkHint": {
+    "en": "Check your internet connection and the server address, then retry.",
+    "zh": "请检查网络连接和服务器地址，然后重试。"
+  },
+  "connectGuestLabel": {
+    "en": "guest link",
+    "zh": "访客链接"
+  },
+  "connectGuestUnavailableBody": {
+    "en": "This guest link is invalid, expired or already used.",
+    "zh": "这个访客链接无效、已过期或已被使用。"
+  },
+  "connectGuestUnavailableHint": {
+    "en": "Ask the other side to send a new guest link.",
+    "zh": "请让对方重新发送一个访客链接。"
+  },
+  "connectUnknownTitle": {
+    "en": "Could not connect",
+    "zh": "无法连接"
+  },
+  "connectUnknownBody": {
+    "en": "Something unexpected happened (code: {code}).",
+    "zh": "发生了意外错误（代码：{code}）。",
+    "placeholders": {
+      "code": "String"
+    }
+  },
+  "connectUnknownHint": {
+    "en": "Try again. If it keeps happening, check the server address in the settings.",
+    "zh": "请重试。如果问题持续出现，请到设置中检查服务器地址。"
+  },
+  "connectSwitchToPassword": {
+    "en": "Use a password instead",
+    "zh": "改用密码"
+  },
+  "connectRememberPassword": {
+    "en": "Remember this device's password",
+    "zh": "记住这台设备的密码"
+  },
+  "connectRememberPasswordHint": {
+    "en": "Only a fixed password is remembered, and it stays on this device.",
+    "zh": "只会记住固定密码，保存在本机"
+  },
+  "connectPasswordRemembered": {
+    "en": "Remembered the password of {name}",
+    "zh": "已记住 {name} 的密码",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "connectSavedPasswordRejected": {
+    "en": "The saved password no longer works. Asking the other side to confirm instead.",
+    "zh": "保存的密码已失效，已改为请对方确认"
+  },
+  "connectSavedPasswordRejectedAsk": {
+    "en": "The saved password no longer works. Enter the password again to continue.",
+    "zh": "保存的密码已失效，请重新输入密码"
+  },
+  "forgetPasswordAction": {
+    "en": "Forget password",
+    "zh": "忘记密码"
+  },
+  "forgetPasswordTitle": {
+    "en": "Forget the saved password of {name}?",
+    "zh": "忘记 {name} 的已保存密码？",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "forgetPasswordBody": {
+    "en": "Next time you will have to enter the password again or ask the other side to confirm.",
+    "zh": "下次连接时需要重新输入密码，或请对方确认。"
+  },
+  "forgetPasswordDone": {
+    "en": "Password forgotten",
+    "zh": "已忘记"
+  },
+  "forgetPasswordFailed": {
+    "en": "Could not forget the password. Try again.",
+    "zh": "没能忘记密码，请重试"
+  }
+}

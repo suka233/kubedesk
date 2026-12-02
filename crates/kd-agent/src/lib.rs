@@ -1,0 +1,22 @@
+//! Service platform adapters for the shared host runtime.
+
+pub mod config;
+pub mod control;
+pub mod control_client;
+pub mod control_protocol;
+#[cfg(any(windows, test))]
+mod diagnostics;
+pub mod helper;
+pub mod protocol;
+pub mod proxy;
+pub mod replay;
+pub mod sas;
+pub mod user_resources;
+pub mod user_rpc;
+#[cfg(windows)]
+mod user_workspace;
+#[cfg(windows)]
+pub mod windows;
+
+#[cfg(any(windows, test))]
+mod native_text;

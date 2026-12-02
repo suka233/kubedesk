@@ -1,0 +1,1632 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import '../api/assistance.dart';
+import '../api/collaboration.dart';
+import '../api/display.dart';
+import '../api/elevation.dart';
+import '../api/errors.dart';
+import '../api/group_chat.dart';
+import '../api/models.dart';
+import '../api/session.dart';
+import '../api/video_codec.dart';
+import '../api/windows_sessions.dart';
+import '../api/workspace.dart';
+import 'mock_annotation.dart';
+import 'mock_assistance.dart';
+import 'mock_collaboration.dart';
+import 'mock_desktop.dart';
+import 'mock_elevation.dart';
+import 'mock_files.dart';
+import 'mock_group_chat.dart';
+import 'mock_options.dart';
+import 'mock_social.dart';
+import 'mock_workspace.dart';
+
+/// Fake remote-control session. Everything about it is procedural: the screen
+/// is a generated desktop that reacts to the input it receives.
+///
+/// Frame images: the session owns every image it emits on [frames] and
+/// disposes an image only after the next frame replaced it plus one more
+/// frame. Consumers must never dispose them and should paint
+/// [latestFrame] instead of retaining an event's image.
+class MockRemoteSession
+    with MockSessionAssistance, MockSessionAnnotation
+    implements
+        RemoteSession,
+        SessionHealth,
+        SessionCollaborationProvider,
+        SessionGroupChatProvider,
+        SessionWorkspaceAccess,
+        SessionCursorFollowAccess,
+        SessionInputMethodAccess,
+        SessionVideoCodecAccess,
+        SessionElevationAccess,
+        SessionWindowsAccess,
+        SessionDisplayAccess,
+        MatchWindowAccess {
+  final MockSessionCollaboration? _customCollaboration;
+  late final mockCollaboration =
+      _customCollaboration ??
+      MockSessionCollaboration(
+        viewerName: viewerName,
+        platform: CollaborationPlatform.values.byName(
+          options.platform == DevicePlatform.unknown ? 'unknown' : options.platform.name,
+        ),
+        canInput: grantedPermissions.contains(SessionPermission.input),
+        onPower: (action, reconnect) => power(action, reconnect: reconnect),
+      );
+
+  @override
+  SessionCollaborationAccess get sessionCollaboration => mockCollaboration;
+
+  late final mockGroupChat = MockGroupChat(
+    () => mockCollaboration.state,
+    granted: grantedPermissions.contains(SessionPermission.chat),
+  );
+
+  @override
+  SessionGroupChatAccess get sessionGroupChatAccess => mockGroupChat;
+
+  /// The session owns an injected [collaboration] and disposes it on close.
+  MockRemoteSession({
+    required this.options,
+    required this.sessionId,
+    required this.peerId,
+    required this.peerName,
+    this.viewerName = 'You',
+    this.passwordSaved = false,
+    this.peerPlatform = DevicePlatform.linux,
+    VideoCodec preferredVideoCodec = VideoCodec.auto,
+    this._quality = QualityPreset.auto,
+    this._keyboardMode = KeyboardMode.mapped,
+    this._macShortcutMapping = true,
+    this._viewOnly = false,
+    SessionState initialState = const SessionState(SessionStateKind.connected),
+    MockFileSystem? localFileSystem,
+    MockSessionCollaboration? collaboration,
+    Map<String, int>? workspaceZoomPreferences,
+    math.Random? random,
+  }) : _customCollaboration = collaboration,
+       _preferredVideoCodec = preferredVideoCodec,
+       _currentState = initialState,
+       _random = random ?? math.Random(),
+       sas = _sasFor(sessionId),
+       _scene = DesktopScene(size: const ui.Size(1920, 1080), displayIndex: 0),
+       clipboard = MockClipboardSync(
+         appManaged:
+             options.platform == DevicePlatform.android || options.platform == DevicePlatform.ios,
+       ),
+       chat = MockChat(options: options) {
+    files = MockFileTransfer(
+      options: options,
+      local: localFileSystem ?? MockFileSystem.seeded(_flavorFor(options.platform)),
+      remote: MockFileSystem.seeded(_flavorFor(peerPlatform)),
+      random: _random,
+    );
+    _clock.start();
+    _directRoute = options.directRoute;
+    _resetMouse();
+    _syncInputSource();
+    if (options.workspaceSupported) {
+      _workspace = MockWorkspace(
+        () => !_viewOnly,
+        options.workspaceClipboardWrite,
+        () {
+          if (_frames.hasListener) _renderFrame();
+        },
+        zoomPreferences: workspaceZoomPreferences ?? {},
+        terminalIdentifier: peerPlatform == DevicePlatform.windows
+            ? 'windowsterminal.exe'
+            : 'com.apple.Terminal',
+        virtualDisplay: options.workspaceVirtualDisplay,
+        virtualDisplayFails: options.workspaceVirtualDisplayFails,
+      );
+    }
+    final defaults =
+        options.platform == DevicePlatform.android || options.platform == DevicePlatform.ios
+        ? const [VideoCodec.h264, VideoCodec.vp9]
+        : const [VideoCodec.vp9, VideoCodec.hevc, VideoCodec.h264];
+    _initialVideoCodec = defaults.contains(preferredVideoCodec)
+        ? preferredVideoCodec
+        : defaults.first;
+    _activeVideoCodec = _initialVideoCodec;
+    availableVideoCodecs = List.unmodifiable([
+      _initialVideoCodec,
+      ...defaults.where((codec) => codec != _initialVideoCodec),
+    ]);
+    _stats = _baseStats();
+    if (options.animate) {
+      _statsTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _tickStats(),
+      );
+      if (options.remoteCursorMoves) setRemoteCursorMotion(true);
+    }
+    _terminal('session started with $peerName');
+  }
+
+  final MockOptions options;
+  @override
+  final bool passwordSaved;
+  @override
+  final DevicePlatform peerPlatform;
+  late final VideoCodec _initialVideoCodec;
+  late VideoCodec _activeVideoCodec;
+  VideoCodec _preferredVideoCodec;
+
+  @override
+  late final List<VideoCodec> availableVideoCodecs;
+
+  @override
+  VideoCodec get preferredVideoCodec => _preferredVideoCodec;
+
+  @override
+  bool get supportsVideoCodecSwitch => options.videoCodecSwitch;
+
+  @override
+  Future<VideoCodecSwitchResult> setPreferredVideoCodec(VideoCodec codec) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (!grantedPermissions.contains(SessionPermission.view)) {
+      throw const KdError('permission_denied', 'View permission was revoked');
+    }
+    _preferredVideoCodec = codec;
+    if (!supportsVideoCodecSwitch) return VideoCodecSwitchResult.nextConnection;
+    final requested = codec == VideoCodec.auto ? _initialVideoCodec : codec;
+    if (requested != _activeVideoCodec && availableVideoCodecs.contains(requested)) {
+      _activeVideoCodec = requested;
+      mockSplitRecording(
+        requested == VideoCodec.h264 || requested == VideoCodec.hevc ? 'mp4' : 'webm',
+      );
+      _setStats(_baseStats());
+    }
+    return VideoCodecSwitchResult.sent;
+  }
+
+  MockWorkspace? _workspace;
+  final _elevationChanges = StreamController<ElevationState>.broadcast();
+  final _windowsChanges = StreamController<WindowsSessionsState>.broadcast();
+  late WindowsSessionsState _windows =
+      peerPlatform == DevicePlatform.windows && options.windowsSessionSelection
+      ? WindowsSessionsState(
+          WindowsSessionPhase.choosing,
+          candidates: List.unmodifiable([
+            const WindowsSessionCandidate(
+              id: 1,
+              key: '1',
+              kind: WindowsSessionKind.console,
+              connection: WindowsSessionConnection.active,
+            ),
+            WindowsSessionCandidate(
+              id: 2,
+              key: '2',
+              kind: WindowsSessionKind.rdp,
+              connection: WindowsSessionConnection.active,
+              username: 'EXAMPLE\\rdp-user',
+              logonTime: DateTime.utc(2025, 1, 1),
+            ),
+          ]),
+        )
+      : const WindowsSessionsState(WindowsSessionPhase.unsupported);
+
+  @override
+  WindowsSessionsState get windowsSessions => _windows;
+
+  @override
+  Stream<WindowsSessionsState> get windowsSessionChanges => _windowsChanges.stream;
+
+  bool get _windowsDesktopReady =>
+      !_windows.supported || _windows.phase == WindowsSessionPhase.active;
+
+  @override
+  Future<void> selectWindowsSession(WindowsSessionCandidate candidate) async {
+    if (_closed) throw const KdError('closed', 'The remote session has closed');
+    if (!_windows.supported) {
+      throw const KdError(
+        'unsupported',
+        'Windows session selection is unavailable',
+      );
+    }
+    final target = _windows.candidates
+        .where((item) => item.id == candidate.id && item.key == candidate.key)
+        .firstOrNull;
+    if (target == null) {
+      throw const KdError('stale', 'The Windows login has changed');
+    }
+    if (!target.selectable) {
+      throw const KdError(
+        'disconnected',
+        'The Windows session is disconnected',
+      );
+    }
+    if (_windows.current?.key == target.key) return;
+    await releaseAllKeys();
+    await _workspace?.leave();
+    if (_closed) return;
+    _setWindows(
+      WindowsSessionsState(
+        WindowsSessionPhase.active,
+        candidates: _windows.candidates,
+        current: target,
+      ),
+    );
+    if (_frames.hasListener) _renderFrame();
+  }
+
+  /// Changes the selected RDP client's connection without ending its login.
+  void simulateRdpConnection({required bool connected}) {
+    if (_closed || !_windows.supported) return;
+    final candidates = _windows.candidates
+        .map(
+          (candidate) => candidate.kind != WindowsSessionKind.rdp
+              ? candidate
+              : WindowsSessionCandidate(
+                  id: candidate.id,
+                  key: candidate.key,
+                  kind: candidate.kind,
+                  connection: connected
+                      ? WindowsSessionConnection.active
+                      : WindowsSessionConnection.disconnected,
+                  username: candidate.username,
+                  logonTime: candidate.logonTime,
+                ),
+        )
+        .toList(growable: false);
+    final current = candidates
+        .where((candidate) => candidate.key == _windows.current?.key)
+        .firstOrNull;
+    if (!connected && current?.kind == WindowsSessionKind.rdp) {
+      _keysDown.clear();
+      unawaited(_workspace?.leave());
+    }
+    _setWindows(
+      WindowsSessionsState(
+        current == null
+            ? WindowsSessionPhase.choosing
+            : current.selectable
+            ? WindowsSessionPhase.active
+            : WindowsSessionPhase.disconnected,
+        candidates: List.unmodifiable(candidates),
+        current: current,
+      ),
+    );
+    if (_frames.hasListener) _renderFrame();
+  }
+
+  /// Ends the selected Windows login and reports the corresponding close reason.
+  void simulateWindowsLogoff() {
+    if (_windows.current != null) _finish(KdErrorCode.windowsSessionEnded);
+  }
+
+  void _setWindows(WindowsSessionsState state) {
+    _windows = state;
+    _windowsChanges.add(state);
+  }
+
+  late ElevationState _elevationState = switch (options.elevationOutcome) {
+    _ when peerPlatform != DevicePlatform.windows => const ElevationState(
+      ElevationPhase.unavailable,
+    ),
+    MockElevationOutcome.unavailable => const ElevationState(
+      ElevationPhase.unavailable,
+    ),
+    MockElevationOutcome.alreadyAdministrator => const ElevationState(
+      ElevationPhase.administrator,
+      portable: true,
+    ),
+    _ => const ElevationState(ElevationPhase.available, portable: true),
+  };
+
+  @override
+  ElevationState get elevationState => _elevationState;
+
+  @override
+  Stream<ElevationState> get elevationChanges => _elevationChanges.stream;
+
+  @override
+  bool get canRequestElevation =>
+      !_closed &&
+      !_viewOnly &&
+      switch (_elevationState.phase) {
+        ElevationPhase.available || ElevationPhase.rejected || ElevationPhase.failed => true,
+        _ => false,
+      };
+
+  void _elevation(ElevationPhase phase, {String? reason}) {
+    if (_closed) return;
+    _elevationState = ElevationState(phase, portable: true, reason: reason);
+    _elevationChanges.add(_elevationState);
+  }
+
+  @override
+  Future<void> requestElevation() async {
+    if (!canRequestElevation) {
+      throw const KdError('unavailable', 'Administrator mode is unavailable');
+    }
+    _elevation(ElevationPhase.waitingApproval);
+    await mockWait(options.stepDelay);
+    if (_closed) return;
+    if (options.elevationOutcome == MockElevationOutcome.rejected) {
+      _elevation(ElevationPhase.rejected);
+      return;
+    }
+    _elevation(ElevationPhase.elevating);
+    await mockWait(options.stepDelay);
+    if (_closed) return;
+    final reason = elevationFailure(options.elevationOutcome);
+    if (reason != null) {
+      _elevation(ElevationPhase.failed, reason: reason);
+      return;
+    }
+    _elevation(ElevationPhase.reconnecting);
+    _setState(const SessionState(SessionStateKind.connecting));
+    await mockWait(options.stepDelay);
+    if (_closed) return;
+    _elevation(ElevationPhase.administrator);
+    _setState(const SessionState(SessionStateKind.connected));
+  }
+
+  @override
+  SessionWorkspace? get workspace => _workspace;
+
+  @override
+  bool get mockAnnotationSupported =>
+      {
+        DevicePlatform.macos,
+        DevicePlatform.windows,
+        DevicePlatform.linux,
+      }.contains(options.platform) &&
+      {DevicePlatform.macos, DevicePlatform.windows}.contains(peerPlatform);
+  @override
+  bool get mockAnnotationGranted => grantedPermissions.contains(SessionPermission.annotation);
+  @override
+  bool isMockAnnotationDisplay(int id) => _displayList.any((display) => display.id == id);
+  @override
+  bool get mockSharedAnnotationSupported =>
+      {DevicePlatform.macos, DevicePlatform.windows, DevicePlatform.linux}.contains(peerPlatform);
+  @override
+  CollaborationState get mockAnnotationCollaboration => mockCollaboration.state;
+
+  /// Simulates a grant change while keeping all other permissions intact.
+  void simulateAnnotationRevoked() =>
+      simulatePermissions(grantedPermissions.difference({SessionPermission.annotation}));
+
+  @override
+  bool get supportsMockPrivacy => peerPlatform == DevicePlatform.windows;
+  @override
+  bool get mockAnimated => options.animate;
+  @override
+  Duration get mockRestartDelay =>
+      options.animate ? const Duration(seconds: 6) : const Duration(milliseconds: 20);
+  @override
+  void mockEndSession(String reason) => _finish(reason);
+  final math.Random _random;
+
+  @override
+  final String sessionId;
+  @override
+  final String peerId;
+  @override
+  final String peerName;
+  final String viewerName;
+  @override
+  final String sas;
+  @override
+  final MockClipboardSync clipboard;
+  @override
+  final MockChat chat;
+  @override
+  late final MockFileTransfer files;
+
+  final List<RemoteDisplay> _displayList = [
+    const RemoteDisplay(
+      id: 1,
+      name: 'Display 1',
+      width: 1920,
+      height: 1080,
+      primary: true,
+    ),
+    const RemoteDisplay(id: 2, name: 'Display 2', width: 1440, height: 900, x: 1920),
+  ];
+
+  static MockFsFlavor _flavorFor(DevicePlatform p) => switch (p) {
+    DevicePlatform.windows => MockFsFlavor.windows,
+    DevicePlatform.macos => MockFsFlavor.mac,
+    _ => MockFsFlavor.linux,
+  };
+
+  static String _sasFor(String id) {
+    var h = 0x811c9dc5;
+    for (final c in id.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0xFFFFFFFF;
+    }
+    String b(int shift) => ((h >> shift) & 0xFF).toRadixString(16).padLeft(2, '0').toUpperCase();
+    return '${b(16)}-${b(8)}-${b(0)}';
+  }
+
+  // State ------------------------------------------------------------------
+
+  final StreamController<SessionState> _stateController = StreamController.broadcast();
+  SessionState _currentState;
+  bool _closed = false;
+
+  @override
+  Stream<SessionState> get state => _stateController.stream;
+  @override
+  SessionState get currentState => _currentState;
+
+  void _setState(SessionState s) {
+    if (_currentState == s) return;
+    _currentState = s;
+    if (!_stateController.isClosed) _stateController.add(s);
+  }
+
+  // Stats ------------------------------------------------------------------
+
+  final StreamController<SessionStats> _statsController = StreamController.broadcast();
+  late SessionStats _stats;
+  Timer? _statsTimer;
+  LinkPath? _relay;
+  bool get _degraded => _relay != null;
+  late DirectRoute _directRoute;
+  int _bytesSent = 1800;
+  int _bytesReceived = 64000;
+  final List<int> _frameTimes = [];
+
+  @override
+  Stream<SessionStats> get stats => _statsController.stream;
+  @override
+  SessionStats get currentStats => _stats;
+
+  SessionStats _baseStats() {
+    final codec = _activeVideoCodec == VideoCodec.hevc
+        ? 'H265'
+        : _activeVideoCodec.name.toUpperCase();
+    final kbps = switch (_quality.kind) {
+      QualityKind.speed => 2200,
+      QualityKind.balanced => 3800,
+      QualityKind.quality => 5800,
+      QualityKind.custom => _quality.kbps ?? 4000,
+      QualityKind.auto => 4200,
+    };
+    final fps = _quality.kind == QualityKind.custom
+        ? (_quality.fps ?? 30).toDouble()
+        : options.frameRate.toDouble();
+    if (_degraded) {
+      return SessionStats(
+        fps: fps * 0.4,
+        bitrateKbps: (kbps * 0.25).round(),
+        rttMs: 180,
+        path: _relay!,
+        bytesSent: _bytesSent,
+        bytesReceived: _bytesReceived,
+        codec: codec,
+        decodeMs: 3.4,
+      );
+    }
+    return SessionStats(
+      fps: fps,
+      bitrateKbps: kbps,
+      rttMs: _directRoute == DirectRoute.lan ? 12 : 36,
+      directRoute: _directRoute,
+      bytesSent: _bytesSent,
+      bytesReceived: _bytesReceived,
+      codec: codec,
+      decodeMs: 2.1,
+    );
+  }
+
+  void _tickStats() {
+    if (_closed) return;
+    final nowMs = _clock.elapsedMilliseconds;
+    _frameTimes.removeWhere((t) => nowMs - t > 1000);
+    final base = _baseStats();
+    final rttCenter = base.rttMs;
+    final rtt = (_stats.rttMs + (_random.nextInt(9) - 4) + (rttCenter - _stats.rttMs) ~/ 6).clamp(
+      _degraded ? 120 : 8,
+      _degraded ? 260 : 60,
+    );
+    final kbps = (base.bitrateKbps * (0.55 + _random.nextDouble() * 0.9)).round().clamp(
+      _degraded ? 300 : 2000,
+      6000,
+    );
+    _bytesSent += 1536;
+    _bytesReceived += kbps * 125;
+    _setStats(
+      SessionStats(
+        fps: _frames.hasListener ? _frameTimes.length.toDouble() : _stats.fps,
+        bitrateKbps: kbps,
+        rttMs: rtt,
+        path: base.path,
+        directRoute: base.directRoute,
+        bytesSent: _bytesSent,
+        bytesReceived: _bytesReceived,
+        codec: base.codec,
+        decodeMs: base.decodeMs + _random.nextDouble() * 0.6,
+      ),
+    );
+  }
+
+  void _setStats(SessionStats s) {
+    _stats = s;
+    if (!_statsController.isClosed) _statsController.add(s);
+  }
+
+  /// Switches to a slow relayed link with high latency.
+  void simulateStatsDegrade({bool webSocket = true}) {
+    _relay = webSocket ? LinkPath.relayWs : LinkPath.relayQuic;
+    _setStats(_baseStats());
+  }
+
+  /// Switches the simulated viewer to an overlay direct path.
+  void simulateStatsOverlay() {
+    _relay = null;
+    _directRoute = DirectRoute.overlay;
+    _setStats(_baseStats());
+  }
+
+  // Displays ---------------------------------------------------------------
+
+  final StreamController<List<RemoteDisplay>> _displaysController = StreamController.broadcast();
+  final StreamController<int?> _activeDisplayController = StreamController.broadcast();
+  int _activeIndex = 0;
+  int _nextVirtualDisplayId = 3;
+  int? _virtualDisplayId;
+  List<int> _subscribed = const [1];
+  final _subscriptionChanges = StreamController<List<int>>.broadcast();
+  final _virtualAvailability = StreamController<bool>.broadcast();
+  final _displayFailures = StreamController<DisplayStreamFailure>.broadcast();
+  final _displayRecoveries = StreamController<int>.broadcast();
+  final _displayFrames = <int, _MockDisplayFrames>{};
+  bool get _desktopViewer => {
+    DevicePlatform.macos,
+    DevicePlatform.windows,
+    DevicePlatform.linux,
+  }.contains(options.platform);
+  bool get _virtualDisplaySupported => _desktopViewer && peerPlatform == DevicePlatform.macos;
+
+  @override
+  bool get supportsMultipleDisplays => _desktopViewer && options.multiDisplay;
+  @override
+  bool get canAddVirtualDisplay =>
+      !_closed &&
+      _virtualDisplaySupported &&
+      options.remoteVirtualDisplays &&
+      _virtualDisplayId == null &&
+      grantedPermissions.contains(SessionPermission.input);
+  @override
+  Stream<bool> get virtualDisplayAvailabilityChanges => _virtualAvailability.stream;
+  @override
+  List<int> get subscribedDisplayIds => _subscribed;
+  @override
+  Stream<List<int>> get displaySubscriptionChanges => _subscriptionChanges.stream;
+  @override
+  int? textureIdForDisplay(int displayId) => null;
+  @override
+  Stream<Map<int, int>> get displayTextureChanges => const Stream.empty();
+  @override
+  Stream<DisplayStreamFailure> get displayFailures => _displayFailures.stream;
+  @override
+  Stream<int> get displayRecoveries => _displayRecoveries.stream;
+
+  /// Reports that a display stream failed with [code].
+  void simulateDisplayFailure(int displayId, String code) {
+    if (!_closed) _displayFailures.add(DisplayStreamFailure(displayId, code));
+  }
+
+  /// Reports that frames have resumed for [displayId].
+  void simulateDisplayRecovery(int displayId) {
+    if (!_closed) _displayRecoveries.add(displayId);
+  }
+
+  _MockDisplayFrames? _source(int id) {
+    if (_closed || !_subscribed.contains(id)) return null;
+    final index = _displayList.indexWhere((display) => display.id == id);
+    if (index < 0) return null;
+    final display = _displayList[index];
+    return _displayFrames.putIfAbsent(id, () {
+      final scene = DesktopScene(
+        size: ui.Size(display.width.toDouble(), display.height.toDouble()),
+        displayIndex: index,
+      );
+      return _MockDisplayFrames(scene, options, () {
+        final current = _displayList.indexWhere((display) => display.id == id);
+        return _renderScene(_displayList[current], scene, current);
+      });
+    });
+  }
+
+  @override
+  Stream<ui.Image>? framesForDisplay(int displayId) => _source(displayId)?.controller.stream;
+  @override
+  ui.Image? latestFrameForDisplay(int displayId) {
+    final source = _source(displayId);
+    if (source != null && source.latest == null) source.render();
+    return source?.latest;
+  }
+
+  @override
+  Future<void> subscribeDisplays(List<int> displayIds) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (_matchedDisplay != null) return;
+    if (displayIds.length > 4 || displayIds.toSet().length != displayIds.length) {
+      throw const KdError('invalid_argument', 'Select up to four distinct displays');
+    }
+    if (!supportsMultipleDisplays && displayIds.length != 1) {
+      throw const KdError('unsupported', 'Multiple displays are unavailable');
+    }
+    if (displayIds.any((id) => !_displayList.any((display) => display.id == id))) {
+      throw const KdError(KdErrorCode.notFound, 'Unknown display');
+    }
+    if (_workspace?.currentTarget != null) await _workspace!.leave();
+    if (_closed) return;
+    _setSubscriptions(displayIds);
+  }
+
+  void _setSubscriptions(List<int> ids) {
+    final previous = activeDisplayId;
+    _subscribed = List.unmodifiable(ids);
+    for (final id in _displayFrames.keys.where((id) => !ids.contains(id)).toList()) {
+      _displayFrames.remove(id)?.close();
+    }
+    _subscriptionChanges.add(_subscribed);
+    final first = ids.firstOrNull;
+    _activeIndex = first == null ? 0 : _displayList.indexWhere((display) => display.id == first);
+    if (previous == first) return;
+    _resetMouse();
+    _activeDisplayController.add(first);
+    _emitCursor();
+    if (_frames.hasListener) _renderFrame();
+  }
+
+  @override
+  Future<int> addVirtualDisplay({required int width, required int height}) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (!_virtualDisplaySupported) {
+      throw const KdError(
+        'virtual_display_unsupported',
+        'This host cannot create virtual displays',
+      );
+    }
+    if (!grantedPermissions.contains(SessionPermission.input)) {
+      throw const KdError('virtual_display_permission_denied', 'Input permission is required');
+    }
+    if (!options.remoteVirtualDisplays) {
+      throw const KdError('virtual_display_disabled', 'Virtual displays are disabled on the host');
+    }
+    if (_virtualDisplayId != null) {
+      throw const KdError(
+        'virtual_display_session_limit',
+        'The session already owns a virtual display',
+      );
+    }
+    if (width < 1 || height < 1 || width > 16383 || height > 16383 || width * height > 33554432) {
+      throw const KdError('virtual_display_invalid_size', 'Invalid virtual display dimensions');
+    }
+    final id = _nextVirtualDisplayId++;
+    _virtualDisplayId = id;
+    _virtualAvailability.add(false);
+    final right = _displayList.last;
+    _displayList.add(
+      RemoteDisplay(
+        id: id,
+        name: 'Virtual Display',
+        width: width,
+        height: height,
+        x: right.x + right.width,
+        isVirtual: true,
+      ),
+    );
+    _displaysController.add(currentDisplays);
+    return id;
+  }
+
+  @override
+  Future<void> removeVirtualDisplay(int displayId) async {
+    if (_virtualDisplayId != displayId) {
+      throw const KdError('virtual_display_not_found', 'This session does not own that display');
+    }
+    _removeVirtualDisplay(displayId);
+  }
+
+  void _removeVirtualDisplay(int id) {
+    _virtualDisplayId = null;
+    if (canAddVirtualDisplay) _virtualAvailability.add(true);
+    final retained = _subscribed.where((display) => display != id).toList();
+    if (_subscribed.isNotEmpty && retained.isEmpty) retained.add(_displayList.first.id);
+    _setSubscriptions(retained);
+    _displayList.removeWhere((display) => display.id == id);
+    _displaysController.add(currentDisplays);
+  }
+
+  final _matchWindowEvents = StreamController<MatchWindowState>.broadcast();
+  MatchedDisplay? _matchedDisplay;
+  MatchWindowSize? _matchedMode;
+  String? _matchWindowFailure;
+  List<int> _beforeMatch = const [];
+  RemoteDisplay? _primaryBeforeMatch;
+
+  bool get _matchWindowSupported => _virtualDisplaySupported && options.matchWindowSupported;
+
+  String? get _matchWindowUnavailable {
+    if (!_matchWindowSupported) return 'virtual_display_unsupported';
+    if (!grantedPermissions.containsAll({SessionPermission.view, SessionPermission.input})) {
+      return 'virtual_display_permission_denied';
+    }
+    if (!options.remoteVirtualDisplays) return 'virtual_display_disabled';
+    return switch (options.matchWindowFailureCode) {
+      final code?
+          when {
+            'virtual_display_accessibility_denied',
+            'virtual_display_occupied',
+          }.contains(code) =>
+        code,
+      _ => null,
+    };
+  }
+
+  @override
+  MatchWindowState get matchWindowState => MatchWindowState(
+    supported: _matchWindowSupported && !_closed,
+    available: !_closed && _matchWindowUnavailable == null,
+    display: _matchedDisplay,
+    unavailableCode: _matchWindowUnavailable,
+    failureCode: _matchWindowFailure,
+  );
+
+  @override
+  Stream<MatchWindowState> get matchWindowChanges => _matchWindowEvents.stream;
+
+  @override
+  Future<MatchedDisplay> startMatchWindow(MatchWindowSize size) async {
+    _checkMatchWindow(size);
+    if (_matchedDisplay != null || _workspace?.currentTarget != null) {
+      _failMatchWindow('virtual_display_session_limit');
+    }
+    if (_subscribed.isEmpty || _display.isVirtual) _failMatchWindow('virtual_display_not_found');
+    _beforeMatch = _subscribed;
+    _primaryBeforeMatch = _displayList.where((display) => display.primary).firstOrNull;
+    if (_primaryBeforeMatch case final primary?) {
+      _displayList[_displayList.indexOf(primary)] = RemoteDisplay(
+        id: primary.id,
+        name: primary.name,
+        width: primary.width,
+        height: primary.height,
+        scale: primary.scale,
+        x: primary.x,
+        y: primary.y,
+        logicalX: primary.logicalX,
+        logicalY: primary.logicalY,
+        isVirtual: primary.isVirtual,
+      );
+    }
+    return _setMatchedDisplay(size, _nextVirtualDisplayId++);
+  }
+
+  @override
+  Future<MatchedDisplay> resizeMatchWindow(MatchWindowSize size) async {
+    _checkMatchWindow(size);
+    final current = _matchedDisplay;
+    if (current == null) _failMatchWindow('virtual_display_not_found');
+    final mode = _matchedMode!;
+    final rebuild =
+        mode.hiDpi != size.hiDpi || size.width > mode.maxWidth || size.height > mode.maxHeight;
+    return _setMatchedDisplay(size, rebuild ? _nextVirtualDisplayId++ : current.id);
+  }
+
+  void _checkMatchWindow(MatchWindowSize size) {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (_matchWindowUnavailable case final code?) _failMatchWindow(code);
+    if (size.width < 320 ||
+        size.height < 180 ||
+        size.width.isOdd ||
+        size.height.isOdd ||
+        size.width > size.maxWidth ||
+        size.height > size.maxHeight ||
+        size.maxWidth > 16383 ||
+        size.maxHeight > 16383 ||
+        size.maxWidth * size.maxHeight > 33554432) {
+      _failMatchWindow('virtual_display_invalid_size');
+    }
+    if (options.matchWindowFailureCode case final code?) _failMatchWindow(code);
+  }
+
+  Never _failMatchWindow(String code) {
+    _matchWindowFailure = code;
+    _matchWindowEvents.add(matchWindowState);
+    throw KdError(code, 'Window matching request failed');
+  }
+
+  MatchedDisplay _setMatchedDisplay(MatchWindowSize size, int id) {
+    if (_matchedDisplay?.id != id) _matchedMode = size;
+    _displayList.removeWhere((display) => display.id == _matchedDisplay?.id);
+    final matched = MatchedDisplay(
+      id: id,
+      width: size.width,
+      height: size.height,
+      hiDpi: size.hiDpi,
+    );
+    _matchedDisplay = matched;
+    _matchWindowFailure = null;
+    _displayList.add(
+      RemoteDisplay(
+        id: id,
+        name: 'Window Match',
+        width: size.width,
+        height: size.height,
+        scale: size.hiDpi ? 2 : 1,
+        primary: true,
+        isVirtual: true,
+      ),
+    );
+    _displaysController.add(currentDisplays);
+    _setSubscriptions([id]);
+    _displayFrames[id]?.render();
+    if (_frames.hasListener || _latest != null) _renderFrame();
+    _matchWindowEvents.add(matchWindowState);
+    return matched;
+  }
+
+  @override
+  Future<void> endMatchWindow() async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (!_matchWindowSupported) _failMatchWindow('virtual_display_unsupported');
+    if (_matchedDisplay == null) _failMatchWindow('virtual_display_not_found');
+    simulateMatchWindowEnd();
+  }
+
+  /// Simulates the host ending the match from its local panel.
+  void simulateMatchWindowEnd({String? failureCode}) {
+    final matched = _matchedDisplay;
+    if (matched == null) return;
+    _matchedDisplay = null;
+    _matchedMode = null;
+    _matchWindowFailure = failureCode;
+    _displayList.removeWhere((display) => display.id == matched.id);
+    if (_primaryBeforeMatch case final primary?) {
+      final index = _displayList.indexWhere((display) => display.id == primary.id);
+      if (index >= 0) _displayList[index] = primary;
+    }
+    _primaryBeforeMatch = null;
+    final previous = _beforeMatch
+        .where((id) => _displayList.any((display) => display.id == id))
+        .toList();
+    _beforeMatch = const [];
+    _displaysController.add(currentDisplays);
+    _setSubscriptions(previous.isEmpty ? [_displayList.first.id] : previous);
+    _matchWindowEvents.add(matchWindowState);
+  }
+
+  @override
+  Stream<List<RemoteDisplay>> get displays => _displaysController.stream;
+  @override
+  List<RemoteDisplay> get currentDisplays => List.unmodifiable(_displayList);
+  @override
+  int? get activeDisplayId => _subscribed.firstOrNull;
+  @override
+  Stream<int?> get activeDisplayChanges => _activeDisplayController.stream;
+
+  RemoteDisplay get _display => _displayList[_activeIndex];
+
+  @override
+  Future<void> selectDisplay(int displayId) async {
+    await subscribeDisplays([displayId]);
+    _terminal('display ${_display.id}: ${_display.width} x ${_display.height}');
+  }
+
+  void _resetMouse() {
+    _scene.mouse = ui.Offset(_display.width / 2, _display.height / 2);
+    _cursorPos = _scene.mouse;
+  }
+
+  // Frames -----------------------------------------------------------------
+
+  late final StreamController<ui.Image> _frames = StreamController.broadcast(
+    onListen: _onFramesListen,
+    onCancel: _onFramesCancel,
+  );
+  final DesktopScene _scene;
+  final DesktopPainter _painter = DesktopPainter();
+  final Stopwatch _clock = Stopwatch();
+  Timer? _frameTimer;
+  ui.Image? _latest;
+  ui.Image? _previous;
+
+  @override
+  int? get textureId => null;
+  @override
+  Stream<ui.Image>? get frames => _frames.stream;
+
+  @override
+  ui.Image? get latestFrame {
+    if (_latest == null && !_closed) _renderFrame();
+    return _latest;
+  }
+
+  void _onFramesListen() {
+    if (_closed) return;
+    if (options.animate) {
+      _frameTimer ??= Timer.periodic(
+        Duration(microseconds: 1000000 ~/ math.max(1, options.frameRate)),
+        (_) => _renderFrame(),
+      );
+    }
+    scheduleMicrotask(_renderFrame);
+  }
+
+  void _onFramesCancel() {
+    _frameTimer?.cancel();
+    _frameTimer = null;
+  }
+
+  /// Renders and publishes one frame right now (for tests and previews).
+  void debugRenderFrame() => _renderFrame();
+
+  void _renderFrame() {
+    if (_closed || !_windowsDesktopReady) return;
+    final target = _workspace?.currentTarget;
+    if (_subscribed.isEmpty && target == null) return;
+    final image = target == null ? _renderDesktop() : MockWorkspace.render(target);
+    _previous?.dispose();
+    _previous = _latest;
+    _latest = image;
+    _frameTimes.add(_clock.elapsedMilliseconds);
+    if (_frames.hasListener) _frames.add(image);
+  }
+
+  ui.Image _renderDesktop() => _renderScene(_display, _scene, _activeIndex);
+
+  ui.Image _renderScene(RemoteDisplay display, DesktopScene scene, int index) {
+    scene
+      ..size = ui.Size(display.width.toDouble(), display.height.toDouble())
+      ..displayIndex = index
+      ..now = DateTime.now()
+      ..t = _clock.elapsedMilliseconds / 1000.0;
+    final recorder = ui.PictureRecorder();
+    _painter.paint(ui.Canvas(recorder), scene);
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(display.width, display.height);
+    picture.dispose();
+    return image;
+  }
+
+  // Cursor -----------------------------------------------------------------
+
+  final StreamController<RemoteCursor> _cursorController = StreamController.broadcast();
+  ui.Image? _arrow;
+  ui.Image? _iBeam;
+  ui.Offset _cursorPos = ui.Offset.zero;
+  RemoteCursor? _cursor;
+  bool _cursorShapeUnknown = false;
+  Timer? _remoteCursorTimer;
+
+  static const _arrowHotspot = ui.Offset(1, 1);
+  static const _iBeamHotspot = ui.Offset(8, 14);
+
+  @override
+  Stream<RemoteCursor> get cursor => _cursorController.stream;
+
+  @override
+  RemoteCursor get currentCursor => _cursor ??= _buildCursor();
+
+  @override
+  bool get cursorFollow => options.cursorFollow;
+
+  /// Pretends the other side never described its cursor (shape stays null),
+  /// as a host that cannot read cursor images does.
+  void simulateUnknownCursorShape(bool unknown) {
+    _cursorShapeUnknown = unknown;
+    _emitCursor(shapeOnly: true);
+  }
+
+  /// Moves the host cursor independently of this controller's input.
+  void simulateRemoteCursorMove(ui.Offset position) {
+    if (_closed) return;
+    final next = _clampCursor(position.dx, position.dy);
+    if (next == _cursorPos) return;
+    _scene.mouse = _cursorPos = next;
+    _emitCursor(movedExternally: cursorFollow);
+  }
+
+  /// Starts or stops periodic host-side movement in the current display.
+  void setRemoteCursorMotion(bool enabled) {
+    if (enabled && !_closed) {
+      _remoteCursorTimer ??= Timer.periodic(const Duration(seconds: 2), (
+        timer,
+      ) {
+        if (_currentState.kind != SessionStateKind.connected) return;
+        final step = timer.tick.isOdd ? 0.25 : 0.75;
+        simulateRemoteCursorMove(
+          ui.Offset(_display.width * step, _display.height * step),
+        );
+      });
+    } else {
+      _remoteCursorTimer?.cancel();
+      _remoteCursorTimer = null;
+    }
+  }
+
+  RemoteCursor _buildCursor({
+    ui.Offset? reportedPosition,
+    bool movedExternally = false,
+  }) {
+    final position = reportedPosition ?? _cursorPos;
+    if (_cursorShapeUnknown) {
+      return RemoteCursor(
+        position: position,
+        displayId: _display.id,
+        movedExternally: movedExternally,
+      );
+    }
+    final text = DesktopLayout(
+      ui.Size(_display.width.toDouble(), _display.height.toDouble()),
+    ).isTextArea(_cursorPos);
+    return RemoteCursor(
+      shape: text ? (_iBeam ??= MockCursorShapes.iBeam()) : (_arrow ??= MockCursorShapes.arrow()),
+      hotspot: text ? _iBeamHotspot : _arrowHotspot,
+      position: position,
+      displayId: _display.id,
+      movedExternally: movedExternally,
+    );
+  }
+
+  void _emitCursor({bool shapeOnly = false, bool movedExternally = false}) {
+    final next = _buildCursor(
+      reportedPosition: shapeOnly ? _cursor?.position : null,
+      movedExternally: movedExternally,
+    );
+    if (shapeOnly && _cursor != null && identical(_cursor!.shape, next.shape)) {
+      return;
+    }
+    _cursor = next;
+    if (!_cursorController.isClosed) _cursorController.add(next);
+  }
+
+  // Health -----------------------------------------------------------------
+
+  final StreamController<LinkStatus> _linkController = StreamController.broadcast();
+  final StreamController<HostInputStatus> _hostInputController = StreamController.broadcast();
+  LinkStatus _link = LinkStatus.good;
+  HostInputStatus _hostInput = const HostInputStatus.ok();
+
+  @override
+  LinkStatus get linkStatus => _link;
+  @override
+  Stream<LinkStatus> get linkStatusChanges => _linkController.stream;
+  @override
+  HostInputStatus get hostInputStatus => _hostInput;
+  @override
+  Stream<HostInputStatus> get hostInputStatusChanges => _hostInputController.stream;
+
+  /// Sets the link health the interface sees.
+  void simulateLinkStatus(LinkStatus status) {
+    if (_closed || _link == status) return;
+    _link = status;
+    _linkController.add(status);
+  }
+
+  /// Nothing has arrived from the other side for a while.
+  void simulateLinkStalled({DateTime? since}) => simulateLinkStatus(
+    LinkStatus(LinkHealth.stalled, since: since ?? DateTime.now()),
+  );
+
+  /// The transport lost the path and is on reconnect attempt [attempt].
+  void simulateLinkReconnecting({int attempt = 1, DateTime? since}) => simulateLinkStatus(
+    LinkStatus(
+      LinkHealth.reconnecting,
+      since: since ?? DateTime.now(),
+      attempt: attempt,
+    ),
+  );
+
+  /// The link works again.
+  void simulateLinkRecovered() => simulateLinkStatus(LinkStatus.good);
+
+  /// The other computer reports that it cannot apply the input it was granted
+  /// ([issue]), or that it can again (null).
+  void simulateHostInputIssue(HostInputIssue? issue) {
+    final next = issue == null ? const HostInputStatus.ok() : HostInputStatus.blocked(issue);
+    if (_closed || _hostInput == next) return;
+    _hostInput = next;
+    _hostInputController.add(next);
+  }
+
+  // Settings of the session ------------------------------------------------
+
+  QualityPreset _quality;
+  bool _viewOnly;
+  KeyboardMode _keyboardMode;
+  bool _macShortcutMapping;
+  InputMethodMode _inputMethodMode = InputMethodMode.local;
+  final StreamController<bool> _viewOnlyController = StreamController.broadcast();
+
+  @override
+  QualityPreset get quality => _quality;
+  @override
+  Future<void> setQuality(QualityPreset preset) async {
+    _quality = preset;
+    _terminal('quality: ${preset.kind.name}');
+    if (!_degraded) _setStats(_baseStats());
+  }
+
+  @override
+  bool get viewOnly => _viewOnly;
+  @override
+  Stream<bool> get viewOnlyChanges => _viewOnlyController.stream;
+  @override
+  Future<void> setViewOnly(bool viewOnly) async {
+    if (_viewOnly == viewOnly) return;
+    if (viewOnly) {
+      _keysDown.clear();
+      _buttons.clear();
+    }
+    _viewOnly = viewOnly;
+    _syncInputSource();
+    _terminal(viewOnly ? 'view only: on' : 'view only: off');
+    _viewOnlyController.add(viewOnly);
+    if (viewOnly && cursorFollow) _emitCursor();
+  }
+
+  @override
+  void simulatePermissions(Set<SessionPermission> permissions) {
+    final hadInput = grantedPermissions.contains(SessionPermission.input);
+    final couldAdd = canAddVirtualDisplay;
+    // Capture the existing state before replacing the grants.
+    final annotationWasAvailable = annotationState.available;
+    super.simulatePermissions(permissions);
+    mockGroupChat.simulatePermission(permissions.contains(SessionPermission.chat));
+    final canSeeInk = mockSharedAnnotationSupported && permissions.contains(SessionPermission.view);
+    if (mockSharedAnnotations.supported != canSeeInk) {
+      mockSharedAnnotations.reset(supported: canSeeInk);
+    }
+    mockCollaboration.simulateInputPermission(permissions.contains(SessionPermission.input));
+    _syncInputSource();
+    if (couldAdd != canAddVirtualDisplay) _virtualAvailability.add(canAddVirtualDisplay);
+    if (_virtualDisplayId case final id? when !permissions.contains(SessionPermission.input)) {
+      _removeVirtualDisplay(id);
+    }
+    if (_matchWindowUnavailable case final code? when _matchedDisplay != null) {
+      simulateMatchWindowEnd(failureCode: code);
+    } else if (_matchWindowSupported) {
+      _matchWindowEvents.add(matchWindowState);
+    }
+    if (annotationWasAvailable != permissions.contains(SessionPermission.annotation)) {
+      updateMockAnnotationPermission(permissions.contains(SessionPermission.annotation));
+    }
+    if (cursorFollow && hadInput && !permissions.contains(SessionPermission.input)) {
+      _emitCursor();
+    }
+  }
+
+  @override
+  KeyboardMode get keyboardMode => _keyboardMode;
+  @override
+  Future<void> setKeyboardMode(KeyboardMode mode) async {
+    _keyboardMode = mode;
+    _terminal('keyboard mode: ${mode.name}');
+  }
+
+  @override
+  bool get macShortcutMapping => _macShortcutMapping;
+
+  @override
+  Future<void> setMacShortcutMapping(bool enabled) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (enabled == _macShortcutMapping) return;
+    if (_acceptsInput) {
+      _releaseKeys();
+      _buttons.clear();
+    }
+    _macShortcutMapping = enabled;
+  }
+
+  @override
+  InputMethodMode get inputMethodMode => _inputMethodMode;
+
+  @override
+  Future<void> setInputMethodMode(InputMethodMode mode) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    _inputMethodMode = mode;
+    _syncInputSource();
+  }
+
+  static const _inputSources = [
+    RemoteInputSource(id: 'pinyin', localizedName: '简体拼音', asciiCapable: false),
+    RemoteInputSource(id: 'abc', localizedName: 'ABC', asciiCapable: true),
+  ];
+  int _inputSourceIndex = 0;
+  int? _originalSourceIndex;
+  final _inputSourceChanges = StreamController<RemoteInputSource?>.broadcast();
+  RemoteInputSource? _remoteInputSource;
+
+  @override
+  RemoteInputSource? get remoteInputSource => _remoteInputSource;
+
+  @override
+  Stream<RemoteInputSource?> get remoteInputSourceChanges => _inputSourceChanges.stream;
+
+  @override
+  Future<void> switchRemoteInputSource() async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (peerPlatform != DevicePlatform.macos) return;
+    if (!_acceptsInput) {
+      throw const KdError('permission_denied', 'Input is unavailable');
+    }
+    if (_originalSourceIndex != null) return;
+    _inputSourceIndex = (_inputSourceIndex + 1) % _inputSources.length;
+    _syncInputSource();
+  }
+
+  void _syncInputSource() {
+    if (peerPlatform != DevicePlatform.macos) return;
+    final canReport = !_closed && grantedPermissions.contains(SessionPermission.input);
+    if (canReport && !_viewOnly && _inputMethodMode == InputMethodMode.local) {
+      _originalSourceIndex ??= _inputSourceIndex;
+      if (!_inputSources[_inputSourceIndex].asciiCapable) _inputSourceIndex = 1;
+    } else if (_originalSourceIndex case final original?) {
+      _inputSourceIndex = original;
+      _originalSourceIndex = null;
+    }
+    final next = canReport ? _inputSources[_inputSourceIndex] : null;
+    if (next == _remoteInputSource) return;
+    _remoteInputSource = next;
+    _inputSourceChanges.add(next);
+  }
+
+  // Input ------------------------------------------------------------------
+
+  final List<String> _inputLog = [];
+  final Set<int> _keysDown = {};
+  final Set<int> _releasedKeys = {};
+  final Set<MouseButton> _buttons = {};
+
+  /// What the fake remote machine received, newest last. Entries look like
+  /// `move 10.0,20.0`, `button left down`, `wheel 0.0,-120.0 px`,
+  /// `key 0x70004 down 'a'`, `text hello`, `ctrl-alt-del`, `release-all`.
+  /// Input ignored because of view-only mode is not recorded.
+  List<String> get debugInputLog => List.unmodifiable(_inputLog);
+
+  /// Pixel position of the remote mouse pointer.
+  ui.Offset get debugMousePosition => _scene.mouse;
+
+  /// Text typed so far into the fake prompt.
+  String get debugTypedText => _scene.typed;
+
+  /// HID usages currently held down.
+  Set<int> get debugKeysDown => Set.unmodifiable(_keysDown);
+
+  bool get _acceptsInput =>
+      grantedPermissions.contains(SessionPermission.input) &&
+      !_closed &&
+      !_viewOnly &&
+      _windowsDesktopReady &&
+      _currentState.kind == SessionStateKind.connected;
+
+  void _log(String entry) {
+    _inputLog.add(entry);
+    if (_inputLog.length > 500) _inputLog.removeAt(0);
+  }
+
+  void _terminal(String line) {
+    _scene.terminalLines.add(line);
+    if (_scene.terminalLines.length > 200) _scene.terminalLines.removeAt(0);
+  }
+
+  @override
+  void sendMouseMove(double x, double y) {
+    if (!_acceptsInput) return;
+    if (cursorFollow) _cursor ??= _buildCursor();
+    final p = _clampCursor(x, y);
+    _log('move ${p.dx.toStringAsFixed(1)},${p.dy.toStringAsFixed(1)}');
+    _scene.mouse = p;
+    _cursorPos = p;
+    _scene.lastEvent = 'move';
+    _emitCursor(shapeOnly: cursorFollow);
+  }
+
+  @override
+  void sendMouseMoveToDisplay(int displayId, double x, double y) {
+    if (!_acceptsInput || !_subscribed.contains(displayId)) return;
+    if (displayId == activeDisplayId) {
+      sendMouseMove(x, y);
+      if (_displayFrames[displayId] case final frames?) frames.scene.mouse = _cursorPos;
+      return;
+    }
+    final display = _displayList.firstWhere((display) => display.id == displayId);
+    final position = ui.Offset(
+      x.clamp(0, display.width - 1).toDouble(),
+      y.clamp(0, display.height - 1).toDouble(),
+    );
+    if (_source(displayId) case final frames?) frames.scene.mouse = position;
+    _log('move ${position.dx.toStringAsFixed(1)},${position.dy.toStringAsFixed(1)}');
+    _cursor = RemoteCursor(position: position, displayId: displayId);
+    _cursorController.add(_cursor!);
+  }
+
+  ui.Offset _clampCursor(double x, double y) => ui.Offset(
+    x.clamp(0, _display.width - 1).toDouble(),
+    y.clamp(0, _display.height - 1).toDouble(),
+  );
+
+  @override
+  void sendMouseButton(MouseButton button, bool down) {
+    if (!_acceptsInput) return;
+    _log('button ${button.name} ${down ? 'down' : 'up'}');
+    if (down) {
+      _buttons.add(button);
+    } else {
+      _buttons.remove(button);
+    }
+    _scene.buttons
+      ..clear()
+      ..addAll(_buttons.map((b) => b.name));
+    _scene.lastEvent = '${button.name} ${down ? 'down' : 'up'}';
+  }
+
+  @override
+  void sendMouseWheel(double dx, double dy, {bool pixels = true}) {
+    if (!_acceptsInput) return;
+    _log(
+      'wheel ${dx.toStringAsFixed(1)},${dy.toStringAsFixed(1)} ${pixels ? 'px' : 'lines'}',
+    );
+    _scene
+      ..wheelX += dx
+      ..wheelY += dy
+      ..wheelInPixels = pixels
+      ..lastEvent = 'wheel';
+  }
+
+  final _scrollEvents = <({double dx, double dy, ScrollPhase? phase, MomentumPhase? momentum})>[];
+
+  /// Pixel scroll frames accepted by this session in send order.
+  List<({double dx, double dy, ScrollPhase? phase, MomentumPhase? momentum})>
+  get debugScrollEvents => List.unmodifiable(_scrollEvents);
+
+  @override
+  void sendScroll(
+    double dx,
+    double dy, {
+    ScrollPhase? phase,
+    MomentumPhase? momentum,
+  }) {
+    if (!_acceptsInput) return;
+    _scrollEvents.add((dx: dx, dy: dy, phase: phase, momentum: momentum));
+    sendMouseWheel(dx, dy);
+  }
+
+  @override
+  void sendKey(int hidUsage, bool down, {String? character}) {
+    if (!_acceptsInput) return;
+    if (down) {
+      _releasedKeys.remove(hidUsage);
+    } else if (_releasedKeys.remove(hidUsage)) {
+      return;
+    }
+    hidUsage = _mapShortcut(hidUsage);
+    _log(
+      "key 0x${hidUsage.toRadixString(16)} ${down ? 'down' : 'up'}${character == null ? '' : " '$character'"}",
+    );
+    if (down) {
+      _keysDown.add(hidUsage);
+    } else {
+      _keysDown.remove(hidUsage);
+    }
+    _scene.keysDown = _keysDown.length;
+    final name = _keyName(hidUsage);
+    _scene.lastEvent = 'key $name';
+    _terminal(
+      'key $name ${down ? 'down' : 'up'}${character == null ? '' : ' "$character"'}',
+    );
+    if (!down) return;
+    final usage = hidUsage & 0xFFFF;
+    if (usage == 0x2A) {
+      if (_scene.typed.isNotEmpty) {
+        _scene.typed = _scene.typed.substring(0, _scene.typed.length - 1);
+      }
+    } else if (usage == 0x28) {
+      _terminal('\$ ${_scene.typed}');
+      _scene.typed = '';
+    } else if (character != null &&
+        character.isNotEmpty &&
+        character.codeUnitAt(0) >= 32 &&
+        character.codeUnitAt(0) != 127) {
+      _scene.typed += character;
+    }
+  }
+
+  @override
+  void sendText(String text) {
+    if (!_acceptsInput || _inputMethodMode == InputMethodMode.remote) return;
+    _log('text $text');
+    _scene
+      ..typed += text
+      ..lastEvent = 'text';
+    _terminal('text "$text"');
+  }
+
+  @override
+  Future<void> sendCtrlAltDel() async {
+    if (!_acceptsInput) return;
+    _log('ctrl-alt-del');
+    _scene
+      ..flash = 'Ctrl+Alt+Del received'
+      ..flashUntil = _clock.elapsedMilliseconds / 1000.0 + 1.5
+      ..lastEvent = 'ctrl-alt-del';
+    _terminal('ctrl-alt-del received');
+  }
+
+  @override
+  Future<void> releaseAllKeys() async => _releaseKeys();
+
+  int _mapShortcut(int usage) {
+    if (!_macShortcutMapping ||
+        peerPlatform != DevicePlatform.macos ||
+        options.platform == DevicePlatform.macos) {
+      return usage;
+    }
+    return switch (usage) {
+      0x700e0 || 0x700e4 => usage + 3,
+      0x700e3 || 0x700e7 => usage - 3,
+      _ => usage,
+    };
+  }
+
+  void _releaseKeys() {
+    if (_closed) return;
+    _log('release-all');
+    if (peerPlatform == DevicePlatform.macos && options.platform != DevicePlatform.macos) {
+      _releasedKeys.addAll(_keysDown.map(_mapShortcut));
+    }
+    _keysDown.clear();
+    _scene.keysDown = 0;
+    _terminal('all keys released');
+  }
+
+  static String _keyName(int hid) {
+    final u = hid & 0xFFFF;
+    if (u >= 0x04 && u <= 0x1D) return String.fromCharCode(0x41 + u - 0x04);
+    if (u >= 0x1E && u <= 0x26) return String.fromCharCode(0x31 + u - 0x1E);
+    const names = {
+      0x27: '0',
+      0x28: 'Enter',
+      0x29: 'Escape',
+      0x2A: 'Backspace',
+      0x2B: 'Tab',
+      0x2C: 'Space',
+      0x4F: 'Right',
+      0x50: 'Left',
+      0x51: 'Down',
+      0x52: 'Up',
+      0xE0: 'LeftCtrl',
+      0xE1: 'LeftShift',
+      0xE2: 'LeftAlt',
+      0xE3: 'LeftMeta',
+      0xE4: 'RightCtrl',
+      0xE5: 'RightShift',
+      0xE6: 'RightAlt',
+      0xE7: 'RightMeta',
+    };
+    return names[u] ?? '0x${hid.toRadixString(16)}';
+  }
+
+  // Lifecycle --------------------------------------------------------------
+
+  /// Pretends the remote user ended the session.
+  void simulateRemoteDisconnect() => _finish('remote');
+
+  /// Pretends the other computer never came back after a restart.
+  void simulateRestartTimeout() => _finish(KdErrorCode.timeout);
+
+  /// Pretends the person at the other computer pressed Disconnect.
+  void simulateHostDisconnect() => _finish(KdErrorCode.disconnectedByHost);
+
+  /// Pretends the other computer's app or service quit, or the machine shut down.
+  void simulateHostShutdown() => _finish(KdErrorCode.hostShutdown);
+
+  /// Pretends a server or administrator policy ended the session.
+  void simulateEndedByPolicy() => _finish(KdErrorCode.endedByPolicy);
+
+  /// Pretends the remote user copied [text].
+  void simulateClipboardReceived(String text) => clipboard.simulateReceived(text);
+
+  /// Pretends the remote user wrote a chat message.
+  void simulateRemoteChat(String text) {
+    chat.simulateRemote(text);
+    if (mockGroupChat.state.joined != null) mockGroupChat.simulateMessage(0, text);
+  }
+
+  @override
+  Future<void> close() async => _finish('local');
+
+  void _finish(String reason) {
+    if (_closed) return;
+    simulateMatchWindowEnd();
+    _setState(SessionState(SessionStateKind.closed, closeReason: reason));
+    _closed = true;
+    _syncInputSource();
+    _frameTimer?.cancel();
+    _frameTimer = null;
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    setRemoteCursorMotion(false);
+    disposeAssistance();
+    disposeAnnotation();
+    files.dispose();
+    mockCollaboration.dispose();
+    unawaited(mockGroupChat.dispose());
+    chat.dispose();
+    clipboard.dispose();
+    _workspace?.dispose();
+    for (final source in _displayFrames.values) {
+      source.close();
+    }
+    _displayFrames.clear();
+    // The last frame images are left to the garbage collector: a widget may
+    // still paint them in the frame that shows the closed state.
+    for (final c in <StreamController<Object?>>[
+      _stateController,
+      _statsController,
+      _displaysController,
+      _activeDisplayController,
+      _subscriptionChanges,
+      _virtualAvailability,
+      _displayFailures,
+      _displayRecoveries,
+      _matchWindowEvents,
+      _frames,
+      _cursorController,
+      _viewOnlyController,
+      _inputSourceChanges,
+      _linkController,
+      _hostInputController,
+      _elevationChanges,
+      _windowsChanges,
+    ]) {
+      unawaited(c.close());
+    }
+  }
+
+  /// True after [close] or a remote disconnect.
+  bool get isClosed => _closed;
+}
+
+class _MockDisplayFrames {
+  _MockDisplayFrames(this.scene, this.options, this.draw);
+
+  final DesktopScene scene;
+  final MockOptions options;
+  final ui.Image Function() draw;
+  Timer? _timer;
+  ui.Image? latest;
+  ui.Image? _previous;
+
+  late final StreamController<ui.Image> controller = StreamController.broadcast(
+    onListen: () {
+      scheduleMicrotask(render);
+      if (options.animate) {
+        _timer = Timer.periodic(
+          Duration(microseconds: 1000000 ~/ math.max(1, options.frameRate)),
+          (_) => render(),
+        );
+      }
+    },
+    onCancel: () {
+      _timer?.cancel();
+      _timer = null;
+    },
+  );
+
+  void render() {
+    if (controller.isClosed) return;
+    _previous?.dispose();
+    _previous = latest;
+    latest = draw();
+    if (controller.hasListener) controller.add(latest!);
+  }
+
+  void close() {
+    _timer?.cancel();
+    unawaited(controller.close());
+  }
+}

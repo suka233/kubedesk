@@ -1,0 +1,99 @@
+[package]
+name = "kd-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["screen", "input", "clipboard", "files", "terminal", "tunnel", "codec-platform", "codec-av1", "audio", "assist", "recording", "agent", "workspace"]
+screen = ["kd-session/screen", "kd-capture/native"]
+input = ["kd-session/input", "kd-capture/native", "dep:kd-a11y"]
+clipboard = ["kd-session/clipboard"]
+files = ["kd-session/files"]
+terminal = ["kd-session/terminal"]
+tunnel = ["kd-session/tunnel"]
+codec-platform = ["kd-session/codec-platform"]
+codec-av1 = ["kd-session/codec-av1"]
+
+audio = ["kd-session/audio", "kd-assist/audio"]
+assist = ["kd-session/assist", "kd-assist/assist"]
+agent = ["kd-session/agent", "dep:kd-a11y", "dep:image", "dep:nix", "tokio/process"]
+recording = ["kd-session/recording"]
+workspace = ["kd-session/workspace", "screen", "dep:kd-a11y", "dep:image"]
+
+[dependencies]
+kd-assist = { workspace = true, default-features = false }
+reqwest = { workspace = true, features = ["json"] }
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+kd-session = { workspace = true, features = ["runtime"] }
+kd-crypto.workspace = true
+kd-proto.workspace = true
+kd-transport.workspace = true
+kd-rendezvous.workspace = true
+kd-overlay.workspace = true
+kd-capture.workspace = true
+kd-input.workspace = true
+kd-codec.workspace = true
+kd-testkit.workspace = true
+kd-clipboard.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+image = { workspace = true, optional = true }
+futures.workspace = true
+bytes.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde = { workspace = true, features = ["derive"] }
+toml.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+zeroize.workspace = true
+getrandom.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
+semver.workspace = true
+time.workspace = true
+tempfile.workspace = true
+
+[build-dependencies]
+toml.workspace = true
+serde = { workspace = true, features = ["derive"] }
+base64.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+kd-a11y = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+security-framework = "3.7.0"
+security-framework-sys = "2.17.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["std", "NSObject", "NSProcessInfo", "NSString"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+core-foundation = "0.10.1"
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_SystemServices", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+kd-server = { path = "../kd-server" }
+tempfile.workspace = true
+axum.workspace = true
+tokio-tungstenite.workspace = true
+prost.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true

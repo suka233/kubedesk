@@ -1,0 +1,8 @@
+<resources>
+    <string name="kd_input_description">Allows approved remote sessions to tap, swipe and enter text. Enable only when you want to share control of this phone.</string>
+    <string name="kd_input_label">KubeDesk remote input</string>
+    <string name="kd_host_channel">Screen sharing</string>
+    <string name="kd_host_active">Remote control active</string>
+    <string name="kd_host_notice">Your screen is shared with approved remote sessions.</string>
+    <string name="kd_host_stop">Stop sharing</string>
+</resources>

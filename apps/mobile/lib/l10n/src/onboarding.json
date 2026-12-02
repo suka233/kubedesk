@@ -1,0 +1,133 @@
+{
+  "serverSetupAddressLabel": {
+    "en": "Server address",
+    "zh": "服务器地址"
+  },
+  "serverSetupAddressHint": {
+    "en": "example.com",
+    "zh": "example.com"
+  },
+  "serverSetupAddressHelp": {
+    "en": "A domain name or an http(s) address. Nothing else needs to be filled in.",
+    "zh": "填写域名或 http(s) 地址即可，其余配置会自动获取。"
+  },
+  "serverSetupCheck": {
+    "en": "Check server",
+    "zh": "检查服务器"
+  },
+  "serverSetupChecking": {
+    "en": "Checking…",
+    "zh": "正在检查…"
+  },
+  "serverSetupVerifyBody": {
+    "en": "Compare this fingerprint with the one published by the server's owner. If they match, you are talking to the right server.",
+    "zh": "请把上面的指纹与服务器管理员公布的指纹对照。一致就说明连接的是正确的服务器。"
+  },
+  "serverSetupServerName": {
+    "en": "Server",
+    "zh": "服务器"
+  },
+  "serverSetupAddress": {
+    "en": "Address",
+    "zh": "地址"
+  },
+  "serverSetupFingerprint": {
+    "en": "Fingerprint",
+    "zh": "指纹"
+  },
+  "serverSetupCopyFingerprint": {
+    "en": "Copy fingerprint",
+    "zh": "复制指纹"
+  },
+  "serverSetupHttpTitle": {
+    "en": "This address uses plain http",
+    "zh": "此地址使用的是明文 http"
+  },
+  "serverSetupHttpBody": {
+    "en": "The connection is not encrypted, so the fingerprint cannot be authenticated by the transport. Verify it through another trusted channel before you continue.",
+    "zh": "这条连接没有加密，传输层无法证明指纹的真实性。继续之前，请通过其他可信渠道核对指纹。"
+  },
+  "serverSetupHttpConfirm": {
+    "en": "I compared this fingerprint through a trusted channel",
+    "zh": "我已通过可信渠道核对过这个指纹"
+  },
+  "serverSetupAlreadyTrusted": {
+    "en": "This server is already trusted. Its fingerprint matches the one you confirmed before.",
+    "zh": "此服务器已被信任，指纹与你之前确认的一致。"
+  },
+  "serverSetupTrust": {
+    "en": "Trust and continue",
+    "zh": "信任并继续"
+  },
+  "serverSetupContinue": {
+    "en": "Continue",
+    "zh": "继续"
+  },
+  "serverSetupSaving": {
+    "en": "Saving…",
+    "zh": "正在保存…"
+  },
+  "serverSetupErrorNetworkTitle": {
+    "en": "Cannot reach the server",
+    "zh": "连不上服务器"
+  },
+  "serverSetupErrorNetworkBody": {
+    "en": "The server did not answer. Check the address for typos and make sure this device is online. If the server only offers plain http, type the address with http:// in front.",
+    "zh": "服务器没有响应。请检查地址有没有写错、本机网络是否正常；如果服务器只提供 http，请在地址前加上 http://。"
+  },
+  "serverSetupErrorKeyTitle": {
+    "en": "The server key does not match",
+    "zh": "服务器密钥不一致"
+  },
+  "serverSetupErrorKeyBody": {
+    "en": "This server presents a different key than the one pinned for it. The key was either replaced on purpose or someone is intercepting the connection. Do not continue; ask the server's owner for the current fingerprint.",
+    "zh": "这台服务器给出的密钥与之前固定的不同：可能是管理员更换了密钥，也可能有人在窃听连接。请不要继续，向服务器管理员确认当前的指纹。"
+  },
+  "serverSetupErrorGenericTitle": {
+    "en": "The server check failed",
+    "zh": "服务器检查失败"
+  },
+  "serverSetupErrorGenericBody": {
+    "en": "Something went wrong (code: {code}). Try again in a moment.",
+    "zh": "出了点问题（错误码：{code}）。请稍后重试。",
+    "placeholders": {
+      "code": "String"
+    }
+  },
+  "onboardingWelcome": {
+    "en": "Welcome to {product}",
+    "zh": "欢迎使用 {product}",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "onboardingWelcomeBody": {
+    "en": "Point the app at your server and you are ready to connect. It takes about a minute.",
+    "zh": "填入服务器地址就能开始连接，大约一分钟。"
+  },
+  "onboardingStepServer": {
+    "en": "Server",
+    "zh": "服务器"
+  },
+  "onboardingStepVerify": {
+    "en": "Verify",
+    "zh": "核对"
+  },
+  "onboardingStepSemantics": {
+    "en": "Step {current} of {total}: {name}",
+    "zh": "第 {current} 步，共 {total} 步：{name}",
+    "placeholders": {
+      "current": "int",
+      "total": "int",
+      "name": "String"
+    }
+  },
+  "onboardingLater": {
+    "en": "Set up later",
+    "zh": "稍后设置"
+  },
+  "serverSetupBack": {
+    "en": "Use another address",
+    "zh": "换一个地址"
+  }
+}

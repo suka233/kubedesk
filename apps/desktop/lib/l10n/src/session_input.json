@@ -1,0 +1,88 @@
+{
+  "sessionInputMethod": {
+    "en": "Input method",
+    "zh": "输入法",
+    "desc": "Submenu of the session toolbar's more menu that chooses which computer's input method composes the typed text"
+  },
+  "sessionInputMethodLocal": {
+    "en": "Use this computer's input method",
+    "zh": "用本机输入法",
+    "desc": "Choice of the input method submenu: the default"
+  },
+  "sessionInputMethodLocalHint": {
+    "en": "Type here; the finished text is sent.",
+    "zh": "在本机输入，上屏的文字发给对方。",
+    "desc": "Explains the local input method choice"
+  },
+  "sessionInputMethodRemote": {
+    "en": "Use the other computer's input method",
+    "zh": "用远端输入法",
+    "desc": "Choice of the input method submenu"
+  },
+  "sessionInputMethodRemoteHint": {
+    "en": "Keys are sent as they are; the other computer composes the text.",
+    "zh": "按键原样发给对方，由对方的输入法组字。",
+    "desc": "Explains the remote input method choice"
+  },
+  "sessionInputMethodFailed": {
+    "en": "Could not change the input method",
+    "zh": "无法切换输入法",
+    "desc": "Toast when the session did not take the input method change"
+  },
+  "sessionInputSourceTip": {
+    "en": "Input source of the other computer: {name}",
+    "zh": "对方当前输入源：{name}",
+    "desc": "Tooltip of the toolbar mark that shows the other computer's keyboard input source, for example Pinyin or ABC",
+    "placeholders": {"name": "String"}
+  },
+  "sessionInputSourceSwitchHint": {
+    "en": "Click to switch to the next one",
+    "zh": "点击切换到下一个",
+    "desc": "Second line of the tooltip of the input source mark"
+  },
+  "sessionInputSourceSwitchFailed": {
+    "en": "Could not switch the other computer's input source",
+    "zh": "无法切换对方的输入源",
+    "desc": "Toast when the request to switch the other computer's input source failed"
+  },
+  "sessionMacShortcuts": {
+    "en": "Mac-style shortcuts",
+    "zh": "Mac 风格快捷键",
+    "desc": "Entry of the session toolbar's more menu; shown when a computer that is not a Mac controls a Mac"
+  },
+  "sessionMacShortcutsHint": {
+    "en": "Ctrl acts as Command, Win as Control",
+    "zh": "Ctrl 当作 Command，Win 键当作 Control",
+    "desc": "Explains the Mac-style shortcuts entry"
+  },
+  "sessionMacShortcutsFailed": {
+    "en": "Could not change the shortcut mapping",
+    "zh": "无法更改快捷键映射",
+    "desc": "Toast when the session did not take the change of the Mac-style shortcuts"
+  },
+  "sessionClipboardCopiedHere": {
+    "en": "Copied to this computer",
+    "zh": "已复制到本机",
+    "desc": "Notice over the picture when the other computer's clipboard content arrived and was put on this computer's clipboard"
+  },
+  "sessionClipboardKindText": {
+    "en": "Text",
+    "zh": "文本",
+    "desc": "What arrived on the clipboard, in the notice, when no start of the text is known"
+  },
+  "sessionClipboardKindImage": {
+    "en": "Image",
+    "zh": "图片",
+    "desc": "What arrived on the clipboard, in the notice"
+  },
+  "sessionClipboardKindFiles": {
+    "en": "Files",
+    "zh": "文件",
+    "desc": "What arrived on the clipboard, in the notice"
+  },
+  "sessionClipboardFailed": {
+    "en": "Could not change clipboard sync",
+    "zh": "无法更改剪贴板同步",
+    "desc": "Toast when switching clipboard sync on or off failed"
+  }
+}

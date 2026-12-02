@@ -1,0 +1,45 @@
+[package]
+name = "kd-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kubedesk"
+path = "src/main.rs"
+
+[[bin]]
+name = "kubedesk-mcp"
+path = "src/mcp_main.rs"
+
+[dependencies]
+kd-sdk = { workspace = true, features = ["unstable-internal"] }
+anyhow.workspace = true
+async-trait.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+tokio = { workspace = true, features = ["macros", "signal", "sync", "time", "io-util", "io-std", "rt-multi-thread", "process"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+serde_json.workspace = true
+tempfile.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+winit.workspace = true
+softbuffer.workspace = true
+crossterm = { workspace = true, features = ["event-stream"] }
+futures.workspace = true
+image.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix.workspace = true
+
+[dev-dependencies]
+kd-server = { path = "../kd-server" }
+axum.workspace = true
+tower.workspace = true
+portable-pty.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,4 @@
+#include "Generated.xcconfig"
+#include "Brand.xcconfig"
+// Optional, untracked: DEVELOPMENT_TEAM and other local signing settings.
+#include? "Signing.xcconfig"

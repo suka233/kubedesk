@@ -1,0 +1,43 @@
+{
+  "tabHome": {"en": "Home", "zh": "主页"},
+  "tabCloseOthers": {"en": "Close other tabs", "zh": "关闭其他标签"},
+  "tabMoveToNewWindow": {"en": "Move to new window", "zh": "移到新窗口"},
+  "tabShowToolbar": {"en": "Show toolbar", "zh": "显示工具栏"},
+  "tabRenameHint": {"en": "Tab name", "zh": "标签名称"},
+  "tabStateConnecting": {"en": "Connecting", "zh": "连接中"},
+  "tabStateConnected": {"en": "Connected", "zh": "已连接"},
+  "tabStateClosed": {"en": "Ended", "zh": "已结束"},
+  "dropMoveHere": {"en": "Move to this window", "zh": "移动到此窗口"},
+  "dropNewWindow": {"en": "Release to open in a new window", "zh": "松开以在新窗口中打开"},
+  "windowCloseTitle": {"en": "Close this window?", "zh": "关闭此窗口？"},
+  "windowCloseBody": {
+    "en": "{count, plural, =1{1 session is still open in this window. Closing it ends that session.} other{{count} sessions are still open in this window. Closing it ends them.}}",
+    "zh": "此窗口中还有 {count} 个会话。关闭窗口会结束这些会话。",
+    "placeholders": {"count": "int"}
+  },
+  "windowCloseConfirm": {"en": "End sessions and close", "zh": "结束会话并关闭"},
+  "quitTitle": {"en": "Quit {product}?", "zh": "退出 {product}？", "placeholders": {"product": "String"}},
+  "quitBody": {
+    "en": "{count, plural, =1{1 session is still open. Quitting ends it.} other{{count} sessions are still open. Quitting ends them.}}",
+    "zh": "还有 {count} 个会话未结束。退出会结束这些会话。",
+    "placeholders": {"count": "int"}
+  },
+  "quitConfirm": {"en": "End sessions and quit", "zh": "结束会话并退出"},
+  "quitHostedBody": {
+    "en": "{count, plural, =1{Someone is controlling this computer. Quitting disconnects them.} other{{count} people are controlling this computer. Quitting disconnects them.}}",
+    "zh": "有 {count} 位用户正在控制这台电脑。退出会断开他们的连接。",
+    "placeholders": {"count": "int"}
+  },
+  "newWindowUnsupported": {
+    "en": "This system cannot open additional windows.",
+    "zh": "当前系统暂不支持打开更多窗口。"
+  },
+  "windowFullscreenHint": {
+    "en": "Press Esc twice to exit full screen",
+    "zh": "按两次 Esc 退出全屏"
+  },
+  "windowFullscreenHintToolbar": {
+    "en": "Press Esc twice, or use the toolbar button, to exit full screen",
+    "zh": "按两次 Esc，或点工具栏上的按钮，退出全屏"
+  }
+}

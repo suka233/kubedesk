@@ -1,0 +1,64 @@
+{
+  "sessionCodecTitle": {
+    "en": "Codec",
+    "zh": "编码",
+    "desc": "Row of the options sheet that chooses which video codec the picture of the session uses"
+  },
+  "sessionCodecAuto": {
+    "en": "Auto",
+    "zh": "自动",
+    "desc": "Codec choice that leaves the pick to the two computers"
+  },
+  "sessionCodecVp9": {"en": "VP9", "zh": "VP9", "desc": "Name of the VP9 video codec"},
+  "sessionCodecVp8": {"en": "VP8", "zh": "VP8", "desc": "Name of the VP8 video codec"},
+  "sessionCodecAv1": {"en": "AV1", "zh": "AV1", "desc": "Name of the AV1 video codec"},
+  "sessionCodecH264": {"en": "H.264", "zh": "H.264", "desc": "Name of the H.264 video codec"},
+  "sessionCodecHevc": {
+    "en": "HEVC (H.265)",
+    "zh": "HEVC（H.265）",
+    "desc": "Name of the HEVC video codec, also known as H.265"
+  },
+  "sessionCodecInUse": {
+    "en": "In use",
+    "zh": "使用中",
+    "desc": "Tag on the codec that the picture is using right now"
+  },
+  "sessionCodecCurrent": {
+    "en": "Using {codec}",
+    "zh": "当前 {codec}",
+    "desc": "Line under the codec row: the codec the picture uses",
+    "placeholders": {"codec": "String"}
+  },
+  "sessionCodecSwitching": {
+    "en": "{chosen} selected, still on {current}",
+    "zh": "已选 {chosen}，当前仍是 {current}",
+    "desc": "Line under the codec row while a chosen codec has not taken over yet",
+    "placeholders": {"chosen": "String", "current": "String"}
+  },
+  "sessionCodecNextTime": {
+    "en": "{chosen} selected for the next connection",
+    "zh": "已选 {chosen}，下次连接时生效",
+    "desc": "Line under the codec row when the other computer cannot switch during a session",
+    "placeholders": {"chosen": "String"}
+  },
+  "sessionCodecSingleNote": {
+    "en": "The other computer supports only this codec, so there is nothing else to pick.",
+    "zh": "对方只支持这一种编码，没有其他可选。",
+    "desc": "Note under the codec choices when the other computer offers a single codec"
+  },
+  "sessionCodecLegacyNote": {
+    "en": "The other computer runs an older version. A choice applies on the next connection.",
+    "zh": "对方版本较旧，所选编码下次连接时生效。",
+    "desc": "Note under the codec choices when the other computer cannot switch during a session"
+  },
+  "sessionCodecNextToast": {
+    "en": "The other computer is an older version. This applies on the next connection.",
+    "zh": "对方版本较旧，下次连接时生效",
+    "desc": "Toast after a codec was chosen that the other computer can only use from the next connection"
+  },
+  "sessionCodecFailed": {
+    "en": "Could not change the codec",
+    "zh": "无法切换编码",
+    "desc": "Toast when the request to change the codec failed"
+  }
+}

@@ -1,0 +1,1302 @@
+//! Runtime bindings for the experimental CoreGraphics virtual display API.
+//! The classes are private and their Objective-C ABI can change with macOS.
+
+use super::*;
+use objc2::{
+    available,
+    runtime::{AnyClass, Bool},
+    sel,
+};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::atomic::{AtomicU32, Ordering},
+    thread,
+};
+
+const VENDOR_ID: u32 = 0x6b64;
+const READY_TIMEOUT: Duration = Duration::from_secs(2);
+// Creation can try three candidates, each with a readiness and a release wait.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(13);
+const MIN_HIDPI_POINTS: (u32, u32) = (960, 540);
+static WORKSPACE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
+static REMOTE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
+static MATCHED_DISPLAYS: AtomicU32 = AtomicU32::new(0);
+static NEXT_SERIAL: AtomicU32 = AtomicU32::new(1);
+static OWNED_DISPLAYS: Mutex<BTreeMap<u32, bool>> = Mutex::new(BTreeMap::new());
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Workspace,
+    Remote,
+    Matched,
+}
+
+impl Kind {
+    fn product_id(self) -> u32 {
+        match self {
+            Self::Workspace => 0x7764,
+            Self::Remote => 0x7264,
+            Self::Matched => 0x6d64,
+        }
+    }
+
+    fn reserve(self) -> Result<DisplaySlot> {
+        let (slots, maximum) = match self {
+            Self::Workspace => (&WORKSPACE_DISPLAYS, 1),
+            Self::Remote => (&REMOTE_DISPLAYS, 2),
+            // A replacement may coexist with the current display during a transition.
+            Self::Matched => (&MATCHED_DISPLAYS, 2),
+        };
+        slots
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                (active < maximum).then_some(active + 1)
+            })
+            .map_err(|_| CaptureError::VirtualDisplayLimit)?;
+        Ok(DisplaySlot(slots))
+    }
+}
+
+struct DisplaySlot(&'static AtomicU32);
+
+impl Drop for DisplaySlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+struct Classes {
+    display: &'static AnyClass,
+    descriptor: &'static AnyClass,
+    settings: &'static AnyClass,
+    mode: &'static AnyClass,
+}
+
+impl Classes {
+    fn load() -> Option<Self> {
+        if !available!(macos = 14.0) {
+            return None;
+        }
+        let display = AnyClass::get(c"CGVirtualDisplay")?;
+        let descriptor = AnyClass::get(c"CGVirtualDisplayDescriptor")?;
+        let settings = AnyClass::get(c"CGVirtualDisplaySettings")?;
+        let mode = AnyClass::get(c"CGVirtualDisplayMode")?;
+        display
+            .verify_sel::<(*mut AnyObject,), *mut AnyObject>(sel!(initWithDescriptor:))
+            .ok()?;
+        display
+            .verify_sel::<(*mut AnyObject,), Bool>(sel!(applySettings:))
+            .ok()?;
+        display.verify_sel::<(), u32>(sel!(displayID)).ok()?;
+        descriptor
+            .verify_sel::<(*mut NSString,), ()>(sel!(setName:))
+            .ok()?;
+        // Some runtimes encode the libdispatch object as NSObject rather than a block.
+        descriptor
+            .verify_sel::<(*mut AnyObject,), ()>(sel!(setQueue:))
+            .ok()?;
+        descriptor
+            .verify_sel::<(u32,), ()>(sel!(setVendorID:))
+            .ok()?;
+        descriptor
+            .verify_sel::<(u32,), ()>(sel!(setProductID:))
+            .ok()?;
+        descriptor
+            .verify_sel::<(u32,), ()>(sel!(setSerialNumber:))
+            .ok()?;
+        descriptor
+            .verify_sel::<(u32,), ()>(sel!(setMaxPixelsWide:))
+            .ok()?;
+        descriptor
+            .verify_sel::<(u32,), ()>(sel!(setMaxPixelsHigh:))
+            .ok()?;
+        descriptor
+            .verify_sel::<(CGSize,), ()>(sel!(setSizeInMillimeters:))
+            .ok()?;
+        settings.verify_sel::<(u32,), ()>(sel!(setHiDPI:)).ok()?;
+        settings
+            .verify_sel::<(*mut AnyObject,), ()>(sel!(setModes:))
+            .ok()?;
+        mode.verify_sel::<(u32, u32, f64), *mut AnyObject>(sel!(initWithWidth:height:refreshRate:))
+            .ok()?;
+        Some(Self {
+            display,
+            descriptor,
+            settings,
+            mode,
+        })
+    }
+
+    fn create(
+        &self,
+        kind: Kind,
+        (max_width, max_height): (u32, u32),
+        mode: Mode,
+        serial: u32,
+    ) -> Result<(Retained<AnyObject>, u32)> {
+        let queue = DispatchQueue::new("capture.virtual-display", None);
+        let name = NSString::from_str(match kind {
+            Kind::Workspace => "KubeDesk Workspace",
+            Kind::Remote => "KubeDesk Virtual Display",
+            Kind::Matched => "KubeDesk Window Match",
+        });
+        let failure =
+            || CaptureError::Platform("macOS rejected the virtual display descriptor".into());
+        // SAFETY: The macOS runtime supplied the classes and verified these selectors' ABIs.
+        // The descriptor retains its dispatch queue. The display retains the applied settings.
+        unsafe {
+            let descriptor: Option<Retained<AnyObject>> = msg_send![self.descriptor, new];
+            let descriptor = descriptor.ok_or_else(failure)?;
+            let _: () = msg_send![&*descriptor, setName: &*name];
+            let _: () = msg_send![&*descriptor, setQueue: &*queue];
+            let _: () = msg_send![&*descriptor, setVendorID: VENDOR_ID];
+            let _: () = msg_send![&*descriptor, setProductID: kind.product_id()];
+            let _: () = msg_send![&*descriptor, setSerialNumber: serial];
+            let _: () = msg_send![&*descriptor, setMaxPixelsWide: max_width];
+            let _: () = msg_send![&*descriptor, setMaxPixelsHigh: max_height];
+            let _: () = msg_send![&*descriptor, setSizeInMillimeters:
+                physical_size((max_width, max_height), mode)];
+            let allocated: objc2::rc::Allocated<AnyObject> = msg_send![self.display, alloc];
+            let display: Option<Retained<AnyObject>> =
+                msg_send![allocated, initWithDescriptor: &*descriptor];
+            let display = display.ok_or_else(failure)?;
+            self.apply_mode(&display, mode)?;
+            let id: u32 = msg_send![&*display, displayID];
+            if id == 0 {
+                return Err(failure());
+            }
+            Ok((display, id))
+        }
+    }
+
+    fn apply_mode(&self, display: &AnyObject, mode: Mode) -> Result<()> {
+        let failure =
+            || CaptureError::Platform(format!("macOS rejected the virtual display mode {mode}"));
+        let (width, height) = mode.points();
+        // SAFETY: The runtime verified these classes and selectors in `load`.
+        unsafe {
+            let settings: Option<Retained<AnyObject>> = msg_send![self.settings, new];
+            let settings = settings.ok_or_else(failure)?;
+            let _: () = msg_send![&*settings, setHiDPI: u32::from(mode.hi_dpi)];
+            let allocated: objc2::rc::Allocated<AnyObject> = msg_send![self.mode, alloc];
+            let mode: Option<Retained<AnyObject>> =
+                msg_send![allocated, initWithWidth: width, height: height, refreshRate: 60.0f64];
+            let modes = NSArray::from_retained_slice(&[mode.ok_or_else(failure)?]);
+            let _: () = msg_send![&*settings, setModes: &*modes];
+            let applied: Bool = msg_send![display, applySettings: &*settings];
+            applied.as_bool().then_some(()).ok_or_else(failure)
+        }
+    }
+}
+
+fn physical_size(limit: (u32, u32), mode: Mode) -> CGSize {
+    // macOS may substitute a system mode when the descriptor's density is unsuitable.
+    // Use 25.4 mm per inch at 96 pixels/inch for 1x. For HiDPI, use 192 points/inch
+    // of the halved pixel limit so smaller 2x modes retain sufficient density.
+    let points_per_inch = if mode.hi_dpi { 192.0 } else { 96.0 };
+    let mm_per_pixel = 25.4 / points_per_inch / f64::from(mode.scale());
+    CGSize::new(
+        f64::from(limit.0) * mm_per_pixel,
+        f64::from(limit.1) * mm_per_pixel,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Mode {
+    pub(super) pixels: (u32, u32),
+    hi_dpi: bool,
+}
+
+impl Mode {
+    fn requested(pixels: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
+        let mut mode = Self { pixels, hi_dpi };
+        if hi_dpi && !mode.meets_hidpi_minimum() {
+            tracing::info!(requested = %mode, "using 1x below the macOS virtual display HiDPI minimum");
+            mode.hi_dpi = false;
+        }
+        if pixels.0 == 0
+            || pixels.1 == 0
+            || !mode.fits(limit)
+            || (mode.hi_dpi && !mode.has_even_pixels())
+        {
+            return Err(CaptureError::InvalidInput(
+                "virtual display mode outside its pixel limits".into(),
+            ));
+        }
+        Ok(mode)
+    }
+
+    fn meets_hidpi_minimum(self) -> bool {
+        let (width, height) = self.points();
+        width >= MIN_HIDPI_POINTS.0 && height >= MIN_HIDPI_POINTS.1
+    }
+
+    fn has_even_pixels(self) -> bool {
+        self.pixels.0.is_multiple_of(2) && self.pixels.1.is_multiple_of(2)
+    }
+
+    fn hidpi_fallback(self) -> Option<Self> {
+        let fallback = Self {
+            hi_dpi: true,
+            ..self
+        };
+        (!self.hi_dpi && fallback.meets_hidpi_minimum() && fallback.has_even_pixels())
+            .then_some(fallback)
+    }
+
+    fn creation_limit(self, limit: (u32, u32)) -> (u32, u32) {
+        if self.hi_dpi {
+            return limit;
+        }
+        fn cap_axis(pixels: u32, limit: u32) -> u32 {
+            let pixels = u64::from(pixels);
+            let expanded = pixels * 4 / 3;
+            let even = expanded - expanded % 2;
+            // Keep one-pixel axes representable after rounding down.
+            even.max(pixels).min(u64::from(limit)) as u32
+        }
+        (
+            cap_axis(self.pixels.0, limit.0),
+            cap_axis(self.pixels.1, limit.1),
+        )
+    }
+
+    fn from_bounds(bounds: CGRect, hi_dpi: bool) -> Option<Self> {
+        let (width, height) = (bounds.size.width.round(), bounds.size.height.round());
+        let valid = 1.0..=f64::from(u32::MAX);
+        if !valid.contains(&width) || !valid.contains(&height) {
+            return None;
+        }
+        let scale = if hi_dpi { 2 } else { 1 };
+        Some(Self {
+            pixels: (
+                (width as u32).checked_mul(scale)?,
+                (height as u32).checked_mul(scale)?,
+            ),
+            hi_dpi,
+        })
+    }
+
+    fn fits(self, (max_width, max_height): (u32, u32)) -> bool {
+        self.pixels.0 <= max_width && self.pixels.1 <= max_height
+    }
+
+    pub(super) fn scale(self) -> u32 {
+        if self.hi_dpi { 2 } else { 1 }
+    }
+
+    fn points(self) -> (u32, u32) {
+        let scale = self.scale();
+        (self.pixels.0 / scale, self.pixels.1 / scale)
+    }
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (point_width, point_height) = self.points();
+        let (width, height) = self.pixels;
+        write!(
+            f,
+            "{point_width}x{point_height} points, {width}x{height} pixels, HiDPI={}",
+            self.hi_dpi
+        )
+    }
+}
+
+struct DisplayRegistration(u32);
+
+impl DisplayRegistration {
+    fn new(id: u32, hi_dpi: bool) -> Self {
+        owned_displays().insert(id, hi_dpi);
+        Self(id)
+    }
+}
+
+impl Drop for DisplayRegistration {
+    fn drop(&mut self) {
+        owned_displays().remove(&self.0);
+    }
+}
+
+fn owned_displays() -> std::sync::MutexGuard<'static, BTreeMap<u32, bool>> {
+    OWNED_DISPLAYS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(super) fn owned_mode(id: u32, bounds: CGRect) -> Option<Result<Mode>> {
+    let hi_dpi = *owned_displays().get(&id)?;
+    // The current mode can stay unavailable to the process that created this display.
+    Some(
+        Mode::from_bounds(bounds, hi_dpi)
+            .ok_or_else(|| CaptureError::DisplayNotFound(id.to_string())),
+    )
+}
+
+enum CreateError {
+    Native(CaptureError),
+    BoundsUnavailable(CaptureError),
+}
+
+struct NativeDisplay {
+    object: Option<Retained<AnyObject>>,
+    registration: DisplayRegistration,
+}
+
+impl NativeDisplay {
+    fn create(
+        classes: &Classes,
+        kind: Kind,
+        limit: (u32, u32),
+        mode: Mode,
+    ) -> std::result::Result<(Self, Mode), CreateError> {
+        let serial =
+            (std::process::id() << 16) | (NEXT_SERIAL.fetch_add(1, Ordering::Relaxed) & 0xffff);
+        let (object, id) =
+            objc2::rc::autoreleasepool(|_| classes.create(kind, limit, mode, serial))
+                .map_err(CreateError::Native)?;
+        let display = Self {
+            object: Some(object),
+            registration: DisplayRegistration::new(id, mode.hi_dpi),
+        };
+        let actual = wait_for_mode(id, mode).map_err(CreateError::BoundsUnavailable)?;
+        Ok((display, actual))
+    }
+}
+
+impl Drop for NativeDisplay {
+    fn drop(&mut self) {
+        let id = self.registration.0;
+        objc2::rc::autoreleasepool(|_| drop(self.object.take()));
+        let deadline = Instant::now() + READY_TIMEOUT;
+        while Instant::now() < deadline && active_display_ids().is_ok_and(|ids| ids.contains(&id)) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        if active_display_ids().is_ok_and(|ids| ids.contains(&id)) {
+            tracing::warn!(
+                display_id = id,
+                "macOS virtual display still active after release"
+            );
+        }
+    }
+}
+
+enum Command {
+    Resize(Mode, mpsc::SyncSender<Result<Mode>>),
+    Release,
+}
+
+pub(super) fn is_workspace_display(id: u32) -> bool {
+    is_kind(id, Kind::Workspace)
+}
+
+pub(super) fn is_remote_display(id: u32) -> bool {
+    is_kind(id, Kind::Remote)
+}
+
+pub(super) fn is_matched_display(id: u32) -> bool {
+    is_kind(id, Kind::Matched)
+}
+
+fn is_kind(id: u32, kind: Kind) -> bool {
+    CGDisplayVendorNumber(id) == VENDOR_ID && CGDisplayModelNumber(id) == kind.product_id()
+}
+
+pub(crate) fn supported() -> bool {
+    Classes::load().is_some()
+}
+
+/// Owns a macOS virtual display. Its creating thread releases it on drop.
+pub struct VirtualDisplay {
+    id: u32,
+    requested: Mode,
+    limit: (u32, u32),
+    commands: mpsc::Sender<Command>,
+    removed: mpsc::Receiver<()>,
+    removal_timeout: Duration,
+}
+
+impl VirtualDisplay {
+    /// Creates an extended workspace display, accepting the system's mode if needed.
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        Self::create(Kind::Workspace, (width, height), (width, height), false)
+    }
+
+    /// Creates a virtual monitor in the normal display inventory.
+    pub fn new_remote(width: u32, height: u32) -> Result<Self> {
+        Self::create(Kind::Remote, (width, height), (width, height), false)
+    }
+
+    /// Creates a display for window matching, with its maximum physical size fixed at creation.
+    pub fn new_matched(size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
+        Self::create(Kind::Matched, size, limit, hi_dpi)
+    }
+
+    fn create(kind: Kind, size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
+        Self::spawn(kind, Mode::requested(size, limit, hi_dpi)?, limit, true)
+    }
+
+    fn spawn(
+        kind: Kind,
+        requested: Mode,
+        limit: (u32, u32),
+        retry_substituted: bool,
+    ) -> Result<Self> {
+        let classes = Classes::load().ok_or(CaptureError::Unsupported)?;
+        let slot = kind.reserve()?;
+        let (ready, result) = mpsc::sync_channel(1);
+        let (commands, work) = mpsc::channel();
+        let (done, removed) = mpsc::channel();
+        let _worker = thread::Builder::new()
+            .name("capture.virtual-display".into())
+            .spawn(move || {
+                let display = create_mode(requested, limit, retry_substituted, |limit, mode| {
+                    NativeDisplay::create(&classes, kind, limit, mode)
+                });
+                match display {
+                    Ok((display, limit, mode)) => {
+                        let id = display.registration.0;
+                        if ready.send(Ok((id, limit, mode))).is_ok() {
+                            while let Ok(Command::Resize(mode, reply)) = work.recv() {
+                                let actual = objc2::rc::autoreleasepool(|_| {
+                                    classes.apply_mode(
+                                        display.object.as_ref().expect("live display"),
+                                        mode,
+                                    )
+                                })
+                                .and_then(|()| wait_for_mode(id, mode));
+                                let _ = reply.send(actual);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                    }
+                }
+                drop(slot);
+                let _ = done.send(());
+            })
+            .map_err(|error| CaptureError::Platform(error.to_string()))?;
+        let (id, limit, mode) = result.recv_timeout(CREATE_TIMEOUT).map_err(|_| {
+            CaptureError::Platform(format!(
+                "creating a macOS virtual display timed out with requested {requested}, effective bounds unavailable"
+            ))
+        })??;
+        Ok(Self {
+            id,
+            requested: mode,
+            limit,
+            commands,
+            removed,
+            removal_timeout: match kind {
+                Kind::Workspace => Duration::from_millis(500),
+                Kind::Remote | Kind::Matched => READY_TIMEOUT + Duration::from_millis(100),
+            },
+        })
+    }
+
+    /// Resizes a matched display, returning a replacement when the caller needs to migrate windows.
+    pub fn resize_matched(
+        &mut self,
+        size: (u32, u32),
+        limit: (u32, u32),
+        hi_dpi: bool,
+    ) -> Result<Option<Self>> {
+        let requested = Mode::requested(size, limit, hi_dpi)?;
+        self.resize_matched_with(requested, limit, |mode, limit, retry_substituted| {
+            Self::spawn(Kind::Matched, mode, limit, retry_substituted)
+        })
+    }
+
+    fn resize_matched_with<T>(
+        &mut self,
+        requested: Mode,
+        limit: (u32, u32),
+        replace: impl FnOnce(Mode, (u32, u32), bool) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if requested.hi_dpi != self.requested.hi_dpi || !requested.fits(self.limit) {
+            return replace(requested, limit, true).map(Some);
+        }
+
+        if read_mode(self.id, requested.hi_dpi) != Some(requested) {
+            let (reply, applied) = mpsc::sync_channel(1);
+            self.commands
+                .send(Command::Resize(requested, reply))
+                .map_err(|_| CaptureError::Platform("virtual display worker stopped".into()))?;
+            let actual = applied.recv_timeout(READY_TIMEOUT + Duration::from_secs(1)).map_err(|_| {
+                CaptureError::Platform(format!(
+                    "resizing a macOS virtual display timed out with requested {requested}, effective bounds unavailable"
+                ))
+            })??;
+            if actual != requested {
+                log_rebuild(requested);
+                return replace(requested, limit, false).map(Some);
+            }
+        }
+        self.requested = requested;
+        Ok(None)
+    }
+
+    /// Native display handle for ScreenCaptureKit and Quartz geometry lookup.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Stable identifier used by the native capturer's display inventory.
+    pub fn capture_id(&self) -> Result<String> {
+        Ok(self.info()?.id)
+    }
+
+    /// Current capture geometry, including the effect of any layout changes.
+    pub fn info(&self) -> Result<DisplayInfo> {
+        display_info(self.id)
+    }
+
+    /// Requested physical size, useful for reusing an existing workspace display.
+    pub fn requested_size(&self) -> (u32, u32) {
+        self.requested.pixels
+    }
+
+    /// Current display rectangle in Quartz desktop points.
+    pub fn bounds(&self) -> Result<Rect> {
+        active_bounds(self.id).ok_or_else(|| CaptureError::DisplayNotFound(self.id.to_string()))
+    }
+
+    /// Makes this display primary, aligning it with `source` in a layout saved before creation.
+    /// A display being replaced is moved aside until its windows can be migrated.
+    pub fn make_primary(
+        &self,
+        before: &DisplayArrangement,
+        source: u32,
+        replacing: Option<u32>,
+    ) -> Result<()> {
+        let current = DisplayArrangement::capture()?;
+        let positions = before.primary_positions(&current, self.id, source, replacing)?;
+        configure_layout(&positions)
+    }
+}
+
+impl Drop for VirtualDisplay {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Release);
+        let _ = self.removed.recv_timeout(self.removal_timeout);
+    }
+}
+
+fn create_mode<T>(
+    requested: Mode,
+    limit: (u32, u32),
+    retry_substituted: bool,
+    mut attempt: impl FnMut((u32, u32), Mode) -> std::result::Result<(T, Mode), CreateError>,
+) -> Result<(T, (u32, u32), Mode)> {
+    // An in-place resize can serve as the first attempt, without creating another display here.
+    let initial_limit = if retry_substituted {
+        requested.creation_limit(limit)
+    } else {
+        requested.pixels
+    };
+    let (result, effective_limit) = match attempt(initial_limit, requested) {
+        Ok((display, actual)) if retry_substituted && actual != requested => {
+            drop(display);
+            log_rebuild(requested);
+            (attempt(requested.pixels, requested), requested.pixels)
+        }
+        result => (result, initial_limit),
+    };
+    let (display, actual, mode, effective_limit) = match result {
+        Ok((display, actual)) => (display, actual, requested, effective_limit),
+        Err(CreateError::Native(error)) => return Err(error),
+        Err(CreateError::BoundsUnavailable(error)) => {
+            let Some(fallback) = requested.hidpi_fallback() else {
+                return Err(error);
+            };
+            match attempt(limit, fallback) {
+                Ok((display, actual)) => {
+                    tracing::info!(%requested, %actual, reason = %error, "macOS virtual display activated with HiDPI fallback");
+                    (display, actual, fallback, limit)
+                }
+                Err(CreateError::Native(failure) | CreateError::BoundsUnavailable(failure)) => {
+                    tracing::info!(%requested, reason = %error, fallback_error = %failure, "macOS virtual display HiDPI fallback failed");
+                    return Err(error);
+                }
+            }
+        }
+    };
+    if actual != mode {
+        tracing::warn!(requested = %mode, %actual, "using the effective macOS virtual display mode");
+    }
+    Ok((display, effective_limit, mode))
+}
+
+fn log_rebuild(requested: Mode) {
+    tracing::info!(%requested, "rebuilding macOS virtual display with the requested pixel limit");
+}
+
+fn read_mode(id: u32, hi_dpi: bool) -> Option<Mode> {
+    Mode::from_bounds(CGDisplayBounds(id), hi_dpi)
+        .filter(|_| active_display_ids().is_ok_and(|ids| ids.contains(&id)))
+}
+
+fn wait_for_mode(id: u32, requested: Mode) -> Result<Mode> {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        let actual = read_mode(id, requested.hi_dpi);
+        if actual == Some(requested) {
+            return Ok(requested);
+        }
+        if Instant::now() >= deadline {
+            if let Some(actual) = actual {
+                tracing::warn!(display_id = id, %requested, %actual, "macOS virtual display mode activation timed out");
+                return Ok(actual);
+            }
+            return Err(CaptureError::Platform(format!(
+                "activating macOS virtual display {id} timed out with requested {requested}, effective bounds unavailable"
+            )));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub(super) fn active_bounds(id: u32) -> Option<Rect> {
+    let rect = CGDisplayBounds(id);
+    (rect.size.width > 0.0 && rect.size.height > 0.0).then_some(Rect {
+        x: rect.origin.x.round() as i32,
+        y: rect.origin.y.round() as i32,
+        width: rect.size.width.round() as u32,
+        height: rect.size.height.round() as u32,
+    })
+}
+
+pub(crate) fn physical_bounds() -> Result<Vec<(u32, Rect)>> {
+    Ok(active_display_ids()?
+        .into_iter()
+        .filter(|&id| {
+            !is_workspace_display(id) && !is_remote_display(id) && !is_matched_display(id)
+        })
+        .filter_map(|id| Some((id, active_bounds(id)?)))
+        .collect())
+}
+
+/// Active Quartz display origins saved before changing the primary display.
+pub struct DisplayArrangement {
+    displays: Vec<(u32, Rect)>,
+}
+
+type DisplayOrigin = (u32, i32, i32);
+
+impl DisplayArrangement {
+    /// Records the current layout, with the primary display first.
+    pub fn capture() -> Result<Self> {
+        let primary = CGMainDisplayID();
+        let mut displays: Vec<_> = active_display_ids()?
+            .into_iter()
+            .filter_map(|id| Some((id, active_bounds(id)?)))
+            .collect();
+        displays.sort_by_key(|&(id, _)| id != primary);
+        if displays.first().is_none_or(|&(id, _)| id != primary) {
+            return Err(CaptureError::Platform(
+                "macOS primary display unavailable".into(),
+            ));
+        }
+        Ok(Self { displays })
+    }
+
+    /// Lists the displays and their saved frames in Quartz points.
+    pub fn displays(&self) -> &[(u32, Rect)] {
+        &self.displays
+    }
+
+    /// Finds a saved screen opened from the normal physical display inventory.
+    pub fn physical_display(&self, capture_id: &str) -> Option<(u32, Rect)> {
+        self.displays.iter().copied().find(|&(id, _)| {
+            !is_workspace_display(id)
+                && !is_remote_display(id)
+                && !is_matched_display(id)
+                && display_info(id).is_ok_and(|info| info.id == capture_id)
+        })
+    }
+
+    fn bounds(&self, display: u32) -> Option<Rect> {
+        self.displays
+            .iter()
+            .find_map(|&(id, rect)| (id == display).then_some(rect))
+    }
+
+    fn primary_positions(
+        &self,
+        current: &Self,
+        primary: u32,
+        source: u32,
+        replacing: Option<u32>,
+    ) -> Result<Vec<DisplayOrigin>> {
+        let target = current
+            .bounds(primary)
+            .ok_or_else(|| CaptureError::DisplayNotFound(primary.to_string()))?;
+        let displays: Vec<_> = current
+            .displays
+            .iter()
+            .copied()
+            .filter(|&(id, _)| id != primary && Some(id) != replacing)
+            // Adding a virtual display can already have shifted the other displays.
+            .map(|(id, rect)| (id, self.bounds(id).unwrap_or(rect)))
+            .collect();
+        let anchor = displays
+            .iter()
+            .find_map(|&(id, rect)| (id == source).then_some(rect))
+            .ok_or_else(|| CaptureError::DisplayNotFound(source.to_string()))?;
+        let left = displays
+            .iter()
+            .fold(anchor.x, |left, (_, rect)| left.min(rect.x));
+        let x = i64::from(left) - i64::from(target.width);
+        let y = i64::from(anchor.y);
+        let mut positions = vec![(primary, 0, 0)];
+        for (id, rect) in displays {
+            positions.push(display_origin(
+                id,
+                i64::from(rect.x) - x,
+                i64::from(rect.y) - y,
+            )?);
+        }
+        if let Some(id) = replacing
+            && let Some(rect) = current.bounds(id)
+        {
+            // The replacement stays adjacent to the saved displays after the old one is released.
+            positions.push(display_origin(id, -i64::from(rect.width), 0)?);
+        }
+        Ok(positions)
+    }
+
+    /// Restores surviving displays and moves the temporary displays aside for window restoration.
+    /// If the old primary is gone, the first survivor becomes primary.
+    pub fn restore(&self, temporary: &[u32]) -> Result<()> {
+        let current = Self::capture()?;
+        let positions = self.restored_positions(&current, temporary)?;
+        configure_layout(&positions)
+    }
+
+    fn restored_positions(&self, current: &Self, temporary: &[u32]) -> Result<Vec<DisplayOrigin>> {
+        let surviving = self
+            .displays
+            .iter()
+            .copied()
+            .filter(|&(id, _)| current.bounds(id).is_some());
+        let Some((_, origin)) = surviving.clone().next() else {
+            return Err(CaptureError::Platform(
+                "no original display remains active".into(),
+            ));
+        };
+        let mut leftmost = origin;
+        let mut positions = Vec::new();
+        for (id, rect) in surviving {
+            if rect.x < leftmost.x {
+                leftmost = rect;
+            }
+            positions.push(display_origin(
+                id,
+                i64::from(rect.x) - i64::from(origin.x),
+                i64::from(rect.y) - i64::from(origin.y),
+            )?);
+        }
+        let mut x = i64::from(leftmost.x) - i64::from(origin.x);
+        let y = i64::from(leftmost.y) - i64::from(origin.y);
+        for &id in temporary {
+            if let Some(rect) = current.bounds(id) {
+                x -= i64::from(rect.width);
+                positions.push(display_origin(id, x, y)?);
+            }
+        }
+        Ok(positions)
+    }
+}
+
+fn display_origin(id: u32, x: i64, y: i64) -> Result<DisplayOrigin> {
+    let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+        return Err(CaptureError::Platform(
+            "macOS display origin out of range".into(),
+        ));
+    };
+    Ok((id, x, y))
+}
+
+fn configure_layout(positions: &[DisplayOrigin]) -> Result<()> {
+    let primary = positions[0].0;
+    let mut config = std::ptr::null_mut();
+    let check = |error: CGError| {
+        if error.0 == 0 {
+            Ok(())
+        } else {
+            Err(CaptureError::Platform(format!(
+                "macOS display configuration: {error:?}"
+            )))
+        }
+    };
+    // SAFETY: Begin initializes the configuration. Complete and cancel each consume it.
+    unsafe {
+        check(CGBeginDisplayConfiguration(&mut config))?;
+        for &(id, x, y) in positions {
+            // Setting a mirrored follower's origin directly removes it from the mirror set.
+            if CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay {
+                continue;
+            }
+            if let Err(error) = check(CGConfigureDisplayOrigin(config, id, x, y)) {
+                let _ = CGCancelDisplayConfiguration(config);
+                return Err(error);
+            }
+        }
+        check(CGCompleteDisplayConfiguration(
+            config,
+            CGConfigureOption::ForAppOnly,
+        ))?;
+    }
+    let deadline = Instant::now() + READY_TIMEOUT;
+    while CGMainDisplayID() != primary
+        || !positions.iter().all(|&(id, x, y)| {
+            CGDisplayIsActive(id)
+                && active_bounds(id).is_some_and(|bounds| (bounds.x, bounds.y) == (x, y))
+        })
+    {
+        if Instant::now() >= deadline {
+            return Err(CaptureError::Platform(
+                "macOS did not apply the requested display arrangement".into(),
+            ));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn bounds(width: f64, height: f64) -> CGRect {
+        CGRect::new(CGPoint::default(), CGSize::new(width, height))
+    }
+
+    fn screen(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn apply_positions(current: &mut DisplayArrangement, positions: &[DisplayOrigin]) {
+        assert_eq!(positions.len(), current.displays.len());
+        assert_eq!((positions[0].1, positions[0].2), (0, 0));
+        current.displays = positions
+            .iter()
+            .map(|&(id, x, y)| {
+                (
+                    id,
+                    Rect {
+                        x,
+                        y,
+                        ..current.bounds(id).unwrap()
+                    },
+                )
+            })
+            .collect();
+        for (index, &(id, a)) in current.displays.iter().enumerate() {
+            for &(other, b) in &current.displays[index + 1..] {
+                assert_ne!(id, other);
+                assert!(
+                    i64::from(a.x) + i64::from(a.width) <= i64::from(b.x)
+                        || i64::from(b.x) + i64::from(b.width) <= i64::from(a.x)
+                        || i64::from(a.y) + i64::from(a.height) <= i64::from(b.y)
+                        || i64::from(b.y) + i64::from(b.height) <= i64::from(a.y)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn makes_virtual_display_primary_and_restores_the_original_layout() {
+        let built_in = screen(0, 0, 1728, 1117);
+        let external = screen(1728, 0, 1920, 1080);
+        let virtual_display = screen(1728, 0, 1904, 940);
+        let original = DisplayArrangement {
+            displays: vec![(1, built_in), (2, external)],
+        };
+        let mut current = DisplayArrangement {
+            displays: vec![
+                (1, built_in),
+                (3, virtual_display),
+                (
+                    2,
+                    Rect {
+                        x: 3632,
+                        ..external
+                    },
+                ),
+            ],
+        };
+
+        let matched = original.primary_positions(&current, 3, 1, None).unwrap();
+        assert_eq!(matched, [(3, 0, 0), (1, 1904, 0), (2, 3632, 0)]);
+        apply_positions(&mut current, &matched);
+
+        let restored = original.restored_positions(&current, &[3]).unwrap();
+        assert_eq!(restored, [(1, 0, 0), (2, 1728, 0), (3, -1904, 0)]);
+        apply_positions(&mut current, &restored);
+        current.displays.retain(|&(id, _)| id != 3);
+        assert_eq!(current.displays(), original.displays());
+    }
+
+    #[test]
+    fn replacement_aligns_with_the_viewed_screen_and_moves_the_old_primary_aside() {
+        let old = screen(0, 0, 1904, 940);
+        let built_in = screen(1904, 120, 1728, 1117);
+        let external = screen(3632, 0, 1920, 1080);
+        let replacement = screen(3632, 120, 960, 540);
+        let before = DisplayArrangement {
+            displays: vec![(3, old), (1, built_in), (2, external)],
+        };
+        let mut current = DisplayArrangement {
+            displays: vec![
+                (3, old),
+                (1, built_in),
+                (4, replacement),
+                (
+                    2,
+                    Rect {
+                        x: 4592,
+                        ..external
+                    },
+                ),
+            ],
+        };
+
+        let positions = before.primary_positions(&current, 4, 2, Some(3)).unwrap();
+        assert_eq!(
+            positions,
+            [(4, 0, 0), (1, 960, 120), (2, 2688, 0), (3, -1904, 0)]
+        );
+        apply_positions(&mut current, &positions);
+    }
+
+    #[test]
+    fn descriptor_density_depends_on_the_scale_and_pixel_limit() {
+        let limit = (3840, 2160);
+        let one_x = Mode::requested((1920, 1080), limit, false).unwrap();
+        let hidpi = Mode::requested((1920, 1080), limit, true).unwrap();
+        let normal = physical_size(one_x.creation_limit(limit), one_x);
+        let retina = physical_size(hidpi.creation_limit(limit), hidpi);
+        for (size, width, height) in [(normal, 677.3333333333334, 381.0), (retina, 254.0, 142.875)]
+        {
+            assert!((size.width - width).abs() < 1e-9);
+            assert!((size.height - height).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn one_times_creation_caps_each_axis_and_rounds_the_expansion_down_to_even() {
+        for (size, limit, expected) in [
+            ((1920, 1080), (3840, 2160), (2560, 1440)),
+            ((1456, 940), (3840, 2160), (1940, 1252)),
+            ((1920, 1080), (2501, 1080), (2501, 1080)),
+            ((1, u32::MAX), (2, u32::MAX), (1, u32::MAX)),
+        ] {
+            let requested = Mode::requested(size, limit, false).unwrap();
+            let (attempt_limit, effective_limit, applied) =
+                create_mode(requested, limit, true, |limit, mode| Ok((limit, mode))).unwrap();
+            assert_eq!(attempt_limit, expected);
+            assert_eq!(effective_limit, expected);
+            assert_eq!(applied, requested);
+        }
+    }
+
+    #[test]
+    fn matching_bounds_keep_the_initial_display_and_limit() {
+        let limit = (3840, 2160);
+        let requested = Mode::requested((1920, 1080), limit, true).unwrap();
+        let actual = Mode::from_bounds(bounds(960.0, 540.0), true).unwrap();
+        let (display, effective_limit, applied) =
+            create_mode(requested, limit, true, |pixel_limit, mode| {
+                assert_eq!(pixel_limit, limit);
+                assert_eq!(mode, requested);
+                Ok(("original", actual))
+            })
+            .unwrap();
+        assert_eq!(display, "original");
+        assert_eq!(effective_limit, limit);
+        assert_eq!(applied, requested);
+    }
+
+    #[test]
+    fn a_resize_above_the_creation_limit_rebuilds_with_a_new_limit() {
+        let limit = (3840, 2160);
+        let original = Mode::requested((1920, 1080), limit, false).unwrap();
+        let (commands, work) = mpsc::channel();
+        let (_, removed) = mpsc::channel();
+        let mut display = VirtualDisplay {
+            id: 0,
+            requested: original,
+            limit: original.creation_limit(limit),
+            commands,
+            removed,
+            removal_timeout: Duration::ZERO,
+        };
+
+        let requested = Mode::requested((2562, 1440), limit, false).unwrap();
+        let replacement = display
+            .resize_matched_with(requested, limit, |mode, limit, retry_substituted| {
+                create_mode(mode, limit, retry_substituted, |limit, mode| {
+                    Ok((limit, mode))
+                })
+            })
+            .unwrap();
+        assert_eq!(replacement, Some(((3416, 1920), (3416, 1920), requested)));
+        assert_eq!(display.limit, (2560, 1440));
+        assert_eq!(display.requested, original);
+        assert!(matches!(work.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn substituted_mode_is_rebuilt_once_at_the_requested_pixel_limit() {
+        struct Candidate<'a>(&'a Cell<bool>);
+
+        impl Drop for Candidate<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+
+        let initial_limit = (3840, 2160);
+        let requested = Mode::requested((2560, 1440), initial_limit, false).unwrap();
+        let substitute = Mode::from_bounds(bounds(1920.0, 1080.0), false).unwrap();
+        let mut limits = Vec::new();
+        let live = Cell::new(false);
+        let ((display, actual), limit, applied) =
+            create_mode(requested, initial_limit, true, |limit, mode| {
+                assert!(!live.replace(true));
+                assert_eq!(mode, requested);
+                limits.push(limit);
+                let actual = if limits.len() == 1 {
+                    substitute
+                } else {
+                    requested
+                };
+                Ok(((Candidate(&live), actual), actual))
+            })
+            .unwrap();
+        assert_eq!(limits, [(3412, 1920), requested.pixels]);
+        assert_eq!(limit, requested.pixels);
+        assert_eq!(actual, requested);
+        assert_eq!(applied, requested);
+        assert!(live.get());
+        drop(display);
+        assert!(!live.get());
+    }
+
+    #[test]
+    fn a_second_substitution_is_accepted_even_if_the_limit_was_already_exact() {
+        let size = (3840, 2160);
+        let requested = Mode::requested(size, size, false).unwrap();
+        let substitute = Mode::from_bounds(bounds(1920.0, 1080.0), false).unwrap();
+        let mut limits = Vec::new();
+        let (actual, limit, applied) = create_mode(requested, size, true, |limit, mode| {
+            assert_eq!(mode, requested);
+            limits.push(limit);
+            Ok((substitute, substitute))
+        })
+        .unwrap();
+        assert_eq!(limits, [size, size]);
+        assert_eq!(limit, size);
+        assert_eq!(actual.pixels, (1920, 1080));
+        assert_eq!(actual.scale(), 1);
+        assert_eq!(applied, requested);
+    }
+
+    #[test]
+    fn a_mismatched_in_place_resize_gets_one_replacement_attempt() {
+        let requested = Mode::requested((2560, 1440), (3840, 2160), false).unwrap();
+        let substitute = Mode::from_bounds(bounds(1920.0, 1080.0), false).unwrap();
+        let mut limits = Vec::new();
+        let (actual, limit, applied) =
+            create_mode(requested, (3840, 2160), false, |limit, mode| {
+                assert_eq!(mode, requested);
+                limits.push(limit);
+                Ok((substitute, substitute))
+            })
+            .unwrap();
+        assert_eq!(limits, [requested.pixels]);
+        assert_eq!(limit, requested.pixels);
+        assert_eq!(actual, substitute);
+        assert_eq!(applied, requested);
+    }
+
+    #[test]
+    fn unavailable_one_times_bounds_retry_with_the_same_pixels_in_hidpi() {
+        let id = u32::MAX - 1;
+        let limit = (3840, 2160);
+        for (size, retry_substituted, first_limit) in [
+            ((1920, 1080), true, (2560, 1440)),
+            ((3840, 2160), true, (3840, 2160)),
+            ((1920, 1080), false, (1920, 1080)),
+        ] {
+            let requested = Mode::requested(size, limit, false).unwrap();
+            let hidpi = Mode::requested(size, limit, true).unwrap();
+            let rect = bounds(f64::from(size.0 / 2), f64::from(size.1 / 2));
+            let mut attempts = Vec::new();
+            let (_display, effective_limit, applied) =
+                create_mode(requested, limit, retry_substituted, |limit, mode| {
+                    assert!(!owned_displays().contains_key(&id));
+                    attempts.push((limit, mode));
+                    let display = DisplayRegistration::new(id, mode.hi_dpi);
+                    if !mode.hi_dpi {
+                        return Err(CreateError::BoundsUnavailable(CaptureError::Platform(
+                            "effective bounds unavailable".into(),
+                        )));
+                    }
+                    Ok((display, owned_mode(id, rect).unwrap().unwrap()))
+                })
+                .unwrap();
+            assert_eq!(attempts, [(first_limit, requested), (limit, hidpi)]);
+            assert_eq!(effective_limit, limit);
+            assert_eq!(applied, hidpi);
+            let geometry = display_geometry(id, rect, || panic!("owned display mode lookup"));
+            assert_eq!(geometry.unwrap(), (size.0, size.1, 2.0));
+        }
+    }
+
+    #[test]
+    fn failed_hidpi_fallback_preserves_the_one_times_creation_error() {
+        let size = (1920, 1080);
+        let limit = (3840, 2160);
+        let requested = Mode::requested(size, limit, false).unwrap();
+        let hidpi = Mode::requested(size, limit, true).unwrap();
+        let substitute = Mode::from_bounds(bounds(1280.0, 720.0), false).unwrap();
+        let mut attempts = Vec::new();
+        let result = create_mode(requested, limit, true, |limit, mode| {
+            attempts.push((limit, mode));
+            match attempts.len() {
+                1 => Ok(((), substitute)),
+                2 => Err(CreateError::BoundsUnavailable(CaptureError::Platform(
+                    "one times bounds unavailable".into(),
+                ))),
+                3 => Err(CreateError::BoundsUnavailable(CaptureError::Platform(
+                    "HiDPI bounds unavailable".into(),
+                ))),
+                _ => panic!("unexpected creation attempt"),
+            }
+        });
+        assert_eq!(
+            attempts,
+            [((2560, 1440), requested), (size, requested), (limit, hidpi)]
+        );
+        assert!(
+            matches!(result, Err(CaptureError::Platform(error)) if error == "one times bounds unavailable")
+        );
+    }
+
+    #[test]
+    fn unavailable_bounds_retry_requires_a_representable_hidpi_mode() {
+        for (size, hi_dpi) in [
+            ((1918, 1080), false),
+            ((1920, 1078), false),
+            ((1921, 1080), false),
+            ((1920, 1081), false),
+            ((1920, 1080), true),
+        ] {
+            let requested = Mode::requested(size, size, hi_dpi).unwrap();
+            let mut attempts = Vec::new();
+            let result = create_mode::<()>(requested, size, true, |limit, mode| {
+                attempts.push((limit, mode));
+                Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
+                    "activation",
+                )))
+            });
+            assert_eq!(attempts, [(size, requested)]);
+            assert!(matches!(result, Err(CaptureError::Timeout("activation"))));
+        }
+    }
+
+    #[test]
+    fn native_creation_errors_do_not_retry_in_hidpi() {
+        let size = (1920, 1080);
+        let requested = Mode::requested(size, size, false).unwrap();
+        let mut attempts = Vec::new();
+        let result = create_mode::<()>(requested, size, true, |limit, mode| {
+            attempts.push((limit, mode));
+            Err(CreateError::Native(CaptureError::Platform(
+                "descriptor rejected".into(),
+            )))
+        });
+        assert_eq!(attempts, [(size, requested)]);
+        assert!(
+            matches!(result, Err(CaptureError::Platform(error)) if error == "descriptor rejected")
+        );
+    }
+
+    #[test]
+    fn hidpi_uses_one_times_below_either_point_minimum() {
+        let limit = (3840, 2160);
+        for size in [(1456, 940), (1918, 1080), (1920, 1078)] {
+            let mode = Mode::requested(size, limit, true).unwrap();
+            assert_eq!(mode.points(), size);
+            assert_eq!(mode.scale(), 1);
+        }
+        let mode = Mode::requested((1920, 1080), limit, true).unwrap();
+        assert_eq!(mode.points(), MIN_HIDPI_POINTS);
+        assert_eq!(mode.scale(), 2);
+    }
+
+    #[test]
+    fn display_info_geometry_reads_owned_bounds_without_accessing_the_display_mode() {
+        let id = u32::MAX;
+        let registration = DisplayRegistration::new(id, true);
+        let read_mode = || panic!("should not query the mode of an owned display");
+        assert_eq!(
+            display_geometry(id, bounds(960.0, 540.0), read_mode).unwrap(),
+            (1920, 1080, 2.0)
+        );
+        assert_eq!(
+            display_geometry(id, bounds(1280.0, 720.0), read_mode).unwrap(),
+            (2560, 1440, 2.0)
+        );
+        assert!(matches!(
+            display_geometry(id, bounds(0.0, 0.0), read_mode),
+            Err(CaptureError::DisplayNotFound(_))
+        ));
+        drop(registration);
+        let unavailable = || Err(CaptureError::Platform("display mode unavailable".into()));
+        assert!(matches!(
+            display_geometry(id, bounds(960.0, 540.0), unavailable),
+            Err(CaptureError::Platform(_))
+        ));
+        assert_eq!(
+            display_geometry(id, bounds(540.0, 1080.0), || Ok((2160, 1080))).unwrap(),
+            (1080, 2160, 2.0)
+        );
+    }
+
+    #[test]
+    fn virtual_display_slots_are_independent_and_reusable() {
+        let workspace = Kind::Workspace.reserve().unwrap();
+        let remote = Kind::Remote.reserve().unwrap();
+        let second = Kind::Remote.reserve().unwrap();
+        let matched = Kind::Matched.reserve().unwrap();
+        let replacement = Kind::Matched.reserve().unwrap();
+        assert!(matches!(
+            Kind::Workspace.reserve(),
+            Err(CaptureError::VirtualDisplayLimit)
+        ));
+        assert!(matches!(
+            Kind::Remote.reserve(),
+            Err(CaptureError::VirtualDisplayLimit)
+        ));
+        assert!(matches!(
+            Kind::Matched.reserve(),
+            Err(CaptureError::VirtualDisplayLimit)
+        ));
+        drop(replacement);
+        assert!(Kind::Matched.reserve().is_ok());
+        drop(second);
+        assert!(Kind::Remote.reserve().is_ok());
+        drop((remote, workspace, matched));
+        assert!(Kind::Workspace.reserve().is_ok());
+    }
+}

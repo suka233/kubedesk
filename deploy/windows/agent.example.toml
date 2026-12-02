@@ -1,0 +1,15 @@
+# Copy to the service data directory as agent.toml while the service is stopped.
+# Empty or omitted server uses the remembered or embedded build configuration.
+# server = "https://example.com"
+# id = "device-one"
+
+# Files default to the current console user's home. Optionally restrict them
+# to an absolute directory accessible to that user.
+# file_root = 'C:\Shared'
+
+# Requires an existing fixed-password verifier in the service data directory.
+# Server policy can still require a logged-in user's confirmation.
+unattended = false
+# Disallow two-way voice calls on this host.
+# allow_voice = false
+# allow_camera = false

@@ -1,0 +1,357 @@
+{
+  "wsEntryTitle": {
+    "en": "Window workspace",
+    "zh": "窗口工作区",
+    "desc": "Options row and picker tile that start the mode in which the phone shows one window of the other computer at a time"
+  },
+  "wsEntryHint": {
+    "en": "One window at a time, resized for your phone",
+    "zh": "一次用一个窗口，调成手机比例"
+  },
+  "wsExitTitle": {
+    "en": "Leave window workspace",
+    "zh": "退出窗口工作区"
+  },
+  "wsExitHint": {
+    "en": "Back to the whole screen",
+    "zh": "回到整屏画面"
+  },
+  "wsModeLocked": {
+    "en": "The window workspace always uses touchpad gestures",
+    "zh": "窗口工作区里固定使用触控板手势"
+  },
+  "wsEnterFailed": {
+    "en": "Couldn’t start the window workspace. Try again.",
+    "zh": "无法进入窗口工作区，请重试"
+  },
+  "wsToolbarWindows": {
+    "en": "Apps and windows",
+    "zh": "App 和窗口"
+  },
+  "wsBarPick": {
+    "en": "Choose a window",
+    "zh": "选择窗口"
+  },
+  "wsBarOriginal": {
+    "en": "Shown at original size",
+    "zh": "按原尺寸显示"
+  },
+  "wsBarSwitch": {
+    "en": "Switch window. Now showing {title}",
+    "zh": "切换窗口，当前是 {title}",
+    "placeholders": {
+      "title": "String"
+    }
+  },
+  "wsBarShot": {
+    "en": "Screenshot",
+    "zh": "截图"
+  },
+  "wsBarLeave": {
+    "en": "Leave workspace",
+    "zh": "退出工作区"
+  },
+  "wsTargetGone": {
+    "en": "That window was closed. Choose another one.",
+    "zh": "这个窗口已经关闭了，请选择别的窗口"
+  },
+  "wsResizeFailed": {
+    "en": "Can’t resize this window, so it’s shown at its original size.",
+    "zh": "无法调整这个窗口的大小，按原尺寸显示"
+  },
+  "wsResizeNoInput": {
+    "en": "No keyboard and mouse permission, so the window can’t be resized and is shown at its original size.",
+    "zh": "没有键盘和鼠标权限，无法调整窗口大小，按原尺寸显示"
+  },
+  "wsFocusFailed": {
+    "en": "Couldn’t bring the window to the front on the computer, but you can still see it.",
+    "zh": "没能在被控端把窗口置前，画面仍然可以查看"
+  },
+  "wsSwitcherTitle": {
+    "en": "Apps and windows",
+    "zh": "App 和窗口",
+    "desc": "Title of the native page that lists the running apps with their windows and every app that can be opened"
+  },
+  "wsSearchHint": {
+    "en": "Search windows and apps",
+    "zh": "搜索窗口和 App"
+  },
+  "wsSearchClear": {
+    "en": "Clear search",
+    "zh": "清除搜索"
+  },
+  "wsTabRunning": {
+    "en": "Running",
+    "zh": "运行中"
+  },
+  "wsTabAll": {
+    "en": "All apps",
+    "zh": "全部 App"
+  },
+  "wsSectionWindows": {
+    "en": "Windows",
+    "zh": "窗口"
+  },
+  "wsSectionApps": {
+    "en": "Apps",
+    "zh": "App"
+  },
+  "wsWindowCount": {
+    "en": "{count, plural, =1{1 window} other{{count} windows}}",
+    "zh": "{count} 个窗口",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "wsNoWindows": {
+    "en": "No open windows",
+    "zh": "没有打开的窗口"
+  },
+  "wsMinimized": {
+    "en": "Minimized",
+    "zh": "已最小化"
+  },
+  "wsCurrent": {
+    "en": "Current",
+    "zh": "当前"
+  },
+  "wsRunningTag": {
+    "en": "Running",
+    "zh": "运行中"
+  },
+  "wsUntitled": {
+    "en": "Untitled window",
+    "zh": "无标题窗口"
+  },
+  "wsOtherApp": {
+    "en": "Other",
+    "zh": "其他"
+  },
+  "wsEmptyRunningTitle": {
+    "en": "No apps are running",
+    "zh": "没有运行中的 App"
+  },
+  "wsEmptyRunningHint": {
+    "en": "Open one from All apps.",
+    "zh": "到「全部 App」里打开一个。"
+  },
+  "wsEmptyAllTitle": {
+    "en": "No apps to open",
+    "zh": "没有可打开的 App"
+  },
+  "wsEmptyAllHint": {
+    "en": "The computer didn’t list any apps.",
+    "zh": "被控端没有提供可打开的 App 清单。"
+  },
+  "wsEmptySearchTitle": {
+    "en": "Nothing matches “{query}”",
+    "zh": "没有找到「{query}」",
+    "placeholders": {
+      "query": "String"
+    }
+  },
+  "wsEmptySearchHint": {
+    "en": "Try the name, its pinyin or the first letters of the pinyin.",
+    "zh": "可以试试名称、拼音全拼或拼音首字母。"
+  },
+  "wsLoadFailedTitle": {
+    "en": "Couldn’t load the apps and windows",
+    "zh": "无法加载 App 和窗口清单"
+  },
+  "wsLoadFailedStale": {
+    "en": "Couldn’t refresh. Showing the last list.",
+    "zh": "刷新失败，显示的是上一次的清单"
+  },
+  "wsViewOnlyNote": {
+    "en": "Keyboard and mouse aren’t allowed right now. You can switch windows, but not open, create, close or quit.",
+    "zh": "当前没有键盘和鼠标权限：只能切换窗口，不能打开、新建、关闭或退出。"
+  },
+  "wsActionOpen": {
+    "en": "Open {name}",
+    "zh": "打开 {name}",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "wsActionNewWindow": {
+    "en": "New window",
+    "zh": "新建窗口"
+  },
+  "wsActionNewWindowHint": {
+    "en": "Not every app supports this",
+    "zh": "不是所有 App 都支持"
+  },
+  "wsActionCloseWindow": {
+    "en": "Close window",
+    "zh": "关闭窗口"
+  },
+  "wsActionQuitApp": {
+    "en": "Quit {app}",
+    "zh": "退出 {app}",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "wsActionMore": {
+    "en": "More for {name}",
+    "zh": "「{name}」的更多操作",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "wsQuitTitle": {
+    "en": "Quit {app}?",
+    "zh": "退出 {app}？",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "wsQuitBody": {
+    "en": "The app may ask whether to save changes. You’ll need to answer on the screen.",
+    "zh": "App 可能会弹出是否保存的询问，需要在画面里处理。"
+  },
+  "wsQuitConfirm": {
+    "en": "Quit app",
+    "zh": "退出 App"
+  },
+  "wsFailUnsupported": {
+    "en": "The computer doesn’t support this.",
+    "zh": "被控端不支持这个操作"
+  },
+  "wsFailNewWindow": {
+    "en": "This app doesn’t support new windows. Not every app does.",
+    "zh": "这个 App 不支持新建窗口（不是所有 App 都支持）"
+  },
+  "wsFailPermission": {
+    "en": "Not allowed: the computer hasn’t granted keyboard and mouse.",
+    "zh": "权限不足：被控端没有允许键盘和鼠标"
+  },
+  "wsFailWindowGone": {
+    "en": "That window no longer exists.",
+    "zh": "这个窗口已经不存在了"
+  },
+  "wsFailAppGone": {
+    "en": "That app can’t be found any more.",
+    "zh": "找不到这个 App 了"
+  },
+  "wsFailSystem": {
+    "en": "The computer’s system refused this. You may need to allow it on the computer first.",
+    "zh": "被控端的系统拒绝了这个操作，可能需要先在被控端授权"
+  },
+  "wsFailInvalid": {
+    "en": "The request wasn’t accepted. Refresh the list and try again.",
+    "zh": "请求没有被接受，请刷新清单后重试"
+  },
+  "wsFailBusy": {
+    "en": "The computer is busy. Try again in a moment.",
+    "zh": "被控端正忙，请稍后再试"
+  },
+  "wsFailConfirm": {
+    "en": "This needs your confirmation first.",
+    "zh": "这个操作需要先确认"
+  },
+  "wsFailUnavailable": {
+    "en": "The workspace isn’t available right now. Check the connection.",
+    "zh": "窗口工作区暂时不可用，请检查连接"
+  },
+  "wsFailTimeout": {
+    "en": "The computer didn’t answer in time. Try again.",
+    "zh": "被控端没有及时响应，请重试"
+  },
+  "wsFailClipboard": {
+    "en": "The computer hasn’t allowed writing to its clipboard.",
+    "zh": "被控端没有允许写入剪贴板"
+  },
+  "wsFailZoom": {
+    "en": "This app can’t be zoomed from here.",
+    "zh": "这个 App 不支持从这里放大缩小"
+  },
+  "wsShotTitle": {
+    "en": "Screenshot",
+    "zh": "截图"
+  },
+  "wsShotToPhone": {
+    "en": "Save to Photos",
+    "zh": "保存到手机相册"
+  },
+  "wsShotToPhoneHint": {
+    "en": "A full-size PNG of this window",
+    "zh": "这个窗口的原尺寸 PNG"
+  },
+  "wsShotToClipboard": {
+    "en": "Put on the computer’s clipboard",
+    "zh": "放进被控端剪贴板"
+  },
+  "wsShotToClipboardHint": {
+    "en": "Paste it into any app on the computer",
+    "zh": "可以在被控端的任何 App 里粘贴"
+  },
+  "wsShotWorking": {
+    "en": "Taking a screenshot…",
+    "zh": "正在截图…"
+  },
+  "wsShotSaved": {
+    "en": "Saved to Photos",
+    "zh": "已保存到相册"
+  },
+  "wsShotCopied": {
+    "en": "Put on the computer’s clipboard",
+    "zh": "已放进被控端剪贴板"
+  },
+  "wsShotNoWindow": {
+    "en": "Choose a window first.",
+    "zh": "请先选择一个窗口"
+  },
+  "wsShotFailed": {
+    "en": "Couldn’t take the screenshot.",
+    "zh": "没能截到图"
+  },
+  "wsShotSaveFailed": {
+    "en": "Couldn’t save the screenshot.",
+    "zh": "没能保存截图"
+  },
+  "wsShotNoSpace": {
+    "en": "Not enough storage on this phone.",
+    "zh": "手机存储空间不足"
+  },
+  "wsShotDeniedTitle": {
+    "en": "Can’t save to Photos",
+    "zh": "无法保存到相册"
+  },
+  "wsShotDeniedIos": {
+    "en": "KubeDesk isn’t allowed to add photos. Open Settings, choose KubeDesk, then Photos, allow adding photos, and try again.",
+    "zh": "KubeDesk 没有添加照片的权限。请打开系统「设置」，选择 KubeDesk，进入「照片」，允许添加照片，然后再试一次。"
+  },
+  "wsShotDeniedAndroid": {
+    "en": "KubeDesk isn’t allowed to save to your gallery. Open Settings, choose Apps, then KubeDesk, then Permissions, allow access to photos or storage, and try again.",
+    "zh": "KubeDesk 没有保存到相册的权限。请打开系统「设置」，进入「应用」，选择 KubeDesk，在「权限」里允许访问照片或存储，然后再试一次。"
+  },
+  "wsZoomIn": {
+    "en": "Bigger text",
+    "zh": "放大",
+    "desc": "Button on the window picture that zooms the app in the window one step (terminals and editors)"
+  },
+  "wsZoomOut": {
+    "en": "Smaller text",
+    "zh": "缩小",
+    "desc": "Button that zooms the app in the window out one step"
+  },
+  "wsZoomLevel": {
+    "en": "Zoom level {level}",
+    "zh": "放大级数 {level}",
+    "desc": "Spoken name of the number between the zoom buttons; the level reads like +2, −1 or 0",
+    "placeholders": {
+      "level": "String"
+    }
+  },
+  "wsZoomRestore": {
+    "en": "Restore original size",
+    "zh": "恢复原大小",
+    "desc": "Menu item of the zoom control: undo every zoom step of this app"
+  },
+  "wsVirtualFallback": {
+    "en": "This computer’s virtual display isn’t available, so windows are resized directly instead.",
+    "zh": "这台电脑的虚拟屏不可用，已改为直接调整窗口大小",
+    "desc": "Said once per session when the other computer could not use its virtual display for the workspace and fell back to resizing the window itself"
+  }
+}

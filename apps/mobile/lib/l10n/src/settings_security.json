@@ -1,0 +1,444 @@
+{
+  "settingsLockTitle": {
+    "en": "Settings lock",
+    "zh": "设置锁"
+  },
+  "settingsLockHint": {
+    "en": "A PIN is asked for before the server, proxy, connection rules and device name are changed. It stops someone who picks up your phone from changing them; it is not strong protection.",
+    "zh": "设了 PIN 之后，修改服务器、代理、连接规则和设备名称前要先输入 PIN。它只是防止别人顺手改动，不是严格的保护。"
+  },
+  "settingsLockStatusNone": {
+    "en": "No PIN set",
+    "zh": "未设置 PIN"
+  },
+  "settingsLockStatusLocked": {
+    "en": "Locked",
+    "zh": "已锁定"
+  },
+  "settingsLockStatusUnlocked": {
+    "en": "Unlocked",
+    "zh": "已解锁"
+  },
+  "settingsLockStatusUnlockedLeft": {
+    "en": "Unlocked, {time} left",
+    "zh": "已解锁，剩余 {time}",
+    "placeholders": {
+      "time": "String"
+    }
+  },
+  "settingsLockSet": {
+    "en": "Set a PIN…",
+    "zh": "设置 PIN…"
+  },
+  "settingsLockChange": {
+    "en": "Change PIN…",
+    "zh": "修改 PIN…"
+  },
+  "settingsLockRemove": {
+    "en": "Remove PIN…",
+    "zh": "清除 PIN…"
+  },
+  "settingsLockNow": {
+    "en": "Lock now",
+    "zh": "立即锁定"
+  },
+  "settingsLockUnlock": {
+    "en": "Unlock",
+    "zh": "解锁"
+  },
+  "settingsLockBannerTitle": {
+    "en": "Settings are locked",
+    "zh": "设置已锁定"
+  },
+  "settingsLockBannerBody": {
+    "en": "Enter the PIN to change protected settings.",
+    "zh": "输入 PIN 才能修改受保护的设置。"
+  },
+  "settingsLockedBadge": {
+    "en": "Locked",
+    "zh": "已锁定"
+  },
+  "settingsLockUnlockTitle": {
+    "en": "Enter the PIN",
+    "zh": "输入 PIN"
+  },
+  "settingsLockUnlockBody": {
+    "en": "Protected settings stay open for 5 minutes after you unlock.",
+    "zh": "解锁后，5 分钟内可以修改受保护的设置。"
+  },
+  "settingsLockPinLabel": {
+    "en": "PIN",
+    "zh": "PIN"
+  },
+  "settingsLockPinHelp": {
+    "en": "4 to 12 digits",
+    "zh": "4 到 12 位数字"
+  },
+  "settingsLockWrong": {
+    "en": "That PIN is not right.",
+    "zh": "PIN 不对，请再试一次。"
+  },
+  "settingsLockRateLimited": {
+    "en": "Too many wrong attempts. Try again in about a minute.",
+    "zh": "输错次数太多，请约 1 分钟后再试。"
+  },
+  "settingsLockUnlockedToast": {
+    "en": "Settings unlocked",
+    "zh": "设置已解锁"
+  },
+  "settingsLockLockedToast": {
+    "en": "Settings locked",
+    "zh": "设置已锁定"
+  },
+  "settingsLockSetTitle": {
+    "en": "Set a PIN",
+    "zh": "设置 PIN"
+  },
+  "settingsLockChangeTitle": {
+    "en": "Change the PIN",
+    "zh": "修改 PIN"
+  },
+  "settingsLockNewPin": {
+    "en": "New PIN",
+    "zh": "新 PIN"
+  },
+  "settingsLockConfirmPin": {
+    "en": "Enter it again",
+    "zh": "再输入一次"
+  },
+  "settingsLockPinInvalid": {
+    "en": "Use 4 to 12 digits.",
+    "zh": "PIN 需要是 4 到 12 位数字。"
+  },
+  "settingsLockPinMismatch": {
+    "en": "The two PINs do not match.",
+    "zh": "两次输入的 PIN 不一致。"
+  },
+  "settingsLockPinSaved": {
+    "en": "PIN saved",
+    "zh": "PIN 已保存"
+  },
+  "settingsLockPinRemoved": {
+    "en": "PIN removed",
+    "zh": "PIN 已清除"
+  },
+  "settingsLockRemoveTitle": {
+    "en": "Remove the PIN?",
+    "zh": "清除 PIN？"
+  },
+  "settingsLockRemoveBody": {
+    "en": "Anyone who can open the app will be able to change these settings.",
+    "zh": "清除后，任何能打开这个 App 的人都可以修改这些设置。"
+  },
+  "settingsLockRemoveAction": {
+    "en": "Remove PIN",
+    "zh": "清除 PIN"
+  },
+  "settingsErrLocked": {
+    "en": "The settings are locked. Enter the PIN first.",
+    "zh": "设置已锁定，请先输入 PIN。"
+  },
+  "settingsErrManaged": {
+    "en": "Your administrator controls this setting.",
+    "zh": "这一项由管理员设置，不能修改。"
+  },
+  "settingsErrInvalid": {
+    "en": "That value is not valid. Check it and try again.",
+    "zh": "输入的内容不合法，请检查后重试。"
+  },
+  "settingsErrNetwork": {
+    "en": "The server cannot be reached right now.",
+    "zh": "暂时连不上服务器。"
+  },
+  "settingsErrOffline": {
+    "en": "Not connected to the server.",
+    "zh": "没有连接到服务器。"
+  },
+  "settingsErrGeneric": {
+    "en": "That did not work. Please try again.",
+    "zh": "没有成功，请稍后重试。"
+  },
+  "settingsAcceptTitle": {
+    "en": "Accepting connections",
+    "zh": "接受连接的方式"
+  },
+  "settingsAcceptFixedTitle": {
+    "en": "Fixed password connects directly; one-time passwords need confirmation",
+    "zh": "固定密码直接连接，一次性密码需要确认"
+  },
+  "settingsAcceptFixedHint": {
+    "en": "A connection that uses the fixed password goes straight in, which suits unattended access. Anyone using a one-time password, or no password, needs you to tap Allow on this phone.",
+    "zh": "用固定密码的连接直接进入，适合无人值守。用一次性密码或不输密码的连接，需要你在这台手机上点允许。"
+  },
+  "settingsAcceptRecommended": {
+    "en": "Recommended",
+    "zh": "推荐"
+  },
+  "settingsAcceptPasswordTitle": {
+    "en": "Connect directly when the password is correct",
+    "zh": "密码正确就直接连接"
+  },
+  "settingsAcceptPasswordHint": {
+    "en": "Neither the fixed nor the one-time password needs a confirmation. Use this only if one-time passwords go to people you trust.",
+    "zh": "固定密码和一次性密码都不需要确认。只在一次性密码只会发给可信的人时使用。"
+  },
+  "settingsAcceptAlwaysTitle": {
+    "en": "Always ask me to confirm",
+    "zh": "每次都需要我确认"
+  },
+  "settingsAcceptAlwaysHint": {
+    "en": "Every connection needs a tap on this phone, even with the right password.",
+    "zh": "所有连接都要在这台手机上点允许，输对密码也一样。"
+  },
+  "settingsAcceptManaged": {
+    "en": "Required by your administrator",
+    "zh": "由管理员要求"
+  },
+  "settingsHostSecTitle": {
+    "en": "Host security",
+    "zh": "被控端安全"
+  },
+  "settingsManagedBadge": {
+    "en": "Set by your administrator",
+    "zh": "由管理员设置"
+  },
+  "settingsIdleTitle": {
+    "en": "Disconnect when idle",
+    "zh": "空闲自动断开"
+  },
+  "settingsIdleOff": {
+    "en": "Off",
+    "zh": "关闭"
+  },
+  "settingsIdleMinutes": {
+    "en": "{minutes} min",
+    "zh": "{minutes} 分钟",
+    "placeholders": {
+      "minutes": "String"
+    }
+  },
+  "settingsIdleHint": {
+    "en": "End a session when the other side sends no input, clipboard, files or chat for this long. Only watching the screen counts as idle.",
+    "zh": "控制端连续这么久没有任何操作（键盘鼠标、剪贴板、文件、聊天等）就断开。只看画面也算空闲。"
+  },
+  "settingsIdleField": {
+    "en": "Minutes (0 turns it off)",
+    "zh": "分钟数（0 表示关闭）"
+  },
+  "settingsIdleInvalid": {
+    "en": "Enter a whole number from 0 to 1440.",
+    "zh": "请输入 0 到 1440 之间的整数。"
+  },
+  "settingsIdleServer": {
+    "en": "Server policy: {value}",
+    "zh": "服务器策略：{value}",
+    "placeholders": {
+      "value": "String"
+    }
+  },
+  "settingsIdleEffective": {
+    "en": "In effect: {value}",
+    "zh": "实际生效：{value}",
+    "placeholders": {
+      "value": "String"
+    }
+  },
+  "settingsIdleEffectiveNote": {
+    "en": "When both are set, the shorter time applies.",
+    "zh": "两边都设置时，取较短的时间。"
+  },
+  "settingsIdleNone": {
+    "en": "none",
+    "zh": "未设置"
+  },
+  "settingsAllowTitle": {
+    "en": "IP allowlist",
+    "zh": "IP 白名单"
+  },
+  "settingsAllowOff": {
+    "en": "No limit",
+    "zh": "不限制"
+  },
+  "settingsAllowCount": {
+    "en": "{count, plural, =1{1 entry} other{{count} entries}}",
+    "zh": "{count} 条",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "settingsAllowHint": {
+    "en": "Only controllers whose address is on the list can connect. Leave it empty for no limit.",
+    "zh": "只有来源地址在名单里的控制端才能连接。留空表示不限制。"
+  },
+  "settingsAllowWarnTitle": {
+    "en": "Check this before you turn it on",
+    "zh": "开启前请注意"
+  },
+  "settingsAllowWarn": {
+    "en": "Through a server behind a reverse proxy the real source address may be unavailable, and then every connection is refused.",
+    "zh": "经反向代理的服务器可能拿不到真实来源地址，开启后连接会被拒绝。"
+  },
+  "settingsAllowField": {
+    "en": "IP address or range",
+    "zh": "IP 地址或网段"
+  },
+  "settingsAllowAdd": {
+    "en": "Add",
+    "zh": "添加"
+  },
+  "settingsAllowInvalid": {
+    "en": "Not a valid IP address or range, for example 192.0.2.10 or 192.0.2.0/24.",
+    "zh": "格式不对，应是 IP 地址或网段，例如 192.0.2.10 或 192.0.2.0/24。"
+  },
+  "settingsAllowDuplicate": {
+    "en": "Already on the list.",
+    "zh": "已经在名单里了。"
+  },
+  "settingsAllowFull": {
+    "en": "The list is full (256 entries).",
+    "zh": "名单已满（最多 256 条）。"
+  },
+  "settingsAllowEmpty": {
+    "en": "The list is empty, so connections from any address are accepted.",
+    "zh": "名单是空的，所以不限制来源地址。"
+  },
+  "settingsAllowRemove": {
+    "en": "Remove {entry}",
+    "zh": "移除 {entry}",
+    "placeholders": {
+      "entry": "String"
+    }
+  },
+  "settingsAllowOnly": {
+    "en": "Only these addresses can connect:",
+    "zh": "只有这些地址可以连接："
+  },
+  "settingsProxyTitle": {
+    "en": "Network proxy",
+    "zh": "网络代理"
+  },
+  "settingsProxyOff": {
+    "en": "Off",
+    "zh": "关闭"
+  },
+  "settingsProxyKindNone": {
+    "en": "Off",
+    "zh": "关闭"
+  },
+  "settingsProxyKindSocks": {
+    "en": "SOCKS5",
+    "zh": "SOCKS5"
+  },
+  "settingsProxyKindHttp": {
+    "en": "HTTP",
+    "zh": "HTTP"
+  },
+  "settingsProxyNote": {
+    "en": "When on, connections go only through the server relay, never directly, so speed depends on the server.",
+    "zh": "开启后只经服务器中继，不直连，速度取决于服务器。"
+  },
+  "settingsProxyHost": {
+    "en": "Proxy address",
+    "zh": "代理地址"
+  },
+  "settingsProxyPort": {
+    "en": "Port",
+    "zh": "端口"
+  },
+  "settingsProxyUser": {
+    "en": "Username (optional)",
+    "zh": "用户名（可选）"
+  },
+  "settingsProxyPassword": {
+    "en": "Password",
+    "zh": "密码"
+  },
+  "settingsProxyHostRequired": {
+    "en": "Enter the proxy address.",
+    "zh": "请填写代理地址。"
+  },
+  "settingsProxyHostInvalid": {
+    "en": "That address does not look right.",
+    "zh": "这个地址格式不对。"
+  },
+  "settingsProxyPortInvalid": {
+    "en": "Use a port from 1 to 65535.",
+    "zh": "端口需要在 1 到 65535 之间。"
+  },
+  "settingsProxyLoginInvalid": {
+    "en": "Login not accepted: a password needs a username, an HTTP username cannot contain a colon, and a SOCKS5 login needs both parts.",
+    "zh": "账号不被接受：有密码就要有用户名；HTTP 用户名不能含冒号；SOCKS5 的用户名和密码都要填。"
+  },
+  "settingsProxySaved": {
+    "en": "Proxy saved",
+    "zh": "代理已保存"
+  },
+  "settingsProxySavedNetwork": {
+    "en": "Proxy saved, but the server cannot be reached through it yet. Check the address, port and login.",
+    "zh": "代理已保存，但暂时连不上服务器，请检查代理地址、端口和账号。"
+  },
+  "settingsProxyInvalidArg": {
+    "en": "The proxy settings are not valid. Check them and try again.",
+    "zh": "代理设置不合法，请检查后重试。"
+  },
+  "settingsScale": {
+    "en": "Default view of a session",
+    "zh": "会话默认缩放方式"
+  },
+  "settingsScaleFit": {
+    "en": "Fit",
+    "zh": "适应屏幕"
+  },
+  "settingsScaleOriginal": {
+    "en": "Original",
+    "zh": "原始大小"
+  },
+  "settingsScaleStretch": {
+    "en": "Stretch",
+    "zh": "拉伸填满"
+  },
+  "settingsScaleHint": {
+    "en": "Fit keeps the proportions, Original shows real pixels, Stretch fills the screen. Applies to sessions you open from now on; you can still change it during a session.",
+    "zh": "适应屏幕保持比例；原始大小按真实像素显示；拉伸填满会铺满屏幕。只对之后新开的会话生效，会话中仍可临时调整。"
+  },
+  "settingsShowCursor": {
+    "en": "Show cursor",
+    "zh": "显示光标"
+  },
+  "settingsShowCursorHint": {
+    "en": "Draw the cursor on the picture.",
+    "zh": "在画面上显示光标。"
+  },
+  "settingsSwapButtons": {
+    "en": "Swap left and right mouse buttons",
+    "zh": "交换鼠标左右键"
+  },
+  "settingsSwapButtonsHint": {
+    "en": "Left-button actions are sent as right-button actions and the other way round.",
+    "zh": "左键的操作会作为右键发送，右键反之。"
+  },
+  "settingsDeviceNameEdit": {
+    "en": "Rename device",
+    "zh": "重命名设备"
+  },
+  "settingsDeviceNameSheetTitle": {
+    "en": "Rename this device",
+    "zh": "重命名这台设备"
+  },
+  "settingsDeviceNameHint": {
+    "en": "Other people see this name in their lists. It does not change the device ID.",
+    "zh": "别人会在他们的列表里看到这个名字，不会改变设备 ID。"
+  },
+  "settingsDeviceNameInvalid": {
+    "en": "The name cannot be empty and can be at most 128 bytes (about 40 Chinese characters).",
+    "zh": "名称不能为空，最长 128 字节（约 40 个汉字）。"
+  },
+  "settingsDeviceNameSaved": {
+    "en": "Device name changed",
+    "zh": "设备名称已修改"
+  },
+  "settingsThisPhone": {
+    "en": "This phone",
+    "zh": "这台手机"
+  }
+}

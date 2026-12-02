@@ -1,0 +1,14 @@
+{
+  "chatTitle": {"en": "Chat · {name}", "zh": "聊天 · {name}", "desc": "Title of the chat sheet; name is the remote device name.", "placeholders": {"name": "String"}},
+  "chatEmptyTitle": {"en": "No messages yet", "zh": "还没有消息"},
+  "chatEmptyBody": {"en": "Messages sent here are only seen by the other side of this session.", "zh": "在这里发送的消息只有本次会话的对方能看到。"},
+  "chatComposerHint": {"en": "Write a message…", "zh": "输入消息…"},
+  "chatSend": {"en": "Send", "zh": "发送"},
+  "chatToday": {"en": "Today", "zh": "今天"},
+  "chatYesterday": {"en": "Yesterday", "zh": "昨天"},
+  "chatNewMessages": {"en": "New messages", "zh": "有新消息"},
+  "chatSendFailed": {"en": "The message was not sent. Try again.", "zh": "消息没有发出，请重试。"},
+  "chatFromYou": {"en": "You", "zh": "我"},
+  "chatFromPeer": {"en": "{name} said", "zh": "{name} 说", "placeholders": {"name": "String"}},
+  "chatCopyMessage": {"en": "Copy message", "zh": "复制消息"}
+}

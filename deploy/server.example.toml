@@ -1,0 +1,20 @@
+data_dir = "data"
+http_listen = "0.0.0.0:8080"
+# Defaults to HTTP's bound port number over UDP.
+# quic_listen = "0.0.0.0:8080"
+public_url = "http://example.com:8080"
+# Set this when external UDP and bound UDP addresses differ.
+# public_quic_address = "example.com:443"
+# Provide both files to enable HTTPS directly.
+# tls_cert = "certs/fullchain.pem"
+# tls_key = "certs/private-key.pem"
+# Aggregate payload bytes/s across both directions, streams, and datagrams.
+# Zero disables the limit. Burst capacity is max(rate, 1200) bytes.
+relay_bytes_per_second = 0
+# Directory containing admin/index.html and optionally web/index.html.
+# web_root = "build/web"
+# External JWTs require an exact issuer and audience and a configured JWKS URL.
+# [[trusted_issuers]]
+# issuer = "https://example.com"
+# jwks_url = "https://example.com/.well-known/jwks.json"
+# audience = "kubedesk-api"

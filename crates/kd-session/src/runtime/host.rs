@@ -1,0 +1,2582 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use futures::FutureExt;
+use kd_capture::{CaptureOptions, Capturer, CursorSource};
+use kd_codec::EncoderConfig;
+use kd_input::{DisplayGeometry, HidUsage, InputInjector};
+use kd_proto::v1::{
+    self as wire, CloseReason, KeyMode, KeyState, Permission, session_message::Payload,
+};
+use kd_transport::QuicPathStats;
+use tokio::{
+    sync::{broadcast, mpsc, watch},
+    task::JoinSet,
+};
+
+use super::collaboration::{
+    self, CollaborationHost, Input as CollaborationInput, InputDecision, Location, Membership,
+};
+use super::secure::{RttSample, take_rtt};
+use super::windows_sessions::HostWindowsSessions;
+use super::{
+    DisplayMap, EncoderFactory, HostDelegate, MessageReceiver, MessageSender, SecureSession,
+    SessionEnd, SessionEvent, codec_kind,
+    codec_worker::{SessionCodec, codec_timeout},
+    media::{default_video_codec, hardware_encoder_codec},
+    message,
+};
+use crate::{Error, Result, Role, core::ChannelKind};
+
+mod cursor;
+mod displays;
+mod input_method;
+mod match_window;
+mod video;
+mod virtual_display;
+mod windows_sessions;
+
+use cursor::CursorFeedback;
+pub use match_window::{MatchWindowBackend, MatchWindowLease, MatchedDisplay};
+use match_window::{MatchWindowOperation, MatchWindowVideo, OwnedMatchWindow};
+use video::{CaptureEncoder, VideoEvent};
+use virtual_display::OwnedVirtualDisplay;
+pub use virtual_display::{RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease};
+#[cfg(feature = "workspace")]
+mod workspace;
+#[cfg(feature = "workspace")]
+pub use workspace::WorkspaceCaptureFactory;
+
+/// Recreates input on the same owner thread after the full display layout changes.
+pub type InputRebuilder =
+    Box<dyn FnMut(Vec<DisplayGeometry>) -> kd_input::Result<Box<dyn InputInjector>>>;
+
+/// Platform dependencies. Construct and poll them on their required owner thread.
+pub struct HostResources {
+    pub capturer: Box<dyn Capturer>,
+    pub cursor: Box<dyn CursorSource>,
+    pub input: Box<dyn InputInjector>,
+    pub encoders: Box<dyn EncoderFactory>,
+    /// Must build against every display in the supplied snapshot.
+    pub rebuild_input: InputRebuilder,
+}
+
+pub(super) struct SessionResources {
+    capturer: Box<dyn Capturer>,
+    cursor: Box<dyn CursorSource>,
+    input: Rc<RefCell<Box<dyn InputInjector>>>,
+    encoders: Box<dyn EncoderFactory>,
+    rebuild_input: InputRebuilder,
+}
+
+impl From<HostResources> for SessionResources {
+    fn from(resources: HostResources) -> Self {
+        Self {
+            capturer: resources.capturer,
+            cursor: resources.cursor,
+            input: Rc::new(RefCell::new(resources.input)),
+            encoders: resources.encoders,
+            rebuild_input: resources.rebuild_input,
+        }
+    }
+}
+
+/// Current congestion decision, with cumulative discarded frames.
+#[derive(Clone, Debug)]
+pub struct CongestionSample {
+    pub bitrate_bps: u64,
+    pub fps: u32,
+    pub queue_depth: usize,
+    pub rtt: Duration,
+    pub dropped_frames: u64,
+}
+
+const CONGESTION_INTERVAL: Duration = Duration::from_millis(500);
+const FPS_DECREASE_SAMPLES: u8 = 6;
+const FPS_RECOVERY_SAMPLES: u8 = 2;
+const BITRATE_RECOVERY_SAMPLES: u8 = 2;
+const TARGET_LOG_INTERVAL: Duration = Duration::from_secs(5);
+const DIAGNOSTICS_INTERVAL: Duration = Duration::from_secs(10);
+
+fn rtt_threshold(baseline: Duration) -> Duration {
+    baseline.mul_f64(1.5).max(Duration::from_millis(150))
+}
+
+struct TargetChange {
+    reason: &'static str,
+    sample: CongestionSample,
+}
+
+#[derive(Default)]
+struct TargetChangeLog {
+    last: Option<Instant>,
+    pending: Option<TargetChange>,
+    merged_changes: u64,
+}
+
+impl TargetChangeLog {
+    fn update(
+        &mut self,
+        now: Instant,
+        change: Option<TargetChange>,
+    ) -> Option<(TargetChange, u64)> {
+        let limited = self
+            .last
+            .is_some_and(|last| now.duration_since(last) < TARGET_LOG_INTERVAL);
+        if let Some(change) = change {
+            self.pending = Some(change);
+            self.merged_changes += u64::from(limited);
+        }
+        if limited {
+            return None;
+        }
+        let change = self.pending.take()?;
+        self.last = Some(now);
+        Some((change, std::mem::take(&mut self.merged_changes)))
+    }
+}
+
+/// Bitrate-first congestion control, sampled every 500 ms.
+pub struct CongestionController {
+    sample: CongestionSample,
+    max_bitrate: u64,
+    max_fps: u32,
+    baseline: Option<Duration>,
+    last_quic: Option<QuicPathStats>,
+    queue_busy: bool,
+    rtt_busy: bool,
+    transport_busy: bool,
+    congested: u8,
+    healthy: u8,
+    automatic: bool,
+    target_log: TargetChangeLog,
+}
+
+impl Default for CongestionController {
+    fn default() -> Self {
+        Self {
+            sample: CongestionSample {
+                bitrate_bps: 4_000_000,
+                fps: 30,
+                queue_depth: 0,
+                rtt: Duration::ZERO,
+                dropped_frames: 0,
+            },
+            max_bitrate: 4_000_000,
+            max_fps: 30,
+            baseline: None,
+            last_quic: None,
+            queue_busy: false,
+            rtt_busy: false,
+            transport_busy: false,
+            congested: 0,
+            healthy: 0,
+            automatic: true,
+            target_log: TargetChangeLog::default(),
+        }
+    }
+}
+
+impl CongestionController {
+    /// Applies a bounded viewer quality target, retaining safety queue drops in manual mode.
+    pub fn quality(&mut self, request: &wire::QualityRequest) -> Result<()> {
+        let preset = wire::QualityPreset::try_from(request.preset)
+            .map_err(|_| Error::Protocol("invalid quality preset"))?;
+        if request.target_fps > 60 || request.max_bitrate_bps > 100_000_000 {
+            return Err(Error::Protocol("quality target exceeds limits"));
+        }
+        let (fps, bitrate) = match preset {
+            wire::QualityPreset::Low => (15, 1_000_000),
+            wire::QualityPreset::High => (60, 8_000_000),
+            _ => (30, 4_000_000),
+        };
+        self.max_fps = if request.target_fps == 0 {
+            fps
+        } else {
+            request.target_fps
+        };
+        self.max_bitrate = if request.max_bitrate_bps == 0 {
+            bitrate
+        } else {
+            request.max_bitrate_bps.max(1000)
+        };
+        self.sample.fps = self.max_fps;
+        self.sample.bitrate_bps = self.max_bitrate;
+        self.automatic = request.automatic;
+        self.reset_streaks();
+        Ok(())
+    }
+    /// Confirms queue or RTT pressure across two samples and applies bandwidth estimates immediately.
+    /// Reduces bitrate first and restores frame rate before raising bitrate.
+    pub fn observe(
+        &mut self,
+        queue: usize,
+        rtt: Duration,
+        bandwidth_bytes: Option<u64>,
+    ) -> CongestionSample {
+        self.observe_sample(queue, Some(rtt), bandwidth_bytes, None, Duration::ZERO)
+    }
+
+    fn observe_sample(
+        &mut self,
+        queue: usize,
+        rtt: Option<Duration>,
+        bandwidth_bytes: Option<u64>,
+        quic: Option<QuicPathStats>,
+        encode_time: Duration,
+    ) -> CongestionSample {
+        self.sample.queue_depth = queue;
+        if let Some(rtt) = rtt {
+            self.sample.rtt = rtt;
+            if !rtt.is_zero() {
+                self.baseline = Some(self.baseline.map_or(rtt, |old| old.min(rtt)));
+            }
+        }
+        let threshold = rtt_threshold(self.baseline.unwrap_or(Duration::from_millis(100)));
+        let bandwidth_cap =
+            bandwidth_bytes.map(|rate| rate.saturating_mul(8).saturating_mul(4) / 5);
+        let queue_busy = queue >= 2;
+        let queue_congested = queue_busy && self.queue_busy;
+        let last_quic = std::mem::replace(&mut self.last_quic, quic);
+        // A lone loss episode is routine on Wi-Fi and QUIC already backs off its
+        // window; only sustained loss across two samples lowers the encoder.
+        let transport_busy = quic.zip(last_quic).is_some_and(|(now, last)| {
+            now.congestion_events > last.congestion_events
+                || now.lost_packets.saturating_sub(last.lost_packets) >= 3
+        });
+        let transport_congested = transport_busy && self.transport_busy;
+        self.transport_busy = transport_busy;
+        // On QUIC, only use app RTT as pressure if the transport also shows
+        // queuing. A slow peer can delay Pong on a healthy path.
+        let rtt_busy = rtt.map(|rtt| {
+            rtt > threshold && quic.is_none_or(|path| path.rtt > rtt_threshold(path.min_rtt))
+        });
+        let rtt_congested = rtt_busy == Some(true) && self.rtt_busy;
+        self.queue_busy = queue_busy;
+        if let Some(busy) = rtt_busy {
+            self.rtt_busy = busy;
+        }
+        let reason = if bandwidth_cap.is_some_and(|cap| self.sample.bitrate_bps > cap) {
+            Some("bandwidth")
+        } else if queue_congested {
+            Some("queue")
+        } else if transport_congested {
+            Some("quic")
+        } else if rtt_congested {
+            Some("rtt")
+        } else {
+            None
+        };
+        let previous = (self.sample.fps, self.sample.bitrate_bps);
+        let encode_cap = if encode_time.is_zero() {
+            self.max_fps
+        } else {
+            (Duration::from_secs(1).as_nanos() / encode_time.as_nanos())
+                .clamp(u128::from(self.max_fps.min(5)), u128::from(self.max_fps)) as u32
+        };
+        let encode_limited = self.automatic && self.sample.fps > encode_cap;
+        if self.automatic {
+            self.sample.fps = self.sample.fps.min(encode_cap);
+            if reason.is_some() {
+                // Include the first busy sample when a queue or RTT signal is confirmed.
+                let samples = if queue_congested || rtt_congested {
+                    2
+                } else {
+                    1
+                };
+                self.congested = self.congested.saturating_add(1).max(samples);
+                self.decrease(bandwidth_cap);
+            } else {
+                self.congested = 0;
+                if queue_busy || self.rtt_busy || transport_busy || encode_limited {
+                    self.healthy = 0;
+                } else {
+                    self.recover(bandwidth_cap, encode_cap);
+                }
+            }
+        }
+        let reason = reason.or(encode_limited.then_some("encode"));
+        let change =
+            (previous != (self.sample.fps, self.sample.bitrate_bps)).then(|| TargetChange {
+                reason: reason.unwrap_or("recovered"),
+                sample: self.sample.clone(),
+            });
+        if let Some((change, merged_changes)) = self.target_log.update(Instant::now(), change) {
+            tracing::info!(
+                reason = change.reason,
+                fps = change.sample.fps,
+                bitrate_bps = change.sample.bitrate_bps,
+                queue = change.sample.queue_depth,
+                rtt = ?change.sample.rtt,
+                merged_changes,
+                "video congestion targets changed"
+            );
+        }
+        tracing::debug!(
+            queue,
+            rtt = ?self.sample.rtt,
+            ?threshold,
+            ?bandwidth_cap,
+            congested = reason.is_some(),
+            fps = self.sample.fps,
+            bitrate_bps = self.sample.bitrate_bps,
+            "video congestion sample"
+        );
+        self.sample.clone()
+    }
+
+    fn decrease(&mut self, bandwidth_cap: Option<u64>) {
+        self.healthy = 0;
+        let floor = self.max_bitrate.min(128_000);
+        if self.sample.bitrate_bps == floor || self.congested >= FPS_DECREASE_SAMPLES {
+            self.sample.fps = (self.sample.fps * 3 / 4).max(self.max_fps.min(5));
+        }
+        let bitrate = self.sample.bitrate_bps.saturating_mul(3) / 4;
+        self.sample.bitrate_bps = bitrate.min(bandwidth_cap.unwrap_or(bitrate)).max(floor);
+    }
+
+    fn recover(&mut self, bandwidth_cap: Option<u64>, max_fps: u32) {
+        self.healthy += 1;
+        if self.sample.fps < max_fps {
+            if self.healthy == FPS_RECOVERY_SAMPLES {
+                self.sample.fps = (self.sample.fps + (self.sample.fps / 4).max(1)).min(max_fps);
+                self.healthy = 0;
+            }
+        } else if self.healthy == BITRATE_RECOVERY_SAMPLES {
+            let cap = bandwidth_cap
+                .unwrap_or(self.max_bitrate)
+                .min(self.max_bitrate);
+            self.sample.bitrate_bps = (self.sample.bitrate_bps + self.sample.bitrate_bps / 4)
+                .min(cap)
+                .max(self.max_bitrate.min(128_000));
+            self.healthy = 0;
+        }
+    }
+
+    /// Current target and counters.
+    pub fn sample(&self) -> CongestionSample {
+        self.sample.clone()
+    }
+    fn reset_path(&mut self) {
+        self.baseline = None;
+        self.last_quic = None;
+        self.sample.rtt = Duration::ZERO;
+        self.reset_streaks();
+    }
+    fn reset_streaks(&mut self) {
+        self.queue_busy = false;
+        self.rtt_busy = false;
+        self.transport_busy = false;
+        self.congested = 0;
+        self.healthy = 0;
+    }
+    fn dropped(&mut self) {
+        self.sample.dropped_frames += 1;
+    }
+}
+
+pub(super) enum HostCommand {
+    Permissions(Vec<Permission>),
+    Close(CloseReason),
+    IdleTimeout(u32),
+    RemoveVirtualDisplay(u64),
+    EndMatchWindow,
+    #[cfg(feature = "recording")]
+    Recording(Option<Box<super::RecordingFile>>),
+    #[cfg(feature = "workspace")]
+    Workspace(super::features::workspace::Call),
+}
+
+/// Application controls and statistics for a running host.
+#[derive(Clone)]
+pub struct HostHandle {
+    commands: mpsc::Sender<HostCommand>,
+    stats: watch::Receiver<CongestionSample>,
+    events: broadcast::Sender<SessionEvent>,
+    session: Arc<SecureSession>,
+}
+impl HostHandle {
+    /// Ends window matching at the request of the local host panel.
+    pub async fn end_match_window(&self) -> Result<()> {
+        self.commands
+            .send(HostCommand::EndMatchWindow)
+            .await
+            .map_err(|_| Error::Closed)
+    }
+
+    /// Replaces grants within the original controller request; the embedding host also applies local policy.
+    pub async fn set_permissions(&self, permissions: Vec<Permission>) -> Result<()> {
+        self.commands
+            .send(HostCommand::Permissions(permissions))
+            .await
+            .map_err(|_| Error::Closed)
+    }
+    /// Initiates an authenticated close.
+    pub async fn close(&self, reason: CloseReason) -> Result<()> {
+        self.commands
+            .send(HostCommand::Close(reason))
+            .await
+            .map_err(|_| Error::Closed)
+    }
+    /// Applies the effective inactivity timeout without restarting the session.
+    pub async fn set_idle_timeout(&self, minutes: u32) -> Result<()> {
+        self.commands
+            .send(HostCommand::IdleTimeout(minutes))
+            .await
+            .map_err(|_| Error::Closed)
+    }
+    /// Removes the named display if it still belongs to this connection.
+    pub async fn remove_virtual_display(&self, id: u64) -> Result<()> {
+        self.commands
+            .send(HostCommand::RemoveVirtualDisplay(id))
+            .await
+            .map_err(|_| Error::Closed)
+    }
+    /// Replaces the local outgoing recording without restarting capture.
+    #[cfg(feature = "recording")]
+    pub async fn set_recording(&self, file: Option<super::RecordingFile>) -> Result<()> {
+        self.commands
+            .send(HostCommand::Recording(file.map(Box::new)))
+            .await
+            .map_err(|_| Error::Closed)
+    }
+    /// Cumulative encrypted bytes sent and received after the handshake.
+    pub fn transferred_bytes(&self) -> u64 {
+        self.session.transferred_bytes()
+    }
+    /// Current complete authorization grants.
+    pub fn permissions(&self) -> Vec<Permission> {
+        self.session.permissions()
+    }
+    /// Last congestion decision.
+    pub fn stats(&self) -> CongestionSample {
+        self.stats.borrow().clone()
+    }
+    /// Subsequent session events.
+    pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.events.subscribe()
+    }
+}
+
+struct VideoOutput {
+    sender: MessageSender,
+    _receiver: MessageReceiver,
+    last_pts: i64,
+    is_virtual: bool,
+}
+
+struct Capture {
+    id: u64,
+    codec: wire::Codec,
+    frames: kd_capture::FrameReceiver,
+    encoder: CaptureEncoder,
+    dimensions: (u32, u32),
+    last_pts: i64,
+    need_keyframe: bool,
+    ended: bool,
+    workspace_input_id: u64,
+    first: Option<kd_capture::Frame>,
+    last_frame: Option<kd_capture::Frame>,
+    bitrate_hint: u64,
+    tried_overload_switch: bool,
+    _source: Option<Box<dyn Capturer>>,
+    shared: Option<Rc<collaboration::capture::DisplayCapture>>,
+    #[cfg(feature = "workspace")]
+    worker: Option<workspace::CaptureLease>,
+}
+impl Capture {
+    fn area(&self) -> u64 {
+        u64::from(self.dimensions.0) * u64::from(self.dimensions.1)
+    }
+
+    fn set_rate(&mut self, sample: &CongestionSample) {
+        let bitrate = if self.bitrate_hint == 0 {
+            sample.bitrate_bps
+        } else {
+            sample.bitrate_bps.min(self.bitrate_hint)
+        };
+        self.encoder
+            .set_rate((bitrate / 1000).max(1) as u32, sample.fps);
+    }
+
+    fn request_keyframe(&mut self) {
+        self.need_keyframe = true;
+        if self.first.is_none()
+            && let Some(mut frame) = self.last_frame.clone()
+        {
+            // Idle displays may have no fresh capture to supply the keyframe.
+            frame.timestamp = Instant::now();
+            self.first = Some(frame);
+        }
+    }
+
+    async fn next_video(
+        &mut self,
+        output: &MessageSender,
+        timing: &super::diagnostics::Timing,
+        capture_frames: bool,
+    ) -> (u64, VideoEvent) {
+        if let Some(event) = self.encoder.next_work(timing).await {
+            return (self.id, event);
+        }
+        if self.ended || !capture_frames {
+            return std::future::pending().await;
+        }
+        let frame = if self.first.is_some() {
+            output.wait_for_video_queue(1).await;
+            let cached = self.first.take();
+            self.frames.recv().now_or_never().flatten().or(cached)
+        } else {
+            self.frames.recv().await
+        };
+        (self.id, VideoEvent::Captured(frame))
+    }
+}
+
+/// Host pipeline with independent encoders for each subscribed display.
+pub struct HostSession {
+    session: Arc<SecureSession>,
+    video_codec: Option<wire::Codec>,
+    display_codecs: HashMap<u64, wire::Codec>,
+    resources: SessionResources,
+    collaboration: Option<Membership>,
+    collaboration_desktop: Option<u64>,
+    delegate: Box<dyn HostDelegate>,
+    displays: DisplayMap,
+    commands: mpsc::Receiver<HostCommand>,
+    stats: watch::Sender<CongestionSample>,
+    input_readers: JoinSet<()>,
+    feature_channels: Option<mpsc::Sender<super::Channel>>,
+    features: Option<super::features::Features>,
+    windows_sessions: Option<HostWindowsSessions>,
+    #[cfg(feature = "workspace")]
+    workspace: Option<workspace::HostWorkspace>,
+    #[cfg(feature = "workspace")]
+    workspace_commands: mpsc::WeakSender<HostCommand>,
+    #[cfg(feature = "workspace")]
+    workspace_input_id: u64,
+    deferred_resources: Option<Box<dyn FnOnce() -> Result<HostResources>>>,
+    idle_timeout_minutes: u32,
+    virtual_display_backend: Option<Box<dyn VirtualDisplayBackend>>,
+    remote_display: Option<OwnedVirtualDisplay>,
+    match_window_backend: Option<Rc<dyn MatchWindowBackend>>,
+    matched_display: Option<OwnedMatchWindow>,
+    match_window_operation: Option<MatchWindowOperation>,
+    reported_match_window_status: Cell<wire::VirtualDisplayStatus>,
+    #[cfg(feature = "recording")]
+    recording: super::recording::RecordingControl,
+}
+
+impl HostSession {
+    /// Creates a runtime after `authenticate_host`; no platform work starts before authorization.
+    pub fn new(
+        session: SecureSession,
+        resources: HostResources,
+        delegate: Box<dyn HostDelegate>,
+    ) -> Result<(Self, HostHandle)> {
+        let ready = session
+            .ready()
+            .ok_or(Error::Protocol("session is not authenticated"))?;
+        if session.info().role != Role::Device {
+            return Err(Error::Protocol("not a host session"));
+        }
+        let video_codec = ready.negotiated.codec;
+        if let Some(codec) = video_codec
+            && !resources.encoders.available().contains(&codec_kind(codec)?)
+        {
+            return Err(Error::Protocol("negotiated encoder unavailable"));
+        }
+        let session = Arc::new(session);
+        #[cfg(feature = "recording")]
+        let recording = super::recording::RecordingControl::new(&session, false);
+        let displays = DisplayMap::new(resources.capturer.displays()?)?;
+        let (commands, incoming) = mpsc::channel(16);
+        let (stats, observed) = watch::channel(CongestionController::default().sample());
+        let handle = HostHandle {
+            #[cfg(feature = "workspace")]
+            commands: commands.clone(),
+            #[cfg(not(feature = "workspace"))]
+            commands,
+            stats: observed,
+            events: session.events.clone(),
+            session: session.clone(),
+        };
+        Ok((
+            Self {
+                session,
+                video_codec,
+                display_codecs: HashMap::new(),
+                resources: resources.into(),
+                collaboration: None,
+                collaboration_desktop: Some(0),
+                delegate,
+                displays,
+                commands: incoming,
+                stats,
+                input_readers: JoinSet::new(),
+                feature_channels: None,
+                features: None,
+                windows_sessions: None,
+                #[cfg(feature = "workspace")]
+                workspace: None,
+                #[cfg(feature = "workspace")]
+                workspace_commands: commands.downgrade(),
+                #[cfg(feature = "workspace")]
+                workspace_input_id: super::features::workspace::VIDEO_ID,
+                deferred_resources: None,
+                idle_timeout_minutes: 0,
+                virtual_display_backend: None,
+                remote_display: None,
+                match_window_backend: None,
+                matched_display: None,
+                match_window_operation: None,
+                reported_match_window_status: Cell::new(wire::VirtualDisplayStatus::Unspecified),
+                #[cfg(feature = "recording")]
+                recording,
+            },
+            handle,
+        ))
+    }
+
+    /// Shares input arbitration with the other authorized sessions of this host.
+    pub fn with_collaboration(mut self, host: CollaborationHost, session_id: String) -> Self {
+        let ready = self.session.ready().expect("authenticated constructor");
+        let kind = if ready.permissions.contains(&Permission::Agent) {
+            wire::ParticipantKind::Agent
+        } else {
+            wire::ParticipantKind::Remote
+        };
+        self.collaboration = Some(host.register(
+            session_id,
+            ready.peer_display_name.clone(),
+            ready.peer_participant_platform,
+            kind,
+        ));
+        self
+    }
+
+    /// Uses a verified interactive desktop for a separate agent input backend.
+    #[cfg(feature = "agent")]
+    pub fn with_agent_collaboration(
+        mut self,
+        desktop: Option<u64>,
+    ) -> (Self, super::AgentCollaboration) {
+        self.ensure_collaboration();
+        self.collaboration_desktop = desktop;
+        let agent = self.collaboration().agent();
+        (self, agent)
+    }
+
+    fn ensure_collaboration(&mut self) {
+        if self.collaboration.is_none() {
+            let ready = self.session.ready().expect("authenticated constructor");
+            let kind = if ready.permissions.contains(&Permission::Agent) {
+                wire::ParticipantKind::Agent
+            } else {
+                wire::ParticipantKind::Remote
+            };
+            self.collaboration = Some(CollaborationHost::default().register(
+                self.session.info().peer.id.clone(),
+                ready.peer_display_name.clone(),
+                ready.peer_participant_platform,
+                kind,
+            ));
+        }
+    }
+
+    fn attach_collaboration(
+        &mut self,
+        desktop: u64,
+        grants: &[Permission],
+        activity: Option<watch::Receiver<Option<tokio::time::Instant>>>,
+    ) {
+        let input = Rc::downgrade(&self.resources.input);
+        self.collaboration
+            .as_mut()
+            .expect("collaboration initialized")
+            .attach(
+                desktop,
+                self.displays.clone(),
+                grants,
+                Rc::new(move || {
+                    if let Some(input) = input.upgrade() {
+                        input.borrow_mut().release_all()?;
+                    }
+                    Ok(())
+                }),
+                activity,
+            );
+    }
+
+    fn collaboration(&self) -> &Membership {
+        self.collaboration
+            .as_ref()
+            .expect("collaboration initialized")
+    }
+
+    fn refresh_collaboration_displays(&self) {
+        self.collaboration().displays(self.displays.clone());
+    }
+
+    /// Sets the initial host inactivity limit.
+    pub fn with_idle_timeout(mut self, minutes: u32) -> Self {
+        self.idle_timeout_minutes = minutes;
+        self
+    }
+    /// Records the exact outgoing encoded packets, without transcoding.
+    #[cfg(feature = "recording")]
+    pub fn with_recording(self, file: super::RecordingFile) -> Self {
+        self.recording.set_initial(file);
+        self
+    }
+
+    /// Defers real desktop resources until a later local grant enables video, input or annotation.
+    /// The factory runs once on the host's owner thread, before publishing that grant.
+    pub fn with_deferred_resources(
+        mut self,
+        factory: impl FnOnce() -> Result<HostResources> + 'static,
+    ) -> Self {
+        self.deferred_resources = Some(Box::new(factory));
+        self
+    }
+
+    /// Routes negotiated feature channels other than Input to an application handler.
+    /// The handler must enforce the feature's authorization grants; a full queue resets the stream.
+    pub fn with_feature_channels(mut self, channels: mpsc::Sender<super::Channel>) -> Self {
+        self.feature_channels = Some(channels);
+        self
+    }
+
+    /// Attaches permission-aware clipboard, file, chat, PTY and tunnel services.
+    pub fn with_features(mut self, options: super::FeatureOptions) -> (Self, super::FeatureHandle) {
+        self.ensure_collaboration();
+        let (features, handle) = super::features::Features::new(
+            self.session.clone(),
+            options,
+            Some(self.collaboration().peer()),
+            self.windows_sessions
+                .as_ref()
+                .map(|windows| windows.features.subscribe()),
+            #[cfg(all(feature = "audio", feature = "recording"))]
+            self.recording.clone(),
+        );
+        #[cfg(feature = "workspace")]
+        if (self.workspace.is_some() || self.windows_sessions.is_some())
+            && let Some(commands) = self.workspace_commands.upgrade()
+        {
+            features.workspace_host(commands);
+        }
+        features.annotation_displays(&self.displays);
+        self.features = Some(features);
+        (self, handle)
+    }
+
+    /// Runs until authenticated Close or disconnect, then joins I/O tasks and releases all input.
+    pub async fn run(mut self) -> Result<SessionEnd> {
+        let mut link_guard = self.session.cancellation_guard();
+        let mut rtt = self.session.start_heartbeat().await;
+        let grants = self
+            .session
+            .ready()
+            .expect("authenticated constructor")
+            .permissions
+            .clone();
+        self.ensure_collaboration();
+        if self.windows_sessions.is_none()
+            && let Some(desktop) = self.collaboration_desktop
+        {
+            self.attach_collaboration(desktop, &grants, None);
+        }
+        self.delegate
+            .session_started(self.session.info(), &grants)
+            .await;
+        let result = match self.run_inner(grants, &mut rtt).await {
+            // A writer may stop before this driver observes the recorded session end.
+            Err(Error::Closed) if self.session.end() != SessionEnd::Open => Ok(()),
+            result => result,
+        };
+        if let Err(error) = &result {
+            tracing::info!(%error, "host session driver failed");
+        }
+        if let Some(features) = &self.features {
+            features.annotation_ended();
+        }
+        let released = self.resources.input.borrow_mut().release_all();
+        self.collaboration
+            .as_mut()
+            .expect("collaboration initialized")
+            .detach();
+        #[cfg(feature = "workspace")]
+        self.restore_workspace().await;
+        if let Some(windows) = &self.windows_sessions {
+            let _ = windows.retire();
+        }
+        let stopped = self.resources.capturer.stop();
+        self.restore_match_window().await;
+        self.destroy_virtual_display();
+        self.input_readers.abort_all();
+        while self.input_readers.join_next().await.is_some() {}
+        if result.is_err() && self.session.end() == SessionEnd::Open {
+            let _ = self.session.close(CloseReason::ProtocolError).await;
+        }
+        if let Some(features) = &self.features {
+            features.stop().await;
+        }
+        #[cfg(feature = "recording")]
+        if let Err(error) = self.recording.finish() {
+            tracing::warn!(%error, "host recording flush failed");
+        }
+        self.session.shutdown().await;
+        link_guard.disarm();
+        let end = self.session.end();
+        self.delegate.session_ended(&end).await;
+        result?;
+        if self.windows_sessions.is_none() {
+            released?;
+            stopped?;
+        }
+        Ok(end)
+    }
+
+    async fn select_display(
+        &mut self,
+        id: u64,
+        outputs: &mut HashMap<u64, VideoOutput>,
+        congestion: &CongestionController,
+    ) -> Result<Capture> {
+        let display = self
+            .displays
+            .get(id)
+            .ok_or(Error::Protocol("unknown display"))?
+            .clone();
+        let dimensions = (display.width, display.height);
+        let (codec, encoder) = self
+            .create_display_encoder(id, dimensions, &congestion.sample())
+            .await?;
+        let (frames, shared) = match self.shared_capture(&display) {
+            Some((frames, shared)) => (frames, Some(shared)),
+            None => (
+                self.resources.capturer.start(
+                    &display.id,
+                    CaptureOptions {
+                        target_fps: 60,
+                        ..Default::default()
+                    },
+                )?,
+                None,
+            ),
+        };
+        self.video_output(id, outputs).await?;
+        Ok(Capture {
+            id,
+            codec,
+            frames,
+            encoder,
+            dimensions: (display.width, display.height),
+            last_pts: -1,
+            need_keyframe: true,
+            ended: false,
+            workspace_input_id: 0,
+            first: None,
+            last_frame: None,
+            bitrate_hint: 0,
+            tried_overload_switch: false,
+            _source: None,
+            shared,
+            #[cfg(feature = "workspace")]
+            worker: None,
+        })
+    }
+
+    fn shared_capture(
+        &self,
+        display: &kd_capture::DisplayInfo,
+    ) -> Option<(
+        kd_capture::FrameReceiver,
+        Rc<collaboration::capture::DisplayCapture>,
+    )> {
+        self.collaboration()
+            .capture(display, &*self.resources.capturer)
+    }
+
+    async fn create_display_encoder(
+        &self,
+        id: u64,
+        dimensions: (u32, u32),
+        target: &CongestionSample,
+    ) -> Result<(wire::Codec, CaptureEncoder)> {
+        let ready = self.session.ready().expect("authenticated constructor");
+        if !ready
+            .negotiated
+            .channels
+            .contains(&wire::ChannelKind::Video)
+        {
+            return Err(Error::Protocol("video channel not negotiated"));
+        }
+        let codec = self
+            .display_codecs
+            .get(&id)
+            .copied()
+            .or(self.video_codec)
+            .ok_or(Error::Protocol("no common video codec"))?;
+        Ok((
+            codec,
+            self.create_encoder_for(codec, dimensions, target).await?,
+        ))
+    }
+
+    async fn create_encoder_for(
+        &self,
+        codec: wire::Codec,
+        (width, height): (u32, u32),
+        target: &CongestionSample,
+    ) -> Result<CaptureEncoder> {
+        let kind = codec_kind(codec)?;
+        let config = EncoderConfig {
+            width,
+            height,
+            bitrate_kbps: (target.bitrate_bps / 1000).max(1) as u32,
+            framerate: target.fps,
+            ..Default::default()
+        };
+        let encoder = self.resources.encoders.create_async(kind, config).await?;
+        let (codec, ()) = SessionCodec::start(
+            "start video encoder worker",
+            codec_timeout(kind),
+            move || Ok((encoder, ())),
+        )
+        .await?;
+        Ok(CaptureEncoder::new(codec))
+    }
+
+    async fn encode_display_frame(
+        &self,
+        active: &mut Capture,
+        frame: kd_capture::Frame,
+        target: &CongestionSample,
+        pts: i64,
+        generation: u64,
+    ) -> Result<()> {
+        let dimensions = (frame.width, frame.height);
+        if dimensions != active.dimensions {
+            let _encode = self.session.timings().encode.start();
+            active.encoder = self
+                .create_encoder_for(active.codec, dimensions, target)
+                .await?;
+            active.dimensions = dimensions;
+            active.need_keyframe = true;
+        }
+        active
+            .encoder
+            .encode(frame, pts, active.need_keyframe, generation);
+        Ok(())
+    }
+
+    async fn fallback_video_codec(
+        &mut self,
+        rejected: wire::Codec,
+        active: &mut Capture,
+        target: &CongestionSample,
+    ) {
+        if active.codec != rejected {
+            return;
+        }
+        // Keep decoder rejection ahead of any performance-driven switch.
+        active.tried_overload_switch = true;
+        let session = self.session.clone();
+        let candidates = session
+            .ready()
+            .expect("authenticated constructor")
+            .video_fallback_codecs()
+            .skip_while(|&codec| codec != rejected)
+            .skip(1);
+        if !self
+            .try_video_codecs(active, target, candidates, "decoder_rejection")
+            .await
+        {
+            tracing::info!(display_id = active.id, codec = ?rejected, "no compatible replacement video encoder");
+        }
+    }
+
+    async fn switch_overloaded_encoder(&mut self, active: &mut Capture, target: &CongestionSample) {
+        active.tried_overload_switch = true;
+        let session = self.session.clone();
+        let ready = session.ready().expect("authenticated constructor");
+        let current = active.codec;
+        let candidates = ready
+            .video_codecs
+            .iter()
+            .copied()
+            .filter(|&codec| codec != current && hardware_encoder_codec(codec));
+        self.try_video_codecs(active, target, candidates, "encode")
+            .await;
+    }
+
+    async fn try_video_codecs(
+        &mut self,
+        active: &mut Capture,
+        target: &CongestionSample,
+        candidates: impl Iterator<Item = wire::Codec>,
+        reason: &'static str,
+    ) -> bool {
+        for codec in candidates {
+            let kind = codec_kind(codec).expect("known video codec");
+            if !self.resources.encoders.available().contains(&kind) {
+                continue;
+            }
+            match self
+                .create_encoder_for(codec, active.dimensions, target)
+                .await
+            {
+                Ok(encoder) => {
+                    self.switch_video_codec(active, codec, encoder, reason);
+                    return true;
+                }
+                Err(error) => {
+                    tracing::info!(?codec, %error, reason, "could not create replacement video encoder");
+                }
+            }
+        }
+        false
+    }
+
+    async fn prefer_video_codec(
+        &mut self,
+        preferred: wire::Codec,
+        capture: &mut Option<Capture>,
+        concurrent: &mut [Capture],
+        target: &CongestionSample,
+    ) {
+        let ready = self.session.ready().expect("authenticated constructor");
+        let codec = match preferred {
+            wire::Codec::Unspecified => ready.negotiated.codec,
+            codec => Some(codec),
+        };
+        let Some(codec) = codec.filter(|&codec| {
+            ready.video_codecs.contains(&codec)
+                && self
+                    .resources
+                    .encoders
+                    .available()
+                    .contains(&codec_kind(codec).expect("known video codec"))
+        }) else {
+            tracing::info!(?preferred, "requested video codec is unavailable");
+            return;
+        };
+
+        let area = concurrent.iter().map(Capture::area).sum();
+        let changing = capture
+            .iter_mut()
+            .chain(concurrent.iter_mut())
+            .filter(|active| active.codec != codec)
+            .collect::<Vec<_>>();
+        // Prepare all replacement encoders before changing any active stream.
+        let mut encoders = Vec::with_capacity(changing.len());
+        for active in &changing {
+            let rate = displays::display_rate(target, active.area(), area);
+            match self
+                .create_encoder_for(codec, active.dimensions, &rate)
+                .await
+            {
+                Ok(encoder) => encoders.push(encoder),
+                Err(error) => {
+                    tracing::info!(?codec, %error, "could not create requested video encoder");
+                    return;
+                }
+            }
+        }
+
+        // New subscriptions inherit the latest session-wide preference.
+        self.video_codec = Some(codec);
+        self.display_codecs.clear();
+        for (active, encoder) in changing.into_iter().zip(encoders) {
+            self.switch_video_codec(active, codec, encoder, "viewer_request");
+        }
+        for active in capture.iter_mut().chain(concurrent) {
+            active.tried_overload_switch = false;
+        }
+    }
+
+    fn switch_video_codec(
+        &mut self,
+        active: &mut Capture,
+        codec: wire::Codec,
+        encoder: CaptureEncoder,
+        reason: &'static str,
+    ) {
+        let previous = std::mem::replace(&mut active.codec, codec);
+        active.encoder = encoder;
+        active.request_keyframe();
+        if self.multi_display() {
+            self.display_codecs.insert(active.id, codec);
+        } else {
+            self.video_codec = Some(codec);
+        }
+        tracing::info!(display_id = active.id, from = ?previous, to = ?codec, reason, "switched video encoder");
+    }
+
+    async fn video_output(&self, id: u64, outputs: &mut HashMap<u64, VideoOutput>) -> Result<()> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = outputs.entry(id) {
+            let (sender, receiver) = self.session.open_channel(ChannelKind::Video).await?;
+            entry.insert(VideoOutput {
+                sender,
+                _receiver: receiver,
+                last_pts: -1,
+                is_virtual: self
+                    .displays
+                    .get(id)
+                    .is_some_and(|display| display.is_virtual),
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "workspace")]
+    async fn install_capture(
+        &mut self,
+        id: u64,
+        frames: kd_capture::FrameReceiver,
+        dimensions: (u32, u32),
+        outputs: &mut HashMap<u64, VideoOutput>,
+        congestion: &CongestionController,
+    ) -> Result<Capture> {
+        let (codec, encoder) = self
+            .create_display_encoder(id, dimensions, &congestion.sample())
+            .await?;
+        self.video_output(id, outputs).await?;
+        Ok(Capture {
+            id,
+            codec,
+            frames,
+            encoder,
+            dimensions,
+            last_pts: -1,
+            need_keyframe: true,
+            ended: false,
+            workspace_input_id: 0,
+            first: None,
+            last_frame: None,
+            bitrate_hint: 0,
+            tried_overload_switch: false,
+            _source: None,
+            shared: None,
+            worker: None,
+        })
+    }
+
+    async fn report_input(
+        &mut self,
+        monitor: &mut super::health::InputMonitor,
+        reported: &mut Option<wire::HostInputIssue>,
+        granted: bool,
+    ) -> Result<()> {
+        if !self
+            .session
+            .ready()
+            .expect("authenticated constructor")
+            .session_health
+        {
+            return Ok(());
+        }
+        let issue = if granted {
+            monitor.status(self.resources.input.borrow_mut().status())
+        } else {
+            wire::HostInputIssue::Ok
+        };
+        if *reported != Some(issue) {
+            self.session
+                .control_sender()
+                .send(message(Payload::HostInputStatus(wire::HostInputStatus {
+                    issue: issue as i32,
+                })))
+                .await?;
+            *reported = Some(issue);
+        }
+        Ok(())
+    }
+
+    async fn run_inner(
+        &mut self,
+        mut grants: Vec<Permission>,
+        rtt: &mut watch::Receiver<Option<RttSample>>,
+    ) -> Result<()> {
+        let ceiling = self
+            .session
+            .ready()
+            .expect("authenticated")
+            .requested_permissions
+            .clone();
+        let agent_session = grants.contains(&Permission::Agent);
+        let sender = self.session.control_sender();
+        let multi_display = self.multi_display();
+        let ready = self.session.ready().expect("authenticated");
+        let supports_video_codec_switch = ready.supports_video_codec_switch();
+        let automatic_default = default_video_codec(ready.peer_platform, &ready.video_codecs);
+        let initial_codec = ready.negotiated.codec;
+        let mut automatic_codec = false;
+        let mut automatic_followup = None;
+        let mut virtual_status = self.virtual_display_status(&grants);
+        let mut match_status = self.match_window_availability(&grants);
+        if has_display_access(&grants) && !agent_session && self.windows_ready() {
+            sender
+                .send(message(Payload::DisplayList(self.display_list(&grants))))
+                .await?;
+        }
+        let (input_tx, mut input_rx) = mpsc::channel::<(u64, Result<wire::SessionMessage>)>(16);
+        let mut next_input = 0u64;
+        let mut active_input = None;
+        let mut queued_input = None;
+        let mut input_epoch = 0;
+        let presence = collaboration::negotiated(&ready.negotiated);
+        let (presence_tx, mut presence_rx) = mpsc::channel::<collaboration::HostCall>(16);
+        let mut presence_tasks = JoinSet::new();
+        let mut input_method = input_method::InputMethod::new(
+            self.session
+                .ready()
+                .expect("authenticated")
+                .negotiated
+                .features
+                .contains(&wire::Feature::InputMethod),
+        );
+        let mut capture: Option<Capture> = None;
+        let mut concurrent = Vec::<Capture>::new();
+        let mut next_frame = 0;
+        let retain_capture = multi_display
+            || cfg!(feature = "recording")
+            || self
+                .session
+                .ready()
+                .expect("authenticated constructor")
+                .video_fallback_codecs()
+                .nth(1)
+                .is_some();
+        let mut outputs = HashMap::<u64, VideoOutput>::new();
+        let mut cursor: Option<(MessageSender, MessageReceiver)> = None;
+        let mut shape_id = None;
+        let mut cursor_visible = false;
+        let mut cursor_feedback = self
+            .session
+            .ready()
+            .expect("authenticated")
+            .negotiated
+            .features
+            .contains(&wire::Feature::CursorFollow)
+            .then(CursorFeedback::default);
+        let mut congestion = CongestionController::default();
+        macro_rules! match_video {
+            () => {
+                MatchWindowVideo {
+                    capture: &mut capture,
+                    concurrent: &mut concurrent,
+                    outputs: &mut outputs,
+                    congestion: &congestion,
+                }
+            };
+        }
+        let started = Instant::now();
+        let mut last_diagnostics = started;
+        let mut last_tick = started;
+        let mut tick_gap_max = Duration::ZERO;
+        let mut tick = tokio::time::interval(CONGESTION_INTERVAL);
+        let mut cursor_tick = tokio::time::interval(Duration::from_nanos(1_000_000_000 / 60));
+        let mut layout_tick = tokio::time::interval(Duration::from_secs(1));
+        #[cfg(feature = "workspace")]
+        let mut geometry_tick = tokio::time::interval(Duration::from_millis(100));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        cursor_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        layout_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        #[cfg(feature = "workspace")]
+        geometry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut ended = self.session.ended();
+        let mut commands_open = true;
+        let mut input_monitor = super::health::InputMonitor::default();
+        let mut reported_input = None;
+        let mut consent_pending = false;
+        let portable = self
+            .features
+            .as_ref()
+            .is_some_and(super::features::Features::portable_elevation);
+        let mut desktop_paused = false;
+        let mut cursor_unavailable = false;
+        let mut retry_display = None;
+        let mut migration = self.session.migration_status();
+        let mut video_generation = migration
+            .as_ref()
+            .map_or(0, |status| status.borrow().generation);
+        let mut match_requests = VecDeque::new();
+        let mut end_match_requested = false;
+        #[cfg(feature = "workspace")]
+        let mut workspace_after_match: Option<super::features::workspace::Call> = None;
+        loop {
+            if *ended.borrow() != SessionEnd::Open {
+                return Ok(());
+            }
+            let matching = self.match_window_operation.is_some();
+            if !matching {
+                if std::mem::take(&mut end_match_requested) && self.matched_display.is_some() {
+                    self.end_match_window(wire::VirtualDisplayStatus::Success);
+                    continue;
+                }
+                #[cfg(feature = "workspace")]
+                if let Some(call) = workspace_after_match.take() {
+                    if self.matched_display.is_some() {
+                        self.end_match_window(wire::VirtualDisplayStatus::Success);
+                        workspace_after_match = Some(call);
+                    } else {
+                        self.workspace_call(call, &grants, &mut capture).await?;
+                        if self
+                            .workspace
+                            .as_ref()
+                            .is_some_and(|workspace| workspace.active() || workspace.selecting())
+                        {
+                            concurrent.clear();
+                        }
+                    }
+                    continue;
+                }
+                if let Some(request) = match_requests.pop_front() {
+                    self.match_window_request(request, &grants, match_video!())
+                        .boxed_local()
+                        .await?;
+                    continue;
+                }
+            }
+            let suspended = self
+                .features
+                .as_ref()
+                .is_some_and(|features| features.input_suspended());
+            if suspended && !consent_pending {
+                let released = self.resources.input.borrow_mut().release_all();
+                if let Err(error) = released {
+                    if portable {
+                        tracing::info!(%error, "could not release input before local consent");
+                    } else {
+                        self.desktop_error(error.into(), &mut capture, &mut outputs)
+                            .await?;
+                    }
+                }
+            }
+            consent_pending = suspended;
+            let input_granted = grants.contains(&Permission::Input) && !agent_session;
+            #[cfg(target_os = "macos")]
+            let system_sources = self.resources.input.borrow().uses_system_input_sources();
+            #[cfg(not(target_os = "macos"))]
+            let system_sources = false;
+            let operating = self.collaboration().peer().can_inject();
+            input_method
+                .update_access(system_sources, input_granted, suspended || !operating)
+                .await;
+            let preparing = self.elevation_preparing();
+            if desktop_paused != preparing {
+                tracing::info!(
+                    paused = preparing,
+                    "portable desktop capture state during administrator mode request"
+                );
+                desktop_paused = preparing;
+            }
+            let desktop_ready = self.windows_ready();
+            if !desktop_ready {
+                concurrent.clear();
+            }
+            let agent_running = self.collaboration().agent_wait();
+            #[cfg(feature = "workspace")]
+            let workspace_event = workspace::HostWorkspace::next(&mut self.workspace);
+            #[cfg(not(feature = "workspace"))]
+            let workspace_event = std::future::pending::<()>();
+            #[cfg(feature = "workspace")]
+            let geometry_tick = async {
+                geometry_tick.tick().await;
+            };
+            #[cfg(not(feature = "workspace"))]
+            let geometry_tick = std::future::pending::<()>();
+            let capture_frames = !desktop_paused
+                && migration.as_ref().is_none_or(|status| {
+                    let status = status.borrow();
+                    status.generation == video_generation && status.connected
+                });
+            tokio::select! {
+                current = input_method.changed() => {
+                    sender.send(message(Payload::InputSourceStatus(wire::InputSourceStatus { current }))).await?;
+                }
+                event = windows_sessions::next(&mut self.windows_sessions) => {
+                    let epoch = self.windows_input_epoch();
+                    self.windows_event(event, &grants, &mut capture, &mut outputs).await?;
+                    if !self.windows_ready() || epoch != self.windows_input_epoch() {
+                        concurrent.clear();
+                        self.display_codecs.retain(|id, _| *id >= 1 << 40);
+                        shape_id = None;
+                        cursor_visible = false;
+                        if let Some(feedback) = &mut cursor_feedback { *feedback = CursorFeedback::default(); }
+                    }
+                }
+                _event = workspace_event, if !desktop_paused && !matching => {
+                    #[cfg(feature = "workspace")]
+                    self.workspace_event(_event, &mut capture, &mut outputs, &congestion).await?;
+                }
+                _ = geometry_tick, if !desktop_paused => {
+                    #[cfg(feature = "workspace")]
+                    if let Some(workspace) = &mut self.workspace {
+                        workspace.poll_geometry();
+                    }
+                }
+                _ = async {
+                    if self.idle_timeout_minutes == 0 { std::future::pending::<()>().await; }
+                    else { tokio::time::sleep_until(self.session.last_activity() + Duration::from_secs(u64::from(self.idle_timeout_minutes) * 60)).await; }
+                } => {
+                    if self.session.last_activity().elapsed() >= Duration::from_secs(u64::from(self.idle_timeout_minutes) * 60) {
+                        self.session.close(CloseReason::IdleTimeout).await?;
+                        return Ok(());
+                    }
+                }
+                status = super::migration::next_status(&mut migration) => {
+                    if status.generation != video_generation {
+                        video_generation = status.generation;
+                        congestion.reset_path();
+                        outputs.clear();
+                        for active in capture.iter_mut().chain(&mut concurrent) {
+                            self.video_output(active.id, &mut outputs).await?;
+                            active.request_keyframe();
+                        }
+                    }
+                }
+                (request_id, cancelled, effect) = Self::next_match_window(&mut self.match_window_operation), if matching => {
+                    self.finish_match_window(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
+                }
+                control = self.session.recv_control() => {
+                    let control = match control { Ok(control) => control, Err(_) if self.session.end() != SessionEnd::Open => return Ok(()), Err(error) => return Err(error) };
+                    match control.payload {
+                        None => {},
+                        Some(Payload::Close(_)) => return Ok(()),
+                        Some(Payload::Pong(_)) => {},
+                        Some(Payload::SelectDisplay(select)) => {
+                            if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
+                            if matching || self.matched_display.is_some() { continue; }
+                            if !desktop_ready || self.windows_sessions.is_some() && self.displays.get(select.display_id).is_none() { continue; }
+                            if self.elevation_preparing() && self.displays.get(select.display_id).is_some() {
+                                retry_display = Some(select.display_id);
+                                continue;
+                            }
+                            retry_display = None;
+                            if multi_display && !portable {
+                                #[cfg(feature = "workspace")]
+                                if self.workspace.is_some() {
+                                    self.leave_workspace(&mut capture, None).await?;
+                                }
+                                if capture.take().is_some() { self.resources.capturer.stop()?; }
+                                self.subscribe_displays(&[select.display_id], &mut concurrent, &mut outputs, &congestion.sample()).await?;
+                                continue;
+                            }
+                            // The display may have disappeared since the viewer saw the inventory.
+                            let Some(display) = self.displays.get(select.display_id) else { continue; };
+                            let is_virtual = display.is_virtual;
+                            concurrent.clear();
+                            #[cfg(feature = "workspace")]
+                            if let Some(workspace) = &self.workspace {
+                                if workspace.active() || workspace.selecting() {
+                                    self.leave_workspace(&mut capture, Some(select.display_id)).await?;
+                                } else {
+                                    self.start_workspace_display(select.display_id, capture.as_ref());
+                                }
+                                continue;
+                            }
+                            match self.select_display(select.display_id, &mut outputs, &congestion).await {
+                                Ok(next) => capture = Some(next),
+                                Err(Error::Capture(error)) if portable || is_virtual => {
+                                    tracing::info!(%error, "display capture unavailable; retrying");
+                                    capture = None;
+                                    retry_display = Some(select.display_id);
+                                }
+                                Err(error) => self.desktop_error(error, &mut capture, &mut outputs).await?,
+                            }
+                        }
+                        Some(Payload::SubscribeDisplays(request)) if multi_display => {
+                            if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
+                            if matching || self.matched_display.is_some() { continue; }
+                            if !super::media::valid_display_subscription(&request.display_ids)
+                                || self.session.ready().expect("authenticated").recording_required && request.display_ids.len() > 1 {
+                                return Err(Error::Protocol("invalid display subscription"));
+                            }
+                            if !desktop_ready || desktop_paused {
+                                for id in request.display_ids {
+                                    self.display_failure(id, wire::DisplayStreamStatus::Unavailable).await?;
+                                }
+                                continue;
+                            }
+                            #[cfg(feature = "workspace")]
+                            if self.workspace.is_some() {
+                                self.leave_workspace(&mut capture, None).await?;
+                            }
+                            if capture.take().is_some() { self.resources.capturer.stop()?; }
+                            retry_display = None;
+                            self.subscribe_displays(&request.display_ids, &mut concurrent, &mut outputs, &congestion.sample()).await?;
+                        }
+                        Some(Payload::AddVirtualDisplay(request)) if self.virtual_display_negotiated() => {
+                            if request.request_id == 0 { return Err(Error::Protocol("invalid virtual display request ID")); }
+                            self.add_virtual_display(request, &grants).await?;
+                        }
+                        Some(Payload::RemoveVirtualDisplay(request)) if self.virtual_display_negotiated() => {
+                            if request.request_id == 0 || request.display_id == 0 { return Err(Error::Protocol("invalid virtual display removal")); }
+                            if self.collaboration().peer().shared_action().is_err() {
+                                self.send_virtual_display_result(request.request_id, Err(self.control_required_status())).await?;
+                                continue;
+                            }
+                            let removed = self.remove_virtual_display(request.display_id, &mut capture, &mut concurrent, &mut outputs);
+                            if removed {
+                                self.collaboration().peer().announce(wire::SharedAction::VirtualDisplay);
+                                sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                            }
+                            self.send_virtual_display_result(request.request_id, removed.then_some(request.display_id).ok_or(wire::VirtualDisplayStatus::NotFound)).await?;
+                        }
+                        Some(Payload::MatchWindowRequest(request)) => {
+                            self.receive_match_window_request(&request)?;
+                            if match_requests.len() >= 16 { return Err(Error::Protocol("too many pending window match requests")); }
+                            match_requests.push_back(request);
+                        }
+                        Some(Payload::SelectWindowsSession(request)) => self.select_windows_session(request, &grants).await?,
+                        Some(Payload::KeyframeRequest(request)) => {
+                            if let Some(active) = capture.iter_mut().chain(&mut concurrent).find(|capture| capture.id == request.display_id) {
+                                active.request_keyframe();
+                            }
+                        }
+                        Some(Payload::QualityRequest(request)) => {
+                            if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
+                            congestion.quality(&request)?;
+                            let sample = congestion.sample();
+                            if let Some(active) = &mut capture {
+                                active.set_rate(&sample);
+                            }
+                            displays::apply_display_rates(&mut concurrent, &sample);
+                        }
+                        Some(Payload::VideoFeedback(feedback)) => {
+                            if grants.contains(&Permission::View) && !agent_session {
+                                if let Some(preferred) = feedback.preferred_codec && supports_video_codec_switch {
+                                    if let Ok(preferred) = wire::Codec::try_from(preferred) {
+                                        if preferred == wire::Codec::Unspecified {
+                                            automatic_codec = true;
+                                            // Auto can need a second request to restore the default
+                                            // after a manual choice in the authenticated Hello.
+                                            automatic_followup = automatic_default.filter(|&codec| Some(codec) != initial_codec);
+                                        } else {
+                                            automatic_codec = automatic_followup.take() == Some(preferred);
+                                        }
+                                        self.prefer_video_codec(preferred, &mut capture, &mut concurrent, &congestion.sample()).await;
+                                    }
+                                    continue;
+                                }
+                                let area: u64 = concurrent.iter().map(Capture::area).sum();
+                                if let Some(active) = capture.iter_mut().chain(&mut concurrent).find(|capture| {
+                                    capture.id == feedback.display_id || !multi_display && !supports_video_codec_switch
+                                }) {
+                                    let target = displays::display_rate(&congestion.sample(), active.area(), area);
+                                    if let Some(rejected) = feedback.rejected_codec.and_then(|codec| wire::Codec::try_from(codec).ok()) {
+                                        self.fallback_video_codec(rejected, active, &target).await;
+                                    } else if active.id == feedback.display_id {
+                                        active.bitrate_hint = feedback.suggested_bitrate_bps;
+                                    }
+                                }
+                            }
+                        }
+                        _ => return Err(Error::Protocol("unexpected host control message")),
+                    }
+                }
+                accepted = self.session.accept_channel() => {
+                    let (kind, _sender, mut receiver) = match accepted { Ok(channel) => channel, Err(_) if self.session.end() != SessionEnd::Open => return Ok(()), Err(error) => return Err(error) };
+                    if kind == ChannelKind::Presence {
+                        while presence_tasks.try_join_next().is_some() {}
+                        if presence && presence_tasks.is_empty() {
+                            let peer = self.collaboration().peer();
+                            let commands = presence_tx.clone();
+                            presence_tasks.spawn(async move {
+                                if let Err(error) = collaboration::serve(peer, _sender, receiver, commands).await {
+                                    tracing::debug!(%error, "host presence channel stopped");
+                                }
+                            });
+                        }
+                        continue;
+                    }
+                    if kind != ChannelKind::Input && let Some(features) = &self.features {
+                        let _ = features.accept((kind, _sender, receiver));
+                        continue;
+                    }
+                    if kind != ChannelKind::Input
+                        && self.session.ready().expect("authenticated constructor").negotiated.channels.iter().any(|channel| *channel as u32 == kind as u32)
+                        && let Some(channels) = &self.feature_channels {
+                        let _ = channels.try_send((kind, _sender, receiver));
+                        continue;
+                    }
+                    if kind != ChannelKind::Input
+                        || !self.session.ready().expect("authenticated constructor").negotiated.channels.contains(&wire::ChannelKind::Input) {
+                        return Err(Error::Protocol("unexpected host feature channel"));
+                    }
+                    while self.input_readers.try_join_next().is_some() {}
+                    if self.input_readers.len() >= 16 { continue; }
+                    next_input += 1;
+                    let channel = next_input;
+                    let incoming = input_tx.clone();
+                    self.input_readers.spawn(async move {
+                        let _keepalive = _sender;
+                        loop {
+                            let message = receiver.recv().await;
+                            if matches!(message,Err(Error::EmptyChannel)) { let _ = _keepalive.finish().await; return; }
+                            let failed = message.is_err();
+                            if incoming.send((channel,message)).await.is_err() || failed { return; }
+                        }
+                    });
+                }
+                Some((command, reply)) = presence_rx.recv(), if presence => {
+                    let _ = reply.send(self.collaboration().command(command));
+                }
+                Some((channel,input)) = async {
+                    if queued_input.is_some() {
+                        if let Some(mut running) = agent_running { let _ = running.changed().await; }
+                        queued_input.take()
+                    } else {
+                        input_rx.recv().await
+                    }
+                } => {
+                    if input.is_ok() {
+                        match active_input {Some(active) if active != channel => return Err(Error::Protocol("multiple input streams")),None => active_input=Some(channel),_=>{}}
+                    }
+                    match input {
+                        Ok(input) if input.payload.is_none() && self.session.migration_status().is_some() => {
+                            sender.send_wait(message(Payload::Pong(wire::Pong { timestamp_us: super::INPUT_BARRIER }))).await?;
+                        }
+                        Ok(wire::SessionMessage { payload: Some(Payload::WindowsSessionEpoch(value)) }) if self.windows_input_epoch().is_some() => {
+                            input_epoch = value.epoch;
+                        }
+                        Ok(wire::SessionMessage { payload: Some(Payload::SetInputMethodMode(mode)) }) => {
+                            if input_granted { input_method.set_mode(mode); }
+                        }
+                        Ok(wire::SessionMessage { payload: Some(Payload::SwitchInputSource(_)) }) => {
+                            if input_granted && !suspended && self.collaboration().peer().can_inject() { input_method.switch().await; }
+                        }
+                        Ok(_) if matching || !desktop_ready || self.windows_input_epoch().is_some_and(|epoch| epoch != input_epoch) => {}
+                        Ok(_) if self.features.as_ref().is_some_and(|features| features.input_suspended()) => {}
+                        Ok(input) if input_granted => {
+                            if is_takeover_press(&input) && self.collaboration().agent_wait().is_some() {
+                                queued_input = Some((channel, Ok(input)));
+                                continue;
+                            }
+                            let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut()) else { continue; };
+                            input_monitor.injected(result.is_ok());
+                            match result {
+                                Err(error @ Error::Protocol(_)) => return Err(error),
+                                Err(error) => tracing::warn!(%error, "input event dropped"),
+                                Ok(()) => {},
+                            }
+                            self.report_input(&mut input_monitor, &mut reported_input, true).await?;
+                        },
+                        Ok(_) => {
+                            let _ = self.session.events.send(SessionEvent::InputRejected);
+                        },
+                        Err(_) if self.session.end() != SessionEnd::Open => return Ok(()),
+                        Err(error) => return Err(error),
+                    }
+                }
+                command = self.commands.recv(), if commands_open => {
+                    match command {
+                        Some(HostCommand::IdleTimeout(minutes)) => self.idle_timeout_minutes = minutes,
+                        Some(HostCommand::RemoveVirtualDisplay(id)) => {
+                            if self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs) {
+                                sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                            }
+                        }
+                        Some(HostCommand::EndMatchWindow) => {
+                            end_match_requested = true;
+                        }
+                        #[cfg(feature = "workspace")]
+                        Some(HostCommand::Workspace(call)) => {
+                            if matches!(call.action, wire::workspace_request::Action::SelectWindow(_))
+                                && (matching || self.matched_display.is_some()) {
+                                if workspace_after_match.is_some() {
+                                    let _ = call.reply.send(wire::WorkspaceStatus::Busy.into());
+                                } else {
+                                    workspace_after_match = Some(call);
+                                }
+                                continue;
+                            }
+                            self.workspace_call(call, &grants, &mut capture).await?;
+                            if self.workspace.as_ref().is_some_and(|workspace| workspace.active() || workspace.selecting()) {
+                                concurrent.clear();
+                            }
+                        }
+                        #[cfg(feature = "recording")]
+                        Some(HostCommand::Recording(file)) => {
+                            self.recording.finish()?;
+                            if let Some(file) = file {
+                                self.recording.set_initial(*file);
+                                if let Some(active) = capture.as_mut().or(concurrent.first_mut()) { active.request_keyframe(); }
+                            }
+                        }
+                        Some(HostCommand::Close(reason)) => { self.session.close(reason).await?; return Ok(()); }
+                        Some(HostCommand::Permissions(updated)) => {
+                            if updated.iter().any(|value| !ceiling.contains(value)) { return Err(Error::PermissionDenied); }
+                            if updated.iter().any(|p| matches!(p, Permission::View | Permission::Input | Permission::Annotation))
+                                && let Some(factory) = self.deferred_resources.take() {
+                                let resources = factory()?;
+                                self.resources.capturer = resources.capturer;
+                                self.resources.cursor = resources.cursor;
+                                *self.resources.input.borrow_mut() = resources.input;
+                                self.resources.encoders = resources.encoders;
+                                self.resources.rebuild_input = resources.rebuild_input;
+                                self.displays = DisplayMap::new(self.resources.capturer.displays()?)?;
+                                self.refresh_collaboration_displays();
+                                if let Some(features) = &self.features { features.annotation_displays(&self.displays); }
+                            }
+                            if let Some(features) = &self.features { features.annotation_permission(&updated); }
+                            if desktop_ready && updated.contains(&Permission::Input) && !grants.contains(&Permission::Input) {
+                                *self.resources.input.borrow_mut() = (self.resources.rebuild_input)(self.displays.input_geometries())?;
+                            }
+                            if desktop_ready && grants.contains(&Permission::Input) && !updated.contains(&Permission::Input) {
+                                self.resources.input.borrow_mut().release_all()?;
+                                if let Some(feedback) = &mut cursor_feedback { feedback.refresh(); }
+                            }
+                            if grants.contains(&Permission::View) != updated.contains(&Permission::View)
+                                && let Some(feedback) = &mut cursor_feedback {
+                                *feedback = CursorFeedback::default();
+                                shape_id = None;
+                            }
+                            #[cfg(feature = "workspace")]
+                            self.workspace_grants_changed(&grants, &updated, &mut capture).await?;
+                            let next_status = self.virtual_display_status(&updated);
+                            let next_match_status = self.match_window_availability(&updated);
+                            if next_match_status != wire::VirtualDisplayStatus::Success {
+                                self.end_match_window(next_match_status);
+                            }
+                            let removed = if let Some(id) = self.remote_display.as_ref().map(|display| display.id)
+                                && next_status != wire::VirtualDisplayStatus::Success {
+                                self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs)
+                            } else { false };
+                            if desktop_ready && !agent_session && (removed || has_display_access(&updated) && (!has_display_access(&grants) || next_status != virtual_status || next_match_status != match_status)) {
+                                sender.send(message(Payload::DisplayList(self.display_list(&updated)))).await?;
+                            }
+                            virtual_status = next_status;
+                            match_status = next_match_status;
+                            if desktop_ready && !updated.contains(&Permission::View) {
+                                #[cfg(feature = "workspace")]
+                                let owner_capture = self.workspace.as_ref().is_none_or(workspace::HostWorkspace::uses_session_capture);
+                                #[cfg(not(feature = "workspace"))]
+                                let owner_capture = true;
+                                if owner_capture { self.resources.capturer.stop()?; }
+                                capture = None;
+                                concurrent.clear();
+                            }
+                            self.collaboration().permissions(updated.contains(&Permission::View), updated.contains(&Permission::Input));
+                            self.collaboration().chat_permission(updated.contains(&Permission::Chat));
+                            grants = updated;
+                            self.session.update_permissions(grants.clone());
+                            sender.send_wait(message(Payload::Permissions(wire::Permissions { granted_permissions: grants.iter().map(|value| *value as i32).collect() }))).await?;
+                            let _ = self.session.events.send(SessionEvent::Permissions(self.session.permissions()));
+                        }
+                        None => commands_open = false,
+                    }
+                }
+                (display_id, event) = displays::next_video(&mut capture, &mut concurrent, &outputs, next_frame, &self.session.timings().encode, capture_frames) => {
+                    let index = concurrent.iter().position(|active| active.id == display_id);
+                    if matches!(event, VideoEvent::Captured(None)) {
+                        if matching {
+                            capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").ended = true;
+                            continue;
+                        }
+                        if self.matched_display.is_some() {
+                            self.end_match_window(wire::VirtualDisplayStatus::CreationFailed);
+                            continue;
+                        }
+                        let is_virtual = self.displays.get(display_id).is_some_and(|display| display.is_virtual);
+                        if let Some(index) = index {
+                            if is_virtual || concurrent[index].shared.as_ref().is_some_and(|stream| stream.retired()) {
+                                // A resize or removal can end capture before the layout is refreshed.
+                                concurrent[index].ended = true;
+                            } else {
+                                concurrent.remove(index);
+                                self.display_failure(display_id, wire::DisplayStreamStatus::CaptureFailed).await?;
+                            }
+                            continue;
+                        }
+                        #[cfg(feature = "workspace")]
+                        if self.workspace.as_ref().is_some_and(|workspace| workspace.active()) {
+                            self.workspace_capture_ended(&mut capture, grants.contains(&Permission::Input)).await?;
+                            continue;
+                        }
+                        if self.windows_sessions.is_some() {
+                            self.windows_capture_failed(&mut capture, &mut outputs).await?;
+                            continue;
+                        }
+                        if portable || is_virtual || capture.as_ref().is_some_and(|active| active.shared.is_some()) {
+                            retry_display = capture.take().map(|active| active.id);
+                            if is_virtual && let Err(error) = self.resources.capturer.stop() {
+                                tracing::debug!(%error, display_id, "could not stop ended virtual display capture");
+                            }
+                            tracing::info!(display_id, "display capture ended; retrying");
+                            continue;
+                        }
+                        return Err(Error::Protocol("capture stream ended"));
+                    }
+                    let (encoded, rate_error) = match event {
+                        VideoEvent::Captured(None) => unreachable!("handled capture end"),
+                        VideoEvent::Captured(Some(frame)) => {
+                            #[cfg(feature = "workspace")]
+                            if index.is_none() {
+                                self.workspace_frame(&frame).await?;
+                            }
+                            let total_area = concurrent.iter().map(Capture::area).sum();
+                            let active = match index {
+                                Some(index) => {
+                                    next_frame = index + 1;
+                                    &mut concurrent[index]
+                                }
+                                None => capture.as_mut().expect("active capture branch"),
+                            };
+                            if matching && (frame.width, frame.height) != active.dimensions {
+                                // Wait for the new layout before changing the advertised video geometry.
+                                continue;
+                            }
+                            if retain_capture || active.shared.is_some() { active.last_frame = Some(frame.clone()); }
+                            let output = &outputs[&display_id];
+                            let pts = frame.timestamp.saturating_duration_since(started).as_micros().min(i64::MAX as u128) as i64;
+                            let target = displays::display_rate(&congestion.sample(), active.area(), total_area);
+                            if active.last_pts >= 0 && pts - active.last_pts < i64::from(1_000_000 / target.fps)
+                                && !active.need_keyframe { continue; }
+                            if output.sender.queue_depth() >= 3 || (active.need_keyframe && output.sender.queue_depth() > 1) {
+                                congestion.dropped(); active.need_keyframe = true; continue;
+                            }
+                            let pts = pts.max(active.last_pts + 1).max(output.last_pts + 1);
+                            let queued = self.encode_display_frame(active, frame, &target, pts, video_generation).await;
+                            (queued.map(|()| None), false)
+                        }
+                        VideoEvent::Encoded(result) => (result.map(Some), false),
+                        VideoEvent::Rate(result) => (result.map(|()| None).map_err(Error::from), true),
+                    };
+                    let encoded = match encoded {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(error) if matching && !rate_error => {
+                            tracing::debug!(%error, display_id, "capture changed during window matching");
+                            capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").ended = true;
+                            continue;
+                        }
+                        Err(error) if self.matched_display.is_some() && !rate_error => {
+                            tracing::warn!(%error, display_id, "could not encode matched display");
+                            self.end_match_window(wire::VirtualDisplayStatus::CreationFailed);
+                            continue;
+                        }
+                        Err(error) if index.is_some() => {
+                            tracing::warn!(%error, display_id, "could not encode display frame");
+                            concurrent.remove(index.expect("active concurrent capture"));
+                            let status = if matches!(error, Error::Capture(_)) {
+                                wire::DisplayStreamStatus::CaptureFailed
+                            } else {
+                                wire::DisplayStreamStatus::EncodeFailed
+                            };
+                            self.display_failure(display_id, status).await?;
+                            continue;
+                        }
+                        Err(error) => {
+                            self.desktop_error(error, &mut capture, &mut outputs).await?;
+                            continue;
+                        }
+                    };
+                    let active = match index {
+                        Some(index) => &mut concurrent[index],
+                        None => capture.as_mut().expect("active capture branch"),
+                    };
+                    active.last_pts = encoded.pts;
+                    if desktop_paused || migration.as_ref().is_some_and(|status| {
+                        let status = status.borrow();
+                        status.generation != encoded.generation || !status.connected
+                    }) {
+                        active.request_keyframe();
+                        continue;
+                    }
+                    let output = outputs.get_mut(&display_id).expect("active video output");
+                    let (width, height) = active.dimensions;
+                    #[cfg(feature = "recording")]
+                    let record = index.is_none_or(|index| index == 0);
+                    for packet in encoded.packets {
+                        if active.need_keyframe && !packet.keyframe { congestion.dropped(); continue; }
+                        let keyframe = packet.keyframe;
+                        let pts = packet.pts;
+                        let video = wire::VideoFrame { display_id: active.id,
+                            codec: active.codec as i32,
+                            keyframe, pts_us: pts as u64, width, height, data: packet.data,
+                            workspace_input_id: active.workspace_input_id };
+                        #[cfg(feature = "recording")]
+                        if record { self.recording.video(&video, encoded.timestamp)?; }
+                        match output.sender.try_send(message(Payload::VideoFrame(video))) {
+                            Ok(()) => {
+                                output.last_pts = pts;
+                                if keyframe { active.need_keyframe = false; }
+                            }
+                            Err(Error::QueueFull) => { congestion.dropped(); active.need_keyframe = true; }
+                            Err(Error::Closed) if migration.as_ref().is_some_and(|status| status.borrow().generation != video_generation) => {},
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
+                _ = tick.tick() => {
+                    let now = Instant::now();
+                    tick_gap_max = tick_gap_max.max(now.duration_since(last_tick));
+                    last_tick = now;
+                    #[cfg(feature = "recording")]
+                    self.recording.checkpoint()?;
+                    self.report_input(&mut input_monitor, &mut reported_input, desktop_ready && grants.contains(&Permission::Input) && !agent_session).await?;
+                    let queue = capture.iter().chain(&concurrent)
+                        .map(|active| outputs[&active.id].sender.queue_depth()).max().unwrap_or(0);
+                    let encode_time = capture.iter().chain(&concurrent)
+                        .map(|active| active.encoder.sustained_time(now)).max().unwrap_or_default();
+                    let frame_interval = Duration::from_secs(1) / congestion.sample.fps;
+                    let sample = congestion.observe_sample(
+                        queue, take_rtt(rtt, video_generation), self.session.metrics().estimated_bandwidth,
+                        self.session.quic_path_stats(), encode_time,
+                    );
+                    if automatic_codec && capture_frames && encode_time > frame_interval {
+                        let area = concurrent.iter().map(Capture::area).sum();
+                        for active in capture.iter_mut().chain(&mut concurrent).filter(|active| {
+                            !active.tried_overload_switch && active.encoder.sustained_time(now) > frame_interval
+                        }) {
+                            let target = displays::display_rate(&sample, active.area(), area);
+                            self.switch_overloaded_encoder(active, &target).await;
+                        }
+                    }
+                    if let Some(active) = &mut capture {
+                        active.set_rate(&sample);
+                    }
+                    displays::apply_display_rates(&mut concurrent, &sample);
+                    if last_diagnostics.elapsed() >= DIAGNOSTICS_INTERVAL {
+                        let pending_encode = capture.iter().chain(&concurrent)
+                            .map(|active| active.encoder.pending_encode_time(now)).max().unwrap_or_default();
+                        self.log_diagnostics(&sample, last_diagnostics.elapsed(), std::mem::take(&mut tick_gap_max), pending_encode);
+                        last_diagnostics = Instant::now();
+                    }
+                    self.stats.send_replace(sample.clone());
+                    let _ = self.session.events.send(SessionEvent::Congestion(sample));
+                }
+                _ = cursor_tick.tick(), if desktop_ready && !desktop_paused && !matching && grants.contains(&Permission::View) && !agent_session => {
+                    if self.elevation_preparing() { continue; }
+                    let caps = &self.session.ready().expect("authenticated constructor").negotiated;
+                    let cursor_channel = caps.channels.contains(&wire::ChannelKind::Cursor);
+                    if !cursor_channel && !collaboration::negotiated(caps) { continue; }
+                    let state = match self.resources.cursor.poll() {
+                        Ok(state) => state,
+                        Err(_) if !cursor_channel => continue,
+                        Err(_) if self.windows_sessions.is_some() => continue,
+                        Err(error) if portable => {
+                            if !cursor_unavailable {
+                                tracing::info!(%error, "portable cursor temporarily unavailable");
+                                cursor_unavailable = true;
+                            }
+                            continue;
+                        },
+                        Err(error) => return Err(error.into()),
+                    };
+                    cursor_unavailable = false;
+                    let position = state.display_id.as_deref().and_then(|id| {
+                        let id = self.displays.id(id)?;
+                        let display = self.displays.get(id)?;
+                        let point = if cfg!(target_os = "macos") { display.point_to_local_pixel(state.position_points) }
+                            else { kd_capture::Point { x: state.position_pixels.x.saturating_sub(display.position_pixels.x),
+                                y: state.position_pixels.y.saturating_sub(display.position_pixels.y) } };
+                        (display.width > point.x as u32 && display.height > point.y as u32).then_some((id, point))
+                    });
+                    if position.is_some() || state.display_id.is_none() {
+                        self.collaboration().desktop_pointer(position.and_then(|(id, point)| {
+                            Location::from_mouse(&self.displays, &wire::MouseMove { display_id: id, x: point.x, y: point.y })
+                        }));
+                    }
+                    if !cursor_channel { continue; }
+                    if cursor.is_none() { cursor = Some(self.session.open_channel(ChannelKind::Cursor).await?); }
+                    let cursor_sender = &cursor.as_ref().expect("cursor channel").0;
+                    if capture.as_ref().is_some_and(|active| active.workspace_input_id != 0) {
+                        if cursor_visible { cursor_sender.send(message(Payload::CursorHidden(wire::CursorHidden {}))).await?; }
+                        cursor_visible = false;
+                        if let Some(feedback) = &mut cursor_feedback { feedback.leave_desktop(); }
+                        continue;
+                    }
+                    if shape_id != Some(state.shape.id) {
+                        let shape = &state.shape;
+                        let count = u64::from(shape.width) * u64::from(shape.height);
+                        if shape.width == 0 || shape.height == 0 || shape.width > 1024 || shape.height > 1024
+                            || shape.rgba.len() as u64 != count * 4 || shape.hotspot.x < 0 || shape.hotspot.y < 0
+                            || shape.hotspot.x as u32 >= shape.width || shape.hotspot.y as u32 >= shape.height
+                            || state.shape.xor_mask.as_ref().is_some_and(|mask| mask.len() as u64 != count) {
+                            return Err(Error::Protocol("invalid cursor shape"));
+                        }
+                        cursor_sender.send(message(Payload::CursorShape(wire::CursorShape { id: shape.id,
+                            hotspot_x: shape.hotspot.x as u32, hotspot_y: shape.hotspot.y as u32, width: shape.width, height: shape.height,
+                            rgba: shape.rgba.to_vec(), xor_mask: shape.xor_mask.as_ref().map_or_else(Vec::new, |mask| mask.to_vec()) }))).await?;
+                        shape_id = Some(shape.id);
+                    }
+                    if !state.visible {
+                        if cursor_visible { cursor_sender.send(message(Payload::CursorHidden(wire::CursorHidden {}))).await?; }
+                        cursor_visible = false;
+                        if let Some(feedback) = &mut cursor_feedback { feedback.hide(); }
+                        continue;
+                    }
+                    if let Some((id, point)) = position {
+                            if let Some(feedback) = &mut cursor_feedback {
+                                feedback.observe(id, point, tokio::time::Instant::now());
+                                if let Some(position) = feedback.pending {
+                                    match cursor_sender.try_send(message(Payload::CursorPosition(position))) {
+                                        Ok(()) => {
+                                            feedback.delivered();
+                                            cursor_visible = true;
+                                        }
+                                        Err(Error::QueueFull) => {}
+                                        Err(error) => return Err(error),
+                                    }
+                                }
+                            } else {
+                                let position = message(Payload::CursorPosition(wire::CursorPosition { display_id: id, x: point.x, y: point.y, external_move: false }));
+                                let _ = tokio::time::timeout(Duration::from_millis(16), self.session.send_datagram(&position)).await;
+                                cursor_visible = true;
+                            }
+                    }
+                }
+                _ = layout_tick.tick(), if desktop_ready && !desktop_paused && !matching && !agent_session => {
+                    if self.elevation_preparing() { continue; }
+                    let next_match_status = self.match_window_availability(&grants);
+                    if self.matched_display.is_some() && next_match_status != wire::VirtualDisplayStatus::Success {
+                        self.end_match_window(next_match_status);
+                        continue;
+                    }
+                    let next_status = self.virtual_display_status(&grants);
+                    let mut removed = false;
+                    if let Some(id) = self.remote_display.as_ref().map(|display| display.id)
+                        && next_status != wire::VirtualDisplayStatus::Success {
+                        removed = self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs);
+                    }
+                    let changed = match self.refresh_display_inventory() {
+                        Ok(changed) => changed,
+                        Err(error) if self.matched_display.is_some() => {
+                            tracing::warn!(%error, "matched display layout unavailable");
+                            self.end_match_window(wire::VirtualDisplayStatus::CreationFailed);
+                            continue;
+                        }
+                        Err(error) if portable => {
+                            tracing::debug!(%error, "portable display layout unavailable");
+                            continue;
+                        }
+                        Err(error) => {
+                            self.desktop_error(error, &mut capture, &mut outputs).await?;
+                            continue;
+                        }
+                    };
+                    if let Some(id) = self.remote_display.as_ref().map(|display| display.id)
+                        && self.displays.get(id).is_none() {
+                        self.destroy_virtual_display();
+                    }
+                    if changed && let Some(feedback) = &mut cursor_feedback {
+                        *feedback = CursorFeedback::default();
+                    }
+                    if (changed || removed || next_status != virtual_status || next_match_status != match_status) && has_display_access(&grants) {
+                        sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                    }
+                    virtual_status = next_status;
+                    match_status = next_match_status;
+                    if self.matched_display.is_some() { continue; }
+                    if changed {
+                        if capture.as_ref().is_some_and(|active| {
+                            outputs[&active.id].is_virtual && self.displays.get(active.id).is_none()
+                        }) {
+                            capture = None;
+                            if let Err(error) = self.resources.capturer.stop() {
+                                tracing::debug!(%error, "could not stop removed virtual display capture");
+                            }
+                        }
+                        outputs.retain(|id, output| *id >= 1 << 40
+                            || (!multi_display && !output.is_virtual) || self.displays.get(*id).is_some());
+                        if multi_display {
+                            self.display_codecs.retain(|id, _| *id >= 1 << 40 || self.displays.get(*id).is_some());
+                        }
+                    }
+                    if !concurrent.is_empty() {
+                        let requested: Vec<_> = concurrent.iter().filter(|capture| self.displays.get(capture.id).is_some())
+                            .map(|capture| capture.id).collect();
+                        if changed || requested.len() != concurrent.len() || concurrent.iter().any(|active| active.ended) {
+                            self.subscribe_displays(&requested, &mut concurrent, &mut outputs, &congestion.sample()).await?;
+                        }
+                        if retry_display.is_none() { continue; }
+                    }
+                    if changed {
+                        #[cfg(feature = "workspace")]
+                        if let Some(workspace) = &self.workspace {
+                            if grants.contains(&Permission::View)
+                                && !workspace.active() && let Some(id) = workspace.preceding_display() {
+                                capture = None;
+                                self.start_workspace_display(id, None);
+                            }
+                            continue;
+                        }
+                        let selected = capture.as_ref().map(|active| active.id);
+                        let is_virtual = selected.is_some_and(|id| outputs[&id].is_virtual);
+                        if let Err(error) = self.resources.capturer.stop() {
+                            if is_virtual {
+                                tracing::debug!(%error, "could not stop virtual display capture during a layout change");
+                            } else {
+                                self.desktop_error(error.into(), &mut capture, &mut outputs).await?;
+                                continue;
+                            }
+                        }
+                        capture = None;
+                        if grants.contains(&Permission::View)
+                            && let Some(id) = selected && self.displays.get(id).is_some()
+                        {
+                            match self.select_display(id, &mut outputs, &congestion).await {
+                                Ok(next) => capture = Some(next),
+                                Err(Error::Capture(error)) if is_virtual => {
+                                    tracing::debug!(%error, display_id = id, "waiting for virtual display capture");
+                                    retry_display = Some(id);
+                                }
+                                Err(error) => self.desktop_error(error, &mut capture, &mut outputs).await?,
+                            }
+                        }
+                    }
+                    if let Some(id) = retry_display.take().filter(|id| grants.contains(&Permission::View) && self.displays.get(*id).is_some()) {
+                        concurrent.clear();
+                        #[cfg(feature = "workspace")]
+                        if let Some(workspace) = &self.workspace
+                            && (workspace.active() || workspace.selecting())
+                        {
+                            self.leave_workspace(&mut capture, Some(id)).await?;
+                            continue;
+                        }
+                        match self.select_display(id, &mut outputs, &congestion).await {
+                            Ok(next) => {
+                                capture = Some(next);
+                                tracing::info!(display_id = id, "display capture resumed");
+                            }
+                            Err(Error::Capture(error)) => {
+                                tracing::debug!(%error, display_id = id, "waiting for display capture");
+                                retry_display = Some(id);
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
+                _ = ended.changed() => return Ok(()),
+            }
+        }
+    }
+
+    fn log_diagnostics(
+        &self,
+        sample: &CongestionSample,
+        elapsed: Duration,
+        tick_gap_max: Duration,
+        pending_encode: Duration,
+    ) {
+        let diagnostics = self.session.take_diagnostics();
+        let quic = diagnostics.quic;
+        tracing::info!(
+            peer = %self.session.info().peer.id,
+            local_addr = ?diagnostics.local_addr,
+            peer_addr = ?diagnostics.peer_addr,
+            path_generation = diagnostics.path_generation,
+            interval_ms = elapsed.as_millis(),
+            tick_gap_max_ms = tick_gap_max.as_secs_f64() * 1000.0,
+            rtt_ms = sample.rtt.as_secs_f64() * 1000.0,
+            heartbeat_max_ms = diagnostics.heartbeat_max.as_secs_f64() * 1000.0,
+            quic_rtt_ms = quic.map(|path| path.rtt.as_secs_f64() * 1000.0),
+            quic_cwnd_bytes = quic.map(|path| path.cwnd),
+            quic_lost_packets = quic.map(|path| path.lost_packets),
+            quic_congestion_events = quic.map(|path| path.congestion_events),
+            quic_mtu = quic.map(|path| path.mtu),
+            video_write_max_ms = diagnostics.video_write_max.as_secs_f64() * 1000.0,
+            control_write_max_ms = diagnostics.control_write_max.as_secs_f64() * 1000.0,
+            encode_max_ms = diagnostics.encode_max.max(pending_encode).as_secs_f64() * 1000.0,
+            queue = sample.queue_depth,
+            fps = sample.fps,
+            bitrate_bps = sample.bitrate_bps,
+            "host session transport"
+        );
+    }
+
+    fn collaborative_input(
+        &self,
+        input: wire::SessionMessage,
+        mut cursor: Option<&mut CursorFeedback>,
+    ) -> Option<Result<()>> {
+        #[cfg(feature = "workspace")]
+        let input = match self.map_workspace_input(input)? {
+            workspace::WorkspaceInput::Normal(input) => input,
+            workspace::WorkspaceInput::VirtualPointer(x, y) => {
+                return match self.collaboration().input(CollaborationInput::Move(None)) {
+                    Ok(InputDecision::Drop) => None,
+                    Ok(InputDecision::Inject(_)) => Some(
+                        self.resources
+                            .input
+                            .borrow_mut()
+                            .mouse_move_workspace(x, y)
+                            .map_err(Into::into),
+                    ),
+                    Err(error) => Some(Err(error)),
+                };
+            }
+        };
+        let action = match &input.payload {
+            Some(Payload::MouseMove(mouse)) => {
+                CollaborationInput::Move(Location::from_mouse(&self.displays, mouse))
+            }
+            Some(Payload::MouseButton(_)) if is_takeover_press(&input) => {
+                CollaborationInput::Press { click: true }
+            }
+            _ if is_takeover_press(&input) => CollaborationInput::Press { click: false },
+            Some(Payload::InputRelease(_)) => CollaborationInput::ReleaseAll,
+            _ => CollaborationInput::Other,
+        };
+        match self.collaboration().input(action) {
+            Ok(InputDecision::Drop) => None,
+            Ok(InputDecision::Inject(position)) => Some((|| {
+                let mut injector = self.resources.input.borrow_mut();
+                if let Some(mouse) = position.and_then(|location| location.mouse(&self.displays)) {
+                    inject(
+                        &mut **injector,
+                        &self.displays,
+                        message(Payload::MouseMove(mouse)),
+                        cursor.as_deref_mut(),
+                    )?;
+                }
+                inject(&mut **injector, &self.displays, input, cursor)
+            })()),
+            Err(error) => Some(Err(error)),
+        }
+    }
+
+    fn elevation_preparing(&self) -> bool {
+        self.features
+            .as_ref()
+            .is_some_and(super::features::Features::elevation_preparing)
+    }
+}
+
+impl Drop for HostSession {
+    fn drop(&mut self) {
+        #[cfg(feature = "workspace")]
+        drop(self.workspace.take());
+        if let Err(error) = self.resources.input.borrow_mut().release_all() {
+            tracing::warn!(%error, "input cleanup failed");
+        }
+        if let Err(error) = self.resources.capturer.stop() {
+            tracing::warn!(%error, "capture cleanup failed");
+        }
+        self.drop_match_window();
+        self.destroy_virtual_display();
+        self.input_readers.abort_all();
+    }
+}
+
+fn is_takeover_press(input: &wire::SessionMessage) -> bool {
+    match &input.payload {
+        Some(Payload::MouseButton(event)) => {
+            event.state == KeyState::Down as i32
+                && event.button() != wire::MouseButtonKind::Unspecified
+        }
+        Some(Payload::KeyEvent(event)) => {
+            event.state == KeyState::Down as i32 && event.mode() != KeyMode::Unspecified
+        }
+        Some(Payload::MouseWheel(event)) => {
+            event.unit() != wire::WheelUnit::Unspecified
+                && event.delta_x.is_finite()
+                && event.delta_y.is_finite()
+                && event.delta_x.abs() <= 100_000.0
+                && event.delta_y.abs() <= 100_000.0
+                && (event.delta_x != 0.0 || event.delta_y != 0.0)
+        }
+        Some(Payload::TextInput(event)) => !event.text.is_empty() && event.text.len() <= 64 * 1024,
+        _ => false,
+    }
+}
+
+fn down(state: i32) -> Result<bool> {
+    match KeyState::try_from(state) {
+        Ok(KeyState::Down) => Ok(true),
+        Ok(KeyState::Up) => Ok(false),
+        _ => Err(Error::Protocol("invalid input state")),
+    }
+}
+
+fn inject(
+    injector: &mut dyn InputInjector,
+    displays: &DisplayMap,
+    message: wire::SessionMessage,
+    cursor: Option<&mut CursorFeedback>,
+) -> Result<()> {
+    match message.payload {
+        Some(Payload::InputRelease(release)) => {
+            injector.release_all()?;
+            if release.refresh_cursor
+                && let Some(cursor) = cursor
+            {
+                cursor.refresh();
+            }
+        }
+        None => {}
+        Some(Payload::MouseMove(event)) => {
+            // The display can change under a moving pointer; such moves are stale, not hostile.
+            let Some(display) = displays.get(event.display_id) else {
+                tracing::debug!(
+                    display_id = event.display_id,
+                    "pointer move for unknown display dropped"
+                );
+                return Ok(());
+            };
+            let x = event.x.clamp(0, display.width.saturating_sub(1) as i32);
+            let y = event.y.clamp(0, display.height.saturating_sub(1) as i32);
+            injector.mouse_move(event.display_id, f64::from(x), f64::from(y))?;
+            if let Some(cursor) = cursor {
+                cursor.injected(
+                    event.display_id,
+                    kd_capture::Point { x, y },
+                    tokio::time::Instant::now(),
+                );
+            }
+        }
+        Some(Payload::MouseButton(event)) => {
+            let button = match wire::MouseButtonKind::try_from(event.button) {
+                Ok(wire::MouseButtonKind::Left) => kd_input::MouseButton::Left,
+                Ok(wire::MouseButtonKind::Right) => kd_input::MouseButton::Right,
+                Ok(wire::MouseButtonKind::Middle) => kd_input::MouseButton::Middle,
+                Ok(wire::MouseButtonKind::Back) => kd_input::MouseButton::Back,
+                Ok(wire::MouseButtonKind::Forward) => kd_input::MouseButton::Forward,
+                _ => return Err(Error::Protocol("invalid pointer button")),
+            };
+            injector.mouse_button(button, down(event.state)?)?;
+        }
+        Some(Payload::MouseWheel(event)) => {
+            if !event.delta_x.is_finite()
+                || !event.delta_y.is_finite()
+                || event.delta_x.abs() > 100_000.0
+                || event.delta_y.abs() > 100_000.0
+            {
+                return Err(Error::Protocol("invalid wheel delta"));
+            }
+            let unit = match wire::WheelUnit::try_from(event.unit) {
+                Ok(wire::WheelUnit::Pixel) => kd_input::ScrollUnit::Pixel,
+                Ok(wire::WheelUnit::Line) => kd_input::ScrollUnit::Line,
+                _ => return Err(Error::Protocol("invalid wheel unit")),
+            };
+            let phase = match event.phase() {
+                wire::ScrollPhase::Began => Some(kd_input::ScrollPhase::Began),
+                wire::ScrollPhase::Changed => Some(kd_input::ScrollPhase::Changed),
+                wire::ScrollPhase::Ended => Some(kd_input::ScrollPhase::Ended),
+                wire::ScrollPhase::Cancelled => Some(kd_input::ScrollPhase::Cancelled),
+                wire::ScrollPhase::Unspecified => None,
+            };
+            let momentum = match event.momentum() {
+                wire::MomentumPhase::Began => Some(kd_input::MomentumPhase::Began),
+                wire::MomentumPhase::Continued => Some(kd_input::MomentumPhase::Continued),
+                wire::MomentumPhase::Ended => Some(kd_input::MomentumPhase::Ended),
+                wire::MomentumPhase::Unspecified => None,
+            };
+            if unit == kd_input::ScrollUnit::Pixel && (phase.is_some() || momentum.is_some()) {
+                injector.scroll(event.delta_x, -event.delta_y, phase, momentum)?;
+            } else {
+                injector.mouse_wheel(event.delta_x, -event.delta_y, unit)?;
+            }
+        }
+        Some(Payload::KeyEvent(event)) => {
+            if event.modifiers > 255 {
+                return Err(Error::Protocol("invalid modifier mask"));
+            }
+            match KeyMode::try_from(event.mode) {
+                Ok(KeyMode::Mapped) => {
+                    let hid = if event.usage_code <= u16::MAX as u32 {
+                        HidUsage::keyboard(event.usage_code as u16)
+                    } else {
+                        HidUsage(event.usage_code)
+                    };
+                    if kd_input::mapping::mapping_from_hid(hid).is_none() {
+                        // Keyboards have keys this platform cannot represent (for example Fn).
+                        tracing::debug!(usage = event.usage_code, "unmapped key dropped");
+                        return Ok(());
+                    }
+                    injector.key(hid, down(event.state)?)?;
+                }
+                Ok(KeyMode::Translated) => {
+                    let text = event
+                        .character
+                        .as_deref()
+                        .ok_or(Error::Protocol("translated key has no character"))?;
+                    let mut chars = text.chars();
+                    let ch = chars
+                        .next()
+                        .ok_or(Error::Protocol("empty translated key"))?;
+                    if chars.next().is_some() {
+                        return Err(Error::Protocol("translated key is not one scalar"));
+                    }
+                    injector.key_char(ch, down(event.state)?)?;
+                }
+                _ => return Err(Error::Protocol("invalid key mode")),
+            }
+        }
+        Some(Payload::TextInput(event)) => {
+            if event.text.len() > 64 * 1024 {
+                return Err(Error::Protocol("text input exceeds limit"));
+            }
+            injector.text(&event.text)?;
+        }
+        _ => return Err(Error::Protocol("unexpected input payload")),
+    }
+    Ok(())
+}
+
+fn has_display_access(grants: &[Permission]) -> bool {
+    grants.contains(&Permission::View) || grants.contains(&Permission::Annotation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quic_path() -> QuicPathStats {
+        QuicPathStats {
+            rtt: Duration::from_millis(8),
+            min_rtt: Duration::from_millis(5),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn delayed_pong_is_not_counted_again_each_tick() {
+        for quic in [None, Some(quic_path())] {
+            let mut controller = CongestionController::default();
+            controller.observe_sample(
+                0,
+                Some(Duration::from_millis(8)),
+                None,
+                quic,
+                Duration::ZERO,
+            );
+            let late = Duration::from_secs(4);
+            controller.observe_sample(0, Some(late), None, quic, Duration::ZERO);
+            for _ in 0..20 {
+                let sample = controller.observe_sample(1, None, None, quic, Duration::ZERO);
+                assert_eq!(sample.rtt, late);
+                assert_eq!((sample.fps, sample.bitrate_bps), (30, 4_000_000));
+            }
+        }
+    }
+
+    #[test]
+    fn clean_quic_with_repeated_app_stalls_keeps_its_video_targets() {
+        let mut controller = CongestionController::default();
+        let quic = Some(quic_path());
+        controller.observe_sample(
+            0,
+            Some(Duration::from_millis(8)),
+            None,
+            quic,
+            Duration::ZERO,
+        );
+        for _ in 0..12 {
+            let sample = controller.observe_sample(
+                1,
+                Some(Duration::from_secs(3)),
+                None,
+                quic,
+                Duration::ZERO,
+            );
+            assert_eq!((sample.fps, sample.bitrate_bps), (30, 4_000_000));
+        }
+    }
+
+    #[test]
+    fn sustained_quic_loss_reduces_bitrate_without_waiting_for_app_rtt() {
+        for (lost_packets, congestion_events) in [(3, 0), (0, 1)] {
+            let mut controller = CongestionController::default();
+            let step = |n: u64| {
+                Some(QuicPathStats {
+                    lost_packets: lost_packets * n,
+                    congestion_events: congestion_events * n,
+                    ..quic_path()
+                })
+            };
+            controller.observe_sample(0, None, None, step(0), Duration::ZERO);
+            let lone = controller.observe_sample(0, None, None, step(1), Duration::ZERO);
+            assert_eq!((lone.fps, lone.bitrate_bps), (30, 4_000_000));
+            let sample = controller.observe_sample(0, None, None, step(2), Duration::ZERO);
+            assert_eq!((sample.fps, sample.bitrate_bps), (30, 3_000_000));
+            let quic = step(2);
+            let quiet = controller.observe_sample(0, None, None, quic, Duration::ZERO);
+            assert_eq!(quiet.bitrate_bps, sample.bitrate_bps);
+            let recovered = controller.observe_sample(0, None, None, quic, Duration::ZERO);
+            assert_eq!(recovered.bitrate_bps, 3_750_000);
+        }
+    }
+
+    #[test]
+    fn sustained_encode_time_reduces_fps_and_bounds_recovery() {
+        let mut controller = CongestionController::default();
+        let slow = Duration::from_millis(45);
+        for _ in 0..5 {
+            let sample = controller.observe_sample(0, None, None, None, slow);
+            assert_eq!((sample.fps, sample.bitrate_bps), (22, 4_000_000));
+        }
+        for fps in [22, 27, 27, 30] {
+            let sample = controller.observe_sample(0, None, None, None, Duration::ZERO);
+            assert_eq!(sample.fps, fps);
+        }
+        let very_slow = Duration::from_secs(1);
+        assert_eq!(
+            controller
+                .observe_sample(0, None, None, None, very_slow)
+                .fps,
+            5
+        );
+
+        controller
+            .quality(&wire::QualityRequest {
+                target_fps: 24,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            controller
+                .observe_sample(0, None, None, None, very_slow)
+                .fps,
+            24
+        );
+    }
+
+    #[test]
+    fn target_log_reports_the_latest_change_at_most_once_per_five_seconds() {
+        let mut log = TargetChangeLog::default();
+        let now = Instant::now();
+        let change = |reason, fps| TargetChange {
+            reason,
+            sample: CongestionSample {
+                fps,
+                ..CongestionController::default().sample()
+            },
+        };
+        assert!(log.update(now, None).is_none());
+        let (first, merged) = log.update(now, Some(change("queue", 30))).unwrap();
+        assert_eq!((first.reason, first.sample.fps, merged), ("queue", 30, 0));
+        assert!(
+            log.update(now + Duration::from_secs(1), Some(change("rtt", 22)))
+                .is_none()
+        );
+        assert!(
+            log.update(
+                now + Duration::from_millis(4999),
+                Some(change("recovered", 27)),
+            )
+            .is_none()
+        );
+        let (latest, merged) = log.update(now + Duration::from_secs(5), None).unwrap();
+        assert_eq!(
+            (latest.reason, latest.sample.fps, merged),
+            ("recovered", 27, 2)
+        );
+        assert!(log.update(now + Duration::from_secs(6), None).is_none());
+        let (next, merged) = log
+            .update(now + Duration::from_secs(10), Some(change("recovered", 30)))
+            .unwrap();
+        assert_eq!((next.sample.fps, merged), (30, 0));
+    }
+}

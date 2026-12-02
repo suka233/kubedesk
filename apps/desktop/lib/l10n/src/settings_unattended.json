@@ -1,0 +1,141 @@
+{
+  "settingsUnattendedTitle": {
+    "en": "Unattended access",
+    "zh": "无人值守访问"
+  },
+  "settingsUnattendedIntro": {
+    "en": "Reach this computer even when nobody is sitting at it. All of these need to be in place.",
+    "zh": "人不在电脑旁，也能连上这台电脑。需要下面几项都满足。"
+  },
+  "settingsUnattendedReady": {
+    "en": "Ready: the fixed password connects directly, with nobody at the computer.",
+    "zh": "已就绪：固定密码可以直接连接，不需要有人在电脑旁。"
+  },
+  "settingsUnattendedMissing": {
+    "en": "{count} to go: {names}",
+    "zh": "还差 {count} 项：{names}",
+    "placeholders": {
+      "count": "int",
+      "names": "String"
+    }
+  },
+  "settingsUnattendedSeparator": {
+    "en": ", ",
+    "zh": "、"
+  },
+  "settingsUnattendedPillReady": {
+    "en": "Ready",
+    "zh": "已就绪"
+  },
+  "settingsUnattendedPillMissing": {
+    "en": "{count} to go",
+    "zh": "还差 {count} 项",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "settingsUnattendedOpen": {
+    "en": "Setup guide…",
+    "zh": "设置向导…"
+  },
+  "settingsUnattendedCheck": {
+    "en": "Check",
+    "zh": "查看"
+  },
+  "settingsUnattendedSetUp": {
+    "en": "Setup guide",
+    "zh": "设置向导"
+  },
+  "settingsUnattendedKindFixed": {
+    "en": "fixed password",
+    "zh": "固定密码"
+  },
+  "settingsUnattendedKindBackground": {
+    "en": "run in the background",
+    "zh": "后台运行"
+  },
+  "settingsUnattendedKindPermissions": {
+    "en": "system permissions",
+    "zh": "系统权限"
+  },
+  "settingsUnattendedKindApproval": {
+    "en": "accept mode",
+    "zh": "接受方式"
+  },
+  "settingsUnattendedFixedTitle": {
+    "en": "Fixed password",
+    "zh": "固定密码"
+  },
+  "settingsUnattendedFixedMet": {
+    "en": "Set.",
+    "zh": "已设置。"
+  },
+  "settingsUnattendedFixedMissing": {
+    "en": "Not set yet. A fixed password lets you connect without anyone at the computer.",
+    "zh": "还没有设置。固定密码让你不在电脑旁也能连上来。"
+  },
+  "settingsUnattendedFixedAction": {
+    "en": "Set password…",
+    "zh": "设置固定密码…"
+  },
+  "settingsUnattendedBackgroundMet": {
+    "en": "Running in the background; the computer can be reached with this window closed.",
+    "zh": "已在后台运行，关闭本窗口后仍可连接。"
+  },
+  "settingsUnattendedBackgroundMissing": {
+    "en": "Not turned on. Once this window is closed, the computer can’t be reached.",
+    "zh": "还没有开启，关闭本窗口后就连不上了。"
+  },
+  "settingsUnattendedBackgroundStopped": {
+    "en": "The service is installed but not running. Start it in the system’s service manager.",
+    "zh": "服务已安装但没有运行，请在系统的服务管理里启动它。"
+  },
+  "settingsUnattendedBackgroundAction": {
+    "en": "Turn on",
+    "zh": "开启"
+  },
+  "settingsUnattendedPermissionsTitle": {
+    "en": "System permissions",
+    "zh": "系统权限"
+  },
+  "settingsUnattendedPermissionsMet": {
+    "en": "Screen Recording and Accessibility are both allowed.",
+    "zh": "屏幕录制和辅助功能都已授权。"
+  },
+  "settingsUnattendedPermissionsMissing": {
+    "en": "Screen Recording or Accessibility is missing. Without them the screen can’t be seen or controlled.",
+    "zh": "还缺屏幕录制或辅助功能权限，不授权就看不到屏幕或无法操作。"
+  },
+  "settingsUnattendedPermissionsAction": {
+    "en": "Allow…",
+    "zh": "去授权…"
+  },
+  "settingsUnattendedApprovalTitle": {
+    "en": "How to accept connections",
+    "zh": "接受连接的方式"
+  },
+  "settingsUnattendedApprovalMet": {
+    "en": "Nobody has to be there to click Allow.",
+    "zh": "不需要有人在旁边点确认。"
+  },
+  "settingsUnattendedApprovalMissing": {
+    "en": "It is set to “Always ask me to confirm”, so nobody can get in while you are away.",
+    "zh": "现在是「每次都需要我确认」，没人在旁边就连不上。"
+  },
+  "settingsUnattendedApprovalManaged": {
+    "en": "Your administrator requires a confirmation every time. It can’t be changed here.",
+    "zh": "由管理员要求每次确认，无法在这里修改。"
+  },
+  "settingsUnattendedApprovalAction": {
+    "en": "Use recommended",
+    "zh": "改为推荐方式"
+  },
+  "settingsUnattendedSleepTitle": {
+    "en": "A sleeping computer can’t be reached",
+    "zh": "电脑睡眠后无法连接"
+  },
+  "settingsUnattendedSleepBody": {
+    "en": "In your system settings, turn automatic sleep off or set it much longer. The switch below keeps the computer awake while someone is connected to it.",
+    "zh": "请在系统设置里把自动睡眠调长或关闭。开启下面的「被控期间阻止休眠」，可以避免连接过程中电脑睡着。"
+  }
+}

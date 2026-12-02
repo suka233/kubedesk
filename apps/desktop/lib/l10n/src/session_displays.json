@@ -1,0 +1,131 @@
+{
+  "sessionDisplayOpenWindow": {
+    "en": "Open in new window",
+    "zh": "在新窗口中打开"
+  },
+  "sessionDisplayMore": {
+    "en": "More for this display",
+    "zh": "此显示器的更多操作"
+  },
+  "sessionDisplayTiled": {
+    "en": "All displays (tiled)",
+    "zh": "全部显示器（平铺）"
+  },
+  "sessionDisplayVirtualTag": {
+    "en": "Virtual",
+    "zh": "虚拟"
+  },
+  "sessionDisplayRemoveVirtual": {
+    "en": "Remove virtual display",
+    "zh": "移除虚拟显示器"
+  },
+  "sessionDisplayAddVirtual": {
+    "en": "Add virtual display",
+    "zh": "添加虚拟显示器"
+  },
+  "sessionDisplayAddingVirtual": {
+    "en": "Adding virtual display…",
+    "zh": "正在添加虚拟显示器…"
+  },
+  "sessionDisplayVirtualLocal": {
+    "en": "This screen's resolution, {width}×{height} (default)",
+    "zh": "本机分辨率 {width}×{height}（默认）",
+    "placeholders": {
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "sessionDisplayWindowTitle": {
+    "en": "{device} · {display}",
+    "zh": "{device} · {display}",
+    "desc": "Title of the window that shows one display of the other computer",
+    "placeholders": {
+      "device": "String",
+      "display": "String"
+    }
+  },
+  "sessionDisplayLimit": {
+    "en": "At most 4 displays can be shown at once. Close a display window or leave the tiled view first.",
+    "zh": "最多同时显示 4 块显示器。请先关闭一个显示器窗口，或退出平铺视图。"
+  },
+  "sessionDisplayActionFailed": {
+    "en": "The displays could not be changed. Try again.",
+    "zh": "显示器操作没有成功，请再试一次。"
+  },
+  "sessionDisplayTiledScaleHint": {
+    "en": "The tiled view always fits the window",
+    "zh": "平铺视图总是适应窗口大小"
+  },
+  "sessionDisplayGone": {
+    "en": "This display is no longer on the other computer.",
+    "zh": "对方电脑上已经没有这块显示器了。"
+  },
+  "sessionDisplayGoneClose": {
+    "en": "Close window",
+    "zh": "关闭窗口"
+  },
+  "sessionDisplayFailNotFound": {
+    "en": "This display could not be found",
+    "zh": "找不到这块显示器"
+  },
+  "sessionDisplayFailCapture": {
+    "en": "The other computer cannot capture this display",
+    "zh": "对方电脑无法采集这块显示器的画面"
+  },
+  "sessionDisplayFailEncode": {
+    "en": "The other computer cannot encode this display",
+    "zh": "对方电脑无法编码这块显示器的画面"
+  },
+  "sessionDisplayFailDecode": {
+    "en": "The picture of this display cannot be decoded here",
+    "zh": "这块显示器的画面无法解码"
+  },
+  "sessionDisplayFailTexture": {
+    "en": "The picture of this display cannot be shown",
+    "zh": "这块显示器的画面无法显示"
+  },
+  "sessionDisplayFailUnavailable": {
+    "en": "This display is not available right now",
+    "zh": "这块显示器暂时不可用"
+  },
+  "sessionVirtualErrDisabled": {
+    "en": "The other computer has not allowed virtual displays. On that computer, open Settings › Host security and turn on “Allow controllers to use virtual displays (experimental)”.",
+    "zh": "被控端没有允许使用虚拟显示器。请在被控端的「设置 › 被控端安全」里，打开「允许控制端使用虚拟显示器（实验性）」。"
+  },
+  "sessionVirtualErrUnsupported": {
+    "en": "The other computer cannot create virtual displays (it needs macOS 14 or later).",
+    "zh": "对方电脑不支持创建虚拟显示器（需要 macOS 14 或更高版本）。"
+  },
+  "sessionVirtualErrPermission": {
+    "en": "This connection is not allowed to control the other computer, so it cannot add a virtual display. Ask the person there to allow it.",
+    "zh": "这个连接没有操控对方电脑的权限，不能添加虚拟显示器。请让对方允许控制。"
+  },
+  "sessionVirtualErrSessionLimit": {
+    "en": "This connection already has a virtual display. Remove it before adding another.",
+    "zh": "这个连接已经有一块虚拟显示器了，请先移除它再添加。"
+  },
+  "sessionVirtualErrHostLimit": {
+    "en": "The other computer already has as many virtual displays as it allows (2). Remove one first.",
+    "zh": "对方电脑上的虚拟显示器已达上限（2 块），请先移除一块。"
+  },
+  "sessionVirtualErrSize": {
+    "en": "That resolution is out of range. Pick a smaller one.",
+    "zh": "这个分辨率超出了范围，请选一个小一点的。"
+  },
+  "sessionVirtualErrCreation": {
+    "en": "The other computer could not create the virtual display. Try again in a moment.",
+    "zh": "对方电脑创建虚拟显示器失败，请稍后再试。"
+  },
+  "sessionVirtualErrNotFound": {
+    "en": "That virtual display is gone, or it was not added by this connection.",
+    "zh": "这块虚拟显示器已经不存在，或者不是由当前连接添加的。"
+  },
+  "sessionVirtualErrOther": {
+    "en": "The virtual display could not be added or removed. Try again.",
+    "zh": "虚拟显示器操作没有成功，请再试一次。"
+  },
+  "sessionDisplayAddVirtualFailedTitle": {
+    "en": "Could not add a virtual display",
+    "zh": "无法添加虚拟显示器"
+  }
+}

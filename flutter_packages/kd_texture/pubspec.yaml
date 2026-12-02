@@ -1,0 +1,29 @@
+name: kd_texture
+description: Native engine textures for decoded desktop video.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.12.2
+  flutter: ">=3.44.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.usekube.kubedesk.texture
+        pluginClass: KdTexturePlugin
+      ios:
+        pluginClass: KdTexturePlugin
+      macos:
+        pluginClass: KdTexturePlugin
+      windows:
+        pluginClass: KdTexturePluginCApi

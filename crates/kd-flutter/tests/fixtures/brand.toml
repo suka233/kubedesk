@@ -1,0 +1,5 @@
+product_name = "KubeDesk Dev"
+application_id = "com.usekube.kubedesk.dev"
+default_server = "https://example.com"
+server_public_key = "WGZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY="
+update_channel_url = ""

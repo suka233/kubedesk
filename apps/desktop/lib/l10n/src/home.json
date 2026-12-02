@@ -1,0 +1,95 @@
+{
+  "homeThisDevice": {"en": "This device", "zh": "本机"},
+  "homeServerOnline": {"en": "Server connected", "zh": "服务器已连接"},
+  "homeServerConnecting": {"en": "Reconnecting…", "zh": "正在重新连接…"},
+  "homeServerOffline": {"en": "Not connected", "zh": "未连接服务器"},
+  "homeServerNotSet": {"en": "No server set", "zh": "未设置服务器"},
+  "homeServerError": {"en": "Can't reach the server", "zh": "连不上服务器"},
+  "homeServerSettings": {"en": "Server settings", "zh": "服务器设置"},
+  "homeYourId": {"en": "Your ID", "zh": "本机 ID"},
+  "homeIdCopy": {"en": "Copy ID", "zh": "复制 ID"},
+  "homeIdCopied": {"en": "ID copied", "zh": "ID 已复制"},
+  "homeIdMissing": {"en": "Not registered", "zh": "尚未注册"},
+  "homeIdMissingHint": {
+    "en": "Connect to a server to get an ID for this device.",
+    "zh": "连接服务器后，本机会获得一个 ID。"
+  },
+  "homeIdRegistering": {"en": "Registering…", "zh": "正在注册…"},
+  "homeOtpLabel": {"en": "One-time password", "zh": "一次性密码"},
+  "homeOtpHelp": {
+    "en": "Give it to the person who connects to this device. Refresh it to invalidate the old one.",
+    "zh": "把它告诉要连接本机的人。刷新后，旧密码立即失效。"
+  },
+  "homeOtpShow": {"en": "Show password", "zh": "显示密码"},
+  "homeOtpHide": {"en": "Hide password", "zh": "隐藏密码"},
+  "homeOtpRefresh": {"en": "Generate a new password", "zh": "生成新密码"},
+  "homeOtpCopy": {"en": "Copy password", "zh": "复制密码"},
+  "homeOtpCopied": {"en": "Password copied", "zh": "密码已复制"},
+  "homeFixedPassword": {"en": "Fixed password", "zh": "固定密码"},
+  "homeFixedPasswordSet": {"en": "Set", "zh": "已设置"},
+  "homeFixedPasswordNotSet": {"en": "Not set", "zh": "未设置"},
+  "homeFixedPasswordSetUp": {"en": "Set up", "zh": "设置"},
+  "homeFixedPasswordChange": {"en": "Change", "zh": "修改"},
+  "homeFingerprint": {"en": "Device fingerprint", "zh": "设备指纹"},
+  "homeFingerprintCopy": {"en": "Copy fingerprint", "zh": "复制指纹"},
+  "homePermissionTitle": {"en": "Permissions needed", "zh": "需要系统权限"},
+  "homePermissionBody": {
+    "en": "Allow screen recording and accessibility access so this computer can be viewed and controlled.",
+    "zh": "请授予「屏幕录制」和「辅助功能」权限，这台电脑才能被远程查看和控制。"
+  },
+  "homePermissionAction": {"en": "Grant permissions", "zh": "去授权"},
+  "homeConnectTitle": {"en": "Connect to a remote device", "zh": "连接到远程设备"},
+  "homeConnectSubtitle": {
+    "en": "Enter the ID shown on the other computer, or a name you saved it under.",
+    "zh": "输入对方设备上显示的 ID，或你保存过的名称。"
+  },
+  "homeConnectHint": {"en": "Remote ID or device name", "zh": "对方 ID 或设备名"},
+  "homeConnectButton": {"en": "Connect", "zh": "连接"},
+  "homeConnectClear": {"en": "Clear", "zh": "清除"},
+  "homeOptionsTitle": {"en": "Connection options", "zh": "连接选项"},
+  "homeOptionViewOnly": {"en": "View only", "zh": "仅查看"},
+  "homeOptionViewOnlyTip": {
+    "en": "Watch the screen without sending keyboard or mouse input.",
+    "zh": "只看屏幕，不发送键盘和鼠标操作。"
+  },
+  "homeOptionPath": {"en": "Route", "zh": "连接路径"},
+  "homePathAuto": {"en": "Auto", "zh": "自动"},
+  "homePathDirect": {"en": "Direct", "zh": "直连"},
+  "homePathRelay": {"en": "Relay", "zh": "中继"},
+  "homePathTip": {
+    "en": "Auto picks the best route and upgrades it when possible. Direct only tries a peer-to-peer link. Relay always goes through the server.",
+    "zh": "自动：选择最佳路径，并在可能时升级；直连：只尝试点对点连接；中继：始终经服务器转发。"
+  },
+  "homeEnterHint": {"en": "Press Enter to connect", "zh": "按 Enter 键连接"},
+  "homeRecentTitle": {"en": "Recent connections", "zh": "最近连接"},
+  "homeRecentEmptyTitle": {"en": "No recent connections", "zh": "还没有连接记录"},
+  "homeRecentEmptyBody": {
+    "en": "Devices you connect to will appear here.",
+    "zh": "你连接过的设备会显示在这里。"
+  },
+  "homeRecentConnect": {"en": "Connect", "zh": "连接"},
+  "homeRecentConnectViewOnly": {"en": "Connect (view only)", "zh": "连接（仅查看）"},
+  "homeRecentFill": {"en": "Use this ID", "zh": "填入 ID"},
+  "homeRecentRemove": {"en": "Remove from list", "zh": "从列表中移除"},
+  "homeRecentMore": {"en": "More actions", "zh": "更多操作"},
+  "homeRecentOnline": {"en": "Online", "zh": "在线"},
+  "homeRecentOffline": {"en": "Offline", "zh": "离线"},
+  "homeTimeNow": {"en": "Just now", "zh": "刚刚"},
+  "homeTimeMinutes": {
+    "en": "{count, plural, =1{1 minute ago} other{{count} minutes ago}}",
+    "zh": "{count} 分钟前",
+    "placeholders": {"count": "int"}
+  },
+  "homeTimeHours": {
+    "en": "{count, plural, =1{1 hour ago} other{{count} hours ago}}",
+    "zh": "{count} 小时前",
+    "placeholders": {"count": "int"}
+  },
+  "homeTimeYesterday": {"en": "Yesterday", "zh": "昨天"},
+  "homeTimeDays": {
+    "en": "{count, plural, =1{1 day ago} other{{count} days ago}}",
+    "zh": "{count} 天前",
+    "placeholders": {"count": "int"}
+  },
+  "homeSettingsTooltip": {"en": "Settings", "zh": "设置"}
+}

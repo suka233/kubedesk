@@ -1,0 +1,532 @@
+{
+  "sessionQualityAuto": {
+    "en": "Automatic",
+    "zh": "自动"
+  },
+  "sessionQualitySpeed": {
+    "en": "Speed first",
+    "zh": "速度优先"
+  },
+  "sessionQualityBalanced": {
+    "en": "Balanced",
+    "zh": "均衡"
+  },
+  "sessionQualityQuality": {
+    "en": "Quality first",
+    "zh": "画质优先"
+  },
+  "sessionKeyboardMapped": {
+    "en": "Mapped keys",
+    "zh": "按键映射"
+  },
+  "sessionKeyboardMappedHint": {
+    "en": "Sends physical keys. Best for shortcuts and games.",
+    "zh": "按物理键位发送，适合快捷键和游戏。"
+  },
+  "sessionKeyboardTranslate": {
+    "en": "Translate characters",
+    "zh": "字符翻译"
+  },
+  "sessionKeyboardTranslateHint": {
+    "en": "Sends the characters you type, following your own layout.",
+    "zh": "按输入的字符发送，遵循本机键盘布局。"
+  },
+  "sessionClipboardOn": {
+    "en": "Clipboard sync is on",
+    "zh": "剪贴板同步已开启"
+  },
+  "sessionClipboardOff": {
+    "en": "Clipboard sync is off",
+    "zh": "剪贴板同步已关闭"
+  },
+  "sessionInfoPeer": {
+    "en": "Remote device",
+    "zh": "远端设备"
+  },
+  "sessionInfoPath": {
+    "en": "Connection",
+    "zh": "连接方式"
+  },
+  "sessionPathDirect": {
+    "en": "Direct",
+    "zh": "直连"
+  },
+  "sessionPathRelayQuic": {
+    "en": "Relay (QUIC)",
+    "zh": "中继 (QUIC)"
+  },
+  "sessionPathRelayWs": {
+    "en": "Relay (WebSocket)",
+    "zh": "中继 (WebSocket)"
+  },
+  "sessionPathLan": {
+    "en": "LAN direct",
+    "zh": "局域网直连"
+  },
+  "sessionPathInternet": {
+    "en": "Internet direct",
+    "zh": "公网直连"
+  },
+  "sessionPathOverlay": {
+    "en": "Overlay network",
+    "zh": "组网直连"
+  },
+  "sessionPathHintLan": {
+    "en": "A direct link inside the same local network. Usually the fastest kind.",
+    "zh": "同一局域网内的点对点连接，通常最快。"
+  },
+  "sessionPathHintInternet": {
+    "en": "A direct link between the two devices, made by punching through NAT. No server forwards the data.",
+    "zh": "两台设备经打洞建立的点对点连接，数据不经服务器转发。"
+  },
+  "sessionPathHintOverlay": {
+    "en": "Data goes through an overlay network tool, VPN or proxy (such as Tailscale). They may be relaying as well, so this is not always faster than a relay.",
+    "zh": "数据经组网工具、VPN 或代理（例如 Tailscale）转发。它们自己也可能在走中继，所以不一定比中继快。"
+  },
+  "sessionPathHintDirect": {
+    "en": "A direct link between the two devices. No server forwards the data.",
+    "zh": "两台设备之间的点对点连接，数据不经服务器转发。"
+  },
+  "sessionPathHintRelayQuic": {
+    "en": "Data is forwarded by a relay server over QUIC. Used when no direct link works.",
+    "zh": "数据经中继服务器（QUIC）转发，直连走不通时使用。"
+  },
+  "sessionPathHintRelayWs": {
+    "en": "Data is forwarded by a relay server over WebSocket, for networks that block UDP. Latency is usually higher.",
+    "zh": "数据经中继服务器（WebSocket）转发，用于限制 UDP 的网络，延迟通常更高。"
+  },
+  "sessionInfoRtt": {
+    "en": "Latency",
+    "zh": "延迟"
+  },
+  "sessionInfoFps": {
+    "en": "Frame rate",
+    "zh": "帧率"
+  },
+  "sessionInfoBitrate": {
+    "en": "Bitrate",
+    "zh": "码率"
+  },
+  "sessionInfoTraffic": {
+    "en": "Traffic (approx.)",
+    "zh": "流量（约）"
+  },
+  "sessionTrafficValue": {
+    "en": "↑\u00A0{sent}  ↓\u00A0{received}",
+    "zh": "↑\u00A0{sent}  ↓\u00A0{received}",
+    "desc": "Bytes sent (up arrow) and received (down arrow) in this session, each already formatted with its unit",
+    "placeholders": {
+      "sent": "String",
+      "received": "String"
+    }
+  },
+  "sessionTrafficHint": {
+    "en": "Data sent (↑) and received (↓) in this session. Counted after encryption, without the overhead of the connection itself, so the figure is approximate.",
+    "zh": "本次会话已发送（↑）和已接收（↓）的数据量。按加密后的应用层数据统计，不含连接本身的封装开销，所以只是约数。"
+  },
+  "sessionTrafficSpoken": {
+    "en": "Sent {sent}, received {received}",
+    "zh": "已发送 {sent}，已接收 {received}",
+    "desc": "Spoken form of the sent and received byte counts of a session",
+    "placeholders": {
+      "sent": "String",
+      "received": "String"
+    }
+  },
+  "sessionInfoCodec": {
+    "en": "Codec",
+    "zh": "编码"
+  },
+  "sessionInfoDecode": {
+    "en": "Decode time",
+    "zh": "解码耗时"
+  },
+  "sessionInfoSas": {
+    "en": "Security code",
+    "zh": "安全码"
+  },
+  "sessionSasHint": {
+    "en": "Compare this code with the one shown on the other computer. If they differ, someone may be intercepting the connection.",
+    "zh": "与对方电脑上显示的安全码比对。如果不一致，连接可能被中间人拦截。"
+  },
+  "sessionUnitMs": {
+    "en": "{value} ms",
+    "zh": "{value} 毫秒",
+    "placeholders": {
+      "value": "int"
+    }
+  },
+  "sessionUnitFps": {
+    "en": "{value} fps",
+    "zh": "{value} 帧/秒",
+    "placeholders": {
+      "value": "int"
+    }
+  },
+  "sessionUnitKbps": {
+    "en": "{value} kbps",
+    "zh": "{value} kbps",
+    "placeholders": {
+      "value": "int"
+    }
+  },
+  "sessionUnitDecodeMs": {
+    "en": "{value} ms",
+    "zh": "{value} 毫秒",
+    "placeholders": {
+      "value": "String"
+    }
+  },
+  "sessionWaitingPicture": {
+    "en": "Waiting for the first picture…",
+    "zh": "正在等待画面…"
+  },
+  "sessionEndedTitle": {
+    "en": "Session ended",
+    "zh": "会话已结束"
+  },
+  "sessionEndedLocal": {
+    "en": "You disconnected.",
+    "zh": "你已断开连接。"
+  },
+  "sessionEndedRemote": {
+    "en": "The other side ended the session.",
+    "zh": "对方结束了会话。"
+  },
+  "sessionEndedOffline": {
+    "en": "The device went offline.",
+    "zh": "设备已离线。"
+  },
+  "sessionEndedNotFound": {
+    "en": "The device could not be found.",
+    "zh": "找不到该设备。"
+  },
+  "sessionEndedWrongPassword": {
+    "en": "The password was rejected.",
+    "zh": "密码被拒绝。"
+  },
+  "sessionEndedRejected": {
+    "en": "The request was declined.",
+    "zh": "对方拒绝了请求。"
+  },
+  "sessionEndedTimeout": {
+    "en": "The other side did not respond in time.",
+    "zh": "对方没有及时响应。"
+  },
+  "sessionEndedPeerKeyChanged": {
+    "en": "The identity key of the device changed. Reconnect and review the warning.",
+    "zh": "设备的身份密钥发生了变化。请重新连接并查看警告。"
+  },
+  "sessionEndedServerKeyMismatch": {
+    "en": "The server identity does not match the trusted one.",
+    "zh": "服务器身份与已信任的不一致。"
+  },
+  "sessionEndedRateLimited": {
+    "en": "Too many attempts. Try again later.",
+    "zh": "尝试次数过多，请稍后再试。"
+  },
+  "sessionEndedNetwork": {
+    "en": "The network connection was lost.",
+    "zh": "网络连接已中断。"
+  },
+  "sessionEndedPermissionDenied": {
+    "en": "The other side withdrew your access. Ask them to allow it again, then reconnect.",
+    "zh": "对方收回了你的访问权限。请对方重新允许后再连接。"
+  },
+  "sessionEndedVideoDecode": {
+    "en": "The remote video could not be decoded.",
+    "zh": "无法解码远程画面。"
+  },
+  "sessionEndedUnknown": {
+    "en": "The session ended unexpectedly.",
+    "zh": "会话意外结束。"
+  },
+  "sessionCtrlAltDelSent": {
+    "en": "Ctrl+Alt+Del sent",
+    "zh": "已发送 Ctrl+Alt+Del"
+  },
+  "sessionDisplayItem": {
+    "en": "{name} ({width}×{height})",
+    "zh": "{name}（{width}×{height}）",
+    "placeholders": {
+      "name": "String",
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "sessionDisplayPrimary": {
+    "en": "primary",
+    "zh": "主屏"
+  },
+  "sessionClipboardSent": {
+    "en": "Last sent: {summary}",
+    "zh": "最近发送：{summary}",
+    "placeholders": {
+      "summary": "String"
+    }
+  },
+  "sessionClipboardReceived": {
+    "en": "Last received: {summary}",
+    "zh": "最近收到：{summary}",
+    "placeholders": {
+      "summary": "String"
+    }
+  },
+  "sessionModeTouchpad": {
+    "en": "Touchpad mode",
+    "zh": "触控板模式"
+  },
+  "sessionModeDirect": {
+    "en": "Direct tap",
+    "zh": "直接点击"
+  },
+  "sessionModeTouchpadHint": {
+    "en": "Slide to move the cursor like on a laptop touchpad, tap to click. Hold still and lift for a right click, or hold and slide to drag. Scroll with the bar on the right.",
+    "zh": "滑动移动光标，像笔记本触控板；轻点点击。长按不动再松开是右键，长按后滑动是拖拽。滚动用右侧的滚动条。"
+  },
+  "sessionModeDirectHint": {
+    "en": "The cursor jumps to where your finger touches the screen.",
+    "zh": "光标直接跳到手指触摸的位置。"
+  },
+  "sessionToolbarMode": {
+    "en": "Touch mode: {mode}. Tap to change.",
+    "zh": "触控方式：{mode}，轻点更改",
+    "placeholders": {
+      "mode": "String"
+    }
+  },
+  "sessionToolbarKeyboardShow": {
+    "en": "Show keyboard",
+    "zh": "显示键盘"
+  },
+  "sessionToolbarKeyboardHide": {
+    "en": "Hide keyboard",
+    "zh": "收起键盘"
+  },
+  "sessionToolbarKeys": {
+    "en": "Special keys",
+    "zh": "特殊按键"
+  },
+  "sessionToolbarKeysHide": {
+    "en": "Hide special keys",
+    "zh": "收起特殊按键"
+  },
+  "sessionToolbarMore": {
+    "en": "More",
+    "zh": "更多"
+  },
+  "sessionToolbarCollapse": {
+    "en": "Hide toolbar",
+    "zh": "隐藏工具条"
+  },
+  "sessionToolbarExpand": {
+    "en": "Show toolbar",
+    "zh": "显示工具条"
+  },
+  "sessionToolbarZoomReset": {
+    "en": "Fit to screen",
+    "zh": "适应屏幕"
+  },
+  "sessionKeysMore": {
+    "en": "More keys",
+    "zh": "更多按键"
+  },
+  "sessionKeysLess": {
+    "en": "Fewer keys",
+    "zh": "收起"
+  },
+  "sessionKeysModifierHint": {
+    "en": "Tap a modifier for the next key only. Press and hold to keep it down.",
+    "zh": "轻点修饰键：只对下一个按键生效；长按：保持按下。"
+  },
+  "sessionKeyOnce": {
+    "en": "on for the next key",
+    "zh": "对下一个按键生效"
+  },
+  "sessionKeyLocked": {
+    "en": "held down",
+    "zh": "保持按下"
+  },
+  "sessionMoreTitle": {
+    "en": "Session options",
+    "zh": "会话选项"
+  },
+  "sessionMoreSectionPicture": {
+    "en": "Picture",
+    "zh": "画面"
+  },
+  "sessionMoreSectionInput": {
+    "en": "Input",
+    "zh": "输入"
+  },
+  "sessionMoreSectionTools": {
+    "en": "Tools",
+    "zh": "工具"
+  },
+  "sessionMoreDisplays": {
+    "en": "Display",
+    "zh": "显示器"
+  },
+  "sessionMoreQuality": {
+    "en": "Picture quality",
+    "zh": "画质"
+  },
+  "sessionMoreViewOnly": {
+    "en": "View only",
+    "zh": "仅查看"
+  },
+  "sessionMoreViewOnlyHint": {
+    "en": "Block touch and keyboard input.",
+    "zh": "禁止触控和键盘输入。"
+  },
+  "sessionMoreKeyboardMode": {
+    "en": "Keyboard mode",
+    "zh": "键盘模式"
+  },
+  "sessionMoreClipboard": {
+    "en": "Clipboard sync",
+    "zh": "剪贴板同步"
+  },
+  "sessionMoreFiles": {
+    "en": "File transfer",
+    "zh": "文件传输"
+  },
+  "sessionMoreChat": {
+    "en": "Chat",
+    "zh": "聊天"
+  },
+  "sessionMoreZoom": {
+    "en": "Zoom {percent}%",
+    "zh": "缩放 {percent}%",
+    "placeholders": {
+      "percent": "int"
+    }
+  },
+  "sessionMoreFit": {
+    "en": "Fit to screen",
+    "zh": "适应屏幕"
+  },
+  "sessionMoreActual": {
+    "en": "Actual size",
+    "zh": "原始大小"
+  },
+  "sessionMoreSpeed": {
+    "en": "Cursor speed",
+    "zh": "光标速度"
+  },
+  "sessionMoreNatural": {
+    "en": "Natural scrolling",
+    "zh": "自然滚动"
+  },
+  "sessionMoreNaturalHint": {
+    "en": "In direct tap mode, two fingers scroll the content the way they move.",
+    "zh": "直接点击模式下，双指滚动时内容跟随手指移动。"
+  },
+  "sessionMoreHelp": {
+    "en": "Touch gestures",
+    "zh": "触控手势"
+  },
+  "sessionMoreInfo": {
+    "en": "Connection details",
+    "zh": "连接详情"
+  },
+  "sessionMoreCtrlAltDel": {
+    "en": "Send Ctrl+Alt+Del",
+    "zh": "发送 Ctrl+Alt+Del"
+  },
+  "sessionMoreDisconnect": {
+    "en": "Disconnect",
+    "zh": "断开连接"
+  },
+  "sessionDisconnectTitle": {
+    "en": "Disconnect from {name}?",
+    "zh": "断开与 {name} 的连接？",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "sessionDisconnectBody": {
+    "en": "The remote session will end.",
+    "zh": "远程会话将结束。"
+  },
+  "sessionKeepConnected": {
+    "en": "Stay connected",
+    "zh": "继续连接"
+  },
+  "sessionEndedBack": {
+    "en": "Back to home",
+    "zh": "返回首页"
+  },
+  "sessionViewOnlyBadge": {
+    "en": "View only",
+    "zh": "仅查看"
+  },
+  "sessionPickQuality": {
+    "en": "Picture quality",
+    "zh": "画质"
+  },
+  "sessionPickDisplay": {
+    "en": "Choose a display",
+    "zh": "选择显示器"
+  },
+  "sessionHelpTitle": {
+    "en": "Touch gestures",
+    "zh": "触控手势"
+  },
+  "sessionGestureSlide": {
+    "en": "Slide one finger",
+    "zh": "单指滑动"
+  },
+  "sessionGestureTap": {
+    "en": "Tap",
+    "zh": "轻点"
+  },
+  "sessionGestureTwoTap": {
+    "en": "Tap with two fingers",
+    "zh": "双指轻点"
+  },
+  "sessionGestureHold": {
+    "en": "Touch and hold",
+    "zh": "长按"
+  },
+  "sessionGestureHoldSlide": {
+    "en": "Touch and hold, then slide",
+    "zh": "长按后滑动"
+  },
+  "sessionGestureTwoSlide": {
+    "en": "Slide two fingers",
+    "zh": "双指滑动"
+  },
+  "sessionGesturePinch": {
+    "en": "Pinch",
+    "zh": "双指捏合"
+  },
+  "sessionActionLeftClickHere": {
+    "en": "Left click where you touch",
+    "zh": "在触点左键单击"
+  },
+  "sessionActionRightClick": {
+    "en": "Right click",
+    "zh": "右键单击"
+  },
+  "sessionActionDragHere": {
+    "en": "Drag from where you touched",
+    "zh": "从触点开始拖拽"
+  },
+  "sessionActionScrollOrMove": {
+    "en": "Scroll; a zoomed-in picture moves first, then scrolls at its edge",
+    "zh": "滚动；画面放大时先移动画面，到边再滚动"
+  },
+  "sessionActionZoom": {
+    "en": "Zoom and move the picture",
+    "zh": "缩放并移动画面"
+  },
+  "sessionCoachMore": {
+    "en": "All gestures",
+    "zh": "全部手势"
+  },
+  "sessionCoachGotIt": {
+    "en": "Got it",
+    "zh": "知道了"
+  }
+}

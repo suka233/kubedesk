@@ -1,0 +1,150 @@
+{
+  "sessionMatchTitle": {
+    "en": "Match window size",
+    "zh": "画面匹配窗口",
+    "desc": "Switch in the display menu: the other computer's screen takes the size of this window, so the picture has no black bars"
+  },
+  "sessionMatchHint": {
+    "en": "The other screen follows this window's size, so there are no black bars",
+    "zh": "对方的屏幕跟随这个窗口的大小，没有黑边"
+  },
+  "sessionMatchStarting": {
+    "en": "Turning on…",
+    "zh": "正在开启…"
+  },
+  "sessionMatchSize": {
+    "en": "{width}×{height}",
+    "zh": "{width}×{height}",
+    "desc": "Size of the screen that matches the window, in pixels",
+    "placeholders": {
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "sessionMatchSizeHiDpi": {
+    "en": "{width}×{height} · HiDPI",
+    "zh": "{width}×{height} · HiDPI",
+    "placeholders": {
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "sessionMatchUnavailable": {
+    "en": "Unavailable: {reason}",
+    "zh": "不可用：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "sessionMatchHiDpiMenu": {
+    "en": "HiDPI: {value}",
+    "zh": "HiDPI：{value}",
+    "placeholders": {
+      "value": "String"
+    }
+  },
+  "sessionMatchHiDpiAuto": {
+    "en": "Auto (on from 175% scaling)",
+    "zh": "自动（缩放 175% 及以上时开启）"
+  },
+  "sessionMatchHiDpiAutoShort": {
+    "en": "Auto",
+    "zh": "自动"
+  },
+  "sessionMatchHiDpiOn": {
+    "en": "On",
+    "zh": "开"
+  },
+  "sessionMatchHiDpiOff": {
+    "en": "Off",
+    "zh": "关"
+  },
+  "sessionMatchLocked": {
+    "en": "Turn off “Match window size” first",
+    "zh": "请先关闭「画面匹配窗口」"
+  },
+  "sessionMatchScaleHint": {
+    "en": "While the window is matched, the picture always fits the window",
+    "zh": "画面匹配窗口开启时，画面始终适应窗口"
+  },
+  "sessionMatchFailedStart": {
+    "en": "Window matching did not start: {reason}. Showing the normal picture.",
+    "zh": "画面匹配窗口没能开启：{reason}。已显示普通画面。",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "sessionMatchFailedResize": {
+    "en": "Window matching could not follow the window size: {reason}",
+    "zh": "画面匹配窗口没能跟上窗口大小：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "sessionMatchFailedEnd": {
+    "en": "Window matching could not be turned off: {reason}",
+    "zh": "没能关闭画面匹配窗口：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "sessionMatchEndedByHost": {
+    "en": "The other computer ended window matching. Showing the normal picture.",
+    "zh": "对方结束了画面匹配窗口，已显示普通画面。"
+  },
+  "sessionMatchEndedBecause": {
+    "en": "Window matching ended: {reason}. Showing the normal picture.",
+    "zh": "画面匹配窗口已结束：{reason}。已显示普通画面。",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "sessionMatchWhyDisabled": {
+    "en": "the other computer has not allowed virtual displays (turn it on in its Settings › Host security)",
+    "zh": "对方没有允许使用虚拟显示器（请在对方的「设置 › 被控端安全」里开启）"
+  },
+  "sessionMatchWhyUnsupported": {
+    "en": "the other computer does not support it (it needs macOS 14 or later)",
+    "zh": "对方电脑不支持（需要 macOS 14 或更高版本）"
+  },
+  "sessionMatchWhyPermission": {
+    "en": "this connection may not control the other computer",
+    "zh": "这个连接没有操控对方电脑的权限"
+  },
+  "sessionMatchWhySessionLimit": {
+    "en": "this connection already uses a virtual display or a workspace window",
+    "zh": "这个连接已经在用虚拟显示器或工作区窗口"
+  },
+  "sessionMatchWhyHostLimit": {
+    "en": "the other computer has reached its limit of virtual displays",
+    "zh": "对方电脑上的虚拟显示器已达上限"
+  },
+  "sessionMatchWhySize": {
+    "en": "the window size is out of range",
+    "zh": "窗口大小超出范围"
+  },
+  "sessionMatchWhyCreation": {
+    "en": "the other computer could not create the display",
+    "zh": "对方电脑没能创建虚拟屏"
+  },
+  "sessionMatchWhyNotFound": {
+    "en": "the matched display is gone",
+    "zh": "匹配的显示器已经不在了"
+  },
+  "sessionMatchWhyOccupied": {
+    "en": "another connection is using it",
+    "zh": "另一个连接正在使用这个功能"
+  },
+  "sessionMatchWhyAccessibility": {
+    "en": "the other computer has not given the app Accessibility permission, so it cannot move windows",
+    "zh": "对方电脑没有给应用辅助功能权限，没法移动窗口"
+  },
+  "sessionMatchWhyMove": {
+    "en": "the other computer could not move its windows",
+    "zh": "对方电脑没能移动窗口"
+  },
+  "sessionMatchWhyOther": {
+    "en": "something went wrong",
+    "zh": "出了点问题"
+  }
+}

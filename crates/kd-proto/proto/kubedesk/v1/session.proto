@@ -1,0 +1,1596 @@
+syntax = "proto3";
+
+package kubedesk.v1;
+
+import "kubedesk/v1/common.proto";
+
+// The channel is identified by its encrypted-stream preamble. Envelope tags
+// are grouped for readability; they do not replace ChannelKind values.
+// Unknown payloads decode as absent. Consumers enforce channel, authentication
+// state, permissions and field constraints before dispatching known payloads.
+message SessionMessage {
+  oneof payload {
+    Hello hello = 1;
+    AuthChallenge auth_challenge = 2;
+    AuthPake auth_pake = 3;
+    AuthConfirm auth_confirm = 4;
+    AuthApprovalPending auth_approval_pending = 5;
+    AuthResult auth_result = 6;
+    Permissions permissions = 7;
+    DisplayList display_list = 8;
+    SelectDisplay select_display = 9;
+    QualityRequest quality_request = 10;
+    KeyframeRequest keyframe_request = 11;
+    Ping ping = 12;
+    Pong pong = 13;
+    Close close = 14;
+    AuthChoice auth_choice = 15;
+
+    VideoFrame video_frame = 20;
+    VideoFeedback video_feedback = 21;
+
+    MouseMove mouse_move = 30;
+    MouseButton mouse_button = 31;
+    MouseWheel mouse_wheel = 32;
+    KeyEvent key_event = 33;
+    TextInput text_input = 34;
+    InputRelease input_release = 35;
+    SetInputMethodMode set_input_method_mode = 36;
+    SwitchInputSource switch_input_source = 37;
+
+    CursorShape cursor_shape = 40;
+    CursorPosition cursor_position = 41;
+    CursorHidden cursor_hidden = 42;
+
+    ClipboardOffer clipboard_offer = 50;
+    ClipboardRequest clipboard_request = 51;
+    ClipboardData clipboard_data = 52;
+    ClipboardControl clipboard_control = 53;
+
+    ListDir list_dir = 60;
+    DirListing dir_listing = 61;
+    Stat stat = 62;
+    StatResult stat_result = 63;
+    OpenRead open_read = 64;
+    OpenWrite open_write = 65;
+    FileAck file_ack = 66;
+    FileChunk file_chunk = 67;
+    FileDone file_done = 68;
+    Mkdir mkdir = 69;
+    Remove remove = 70;
+    Rename rename = 71;
+    FileError file_error = 72;
+    FileConflict file_conflict = 73;
+    FileConflictResolution file_conflict_resolution = 74;
+
+    TermOpen term_open = 80;
+    TermData term_data = 81;
+    TermResize term_resize = 82;
+    TermExit term_exit = 83;
+
+    TunnelOpen tunnel_open = 90;
+    TunnelResult tunnel_result = 91;
+
+    ChatMessage chat_message = 100;
+    GroupChat group_chat = 101;
+    Audio audio = 110;
+    Agent agent = 120;
+    SystemRequest system_request = 130;
+    SystemResult system_result = 131;
+    HostInputStatus host_input_status = 132;
+    WorkspaceTargetUpdate workspace_target_update = 133;
+    InputSourceStatus input_source_status = 134;
+
+    WorkspaceRequest workspace_request = 140;
+    WorkspaceResponse workspace_response = 141;
+    WorkspaceScreenshotChunk workspace_screenshot_chunk = 142;
+
+    ElevationRequest elevation_request = 770;
+    ElevationResult elevation_result = 771;
+    ElevationAck elevation_ack = 772;
+
+    VoiceSignal voice_signal = 790;
+    VoicePacket voice_packet = 791;
+    CameraRequest camera_request = 800;
+    CameraReply camera_reply = 801;
+    VideoFrame camera_frame = 802;
+
+    ControlSwitch control_switch = 810;
+
+    WindowsSessionList windows_session_list = 820;
+    SelectWindowsSession select_windows_session = 821;
+    WindowsSessionStatus windows_session_status = 822;
+    WindowsSessionResult windows_session_result = 823;
+    WindowsSessionEpoch windows_session_epoch = 824;
+
+    Annotation annotation = 830;
+    AnnotationCaptureStatus annotation_capture_status = 832;
+    AnnotationInk annotation_ink = 833;
+    AnnotationClearResult annotation_clear_result = 834;
+
+    SubscribeDisplays subscribe_displays = 850;
+    DisplayStreamFailure display_stream_failure = 851;
+    AddVirtualDisplay add_virtual_display = 852;
+    VirtualDisplayResult virtual_display_result = 853;
+    RemoveVirtualDisplay remove_virtual_display = 854;
+    MatchWindowRequest match_window_request = 859;
+    MatchWindowResult match_window_result = 860;
+
+    Presence presence = 870;
+  }
+}
+
+// Sent by each peer on Control after the encrypted handshake. Permission
+// requests are sent by the controller and are never implicit grants.
+message Hello {
+  uint32 protocol_version = 1;
+  string product_version = 2;
+  Platform platform = 3;
+  Capabilities capabilities = 4;
+  repeated Permission requested_permissions = 5;
+  // A cooperating controller must open local recording before authentication.
+  bool recording_required = 6;
+  bool recording_ready = 7;
+  // Opts into input status and extended close reasons; absent on older peers.
+  bool session_health = 8;
+  ElevationMode elevation_mode = 770;
+  // Explicit controller request; acted on only when both peers advertise Voice.
+  bool request_voice = 792;
+  // One-use, device-bound grant carried only on the new encrypted Control stream.
+  bytes switch_credential = 811;
+  // Optional controller preference for directing the initial local approval.
+  WindowsSessionSelector windows_session_hint = 820;
+  // Explicit annotation-only requests. Input also requests annotation when negotiated.
+  bool annotation_requested = 831;
+  // Optional account display name. The existing handshake label supplies the device name.
+  // This is a presentation label supplied by the controller; it confers no authorization.
+  string participant_name = 870;
+  bool participant_is_cli = 871;
+}
+
+message Presence {
+  oneof update {
+    PresenceState state = 1;
+    PresencePointer pointer = 2;
+    PresencePointer signal = 3;
+    PresenceCommand command = 4;
+    PresenceEvent event = 5;
+    PresenceReply reply = 6;
+    // The operator's real cursor in the recipient's display layout.
+    PresencePointer holder_position = 7;
+  }
+}
+
+enum ParticipantKind {
+  PARTICIPANT_KIND_REMOTE = 0;
+  PARTICIPANT_KIND_LOCAL = 1;
+  PARTICIPANT_KIND_AGENT = 2;
+}
+
+message Participant {
+  uint64 id = 1;
+  string display_name = 2;
+  Platform platform = 3;
+  // Zero-based index in the eight-color collaboration palette.
+  uint32 color = 4;
+  ParticipantKind kind = 5;
+  bool can_input = 6;
+  bool speaking = 7;
+  bool in_voice = 8;
+  bool voice_muted = 9;
+  bool voice_muted_by_host = 10;
+}
+
+enum ControlMode {
+  CONTROL_MODE_IDLE = 0;
+  CONTROL_MODE_AUTOMATIC = 1;
+  CONTROL_MODE_LOCKED = 2;
+  CONTROL_MODE_LOCAL = 3;
+}
+
+message PresenceState {
+  repeated Participant participants = 1;
+  optional uint64 self_id = 2;
+  ControlMode mode = 3;
+  optional uint64 holder_id = 4;
+  // When the current mode began, in UTC Unix milliseconds.
+  uint64 since_ms = 5;
+  repeated uint64 requesting_ids = 6;
+  // Legacy cursor sample sent by hosts predating the holder_position update.
+  PresencePoint holder_position = 7;
+  bool voice_active = 8;
+  // Display containing the operator's cursor, in the recipient's layout.
+  optional uint64 holder_display_id = 9;
+}
+
+message PresencePoint {
+  // Display ID in the receiving session's current display inventory.
+  uint64 display_id = 1;
+  // Fraction of the available pixel range from the top-left corner, inclusive 0..1.
+  float x = 2;
+  float y = 3;
+}
+
+message PresencePointer {
+  uint64 participant_id = 1;
+  // Absent for a hidden pointer. Signals always carry a point.
+  PresencePoint point = 2;
+}
+
+enum PresenceAction {
+  PRESENCE_ACTION_UNSPECIFIED = 0;
+  PRESENCE_ACTION_REQUEST = 1;
+  PRESENCE_ACTION_GIVE_BACK = 2;
+  PRESENCE_ACTION_LOCK = 3;
+  PRESENCE_ACTION_UNLOCK = 4;
+  PRESENCE_ACTION_ACCEPT = 5;
+  PRESENCE_ACTION_REJECT = 6;
+  PRESENCE_ACTION_MOVE_POINTER = 7;
+  PRESENCE_ACTION_HIDE_POINTER = 8;
+  PRESENCE_ACTION_SIGNAL = 9;
+  PRESENCE_ACTION_CANCEL_REQUEST = 10;
+}
+
+message PresenceCommand {
+  // Zero for disposable pointer movement. All other commands receive a reply.
+  uint64 request_id = 1;
+  PresenceAction action = 2;
+  uint64 participant_id = 3;
+  PresencePoint point = 4;
+}
+
+enum PresenceResult {
+  PRESENCE_RESULT_OK = 0;
+  PRESENCE_RESULT_DENIED = 1;
+  PRESENCE_RESULT_STALE = 2;
+  PRESENCE_RESULT_INVALID = 3;
+}
+
+message PresenceReply {
+  uint64 request_id = 1;
+  PresenceResult result = 2;
+}
+
+enum PresenceEventKind {
+  PRESENCE_EVENT_KIND_UNSPECIFIED = 0;
+  PRESENCE_EVENT_KIND_JOINED = 1;
+  PRESENCE_EVENT_KIND_LEFT = 2;
+  PRESENCE_EVENT_KIND_BLOCKED = 3;
+  PRESENCE_EVENT_KIND_CONTROL_REQUESTED = 4;
+  PRESENCE_EVENT_KIND_REQUEST_REJECTED = 5;
+  PRESENCE_EVENT_KIND_SHARED_ACTION = 6;
+}
+
+enum SharedAction {
+  SHARED_ACTION_UNSPECIFIED = 0;
+  SHARED_ACTION_MATCH_WINDOW = 1;
+  SHARED_ACTION_VIRTUAL_DISPLAY = 2;
+  SHARED_ACTION_SWITCH_DIRECTION = 4;
+  SHARED_ACTION_LOCK_SCREEN = 5;
+  SHARED_ACTION_LOGOUT = 6;
+  SHARED_ACTION_RESTART = 7;
+}
+
+message PresenceEvent {
+  PresenceEventKind kind = 1;
+  // The actor, including the operator for a blocked event and the requestor for a request.
+  Participant participant = 2;
+  SharedAction shared_action = 3;
+}
+
+enum AnnotationTool {
+  ANNOTATION_TOOL_UNSPECIFIED = 0;
+  ANNOTATION_TOOL_PEN = 1;
+  ANNOTATION_TOOL_HIGHLIGHTER = 2;
+  ANNOTATION_TOOL_ARROW = 3;
+  ANNOTATION_TOOL_RECTANGLE = 4;
+  ANNOTATION_TOOL_ERASER = 5;
+}
+
+message AnnotationPoint {
+  // Fractions of the selected display, measured from its top-left corner.
+  float x = 1;
+  float y = 2;
+}
+
+message AnnotationStart {
+  uint64 display_id = 1;
+  AnnotationTool tool = 2;
+  // Straight-alpha sRGB, packed as 0xRRGGBBAA.
+  fixed32 rgba = 3;
+  float width_px = 4;
+  // Delay after stroke end, followed by a short fade. Zero persists until cleared.
+  uint32 fade_after_ms = 5;
+  AnnotationPoint point = 6;
+}
+
+message AnnotationPoints { repeated AnnotationPoint points = 1; }
+message AnnotationEnd {}
+enum AnnotationClearScope {
+  ANNOTATION_CLEAR_SCOPE_UNSPECIFIED = 0;
+  ANNOTATION_CLEAR_SCOPE_MINE = 1;
+  ANNOTATION_CLEAR_SCOPE_ALL = 2;
+}
+
+message AnnotationClear {
+  // Device notices include the latest authorization, independently of Control ordering.
+  bool available = 1;
+  // Device notices also include the desktop's capture policy for this revision.
+  bool ink_in_video = 2;
+  AnnotationClearScope scope = 3;
+  uint64 request_id = 4;
+}
+message AnnotationClose {}
+
+// A controller has at most one in-progress stroke. The device sends an initial
+// Clear with the current revision. Device Clear/Close cancels buffered drawing;
+// the device discards controller messages referencing an older revision.
+message Annotation {
+  uint64 revision = 1;
+  oneof action {
+    AnnotationStart start = 2;
+    AnnotationPoints points = 3;
+    AnnotationEnd end = 4;
+    AnnotationClear clear = 5;
+    AnnotationClose close = 6;
+  }
+}
+
+// Device-to-controller update on the Annotation channel for the current revision.
+// Older controllers ignore this payload without interrupting the gesture.
+message AnnotationCaptureStatus {
+  uint64 revision = 1;
+  bool ink_in_video = 2;
+}
+
+// Host-authored annotation deltas, or an ordered replacement snapshot.
+message AnnotationInk {
+  uint64 participant_id = 1;
+  uint64 stroke_id = 2;
+  oneof update {
+    AnnotationStart start = 3;
+    AnnotationPoints points = 4;
+    AnnotationEnd end = 5;
+    AnnotationClearScope clear = 6;
+    AnnotationRemoved removed = 7;
+    AnnotationSnapshotBegin snapshot_begin = 8;
+    AnnotationSnapshotStroke snapshot_stroke = 9;
+    AnnotationSnapshotEnd snapshot_end = 10;
+  }
+}
+
+message AnnotationRemoved { repeated uint64 stroke_ids = 1; }
+message AnnotationSnapshotBegin {}
+message AnnotationSnapshotStroke {
+  AnnotationStart start = 1;
+  // Subsequent points, excluding the point in start.
+  repeated AnnotationPoint points = 2;
+  optional uint32 ended_ago_ms = 3;
+}
+message AnnotationSnapshotEnd {}
+
+enum AnnotationClearStatus {
+  ANNOTATION_CLEAR_STATUS_OK = 0;
+  ANNOTATION_CLEAR_STATUS_CONTROL_REQUIRED = 1;
+  ANNOTATION_CLEAR_STATUS_DENIED = 2;
+  ANNOTATION_CLEAR_STATUS_UNAVAILABLE = 3;
+}
+message AnnotationClearResult {
+  uint64 request_id = 1;
+  AnnotationClearStatus status = 2;
+}
+
+message WindowsSessionSelector {
+  oneof target {
+    bool console = 1;
+    uint32 id = 2;
+    string username = 3;
+  }
+}
+
+enum WindowsSessionKind {
+  WINDOWS_SESSION_KIND_UNSPECIFIED = 0;
+  WINDOWS_SESSION_KIND_CONSOLE = 1;
+  WINDOWS_SESSION_KIND_RDP = 2;
+}
+
+enum WindowsSessionConnection {
+  WINDOWS_SESSION_CONNECTION_UNSPECIFIED = 0;
+  WINDOWS_SESSION_CONNECTION_ACTIVE = 1;
+  WINDOWS_SESSION_CONNECTION_DISCONNECTED = 2;
+}
+
+message WindowsSessionCandidate {
+  uint32 id = 1;
+  WindowsSessionKind kind = 2;
+  WindowsSessionConnection connection = 3;
+  // Empty for the console login screen. Timestamps are UTC Unix milliseconds.
+  string username = 4;
+  optional int64 logon_time_ms = 5;
+  // Opaque login identity. A recycled WTS session ID needs a new key.
+  uint64 key = 6;
+}
+
+message WindowsSessionList {
+  repeated WindowsSessionCandidate candidates = 1;
+}
+
+message SelectWindowsSession {
+  uint64 request_id = 1;
+  uint32 id = 2;
+  uint64 key = 3;
+}
+
+enum WindowsSessionPhase {
+  WINDOWS_SESSION_PHASE_UNSPECIFIED = 0;
+  WINDOWS_SESSION_PHASE_CHOOSING = 1;
+  WINDOWS_SESSION_PHASE_ACTIVE = 2;
+  WINDOWS_SESSION_PHASE_DISCONNECTED = 3;
+  WINDOWS_SESSION_PHASE_UNAVAILABLE = 4;
+}
+
+message WindowsSessionStatus {
+  WindowsSessionPhase phase = 1;
+  WindowsSessionCandidate current = 2;
+  // Changes for each attachment, including reconnects to the same login.
+  uint64 input_epoch = 3;
+}
+
+enum WindowsSessionSelection {
+  WINDOWS_SESSION_SELECTION_UNSPECIFIED = 0;
+  WINDOWS_SESSION_SELECTION_SELECTED = 1;
+  WINDOWS_SESSION_SELECTION_UNAVAILABLE = 2;
+  WINDOWS_SESSION_SELECTION_DISCONNECTED = 3;
+  WINDOWS_SESSION_SELECTION_STALE = 4;
+  WINDOWS_SESSION_SELECTION_DENIED = 5;
+  WINDOWS_SESSION_SELECTION_BUSY = 6;
+}
+
+message WindowsSessionResult {
+  uint64 request_id = 1;
+  WindowsSessionSelection selection = 2;
+}
+
+// Binds ordered input or a newly opened feature stream to one desktop attachment.
+message WindowsSessionEpoch {
+  uint64 epoch = 1;
+}
+
+// Role reversal is negotiated and then coordinated on the original Control stream.
+message ControlSwitch {
+  uint64 request_id = 1;
+  oneof payload {
+    SwitchRequest request = 2;
+    SwitchFailure decision = 3; // Unspecified means the local user agreed.
+    SwitchOffer offer = 4;
+    SwitchOutcome outcome = 5;
+  }
+}
+
+message SwitchRequest {}
+
+message SwitchOffer {
+  bytes credential = 1;
+  bytes host_public_key = 2;
+  // Use the existing rendezvous server, or the observed peer IP for a direct session.
+  oneof target {
+    string device_id = 3;
+    uint32 direct_port = 4;
+  }
+}
+
+enum SwitchFailure {
+  SWITCH_FAILURE_UNSPECIFIED = 0;
+  SWITCH_FAILURE_DECLINED = 1;
+  SWITCH_FAILURE_TIMED_OUT = 2;
+  SWITCH_FAILURE_UNAVAILABLE = 3;
+  SWITCH_FAILURE_CREDENTIAL_EXPIRED = 4;
+  SWITCH_FAILURE_CREDENTIAL_REJECTED = 5;
+  SWITCH_FAILURE_CONNECTION_FAILED = 6;
+  SWITCH_FAILURE_CONTROL_REQUIRED = 7;
+}
+
+// The new controller reports readiness, and the original controller acknowledges it.
+message SwitchOutcome {
+  SwitchFailure failure = 1;
+  string session_id = 2;
+}
+
+// Host state. Only meaningful when FEATURE_ELEVATION was negotiated.
+enum ElevationMode {
+  ELEVATION_MODE_UNAVAILABLE = 0;
+  ELEVATION_MODE_PORTABLE = 1;
+  ELEVATION_MODE_ADMINISTRATOR = 2;
+}
+
+// One request on an authenticated System stream. Approval and credentials
+// are entered locally on the device and are never part of the request.
+message ElevationRequest {}
+
+enum ElevationStage {
+  ELEVATION_STAGE_UNSPECIFIED = 0;
+  ELEVATION_STAGE_WAITING_APPROVAL = 1;
+  ELEVATION_STAGE_REJECTED = 2;
+  ELEVATION_STAGE_ELEVATING = 3;
+  ELEVATION_STAGE_RECONNECTING = 4;
+  ELEVATION_STAGE_FAILED = 5;
+}
+
+message ElevationResult {
+  ElevationStage stage = 1;
+  string reason = 2;
+}
+
+// Confirms that the controller processed the terminal result.
+message ElevationAck {}
+
+// Authentication factors the device can evaluate after the handshake.
+enum AuthMethod {
+  AUTH_METHOD_UNSPECIFIED = 0;
+  AUTH_METHOD_PASSWORD_PAKE = 1;
+  AUTH_METHOD_LOCAL_APPROVAL = 2;
+  AUTH_METHOD_TRUSTED_KEY = 3;
+}
+
+// Argon2id v0x13 with a 32-byte output. Baseline parameters are 19456 KiB,
+// 2 iterations, 1 lane. Implementations bound costs before allocating memory.
+message Argon2Parameters {
+  bytes salt = 1;
+  uint32 memory_kib = 2;
+  uint32 iterations = 3;
+  uint32 parallelism = 4;
+}
+
+// The device sends parameters when PASSWORD_PAKE is offered. With require_all
+// set, every listed method must succeed; otherwise any listed method suffices.
+message AuthChallenge {
+  repeated AuthMethod methods = 1;
+  Argon2Parameters argon2 = 2;
+  bool require_all = 3;
+  // Optional alternatives to the legacy single argon2 record.
+  repeated PasswordChallenge passwords = 4;
+}
+
+// Selects local approval instead of an offered password when require_all=false.
+// A password PAKE message implicitly selects the password alternative.
+message AuthChoice {
+  AuthMethod method = 1;
+}
+
+// Selects a password record without disclosing a password or verifier.
+enum PasswordKind {
+  PASSWORD_KIND_UNSPECIFIED = 0;
+  PASSWORD_KIND_ONE_TIME = 1;
+  PASSWORD_KIND_FIXED = 2;
+}
+
+// Only public stretching parameters are advertised.
+message PasswordChallenge {
+  PasswordKind kind = 1;
+  Argon2Parameters argon2 = 2;
+}
+
+// Opaque SPAKE2/Ed25519 protocol message, bound to both public-key identities.
+message AuthPake {
+  bytes data = 1;
+  // Unspecified selects the legacy single argon2 record.
+  PasswordKind password_kind = 2;
+}
+
+// HMAC-SHA256 confirmation bound to the sender role and Noise handshake hash.
+message AuthConfirm {
+  bytes value = 1;
+}
+
+// Device approval is pending; timeout_seconds is the remaining local timeout.
+message AuthApprovalPending {
+  uint32 timeout_seconds = 1;
+}
+
+// Authentication outcome; only SUCCESS can accompany permission grants.
+enum AuthStatus {
+  AUTH_STATUS_UNSPECIFIED = 0;
+  AUTH_STATUS_SUCCESS = 1;
+  AUTH_STATUS_INVALID_CREDENTIALS = 2;
+  AUTH_STATUS_DENIED = 3;
+  AUTH_STATUS_TIMED_OUT = 4;
+  AUTH_STATUS_RATE_LIMITED = 5;
+  AUTH_STATUS_UNSUPPORTED_METHOD = 6;
+}
+
+// Only the device issues grants. A non-success result grants no permissions.
+message AuthResult {
+  AuthStatus status = 1;
+  repeated Permission granted_permissions = 2;
+}
+
+// Replaces the entire granted set; an empty set revokes all permissions.
+message Permissions {
+  repeated Permission granted_permissions = 1;
+}
+
+// Size and desktop position are physical pixels. Scale is physical/logical
+// pixels, must be positive and finite, and may be fractional.
+message Display {
+  uint64 id = 1;
+  string name = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  float scale = 5;
+  sint32 x = 6;
+  sint32 y = 7;
+  bool primary = 8;
+  bool is_virtual = 855;
+  // Quartz origins in shared desktop points on mixed-scale macOS desktops.
+  optional double logical_x = 857;
+  optional double logical_y = 858;
+}
+
+// Replaces the current display inventory.
+message DisplayList {
+  repeated Display displays = 1;
+  // Eligibility to add a virtual display (quotas are checked on each request).
+  VirtualDisplayStatus virtual_display_status = 856;
+  // Eligibility for a negotiated window match, including the host's current policy.
+  VirtualDisplayStatus match_window_status = 861;
+}
+
+// Requests the display whose video stream should be presented.
+message SelectDisplay {
+  uint64 display_id = 1;
+}
+
+// Replaces the subscription set. Zero to four distinct display IDs.
+message SubscribeDisplays {
+  repeated uint64 display_ids = 850;
+}
+
+enum DisplayStreamStatus {
+  DISPLAY_STREAM_STATUS_UNSPECIFIED = 0;
+  DISPLAY_STREAM_STATUS_DISPLAY_NOT_FOUND = 1;
+  DISPLAY_STREAM_STATUS_CAPTURE_FAILED = 2;
+  DISPLAY_STREAM_STATUS_ENCODE_FAILED = 3;
+  DISPLAY_STREAM_STATUS_DECODE_FAILED = 4;
+  DISPLAY_STREAM_STATUS_UNAVAILABLE = 5;
+}
+
+message DisplayStreamFailure {
+  uint64 display_id = 850;
+  DisplayStreamStatus status = 851;
+}
+
+enum VirtualDisplayStatus {
+  VIRTUAL_DISPLAY_STATUS_UNSPECIFIED = 0;
+  VIRTUAL_DISPLAY_STATUS_SUCCESS = 1;
+  VIRTUAL_DISPLAY_STATUS_DISABLED = 2;
+  VIRTUAL_DISPLAY_STATUS_UNSUPPORTED = 3;
+  VIRTUAL_DISPLAY_STATUS_PERMISSION_DENIED = 4;
+  VIRTUAL_DISPLAY_STATUS_SESSION_LIMIT = 5;
+  VIRTUAL_DISPLAY_STATUS_HOST_LIMIT = 6;
+  VIRTUAL_DISPLAY_STATUS_INVALID_SIZE = 7;
+  VIRTUAL_DISPLAY_STATUS_CREATION_FAILED = 8;
+  VIRTUAL_DISPLAY_STATUS_NOT_FOUND = 9;
+  VIRTUAL_DISPLAY_STATUS_OCCUPIED = 10;
+  VIRTUAL_DISPLAY_STATUS_ACCESSIBILITY_DENIED = 11;
+  VIRTUAL_DISPLAY_STATUS_MOVE_FAILED = 12;
+  VIRTUAL_DISPLAY_STATUS_CONTROL_REQUIRED = 13;
+}
+
+message AddVirtualDisplay {
+  uint64 request_id = 850;
+  uint32 width = 851;
+  uint32 height = 852;
+}
+
+message VirtualDisplayResult {
+  uint64 request_id = 850;
+  // A session-local display ID on success, including successful removals.
+  uint64 display_id = 851;
+  VirtualDisplayStatus status = 852;
+}
+
+message RemoveVirtualDisplay {
+  uint64 request_id = 850;
+  uint64 display_id = 851;
+}
+
+enum MatchWindowAction {
+  MATCH_WINDOW_ACTION_UNSPECIFIED = 0;
+  MATCH_WINDOW_ACTION_START = 1;
+  MATCH_WINDOW_ACTION_RESIZE = 2;
+  MATCH_WINDOW_ACTION_END = 3;
+}
+
+message MatchWindowSize {
+  // The requested size and the controller display's limit are physical pixels.
+  uint32 width = 850;
+  uint32 height = 851;
+  bool hi_dpi = 852;
+  uint32 max_width = 853;
+  uint32 max_height = 854;
+}
+
+message MatchWindowRequest {
+  uint64 request_id = 850;
+  MatchWindowAction action = 851;
+  // Required for start and resize.
+  MatchWindowSize size = 852;
+}
+
+message MatchedDisplay {
+  uint64 display_id = 850;
+  uint32 width = 851;
+  uint32 height = 852;
+  bool hi_dpi = 853;
+}
+
+message MatchWindowResult {
+  // Zero for a host-initiated end.
+  uint64 request_id = 850;
+  VirtualDisplayStatus status = 851;
+  // The resulting state, also included when a request fails with a match still active.
+  MatchedDisplay display = 852;
+  // Present when the host changes the viewer's subscription as part of this operation.
+  SubscribeDisplays subscription = 853;
+}
+
+// A coarse quality target subject to bandwidth adaptation.
+enum QualityPreset {
+  QUALITY_PRESET_UNSPECIFIED = 0;
+  QUALITY_PRESET_LOW = 1;
+  QUALITY_PRESET_BALANCED = 2;
+  QUALITY_PRESET_HIGH = 3;
+}
+
+// Zero fps/bitrate means no explicit limit. Automatic adaptation may reduce
+// either target; bitrate is bits per second, never bytes per second.
+message QualityRequest {
+  QualityPreset preset = 1;
+  uint32 target_fps = 2;
+  uint64 max_bitrate_bps = 3;
+  bool automatic = 4;
+}
+
+// Requests an independently decodable frame for one display.
+message KeyframeRequest {
+  uint64 display_id = 1;
+}
+
+// Timestamp is from the sender's monotonic clock, in microseconds.
+message Ping {
+  uint64 timestamp_us = 1;
+  // Address classification supplied only with the path selection ping.
+  DirectRoute direct_route = 2;
+}
+
+enum DirectRoute {
+  DIRECT_ROUTE_UNSPECIFIED = 0;
+  DIRECT_ROUTE_LAN = 1;
+  DIRECT_ROUTE_OVERLAY = 2;
+  DIRECT_ROUTE_INTERNET = 3;
+}
+
+// Echo the Ping timestamp unchanged; no clock synchronization is required.
+message Pong {
+  uint64 timestamp_us = 1;
+}
+
+// Machine-readable session termination reason.
+enum CloseReason {
+  CLOSE_REASON_UNSPECIFIED = 0;
+  CLOSE_REASON_NORMAL = 1;
+  CLOSE_REASON_PROTOCOL_ERROR = 2;
+  CLOSE_REASON_AUTH_FAILED = 3;
+  CLOSE_REASON_PERMISSION_DENIED = 4;
+  CLOSE_REASON_IDLE_TIMEOUT = 5;
+  CLOSE_REASON_INTERNAL_ERROR = 6;
+  CLOSE_REASON_DISCONNECTED_BY_HOST = 7;
+  CLOSE_REASON_HOST_SHUTDOWN = 8;
+  CLOSE_REASON_ENDED_BY_POLICY = 9;
+  CLOSE_REASON_WINDOWS_SESSION_ENDED = 10;
+}
+
+// The host's actual input capability, sent only when it changes.
+enum HostInputIssue {
+  HOST_INPUT_ISSUE_OK = 0;
+  HOST_INPUT_ISSUE_ACCESSIBILITY_MISSING = 1;
+  HOST_INPUT_ISSUE_SECURE_DESKTOP = 2;
+  HOST_INPUT_ISSUE_ELEVATED_WINDOW = 3;
+  HOST_INPUT_ISSUE_INJECTION_FAILED = 4;
+}
+message HostInputStatus {
+  HostInputIssue issue = 1;
+}
+
+// Terminates the session and its feature streams.
+message Close {
+  CloseReason reason = 1;
+}
+
+// One complete encoded access unit on the reliable stream for this display.
+// PTS is microseconds on the sender's monotonic media timeline.
+message VideoFrame {
+  uint64 display_id = 1;
+  Codec codec = 2;
+  bool keyframe = 3;
+  uint64 pts_us = 4;
+  uint32 width = 5;
+  uint32 height = 6;
+  bytes data = 7;
+  // Nonzero only on the negotiated window stream. Also the target's pointer ID.
+  uint64 workspace_input_id = 8;
+}
+
+// Video feedback for this display. Statistics cover the interval since the
+// preceding feedback. Decode delay is the interval mean. A zero suggested
+// bitrate means no bitrate suggestion.
+message VideoFeedback {
+  uint64 display_id = 1;
+  uint64 decode_delay_us = 2;
+  uint64 dropped_frames = 3;
+  uint64 suggested_bitrate_bps = 4;
+  // When present, the viewer cannot use this codec for this display.
+  // Without MultiDisplay the codec selection still applies to the whole session.
+  optional Codec rejected_codec = 840;
+  // Sent only when both peers advertise FEATURE_VIDEO_CODEC_SWITCH. Applies to
+  // all displays. CODEC_UNSPECIFIED restores the initially negotiated codec.
+  // The host ignores codec preferences it cannot use.
+  optional Codec preferred_codec = 841;
+}
+
+// Absolute physical pixel coordinates relative to the named display's origin.
+message MouseMove {
+  uint64 display_id = 1;
+  sint32 x = 2;
+  sint32 y = 3;
+}
+
+enum WorkspaceOrientation {
+  WORKSPACE_ORIENTATION_UNSPECIFIED = 0;
+  WORKSPACE_ORIENTATION_PORTRAIT = 1;
+  WORKSPACE_ORIENTATION_LANDSCAPE = 2;
+}
+
+// Reported upon entering workspace and after a viewport change, outside Hello.
+message WorkspaceScreen {
+  uint32 width = 1;
+  uint32 height = 2;
+  double scale = 3;
+  WorkspaceOrientation orientation = 4;
+}
+
+message WorkspaceApp {
+  // Opaque IDs are scoped to this session's host catalog.
+  uint64 id = 1;
+  string name = 2;
+  bool running = 3;
+  bool launchable = 4;
+  bytes icon_png = 5;
+  // macOS bundle identifier or lowercase Windows executable basename.
+  optional string identifier = 6;
+}
+
+message WorkspaceWindow {
+  uint64 id = 1;
+  uint64 app_id = 2;
+  string title = 3;
+  optional bool minimized = 4;
+}
+
+message WorkspaceCatalog {
+  repeated WorkspaceApp apps = 1;
+  repeated WorkspaceWindow windows = 2;
+}
+
+message WorkspaceRequest {
+  oneof action {
+    WorkspaceScreen report_screen = 1;
+    WorkspaceEmpty refresh = 2;
+    uint64 select_window = 3;
+    WorkspaceEmpty leave = 4;
+    uint64 open_app = 5;
+    uint64 new_window = 6;
+    uint64 close_window = 7;
+    WorkspaceQuit quit_app = 8;
+    WorkspaceScreenshotDestination screenshot = 9;
+    WorkspaceZoomRequest zoom = 10;
+  }
+}
+
+message WorkspaceEmpty {}
+
+message WorkspaceQuit {
+  uint64 app_id = 1;
+  bool confirmed = 2;
+}
+
+message WorkspaceZoomRequest {
+  // The selected target's activation ID, to reject stale UI actions.
+  uint64 input_id = 1;
+  // Absolute level or an increment when relative is true.
+  sint32 level = 2;
+  bool relative = 3;
+}
+
+message WorkspaceZoomState {
+  string app_identifier = 1;
+  sint32 level = 2;
+  uint64 input_id = 3;
+}
+
+enum WorkspaceCaptureMode {
+  WORKSPACE_CAPTURE_MODE_WINDOW = 0;
+  WORKSPACE_CAPTURE_MODE_VIRTUAL_DISPLAY = 1;
+  WORKSPACE_CAPTURE_MODE_VIRTUAL_DISPLAY_FALLBACK = 2;
+}
+
+enum WorkspaceScreenshotDestination {
+  WORKSPACE_SCREENSHOT_DESTINATION_UNSPECIFIED = 0;
+  WORKSPACE_SCREENSHOT_DESTINATION_CONTROLLER = 1;
+  WORKSPACE_SCREENSHOT_DESTINATION_HOST_CLIPBOARD = 2;
+}
+
+enum WorkspaceStatus {
+  WORKSPACE_STATUS_UNSPECIFIED = 0;
+  WORKSPACE_STATUS_SUCCESS = 1;
+  WORKSPACE_STATUS_UNSUPPORTED = 2;
+  WORKSPACE_STATUS_PERMISSION_DENIED = 3;
+  WORKSPACE_STATUS_WINDOW_NOT_FOUND = 4;
+  WORKSPACE_STATUS_APP_NOT_FOUND = 5;
+  WORKSPACE_STATUS_SYSTEM_DENIED = 6;
+  WORKSPACE_STATUS_INVALID_REQUEST = 7;
+  WORKSPACE_STATUS_BUSY = 8;
+  WORKSPACE_STATUS_CONFIRMATION_REQUIRED = 9;
+  WORKSPACE_STATUS_UNAVAILABLE = 10;
+  WORKSPACE_STATUS_TIMEOUT = 11;
+}
+
+message WorkspaceTarget {
+  WorkspaceWindow window = 1;
+  // Send window-local physical pixels as MouseMove with this display ID.
+  uint64 input_id = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  bool adjusted = 5;
+  WorkspaceZoomState zoom = 6;
+  WorkspaceCaptureMode capture_mode = 7;
+}
+
+// Reliable Control update, including when a window closes or View is revoked.
+message WorkspaceTargetUpdate {
+  WorkspaceTarget target = 1;
+}
+
+// One response per request. Screenshot PNGs follow as ordered chunks on the same stream.
+message WorkspaceResponse {
+  WorkspaceStatus status = 1;
+  WorkspaceCatalog catalog = 2;
+  // Unspecified means that resizing/focusing was not attempted.
+  WorkspaceStatus resize_status = 3;
+  WorkspaceStatus focus_status = 4;
+  uint32 screenshot_bytes = 5;
+  WorkspaceZoomState zoom = 6;
+  WorkspaceStatus zoom_status = 7;
+}
+
+message WorkspaceScreenshotChunk {
+  bytes data = 1;
+}
+
+// Pointer button identity, independent of platform button numbering.
+enum MouseButtonKind {
+  MOUSE_BUTTON_KIND_UNSPECIFIED = 0;
+  MOUSE_BUTTON_KIND_LEFT = 1;
+  MOUSE_BUTTON_KIND_RIGHT = 2;
+  MOUSE_BUTTON_KIND_MIDDLE = 3;
+  MOUSE_BUTTON_KIND_BACK = 4;
+  MOUSE_BUTTON_KIND_FORWARD = 5;
+}
+
+// Press or release transition for a key or pointer button.
+enum KeyState {
+  KEY_STATE_UNSPECIFIED = 0;
+  KEY_STATE_DOWN = 1;
+  KEY_STATE_UP = 2;
+}
+
+// Acts at the most recent pointer position.
+message MouseButton {
+  MouseButtonKind button = 1;
+  KeyState state = 2;
+}
+
+// Unit for signed pointer wheel deltas.
+enum WheelUnit {
+  WHEEL_UNIT_UNSPECIFIED = 0;
+  WHEEL_UNIT_PIXEL = 1;
+  WHEEL_UNIT_LINE = 2;
+}
+
+// Contact phase of a pixel scroll gesture.
+enum ScrollPhase {
+  SCROLL_PHASE_UNSPECIFIED = 0;
+  SCROLL_PHASE_BEGAN = 1;
+  SCROLL_PHASE_CHANGED = 2;
+  SCROLL_PHASE_ENDED = 3;
+  SCROLL_PHASE_CANCELLED = 4;
+}
+
+// Phase of controller-generated momentum after the gesture ends.
+enum MomentumPhase {
+  MOMENTUM_PHASE_UNSPECIFIED = 0;
+  MOMENTUM_PHASE_BEGAN = 1;
+  MOMENTUM_PHASE_CONTINUED = 2;
+  MOMENTUM_PHASE_ENDED = 3;
+}
+
+// Positive deltas scroll right/down; values may contain fractional lines.
+message MouseWheel {
+  double delta_x = 1;
+  double delta_y = 2;
+  WheelUnit unit = 3;
+  optional ScrollPhase phase = 4;
+  optional MomentumPhase momentum = 5;
+}
+
+// Bit values for KeyEvent.modifiers, matching the USB keyboard modifier byte.
+enum KeyModifier {
+  KEY_MODIFIER_NONE = 0;
+  KEY_MODIFIER_LEFT_CONTROL = 1;
+  KEY_MODIFIER_LEFT_SHIFT = 2;
+  KEY_MODIFIER_LEFT_ALT = 4;
+  KEY_MODIFIER_LEFT_META = 8;
+  KEY_MODIFIER_RIGHT_CONTROL = 16;
+  KEY_MODIFIER_RIGHT_SHIFT = 32;
+  KEY_MODIFIER_RIGHT_ALT = 64;
+  KEY_MODIFIER_RIGHT_META = 128;
+}
+
+// Selects physical-key mapping or character translation.
+enum KeyMode {
+  KEY_MODE_UNSPECIFIED = 0;
+  KEY_MODE_MAPPED = 1;
+  KEY_MODE_TRANSLATED = 2;
+}
+
+// usage_code accepts a usage id on page 0x07 (e.g. 0x04 for A), or a
+// packed (page << 16) | usage value to preserve other HID pages.
+// MAPPED uses the physical key; TRANSLATED uses character when available.
+message KeyEvent {
+  uint32 usage_code = 1;
+  KeyState state = 2;
+  uint32 modifiers = 3;
+  optional string character = 4;
+  KeyMode mode = 5;
+}
+
+// Committed UTF-8 text, including input-method composition results.
+message TextInput {
+  string text = 1;
+}
+
+// Determines which keyboard interprets keystrokes for text composition.
+enum InputMethodMode {
+  INPUT_METHOD_MODE_LOCAL = 0;
+  INPUT_METHOD_MODE_REMOTE = 1;
+}
+
+// With FEATURE_INPUT_METHOD, the controller sends this on the ordered Input
+// stream before any keys and whenever its input method or view-only state changes.
+message SetInputMethodMode {
+  InputMethodMode mode = 1;
+  bool view_only = 2;
+}
+
+// Requests the next enabled, selectable keyboard input source on the host.
+message SwitchInputSource {}
+
+message InputSource {
+  string id = 1;
+  string localized_name = 2;
+  bool ascii_capable = 3;
+}
+
+// Host snapshot and subsequent changes on Control. Absent means unavailable.
+message InputSourceStatus {
+  InputSource current = 1;
+}
+
+// Tightly packed, unpremultiplied RGBA8; length must be width*height*4.
+// The hotspot lies within the image. The shape id can be cached by the peer.
+message CursorShape {
+  uint64 id = 1;
+  uint32 hotspot_x = 2;
+  uint32 hotspot_y = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  bytes rgba = 6;
+  // Empty means alpha blending; otherwise one byte per pixel. Nonzero entries
+  // XOR the destination RGB with rgba RGB instead of alpha blending.
+  bytes xor_mask = 7;
+}
+
+// Uses display-relative physical pixels and makes the current cursor visible.
+// FEATURE_CURSOR_FOLLOW uses the ordered cursor stream for positions.
+// Legacy datagrams carry the same length-prefixed SessionMessage.
+message CursorPosition {
+  uint64 display_id = 1;
+  sint32 x = 2;
+  sint32 y = 3;
+  // With FEATURE_CURSOR_FOLLOW, this reports movement outside this controller's input.
+  // Initial positions and explicitly refreshed positions are snapshots.
+  bool external_move = 780;
+}
+
+// Hides the current cursor until a subsequent position message makes it visible.
+message CursorHidden {}
+
+// Clipboard representation requested from an offer.
+enum ClipboardFormat {
+  CLIPBOARD_FORMAT_UNSPECIFIED = 0;
+  CLIPBOARD_FORMAT_TEXT = 1;
+  CLIPBOARD_FORMAT_HTML = 2;
+  CLIPBOARD_FORMAT_PNG = 3;
+  CLIPBOARD_FORMAT_FILES = 4;
+}
+
+// Sequence increases per offering peer; replies refer to that peer's sequence.
+// The files list is populated only when FILES is offered.
+message ClipboardOffer {
+  uint64 sequence = 1;
+  repeated ClipboardFormat formats = 2;
+  repeated FileEntry files = 3;
+}
+
+// Requests one representation from the remote peer's current offer.
+message ClipboardRequest {
+  uint64 sequence = 1;
+  ClipboardFormat format = 2;
+}
+
+// The controller enables or disables both directions, subject to host grants.
+message ClipboardControl {
+  bool enabled = 1;
+}
+
+// References an OpenRead/OpenWrite request on the File channel. One response
+// per offered file uses a zero-based index into ClipboardOffer.files.
+message FileTransferReference {
+  uint64 request_id = 1;
+  uint32 file_index = 2;
+}
+
+// TEXT/HTML use UTF-8, PNG uses encoded PNG bytes; FILES uses file_transfer.
+message ClipboardData {
+  uint64 sequence = 1;
+  ClipboardFormat format = 2;
+  oneof content {
+    bytes data = 3;
+    FileTransferReference file_transfer = 4;
+  }
+  // Plain-text alternative when format is HTML.
+  string alt_text = 5;
+}
+
+// File request ids are nonzero and increase per initiator. The controller uses
+// even ids, the device odd ids. Responses/chunks reuse the initiating request
+// id. All operation paths are relative to the receiver's authorized root,
+// use '/' separators, and must be validated before filesystem access.
+message ListDir {
+  uint64 request_id = 1;
+  string path = 2;
+}
+
+// A listing may span messages; complete terminates the request, including an
+// empty directory. FileError may terminate a partially delivered listing.
+message DirListing {
+  uint64 request_id = 1;
+  repeated FileEntry entries = 2;
+  bool complete = 3;
+}
+
+// Requests metadata for a single path without opening file contents.
+message Stat {
+  uint64 request_id = 1;
+  string path = 2;
+}
+
+// Successful response to a metadata request.
+message StatResult {
+  uint64 request_id = 1;
+  // Metadata for the queried path; relative_path is relative to its parent.
+  FileEntry entry = 2;
+}
+
+// The receiver acknowledges the accepted offset before sending file chunks.
+message OpenRead {
+  uint64 request_id = 1;
+  string path = 2;
+  uint64 offset = 3;
+  // BLAKE3 of bytes [0, offset); required when offset is nonzero.
+  bytes prefix_checksum = 4;
+  // Nonzero selects a clipboard offer instead of a filesystem path. The path
+  // must be empty and file_index addresses that offer's descriptor list.
+  uint64 clipboard_sequence = 5;
+  uint32 clipboard_file_index = 6;
+}
+
+// Behavior when an upload target already exists.
+enum ConflictPolicy {
+  CONFLICT_POLICY_UNSPECIFIED = 0;
+  CONFLICT_POLICY_OVERWRITE = 1;
+  CONFLICT_POLICY_SKIP = 2;
+  CONFLICT_POLICY_RENAME = 3;
+  CONFLICT_POLICY_ASK = 4;
+}
+
+// ASK reports FileConflict before FileAck. Either receiver-local approval or
+// FileConflictResolution selects a concrete policy. Zero resume_offset asks
+// the receiver to discover a partial file; a nonzero value must match its size.
+message OpenWrite {
+  uint64 request_id = 1;
+  string path = 2;
+  uint64 total_size = 3;
+  uint64 resume_offset = 4;
+  ConflictPolicy conflict_policy = 5;
+}
+
+// Acknowledges OpenRead/OpenWrite/Mkdir/Remove/Rename. path is the actual path
+// (including any conflict rename); offset is the accepted transfer offset.
+// skipped terminates a SKIP request with no chunks or FileDone.
+message FileAck {
+  uint64 request_id = 1;
+  string path = 2;
+  uint64 offset = 3;
+  bool skipped = 4;
+  // BLAKE3 of the accepted prefix for OpenRead/OpenWrite, including offset 0.
+  bytes prefix_checksum = 5;
+  // Complete file size for OpenRead/OpenWrite.
+  uint64 total_size = 6;
+}
+
+// A write is awaiting a conflict decision; no file data is accepted yet.
+message FileConflict {
+  uint64 request_id = 1;
+  string path = 2;
+}
+
+// OVERWRITE, SKIP or RENAME resolves a pending conflict. apply_to_all also
+// resolves other pending writes and subsequent ASK writes on this channel.
+message FileConflictResolution {
+  uint64 request_id = 1;
+  ConflictPolicy policy = 2;
+  bool apply_to_all = 3;
+}
+
+// Chunks are contiguous from the acknowledged offset. Keep encoded messages
+// within the framing limit; a message may span several encrypted records.
+message FileChunk {
+  uint64 request_id = 1;
+  uint64 offset = 2;
+  bytes data = 3;
+}
+
+// Complete-file digest algorithm; both defined algorithms produce 32 bytes.
+enum ChecksumAlgorithm {
+  CHECKSUM_ALGORITHM_UNSPECIFIED = 0;
+  CHECKSUM_ALGORITHM_BLAKE3 = 1;
+  CHECKSUM_ALGORITHM_SHA256 = 2;
+}
+
+// Sender supplies a 32-byte digest over the complete file, including a resumed
+// prefix. Receiver verifies it and echoes FileDone on success, or FileError.
+message FileDone {
+  uint64 request_id = 1;
+  ChecksumAlgorithm algorithm = 2;
+  bytes checksum = 3;
+}
+
+// Creates a single directory; missing parent directories produce FileError.
+message Mkdir {
+  uint64 request_id = 1;
+  string path = 2;
+}
+
+// Nonrecursive by default; recursive removal requires an explicit true value.
+message Remove {
+  uint64 request_id = 1;
+  string path = 2;
+  bool recursive = 3;
+}
+
+// Fails if the destination exists; replacement requires a separate operation.
+message Rename {
+  uint64 request_id = 1;
+  string from_path = 2;
+  string to_path = 3;
+}
+
+// Machine-readable failure for a file operation or transfer.
+enum FileErrorCode {
+  FILE_ERROR_CODE_UNSPECIFIED = 0;
+  FILE_ERROR_CODE_NOT_FOUND = 1;
+  FILE_ERROR_CODE_PERMISSION_DENIED = 2;
+  FILE_ERROR_CODE_ALREADY_EXISTS = 3;
+  FILE_ERROR_CODE_INVALID_PATH = 4;
+  FILE_ERROR_CODE_INVALID_OFFSET = 5;
+  FILE_ERROR_CODE_CHECKSUM_MISMATCH = 6;
+  FILE_ERROR_CODE_CANCELLED = 7;
+  FILE_ERROR_CODE_IO = 8;
+  FILE_ERROR_CODE_INVALID_REQUEST = 9;
+  FILE_ERROR_CODE_BUSY = 10;
+}
+
+// Terminates the referenced request with a failure. CANCELLED sent by the
+// initiator stops an active request; the receiver closes handles, retains any
+// partial file for resumption, and echoes CANCELLED as acknowledgement.
+message FileError {
+  uint64 request_id = 1;
+  FileErrorCode code = 2;
+}
+
+// One terminal per logical Terminal stream. Empty shell selects the receiver's
+// default shell; rows and columns must be positive.
+message TermOpen {
+  string shell = 1;
+  uint32 rows = 2;
+  uint32 columns = 3;
+}
+
+// Raw terminal bytes in either direction, without a required text encoding.
+message TermData {
+  bytes data = 1;
+}
+
+// Changes the terminal grid; rows and columns must be positive.
+message TermResize {
+  uint32 rows = 1;
+  uint32 columns = 2;
+}
+
+// Reports shell termination and ends the terminal stream.
+message TermExit {
+  sint32 exit_code = 1;
+}
+
+// One TCP tunnel per logical Tunnel stream. The receiver authorizes the
+// destination; the port is 1..65535.
+message TunnelOpen {
+  string host = 1;
+  uint32 port = 2;
+}
+
+// Outcome of connecting to a requested tunnel destination.
+enum TunnelStatus {
+  TUNNEL_STATUS_UNSPECIFIED = 0;
+  TUNNEL_STATUS_SUCCESS = 1;
+  TUNNEL_STATUS_REFUSED = 2;
+  TUNNEL_STATUS_UNREACHABLE = 3;
+  TUNNEL_STATUS_PERMISSION_DENIED = 4;
+}
+
+// After SUCCESS both directions carry raw tunnel bytes on this stream, still
+// within authenticated encryption records, without protobuf framing.
+message TunnelResult {
+  TunnelStatus status = 1;
+}
+
+// A UTF-8 chat message; sender identity is implicit in the session direction.
+message ChatMessage {
+  string text = 1;
+}
+
+message GroupChat {
+  oneof update {
+    GroupChatJoined joined = 1;
+    GroupChatPost post = 2;
+    GroupChatMessage message = 3;
+    GroupChatReply reply = 4;
+    GroupChatLeft left = 5;
+  }
+}
+
+message GroupChatJoined {
+  uint64 self_id = 1;
+  uint64 after_sequence = 2;
+  uint64 at_ms = 3;
+  // Changes across grants and desktop switches. Posts are bound to this membership.
+  uint64 generation = 4;
+}
+message GroupChatLeft {}
+message GroupChatPost {
+  uint64 request_id = 1;
+  string text = 2;
+  uint64 generation = 3;
+}
+message GroupChatMessage {
+  uint64 sequence = 1;
+  Participant sender = 2;
+  uint64 sent_at_ms = 3;
+  string text = 4;
+}
+enum GroupChatStatus {
+  GROUP_CHAT_STATUS_OK = 0;
+  GROUP_CHAT_STATUS_RATE_LIMITED = 1;
+  GROUP_CHAT_STATUS_DENIED = 2;
+  GROUP_CHAT_STATUS_INVALID = 3;
+  GROUP_CHAT_STATUS_UNAVAILABLE = 4;
+}
+message GroupChatReply {
+  uint64 request_id = 1;
+  GroupChatStatus status = 2;
+}
+
+// Audio uses its own reliable encrypted stream. PCM is always 48 kHz stereo;
+// each Opus packet contains 20 ms. Only the controller sends enabled.
+message Audio {
+  oneof payload {
+    bool enabled = 1;
+    bytes opus = 2;
+    string error = 3;
+  }
+  uint64 sequence = 4;
+}
+
+// Either peer can open a Voice stream and send INVITE. The recipient must
+// explicitly ACCEPT. The initiator then sends READY before either sends media.
+// In a group call the host accepts each controller's stream independently.
+// MUTE reports the sender's microphone state.
+enum VoiceAction {
+  VOICE_ACTION_UNSPECIFIED = 0;
+  VOICE_ACTION_INVITE = 1;
+  VOICE_ACTION_ACCEPT = 2;
+  VOICE_ACTION_READY = 3;
+  VOICE_ACTION_REJECT = 4;
+  VOICE_ACTION_HANG_UP = 5;
+  VOICE_ACTION_MUTE = 6;
+  // The group mixer muted this recipient's microphone. The user may unmute it.
+  VOICE_ACTION_FORCE_MUTE = 7;
+}
+
+enum VoiceFailure {
+  VOICE_FAILURE_UNSPECIFIED = 0;
+  VOICE_FAILURE_MICROPHONE_PERMISSION = 1;
+  VOICE_FAILURE_BUSY = 2;
+  VOICE_FAILURE_UNAVAILABLE = 3;
+  VOICE_FAILURE_MEDIA = 4;
+  VOICE_FAILURE_TIMEOUT = 5;
+  VOICE_FAILURE_REVOKED = 6;
+}
+
+message VoiceSignal {
+  VoiceAction action = 1;
+  bool muted = 2;
+  VoiceFailure failure = 3;
+  // A group participant acknowledges this force-mute revision when changing their mic state.
+  uint64 mute_revision = 4;
+}
+
+// Mono Opus at 48 kHz, exactly 20 ms per packet. Sequence and the sender's
+// media time advance together, including when capture drops complete frames.
+message VoicePacket {
+  uint64 sequence = 1;
+  uint64 timestamp_us = 2;
+  bytes opus = 3;
+}
+
+// A controller lists devices on a short stream or opens one device on its own
+// stream. Switching closes the current stream and requests fresh authorization.
+message CameraRequest {
+  oneof action {
+    bool list = 1;
+    uint32 open = 2;
+    bool close = 3;
+  }
+}
+
+message CameraResolution {
+  uint32 width = 1;
+  uint32 height = 2;
+}
+
+message CameraDevice {
+  uint32 id = 1;
+  string name = 2;
+  repeated CameraResolution resolutions = 3;
+}
+
+enum CameraPhase {
+  CAMERA_PHASE_LISTED = 0;
+  CAMERA_PHASE_AWAITING_CONSENT = 1;
+  CAMERA_PHASE_STARTING = 2;
+  CAMERA_PHASE_VIEWING = 3;
+  CAMERA_PHASE_CLOSED = 4;
+}
+
+enum CameraFailure {
+  CAMERA_FAILURE_NONE = 0;
+  CAMERA_FAILURE_POLICY_DISABLED = 1;
+  CAMERA_FAILURE_DENIED = 2;
+  CAMERA_FAILURE_PERMISSION_DENIED = 3;
+  CAMERA_FAILURE_BUSY = 4;
+  CAMERA_FAILURE_NOT_FOUND = 5;
+  CAMERA_FAILURE_UNAVAILABLE = 6;
+  CAMERA_FAILURE_TIMEOUT = 7;
+  CAMERA_FAILURE_FAILED = 8;
+  CAMERA_FAILURE_REVOKED = 9;
+}
+
+message CameraReply {
+  CameraPhase phase = 1;
+  CameraFailure failure = 2;
+  repeated CameraDevice devices = 3;
+}
+
+enum SystemAction {
+  SYSTEM_ACTION_UNSPECIFIED = 0;
+  SYSTEM_ACTION_INFORMATION = 1;
+  SYSTEM_ACTION_LOCK = 2;
+  SYSTEM_ACTION_LOGOUT = 3;
+  SYSTEM_ACTION_RESTART = 4;
+  SYSTEM_ACTION_PRIVACY_ON = 5;
+  SYSTEM_ACTION_PRIVACY_OFF = 6;
+}
+// One request/result per encrypted System stream; no shell commands or paths.
+message SystemRequest {
+  SystemAction action = 1;
+  bool block_input = 2;
+  // Read the actual disconnect count without executing the requested power action.
+  bool preview = 3;
+  optional uint32 expected_disconnects = 4;
+}
+message SystemResult {
+  bool success = 1;
+  string error = 2;
+  repeated bytes mac_addresses = 3;
+  optional uint32 affected_participants = 4;
+  SystemErrorCode error_code = 5;
+}
+
+enum SystemErrorCode {
+  SYSTEM_ERROR_CODE_UNSPECIFIED = 0;
+  SYSTEM_ERROR_CODE_CONFIRMATION_CHANGED = 1;
+}
+
+// One request and response per Agent stream. JSON objects use the public SDK
+// method schemas; unknown methods fail explicitly. Payloads remain encrypted.
+message Agent {
+  uint64 request_id = 1;
+  string method = 2;
+  string params_json = 3;
+  string result_json = 4;
+  AgentStatus status = 5;
+  string error = 6;
+}
+
+enum AgentStatus {
+  AGENT_STATUS_UNSPECIFIED = 0;
+  AGENT_STATUS_OK = 1;
+  AGENT_STATUS_DENIED = 2;
+  AGENT_STATUS_PAUSED = 3;
+  AGENT_STATUS_FAILED = 4;
+  AGENT_STATUS_UNSUPPORTED = 5;
+}
+
+// Server-verified agent identity. Empty device_ids means unrestricted devices
+// within the issuing account. Neither secrets nor bearer credentials are sent.
+message AgentAuthorization {
+  string token_id = 1;
+  repeated string scopes = 2;
+  repeated string device_ids = 3;
+  int64 expires_at_ms = 4;
+}
+
+// Device-originated action evidence, carried on its authenticated control link.
+message AgentAudit {
+  uint64 request_id = 1;
+  string method = 2;
+  string stage = 3;
+  string detail_json = 4;
+}
+
+// Releases all held remote keys/buttons before entering local view-only mode.
+message InputRelease {
+  // With FEATURE_CURSOR_FOLLOW, request a current position after preceding input.
+  bool refresh_cursor = 781;
+}

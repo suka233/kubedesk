@@ -1,0 +1,180 @@
+import 'package:flutter/material.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_ui/kd_ui.dart';
+
+import '../../l10n/l10n.dart';
+
+/// Plain-language description of a failed connection attempt.
+@immutable
+class ConnectErrorInfo {
+  const ConnectErrorInfo({
+    required this.code,
+    required this.tone,
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.hint,
+    required this.retryable,
+  });
+
+  /// The [KdErrorCode] (or whatever the core reported).
+  final String code;
+  final KdTone tone;
+  final IconData icon;
+
+  /// What happened, in a few words.
+  final String title;
+
+  /// A sentence of explanation.
+  final String body;
+
+  /// What the user can do next.
+  final String hint;
+
+  /// Whether running the same request again can make sense.
+  final bool retryable;
+}
+
+/// Maps a [KdError] to the texts and tone shown to the user.
+///
+/// [peerId] is the device the user tried to reach. [passwordSupplied] tells a
+/// first "password required" apart from "wrong password".
+ConnectErrorInfo describeConnectError(
+  AppLocalizations l,
+  KdError error, {
+  required String peerId,
+  bool passwordSupplied = false,
+}) {
+  switch (error.code) {
+    case KdErrorCode.offline:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.power_off_outlined,
+        title: l.connectOfflineTitle,
+        body: l.connectOfflineBody(peerId),
+        hint: l.connectOfflineHint,
+        retryable: true,
+      );
+    case KdErrorCode.notFound:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.search_off_rounded,
+        title: l.connectNotFoundTitle,
+        body: l.connectNotFoundBody(peerId),
+        hint: l.connectNotFoundHint,
+        retryable: false,
+      );
+    case KdErrorCode.guestLinkUnavailable:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.link_off_rounded,
+        title: l.connectUnknownTitle,
+        body: l.connectGuestUnavailableBody,
+        hint: l.connectGuestUnavailableHint,
+        retryable: false,
+      );
+    case KdErrorCode.wrongPassword:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.accent,
+        icon: Icons.lock_outline_rounded,
+        title: passwordSupplied ? l.connectWrongPasswordRetryTitle : l.connectWrongPasswordTitle,
+        body: l.connectWrongPasswordBody(peerId),
+        hint: l.connectWrongPasswordHint,
+        retryable: true,
+      );
+    case KdErrorCode.rejected:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.block_rounded,
+        title: l.connectRejectedTitle,
+        body: l.connectRejectedBody(peerId),
+        hint: l.connectRejectedHint,
+        retryable: true,
+      );
+    case KdErrorCode.pendingApproval:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.pending_actions_rounded,
+        title: l.connectPendingApprovalTitle,
+        body: l.connectPendingApprovalBody,
+        hint: l.connectPendingApprovalHint,
+        retryable: true,
+      );
+    case KdErrorCode.timeout:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.hourglass_empty_rounded,
+        title: l.connectTimeoutTitle,
+        body: l.connectTimeoutBody(peerId),
+        hint: l.connectTimeoutHint,
+        retryable: true,
+      );
+    case KdErrorCode.peerKeyChanged:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.danger,
+        icon: Icons.gpp_maybe_rounded,
+        title: l.connectPeerKeyChangedTitle,
+        body: l.connectPeerKeyChangedBody(peerId),
+        hint: l.connectPeerKeyChangedHint,
+        retryable: false,
+      );
+    case KdErrorCode.serverKeyMismatch:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.danger,
+        icon: Icons.gpp_bad_rounded,
+        title: l.connectServerKeyTitle,
+        body: l.connectServerKeyBody,
+        hint: l.connectServerKeyHint,
+        retryable: false,
+      );
+    case KdErrorCode.rateLimited:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.speed_rounded,
+        title: l.connectRateLimitedTitle,
+        body: l.connectRateLimitedBody(peerId),
+        hint: l.connectRateLimitedHint,
+        retryable: true,
+      );
+    case KdErrorCode.serverUnavailable:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.cloud_off_rounded,
+        title: l.connectServerUnavailableTitle,
+        body: l.connectServerUnavailableBody(peerId),
+        hint: l.connectServerUnavailableHint,
+        retryable: true,
+      );
+    case KdErrorCode.network:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.wifi_off_rounded,
+        title: l.connectNetworkTitle,
+        body: l.connectNetworkBody(peerId),
+        hint: l.connectNetworkHint,
+        retryable: true,
+      );
+    default:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.danger,
+        icon: Icons.error_outline_rounded,
+        title: l.connectUnknownTitle,
+        body: l.connectUnknownBody(error.code),
+        hint: l.connectUnknownHint,
+        retryable: true,
+      );
+  }
+}

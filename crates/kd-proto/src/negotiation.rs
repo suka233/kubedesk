@@ -1,0 +1,146 @@
+use crate::v1::{Capabilities, ChannelKind, Codec, Feature};
+
+/// Known mutual capabilities, ordered by the controller's preference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NegotiatedCapabilities {
+    /// First mutual codec; `None` means video cannot be started.
+    pub codec: Option<Codec>,
+    /// Unique shared channel kinds. This is not a permission grant.
+    pub channels: Vec<ChannelKind>,
+    /// Unique shared optional features. This is not a permission grant.
+    pub features: Vec<Feature>,
+}
+
+/// Intersects capabilities using the controller's codec preference order.
+///
+/// Unknown values and unspecified codec/feature values are ignored. Control
+/// (wire value zero) is valid. Channels and features are deduplicated in the
+/// controller's order. No codec is required for a session without video; even
+/// with a mutual Video channel, callers must check `codec` before starting it.
+pub fn negotiate_capabilities(
+    controller: &Capabilities,
+    device: &Capabilities,
+) -> NegotiatedCapabilities {
+    let codec = controller.codecs.iter().find_map(|raw| {
+        Codec::try_from(*raw)
+            .ok()
+            .filter(|codec| *codec != Codec::Unspecified && device.codecs.contains(raw))
+    });
+    let mut channels = Vec::new();
+    for raw in &controller.channels {
+        if let Ok(channel) = ChannelKind::try_from(*raw)
+            && device.channels.contains(raw)
+            && !channels.contains(&channel)
+        {
+            channels.push(channel);
+        }
+    }
+    let mut features = Vec::new();
+    for raw in &controller.features {
+        if let Ok(feature) = Feature::try_from(*raw)
+            && feature != Feature::Unspecified
+            && device.features.contains(raw)
+            && !features.contains(&feature)
+        {
+            features.push(feature);
+        }
+    }
+    NegotiatedCapabilities {
+        codec,
+        channels,
+        features,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controller_preference_wins_and_unknowns_are_not_negotiated() {
+        let controller = Capabilities {
+            codecs: vec![999, 0, Codec::Av1 as i32, Codec::Vp9 as i32],
+            channels: vec![999, 0, 1, 0, 2, 4, 4],
+            features: vec![999, 0, 2, 1, 2, 4],
+        };
+        let device = Capabilities {
+            codecs: vec![999, 0, Codec::Vp9 as i32, Codec::Av1 as i32],
+            channels: vec![999, 4, 0, 1],
+            features: vec![999, 0, 1, 2],
+        };
+        assert_eq!(
+            negotiate_capabilities(&controller, &device),
+            NegotiatedCapabilities {
+                codec: Some(Codec::Av1),
+                channels: vec![
+                    ChannelKind::Control,
+                    ChannelKind::Video,
+                    ChannelKind::Clipboard,
+                ],
+                features: vec![Feature::PngClipboard, Feature::HtmlClipboard],
+            }
+        );
+    }
+
+    #[test]
+    fn no_common_codec_still_allows_other_channels() {
+        let controller = Capabilities {
+            codecs: vec![Codec::Av1 as i32],
+            channels: vec![ChannelKind::Control as i32, ChannelKind::File as i32],
+            features: vec![],
+        };
+        let device = Capabilities {
+            codecs: vec![Codec::Vp8 as i32],
+            channels: vec![ChannelKind::Control as i32, ChannelKind::File as i32],
+            features: vec![],
+        };
+        let negotiated = negotiate_capabilities(&controller, &device);
+        assert_eq!(negotiated.codec, None);
+        assert_eq!(
+            negotiated.channels,
+            [ChannelKind::Control, ChannelKind::File]
+        );
+        assert_eq!(
+            negotiate_capabilities(&Capabilities::default(), &Capabilities::default()),
+            NegotiatedCapabilities {
+                codec: None,
+                channels: vec![],
+                features: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn channel_values_are_permanent_and_unknowns_are_rejected() {
+        let channels = [
+            ChannelKind::Control,
+            ChannelKind::Video,
+            ChannelKind::Input,
+            ChannelKind::Cursor,
+            ChannelKind::Clipboard,
+            ChannelKind::File,
+            ChannelKind::Terminal,
+            ChannelKind::Tunnel,
+            ChannelKind::Audio,
+            ChannelKind::Chat,
+            ChannelKind::Agent,
+            ChannelKind::System,
+            ChannelKind::Workspace,
+            ChannelKind::Voice,
+            ChannelKind::Camera,
+        ];
+        for (value, channel) in channels.into_iter().enumerate() {
+            assert_eq!(channel as i32, value as i32);
+            assert_eq!(ChannelKind::try_from(value as i32), Ok(channel));
+        }
+        assert!(ChannelKind::try_from(i32::MAX).is_err());
+        assert!(ChannelKind::try_from(-1).is_err());
+        assert_eq!(ChannelKind::try_from(15), Ok(ChannelKind::Annotation));
+        assert_eq!(ChannelKind::try_from(16), Ok(ChannelKind::Presence));
+        assert_eq!(Feature::try_from(28), Ok(Feature::Collaboration));
+        assert_eq!(Feature::try_from(29), Ok(Feature::SharedAnnotation));
+        assert_eq!(Feature::try_from(30), Ok(Feature::GroupChat));
+        assert_eq!(crate::v1::Permission::Annotation as i32, 16);
+        assert_eq!(Feature::Annotation as i32, 22);
+    }
+}

@@ -1,0 +1,117 @@
+{
+  "myDevicesTab": {"en": "My devices", "zh": "我的设备"},
+  "addressBookTab": {"en": "Address books", "zh": "地址簿"},
+  "myDevicesSignedOutTitle": {
+    "en": "Sign in to use your devices",
+    "zh": "登录后使用你的设备"
+  },
+  "myDevicesSignedOutBody": {
+    "en": "Your devices and address books appear here once you sign in.",
+    "zh": "登录后，你的设备和地址簿会显示在这里。"
+  },
+  "myDevicesSignIn": {"en": "Sign in", "zh": "登录"},
+  "myDevicesRefreshing": {"en": "Refreshing…", "zh": "正在刷新…"},
+  "myDevicesLoading": {"en": "Loading your devices…", "zh": "正在加载你的设备…"},
+  "myDevicesErrorTitle": {"en": "Couldn't load your devices", "zh": "无法加载设备列表"},
+  "myDevicesErrorBody": {
+    "en": "Check the connection to the server, then try again.",
+    "zh": "请检查与服务器的连接，然后重试。"
+  },
+  "myDevicesEmptyTitle": {"en": "No devices yet", "zh": "还没有设备"},
+  "myDevicesEmptyBody": {
+    "en": "Devices linked to this account appear here.",
+    "zh": "与这个账号关联的设备会显示在这里。"
+  },
+  "myDevicesThisComputer": {"en": "This device", "zh": "本机"},
+  "myDevicesThisComputerTip": {
+    "en": "This is the computer you are using.",
+    "zh": "这就是你正在使用的这台电脑。"
+  },
+  "myDevicesOnline": {"en": "Online", "zh": "在线"},
+  "myDevicesOffline": {"en": "Offline", "zh": "离线"},
+  "myDevicesOfflineTip": {"en": "Device is offline", "zh": "设备离线"},
+  "myDevicesLastSeen": {
+    "en": "Last seen {time}",
+    "zh": "上次在线：{time}",
+    "placeholders": {"time": "String"}
+  },
+  "myDevicesConnect": {"en": "Connect", "zh": "连接"},
+  "myDevicesShowAll": {
+    "en": "Show all {count}",
+    "zh": "显示全部 {count} 项",
+    "placeholders": {"count": "int"}
+  },
+  "myDevicesShowLess": {"en": "Show less", "zh": "收起"},
+  "addressBookSelect": {"en": "Choose address book", "zh": "选择地址簿"},
+  "addressBookNew": {"en": "New address book", "zh": "新建地址簿"},
+  "addressBookNameLabel": {"en": "Name", "zh": "名称"},
+  "addressBookNameHint": {"en": "For example, Office", "zh": "例如：办公室"},
+  "addressBookNameRequired": {"en": "Enter a name.", "zh": "请输入名称。"},
+  "addressBookCreate": {"en": "Create", "zh": "创建"},
+  "addressBookDelete": {"en": "Delete this address book", "zh": "删除这个地址簿"},
+  "addressBookDeleteTitle": {
+    "en": "Delete “{name}”?",
+    "zh": "删除「{name}」？",
+    "placeholders": {"name": "String"}
+  },
+  "addressBookDeleteBody": {
+    "en": "The address book and its entries are removed from your account. The devices themselves are not affected.",
+    "zh": "地址簿及其中的条目会从你的账号中移除，设备本身不受影响。"
+  },
+  "addressBookNoBooksTitle": {"en": "No address books yet", "zh": "还没有地址簿"},
+  "addressBookNoBooksBody": {
+    "en": "Group the devices you use often, then connect with one click.",
+    "zh": "把常用的设备放在一起，之后一键连接。"
+  },
+  "addressBookCreateFirst": {"en": "Create address book", "zh": "创建地址簿"},
+  "addressBookEmptyTitle": {
+    "en": "This address book has no devices yet",
+    "zh": "这个地址簿里还没有设备"
+  },
+  "addressBookEmptyBody": {
+    "en": "Add a device ID to keep it at hand.",
+    "zh": "添加设备 ID，方便以后连接。"
+  },
+  "addressBookLoadErrorTitle": {"en": "Couldn't load the address books", "zh": "无法加载地址簿"},
+  "addressBookAddDevice": {"en": "Add device", "zh": "添加设备"},
+  "addressBookAddAction": {"en": "Add", "zh": "添加"},
+  "addressBookEditTitle": {"en": "Edit device", "zh": "编辑设备"},
+  "addressBookEdit": {"en": "Edit", "zh": "编辑"},
+  "addressBookRemove": {"en": "Remove", "zh": "移除"},
+  "addressBookRemoveTitle": {
+    "en": "Remove “{name}”?",
+    "zh": "移除「{name}」？",
+    "placeholders": {"name": "String"}
+  },
+  "addressBookRemoveBody": {
+    "en": "It is removed from this address book only. The device itself is not affected.",
+    "zh": "仅从这个地址簿中移除，设备本身不受影响。"
+  },
+  "addressBookMore": {"en": "More actions", "zh": "更多操作"},
+  "addressBookConnect": {"en": "Connect", "zh": "连接"},
+  "addressBookDeviceIdLabel": {"en": "Device ID", "zh": "设备 ID"},
+  "addressBookDeviceIdRequired": {"en": "Enter the device ID.", "zh": "请输入设备 ID。"},
+  "addressBookAliasLabel": {"en": "Alias (optional)", "zh": "别名（可选）"},
+  "addressBookTagsLabel": {"en": "Tags (optional)", "zh": "标签（可选）"},
+  "addressBookTagsHint": {
+    "en": "Separate with commas, e.g. work, windows",
+    "zh": "用逗号分隔，例如：办公，Windows"
+  },
+  "addressBookNoteLabel": {"en": "Note (optional)", "zh": "备注（可选）"},
+  "addressBookNoPasswords": {
+    "en": "Passwords are never saved in address books.",
+    "zh": "地址簿不会保存任何密码。"
+  },
+  "addressBookExists": {
+    "en": "This device is already in the address book.",
+    "zh": "这台设备已经在这个地址簿里了。"
+  },
+  "addressBookInvalid": {
+    "en": "Check the details and try again.",
+    "zh": "请检查填写的内容后重试。"
+  },
+  "addressBookFailed": {
+    "en": "Couldn't update the address book. Try again.",
+    "zh": "无法更新地址簿，请重试。"
+  }
+}

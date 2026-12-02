@@ -1,0 +1,442 @@
+{
+  "collabButtonLabel": {
+    "en": "Participants",
+    "zh": "参与者"
+  },
+  "collabButtonTip": {
+    "en": "Participants: {count}\nYou are the first avatar",
+    "zh": "参与者：{count} 人\n第一个头像是你",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "collabPanelTitle": {
+    "en": "Collaboration · {count, plural, =1{1 person} other{{count} people}}",
+    "zh": "协作 {count} 人",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "collabYouTag": {
+    "en": "You",
+    "zh": "你"
+  },
+  "collabRoleOperating": {
+    "en": "Operating",
+    "zh": "正在操作"
+  },
+  "collabRoleLocked": {
+    "en": "Locked control",
+    "zh": "已锁定控制"
+  },
+  "collabRoleViewing": {
+    "en": "Viewing",
+    "zh": "观看"
+  },
+  "collabRoleLocal": {
+    "en": "This computer",
+    "zh": "本机"
+  },
+  "collabRoleLocalOperating": {
+    "en": "This computer · operating",
+    "zh": "本机正在操作"
+  },
+  "collabRoleAgent": {
+    "en": "Agent",
+    "zh": "智能体"
+  },
+  "collabRoleAgentOperating": {
+    "en": "Agent · operating",
+    "zh": "智能体正在操作"
+  },
+  "collabRoleRequesting": {
+    "en": "Asking for control",
+    "zh": "正在请求控制"
+  },
+  "collabAvatarLabel": {
+    "en": "{name}, {role}",
+    "zh": "{name}，{role}",
+    "placeholders": {
+      "name": "String",
+      "role": "String"
+    }
+  },
+  "collabStackLabel": {
+    "en": "Participants: {names}",
+    "zh": "参与者：{names}",
+    "placeholders": {
+      "names": "String"
+    }
+  },
+  "collabStackMore": {
+    "en": "and {count} more",
+    "zh": "以及另外 {count} 人",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "collabStatusOperating": {
+    "en": "{name} is operating",
+    "zh": "{name} 正在操作",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabStatusLocked": {
+    "en": "{name} locked control",
+    "zh": "{name} 锁定了控制",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabStatusLocal": {
+    "en": "This computer is in use",
+    "zh": "本机正在操作"
+  },
+  "collabMineLocked": {
+    "en": "You locked your control",
+    "zh": "你锁定了控制"
+  },
+  "collabLockMine": {
+    "en": "Lock my control",
+    "zh": "锁定我的控制"
+  },
+  "collabUnlockMine": {
+    "en": "Unlock",
+    "zh": "解锁"
+  },
+  "collabGiveBack": {
+    "en": "Give control back",
+    "zh": "交还控制"
+  },
+  "collabRequest": {
+    "en": "Request control",
+    "zh": "请求控制"
+  },
+  "collabTakeControl": {
+    "en": "Take control",
+    "zh": "获取控制"
+  },
+  "collabCancelRequest": {
+    "en": "Cancel",
+    "zh": "取消"
+  },
+  "collabWaiting": {
+    "en": "Waiting for {name} to agree…",
+    "zh": "等待 {name} 同意…",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabHintMineAuto": {
+    "en": "You are operating. Others can take over once you pause.",
+    "zh": "你正在操作。你停手片刻后，别人点击即可接手。"
+  },
+  "collabHintMineLocked": {
+    "en": "Your control is locked. Others can only ask you for it.",
+    "zh": "你的控制已锁定，其他人只能向你请求。"
+  },
+  "collabHintOperatorAuto": {
+    "en": "Once they pause, click the picture to take over.",
+    "zh": "对方停手后，点击画面即可接手。"
+  },
+  "collabHintLocked": {
+    "en": "{name} locked control. They have to agree before you can operate.",
+    "zh": "{name} 锁定了控制，需要对方同意后才能操作。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabHintLocal": {
+    "en": "The person at this computer is using it. Remote control is paused and resumes once they stop.",
+    "zh": "本机正在操作，远程操作已暂停，本机停手后自动恢复。"
+  },
+  "collabHintIdle": {
+    "en": "Nobody is operating right now.",
+    "zh": "现在没有人在操作。"
+  },
+  "collabHintNoInput": {
+    "en": "You can watch and point, but not operate.",
+    "zh": "你可以观看和指示，不能操作。"
+  },
+  "collabActionFailed": {
+    "en": "That did not work. Try again.",
+    "zh": "操作没有成功，请重试。"
+  },
+  "collabRequestCard": {
+    "en": "{name} requests control",
+    "zh": "{name} 请求控制",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabRequestCardHint": {
+    "en": "If you allow it, you stop operating.",
+    "zh": "同意后，你将不再操作。"
+  },
+  "collabAllow": {
+    "en": "Allow",
+    "zh": "同意"
+  },
+  "collabDecline": {
+    "en": "Decline",
+    "zh": "拒绝"
+  },
+  "collabRequestRejected": {
+    "en": "{name} declined your request",
+    "zh": "{name} 拒绝了你的请求",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabYouAreOperating": {
+    "en": "You are operating now",
+    "zh": "你现在可以操作了"
+  },
+  "collabJoinedOne": {
+    "en": "{name} joined",
+    "zh": "{name} 加入了",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabJoinedTwo": {
+    "en": "{first} and {second} joined",
+    "zh": "{first}、{second} 加入了",
+    "placeholders": {
+      "first": "String",
+      "second": "String"
+    }
+  },
+  "collabJoinedMany": {
+    "en": "{first}, {second} and {rest, plural, =1{1 other} other{{rest} others}} joined",
+    "zh": "{first}、{second} 和另外 {rest} 人加入了",
+    "placeholders": {
+      "first": "String",
+      "second": "String",
+      "rest": "int"
+    }
+  },
+  "collabLeftOne": {
+    "en": "{name} left",
+    "zh": "{name} 离开了",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabLeftTwo": {
+    "en": "{first} and {second} left",
+    "zh": "{first}、{second} 离开了",
+    "placeholders": {
+      "first": "String",
+      "second": "String"
+    }
+  },
+  "collabLeftMany": {
+    "en": "{first}, {second} and {rest, plural, =1{1 other} other{{rest} others}} left",
+    "zh": "{first}、{second} 和另外 {rest} 人离开了",
+    "placeholders": {
+      "first": "String",
+      "second": "String",
+      "rest": "int"
+    }
+  },
+  "collabBlockedOperating": {
+    "en": "{name} is operating · click after they pause to take over",
+    "zh": "{name} 正在操作，停手后点击即可接手",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabBlockedLocal": {
+    "en": "This computer is in use · click after they pause to take over",
+    "zh": "本机正在操作，停手后点击即可接手"
+  },
+  "collabBlockedLocked": {
+    "en": "{name} locked control",
+    "zh": "{name} 锁定了控制",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabBlockedWaiting": {
+    "en": "Request sent",
+    "zh": "已发出请求"
+  },
+  "collabPointerOnDisplay": {
+    "en": "{name} on display {number}",
+    "zh": "{name} 在显示器 {number}",
+    "placeholders": {
+      "name": "String",
+      "number": "int"
+    }
+  },
+  "collabCursorOwnerLocal": {
+    "en": "This computer",
+    "zh": "本机"
+  },
+  "collabRestrictedWhy": {
+    "en": "While several people are connected, whoever is operating uses this.",
+    "zh": "多人协作时由正在操作的人使用"
+  },
+  "collabPowerOthers": {
+    "en": "This disconnects {count, plural, =1{1 other person} other{{count} other people}}.",
+    "zh": "这会断开其他 {count} 人的连接。",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "collabActionMatchWindow": {
+    "en": "{name} changed window matching",
+    "zh": "{name} 调整了画面匹配",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabActionVirtualDisplay": {
+    "en": "{name} changed the virtual displays",
+    "zh": "{name} 调整了虚拟显示器",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabActionSwitchDirection": {
+    "en": "{name} swapped the control direction",
+    "zh": "{name} 互换了控制方向",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabActionLockScreen": {
+    "en": "{name} locked the screen",
+    "zh": "{name} 锁定了屏幕",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabActionLogout": {
+    "en": "{name} signed the computer out",
+    "zh": "{name} 注销了这台电脑",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "collabActionRestart": {
+    "en": "{name} restarted the computer",
+    "zh": "{name} 重启了这台电脑",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "hostCollabReclaim": {
+    "en": "Take back",
+    "zh": "收回"
+  },
+  "hostCollabReclaimTip": {
+    "en": "Take control back to this computer",
+    "zh": "把控制权收回到这台电脑"
+  },
+  "hostCollabUnlock": {
+    "en": "Unlock",
+    "zh": "解锁"
+  },
+  "hostCollabUnlockTip": {
+    "en": "Let others take over once they pause",
+    "zh": "解除锁定，对方停手后别人可以接手"
+  },
+  "hostCollabTransfer": {
+    "en": "Hand over",
+    "zh": "转交控制"
+  },
+  "hostCollabTransferTip": {
+    "en": "Hand control to {name}",
+    "zh": "把控制权转交给 {name}",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "hostCollabTransferNoInput": {
+    "en": "This person is not allowed to operate",
+    "zh": "这个人没有操作权限"
+  },
+  "hostCollabActionFailed": {
+    "en": "That did not work. Try again.",
+    "zh": "操作没有成功，请重试。"
+  },
+  "hostCollabOnlineOne": {
+    "en": "{name} is already controlling this computer",
+    "zh": "已有 {name} 在控制这台电脑",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "hostCollabOnlineTwo": {
+    "en": "{first} and {second} are already controlling this computer",
+    "zh": "已有 {first}、{second} 在控制这台电脑",
+    "placeholders": {
+      "first": "String",
+      "second": "String"
+    }
+  },
+  "hostCollabOnlineMany": {
+    "en": "{first}, {second} and {rest, plural, =1{1 other} other{{rest} others}} are already controlling this computer",
+    "zh": "已有 {first}、{second} 和另外 {rest} 人在控制这台电脑",
+    "placeholders": {
+      "first": "String",
+      "second": "String",
+      "rest": "int"
+    }
+  },
+  "hostCollabOnlineHint": {
+    "en": "The new person starts by watching, and can take over once whoever is operating pauses. You can take control back in the control window at any time.",
+    "zh": "新连上的人会先看到画面和其他人的指针，正在操作的人停手后才能接手。你随时可以在控制窗口里收回控制。"
+  },
+  "collabPlatformCli": {
+    "en": "Command line",
+    "zh": "命令行"
+  },
+  "collabYouFirst": {
+    "en": "You are the first avatar",
+    "zh": "第一个头像是你"
+  },
+  "collabPanelTitleName": {
+    "en": "Collaboration",
+    "zh": "协作"
+  },
+  "collabPanelCount": {
+    "en": "{count, plural, =1{1 person} other{{count} people}}",
+    "zh": "{count} 人",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "hostCollabStatusOperating": {
+    "en": "{name} is operating",
+    "zh": "{name} 正在操作",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "hostCollabStatusLocked": {
+    "en": "{name} locked control",
+    "zh": "{name} 锁定了控制",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "hostCollabStatusLocal": {
+    "en": "This computer is in use",
+    "zh": "本机正在操作"
+  },
+  "hostCollabStatusIdle": {
+    "en": "Nobody is operating",
+    "zh": "暂无人操作"
+  },
+  "hostCollabCount": {
+    "en": "{count} connected",
+    "zh": "共 {count} 人",
+    "placeholders": {
+      "count": "int"
+    }
+  }
+}

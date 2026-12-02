@@ -1,0 +1,102 @@
+{
+  "sessionVoiceEntry": {"en": "Voice call", "zh": "语音通话"},
+  "sessionVoiceEntryHint": {
+    "en": "Talk with the other side through your microphone. Separate from Remote audio.",
+    "zh": "用麦克风和对方说话，和「远程声音」是两个独立的开关。"
+  },
+  "sessionVoiceEntryBusy": {"en": "A call is already going", "zh": "已经在通话中"},
+  "sessionVoiceCalling": {
+    "en": "Calling {name}…",
+    "zh": "正在呼叫 {name}…",
+    "placeholders": {"name": "String"}
+  },
+  "sessionVoiceConnecting": {"en": "Connecting the call…", "zh": "正在接通…"},
+  "sessionVoiceInCallWith": {
+    "en": "In a call with {name}",
+    "zh": "正在和 {name} 通话",
+    "placeholders": {"name": "String"}
+  },
+  "sessionVoiceYouMuted": {"en": "You are muted", "zh": "你已静音"},
+  "sessionVoicePeerMuted": {"en": "The other side is muted", "zh": "对方已静音"},
+  "sessionVoiceMute": {"en": "Mute microphone", "zh": "静音"},
+  "sessionVoiceUnmute": {"en": "Unmute microphone", "zh": "取消静音"},
+  "sessionVoiceHangUp": {"en": "Hang up", "zh": "挂断"},
+  "sessionVoiceCancelCall": {"en": "Cancel call", "zh": "取消呼叫"},
+  "sessionVoiceAnswer": {"en": "Answer", "zh": "接听"},
+  "sessionVoiceDecline": {"en": "Decline", "zh": "拒绝"},
+  "sessionVoiceIncoming": {
+    "en": "{name} is calling you",
+    "zh": "{name} 来电",
+    "placeholders": {"name": "String"}
+  },
+  "sessionVoiceIncomingCountdown": {
+    "en": "Stops ringing in {seconds} s",
+    "zh": "{seconds} 秒后停止响铃",
+    "placeholders": {"seconds": "int"}
+  },
+
+  "sessionVoiceEndPeerRejected": {"en": "The other side declined the call.", "zh": "对方拒绝了通话。"},
+  "sessionVoiceEndNoAnswer": {"en": "The other side did not answer.", "zh": "对方没有接听。"},
+  "sessionVoiceEndMissed": {"en": "Missed call.", "zh": "错过了一次来电。"},
+  "sessionVoiceEndPeerHungUp": {"en": "The other side hung up.", "zh": "对方已挂断。"},
+  "sessionVoiceEndBusy": {
+    "en": "The other side is busy with another call. Try again later.",
+    "zh": "对方正在通话中，请稍后再试。"
+  },
+  "sessionVoiceEndPeerMic": {
+    "en": "The other side has not allowed KubeDesk to use the microphone, so the call could not connect. Ask them to allow it in the system settings.",
+    "zh": "对方没有允许 KubeDesk 使用麦克风，通话无法接通。请让对方在系统设置里允许后再试。"
+  },
+  "sessionVoiceEndRevoked": {
+    "en": "Voice calls were turned off, so the call ended.",
+    "zh": "语音通话权限已被关闭，通话已结束。"
+  },
+  "sessionVoiceEndUnavailable": {
+    "en": "The other computer cannot take calls right now.",
+    "zh": "对方电脑现在无法通话。"
+  },
+  "sessionVoiceEndMedia": {
+    "en": "The audio device failed and the call ended. Check the microphone and speakers, then try again.",
+    "zh": "音频设备出现问题，通话已结束。请检查麦克风和扬声器后再试。"
+  },
+  "sessionVoiceEndMicDenied": {
+    "en": "KubeDesk is not allowed to use the microphone, so the call could not start.",
+    "zh": "KubeDesk 没有麦克风权限，通话无法开始。"
+  },
+
+  "sessionVoiceErrPermission": {
+    "en": "Voice calls are not allowed in this session.",
+    "zh": "这次连接不允许语音通话。"
+  },
+  "sessionVoiceErrBusy": {"en": "A call is already in progress.", "zh": "已经有一个通话在进行中。"},
+  "sessionVoiceErrUnavailable": {
+    "en": "The other computer cannot take calls right now.",
+    "zh": "对方电脑现在无法通话。"
+  },
+  "sessionVoiceErrGeneric": {"en": "The call did not work. Try again.", "zh": "通话没有成功，请重试。"},
+
+  "sessionVoiceMicExplainTitle": {
+    "en": "Use your microphone for calls?",
+    "zh": "语音通话需要使用麦克风"
+  },
+  "sessionVoiceMicExplainBody": {
+    "en": "A call lets the other side hear you, so KubeDesk needs your microphone while the call is on. Next, the system asks you to confirm.",
+    "zh": "语音通话要让对方听到你的声音，所以通话期间 KubeDesk 需要使用麦克风。点「继续」后，系统会请你确认。"
+  },
+  "sessionVoiceMicContinue": {"en": "Continue", "zh": "继续"},
+  "sessionVoiceMicNotNow": {"en": "Not now", "zh": "暂不"},
+  "sessionVoiceMicDeniedTitle": {"en": "Microphone access is off", "zh": "麦克风权限没有开启"},
+  "sessionVoiceMicDeniedBodyAndroid": {
+    "en": "KubeDesk is not allowed to use the microphone. Open the app settings, go to Permissions > Microphone and allow it, then try again.",
+    "zh": "KubeDesk 没有麦克风权限。请打开应用设置，进入「权限 > 麦克风」并允许，然后重试。"
+  },
+  "sessionVoiceMicDeniedBodyIos": {
+    "en": "KubeDesk is not allowed to use the microphone. Open Settings, find KubeDesk and turn on Microphone, then try again.",
+    "zh": "KubeDesk 没有麦克风权限。请打开「设置」，找到 KubeDesk，打开「麦克风」，然后重试。"
+  },
+  "sessionVoiceMicOpenSettings": {"en": "Open settings", "zh": "打开设置"},
+  "sessionVoiceMicSettingsFailed": {
+    "en": "Could not open the settings. Open them yourself and allow the microphone for KubeDesk.",
+    "zh": "没能打开设置，请自己打开，并允许 KubeDesk 使用麦克风。"
+  }
+}

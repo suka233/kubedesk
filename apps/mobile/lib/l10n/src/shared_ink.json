@@ -1,0 +1,8 @@
+{
+  "inkClearedAll": {
+    "en": "{name} cleared all ink",
+    "zh": "{name} 清空了全部笔迹",
+    "desc": "Note shown when somebody else wipes all annotations from the computer.",
+    "placeholders": {"name": "String"}
+  }
+}

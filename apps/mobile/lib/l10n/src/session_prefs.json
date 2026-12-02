@@ -1,0 +1,37 @@
+{
+  "sessionPrefShowCursor": {
+    "en": "Show cursor",
+    "zh": "显示光标",
+    "desc": "Switch in the session options that draws or hides the cursor"
+  },
+  "sessionPrefShowCursorHint": {
+    "en": "Draws the cursor on the picture. This session only.",
+    "zh": "在画面上显示光标。仅对本次会话生效。"
+  },
+  "sessionPrefShowCursorOffTouchpad": {
+    "en": "In touchpad mode you will not see where a click lands. This session only.",
+    "zh": "触控板模式下，关闭后将看不到点击的位置。仅对本次会话生效。"
+  },
+  "sessionPrefSwapButtons": {
+    "en": "Swap mouse buttons",
+    "zh": "交换鼠标左右键"
+  },
+  "sessionPrefSwapHint": {
+    "en": "A tap acts as a right click and a two-finger tap as a left click. This session only.",
+    "zh": "轻点变成右键，双指轻点变成左键。仅对本次会话生效。"
+  },
+  "sessionMacShortcuts": {
+    "en": "Mac-style shortcuts",
+    "zh": "Mac 风格快捷键",
+    "desc": "Switch in the session options, shown when the phone controls a Mac and a hardware keyboard may be attached"
+  },
+  "sessionMacShortcutsHint": {
+    "en": "On a hardware keyboard, Ctrl acts as Command. This session only.",
+    "zh": "外接键盘上的 Ctrl 当作 Command。仅对本次会话生效。"
+  },
+  "sessionMacShortcutsFailed": {
+    "en": "Could not change the shortcut mapping",
+    "zh": "无法更改快捷键映射",
+    "desc": "Toast when the session did not take the change"
+  }
+}

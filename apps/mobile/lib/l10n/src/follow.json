@@ -1,0 +1,37 @@
+{
+  "followTitle": {"en": "Follow the operator", "zh": "跟随操作者"},
+  "followFollowing": {
+    "en": "Following {name}",
+    "zh": "正在跟随 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "followFollowingLocal": {"en": "Following this computer", "zh": "正在跟随本机"},
+  "followNobody": {
+    "en": "The view stays put while no one is operating",
+    "zh": "没人操作时，画面保持不动"
+  },
+  "followMine": {
+    "en": "You are operating, so you are not following anyone",
+    "zh": "你在操作，所以不跟随"
+  },
+  "followPaused": {
+    "en": "Paused because you moved the view yourself",
+    "zh": "已暂停，你手动调整了画面"
+  },
+  "followOff": {
+    "en": "With this off, the view never switches by itself",
+    "zh": "关闭后，画面不会自动切换"
+  },
+  "followResume": {"en": "Resume", "zh": "恢复"},
+  "followSwitched": {
+    "en": "Following {name} to display {number}",
+    "zh": "跟随 {name} 到显示器 {number}",
+    "placeholders": {"name": "String", "number": "int"}
+  },
+  "followPausedPill": {
+    "en": "Paused following {name}",
+    "zh": "已暂停跟随 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "followResumeAction": {"en": "Resume following", "zh": "恢复跟随"}
+}

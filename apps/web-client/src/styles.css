@@ -1,0 +1,252 @@
+@import "tailwindcss";
+
+/* Design tokens. Components only ever reference the semantic names below. */
+:root {
+  color-scheme: light;
+  --c-bg: #f5f6f9;
+  --c-surface: #ffffff;
+  --c-surface-2: #f0f2f6;
+  --c-line: #e2e5ec;
+  --c-line-strong: #c9cfdb;
+  --c-fg: #131722;
+  --c-muted: #566074;
+  --c-faint: #667085;
+  --c-accent: #2f5bea;
+  --c-accent-hover: #2349c8;
+  --c-accent-fg: #ffffff;
+  --c-accent-soft: #e8edff;
+  --c-accent-text: #2548c4;
+  --c-success: #12744a;
+  --c-success-soft: #e0f4ea;
+  --c-warning: #94560a;
+  --c-warning-soft: #fcefd6;
+  --c-danger: #c0292b;
+  --c-danger-hover: #a21f21;
+  --c-danger-fg: #ffffff;
+  --c-danger-soft: #fde8e8;
+  --c-overlay: rgb(15 20 32 / 0.45);
+  --c-shadow-pop: 0 12px 32px -8px rgb(16 24 40 / 0.22), 0 2px 6px rgb(16 24 40 / 0.08);
+  --c-shadow-card: 0 1px 2px rgb(16 24 40 / 0.04);
+  --c-stage: #0b0e14;
+  --c-hud: color-mix(in srgb, var(--c-surface) 90%, transparent);
+  /*
+   * Participant colours: eight hues for people sharing one session, red left out on purpose.
+   * The values follow ParticipantPalette in flutter_packages/kd_ui (participant_palette.dart);
+   * change them there and here together, and in the dark block below.
+   */
+  --c-p0: #2563eb;
+  --c-p0-fg: #ffffff;
+  --c-p1: #ba5209;
+  --c-p1-fg: #ffffff;
+  --c-p2: #16803c;
+  --c-p2-fg: #ffffff;
+  --c-p3: #7c3aed;
+  --c-p3-fg: #ffffff;
+  --c-p4: #0e7c86;
+  --c-p4-fg: #ffffff;
+  --c-p5: #b02a9e;
+  --c-p5-fg: #ffffff;
+  --c-p6: #9a6700;
+  --c-p6-fg: #ffffff;
+  --c-p7: #5f7f0a;
+  --c-p7-fg: #ffffff;
+  /* The person at the controlled computer: slate, never one of the eight. */
+  --c-pl: #4b5565;
+  --c-pl-fg: #ffffff;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --c-bg: #0d1016;
+  --c-surface: #151921;
+  --c-surface-2: #1c212b;
+  --c-line: #272d39;
+  --c-line-strong: #3a4352;
+  --c-fg: #e7eaf0;
+  --c-muted: #a0a9b9;
+  --c-faint: #8590a3;
+  --c-accent: #4764e8;
+  --c-accent-hover: #5b78f0;
+  --c-accent-fg: #ffffff;
+  --c-accent-soft: #1b2543;
+  --c-accent-text: #8fa6ff;
+  --c-success: #4cc38a;
+  --c-success-soft: #112a1f;
+  --c-warning: #e3a843;
+  --c-warning-soft: #2c2210;
+  --c-danger: #ff7272;
+  --c-danger-hover: #ff8e8e;
+  --c-danger-fg: #2a0707;
+  --c-danger-soft: #331819;
+  --c-overlay: rgb(2 4 10 / 0.62);
+  --c-shadow-pop: 0 16px 40px -8px rgb(0 0 0 / 0.6), 0 2px 8px rgb(0 0 0 / 0.4);
+  --c-shadow-card: none;
+  --c-stage: #05070a;
+  --c-hud: color-mix(in srgb, var(--c-surface) 88%, transparent);
+  /* Participant colours, dark set: see the note on the light set above. */
+  --c-p0: #6c9bff;
+  --c-p0-fg: #0e1117;
+  --c-p1: #ff9b4a;
+  --c-p1-fg: #0e1117;
+  --c-p2: #4cc27f;
+  --c-p2-fg: #0e1117;
+  --c-p3: #a98bff;
+  --c-p3-fg: #0e1117;
+  --c-p4: #3cc4d2;
+  --c-p4-fg: #0e1117;
+  --c-p5: #e57bd4;
+  --c-p5-fg: #0e1117;
+  --c-p6: #e0b73d;
+  --c-p6-fg: #0e1117;
+  --c-p7: #a9cc4b;
+  --c-p7-fg: #0e1117;
+  --c-pl: #a3acba;
+  --c-pl-fg: #0e1117;
+}
+
+@theme inline {
+  --color-bg: var(--c-bg);
+  --color-surface: var(--c-surface);
+  --color-surface-2: var(--c-surface-2);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-fg: var(--c-fg);
+  --color-muted: var(--c-muted);
+  --color-faint: var(--c-faint);
+  --color-accent: var(--c-accent);
+  --color-accent-hover: var(--c-accent-hover);
+  --color-accent-fg: var(--c-accent-fg);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-accent-text: var(--c-accent-text);
+  --color-success: var(--c-success);
+  --color-success-soft: var(--c-success-soft);
+  --color-warning: var(--c-warning);
+  --color-warning-soft: var(--c-warning-soft);
+  --color-danger: var(--c-danger);
+  --color-danger-hover: var(--c-danger-hover);
+  --color-danger-fg: var(--c-danger-fg);
+  --color-danger-soft: var(--c-danger-soft);
+  --color-overlay: var(--c-overlay);
+  --color-stage: var(--c-stage);
+  --color-hud: var(--c-hud);
+  --shadow-pop: var(--c-shadow-pop);
+  --shadow-card: var(--c-shadow-card);
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--c-bg);
+    color: var(--c-fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  :focus-visible {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--c-accent-soft);
+  }
+  button,
+  [role="button"],
+  select,
+  summary {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  code,
+  kbd,
+  samp {
+    font-family: var(--font-mono);
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-line-strong) transparent;
+  }
+}
+
+@keyframes kd-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes kd-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+@keyframes kd-slide-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+@keyframes kd-sheet-up {
+  from {
+    transform: translateY(28px);
+    opacity: 0;
+  }
+}
+@keyframes kd-slide-in-left {
+  from {
+    transform: translateX(-24px);
+    opacity: 0;
+  }
+}
+@keyframes kd-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes kd-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes kd-ripple {
+  from {
+    opacity: 0.85;
+    transform: translate(-50%, -50%) scale(0.15);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: the reset must beat utility classes */
+    animation-duration: 0.001ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reset must beat utility classes */
+    animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reset must beat utility classes */
+    transition-duration: 0.001ms !important;
+  }
+}

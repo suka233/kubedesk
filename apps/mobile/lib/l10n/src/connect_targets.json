@@ -1,0 +1,238 @@
+{
+  "targetsCandCount": {
+    "en": "{count, plural, =1{1 matching device} other{{count} matching devices}}",
+    "zh": "{count, plural, other{{count} 个匹配的设备}}",
+    "desc": "Caption above the suggestions under the connect field.",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "targetsCandPick": {
+    "en": "Several devices match. Tap the one you mean.",
+    "zh": "有多个设备匹配，请点选你要连接的那台。",
+    "desc": "Shown when pressing Go does not connect because the choice is ambiguous."
+  },
+  "targetsCandPickOne": {
+    "en": "Not an exact match. Tap the device you mean.",
+    "zh": "没有完全匹配的设备，请点选你要连接的那台。",
+    "desc": "Shown when pressing Go does not connect because the only match is just the start of a name."
+  },
+  "targetsCandList": {
+    "en": "Matching devices",
+    "zh": "匹配的设备",
+    "desc": "Spoken name of the list of suggestions."
+  },
+  "targetsCandSourceId": {
+    "en": "ID",
+    "zh": "ID",
+    "desc": "Tag on a suggestion that matched the device ID."
+  },
+  "targetsCandSourceAlias": {
+    "en": "Alias",
+    "zh": "别名",
+    "desc": "Tag on a suggestion that matched a local alias."
+  },
+  "targetsCandSourceAddressBook": {
+    "en": "Address book",
+    "zh": "地址簿",
+    "desc": "Tag on a suggestion that came from an address book."
+  },
+  "targetsCandSourceMyDevice": {
+    "en": "My device",
+    "zh": "我的设备",
+    "desc": "Tag on a suggestion that is one of the signed-in account's devices."
+  },
+  "targetsCandSourceRecent": {
+    "en": "Recent",
+    "zh": "最近",
+    "desc": "Tag on a suggestion that came from the recent connections."
+  },
+  "targetsCandNone": {
+    "en": "No matches. Tap Connect to use it as an ID.",
+    "zh": "没有匹配的设备，点「连接」将按 ID 连接。",
+    "desc": "Hint when what was typed looks like an ID but matches nothing known."
+  },
+  "targetsCandNoneName": {
+    "en": "No matching device.",
+    "zh": "没有匹配的设备。",
+    "desc": "Hint when what was typed is a name (not an ID) and matches nothing."
+  },
+  "targetsCandNotFound": {
+    "en": "No device named “{name}”. Check the name, or enter the device ID.",
+    "zh": "找不到名为「{name}」的设备。请检查名称，或直接输入设备 ID。",
+    "desc": "Shown after Connect was pressed with a name that matches nothing.",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "targetsRecentPinned": {
+    "en": "Pinned",
+    "zh": "已置顶",
+    "desc": "Spoken label and tooltip of the pin mark on a recent connection."
+  },
+  "targetsActionAlias": {
+    "en": "Set alias…",
+    "zh": "设置别名…",
+    "desc": "Action of a recent connection without an alias."
+  },
+  "targetsActionAliasEdit": {
+    "en": "Edit alias…",
+    "zh": "修改别名…",
+    "desc": "Action of a recent connection that has an alias."
+  },
+  "targetsActionPin": {
+    "en": "Pin to top",
+    "zh": "置顶",
+    "desc": "Keeps a recent connection above the others."
+  },
+  "targetsActionUnpin": {
+    "en": "Unpin",
+    "zh": "取消置顶"
+  },
+  "targetsActionAddBook": {
+    "en": "Add to address book…",
+    "zh": "加入地址簿…"
+  },
+  "targetsPinned": {
+    "en": "“{name}” pinned to the top",
+    "zh": "已置顶「{name}」",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "targetsUnpinned": {
+    "en": "“{name}” unpinned",
+    "zh": "已取消置顶「{name}」",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "targetsPinFailed": {
+    "en": "Couldn't change the pin. Try again.",
+    "zh": "无法更改置顶，请重试。"
+  },
+  "targetsAliasTitle": {
+    "en": "Alias",
+    "zh": "别名"
+  },
+  "targetsAliasLabel": {
+    "en": "Alias",
+    "zh": "别名"
+  },
+  "targetsAliasHint": {
+    "en": "For example: Dad's laptop",
+    "zh": "例如：爸爸的电脑"
+  },
+  "targetsAliasHelper": {
+    "en": "Device name: {name}. Only you see the alias, and it stays on this phone.",
+    "zh": "设备名称：{name}。别名只有你自己能看到，保存在这部手机上。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "targetsAliasRemove": {
+    "en": "Remove alias",
+    "zh": "移除别名"
+  },
+  "targetsAliasSaved": {
+    "en": "Alias saved",
+    "zh": "别名已保存"
+  },
+  "targetsAliasRemoved": {
+    "en": "Alias removed",
+    "zh": "已清除别名"
+  },
+  "targetsAliasFailed": {
+    "en": "Couldn't save the alias. Try again.",
+    "zh": "无法保存别名，请重试。"
+  },
+  "targetsBookTitle": {
+    "en": "Add to address book",
+    "zh": "加入地址簿"
+  },
+  "targetsBookPick": {
+    "en": "Which address book?",
+    "zh": "加入哪个地址簿？",
+    "desc": "Caption above the list of address books."
+  },
+  "targetsBookAlias": {
+    "en": "Alias in the address book",
+    "zh": "在地址簿里的别名"
+  },
+  "targetsBookAliasHint": {
+    "en": "Optional",
+    "zh": "可选"
+  },
+  "targetsBookAlreadyAdded": {
+    "en": "Already in this book",
+    "zh": "已在该地址簿中"
+  },
+  "targetsBookAdd": {
+    "en": "Add",
+    "zh": "加入"
+  },
+  "targetsBookAdded": {
+    "en": "Added to “{book}”",
+    "zh": "已加入「{book}」",
+    "placeholders": {
+      "book": "String"
+    }
+  },
+  "targetsBookNone": {
+    "en": "You don't have an address book yet. Create one to save this device.",
+    "zh": "你还没有地址簿。新建一个，把这台设备存进去。"
+  },
+  "targetsBookNameLabel": {
+    "en": "Address book name",
+    "zh": "地址簿名称"
+  },
+  "targetsBookNameDefault": {
+    "en": "Favorites",
+    "zh": "常用设备",
+    "desc": "Suggested name for a new address book."
+  },
+  "targetsBookCreate": {
+    "en": "Create and add",
+    "zh": "新建并加入"
+  },
+  "targetsBookLoadFailed": {
+    "en": "Couldn't load your address books.",
+    "zh": "无法加载你的地址簿。"
+  },
+  "targetsBookErrNetwork": {
+    "en": "Couldn't reach the server. Check the connection and try again.",
+    "zh": "连不上服务器，请检查网络后重试。"
+  },
+  "targetsBookErrExists": {
+    "en": "This device is already in that address book.",
+    "zh": "这台设备已经在该地址簿里了。"
+  },
+  "targetsBookErrSignedOut": {
+    "en": "You've been signed out. Sign in again and retry.",
+    "zh": "登录已失效，请重新登录后再试。"
+  },
+  "targetsBookErrForbidden": {
+    "en": "You can't change that address book.",
+    "zh": "你没有修改该地址簿的权限。"
+  },
+  "targetsBookErrOther": {
+    "en": "Couldn't add the device. Try again.",
+    "zh": "无法加入这台设备，请重试。"
+  },
+  "targetsBookSignInTitle": {
+    "en": "Sign in to use address books",
+    "zh": "登录后才能使用地址簿"
+  },
+  "targetsBookSignInBody": {
+    "en": "Address books belong to your account, so you need to sign in first. Your recent connections stay on this phone.",
+    "zh": "地址簿保存在你的账号里，需要先登录。最近连接仍保存在这部手机上。"
+  },
+  "targetsBookSignInAction": {
+    "en": "Sign in",
+    "zh": "登录"
+  },
+  "targetsBookNotNow": {
+    "en": "Not now",
+    "zh": "暂不"
+  }
+}

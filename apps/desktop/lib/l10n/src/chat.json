@@ -1,0 +1,38 @@
+{
+  "chatEmptyTitle": {"en": "No messages yet", "zh": "还没有消息"},
+  "chatEmptyBody": {"en": "Messages sent here are only seen by the other side of this session.", "zh": "在这里发送的消息只有本次会话的对方能看到。"},
+  "chatComposerHint": {"en": "Write a message…", "zh": "输入消息…"},
+  "chatComposerShortcut": {"en": "Enter to send, Shift+Enter for a new line", "zh": "回车发送，Shift+回车换行"},
+  "chatSend": {"en": "Send", "zh": "发送"},
+  "chatToday": {"en": "Today", "zh": "今天"},
+  "chatYesterday": {"en": "Yesterday", "zh": "昨天"},
+  "chatNewMessages": {"en": "New messages", "zh": "有新消息"},
+  "chatSendFailed": {"en": "The message was not sent. Try again.", "zh": "消息没有发出，请重试。"},
+  "chatFromYou": {"en": "You", "zh": "我"},
+
+  "chatIncomingPreview": {
+    "en": "{name}: {text}",
+    "zh": "{name}：{text}",
+    "placeholders": {"name": "String", "text": "String"}
+  },
+  "chatIncomingOpen": {"en": "Open chat", "zh": "打开聊天"},
+
+  "chatGroupTitle": {"en": "Group chat", "zh": "群聊"},
+  "chatGroupLabel": {
+    "en": "Group chat, {count, plural, =1{1 person} other{{count} people}}",
+    "zh": "群聊，{count} 人",
+    "placeholders": {"count": "int"}
+  },
+  "chatGroupEmptyBody": {
+    "en": "Messages here go to everyone connected to this computer.",
+    "zh": "这里的消息会发给所有连着这台电脑的人。"
+  },
+  "chatBeforeJoin": {
+    "en": "Messages from before you joined are not shown",
+    "zh": "你加入之前的消息不会显示"
+  },
+  "chatRateLimited": {
+    "en": "Sending too fast. Try again in a moment.",
+    "zh": "发送太快了，请稍后再发"
+  }
+}

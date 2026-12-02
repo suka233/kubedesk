@@ -1,0 +1,51 @@
+[package]
+name = "kd-sidecar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kubedesk-sidecar"
+path = "src/main.rs"
+
+[features]
+default = ["screen", "input", "clipboard", "files", "terminal", "tunnel", "codec-platform", "codec-av1", "audio", "assist", "recording", "agent"]
+screen = ["kd-sdk/screen"]
+input = ["kd-sdk/input"]
+clipboard = ["kd-sdk/clipboard"]
+files = ["kd-sdk/files"]
+terminal = ["kd-sdk/terminal"]
+tunnel = ["kd-sdk/tunnel"]
+codec-platform = ["kd-sdk/codec-platform"]
+codec-av1 = ["kd-sdk/codec-av1"]
+
+audio = ["kd-sdk/audio"]
+assist = ["kd-sdk/assist"]
+agent = ["kd-sdk/agent"]
+recording = ["kd-sdk/recording"]
+
+[dependencies]
+kd-sdk = { path = "../kd-sdk", default-features = false }
+anyhow.workspace = true
+clap = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["net", "io-util", "io-std", "process", "signal"] }
+tokio-util.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Memory"] }
+
+[dev-dependencies]
+toml.workspace = true
+axum.workspace = true
+tower.workspace = true
+kd-server = { path = "../kd-server" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

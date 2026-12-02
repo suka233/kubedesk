@@ -1,0 +1,71 @@
+use anyhow::Result;
+use base64::{Engine, prelude::BASE64_STANDARD};
+use clap::Parser;
+use kd_server::{
+    config::{AdminCommand, Cli, Command, KeyCommand},
+    start,
+};
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+    let cli = Cli::parse();
+    let config = cli.configuration()?;
+    match cli.command {
+        Some(Command::Admin {
+            command: AdminCommand::Create { username, password },
+        }) => {
+            let password = if let Some(password) = password {
+                password
+            } else {
+                use std::io::Read;
+                let mut input = String::new();
+                std::io::stdin().read_to_string(&mut input)?;
+                input.trim_end_matches(['\r', '\n']).to_owned()
+            };
+            kd_server::create_admin(&config, username, password).await?;
+            println!("Administrator created");
+        }
+        Some(Command::Admin {
+            command: AdminCommand::AllowTwoStepSetup { username },
+        }) => {
+            kd_server::allow_two_step_setup(&config, &username).await?;
+            println!("Two-step verification setup allowed for 30 minutes");
+        }
+        Some(Command::Key {
+            command: KeyCommand::Show,
+        }) => {
+            let identity =
+                kd_crypto::DeviceIdentity::read_file(config.data_dir.join("identity.key"))?;
+            let key = identity.public_identity();
+            println!("Public key: {}", BASE64_STANDARD.encode(key.as_bytes()));
+            println!("Fingerprint: {}", key.fingerprint());
+        }
+        None => {
+            let server = start(config).await?;
+            shutdown_signal().await?;
+            server.shutdown().await?;
+        }
+    }
+    Ok(())
+}
+
+async fn shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result?,
+            _ = terminate.recv() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
+    Ok(())
+}
