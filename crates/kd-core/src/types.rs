@@ -261,6 +261,8 @@ pub struct ApprovalRequest {
     pub request_id: u64,
     /// Proven controller identity and SAS.
     pub peer: PeerInfo,
+    /// This controller is new and first-contact protections are enabled.
+    pub first_contact: bool,
     /// Permissions requested by the authenticated controller.
     pub requested_permissions: Vec<Permission>,
     /// Other controllers already connected to the destination desktop.

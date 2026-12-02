@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use crate::{Error, Node, Result, state::PasswordRecord};
 
 /// Persisted host preferences and read-only administrative metadata.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostSecuritySettings {
     /// Zero disables local inactivity expiry; otherwise 1 through 1440 minutes.
@@ -34,10 +34,36 @@ pub struct HostSecuritySettings {
     /// Allows camera opens in sessions already authenticated without a local prompt.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_unattended_camera: bool,
+    /// Enables first-contact warnings and confirmation for recently set fixed passwords.
+    #[serde(skip_serializing_if = "fraud_warnings_enabled")]
+    pub fraud_warnings: bool,
     /// Read-only server inactivity policy, before intersection with local settings.
     pub server_idle_disconnect_minutes: u32,
     /// Read-only field names fixed by an administrator or server policy.
     pub managed: BTreeSet<String>,
+}
+
+impl Default for HostSecuritySettings {
+    fn default() -> Self {
+        Self {
+            idle_disconnect_minutes: 0,
+            ip_allowlist: Vec::new(),
+            lock_on_session_end: false,
+            keep_awake: false,
+            auto_record: false,
+            recording_directory: String::new(),
+            workspace_virtual_display: false,
+            allow_remote_virtual_displays: false,
+            allow_unattended_camera: false,
+            fraud_warnings: true,
+            server_idle_disconnect_minutes: 0,
+            managed: BTreeSet::new(),
+        }
+    }
+}
+
+fn fraud_warnings_enabled(enabled: &bool) -> bool {
+    *enabled
 }
 
 /// Explicit administrator overrides. Omitted values remain editable.

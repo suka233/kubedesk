@@ -830,33 +830,49 @@ async fn live_policy_and_webhooks_follow_the_controlled_device_tenant() {
     let (fixture, db, admins) = two_tenants().await;
     let [default, second] = &admins;
     let router = &fixture.router;
+    let with_fraud_warnings = |recording, enabled| {
+        let mut policy = policy(recording);
+        policy["fraud_warnings"] = json!(enabled);
+        policy
+    };
     let (first_device, mut first_events) = register_device(&fixture.server, default).await;
     let (second_device, mut second_events) = register_device(&fixture.server, second).await;
-    assert_eq!(policy_event(&mut first_events).await, policy("off"));
-    assert_eq!(policy_event(&mut second_events).await, policy("ask"));
+    assert_eq!(
+        policy_event(&mut first_events).await,
+        with_fraud_warnings("off", true)
+    );
+    assert_eq!(
+        policy_event(&mut second_events).await,
+        with_fraud_warnings("ask", true)
+    );
 
+    let global = with_fraud_warnings("always", false);
     assert_eq!(
         default
-            .call(router, "PUT", "/policies/global", Some(policy("always")))
+            .call(router, "PUT", "/policies/global", Some(global.clone()))
             .await
             .0,
         StatusCode::OK
     );
-    assert_eq!(policy_event(&mut first_events).await, policy("always"));
+    assert_eq!(policy_event(&mut first_events).await, global);
     let path = format!("/policies/groups/{}", second.id("group"));
+    let group = with_fraud_warnings("off", false);
     assert_eq!(
         second
-            .call(router, "PUT", &path, Some(policy("off")))
+            .call(router, "PUT", &path, Some(group.clone()))
             .await
             .0,
         StatusCode::OK
     );
-    assert_eq!(policy_event(&mut second_events).await, policy("off"));
+    assert_eq!(policy_event(&mut second_events).await, group);
     assert_eq!(
         second.call(router, "DELETE", &path, None).await.0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(policy_event(&mut second_events).await, policy("ask"));
+    assert_eq!(
+        policy_event(&mut second_events).await,
+        with_fraud_warnings("ask", true)
+    );
     assert!(matches!(
         first_events.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)

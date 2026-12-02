@@ -15,6 +15,9 @@ pub struct Snapshot {
     pub host_security: kd_core::HostSecuritySettings,
     #[serde(default)]
     pub host_security_supported: bool,
+    /// Whether the service accepts changes to the fraud-warning preference.
+    #[serde(default)]
+    pub fraud_warnings_supported: bool,
     #[serde(default)]
     pub switch_supported: bool,
     #[serde(default)]
@@ -64,6 +67,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn for_panel(&self, fraud_warnings_supported: bool) -> Self {
+        let mut snapshot = self.clone();
+        if !fraud_warnings_supported {
+            // Older panels strictly decode host security settings. Serde omits the default.
+            snapshot.host_security.fraud_warnings = true;
+        }
+        snapshot
+    }
+
     pub(crate) fn update_server_status(&mut self, status: &kd_core::HostServerStatus) {
         use kd_core::HostServerStatus;
         self.retry_at_ms = status.retry_at_ms();
@@ -153,6 +165,9 @@ pub struct Incoming {
     pub controller_name: String,
     pub fingerprint: String,
     pub sas: String,
+    /// Whether this approval should show a first-contact warning.
+    #[serde(default)]
+    pub first_contact: bool,
     pub permissions: Vec<i32>,
     pub expires_at_ms: i64,
     #[serde(default)]
@@ -387,6 +402,8 @@ pub(crate) enum ClientMessage {
         host_rejections: bool,
         #[serde(default)]
         group_chat: bool,
+        #[serde(default)]
+        fraud_warnings_supported: bool,
     },
     Call {
         id: u64,
@@ -444,6 +461,11 @@ mod tests {
     use super::*;
     #[test]
     fn old_local_peers_omit_live_events_and_new_metadata() {
+        #[derive(Deserialize)]
+        enum OldClientMessage {
+            Hello { version: u32 },
+        }
+
         let hello: ClientMessage =
             serde_json::from_value(serde_json::json!({"Hello":{"version":1}})).unwrap();
         assert!(matches!(
@@ -451,8 +473,21 @@ mod tests {
             ClientMessage::Hello {
                 events: false,
                 host_rejections: false,
+                fraud_warnings_supported: false,
                 ..
             }
+        ));
+        let wire = serde_json::to_value(ClientMessage::Hello {
+            version: VERSION,
+            events: true,
+            host_rejections: true,
+            group_chat: true,
+            fraud_warnings_supported: true,
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_value::<OldClientMessage>(wire).unwrap(),
+            OldClientMessage::Hello { version: VERSION }
         ));
         let old = serde_json::json!({"id":"session","controller_id":"controller","controller_name":"Example","started_at_ms":1,"path":"direct","permissions":[],"max_permissions":[]});
         let session: Session = serde_json::from_value(old).unwrap();
@@ -465,6 +500,7 @@ mod tests {
         for key in [
             "host_security",
             "host_security_supported",
+            "fraud_warnings_supported",
             "has_settings_pin",
             "settings_locked",
             "settings_unlocked_until_ms",
@@ -480,6 +516,7 @@ mod tests {
         }
         let snapshot: Snapshot = serde_json::from_value(old).unwrap();
         assert!(!snapshot.host_security_supported);
+        assert!(!snapshot.fraud_warnings_supported);
         assert!(!snapshot.has_settings_pin);
         assert!(!snapshot.settings_locked);
         assert_eq!(snapshot.settings_unlocked_until_ms, None);
@@ -491,6 +528,118 @@ mod tests {
         assert!(snapshot.retry_at_ms.is_none());
         assert!(snapshot.error_code.is_none());
         assert!(snapshot.error_message.is_none());
+    }
+
+    #[test]
+    fn first_contact_defaults_to_false_and_older_panels_ignore_it() {
+        #[derive(Deserialize)]
+        struct OldIncoming {
+            id: String,
+        }
+
+        let old = serde_json::json!({
+            "id": "approval",
+            "controller_id": "controller",
+            "controller_name": "Example controller",
+            "fingerprint": "example-fingerprint",
+            "sas": "123456",
+            "permissions": [],
+            "expires_at_ms": 1000,
+            "online_participants": [],
+        });
+        let mut incoming: Incoming = serde_json::from_value(old).unwrap();
+        assert!(!incoming.first_contact);
+
+        incoming.first_contact = true;
+        let wire = serde_json::to_value(incoming).unwrap();
+        assert_eq!(wire["first_contact"], true);
+        let old: OldIncoming = serde_json::from_value(wire).unwrap();
+        assert_eq!(old.id, "approval");
+    }
+
+    #[tokio::test]
+    async fn old_panel_can_read_and_update_settings_while_fraud_warnings_are_disabled() {
+        use crate::control::{Deny, Panel};
+        use kd_core::{HostConfig, HostSecuritySettings, Node, NodeConfig};
+        use serde_json::{Value, json};
+        use std::{rc::Rc, time::Duration};
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let directory = tempfile::tempdir().unwrap();
+                let node = Node::new(NodeConfig {
+                    data_dir: Some(directory.path().into()),
+                    server: Some(String::new()),
+                    ..Default::default()
+                })
+                .unwrap();
+                let host = Rc::new(
+                    node.host(HostConfig {
+                        pattern: true,
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap(),
+                );
+                host.set_host_security(HostSecuritySettings {
+                    fraud_warnings: false,
+                    ..host.host_security()
+                })
+                .unwrap();
+                let panel = Panel::start(&node, host.clone(), false, false, Rc::new(Deny)).unwrap();
+                let (server, mut legacy) = tokio::io::duplex(4096);
+                let serving = tokio::task::spawn_local(panel.serve(server, || true));
+
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    write(&mut legacy, &json!({"Hello":{"version":VERSION}}))
+                        .await
+                        .unwrap();
+                    let initial: Value = read(&mut legacy).await.unwrap();
+                    assert_eq!(
+                        initial["State"]["host_security"]["idleDisconnectMinutes"],
+                        0
+                    );
+                    assert!(
+                        initial["State"]["host_security"]
+                            .get("fraudWarnings")
+                            .is_none()
+                    );
+                    write(
+                        &mut legacy,
+                        &json!({"Call":{"id":1,"command":{
+                            "kind":"HostSecurity","settings":{"idleDisconnectMinutes":4}
+                        }}}),
+                    )
+                    .await
+                    .unwrap();
+
+                    let mut replied = false;
+                    let mut updated = false;
+                    while !replied || !updated {
+                        let message: Value = read(&mut legacy).await.unwrap();
+                        if let Some(reply) = message.get("Reply") {
+                            assert_eq!(reply["id"], 1);
+                            let security = &reply["result"]["Ok"]["hostSecurity"];
+                            assert_eq!(security["idleDisconnectMinutes"], 4);
+                            assert!(security.get("fraudWarnings").is_none());
+                            replied = true;
+                        } else if let Some(state) = message.get("State") {
+                            let security = &state["host_security"];
+                            assert!(security.get("fraudWarnings").is_none());
+                            updated |= security["idleDisconnectMinutes"] == 4;
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+
+                assert!(!node.stored_host_security().fraud_warnings);
+                assert!(!host.host_security().fraud_warnings);
+                drop(legacy);
+                serving.await.unwrap().unwrap();
+                host.shutdown().await.unwrap();
+            })
+            .await;
     }
 
     #[test]

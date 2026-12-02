@@ -79,6 +79,9 @@ abstract class IncomingRequest {
   /// Short authentication string; the local user compares it with the one the
   /// remote side shows.
   String get sas;
+
+  /// Whether to show first-contact protections for this approval.
+  bool get firstContact;
   Set<Permission> get requestedPermissions;
   DateTime get expiresAt;
 

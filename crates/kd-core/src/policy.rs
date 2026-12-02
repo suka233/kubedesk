@@ -43,6 +43,8 @@ pub struct EffectivePolicy {
     pub require_approval: bool,
     /// Whether password authentication can be offered.
     pub allow_password_auth: bool,
+    /// Whether server policy permits the host's first-contact protections.
+    pub fraud_warnings: bool,
     /// Whether a cooperating controller must keep recording active.
     pub recording_required: bool,
     /// Server inactivity ceiling intersected with the local host policy.
@@ -62,6 +64,7 @@ impl EffectivePolicy {
             permissions: local.permissions.clone(),
             require_approval: false,
             allow_password_auth: true,
+            fraud_warnings: true,
             recording_required: local.recording_required,
             idle_disconnect_minutes: local.idle_disconnect_minutes,
             server_idle_disconnect_minutes: 0,
@@ -74,6 +77,8 @@ impl EffectivePolicy {
             require_approval: bool,
             allow_unattended: bool,
             permissions: ServerPermissions,
+            #[serde(default = "default_fraud_warnings")]
+            fraud_warnings: bool,
             #[serde(default)]
             recording: String,
             #[serde(default)]
@@ -139,6 +144,7 @@ impl EffectivePolicy {
                 || !server.allow_unattended
                 || !server.allow_password_auth,
             allow_password_auth: server.allow_password_auth,
+            fraud_warnings: server.fraud_warnings,
             recording_required: local.recording_required || server.recording == "always",
             idle_disconnect_minutes: stricter_idle(
                 local.idle_disconnect_minutes,
@@ -147,6 +153,10 @@ impl EffectivePolicy {
             server_idle_disconnect_minutes: server.idle_disconnect_minutes,
         })
     }
+}
+
+fn default_fraud_warnings() -> bool {
+    true
 }
 
 /// Maps server-issued guest scopes to exact wire grants. Unknown scopes grant nothing.
@@ -222,6 +232,7 @@ mod tests {
             }
             let effective = policy.apply_server(&value.to_string()).unwrap();
             assert_eq!(effective.permissions.contains(&Permission::Voice), expected);
+            assert!(effective.fraud_warnings);
         }
     }
     #[test]

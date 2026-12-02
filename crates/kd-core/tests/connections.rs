@@ -9,7 +9,9 @@ use kd_core::{
     LinkHealth, Node, NodeConfig, Permission, ServerTransport, SessionPath,
 };
 use kd_crypto::DeviceIdentity;
-use kd_proto::v1::{PeerRole, RegisterStatus, RendezvousMessage, rendezvous_message::Payload};
+use kd_proto::v1::{
+    PasswordKind, PeerRole, RegisterStatus, RendezvousMessage, rendezvous_message::Payload,
+};
 use kd_rendezvous::{ControlConnection, ServerPin, Transports, discover_with_pin};
 use kd_server::{Config, RunningServer};
 use kd_transport::quic::{QuicEndpoint, QuicOptions};
@@ -74,7 +76,7 @@ async fn direct_sessions_survive_server_restart() {
                     request = next_approval(&mut host) => request,
                     result = &mut connect => panic!("unexpected connection result: {}", result.is_ok()),
                 };
-                assert!(host.approve(request, true));
+                assert!(host.approve(request.request_id, true));
                 connect.await.unwrap()
             };
             echo(&mut established, "before restart").await;
@@ -91,7 +93,7 @@ async fn direct_sessions_survive_server_restart() {
                 echo(&mut established, "while the server is down").await;
 
                 // Complete authentication after the control link has been lost.
-                assert!(host.approve(request, true));
+                assert!(host.approve(request.request_id, true));
                 let mut session = connect.await.unwrap();
                 echo(&mut session, "authorized during the outage").await;
                 session
@@ -261,10 +263,10 @@ async fn recover_websocket_session() {
     server.shutdown().await.unwrap();
 }
 
-async fn next_approval(host: &mut kd_core::HostHandle) -> u64 {
+async fn next_approval(host: &mut kd_core::HostHandle) -> kd_core::ApprovalRequest {
     loop {
         match host.next_event().await.unwrap() {
-            HostEvent::ConnectionRequest(request) => return request.request_id,
+            HostEvent::ConnectionRequest(request) => return request,
             HostEvent::Error(error) => panic!("host reported an error: {error}"),
             _ => {}
         }
@@ -556,62 +558,74 @@ async fn app_approval_modes_distinguish_fixed_one_time_and_passwordless_requests
     LocalSet::new()
         .run_until(async {
             let directory = tempfile::tempdir().unwrap();
-            let device = node(&directory, "host", Some(""));
-            let viewer = node(&directory, "viewer", Some(""));
             let fixed = "example fixed password";
-            let mut host = device
-                .host(HostConfig {
-                    approval: Approval::Mode(ApprovalMode::default()),
-                    one_time: true,
-                    password: Some(fixed.into()),
-                    pattern: true,
-                    ..Default::default()
-                })
-                .await
-                .unwrap();
-            for (mode, prompts) in [
-                (ApprovalMode::FixedPasswordDirect, [false, true, true]),
-                (ApprovalMode::PasswordDirect, [false, false, true]),
-                (ApprovalMode::AlwaysConfirm, [true, true, true]),
+            let modes = [
+                ApprovalMode::FixedPasswordDirect,
+                ApprovalMode::PasswordDirect,
+                ApprovalMode::AlwaysConfirm,
+            ];
+            for (kind, approvals) in [
+                (
+                    Some(PasswordKind::Fixed),
+                    [[Some(true), None], [Some(true), None], [Some(true), Some(false)]],
+                ),
+                (
+                    Some(PasswordKind::OneTime),
+                    [[Some(true), Some(false)], [None, None], [Some(true), Some(false)]],
+                ),
+                (None, [[Some(true), Some(false)]; 3]),
             ] {
-                host.set_approval_mode(mode).unwrap();
-                let one_time = host.refresh_one_time_password().unwrap();
-                for (password, prompt) in [Some(fixed), Some(one_time.as_str()), None]
-                    .into_iter()
-                    .zip(prompts)
-                {
-                    let connect = viewer.connect_direct(
-                        device.local_addr().unwrap(),
-                        None,
-                        ConnectConfig {
-                            password: password.map(str::to_owned),
-                            permissions: vec![Permission::View],
-                            ..Default::default()
-                        },
-                    );
-                    tokio::pin!(connect);
-                    let mut prompted = false;
-                    let mut session = tokio::time::timeout(Duration::from_secs(15), async {
-                        loop {
-                            tokio::select! {
-                                session = &mut connect => break session.unwrap(),
-                                event = host.next_event() => {
-                                    if let HostEvent::ConnectionRequest(request) = event.unwrap() {
-                                        assert!(prompt, "unexpected confirmation for {mode:?}");
-                                        assert!(!prompted);
-                                        prompted = host.approve(request.request_id, true);
-                                    }
-                                }
-                            }
-                        }
+                let device = node(&directory, &format!("host-{kind:?}"), Some(""));
+                let one_time = kind == Some(PasswordKind::OneTime);
+                let mut host = device
+                    .host(HostConfig {
+                        approval: Approval::Mode(ApprovalMode::default()),
+                        one_time,
+                        password: (!one_time).then(|| fixed.into()),
+                        pattern: true,
+                        ..Default::default()
                     })
                     .await
                     .unwrap();
-                    assert_eq!(prompted, prompt, "confirmation for {mode:?}");
-                    session.close().await.unwrap();
+                for (mode, expected) in modes.into_iter().zip(approvals) {
+                    host.set_approval_mode(mode).unwrap();
+                    let viewer = node(&directory, &format!("{mode:?}-{kind:?}"), Some(""));
+                    for expected_first_contact in expected {
+                        let password = match kind {
+                            Some(PasswordKind::Fixed) => Some(fixed.to_owned()),
+                            Some(PasswordKind::OneTime) => Some(host.refresh_one_time_password().unwrap()),
+                            _ => None,
+                        };
+                        let connect = viewer.connect_direct(
+                            device.local_addr().unwrap(),
+                            None,
+                            ConnectConfig {
+                                password,
+                                permissions: vec![Permission::Chat],
+                                ..Default::default()
+                            },
+                        );
+                        tokio::pin!(connect);
+                        let mut first_contact = None;
+                        let mut session = tokio::time::timeout(Duration::from_secs(15), async {
+                            loop {
+                                tokio::select! {
+                                    session = &mut connect => break session.unwrap(),
+                                    request = next_approval(&mut host) => {
+                                        assert!(first_contact.replace(request.first_contact).is_none());
+                                        assert!(host.approve(request.request_id, true));
+                                    }
+                                }
+                            }
+                        })
+                        .await
+                        .unwrap();
+                        assert_eq!(first_contact, expected_first_contact, "{mode:?}, {kind:?}");
+                        session.close().await.unwrap();
+                    }
                 }
+                host.stop().await.unwrap();
             }
-            host.stop().await.unwrap();
         })
         .await;
 }

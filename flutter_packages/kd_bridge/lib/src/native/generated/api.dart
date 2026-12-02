@@ -413,6 +413,9 @@ class IncomingInfo {
   final String controllerName;
   final String fingerprint;
   final String sas;
+
+  /// Whether to show first-contact protections for this approval.
+  final bool firstContact;
   final List<String> permissions;
   final int expiresAtMs;
   final List<IncomingParticipantInfo> onlineParticipants;
@@ -423,6 +426,7 @@ class IncomingInfo {
     required this.controllerName,
     required this.fingerprint,
     required this.sas,
+    required this.firstContact,
     required this.permissions,
     required this.expiresAtMs,
     required this.onlineParticipants,
@@ -435,6 +439,7 @@ class IncomingInfo {
       controllerName.hashCode ^
       fingerprint.hashCode ^
       sas.hashCode ^
+      firstContact.hashCode ^
       permissions.hashCode ^
       expiresAtMs.hashCode ^
       onlineParticipants.hashCode;
@@ -449,6 +454,7 @@ class IncomingInfo {
           controllerName == other.controllerName &&
           fingerprint == other.fingerprint &&
           sas == other.sas &&
+          firstContact == other.firstContact &&
           permissions == other.permissions &&
           expiresAtMs == other.expiresAtMs &&
           onlineParticipants == other.onlineParticipants;

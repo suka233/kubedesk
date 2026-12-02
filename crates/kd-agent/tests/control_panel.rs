@@ -374,6 +374,107 @@ async fn panel_persists_security_enforces_admin_fields_and_owns_the_pin_gate() {
 }
 
 #[tokio::test]
+async fn fraud_warning_preference_written_over_ipc_controls_new_connections() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let service = node(&directory.path().join("service"));
+            let host = Rc::new(
+                service
+                    .host(HostConfig {
+                        pattern: true,
+                        one_time: true,
+                        approval: Approval::Mode(ApprovalMode::FixedPasswordDirect),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap(),
+            );
+            let panel = Panel::start(&service, host.clone(), false, false, Rc::new(Deny)).unwrap();
+            let (client, mut states) = connect_panel(panel, Rc::new(Cell::new(true))).await;
+            assert!(states.borrow().host_security.fraud_warnings);
+            let fixed = "example fixed password";
+            client
+                .call(Command::SetPassword {
+                    password: Some(fixed.into()),
+                })
+                .await
+                .unwrap();
+            let address = service.local_addr().unwrap();
+
+            for enabled in [false, true] {
+                let mut settings = states.borrow().host_security.clone();
+                settings.fraud_warnings = enabled;
+                let reply = client
+                    .call(Command::HostSecurity { settings })
+                    .await
+                    .unwrap();
+                let saved: kd_core::HostSecuritySettings =
+                    serde_json::from_value(reply["hostSecurity"].clone()).unwrap();
+                assert_eq!(saved.fraud_warnings, enabled);
+                until(&mut states, |state| {
+                    state.host_security.fraud_warnings == enabled
+                })
+                .await;
+                assert_eq!(service.stored_host_security().fraud_warnings, enabled);
+
+                for (mode, expected_warning) in [
+                    (ApprovalMode::FixedPasswordDirect, enabled.then_some(true)),
+                    (ApprovalMode::AlwaysConfirm, Some(enabled)),
+                ] {
+                    client.call(Command::ApprovalMode { mode }).await.unwrap();
+                    let viewer = node(&directory.path().join(format!("viewer-{enabled}-{mode:?}")));
+                    let connecting = tokio::task::spawn_local(async move {
+                        viewer
+                            .connect_direct(
+                                address,
+                                None,
+                                ConnectConfig {
+                                    password: Some(fixed.into()),
+                                    permissions: vec![Permission::View],
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                    });
+                    if let Some(expected) = expected_warning {
+                        let pending = until(&mut states, |state| !state.incoming.is_empty()).await;
+                        assert_eq!(pending.incoming.len(), 1);
+                        let request = &pending.incoming[0];
+                        assert_eq!(request.first_contact, expected);
+                        client
+                            .call(Command::Approve {
+                                id: request.id.clone(),
+                                permissions: Some(control::encode(&[Permission::View])),
+                            })
+                            .await
+                            .unwrap();
+                    }
+                    let mut session = tokio::time::timeout(Duration::from_secs(15), connecting)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    let active = until(&mut states, |state| !state.sessions.is_empty()).await;
+                    assert!(active.incoming.is_empty());
+                    assert_eq!(
+                        active.sessions[0].approval,
+                        if expected_warning.is_some() {
+                            "user"
+                        } else {
+                            "automatic"
+                        }
+                    );
+                    session.close().await.unwrap();
+                    until(&mut states, |state| state.sessions.is_empty()).await;
+                }
+            }
+            host.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn local_control_keeps_authorization_ceilings_and_reconnects_from_authoritative_state() {
     tokio::task::LocalSet::new()
         .run_until(async {

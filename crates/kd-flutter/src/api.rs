@@ -246,6 +246,8 @@ pub struct IncomingInfo {
     pub controller_name: String,
     pub fingerprint: String,
     pub sas: String,
+    /// Whether to show first-contact protections for this approval.
+    pub first_contact: bool,
     pub permissions: Vec<String>,
     pub expires_at_ms: i64,
     pub online_participants: Vec<IncomingParticipantInfo>,

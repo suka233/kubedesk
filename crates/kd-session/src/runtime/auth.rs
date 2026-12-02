@@ -1,6 +1,6 @@
 use std::{
     sync::OnceLock,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use async_trait::async_trait;
@@ -58,6 +58,8 @@ pub struct ApprovalRequest {
     pub requested_permissions: Vec<Permission>,
     /// Password factor verified by PAKE, if any.
     pub password_kind: Option<PasswordKind>,
+    /// When the fixed password that passed PAKE was set, if known.
+    pub fixed_password_set_at: Option<SystemTime>,
     /// The controller's optional preference for directing local approval.
     pub windows_session_hint: Option<super::WindowsSessionSelector>,
 }
@@ -330,6 +332,7 @@ impl SecureSession {
                 sas: self.info.sas.clone(),
                 requested_permissions: requested.to_vec(),
                 password_kind: auth.authenticated_password_kind(),
+                fixed_password_set_at: auth.fixed_password_set_at(),
                 windows_session_hint,
             };
             if delegate.requires_confirmation(&request) {

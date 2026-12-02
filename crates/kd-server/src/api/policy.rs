@@ -33,6 +33,8 @@ pub(crate) struct Policy {
     allow_password_auth: bool,
     require_approval: bool,
     allow_unattended: bool,
+    #[serde(default = "default_fraud_warnings")]
+    fraud_warnings: bool,
     permissions: Permissions,
     idle_disconnect_minutes: u32,
     recording: String,
@@ -43,6 +45,7 @@ impl Default for Policy {
             allow_password_auth: true,
             require_approval: false,
             allow_unattended: true,
+            fraud_warnings: true,
             permissions: Permissions {
                 view: true,
                 input: true,
@@ -61,6 +64,11 @@ impl Default for Policy {
         }
     }
 }
+
+fn default_fraud_warnings() -> bool {
+    true
+}
+
 async fn global_policy(state: &State, tenant_id: &str) -> Result<Policy> {
     let value: Option<String> =
         sqlx::query_scalar("SELECT value FROM policies WHERE tenant_id = ? AND id = 'global'")

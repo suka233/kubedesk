@@ -1599,6 +1599,7 @@ impl SseDecode for crate::api::IncomingInfo {
         let mut var_controllerName = <String>::sse_decode(deserializer);
         let mut var_fingerprint = <String>::sse_decode(deserializer);
         let mut var_sas = <String>::sse_decode(deserializer);
+        let mut var_firstContact = <bool>::sse_decode(deserializer);
         let mut var_permissions = <Vec<String>>::sse_decode(deserializer);
         let mut var_expiresAtMs = <i64>::sse_decode(deserializer);
         let mut var_onlineParticipants =
@@ -1609,6 +1610,7 @@ impl SseDecode for crate::api::IncomingInfo {
             controller_name: var_controllerName,
             fingerprint: var_fingerprint,
             sas: var_sas,
+            first_contact: var_firstContact,
             permissions: var_permissions,
             expires_at_ms: var_expiresAtMs,
             online_participants: var_onlineParticipants,
@@ -2256,6 +2258,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::IncomingInfo {
             self.controller_name.into_into_dart().into_dart(),
             self.fingerprint.into_into_dart().into_dart(),
             self.sas.into_into_dart().into_dart(),
+            self.first_contact.into_into_dart().into_dart(),
             self.permissions.into_into_dart().into_dart(),
             self.expires_at_ms.into_into_dart().into_dart(),
             self.online_participants.into_into_dart().into_dart(),
@@ -2589,6 +2592,7 @@ impl SseEncode for crate::api::IncomingInfo {
         <String>::sse_encode(self.controller_name, serializer);
         <String>::sse_encode(self.fingerprint, serializer);
         <String>::sse_encode(self.sas, serializer);
+        <bool>::sse_encode(self.first_contact, serializer);
         <Vec<String>>::sse_encode(self.permissions, serializer);
         <i64>::sse_encode(self.expires_at_ms, serializer);
         <Vec<crate::api::IncomingParticipantInfo>>::sse_encode(

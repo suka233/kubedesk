@@ -1733,6 +1733,8 @@ class _NativeIncoming implements IncomingRequest, IncomingCollaborationAccess {
   @override
   String get sas => info.sas;
   @override
+  bool get firstContact => info.firstContact;
+  @override
   Set<Permission> get requestedPermissions =>
       info.permissions.map(Permission.values.byName).toSet();
   @override

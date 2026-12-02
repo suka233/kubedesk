@@ -45,6 +45,7 @@ class MockIncomingRequest implements IncomingRequest, IncomingCollaborationAcces
     required this.controllerId,
     required this.fingerprint,
     required this.sas,
+    required this.firstContact,
     required this.requestedPermissions,
     required this.expiresAt,
     required this.onlineParticipants,
@@ -60,6 +61,8 @@ class MockIncomingRequest implements IncomingRequest, IncomingCollaborationAcces
   final String fingerprint;
   @override
   final String sas;
+  @override
+  final bool firstContact;
   @override
   final Set<Permission> requestedPermissions;
   @override
@@ -965,6 +968,7 @@ class MockKubeDeskClient extends KubeDeskClient
     Set<Permission>? requested,
     String? password,
     bool requireApproval = false,
+    bool firstContact = false,
   }) {
     final n = ++_hostSeq;
     final request = MockIncomingRequest._(
@@ -973,6 +977,7 @@ class MockKubeDeskClient extends KubeDeskClient
       controllerId: 'laptop-${(0x7f3a + n).toRadixString(16)}',
       fingerprint: '5be1 02a7 d94c 18f3 6a0e c7b2 93d5 e841',
       sas: '7B-3${n % 10}-E0',
+      firstContact: firstContact && hostSecurity.fraudWarnings,
       requestedPermissions:
           requested ??
           const {Permission.view, Permission.input, Permission.clipboard, Permission.file},
@@ -1001,7 +1006,7 @@ class MockKubeDeskClient extends KubeDeskClient
       ApprovalMode.passwordDirect => fixed || oneTime,
       ApprovalMode.alwaysConfirm => false,
     };
-    if (direct && !requireApproval) {
+    if (direct && !requireApproval && !request.firstContact) {
       request._granted = Set.unmodifiable(
         request.requestedPermissions.intersection(_settings.defaultPermissions),
       );

@@ -34,7 +34,13 @@ async fn fake_service(
     let task = tokio::task::spawn_local(async move {
         assert_eq!(
             read(&mut server).await,
-            json!({"Hello":{"version":1,"events":true,"host_rejections":true,"group_chat":true}})
+            json!({"Hello": {
+                "version": 1,
+                "events": true,
+                "host_rejections": true,
+                "group_chat": true,
+                "fraud_warnings_supported": true,
+            }})
         );
         write(&mut server, json!({"State":snapshot})).await;
         let (mut reader, mut writer) = tokio::io::split(server);
@@ -111,6 +117,7 @@ fn state() -> Snapshot {
             controller_name: "New controller".into(),
             fingerprint: "controller-fingerprint".into(),
             sas: "123456".into(),
+            first_contact: true,
             permissions: vec![kd_sdk::Permission::View as i32],
             expires_at_ms: 9999999999999,
             online_participants: Vec::new(),
@@ -649,18 +656,19 @@ fn proxy_reconfiguration_keeps_settings_lock_when_registration_fails() {
 #[test]
 fn removed_service_request_emits_its_closed_event_and_cannot_be_approved() {
     kd_sdk::run(async {
-        let initial = state();
-        let (client, events, mut calls, _, fake) = fake_service(initial.clone()).await;
+        let (client, events, mut calls, _updates, fake) = fake_service(state()).await;
         let mut service = ServiceHost::new(client, events);
         TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        let initial = service.states.borrow_and_update().clone();
         service.apply(initial.clone()).unwrap();
         let id = TEST_EVENTS.with(|events| {
-            events
-                .borrow()
+            let events = events.borrow();
+            let incoming = events
                 .iter()
                 .find_map(|event| event.incoming.as_ref())
-                .expect("published service request")
-                .request_id
+                .expect("published service request");
+            assert!(incoming.first_contact);
+            incoming.request_id
         });
         let mut withdrawn = initial;
         withdrawn.incoming.clear();
@@ -681,6 +689,118 @@ fn removed_service_request_emits_its_closed_event_and_cannot_be_approved() {
             "timeout"
         );
         assert!(calls.try_recv().is_err());
+        fake.abort();
+    })
+    .unwrap();
+}
+
+#[test]
+fn service_fraud_warning_preference_is_writable_and_readable_from_the_bridge() {
+    kd_sdk::run(async {
+        use kd_agent::control::{Deny, Panel};
+        use kd_core::{HostConfig, Node, NodeConfig};
+
+        let directory = tempfile::tempdir().unwrap();
+        let node = Node::new(NodeConfig {
+            data_dir: Some(directory.path().into()),
+            server: Some(String::new()),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = Rc::new(
+            node.host(HostConfig {
+                pattern: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+        let panel = Panel::start(&node, host.clone(), false, false, Rc::new(Deny)).unwrap();
+        let (service, app) = tokio::io::duplex(4096);
+        tokio::task::spawn_local(panel.serve(service, || true));
+        let (client, states) = Client::from_stream(app).await.unwrap();
+        let mut bridge = Root::default();
+        bridge.attach_service(client, states).await.unwrap();
+
+        let (reply, result) = oneshot::channel();
+        bridge
+            .client_assistance(
+                assistance::request(
+                    r#"{"kind":"host_security","host_security":{"fraudWarnings":false}}"#,
+                )
+                .unwrap(),
+                reply,
+            )
+            .await;
+        let value: Value = serde_json::from_str(&result.await.unwrap().unwrap()).unwrap();
+        assert_eq!(value["hostSecurity"]["fraudWarnings"], false);
+        assert!(!node.stored_host_security().fraud_warnings);
+
+        let service = bridge.service.as_mut().unwrap();
+        let snapshot = tokio::time::timeout(
+            Duration::from_secs(5),
+            service
+                .states
+                .wait_for(|state| !state.host_security.fraud_warnings),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        service.apply(snapshot).unwrap();
+        let (reply, result) = oneshot::channel();
+        bridge
+            .client_assistance(
+                assistance::request(r#"{"kind":"settings_state"}"#).unwrap(),
+                reply,
+            )
+            .await;
+        let value: Value = serde_json::from_str(&result.await.unwrap().unwrap()).unwrap();
+        assert_eq!(value["hostSecurity"]["fraudWarnings"], false);
+        host.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn legacy_service_does_not_receive_an_unsupported_fraud_warning_update() {
+    kd_sdk::run(async {
+        let snapshot = Snapshot {
+            host_security_supported: true,
+            ..Default::default()
+        };
+        let (client, states, mut calls, _updates, fake) = fake_service(snapshot).await;
+        let mut bridge = Root::default();
+        bridge.attach_service(client, states).await.unwrap();
+
+        let (reply, result) = oneshot::channel();
+        bridge
+            .client_assistance(
+                assistance::request(
+                    r#"{"kind":"host_security","host_security":{"fraudWarnings":false}}"#,
+                )
+                .unwrap(),
+                reply,
+            )
+            .await;
+        assert_eq!(result.await.unwrap().unwrap_err().code, "unsupported");
+        assert!(calls.try_recv().is_err());
+
+        let (reply, result) = oneshot::channel();
+        bridge
+            .client_assistance(
+                assistance::request(
+                    r#"{"kind":"host_security","host_security":{"idleDisconnectMinutes":4}}"#,
+                )
+                .unwrap(),
+                reply,
+            )
+            .await;
+        result.await.unwrap().unwrap();
+        let command = calls.recv().await.unwrap();
+        assert_eq!(command["kind"], "HostSecurity");
+        assert_eq!(command["settings"]["idleDisconnectMinutes"], 4);
+        assert!(command["settings"].get("fraudWarnings").is_none());
         fake.abort();
     })
     .unwrap();

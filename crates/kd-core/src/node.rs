@@ -140,6 +140,11 @@ impl Node {
                 .as_ref()
                 .map(|record| record.verifier())
                 .transpose()?,
+            fixed_password_set_at: state
+                .settings
+                .fixed_password
+                .as_ref()
+                .and_then(|record| record.set_at),
             ..Default::default()
         };
         let bind_started = Instant::now();

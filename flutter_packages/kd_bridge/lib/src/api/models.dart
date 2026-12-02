@@ -1090,6 +1090,7 @@ class HostSecuritySettings {
     this.workspaceVirtualDisplay = false,
     this.allowRemoteVirtualDisplays = false,
     this.allowUnattendedCamera = false,
+    this.fraudWarnings = true,
     this.serverIdleDisconnectMinutes = 0,
     this.managed = const {},
   });
@@ -1103,6 +1104,9 @@ class HostSecuritySettings {
   final bool workspaceVirtualDisplay;
   final bool allowRemoteVirtualDisplays;
   final bool allowUnattendedCamera;
+
+  /// Local preference for first-contact warnings and confirmation after a password change.
+  final bool fraudWarnings;
   final int serverIdleDisconnectMinutes;
   final Set<String> managed;
 
@@ -1116,6 +1120,7 @@ class HostSecuritySettings {
     bool? workspaceVirtualDisplay,
     bool? allowRemoteVirtualDisplays,
     bool? allowUnattendedCamera,
+    bool? fraudWarnings,
     int? serverIdleDisconnectMinutes,
     Set<String>? managed,
   }) => HostSecuritySettings(
@@ -1128,6 +1133,7 @@ class HostSecuritySettings {
     workspaceVirtualDisplay: workspaceVirtualDisplay ?? this.workspaceVirtualDisplay,
     allowRemoteVirtualDisplays: allowRemoteVirtualDisplays ?? this.allowRemoteVirtualDisplays,
     allowUnattendedCamera: allowUnattendedCamera ?? this.allowUnattendedCamera,
+    fraudWarnings: fraudWarnings ?? this.fraudWarnings,
     serverIdleDisconnectMinutes: serverIdleDisconnectMinutes ?? this.serverIdleDisconnectMinutes,
     managed: managed ?? this.managed,
   );
@@ -1142,6 +1148,7 @@ class HostSecuritySettings {
     if (workspaceVirtualDisplay) 'workspaceVirtualDisplay': true,
     if (allowRemoteVirtualDisplays) 'allowRemoteVirtualDisplays': true,
     if (allowUnattendedCamera) 'allowUnattendedCamera': true,
+    if (!fraudWarnings) 'fraudWarnings': false,
     'serverIdleDisconnectMinutes': serverIdleDisconnectMinutes,
     'managed': managed.toList(),
   };
@@ -1160,6 +1167,7 @@ class HostSecuritySettings {
     workspaceVirtualDisplay: json['workspaceVirtualDisplay'] as bool? ?? false,
     allowRemoteVirtualDisplays: json['allowRemoteVirtualDisplays'] as bool? ?? false,
     allowUnattendedCamera: json['allowUnattendedCamera'] as bool? ?? false,
+    fraudWarnings: json['fraudWarnings'] as bool? ?? true,
     serverIdleDisconnectMinutes: json['serverIdleDisconnectMinutes'] as int? ?? 0,
     managed: Set.unmodifiable(
       (json['managed'] as List<dynamic>?)?.cast<String>() ?? const <String>[],
@@ -1178,6 +1186,7 @@ class HostSecuritySettings {
       workspaceVirtualDisplay == other.workspaceVirtualDisplay &&
       allowRemoteVirtualDisplays == other.allowRemoteVirtualDisplays &&
       allowUnattendedCamera == other.allowUnattendedCamera &&
+      fraudWarnings == other.fraudWarnings &&
       serverIdleDisconnectMinutes == other.serverIdleDisconnectMinutes &&
       setEquals(managed, other.managed);
 
@@ -1192,6 +1201,7 @@ class HostSecuritySettings {
     workspaceVirtualDisplay,
     allowRemoteVirtualDisplays,
     allowUnattendedCamera,
+    fraudWarnings,
     serverIdleDisconnectMinutes,
     Object.hashAllUnordered(managed),
   );

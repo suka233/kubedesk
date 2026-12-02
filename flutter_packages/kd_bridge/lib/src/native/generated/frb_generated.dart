@@ -1684,17 +1684,18 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   IncomingInfo dco_decode_incoming_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return IncomingInfo(
       requestId: dco_decode_CastedPrimitive_u_64(arr[0]),
       controllerId: dco_decode_String(arr[1]),
       controllerName: dco_decode_String(arr[2]),
       fingerprint: dco_decode_String(arr[3]),
       sas: dco_decode_String(arr[4]),
-      permissions: dco_decode_list_String(arr[5]),
-      expiresAtMs: dco_decode_CastedPrimitive_i_64(arr[6]),
-      onlineParticipants: dco_decode_list_incoming_participant_info(arr[7]),
+      firstContact: dco_decode_bool(arr[5]),
+      permissions: dco_decode_list_String(arr[6]),
+      expiresAtMs: dco_decode_CastedPrimitive_i_64(arr[7]),
+      onlineParticipants: dco_decode_list_incoming_participant_info(arr[8]),
     );
   }
 
@@ -2300,6 +2301,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     var var_controllerName = sse_decode_String(deserializer);
     var var_fingerprint = sse_decode_String(deserializer);
     var var_sas = sse_decode_String(deserializer);
+    var var_firstContact = sse_decode_bool(deserializer);
     var var_permissions = sse_decode_list_String(deserializer);
     var var_expiresAtMs = sse_decode_CastedPrimitive_i_64(deserializer);
     var var_onlineParticipants = sse_decode_list_incoming_participant_info(
@@ -2311,6 +2313,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       controllerName: var_controllerName,
       fingerprint: var_fingerprint,
       sas: var_sas,
+      firstContact: var_firstContact,
       permissions: var_permissions,
       expiresAtMs: var_expiresAtMs,
       onlineParticipants: var_onlineParticipants,
@@ -3072,6 +3075,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     sse_encode_String(self.controllerName, serializer);
     sse_encode_String(self.fingerprint, serializer);
     sse_encode_String(self.sas, serializer);
+    sse_encode_bool(self.firstContact, serializer);
     sse_encode_list_String(self.permissions, serializer);
     sse_encode_CastedPrimitive_i_64(self.expiresAtMs, serializer);
     sse_encode_list_incoming_participant_info(

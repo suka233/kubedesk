@@ -4,6 +4,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use kd_crypto::{
@@ -42,6 +43,8 @@ pub(crate) struct PasswordRecord {
     memory_kib: u32,
     iterations: u32,
     parallelism: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_at: Option<SystemTime>,
 }
 
 impl PasswordRecord {
@@ -53,6 +56,7 @@ impl PasswordRecord {
             memory_kib: params.memory_kib(),
             iterations: params.iterations(),
             parallelism: params.parallelism(),
+            set_at: None,
         }
     }
 
@@ -453,17 +457,12 @@ mod tests {
             state.settings.registrations["http://example.com"],
             "device-example"
         );
+        let password = state.settings.fixed_password.as_ref().unwrap();
         assert_eq!(
-            state
-                .settings
-                .fixed_password
-                .as_ref()
-                .unwrap()
-                .verifier()
-                .unwrap()
-                .export_hash(),
+            password.verifier().unwrap().export_hash(),
             verifier.export_hash()
         );
+        assert!(password.set_at.is_none());
         assert_eq!(
             peers.get("http://example.com:peer-example").unwrap(),
             Some(peer)

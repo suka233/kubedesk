@@ -173,6 +173,7 @@ impl ServiceHost {
                     controller_name: request.controller_name.clone(),
                     fingerprint: request.fingerprint.clone(),
                     sas: request.sas.clone(),
+                    first_contact: request.first_contact,
                     permissions: permission_names(&decode(&request.permissions).map_err(failure)?),
                     expires_at_ms: request.expires_at_ms,
                     online_participants: request

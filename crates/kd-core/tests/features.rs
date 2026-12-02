@@ -108,6 +108,7 @@ async fn required_server_approval_overrides_verified_fixed_password() {
             let (server, router, token, address) = fixture(root.path()).await;
             let (_, mut policy) = call(&router, "GET", "/policies/global", &token, None).await;
             policy["require_approval"] = json!(true);
+            policy["fraud_warnings"] = json!(false);
             assert_eq!(
                 call(
                     &router,
@@ -166,6 +167,7 @@ async fn required_server_approval_overrides_verified_fixed_password() {
                             }
                             event = host.next_event() => {
                                 if let HostEvent::ConnectionRequest(request) = event.unwrap() {
+                                    assert!(!request.first_contact);
                                     prompted = host.approve(request.request_id, false);
                                 }
                             }
@@ -204,6 +206,88 @@ async fn required_server_approval_overrides_verified_fixed_password() {
                 }
                 host.stop().await.unwrap();
             }
+            server.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn either_fraud_warning_switch_leaves_the_selected_approval_mode_in_control() {
+    LocalSet::new()
+        .run_until(async {
+            let root = tempfile::tempdir().unwrap();
+            let (server, router, token, address) = fixture(root.path()).await;
+            let device = node(root.path(), "host", &address);
+            let fixed = "example fixed password";
+            let mut host = device
+                .host(HostConfig {
+                    pattern: true,
+                    password: Some(fixed.into()),
+                    approval: Approval::Mode(ApprovalMode::FixedPasswordDirect),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let id = host.id().unwrap().to_owned();
+            host.set_host_security(kd_core::HostSecuritySettings {
+                fraud_warnings: false,
+                ..host.host_security()
+            })
+            .unwrap();
+            for local_enabled in [false, true] {
+                if local_enabled {
+                    host.set_host_security(kd_core::HostSecuritySettings {
+                        fraud_warnings: true,
+                        ..host.host_security()
+                    })
+                    .unwrap();
+                    let mut events = host.subscribe();
+                    let (_, mut policy) = call(&router, "GET", "/policies/global", &token, None).await;
+                    policy["fraud_warnings"] = json!(false);
+                    assert_eq!(call(&router, "PUT", "/policies/global", &token, Some(policy)).await.0, 200);
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        while !matches!(events.recv().await.unwrap(), HostEvent::SecurityChanged(_)) {}
+                    })
+                    .await
+                    .unwrap();
+                }
+                for (mode, expected) in [
+                    (ApprovalMode::FixedPasswordDirect, None),
+                    (ApprovalMode::AlwaysConfirm, Some(false)),
+                ] {
+                    host.set_approval_mode(mode).unwrap();
+                    let viewer = node(root.path(), &format!("viewer-{local_enabled}-{mode:?}"), &address);
+                    let connect = viewer.connect(
+                        &id,
+                        ConnectConfig {
+                            password: Some(fixed.into()),
+                            permissions: vec![P::Chat],
+                            ..Default::default()
+                        },
+                    );
+                    tokio::pin!(connect);
+                    let mut first_contact = None;
+                    let mut session = tokio::time::timeout(Duration::from_secs(10), async {
+                        loop {
+                            tokio::select! {
+                                result = &mut connect => break result.unwrap(),
+                                event = host.next_event() => {
+                                    if let HostEvent::ConnectionRequest(request) = event.unwrap() {
+                                        assert!(request.peer.first_use);
+                                        assert!(first_contact.replace(request.first_contact).is_none());
+                                        assert!(host.approve(request.request_id, true));
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(first_contact, expected);
+                    session.close().await.unwrap();
+                }
+            }
+            host.stop().await.unwrap();
             server.shutdown().await.unwrap();
         })
         .await;

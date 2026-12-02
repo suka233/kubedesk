@@ -1,6 +1,6 @@
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use kd_crypto::{
@@ -52,6 +52,8 @@ pub struct AuthPolicy {
     pub one_time_password: Option<PasswordVerifier>,
     /// Persistent password record.
     pub fixed_password: Option<PasswordVerifier>,
+    /// When the current fixed verifier was installed, if known.
+    pub fixed_password_set_at: Option<SystemTime>,
     /// Requests a local decision, except for a trusted controller.
     pub require_local_approval: bool,
     /// Combines password and approval; false permits a trusted key to satisfy authentication.
@@ -74,6 +76,7 @@ impl Default for AuthPolicy {
             allow_password_auth: true,
             one_time_password: None,
             fixed_password: None,
+            fixed_password_set_at: None,
             require_local_approval: true,
             require_all: true,
             allow_passwordless_approval: false,
@@ -131,6 +134,7 @@ pub struct HostAuth {
     needs_approval: bool,
     alternative_approval: bool,
     selected: Option<(PasswordKind, [u8; 16])>,
+    fixed_password_set_at: Option<SystemTime>,
     admitted: Option<(Duration, Instant)>,
 }
 
@@ -192,6 +196,7 @@ impl HostAuth {
                 needs_approval,
                 alternative_approval,
                 selected: None,
+                fixed_password_set_at: None,
                 admitted: None,
             },
             challenge,
@@ -214,6 +219,11 @@ impl HostAuth {
             return None;
         }
         self.selected.map(|(kind, _)| kind)
+    }
+
+    /// Timestamp of the fixed verifier that passed PAKE, if available.
+    pub(crate) fn fixed_password_set_at(&self) -> Option<SystemTime> {
+        self.fixed_password_set_at
     }
 
     /// Selects local approval as an advertised alternative, without admitting a password guess.
@@ -294,6 +304,8 @@ impl HostAuth {
         let one_time = kind == PasswordKind::OneTime;
         if one_time {
             policy.one_time_password = None;
+        } else {
+            self.fixed_password_set_at = policy.fixed_password_set_at;
         }
         policy.limiter.record_success(self.context.peer);
         self.admitted = None;

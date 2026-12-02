@@ -3378,6 +3378,7 @@ impl Root {
                     controller_name: request.peer.name,
                     fingerprint: request.peer.fingerprint,
                     sas: request.peer.sas,
+                    first_contact: request.first_contact,
                     permissions: permission_names(&request.requested_permissions),
                     online_participants: request.online_participants.into_iter().map(|participant| {
                         crate::api::IncomingParticipantInfo { display_name: participant.display_name, platform: participant.platform }

@@ -60,6 +60,7 @@ pub struct Client {
     events: broadcast::Sender<PanelEvent>,
     reconnect_supported: bool,
     claim_supported: bool,
+    fraud_warnings_supported: bool,
 }
 impl Client {
     /// Connects to the platform service. Does not start or install a service.
@@ -114,6 +115,7 @@ impl Client {
                     events: true,
                     host_rejections: true,
                     group_chat: true,
+                    fraud_warnings_supported: true,
                 },
             )
             .await?;
@@ -129,6 +131,7 @@ impl Client {
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "service handshake timed out"))??;
         let reconnect_supported = snapshot.reconnect_supported;
         let claim_supported = snapshot.claim_supported;
+        let fraud_warnings_supported = snapshot.fraud_warnings_supported;
         let (states, receiver) = watch::channel(snapshot);
         let (events, _) = broadcast::channel(128);
         let event_sender = events.clone();
@@ -171,6 +174,7 @@ impl Client {
                 events,
                 reconnect_supported,
                 claim_supported,
+                fraud_warnings_supported,
             },
             receiver,
         ))
@@ -183,7 +187,7 @@ impl Client {
 
     /// Executes an ordered host operation. A disconnected service never falls through to another host.
     pub async fn call(&self, command: Command) -> Result<serde_json::Value, Failure> {
-        // A v1 peer closes the pipe on commands it does not recognize.
+        // A v1 peer closes the pipe on commands or settings it does not recognize.
         if matches!(command, Command::ReconnectServer) && !self.reconnect_supported {
             return Err(Failure::new(
                 "unsupported",
@@ -194,6 +198,14 @@ impl Client {
             return Err(Failure::new(
                 "unsupported",
                 "Service cannot publish a device claim code",
+            ));
+        }
+        if !self.fraud_warnings_supported
+            && matches!(&command, Command::HostSecurity { settings } if !settings.fraud_warnings)
+        {
+            return Err(Failure::new(
+                "unsupported",
+                "Service cannot change fraud warnings",
             ));
         }
         let (reply, received) = oneshot::channel();

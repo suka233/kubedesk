@@ -249,6 +249,7 @@ void main() {
     );
     addTearDown(native.dispose);
     await native.refresh();
+    expect(native.hostSecurity.fraudWarnings, true);
     await expectLater(
       native.setHostSecurity(const HostSecuritySettings(idleDisconnectMinutes: -1)),
       throwsA(
@@ -261,8 +262,15 @@ void main() {
     expect(native.settingsLocked, true);
     await native.unlockSettings('1234');
     expect(native.settingsLocked, false);
-    await native.setHostSecurity(const HostSecuritySettings(keepAwake: true));
+    final changes = native.hostSecurityChanges.first;
+    await native.setHostSecurity(
+      native.hostSecurity.copyWith(keepAwake: true, fraudWarnings: false),
+    );
     expect(native.hostSecurity.keepAwake, true);
+    expect((await changes).fraudWarnings, false);
+    expect(settings.toJson()['fraudWarnings'], false);
+    await native.setHostSecurity(native.hostSecurity.copyWith(fraudWarnings: true));
+    expect(native.hostSecurity.fraudWarnings, true);
     native.lockSettings();
     expect(native.settingsLocked, true);
     await expectLater(native.checkUnlocked(), throwsA(code(KdErrorCode.settingsLocked)));

@@ -101,6 +101,7 @@ impl Panel {
         let mut snapshot = Snapshot {
             host_security: host.host_security(),
             host_security_supported: true,
+            fraud_warnings_supported: true,
             switch_supported: true,
             server: node.server_address().unwrap_or_default().into(),
             server_key: node.server_public_key()?.map(Vec::from),
@@ -285,6 +286,7 @@ impl Panel {
                             controller_name: request.peer.name,
                             fingerprint: request.peer.fingerprint,
                             sas: request.peer.sas,
+                            first_contact: request.first_contact,
                             permissions: encode(&request.requested_permissions),
                             expires_at_ms: wire::milliseconds(request.expires_at),
                             online_participants: request
@@ -647,6 +649,7 @@ impl Panel {
         &self,
         command: Command,
         console_login: Option<u64>,
+        fraud_warnings_supported: bool,
     ) -> Result<serde_json::Value, Failure> {
         let security_command = matches!(
             &command,
@@ -659,8 +662,11 @@ impl Panel {
         );
         let expired = || Failure::new("timeout", "Confirmation expired or already answered");
         match command {
-            Command::HostSecurity { settings } => {
-                self.host.set_host_security(settings).map_err(core_error)?
+            Command::HostSecurity { mut settings } => {
+                if !fraud_warnings_supported {
+                    settings.fraud_warnings = self.host.host_security().fraud_warnings;
+                }
+                self.host.set_host_security(settings).map_err(core_error)?;
             }
             Command::DeviceId { id } => {
                 let registered = self.host.set_device_id(&id).await.map_err(core_error)?;
@@ -893,7 +899,12 @@ impl Panel {
         }
         self.refresh();
         if security_command {
-            return Ok(self.states.borrow().security_state());
+            let state = self.states.borrow();
+            return Ok(if fraud_warnings_supported {
+                state.security_state()
+            } else {
+                state.for_panel(false).security_state()
+            });
         }
         Ok(serde_json::Value::Null)
     }
@@ -930,14 +941,20 @@ impl Panel {
         if !self.healthy.get() {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
-        let (live_events, host_rejections, group_chat) =
+        let (live_events, host_rejections, group_chat, fraud_warnings_supported) =
             match tokio::time::timeout(Duration::from_secs(3), wire::read(&mut stream)).await {
                 Ok(Ok(ClientMessage::Hello {
                     version: VERSION,
                     events,
                     host_rejections,
                     group_chat,
-                })) => (events, host_rejections, group_chat),
+                    fraud_warnings_supported,
+                })) => (
+                    events,
+                    host_rejections,
+                    group_chat,
+                    fraud_warnings_supported,
+                ),
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -963,8 +980,14 @@ impl Panel {
         let _lease = Lease(self.clone(), lease);
         let mut events = self.events.subscribe();
         let mut states = self.states.subscribe();
-        let initial = states.borrow_and_update().clone();
-        wire::write(&mut stream, &ServerMessage::State(Box::new(initial))).await?;
+        let state_message = |states: &mut watch::Receiver<Snapshot>| {
+            ServerMessage::State(Box::new(
+                states
+                    .borrow_and_update()
+                    .for_panel(fraud_warnings_supported),
+            ))
+        };
+        wire::write(&mut stream, &state_message(&mut states)).await?;
         let (mut reader, mut writer) = tokio::io::split(stream);
         let (requests, mut incoming) = mpsc::channel(16);
         let reader = tokio::task::spawn_local(async move {
@@ -987,7 +1010,7 @@ impl Panel {
                 request = incoming.recv() => {
                     if !authorized() || self.attached.get() != Some(lease) || !self.healthy.get() { break; }
                     match request {
-                        Some(ClientMessage::Call { id, command }) => ServerMessage::Reply { id, result: self.call(command, console_login).await },
+                        Some(ClientMessage::Call { id, command }) => ServerMessage::Reply { id, result: self.call(command, console_login, fraud_warnings_supported).await },
                         _ => break,
                     }
                 }
@@ -1002,7 +1025,7 @@ impl Panel {
                 }
                 state = states.changed() => {
                     if state.is_err() { break; }
-                    ServerMessage::State(Box::new(states.borrow_and_update().clone()))
+                    state_message(&mut states)
                 }
                 _ = tick.tick() => {
                     if !authorized() || self.attached.get() != Some(lease) { break; }
@@ -1015,7 +1038,7 @@ impl Panel {
             // Session metadata must reach the app before its first live message.
             if matches!(response, ServerMessage::Event(_)) && states.has_changed().unwrap_or(false)
             {
-                let state = ServerMessage::State(Box::new(states.borrow_and_update().clone()));
+                let state = state_message(&mut states);
                 tokio::time::timeout(Duration::from_secs(3), wire::write(&mut writer, &state))
                     .await
                     .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;

@@ -10,7 +10,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use async_trait::async_trait;
@@ -1200,14 +1200,20 @@ impl Node {
             .map(|password| PasswordVerifier::new(password.as_bytes()))
             .transpose()?;
         let mut state = self.state.lock().expect("state poisoned");
-        let previous = state.settings.fixed_password.take();
-        state.settings.fixed_password = verifier.as_ref().map(PasswordRecord::from_verifier);
+        let set_at = verifier.as_ref().map(|_| SystemTime::now());
+        let record = verifier.as_ref().map(|verifier| {
+            let mut record = PasswordRecord::from_verifier(verifier);
+            record.set_at = set_at;
+            record
+        });
+        let previous = std::mem::replace(&mut state.settings.fixed_password, record);
         if let Err(error) = state.save() {
             state.settings.fixed_password = previous;
             return Err(error);
         }
         let mut policy = self.policy.lock().expect("auth policy poisoned");
         policy.fixed_password = verifier;
+        policy.fixed_password_set_at = set_at;
         policy.limiter.password_refreshed();
         Ok(())
     }
@@ -1250,6 +1256,32 @@ struct Callbacks {
 }
 
 impl Callbacks {
+    fn approval_for(
+        &self,
+        peer: &PeerInfo,
+        password: Option<PasswordKind>,
+        fixed_password_set_at: Option<SystemTime>,
+        requires_confirmation: bool,
+    ) -> (Approval, bool) {
+        let policy = self.effective.borrow();
+        let first_contact =
+            peer.first_use && policy.fraud_warnings && self.security.borrow().fraud_warnings;
+        let approval = *self.approval.borrow();
+        let recent_fixed_password = first_contact
+            && matches!(approval, Approval::Mode(_))
+            && password == Some(PasswordKind::Fixed)
+            && fixed_password_is_recent(fixed_password_set_at, SystemTime::now());
+        let mode = approval_decision(
+            approval,
+            password,
+            requires_confirmation
+                || policy.require_approval
+                || self.force_confirmation.load(Ordering::Acquire)
+                || recent_fixed_password,
+        );
+        (mode, first_contact && matches!(mode, Approval::Prompt))
+    }
+
     fn reject(&self, reason: HostRejectionReason, source: Option<IpAddr>) {
         let _ = self.events.send(HostEvent::Rejected(HostRejection {
             reason,
@@ -1296,7 +1328,7 @@ struct WindowsConnection {
     peer: PeerInfo,
     session_id: String,
     force_confirmation: bool,
-    password: Cell<Option<PasswordKind>>,
+    password: Cell<(Option<PasswordKind>, Option<SystemTime>)>,
     approved: Cell<Option<u64>>,
     selected_console: watch::Sender<Option<u64>>,
     switch_login: Cell<Option<u64>>,
@@ -1309,6 +1341,7 @@ impl WindowsConnection {
         &self,
         candidate: &WindowsSessionCandidate,
         permissions: Vec<Permission>,
+        first_contact: bool,
     ) -> bool {
         let timeout = self
             .shared
@@ -1322,6 +1355,7 @@ impl WindowsConnection {
         let request = ApprovalRequest {
             request_id: NEXT_APPROVAL_REQUEST.fetch_add(1, Ordering::Relaxed),
             peer: self.peer.clone(),
+            first_contact,
             requested_permissions: permissions,
             online_participants: self.shared.collaboration.participants(candidate.key),
             expires_at: SystemTime::now() + timeout,
@@ -1353,12 +1387,12 @@ impl WindowsSessionHost for WindowsConnection {
         candidate: &WindowsSessionCandidate,
         permissions: Vec<Permission>,
     ) -> std::result::Result<WindowsDesktop, WindowsSessionSelection> {
-        let mode = approval_decision(
-            *self.shared.approval.borrow(),
-            self.password.get(),
-            self.force_confirmation
-                || self.shared.effective.borrow().require_approval
-                || self.shared.force_confirmation.load(Ordering::Acquire),
+        let (password, fixed_password_set_at) = self.password.get();
+        let (mode, first_contact) = self.shared.approval_for(
+            &self.peer,
+            password,
+            fixed_password_set_at,
+            self.force_confirmation,
         );
         if matches!(mode, Approval::Deny) {
             return Err(WindowsSessionSelection::Denied);
@@ -1369,7 +1403,7 @@ impl WindowsSessionHost for WindowsConnection {
             }
         } else if matches!(mode, Approval::Prompt)
             && self.approved.get() != Some(candidate.key)
-            && !self.confirm(candidate, permissions).await
+            && !self.confirm(candidate, permissions, first_contact).await
         {
             return Err(WindowsSessionSelection::Denied);
         }
@@ -1414,6 +1448,11 @@ impl Drop for PendingApproval<'_> {
     }
 }
 
+fn fixed_password_is_recent(set_at: Option<SystemTime>, now: SystemTime) -> bool {
+    let day = Duration::from_secs(24 * 60 * 60);
+    set_at.is_some_and(|at| now.duration_since(at).unwrap_or_default() < day)
+}
+
 fn approval_decision(
     approval: Approval,
     password: Option<PasswordKind>,
@@ -1448,14 +1487,12 @@ impl Delegate {
         }
     }
 
-    fn approval_decision(&self, password: Option<PasswordKind>) -> Approval {
-        let approval = *self.shared.approval.borrow();
-        approval_decision(
-            approval,
-            password,
-            self.shared.effective.borrow().require_approval
-                || self.shared.force_confirmation.load(Ordering::Acquire)
-                || (self.scope_permissions.is_some() && !self.agent_verified),
+    fn approval_for(&self, request: &kd_session::runtime::ApprovalRequest) -> (Approval, bool) {
+        self.shared.approval_for(
+            &self.peer,
+            request.password_kind,
+            request.fixed_password_set_at,
+            self.scope_permissions.is_some() && !self.agent_verified,
         )
     }
 }
@@ -1471,10 +1508,7 @@ impl HostDelegate for Delegate {
         {
             return false;
         }
-        matches!(
-            self.approval_decision(request.password_kind),
-            Approval::Prompt
-        )
+        matches!(self.approval_for(request).0, Approval::Prompt)
     }
 
     async fn approve(&self, request: kd_session::runtime::ApprovalRequest) -> ApprovalDecision {
@@ -1495,9 +1529,11 @@ impl HostDelegate for Delegate {
         {
             return ApprovalDecision::Deny;
         }
-        let mode = self.approval_decision(request.password_kind);
+        let (mode, first_contact) = self.approval_for(&request);
         if let Some(windows) = &self.windows {
-            windows.password.set(request.password_kind);
+            windows
+                .password
+                .set((request.password_kind, request.fixed_password_set_at));
         }
         let requested: Vec<_> = request
             .requested_permissions
@@ -1553,7 +1589,11 @@ impl HostDelegate for Delegate {
                         .and_then(|hint| hint.resolve(&candidates).ok())
                         .or_else(|| default_windows_session(&candidates));
                     match candidate {
-                        Some(candidate) if windows.confirm(candidate, requested.clone()).await => {
+                        Some(candidate)
+                            if windows
+                                .confirm(candidate, requested.clone(), first_contact)
+                                .await =>
+                        {
                             Some(requested.clone())
                         }
                         _ => None,
@@ -1597,6 +1637,7 @@ impl HostDelegate for Delegate {
                     .send(HostEvent::ConnectionRequest(ApprovalRequest {
                         request_id: id,
                         peer: self.peer.clone(),
+                        first_contact,
                         requested_permissions: requested.clone(),
                         online_participants: self.shared.collaboration.participants(0),
                         expires_at: SystemTime::now() + timeout,
@@ -2012,7 +2053,7 @@ async fn serve(
                 Ok(Event::PolicyUpdate(policy)) => {
                     let effective = match crate::policy::EffectivePolicy::server(&policy.policy_json, &delegate.local) {
                         Ok(policy) => policy,
-                        Err(error) => { let _ = delegate.events.send(HostEvent::Error(format!("invalid server policy: {error}"))); crate::policy::EffectivePolicy { permissions: Vec::new(), require_approval: true, allow_password_auth: false, recording_required: true, idle_disconnect_minutes: 1, server_idle_disconnect_minutes: 1 } }
+                        Err(error) => { let _ = delegate.events.send(HostEvent::Error(format!("invalid server policy: {error}"))); crate::policy::EffectivePolicy { permissions: Vec::new(), require_approval: true, allow_password_auth: false, fraud_warnings: true, recording_required: true, idle_disconnect_minutes: 1, server_idle_disconnect_minutes: 1 } }
                     };
                     apply_policy(&node, &delegate, effective);
                 }
@@ -2198,7 +2239,7 @@ async fn run_host(
     let windows = (!agent_verified).then(|| callbacks.windows_sessions.clone()).flatten().map(|provider| {
         Rc::new(WindowsConnection {
             shared: callbacks.clone(), provider, peer: peer.clone(), session_id: session_id.clone(),
-            force_confirmation: scope_permissions.is_some(), password: Cell::new(None), approved: Cell::new(None),
+            force_confirmation: scope_permissions.is_some(), password: Cell::new((None, None)), approved: Cell::new(None),
             selected_console: watch::channel(None).0,
             switch_login: Cell::new(None),
             #[cfg(feature = "assist")]
@@ -2737,7 +2778,135 @@ async fn run_host(
 mod tests {
     use super::*;
     use crate::{ConnectConfig, NodeConfig};
-    use std::time::Duration;
+
+    #[test]
+    fn fixed_password_protection_expires_at_twenty_four_hours() {
+        let day = Duration::from_secs(24 * 60 * 60);
+        let now = SystemTime::UNIX_EPOCH + day * 2;
+        assert!(!fixed_password_is_recent(None, now));
+        assert!(fixed_password_is_recent(Some(now), now));
+        assert!(fixed_password_is_recent(
+            Some(now - day + Duration::from_nanos(1)),
+            now
+        ));
+        assert!(!fixed_password_is_recent(Some(now - day), now));
+        assert!(!fixed_password_is_recent(
+            Some(now - day - Duration::from_nanos(1)),
+            now
+        ));
+        assert!(fixed_password_is_recent(
+            Some(now + Duration::from_secs(1)),
+            now
+        ));
+    }
+
+    #[tokio::test]
+    async fn fixed_password_age_and_local_preference_survive_restart() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let root = tempfile::tempdir().unwrap();
+                let open = |name| {
+                    Node::new(NodeConfig {
+                        data_dir: Some(root.path().join(name)),
+                        server: Some(String::new()),
+                        listen: "127.0.0.1:0".parse().unwrap(),
+                        ..Default::default()
+                    })
+                    .unwrap()
+                };
+                let config = || HostConfig {
+                    approval: Approval::Mode(ApprovalMode::FixedPasswordDirect),
+                    pattern: true,
+                    ..Default::default()
+                };
+                let fixed = "example fixed password";
+                let device = open("device");
+                device.set_password(Some(fixed.into())).unwrap();
+                let set_at = device.policy.lock().unwrap().fixed_password_set_at.unwrap();
+                drop(device);
+
+                let device = open("device");
+                assert_eq!(
+                    device.policy.lock().unwrap().fixed_password_set_at,
+                    Some(set_at)
+                );
+                assert!(device.stored_host_security().fraud_warnings);
+                let mut host = device.host(config()).await.unwrap();
+                host.set_host_security(crate::HostSecuritySettings {
+                    fraud_warnings: false,
+                    ..host.host_security()
+                })
+                .unwrap();
+                host.stop().await.unwrap();
+                drop(host);
+                drop(device);
+
+                let device = open("device");
+                assert!(!device.stored_host_security().fraud_warnings);
+                {
+                    let mut state = device.state.lock().unwrap();
+                    state.settings.host_security.fraud_warnings = true;
+                    state.settings.fixed_password.as_mut().unwrap().set_at =
+                        Some(SystemTime::UNIX_EPOCH);
+                    state.save().unwrap();
+                }
+                drop(device);
+
+                let device = open("device");
+                let mut host = device.host(config()).await.unwrap();
+                let viewer = open("viewer");
+                let connect = viewer.connect_direct(
+                    device.local_addr().unwrap(),
+                    None,
+                    ConnectConfig {
+                        password: Some(fixed.into()),
+                        permissions: vec![Permission::Chat],
+                        ..Default::default()
+                    },
+                );
+                tokio::pin!(connect);
+                let mut session = tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        tokio::select! {
+                            result = &mut connect => break result.unwrap(),
+                            event = host.next_event() => assert!(!matches!(
+                                event.unwrap(), HostEvent::ConnectionRequest(_)
+                            )),
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+                session.close().await.unwrap();
+
+                host.set_password(Some("replacement fixed password".into()))
+                    .unwrap();
+                assert!(fixed_password_is_recent(
+                    device.policy.lock().unwrap().fixed_password_set_at,
+                    SystemTime::now()
+                ));
+                host.set_password(None).unwrap();
+                assert!(
+                    device
+                        .policy
+                        .lock()
+                        .unwrap()
+                        .fixed_password_set_at
+                        .is_none()
+                );
+                assert!(
+                    device
+                        .state
+                        .lock()
+                        .unwrap()
+                        .settings
+                        .fixed_password
+                        .is_none()
+                );
+                host.stop().await.unwrap();
+            })
+            .await;
+    }
 
     #[tokio::test]
     async fn disconnect_withdraws_approval_and_invalidates_a_late_answer() {

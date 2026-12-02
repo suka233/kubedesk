@@ -1108,6 +1108,7 @@ async fn policy_overrides_deletion_and_live_device_push() {
     let (device, id, mut events) = fixture.device("Policy device").await;
     let initial = policy_event(&mut events).await;
     assert_eq!(initial["require_approval"], false);
+    assert_eq!(initial["fraud_warnings"], true);
     assert_eq!(initial["permissions"]["voice"], false);
     assert_eq!(initial["permissions"]["camera"], false);
     let (_, group, _) = fixture
@@ -1133,6 +1134,7 @@ async fn policy_overrides_deletion_and_live_device_push() {
     );
     let mut policy = initial.clone();
     policy["require_approval"] = json!(true);
+    policy["fraud_warnings"] = json!(false);
     policy["recording"] = json!("always");
     policy["permissions"]["voice"] = json!(true);
     policy["permissions"]["camera"] = json!(true);
@@ -1159,6 +1161,16 @@ async fn policy_overrides_deletion_and_live_device_push() {
         StatusCode::OK
     );
     assert_eq!(policy_event(&mut events).await, policy);
+    let mut old_policy = policy.clone();
+    old_policy.as_object_mut().unwrap().remove("fraud_warnings");
+    assert_eq!(
+        fixture
+            .call("PUT", "/policies/global", Some(old_policy))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(policy_event(&mut events).await["fraud_warnings"], true);
     policy["recording"] = json!("invalid");
     assert_eq!(
         fixture
@@ -1175,7 +1187,7 @@ async fn policy_overrides_deletion_and_live_device_push() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        4
     );
     drop(device);
     fixture.server.shutdown().await.unwrap();

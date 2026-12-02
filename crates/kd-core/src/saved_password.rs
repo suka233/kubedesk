@@ -170,10 +170,28 @@ mod tests {
                     permissions: vec![Permission::Chat],
                     ..Default::default()
                 };
-                let mut unsaved = viewer
-                    .connect_with_saved_password(&peer, config(Some("first fixed password")), false)
-                    .await
-                    .unwrap();
+                let connect = viewer.connect_with_saved_password(
+                    &peer,
+                    config(Some("first fixed password")),
+                    false,
+                );
+                let approve = async {
+                    loop {
+                        if let HostEvent::ConnectionRequest(request) =
+                            host.next_event().await.unwrap()
+                        {
+                            assert!(request.first_contact);
+                            assert!(host.approve(request.request_id, true));
+                            break;
+                        }
+                    }
+                };
+                let (unsaved, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::join!(connect, approve)
+                })
+                .await
+                .unwrap();
+                let mut unsaved = unsaved.unwrap();
                 assert!(!unsaved.password_saved());
                 assert!(!viewer.has_saved_password(&peer).unwrap());
                 unsaved.close().await.unwrap();

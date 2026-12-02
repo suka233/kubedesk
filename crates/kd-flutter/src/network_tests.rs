@@ -162,15 +162,21 @@ fn startup_recovers_registration_without_restarting_direct_hosting() {
             loop {
                 if let HostEvent::ConnectionRequest(request) = host.next_event().await.unwrap() {
                     assert!(host.approve(request.request_id, true));
-                    break;
+                    break request;
                 }
             }
         };
-        let (session, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        let (session, request) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(connect, decision)
         })
         .await
         .unwrap();
+        root.host_event(Ok(HostEvent::ConnectionRequest(request)));
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            let incoming = events.last().unwrap().incoming.as_ref().unwrap();
+            assert!(incoming.first_contact);
+        });
         let mut session = session.unwrap();
         let server = kd_server::start(config).await.unwrap();
         wait_for_server(&mut root, |status| {

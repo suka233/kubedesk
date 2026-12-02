@@ -202,11 +202,13 @@ void main() {
         controllerName: 'Example',
         fingerprint: 'example',
         sas: '123456',
+        firstContact: true,
         permissions: ['view'],
         expiresAtMs: DateTime.now().add(const Duration(seconds: 30)).millisecondsSinceEpoch,
       ),
     );
     final request = await pending;
+    expect(request.firstContact, isTrue);
     api.emit('incoming_closed', '42');
     await request.closed;
     await expectLater(
@@ -657,11 +659,14 @@ void main() {
           controllerName: 'New controller',
           fingerprint: 'example-fingerprint',
           sas: '123456',
+          firstContact: false,
           permissions: ['view'],
           expiresAtMs: 9999999999999,
         ),
       );
-      await (await incoming).approve({Permission.view});
+      final request = await incoming;
+      expect(request.firstContact, isFalse);
+      await request.approve({Permission.view});
       expect(
         api.hostCalls,
         containsAll([

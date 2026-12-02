@@ -676,6 +676,8 @@ class _TrackedRequest implements IncomingRequest, IncomingCollaborationAccess {
   @override
   String get sas => _inner.sas;
   @override
+  bool get firstContact => _inner.firstContact;
+  @override
   Set<Permission> get requestedPermissions => _inner.requestedPermissions;
   @override
   DateTime get expiresAt => _inner.expiresAt;
