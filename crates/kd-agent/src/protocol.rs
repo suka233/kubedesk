@@ -495,6 +495,8 @@ pub enum UiCommand {
         permissions: Vec<String>,
         #[serde(default)]
         online_participants: Vec<(String, i32)>,
+        #[serde(default)]
+        first_contact: bool,
     },
     State {
         active: usize,
@@ -514,6 +516,40 @@ pub enum UiResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_approval_serializes_first_contact_and_defaults_to_false() {
+        let command = UiCommand::Approve {
+            request_id: 42,
+            name: "Controller".into(),
+            controller_id: "example-id".into(),
+            fingerprint: "fingerprint".into(),
+            sas: "123456".into(),
+            permissions: vec!["VIEW".into()],
+            online_participants: Vec::new(),
+            first_contact: true,
+        };
+        let mut json = serde_json::to_value(command).unwrap();
+        assert_eq!(json["Approve"]["first_contact"], true);
+        assert!(matches!(
+            serde_json::from_value::<UiCommand>(json.clone()).unwrap(),
+            UiCommand::Approve {
+                first_contact: true,
+                ..
+            }
+        ));
+        json["Approve"]
+            .as_object_mut()
+            .unwrap()
+            .remove("first_contact");
+        assert!(matches!(
+            serde_json::from_value::<UiCommand>(json).unwrap(),
+            UiCommand::Approve {
+                first_contact: false,
+                ..
+            }
+        ));
+    }
 
     #[tokio::test]
     async fn authenticated_helper_diagnostics_precede_the_original_response() {

@@ -1,4 +1,5 @@
 use super::{
+    consent,
     pipe::{self, Connection},
     process,
     sessions::Target,
@@ -112,6 +113,7 @@ fn approval_command(request: kd_core::ApprovalRequest) -> UiCommand {
         controller_id: request.peer.id,
         fingerprint: request.peer.fingerprint,
         sas: request.peer.sas,
+        first_contact: request.first_contact,
         online_participants: request
             .online_participants
             .into_iter()
@@ -295,7 +297,6 @@ unsafe extern "system" fn window_proc(
         }
         let state = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut State;
         if !state.is_null() {
-            let state = &mut *state;
             match message {
                 UI_MESSAGE => {
                     let request = Box::from_raw(lparam as *mut WindowRequest);
@@ -324,27 +325,33 @@ unsafe extern "system" fn window_proc(
                             sas,
                             permissions,
                             online_participants,
+                            first_contact,
                         } => {
                             let language = crate::native_text::Language::current();
                             let online = online_participants
                                 .into_iter()
                                 .map(|(name, _)| name)
                                 .collect::<Vec<_>>();
-                            let text = wide(&language.approval(
-                                &name,
-                                &controller_id,
+                            let text = language.approval(
+                                (&name, &controller_id),
                                 &fingerprint,
                                 &sas,
                                 &permissions,
                                 &online,
-                            ));
-                            let title = wide(kd_core::build_config().product_name);
-                            let allow = MessageBoxW(
-                                window,
-                                text.as_ptr(),
-                                title.as_ptr(),
-                                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST,
-                            ) == IDYES;
+                                first_contact,
+                            );
+                            let allow = if first_contact {
+                                consent::approve(window, &text, language)
+                            } else {
+                                let text = wide(&text);
+                                let title = wide(kd_core::build_config().product_name);
+                                MessageBoxW(
+                                    window,
+                                    text.as_ptr(),
+                                    title.as_ptr(),
+                                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST,
+                                ) == IDYES
+                            };
                             UiResponse::Approved { request_id, allow }
                         }
                         UiCommand::State {
@@ -353,6 +360,7 @@ unsafe extern "system" fn window_proc(
                             paused,
                             controllers,
                         } => {
+                            let state = &mut *state;
                             state.active = active;
                             let description = crate::native_text::Language::current().active(
                                 active,
@@ -385,12 +393,12 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 WM_COMMAND if wparam & 0xffff == 1 => {
-                    state.disconnect = true;
+                    (*state).disconnect = true;
                     return 0;
                 }
                 WM_CLOSE => {
-                    if state.active > 0 {
-                        state.disconnect = true;
+                    if (*state).active > 0 {
+                        (*state).disconnect = true;
                     }
                     return 0;
                 }

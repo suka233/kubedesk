@@ -1,3 +1,5 @@
+pub(crate) const APPROVAL_DELAY_SECS: u64 = 5;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Language(pub bool);
 impl Language {
@@ -55,13 +57,27 @@ impl Language {
     pub fn disconnect(self) -> &'static str {
         self.text("Disconnect", "断开连接")
     }
-    #[cfg(any(target_os = "macos", test))]
     pub fn allow(self) -> &'static str {
         self.text("Allow", "允许")
     }
-    #[cfg(any(target_os = "macos", test))]
     pub fn deny(self) -> &'static str {
         self.text("Deny", "拒绝")
+    }
+    fn scam_warning(self) -> &'static str {
+        self.text(
+            "Scam warning: this device has never connected to your computer before. If someone claiming to be support staff, police, a bank or a platform asked you to install remote access software and read out your ID and password, this is almost certainly a scam. If you do not know them, choose Deny.",
+            "防诈骗提醒：这是一台从没连过你电脑的设备。如果有人自称客服、警察、银行或平台工作人员，让你安装远程软件并报出 ID 和密码，这几乎一定是诈骗。不认识对方，请点\"拒绝\"。",
+        )
+    }
+    /// Returns whether first-contact approval is enabled and the current button label.
+    pub fn approval_button(self, elapsed_secs: u64) -> (bool, String) {
+        let seconds = APPROVAL_DELAY_SECS.saturating_sub(elapsed_secs);
+        let allow = self.allow();
+        match seconds {
+            0 => (true, allow.to_owned()),
+            _ if self.0 => (false, format!("{allow}（{seconds}）")),
+            _ => (false, format!("{allow} ({seconds})")),
+        }
     }
     pub fn permission(self, value: &str) -> &'static str {
         match value.trim_start_matches("PERMISSION_") {
@@ -83,12 +99,12 @@ impl Language {
     }
     pub fn approval(
         self,
-        name: &str,
-        id: &str,
+        (name, id): (&str, &str),
         fingerprint: &str,
         sas: &str,
         permissions: &[String],
         online: &[String],
+        first_contact: bool,
     ) -> String {
         let permissions = permissions
             .iter()
@@ -112,7 +128,11 @@ impl Language {
                 format!("\n\nAlready controlling this computer: {names}. A new controller can take over once the current operator pauses.")
             });
         }
-        text
+        if first_contact {
+            format!("{}\n\n{text}", self.scam_warning())
+        } else {
+            text
+        }
     }
     pub fn active(
         self,
@@ -157,22 +177,22 @@ mod tests {
         for chinese in [true, false] {
             let language = Language(chinese);
             let text = language.approval(
-                "Controller",
-                "example-id",
+                ("Controller", "example-id"),
                 "fingerprint",
                 "123456",
                 &["VIEW".into(), "INPUT".into()],
                 &[],
+                false,
             );
             assert!(text.contains("Controller (example-id)"));
             assert!(!text.contains("Ada"));
             let shared = language.approval(
-                "Controller",
-                "example-id",
+                ("Controller", "example-id"),
                 "fingerprint",
                 "123456",
                 &["VIEW".into()],
                 &["Ada".into(), "Lin".into()],
+                false,
             );
             assert!(shared.contains(if chinese { "Ada、Lin" } else { "Ada, Lin" }));
             assert!(text.contains(language.permission("VIEW")));
@@ -203,5 +223,72 @@ mod tests {
             assert!(!language.deny().is_empty());
         }
         let _ = Language::current();
+    }
+
+    #[test]
+    fn first_contact_prepends_the_localized_scam_warning() {
+        for (language, warning) in [
+            (
+                Language(false),
+                "Scam warning: this device has never connected to your computer before. If someone claiming to be support staff, police, a bank or a platform asked you to install remote access software and read out your ID and password, this is almost certainly a scam. If you do not know them, choose Deny.",
+            ),
+            (
+                Language(true),
+                "防诈骗提醒：这是一台从没连过你电脑的设备。如果有人自称客服、警察、银行或平台工作人员，让你安装远程软件并报出 ID 和密码，这几乎一定是诈骗。不认识对方，请点\"拒绝\"。",
+            ),
+        ] {
+            let approval = |first_contact| {
+                language.approval(
+                    ("Controller", "example-id"),
+                    "fingerprint",
+                    "123456",
+                    &["VIEW".into()],
+                    &["Ada".into()],
+                    first_contact,
+                )
+            };
+            let regular = approval(false);
+            assert!(!regular.contains(warning));
+            assert_eq!(approval(true), format!("{warning}\n\n{regular}"));
+        }
+    }
+
+    #[test]
+    fn approval_button_enables_at_five_seconds() {
+        for (language, labels) in [
+            (
+                Language(false),
+                [
+                    "Allow (5)",
+                    "Allow (4)",
+                    "Allow (3)",
+                    "Allow (2)",
+                    "Allow (1)",
+                    "Allow",
+                ],
+            ),
+            (
+                Language(true),
+                [
+                    "允许（5）",
+                    "允许（4）",
+                    "允许（3）",
+                    "允许（2）",
+                    "允许（1）",
+                    "允许",
+                ],
+            ),
+        ] {
+            for (elapsed, label) in labels.into_iter().enumerate() {
+                assert_eq!(
+                    language.approval_button(elapsed as u64),
+                    (elapsed == 5, label.to_owned())
+                );
+            }
+            assert_eq!(
+                language.approval_button(u64::MAX),
+                (true, labels[5].to_owned())
+            );
+        }
     }
 }

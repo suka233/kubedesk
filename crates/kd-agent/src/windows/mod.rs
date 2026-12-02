@@ -3,6 +3,7 @@
 mod agent;
 pub mod broker;
 pub(crate) mod capture;
+mod consent;
 pub mod control;
 pub mod elevation;
 pub(crate) mod exec;

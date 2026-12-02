@@ -21,6 +21,8 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 
+use crate::native_text::{APPROVAL_DELAY_SECS, Language};
+
 mod screen_recording;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -133,7 +135,7 @@ impl NativeConsent {
             }
             return;
         }
-        let language = crate::native_text::Language::current();
+        let language = Language::current();
         let text = language.active(active, agents, 0, &self.controllers.borrow());
         let uid = self.uid;
         let task = tokio::task::spawn_local(async move {
@@ -164,15 +166,14 @@ impl Drop for NativeConsent {
 #[async_trait::async_trait(?Send)]
 impl Fallback for NativeConsent {
     async fn approve(&self, request: kd_core::ApprovalRequest) -> bool {
-        let language = crate::native_text::Language::current();
+        let language = Language::current();
         let permissions = request
             .requested_permissions
             .iter()
             .map(|permission| permission.as_str_name().to_owned())
             .collect::<Vec<_>>();
         let text = language.approval(
-            &request.peer.name,
-            &request.peer.id,
+            (&request.peer.name, &request.peer.id),
             &request.peer.fingerprint,
             &request.peer.sas,
             &permissions,
@@ -181,14 +182,17 @@ impl Fallback for NativeConsent {
                 .iter()
                 .map(|participant| participant.display_name.clone())
                 .collect::<Vec<_>>(),
+            request.first_contact,
         );
-        self.console_user() && native_consent(text, language).await && self.console_user()
+        self.console_user()
+            && native_consent(text, language, request.first_contact).await
+            && self.console_user()
     }
 
     async fn agent(&self, _: u64, method: String, params: Value) -> bool {
-        let language = crate::native_text::Language::current();
+        let language = Language::current();
         self.console_user()
-            && native_consent(language.agent(&method, &params), language).await
+            && native_consent(language.agent(&method, &params), language, false).await
             && self.console_user()
     }
     fn controllers(&self, controllers: Vec<(String, String)>) {
@@ -207,11 +211,30 @@ impl Fallback for NativeConsent {
         }
     }
 }
-async fn native_consent(message: String, language: crate::native_text::Language) -> bool {
+async fn native_consent(message: String, language: Language, first_contact: bool) -> bool {
     // Arguments are data passed to a fixed script, never interpolated into script source.
-    let result = tokio::time::timeout(Duration::from_secs(45), tokio::process::Command::new("/usr/bin/osascript")
-        .args(["-e", "on run argv\nset answer to display dialog (item 1 of argv) with title (item 2 of argv) buttons {item 3 of argv, item 4 of argv} default button (item 3 of argv) cancel button (item 3 of argv) giving up after 40\nif gave up of answer then return \"deny\"\nif button returned of answer is (item 4 of argv) then return \"allow\"\nreturn \"deny\"\nend run", "--", &message, kd_core::build_config().product_name, language.deny(), language.allow()])
-        .kill_on_drop(true).output()).await;
+    let mut command = tokio::process::Command::new("/usr/bin/osascript");
+    let title = kd_core::build_config().product_name;
+    if first_contact {
+        let buttons: Vec<_> = (0..=APPROVAL_DELAY_SECS)
+            .map(|elapsed| language.approval_button(elapsed))
+            .collect();
+        command.args([
+            "-l",
+            "JavaScript",
+            "-e",
+            include_str!("first_contact.js"),
+            "--",
+            &message,
+            title,
+            language.deny(),
+            &json!(buttons).to_string(),
+        ]);
+    } else {
+        command.args(["-e", "on run argv\nset answer to display dialog (item 1 of argv) with title (item 2 of argv) buttons {item 3 of argv, item 4 of argv} default button (item 3 of argv) cancel button (item 3 of argv) giving up after 40\nif gave up of answer then return \"deny\"\nif button returned of answer is (item 4 of argv) then return \"allow\"\nreturn \"deny\"\nend run", "--", &message, title, language.deny(), language.allow()]);
+    }
+    let result =
+        tokio::time::timeout(Duration::from_secs(45), command.kill_on_drop(true).output()).await;
     matches!(result, Ok(Ok(output)) if output.status.success() && output.stdout == b"allow\n")
 }
 
