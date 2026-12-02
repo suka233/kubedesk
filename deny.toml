@@ -5,6 +5,9 @@ ignore = [
     # sqlx 0.9.0 caps libsqlite3-sys below the fixed release. The server only opens
     # databases in its own data directory; remove once sqlx allows >= 0.39.
     { id = "RUSTSEC-2026-0459", reason = "server-owned database files only; waiting for sqlx release" },
+    # spake2 0.4 still pins curve25519-dalek 4.x. The affected AVX-512 backend is only
+    # compiled by nightly toolchains; remove once a stable spake2 uses dalek >= 5.1.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is nightly-only; builds use stable Rust" },
 ]
 
 [licenses]
