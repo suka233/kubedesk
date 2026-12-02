@@ -36,7 +36,9 @@ use crate::{
     Approval, ApprovalMode, ApprovalRequest, ConnectionPath, Error, Node, PeerInfo, Permission,
     ResourceFactory, Result, SessionPath, WindowsSessionCandidate, WindowsSessionSelection,
     control_switch::{Claim, LocalSwitchIssuer, SwitchError, SwitchResponder, Tickets},
-    native_resources, pattern_resources,
+    native_resources,
+    node::ClearRetryReason,
+    pattern_resources,
     race::{self, Attempt, Candidate},
     state::PasswordRecord,
 };
@@ -1922,14 +1924,6 @@ pub(crate) async fn retry_registration<T>(
     status: &watch::Sender<HostServerStatus>,
     mut connect: impl AsyncFnMut() -> Result<T>,
 ) -> T {
-    struct RetryReason<'a>(&'a Mutex<Option<&'static str>>);
-    impl Drop for RetryReason<'_> {
-        fn drop(&mut self) {
-            *self.0.lock().expect("registration retry reason poisoned") = None;
-        }
-    }
-
-    let reason = RetryReason(&node.registration_retry_reason);
     let mut backoff = ReconnectBackoff::default();
     loop {
         let code = match &error {
@@ -1937,6 +1931,10 @@ pub(crate) async fn retry_registration<T>(
             Error::Crypto(kd_crypto::Error::InvalidIdentity) => Some("server_key_mismatch"),
             Error::Configuration(_) => Some("invalid_argument"),
             Error::Settings { code, .. } => Some(*code),
+            _ => None,
+        };
+        let reason = match &error {
+            Error::Rendezvous(error) => error.registration_retry_reason(),
             _ => None,
         };
         let retry_at = code.is_none().then(|| {
@@ -1947,18 +1945,7 @@ pub(crate) async fn retry_registration<T>(
         });
         node.reconnect
             .wait(retry_at, || {
-                use kd_proto::v1::RegisterStatus;
-                *reason.0.lock().expect("registration retry reason poisoned") = match &error {
-                    Error::Rendezvous(kd_rendezvous::Error::RegistrationRejected(status)) => {
-                        match status {
-                            RegisterStatus::Blocked => Some("blocked"),
-                            RegisterStatus::RateLimited => Some("rate_limited"),
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                };
-                status.send_replace(if let Some(code) = code {
+                let update = if let Some(code) = code {
                     tracing::info!(code, %error, "automatic server registration stopped");
                     HostServerStatus::Error {
                         code,
@@ -1966,10 +1953,15 @@ pub(crate) async fn retry_registration<T>(
                     }
                 } else {
                     HostServerStatus::Connecting { retry_at }
-                });
+                };
+                node.publish_registration_status(status, update, reason);
             })
             .await;
-        status.send_replace(HostServerStatus::Connecting { retry_at: None });
+        node.publish_registration_status(
+            status,
+            HostServerStatus::Connecting { retry_at: None },
+            reason,
+        );
         tracing::debug!("retrying server registration");
         match connect().await {
             Ok(registration) => return registration,
@@ -2003,6 +1995,7 @@ async fn serve(
     mut stopped: watch::Receiver<bool>,
     mut disconnected: watch::Receiver<(u64, kd_proto::v1::CloseReason)>,
 ) {
+    let _clear_reason = ClearRetryReason(&node);
     let collaboration = delegate.collaboration.clone();
     let mut collaboration_tasks = JoinSet::new();
     collaboration_tasks.spawn_local(async move { collaboration.run().await });
@@ -2014,7 +2007,9 @@ async fn serve(
     let (mut control, mut invitations) = server.registration.map_or((None, None), |registration| {
         (Some(registration.control), Some(registration.invitations))
     });
-    let mut control_status = control.as_ref().map(|control| control.status());
+    let mut control_status = control
+        .as_ref()
+        .map(|control| control.status_with_retry_reason());
     let retry = retry_host_registration(&node, server.retry, &delegate.local, &server.status);
     tokio::pin!(retry);
     loop {
@@ -2029,11 +2024,11 @@ async fn serve(
                 awaiting_registration = false;
                 let _ = server.id.set(registration.id);
                 apply_policy(&node, &delegate, registration.policy);
-                control_status = Some(registration.control.status());
+                control_status = Some(registration.control.status_with_retry_reason());
                 control = Some(registration.control);
                 invitations = Some(registration.invitations);
                 tracing::info!("server registration recovered");
-                server.status.send_replace(HostServerStatus::Online);
+                node.publish_registration_status(&server.status, HostServerStatus::Online, None);
                 let _ = delegate.events.send(HostEvent::Online);
             },
             update = async {
@@ -2041,11 +2036,13 @@ async fn serve(
                 status.changed().await.ok()?;
                 Some(status.borrow_and_update().clone())
             } => {
-                let update = update.map_or_else(|| {
+                let (status, reason) = if let Some((status, reason)) = update {
+                    (status.into(), reason)
+                } else {
                     control_status = None;
-                    HostServerStatus::Offline
-                }, HostServerStatus::from);
-                server.status.send_replace(update);
+                    (HostServerStatus::Offline, None)
+                };
+                node.publish_registration_status(&server.status, status, reason);
             },
             event = async { match &mut invitations { Some(events) => events.recv().await, None => std::future::pending().await } } => match event {
                 Ok(Event::IncomingConnection(incoming)) if sessions.len() < 16 => {
@@ -2828,16 +2825,20 @@ mod tests {
         ]
         .into_iter();
 
-        let retry = retry_registration(
-            &node,
-            RegistrationRejected(RegisterStatus::Blocked).into(),
-            &status,
-            async || {
-                attempt.send(()).await.unwrap();
-                finished.recv().await.unwrap();
-                results.next().unwrap()
-            },
-        );
+        let retry = async {
+            retry_registration(
+                &node,
+                RegistrationRejected(RegisterStatus::Blocked).into(),
+                &status,
+                async || {
+                    attempt.send(()).await.unwrap();
+                    finished.recv().await.unwrap();
+                    results.next().unwrap()
+                },
+            )
+            .await;
+            node.publish_registration_status(&status, HostServerStatus::Online, None);
+        };
         let verify = async {
             for reason in [Some("blocked"), Some("rate_limited"), None] {
                 drop(
@@ -2864,6 +2865,7 @@ mod tests {
         })
         .await
         .unwrap();
+        assert!(matches!(*updates.borrow(), HostServerStatus::Online));
         assert_eq!(node.registration_retry_reason(), None);
     }
 

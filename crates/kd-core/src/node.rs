@@ -26,14 +26,14 @@ use kd_transport::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::{Notify, mpsc},
+    sync::{Notify, mpsc, watch},
     task::{JoinHandle, JoinSet},
 };
 use zeroize::Zeroizing;
 
 use crate::{
-    ApprovalMode, BuildConfig, Error, NodeConfig, Result, ServerTransport, ServerTrust,
-    build_config, default_data_dir,
+    ApprovalMode, BuildConfig, Error, HostServerStatus, NodeConfig, Result, ServerTransport,
+    ServerTrust, build_config, default_data_dir,
     state::{Peers, State},
 };
 
@@ -84,12 +84,20 @@ pub struct Node {
     pub(crate) hosting: Arc<AtomicBool>,
     pub(crate) control: tokio::sync::Mutex<Option<Arc<ControlConnection>>>,
     pub(crate) reconnect: ReconnectTrigger,
-    pub(crate) registration_retry_reason: Mutex<Option<&'static str>>,
+    registration_retry_reason: Mutex<Option<&'static str>>,
     registration: tokio::sync::Mutex<()>,
     controller_only: AtomicBool,
     config: NodeConfig,
     pub(crate) server: Option<String>,
     endpoint_task: Option<JoinHandle<()>>,
+}
+
+pub(crate) struct ClearRetryReason<'a>(pub(crate) &'a Node);
+
+impl Drop for ClearRetryReason<'_> {
+    fn drop(&mut self) {
+        self.0.set_registration_retry_reason(None);
+    }
 }
 
 impl Node {
@@ -500,15 +508,19 @@ impl Node {
     /// The caller owns the future and keeps it running while using this node as a controller.
     pub async fn maintain_controller_registration(
         &self,
-        status: tokio::sync::watch::Sender<crate::HostServerStatus>,
+        status: watch::Sender<HostServerStatus>,
     ) -> Result<()> {
-        use crate::HostServerStatus;
         self.set_controller_only(true).await?;
+        let _clear_reason = ClearRetryReason(self);
         if self.server.is_none() {
-            status.send_replace(HostServerStatus::Offline);
+            self.publish_registration_status(&status, HostServerStatus::Offline, None);
             return Ok(());
         }
-        status.send_replace(HostServerStatus::Connecting { retry_at: None });
+        self.publish_registration_status(
+            &status,
+            HostServerStatus::Connecting { retry_at: None },
+            None,
+        );
         let (control, _, _) = match self.register_control(None, false).await {
             Ok(registered) => registered,
             Err(error) => {
@@ -518,11 +530,12 @@ impl Node {
                 .await
             }
         };
-        let mut changes = control.status();
+        let mut changes = control.status_with_retry_reason();
         loop {
-            status.send_replace(HostServerStatus::from(changes.borrow_and_update().clone()));
+            let (update, reason) = changes.borrow_and_update().clone();
+            self.publish_registration_status(&status, update.into(), reason);
             if changes.changed().await.is_err() {
-                status.send_replace(HostServerStatus::Offline);
+                self.publish_registration_status(&status, HostServerStatus::Offline, None);
                 return Ok(());
             }
         }
@@ -544,6 +557,25 @@ impl Node {
             .registration_retry_reason
             .lock()
             .expect("registration retry reason poisoned")
+    }
+
+    fn set_registration_retry_reason(&self, reason: Option<&'static str>) {
+        *self
+            .registration_retry_reason
+            .lock()
+            .expect("registration retry reason poisoned") = reason;
+    }
+
+    pub(crate) fn publish_registration_status(
+        &self,
+        updates: &watch::Sender<HostServerStatus>,
+        status: HostServerStatus,
+        reason: Option<&'static str>,
+    ) {
+        updates.send_modify(|current| {
+            self.set_registration_retry_reason(reason);
+            *current = status;
+        });
     }
 
     /// Wakes automatic server retries when local interface addresses change.

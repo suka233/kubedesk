@@ -118,7 +118,10 @@ impl Panel {
             ..Default::default()
         };
         let mut server_status = host.server_status();
-        snapshot.update_server_status(&server_status.borrow_and_update());
+        snapshot.update_server_status(
+            &server_status.borrow_and_update(),
+            node.registration_retry_reason(),
+        );
         snapshot.update_settings_lock(host.settings_lock_state());
         let (states, _) = watch::channel(snapshot);
         let mut events = host.subscribe();
@@ -183,9 +186,12 @@ impl Panel {
                     Update::Host(Ok(event)) => panel.host_event(event),
                     Update::Agent(Ok(event)) => panel.agent_event(event),
                     Update::Server => {
-                        let status = server_status.borrow_and_update().clone();
+                        let (status, retry_reason) = {
+                            let status = server_status.borrow_and_update();
+                            (status.clone(), panel.node.registration_retry_reason())
+                        };
                         panel.change(|state| {
-                            state.update_server_status(&status);
+                            state.update_server_status(&status, retry_reason);
                             if matches!(status, HostServerStatus::Online) {
                                 state.device_id = panel.node.registered_id();
                                 if let Ok(Some(key)) = panel.node.server_public_key() {

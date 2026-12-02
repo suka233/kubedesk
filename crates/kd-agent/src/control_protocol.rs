@@ -41,6 +41,9 @@ pub struct Snapshot {
     pub claim_supported: bool,
     #[serde(default)]
     pub retry_at_ms: Option<i64>,
+    /// Latest server refusal during automatic registration retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_reason: Option<String>,
     #[serde(default)]
     pub error_code: Option<String>,
     #[serde(default)]
@@ -76,14 +79,22 @@ impl Snapshot {
         snapshot
     }
 
-    pub(crate) fn update_server_status(&mut self, status: &kd_core::HostServerStatus) {
+    pub(crate) fn update_server_status(
+        &mut self,
+        status: &kd_core::HostServerStatus,
+        retry_reason: Option<&str>,
+    ) {
         use kd_core::HostServerStatus;
         self.retry_at_ms = status.retry_at_ms();
+        self.retry_reason = None;
         self.error_code = None;
         self.error_message = None;
         self.status = match status {
             HostServerStatus::Offline => "offline",
-            HostServerStatus::Connecting { .. } => "connecting",
+            HostServerStatus::Connecting { .. } => {
+                self.retry_reason = retry_reason.map(str::to_owned);
+                "connecting"
+            }
             HostServerStatus::Online => "online",
             HostServerStatus::Error { code, message } => {
                 self.error_code = Some((*code).into());
@@ -509,6 +520,7 @@ mod tests {
             "reconnect_supported",
             "claim_supported",
             "retry_at_ms",
+            "retry_reason",
             "error_code",
             "error_message",
         ] {
@@ -526,6 +538,7 @@ mod tests {
         assert!(!snapshot.reconnect_supported);
         assert!(!snapshot.claim_supported);
         assert!(snapshot.retry_at_ms.is_none());
+        assert!(snapshot.retry_reason.is_none());
         assert!(snapshot.error_code.is_none());
         assert!(snapshot.error_message.is_none());
     }
@@ -642,13 +655,18 @@ mod tests {
             .await;
     }
 
-    #[test]
-    fn snapshot_carries_retry_and_error_and_is_readable_by_older_clients() {
+    #[tokio::test]
+    async fn snapshot_carries_retry_and_error_and_is_readable_by_older_clients() {
         use kd_core::HostServerStatus;
+        #[derive(Deserialize)]
+        enum OldServerMessage {
+            State(OldSnapshot),
+        }
         #[derive(Deserialize)]
         struct OldSnapshot {
             status: String,
             device_id: Option<String>,
+            retry_at_ms: Option<i64>,
         }
         let mut state = Snapshot {
             reconnect_supported: true,
@@ -656,23 +674,38 @@ mod tests {
             device_id: Some("example-device".into()),
             ..Default::default()
         };
-        state.update_server_status(&HostServerStatus::Connecting {
-            retry_at: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2)),
-        });
-        let wire = serde_json::to_value(&state).unwrap();
-        assert!(wire["retry_at_ms"].as_i64().is_some());
-        let old: OldSnapshot = serde_json::from_value(wire).unwrap();
+        state.update_server_status(
+            &HostServerStatus::Connecting {
+                retry_at: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2)),
+            },
+            Some("rate_limited"),
+        );
+        let mut frame = Vec::new();
+        write(&mut frame, &ServerMessage::State(Box::new(state.clone())))
+            .await
+            .unwrap();
+        let ServerMessage::State(decoded) = read(&mut frame.as_slice()).await.unwrap() else {
+            panic!("expected host snapshot");
+        };
+        assert_eq!(decoded.retry_reason.as_deref(), Some("rate_limited"));
+        assert!(decoded.retry_at_ms.is_some());
+        let OldServerMessage::State(old) = read(&mut frame.as_slice()).await.unwrap();
         assert_eq!(old.status, "connecting");
         assert_eq!(old.device_id.as_deref(), Some("example-device"));
-        state.update_server_status(&HostServerStatus::Error {
-            code: "server_key_mismatch",
-            message: "server key changed".into(),
-        });
+        assert_eq!(old.retry_at_ms, decoded.retry_at_ms);
+        state.update_server_status(
+            &HostServerStatus::Error {
+                code: "server_key_mismatch",
+                message: "server key changed".into(),
+            },
+            None,
+        );
         assert_eq!(state.status, "error");
         assert_eq!(state.error_code.as_deref(), Some("server_key_mismatch"));
         assert_eq!(state.error_message.as_deref(), Some("server key changed"));
         assert!(state.retry_at_ms.is_none());
-        state.update_server_status(&HostServerStatus::Online);
+        assert!(state.retry_reason.is_none());
+        state.update_server_status(&HostServerStatus::Online, None);
         assert!(state.error_code.is_none());
         assert!(state.error_message.is_none());
     }

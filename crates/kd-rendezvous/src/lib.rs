@@ -74,6 +74,15 @@ impl Error {
         self.permanent_code().is_none()
     }
 
+    /// Stable code for a registration refusal that allows automatic retries.
+    pub fn registration_retry_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::RegistrationRejected(RegisterStatus::Blocked) => Some("blocked"),
+            Self::RegistrationRejected(RegisterStatus::RateLimited) => Some("rate_limited"),
+            _ => None,
+        }
+    }
+
     /// Stable reason to stop retrying when another attempt needs intervention.
     pub fn permanent_code(&self) -> Option<&'static str> {
         use kd_crypto::Error as Crypto;

@@ -108,7 +108,7 @@ impl ServiceHost {
                 BridgeError::new(code, snapshot.error_message.as_deref().unwrap_or_default())
             }),
             retry_at_ms: snapshot.retry_at_ms,
-            retry_reason: None,
+            retry_reason: snapshot.retry_reason.clone(),
         };
         for old in &self.snapshot.sessions {
             if !snapshot.sessions.iter().any(|session| session.id == old.id) {

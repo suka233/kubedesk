@@ -128,6 +128,19 @@ fn registration_refusals_reach_client_info_until_registration_succeeds() {
         let server = kd_server::start(config).await.unwrap();
         let address = format!("http://{}", server.http_addr);
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ban = async |kind: &str, value: &str| {
+            let ban: serde_json::Value = http.post(format!("{address}/api/platform/bans"))
+                .bearer_auth(TOKEN)
+                .json(&serde_json::json!({"actor":"operator","reason":"example reason","kind":kind,"value":value}))
+                .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            ban["id"].as_str().unwrap().to_owned()
+        };
+        let revoke = async |id: &str| {
+            http.post(format!("{address}/api/platform/bans/{id}/revoke"))
+                .bearer_auth(TOKEN)
+                .json(&serde_json::json!({"actor":"operator","reason":"example reason"}))
+                .send().await.unwrap().error_for_status().unwrap();
+        };
         let limits = |registrations| {
             http.put(format!("{address}/api/platform/limits"))
                 .bearer_auth(TOKEN)
@@ -161,11 +174,7 @@ fn registration_refusals_reach_client_info_until_registration_succeeds() {
         assert_eq!(info.retry_reason.as_deref(), Some("rate_limited"));
         assert!(info.start_error.is_none());
 
-        let ban: serde_json::Value = http
-            .post(format!("{address}/api/platform/bans"))
-            .bearer_auth(TOKEN)
-            .json(&serde_json::json!({"actor":"operator","reason":"example reason","kind":"ip","value":"127.0.0.1"}))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let ban_id = ban("ip", "127.0.0.1").await;
         desk.core_node().reconnect_server();
         wait_for_server(&mut root, |status| {
             status.retry_at_ms().is_some() && desk.core_node().registration_retry_reason() == Some("blocked")
@@ -176,16 +185,32 @@ fn registration_refusals_reach_client_info_until_registration_succeeds() {
         assert_eq!(info.retry_reason.as_deref(), Some("blocked"));
         assert!(info.start_error.is_none());
 
-        let ban_id = ban["id"].as_str().unwrap();
-        http.post(format!("{address}/api/platform/bans/{ban_id}/revoke"))
-            .bearer_auth(TOKEN)
-            .json(&serde_json::json!({"actor":"operator","reason":"example reason"}))
-            .send().await.unwrap().error_for_status().unwrap();
+        revoke(&ban_id).await;
         limits(0).await.unwrap().error_for_status().unwrap();
         desk.core_node().reconnect_server();
         wait_for_server(&mut root, |status| matches!(status, HostServerStatus::Online)).await;
         let info = root.info.as_ref().unwrap();
         assert_eq!(info.status, "online");
+        assert!(info.retry_reason.is_none());
+        assert!(info.retry_at_ms.is_none());
+
+        let device_id = info.device_id.clone().unwrap();
+        let ban_id = ban("device", &device_id).await;
+        wait_for_server(&mut root, |status| {
+            status.retry_at_ms().is_some() && desk.core_node().registration_retry_reason() == Some("blocked")
+        })
+        .await;
+        let info = root.info.as_ref().unwrap();
+        assert_eq!(info.status, "connecting");
+        assert_eq!(info.retry_reason.as_deref(), Some("blocked"));
+        assert!(info.start_error.is_none());
+
+        revoke(&ban_id).await;
+        desk.core_node().reconnect_server();
+        wait_for_server(&mut root, |status| matches!(status, HostServerStatus::Online)).await;
+        let info = root.info.as_ref().unwrap();
+        assert_eq!(info.status, "online");
+        assert_eq!(info.device_id.as_deref(), Some(device_id.as_str()));
         assert!(info.retry_reason.is_none());
         assert!(info.retry_at_ms.is_none());
         stop_client(&mut root).await;

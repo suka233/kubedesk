@@ -203,6 +203,7 @@ pub struct ControlConnection {
     events: broadcast::Sender<Event>,
     registration: watch::Receiver<Option<Registration>>,
     status: watch::Receiver<ControlStatus>,
+    retry_status: watch::Receiver<(ControlStatus, Option<&'static str>)>,
     reconnect: Arc<ReconnectTrigger>,
     task: JoinHandle<()>,
     info: watch::Receiver<ServerInfo>,
@@ -256,8 +257,13 @@ impl ControlConnection {
             }
         });
         let (registration_tx, registration) = watch::channel(None);
-        let (status_tx, status) =
-            watch::channel(ControlStatus::Connected(channel.link.metrics().kind));
+        let initial_status = ControlStatus::Connected(channel.link.metrics().kind);
+        let (status_tx, status) = watch::channel(initial_status.clone());
+        let (retry_status_tx, retry_status) = watch::channel((initial_status, None));
+        let publish_status = move |status: ControlStatus, reason| {
+            status_tx.send_replace(status.clone());
+            retry_status_tx.send_replace((status, reason));
+        };
         let (info_tx, info) = watch::channel(info);
         let reconnect = Arc::new(ReconnectTrigger::default());
         let task = tokio::spawn(actor(
@@ -269,7 +275,7 @@ impl ControlConnection {
             receiver,
             events.clone(),
             registration_tx,
-            status_tx,
+            publish_status,
             reconnect.clone(),
         ));
         Ok(Self {
@@ -279,6 +285,7 @@ impl ControlConnection {
             events,
             registration,
             status,
+            retry_status,
             reconnect,
             task,
             info,
@@ -324,6 +331,13 @@ impl ControlConnection {
     /// Watches reconnect deadlines, attempts, and permanent failures.
     pub fn status(&self) -> watch::Receiver<ControlStatus> {
         self.status.clone()
+    }
+
+    /// Watches control status together with the latest refusal during registration recovery.
+    pub fn status_with_retry_reason(
+        &self,
+    ) -> watch::Receiver<(ControlStatus, Option<&'static str>)> {
+        self.retry_status.clone()
     }
 
     /// Requests a reconnect if the connection is waiting for another attempt.
@@ -774,7 +788,7 @@ async fn actor(
     mut commands: mpsc::Receiver<Command>,
     events: broadcast::Sender<Event>,
     registration: watch::Sender<Option<Registration>>,
-    status: watch::Sender<ControlStatus>,
+    publish_status: impl Fn(ControlStatus, Option<&'static str>),
     reconnect: Arc<ReconnectTrigger>,
 ) {
     let mut saved = None;
@@ -796,25 +810,27 @@ async fn actor(
         };
         tracing::info!(%error, "server control disconnected");
         channel.link.close("control reconnecting");
-        status.send_replace(ControlStatus::Connecting { retry_at: None });
+        publish_status(ControlStatus::Connecting { retry_at: None }, None);
         let _ = events.send(Event::Disconnected);
         let mut backoff = ReconnectBackoff::default();
         let retry = async {
             loop {
+                let reason = error.registration_retry_reason();
                 let retry_at = error
                     .can_retry()
                     .then(|| backoff.next_attempt(error.wait_for_policy()));
                 reconnect
                     .wait(retry_at, || {
-                        status.send_replace(if retry_at.is_some() {
+                        let status = if retry_at.is_some() {
                             ControlStatus::Connecting { retry_at }
                         } else {
                             tracing::info!(%error, "automatic server reconnect stopped");
                             ControlStatus::Error(Arc::new(error))
-                        });
+                        };
+                        publish_status(status, reason);
                     })
                     .await;
-                status.send_replace(ControlStatus::Connecting { retry_at: None });
+                publish_status(ControlStatus::Connecting { retry_at: None }, reason);
                 tracing::debug!("retrying server control connection");
                 let current = info.borrow().clone();
                 match establish(&current, &identity, &transports, proxy.as_ref(), false).await {
@@ -848,7 +864,7 @@ async fn actor(
             () = reject_disconnected(&mut commands) => return,
         };
         let kind = channel.link.metrics().kind;
-        status.send_replace(ControlStatus::Connected(kind));
+        publish_status(ControlStatus::Connected(kind), None);
         tracing::info!(transport = ?kind, "server control reconnected");
         let _ = events.send(Event::Reconnected);
     }

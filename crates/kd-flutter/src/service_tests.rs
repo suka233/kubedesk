@@ -142,15 +142,18 @@ fn service_retry_fields_and_command_are_supported_without_sending_it_to_older_se
             let snapshot = Snapshot {
                 status: "connecting".into(),
                 retry_at_ms: reconnect_supported.then_some(5_000),
+                retry_reason: reconnect_supported.then(|| "rate_limited".into()),
                 reconnect_supported,
                 ..Default::default()
             };
             let (client, states, mut calls, updates, task) = fake_service(snapshot).await;
             let mut root = Root::default();
             root.attach_service(client, states).await.unwrap();
+            let info = root.info.as_ref().unwrap();
+            assert_eq!(info.retry_at_ms, reconnect_supported.then_some(5_000));
             assert_eq!(
-                root.info.as_ref().unwrap().retry_at_ms,
-                reconnect_supported.then_some(5_000)
+                info.retry_reason.as_deref(),
+                reconnect_supported.then_some("rate_limited")
             );
             let (reply, result) = oneshot::channel();
             root.command(Command::ReconnectServer(reply)).await;
@@ -174,6 +177,7 @@ fn service_retry_fields_and_command_are_supported_without_sending_it_to_older_se
                 };
                 let info = service.apply(*snapshot).unwrap();
                 assert!(info.retry_at_ms.is_none());
+                assert!(info.retry_reason.is_none());
                 let error = info.start_error.unwrap();
                 assert_eq!(error.code, "server_key_mismatch");
                 assert_eq!(error.message, "changed key");
@@ -191,6 +195,97 @@ fn service_retry_fields_and_command_are_supported_without_sending_it_to_older_se
             );
             task.abort();
         }
+    })
+    .unwrap();
+}
+
+#[test]
+fn installed_host_reports_the_retry_reason_after_an_online_ban() {
+    async fn wait_for_info(
+        service: &mut ServiceHost,
+        matches: impl Fn(&ClientInfo) -> bool,
+    ) -> ClientInfo {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let crate::service_host::Update::State(snapshot) = service.next().await.unwrap()
+                {
+                    let info = service.apply(*snapshot).unwrap();
+                    if matches(&info) {
+                        return info;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("service registration status did not change")
+    }
+
+    kd_sdk::run(async {
+        const TOKEN: &str = "test-platform-token";
+        let directory = tempfile::tempdir().unwrap();
+        let token_file = directory.path().join("platform-token");
+        std::fs::write(&token_file, TOKEN).unwrap();
+        let server = kd_server::start(kd_server::Config {
+            data_dir: directory.path().join("server"),
+            http_listen: "127.0.0.1:0".parse().unwrap(),
+            public_url: "http://127.0.0.1:0".into(),
+            platform_token_file: Some(token_file),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let address = format!("http://{}", server.http_addr);
+        let node = kd_core::Node::new(kd_core::NodeConfig {
+            data_dir: Some(directory.path().join("service")),
+            server: Some(address.clone()),
+            server_key: Some(server.public_key().to_bytes()),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = Rc::new(node.host(kd_core::HostConfig {
+            id: Some("example-host".into()),
+            pattern: true,
+            ..Default::default()
+        }).await.unwrap());
+        let panel = kd_agent::control::Panel::start(
+            &node, host.clone(), false, false, Rc::new(kd_agent::control::Deny),
+        ).unwrap();
+        let (server_stream, app_stream) = tokio::io::duplex(4096);
+        let panel_task = tokio::task::spawn_local(panel.serve(server_stream, || true));
+        let (client, states) = Client::from_stream(app_stream).await.unwrap();
+        let mut root = Root::default();
+        root.attach_service(client, states).await.unwrap();
+        let info = root.info.as_ref().unwrap();
+        assert_eq!(info.status, "online");
+        assert!(info.retry_reason.is_none());
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ban: Value = http.post(format!("{address}/api/platform/bans"))
+            .bearer_auth(TOKEN)
+            .json(&json!({"actor":"operator","reason":"example reason","kind":"device","value":"example-host"}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let service = root.service.as_mut().unwrap();
+        let info = wait_for_info(service, |info| info.retry_reason.is_some()).await;
+        assert_eq!(info.status, "connecting");
+        assert_eq!(info.retry_reason.as_deref(), Some("blocked"));
+        assert!(info.retry_at_ms.is_some());
+        assert!(info.start_error.is_none());
+
+        let ban_id = ban["id"].as_str().unwrap();
+        http.post(format!("{address}/api/platform/bans/{ban_id}/revoke"))
+            .bearer_auth(TOKEN)
+            .json(&json!({"actor":"operator","reason":"example reason"}))
+            .send().await.unwrap().error_for_status().unwrap();
+        service.call(kd_agent::control_protocol::Command::ReconnectServer).await.unwrap();
+        let info = wait_for_info(service, |info| info.status == "online").await;
+        assert_eq!(info.device_id.as_deref(), Some("example-host"));
+        assert!(info.retry_reason.is_none());
+        assert!(info.retry_at_ms.is_none());
+
+        drop(root);
+        panel_task.await.unwrap().unwrap();
+        host.shutdown().await.unwrap();
+        server.shutdown().await.unwrap();
     })
     .unwrap();
 }
