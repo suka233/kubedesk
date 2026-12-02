@@ -35,6 +35,7 @@ pub struct HostSecuritySettings {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_unattended_camera: bool,
     /// Enables first-contact warnings and confirmation for recently set fixed passwords.
+    /// A host snapshot shows the effective value when server policy manages this setting.
     #[serde(skip_serializing_if = "fraud_warnings_enabled")]
     pub fraud_warnings: bool,
     /// Read-only server inactivity policy, before intersection with local settings.
@@ -142,6 +143,10 @@ impl HostSecuritySettings {
         if policy.require_approval {
             settings.managed.insert("approvalMode".into());
         }
+        if !policy.fraud_warnings {
+            settings.fraud_warnings = false;
+            settings.managed.insert("fraudWarnings".into());
+        }
         settings
     }
 
@@ -231,6 +236,7 @@ impl HostSecuritySettings {
                 "allowUnattendedCamera",
                 self.allow_unattended_camera != next.allow_unattended_camera,
             ),
+            ("fraudWarnings", self.fraud_warnings != next.fraud_warnings),
         ] {
             if changed && self.managed.contains(name) {
                 return Err(failure("managed", name));

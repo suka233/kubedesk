@@ -1504,6 +1504,7 @@ impl SseDecode for crate::api::ClientInfo {
         let mut var_hasFixedPassword = <bool>::sse_decode(deserializer);
         let mut var_startError = <Option<crate::api::BridgeError>>::sse_decode(deserializer);
         let mut var_retryAtMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_retryReason = <Option<String>>::sse_decode(deserializer);
         return crate::api::ClientInfo {
             device_id: var_deviceId,
             fingerprint: var_fingerprint,
@@ -1512,6 +1513,7 @@ impl SseDecode for crate::api::ClientInfo {
             has_fixed_password: var_hasFixedPassword,
             start_error: var_startError,
             retry_at_ms: var_retryAtMs,
+            retry_reason: var_retryReason,
         };
     }
 }
@@ -2177,6 +2179,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ClientInfo {
             self.has_fixed_password.into_into_dart().into_dart(),
             self.start_error.into_into_dart().into_dart(),
             self.retry_at_ms.into_into_dart().into_dart(),
+            self.retry_reason.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2527,6 +2530,7 @@ impl SseEncode for crate::api::ClientInfo {
         <bool>::sse_encode(self.has_fixed_password, serializer);
         <Option<crate::api::BridgeError>>::sse_encode(self.start_error, serializer);
         <Option<i64>>::sse_encode(self.retry_at_ms, serializer);
+        <Option<String>>::sse_encode(self.retry_reason, serializer);
     }
 }
 

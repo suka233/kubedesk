@@ -16,11 +16,18 @@ enum ServerStatusKind { offline, connecting, online, error }
 /// Connection state towards the configured server.
 @immutable
 class ServerStatus {
-  const ServerStatus._(this.kind, {this.deviceId, this.errorCode, this.message, this.retryAt});
+  const ServerStatus._(
+    this.kind, {
+    this.deviceId,
+    this.errorCode,
+    this.message,
+    this.retryAt,
+    this.retryReason,
+  });
 
   const ServerStatus.offline() : this._(ServerStatusKind.offline);
-  const ServerStatus.connecting({DateTime? retryAt})
-    : this._(ServerStatusKind.connecting, retryAt: retryAt);
+  const ServerStatus.connecting({DateTime? retryAt, String? retryReason})
+    : this._(ServerStatusKind.connecting, retryAt: retryAt, retryReason: retryReason);
   const ServerStatus.online(String deviceId) : this._(ServerStatusKind.online, deviceId: deviceId);
   const ServerStatus.error(String code, [String message = ''])
     : this._(ServerStatusKind.error, errorCode: code, message: message);
@@ -37,6 +44,10 @@ class ServerStatus {
   /// Next automatic retry, when waiting between attempts.
   final DateTime? retryAt;
 
+  /// Latest registration refusal while connecting, if it was [KdErrorCode.blocked]
+  /// or [KdErrorCode.rateLimited].
+  final String? retryReason;
+
   bool get isOnline => kind == ServerStatusKind.online;
 
   @override
@@ -46,10 +57,11 @@ class ServerStatus {
       other.deviceId == deviceId &&
       other.errorCode == errorCode &&
       other.message == message &&
-      other.retryAt == retryAt;
+      other.retryAt == retryAt &&
+      other.retryReason == retryReason;
 
   @override
-  int get hashCode => Object.hash(kind, deviceId, errorCode, message, retryAt);
+  int get hashCode => Object.hash(kind, deviceId, errorCode, message, retryAt, retryReason);
 }
 
 enum DevicePlatform {
@@ -1106,6 +1118,8 @@ class HostSecuritySettings {
   final bool allowUnattendedCamera;
 
   /// Local preference for first-contact warnings and confirmation after a password change.
+  /// Effective first-contact protection. A policy that disables it also adds
+  /// `'fraudWarnings'` to [managed].
   final bool fraudWarnings;
   final int serverIdleDisconnectMinutes;
   final Set<String> managed;

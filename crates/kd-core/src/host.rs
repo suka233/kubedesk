@@ -443,7 +443,13 @@ impl HostHandle {
         self.node.require_settings_unlocked()?;
         settings.validate()?;
         let current = self.security.borrow().clone();
-        current.check_managed(&settings)?;
+        {
+            let policy = self.effective.borrow();
+            current.with_policy(&policy).check_managed(&settings)?;
+            if !policy.fraud_warnings {
+                settings.fraud_warnings = current.fraud_warnings;
+            }
+        }
         settings.managed = current.managed;
         settings.server_idle_disconnect_minutes = 0;
         let mut state = self.node.state.lock().expect("state poisoned");
@@ -1916,6 +1922,14 @@ pub(crate) async fn retry_registration<T>(
     status: &watch::Sender<HostServerStatus>,
     mut connect: impl AsyncFnMut() -> Result<T>,
 ) -> T {
+    struct RetryReason<'a>(&'a Mutex<Option<&'static str>>);
+    impl Drop for RetryReason<'_> {
+        fn drop(&mut self) {
+            *self.0.lock().expect("registration retry reason poisoned") = None;
+        }
+    }
+
+    let reason = RetryReason(&node.registration_retry_reason);
     let mut backoff = ReconnectBackoff::default();
     loop {
         let code = match &error {
@@ -1933,6 +1947,17 @@ pub(crate) async fn retry_registration<T>(
         });
         node.reconnect
             .wait(retry_at, || {
+                use kd_proto::v1::RegisterStatus;
+                *reason.0.lock().expect("registration retry reason poisoned") = match &error {
+                    Error::Rendezvous(kd_rendezvous::Error::RegistrationRejected(status)) => {
+                        match status {
+                            RegisterStatus::Blocked => Some("blocked"),
+                            RegisterStatus::RateLimited => Some("rate_limited"),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
                 status.send_replace(if let Some(code) = code {
                     tracing::info!(code, %error, "automatic server registration stopped");
                     HostServerStatus::Error {
@@ -2778,6 +2803,69 @@ async fn run_host(
 mod tests {
     use super::*;
     use crate::{ConnectConfig, NodeConfig};
+
+    #[tokio::test]
+    async fn retry_reason_tracks_the_last_registration_refusal_until_success() {
+        use kd_proto::v1::RegisterStatus;
+        use kd_rendezvous::Error::{Disconnected, RegistrationRejected};
+        use tokio::sync::mpsc;
+
+        let directory = tempfile::tempdir().unwrap();
+        let node = Node::new(NodeConfig {
+            data_dir: Some(directory.path().into()),
+            server: Some(String::new()),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            ..Default::default()
+        })
+        .unwrap();
+        let (status, mut updates) = watch::channel(HostServerStatus::Offline);
+        let (attempt, mut attempted) = mpsc::channel(1);
+        let (finish, mut finished) = mpsc::channel(1);
+        let mut results = [
+            Err(RegistrationRejected(RegisterStatus::RateLimited).into()),
+            Err(Disconnected.into()),
+            Ok(()),
+        ]
+        .into_iter();
+
+        let retry = retry_registration(
+            &node,
+            RegistrationRejected(RegisterStatus::Blocked).into(),
+            &status,
+            async || {
+                attempt.send(()).await.unwrap();
+                finished.recv().await.unwrap();
+                results.next().unwrap()
+            },
+        );
+        let verify = async {
+            for reason in [Some("blocked"), Some("rate_limited"), None] {
+                drop(
+                    updates
+                        .wait_for(|status| {
+                            matches!(status, HostServerStatus::Connecting { retry_at: Some(_) })
+                        })
+                        .await
+                        .unwrap(),
+                );
+                assert_eq!(node.registration_retry_reason(), reason);
+                node.reconnect_server();
+                attempted.recv().await.unwrap();
+                assert!(matches!(
+                    *updates.borrow(),
+                    HostServerStatus::Connecting { retry_at: None }
+                ));
+                assert_eq!(node.registration_retry_reason(), reason);
+                finish.send(()).await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(retry, verify)
+        })
+        .await
+        .unwrap();
+        assert_eq!(node.registration_retry_reason(), None);
+    }
 
     #[test]
     fn fixed_password_protection_expires_at_twenty_four_hours() {

@@ -148,6 +148,48 @@ void main() {
     expect(await attempting, const ServerStatus.connecting());
   });
 
+  test(
+    'maps changing registration refusal reasons while connecting and clears on recovery',
+    () async {
+      await client.start(dataDir: directory.path);
+      for (final reason in [KdErrorCode.blocked, KdErrorCode.rateLimited]) {
+        final status = client.serverStatus.first;
+        api.emit(
+          'client',
+          '',
+          client: rust.ClientInfo(
+            fingerprint: 'device-fingerprint',
+            status: 'connecting',
+            oneTimePassword: '',
+            hasFixedPassword: false,
+            retryReason: reason,
+          ),
+        );
+        expect(await status, ServerStatus.connecting(retryReason: reason));
+        expect(client.currentServerStatus.retryReason, reason);
+        expect(client.currentServerStatus.errorCode, isNull);
+      }
+      expect(
+        const ServerStatus.connecting(retryReason: KdErrorCode.blocked),
+        isNot(const ServerStatus.connecting(retryReason: KdErrorCode.rateLimited)),
+      );
+      final online = client.serverStatus.first;
+      api.emit(
+        'client',
+        '',
+        client: const rust.ClientInfo(
+          deviceId: 'device-one',
+          fingerprint: 'device-fingerprint',
+          status: 'online',
+          oneTimePassword: '',
+          hasFixedPassword: false,
+        ),
+      );
+      expect(await online, const ServerStatus.online('device-one'));
+      expect(client.currentServerStatus.retryReason, isNull);
+    },
+  );
+
   test('registration recovery restores the account after an overlapping startup failure', () async {
     api.localStart = const rust.ClientInfo(
       fingerprint: 'device-fingerprint',
@@ -1012,6 +1054,35 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await client.saveSettings(next);
     expect(api.hostCalls.last['kind'], 'set_approval_mode');
+  });
+
+  test('native host security publishes the managed fraud warning value and restores it', () async {
+    await client.start(dataDir: directory.path);
+
+    Future<HostSecuritySettings> publish(Map<String, Object?> settings) {
+      final change = client.hostSecurityChanges.first;
+      api.emit(
+        'host_security',
+        jsonEncode({
+          'hostSecurity': settings,
+          'hasSettingsPin': false,
+          'settingsLocked': false,
+        }),
+      );
+      return change;
+    }
+
+    expect(client.hostSecurity.fraudWarnings, isTrue);
+    final disabled = await publish({
+      'fraudWarnings': false,
+      'managed': ['fraudWarnings'],
+    });
+    expect(disabled.fraudWarnings, isFalse);
+    expect(disabled.managed, contains('fraudWarnings'));
+    expect(client.hostSecurity, disabled);
+    final restored = await publish({});
+    expect(restored.fraudWarnings, isTrue);
+    expect(restored.managed, isNot(contains('fraudWarnings')));
   });
 
   test(

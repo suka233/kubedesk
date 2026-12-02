@@ -1604,8 +1604,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   ClientInfo dco_decode_client_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return ClientInfo(
       deviceId: dco_decode_opt_String(arr[0]),
       fingerprint: dco_decode_String(arr[1]),
@@ -1614,6 +1614,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       hasFixedPassword: dco_decode_bool(arr[4]),
       startError: dco_decode_opt_box_autoadd_bridge_error(arr[5]),
       retryAtMs: dco_decode_opt_CastedPrimitive_i_64(arr[6]),
+      retryReason: dco_decode_opt_String(arr[7]),
     );
   }
 
@@ -2217,6 +2218,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     var var_hasFixedPassword = sse_decode_bool(deserializer);
     var var_startError = sse_decode_opt_box_autoadd_bridge_error(deserializer);
     var var_retryAtMs = sse_decode_opt_CastedPrimitive_i_64(deserializer);
+    var var_retryReason = sse_decode_opt_String(deserializer);
     return ClientInfo(
       deviceId: var_deviceId,
       fingerprint: var_fingerprint,
@@ -2225,6 +2227,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       hasFixedPassword: var_hasFixedPassword,
       startError: var_startError,
       retryAtMs: var_retryAtMs,
+      retryReason: var_retryReason,
     );
   }
 
@@ -3014,6 +3017,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     sse_encode_bool(self.hasFixedPassword, serializer);
     sse_encode_opt_box_autoadd_bridge_error(self.startError, serializer);
     sse_encode_opt_CastedPrimitive_i_64(self.retryAtMs, serializer);
+    sse_encode_opt_String(self.retryReason, serializer);
   }
 
   @protected

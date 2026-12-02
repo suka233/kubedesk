@@ -653,17 +653,24 @@ fn local_client_info(desk: &KubeDesk) -> ClientInfo {
         has_fixed_password: desk.core_node().has_fixed_password(),
         start_error: None,
         retry_at_ms: None,
+        retry_reason: None,
     }
 }
 
-fn apply_server_status(info: &mut ClientInfo, status: HostServerStatus, device_id: Option<String>) {
+fn apply_server_status(info: &mut ClientInfo, status: HostServerStatus, desk: Option<&KubeDesk>) {
     info.start_error = None;
     info.retry_at_ms = status.retry_at_ms();
+    info.retry_reason = None;
     info.status = match status {
         HostServerStatus::Offline => "offline",
-        HostServerStatus::Connecting { .. } => "connecting",
+        HostServerStatus::Connecting { .. } => {
+            info.retry_reason = desk
+                .and_then(|desk| desk.core_node().registration_retry_reason())
+                .map(str::to_owned);
+            "connecting"
+        }
         HostServerStatus::Online => {
-            info.device_id = device_id;
+            info.device_id = desk.and_then(KubeDesk::device_id);
             "online"
         }
         HostServerStatus::Error { code, message } => {
@@ -1062,7 +1069,7 @@ impl Root {
         let desk = self.desk.as_ref().expect("controller initialized");
         let mut info = local_client_info(desk);
         info.has_fixed_password = false;
-        apply_server_status(&mut info, status, desk.device_id());
+        apply_server_status(&mut info, status, Some(desk));
         self.info = Some(info.clone());
         emit(NativeEvent {
             kind: "client".into(),
@@ -2204,7 +2211,7 @@ impl Root {
             let refresh_lan = matches!(status, HostServerStatus::Online)
                 && device_id != info.device_id
                 && self.lan_discovery;
-            apply_server_status(info, status, device_id);
+            apply_server_status(info, status, self.desk.as_ref());
             if refresh_lan && let Some(host) = &self.host {
                 #[cfg(target_os = "android")]
                 let refresh_lan = self.android_host_enabled;
@@ -2653,6 +2660,7 @@ impl Root {
         info.status = "error".into();
         info.start_error = Some(error);
         info.retry_at_ms = None;
+        info.retry_reason = None;
         emit(NativeEvent {
             kind: "client".into(),
             client: Some(info.clone()),
@@ -2756,11 +2764,7 @@ impl Root {
         info.one_time_password = password.unwrap_or_default();
         info.has_fixed_password = host.has_fixed_password();
         let mut status = host.server_status();
-        apply_server_status(
-            &mut info,
-            status.borrow_and_update().clone(),
-            desk.device_id(),
-        );
+        apply_server_status(&mut info, status.borrow_and_update().clone(), Some(desk));
         self.info = Some(info.clone());
         let lan_started = Instant::now();
         host.set_lan_discovery(self.lan_discovery)?;
@@ -2868,11 +2872,7 @@ impl Root {
             .ok_or_else(|| BridgeError::new("offline", "Client identity unavailable"))?;
         info.one_time_password = password.unwrap_or_default();
         let mut status = host.server_status();
-        apply_server_status(
-            &mut info,
-            status.borrow_and_update().clone(),
-            desk.device_id(),
-        );
+        apply_server_status(&mut info, status.borrow_and_update().clone(), Some(&desk));
         host.set_lan_discovery(self.lan_discovery && enabled)?;
         self.subscribe_agent(&host);
         emit_host_security(&host);

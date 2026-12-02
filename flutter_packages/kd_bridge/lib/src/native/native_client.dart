@@ -8,6 +8,7 @@ import 'package:kd_texture/kd_texture.dart';
 import '../../kd_bridge.dart';
 import '../group_chat_store.dart';
 import '../recent_targets.dart';
+import 'android_host_approvals.dart';
 import 'generated/api.dart' as rust;
 import 'generated/frb_generated.dart';
 import 'native_account.dart';
@@ -180,6 +181,11 @@ class NativeKubeDeskClient
   final _status = StreamController<ServerStatus>.broadcast();
   final _requests = StreamController<IncomingRequest>.broadcast();
   final _incomingApprovals = <int, _NativeIncoming>{};
+  AndroidHostApprovals? _androidHostApprovals;
+
+  /// Android approval state, available after the client starts.
+  AndroidHostApprovals? get androidHostApprovals => _androidHostApprovals;
+
   final _hosts = StreamController<List<HostSessionInfo>>.broadcast();
   final _permissions = StreamController<SystemPermissionStatus>.broadcast();
   SystemPermissionStatus? _lastPermissions;
@@ -435,6 +441,7 @@ class NativeKubeDeskClient
       },
     );
     await ready.future.timeout(const Duration(seconds: 5));
+    if (Platform.isAndroid) _androidHostApprovals = AndroidHostApprovals(incomingRequests);
     try {
       await _configure(_store.settings);
     } on KdError catch (error) {
@@ -578,6 +585,7 @@ class NativeKubeDeskClient
         retryAt: info.retryAtMs == null
             ? null
             : DateTime.fromMillisecondsSinceEpoch(info.retryAtMs!, isUtc: true),
+        retryReason: info.retryReason,
       ),
       _ => const ServerStatus.offline(),
     });
@@ -1544,6 +1552,8 @@ class NativeKubeDeskClient
 
   /// Graceful process lifecycle hook for native integration tests and embedders.
   Future<void> dispose() async {
+    await _androidHostApprovals?.dispose();
+    _androidHostApprovals = null;
     if (Platform.isAndroid) await KdTexture.stopProjection();
     _permissionTimer?.cancel();
     while (_permissionPoll) {

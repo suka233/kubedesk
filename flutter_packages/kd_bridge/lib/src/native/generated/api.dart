@@ -268,6 +268,9 @@ class ClientInfo {
   /// Unix timestamp in milliseconds for the next automatic server attempt.
   final int? retryAtMs;
 
+  /// Latest registration refusal during automatic retry, if it was a policy refusal.
+  final String? retryReason;
+
   const ClientInfo({
     this.deviceId,
     required this.fingerprint,
@@ -276,6 +279,7 @@ class ClientInfo {
     required this.hasFixedPassword,
     this.startError,
     this.retryAtMs,
+    this.retryReason,
   });
 
   @override
@@ -286,7 +290,8 @@ class ClientInfo {
       oneTimePassword.hashCode ^
       hasFixedPassword.hashCode ^
       startError.hashCode ^
-      retryAtMs.hashCode;
+      retryAtMs.hashCode ^
+      retryReason.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -299,7 +304,8 @@ class ClientInfo {
           oneTimePassword == other.oneTimePassword &&
           hasFixedPassword == other.hasFixedPassword &&
           startError == other.startError &&
-          retryAtMs == other.retryAtMs;
+          retryAtMs == other.retryAtMs &&
+          retryReason == other.retryReason;
 }
 
 /// Plain text or PNG bytes exchanged with an app-managed clipboard.

@@ -158,6 +158,8 @@ pub struct ClientInfo {
     pub start_error: Option<BridgeError>,
     /// Unix timestamp in milliseconds for the next automatic server attempt.
     pub retry_at_ms: Option<i64>,
+    /// Latest registration refusal during automatic retry, if it was a policy refusal.
+    pub retry_reason: Option<String>,
 }
 
 /// Display inventory without video pixels.

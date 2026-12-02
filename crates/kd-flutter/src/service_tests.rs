@@ -1130,6 +1130,7 @@ fn failed_fallback_registration_cannot_leave_a_service_identity_online() {
                 has_fixed_password: true,
                 start_error: None,
                 retry_at_ms: None,
+                retry_reason: None,
             }),
             ..Default::default()
         };

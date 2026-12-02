@@ -84,6 +84,7 @@ pub struct Node {
     pub(crate) hosting: Arc<AtomicBool>,
     pub(crate) control: tokio::sync::Mutex<Option<Arc<ControlConnection>>>,
     pub(crate) reconnect: ReconnectTrigger,
+    pub(crate) registration_retry_reason: Mutex<Option<&'static str>>,
     registration: tokio::sync::Mutex<()>,
     controller_only: AtomicBool,
     config: NodeConfig,
@@ -204,6 +205,7 @@ impl Node {
                 hosting,
                 control: tokio::sync::Mutex::new(None),
                 reconnect: ReconnectTrigger::default(),
+                registration_retry_reason: Mutex::new(None),
                 registration: tokio::sync::Mutex::new(()),
                 controller_only: AtomicBool::new(false),
                 config,
@@ -534,6 +536,14 @@ impl Node {
         {
             control.reconnect_now();
         }
+    }
+
+    /// The last policy refusal during automatic registration, including while redialing.
+    pub fn registration_retry_reason(&self) -> Option<&'static str> {
+        *self
+            .registration_retry_reason
+            .lock()
+            .expect("registration retry reason poisoned")
     }
 
     /// Wakes automatic server retries when local interface addresses change.

@@ -91,6 +91,7 @@ fn cold_start_returns_while_discovery_is_unreachable() {
         assert_eq!(info.status, "connecting");
         assert!(info.start_error.is_none());
         assert!(info.retry_at_ms.is_some());
+        assert!(info.retry_reason.is_none());
         assert!(
             root.host.is_some(),
             "direct hosting should still be available"
@@ -105,6 +106,90 @@ fn cold_start_returns_while_discovery_is_unreachable() {
         stop_client(&mut root).await;
         assert!(root.startup.is_empty());
         assert!(root.desk.is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn registration_refusals_reach_client_info_until_registration_succeeds() {
+    kd_sdk::run(async {
+        const TOKEN: &str = "test-platform-token";
+        let directory = tempfile::tempdir().unwrap();
+        let token_file = directory.path().join("platform-token");
+        std::fs::write(&token_file, TOKEN).unwrap();
+        let config = kd_server::Config {
+            data_dir: directory.path().join("server"),
+            http_listen: "127.0.0.1:0".parse().unwrap(),
+            public_url: "http://127.0.0.1:0".into(),
+            platform_token_file: Some(token_file),
+            ..Default::default()
+        };
+        let pin = kd_server::load_identity(&config.data_dir).unwrap().0.public_identity().to_bytes();
+        let server = kd_server::start(config).await.unwrap();
+        let address = format!("http://{}", server.http_addr);
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let limits = |registrations| {
+            http.put(format!("{address}/api/platform/limits"))
+                .bearer_auth(TOKEN)
+                .json(&serde_json::json!({
+                    "actor": "operator",
+                    "connects_per_minute_per_controller": 0,
+                    "connects_per_minute_per_ip": 0,
+                    "distinct_targets_per_day_per_controller": 0,
+                    "registrations_per_hour_per_ip": registrations,
+                    "relay_bytes_per_second_per_session": 0,
+                }))
+                .send()
+        };
+        limits(1).await.unwrap().error_for_status().unwrap();
+        let mut first = Root::default();
+        start_with_server(&mut first, &directory.path().join("first"), address.clone(), pin).await;
+        first.await_startup().await;
+        wait_for_server(&mut first, |status| matches!(status, HostServerStatus::Online)).await;
+        stop_client(&mut first).await;
+
+        let mut root = Root::default();
+        start_with_server(&mut root, &directory.path().join("second"), address.clone(), pin).await;
+        root.await_startup().await;
+        let desk = root.desk.as_ref().unwrap().clone();
+        wait_for_server(&mut root, |status| {
+            status.retry_at_ms().is_some() && desk.core_node().registration_retry_reason() == Some("rate_limited")
+        })
+        .await;
+        let info = root.info.as_ref().unwrap();
+        assert_eq!(info.status, "connecting");
+        assert_eq!(info.retry_reason.as_deref(), Some("rate_limited"));
+        assert!(info.start_error.is_none());
+
+        let ban: serde_json::Value = http
+            .post(format!("{address}/api/platform/bans"))
+            .bearer_auth(TOKEN)
+            .json(&serde_json::json!({"actor":"operator","reason":"example reason","kind":"ip","value":"127.0.0.1"}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        desk.core_node().reconnect_server();
+        wait_for_server(&mut root, |status| {
+            status.retry_at_ms().is_some() && desk.core_node().registration_retry_reason() == Some("blocked")
+        })
+        .await;
+        let info = root.info.as_ref().unwrap();
+        assert_eq!(info.status, "connecting");
+        assert_eq!(info.retry_reason.as_deref(), Some("blocked"));
+        assert!(info.start_error.is_none());
+
+        let ban_id = ban["id"].as_str().unwrap();
+        http.post(format!("{address}/api/platform/bans/{ban_id}/revoke"))
+            .bearer_auth(TOKEN)
+            .json(&serde_json::json!({"actor":"operator","reason":"example reason"}))
+            .send().await.unwrap().error_for_status().unwrap();
+        limits(0).await.unwrap().error_for_status().unwrap();
+        desk.core_node().reconnect_server();
+        wait_for_server(&mut root, |status| matches!(status, HostServerStatus::Online)).await;
+        let info = root.info.as_ref().unwrap();
+        assert_eq!(info.status, "online");
+        assert!(info.retry_reason.is_none());
+        assert!(info.retry_at_ms.is_none());
+        stop_client(&mut root).await;
+        server.shutdown().await.unwrap();
     })
     .unwrap();
 }

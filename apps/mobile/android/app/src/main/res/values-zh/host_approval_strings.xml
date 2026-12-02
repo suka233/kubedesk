@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="host_approval_channel">远程控制请求</string>
+    <string name="host_approval_title">有设备请求控制这台手机</string>
+</resources>

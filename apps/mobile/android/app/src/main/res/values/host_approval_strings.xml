@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="host_approval_channel">Remote control requests</string>
+    <string name="host_approval_title">A device is requesting to control this phone</string>
+</resources>

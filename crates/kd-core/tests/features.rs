@@ -294,6 +294,76 @@ async fn either_fraud_warning_switch_leaves_the_selected_approval_mode_in_contro
 }
 
 #[tokio::test]
+async fn fraud_warning_policy_manages_the_effective_switch_without_changing_local_preferences() {
+    LocalSet::new()
+        .run_until(async {
+            let root = tempfile::tempdir().unwrap();
+            let (server, router, token, address) = fixture(root.path()).await;
+            let device = node(root.path(), "host", &address);
+            let mut host = device
+                .host(HostConfig {
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let (_, mut policy) = call(&router, "GET", "/policies/global", &token, None).await;
+            let mut events = host.subscribe();
+
+            for local_preference in [true, false] {
+                host.set_host_security(kd_core::HostSecuritySettings {
+                    fraud_warnings: local_preference,
+                    ..host.host_security()
+                })
+                .unwrap();
+
+                for policy_enabled in [false, true] {
+                    policy["fraud_warnings"] = json!(policy_enabled);
+                    assert_eq!(
+                        call(&router, "PUT", "/policies/global", &token, Some(policy.clone()))
+                            .await
+                            .0,
+                        200
+                    );
+                    let applied = tokio::time::timeout(Duration::from_secs(5), async {
+                        loop {
+                            if let HostEvent::SecurityChanged(settings) = events.recv().await.unwrap()
+                                && settings.managed.contains("fraudWarnings") != policy_enabled
+                            {
+                                break settings;
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(applied.fraud_warnings, policy_enabled && local_preference);
+                    assert_eq!(applied, host.host_security());
+                    if !policy_enabled {
+                        assert!(matches!(
+                            host.set_host_security(kd_core::HostSecuritySettings {
+                                fraud_warnings: true,
+                                ..applied.clone()
+                            }),
+                            Err(kd_core::Error::Settings { code: "managed", message }) if message == "fraudWarnings"
+                        ));
+                        host.set_host_security(kd_core::HostSecuritySettings {
+                            idle_disconnect_minutes: 3,
+                            ..applied
+                        })
+                        .unwrap();
+                        assert_eq!(host.host_security().idle_disconnect_minutes, 3);
+                    }
+                    assert_eq!(device.stored_host_security().fraud_warnings, local_preference);
+                    assert!(!device.stored_host_security().managed.contains("fraudWarnings"));
+                }
+            }
+            host.stop().await.unwrap();
+            server.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn renaming_preserves_registration_and_updates_the_server() {
     LocalSet::new()
         .run_until(async {
