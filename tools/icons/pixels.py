@@ -1,12 +1,13 @@
 """Pixel grids, resampling and image encoders. Standard library only.
 
 An Image is a flat RGBA byte buffer (straight, not premultiplied alpha).
-All arithmetic that ends up in a pixel is integer arithmetic, so the same
-input always produces the same bytes.
+Resampling and colour compositing use integer arithmetic.
 """
 
+import math
 import struct
 import zlib
+from operator import mul
 
 
 class Image:
@@ -38,10 +39,11 @@ class Image:
 class Master:
     """The text description of an icon: a palette plus named pixel grids."""
 
-    def __init__(self, name, colors, background, grids):
+    def __init__(self, name, colors, background, background_bottom, grids):
         self.name = name
         self.colors = colors  # char -> (r, g, b, a)
-        self.background = background  # (r, g, b, a)
+        self.background = background  # top of the plate, as (r, g, b, a)
+        self.background_bottom = background_bottom
         self.grids = grids  # name -> list of equal-length strings
 
     def size(self, grid):
@@ -54,8 +56,9 @@ def parse_master(text):
     Lines starting with ';' and blank lines are ignored outside grids.
       name <text>
       color <char> <rrggbb>
-      background <char>
+      background <top-char> [<bottom-char>]
       grid <name> <rows>      -- followed by <rows> rows of <rows> characters
+    A single background colour makes a solid plate.
     In a grid, '.' is transparent and every other character is a palette key.
     """
     colors = {}
@@ -76,7 +79,9 @@ def parse_master(text):
             c = parts[2].lstrip("#")
             colors[parts[1]] = (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), 255)
         elif parts[0] == "background":
-            background = parts[1]
+            background = parts[1:]
+            if len(background) not in (1, 2):
+                raise ValueError("background needs one or two palette colours")
         elif parts[0] == "grid":
             n = int(parts[2])
             rows = [lines[i + k].strip() for k in range(n)]
@@ -90,9 +95,12 @@ def parse_master(text):
             grids[parts[1]] = rows
         else:
             raise ValueError(f"unknown line: {line!r}")
-    if background is None or background not in colors:
+    if background is None:
         raise ValueError("background colour missing")
-    return Master(name, colors, colors[background], grids)
+    for key in background:
+        if key not in colors:
+            raise ValueError(f"background: unknown colour {key!r}")
+    return Master(name, colors, colors[background[0]], colors[background[-1]], grids)
 
 
 def render_grid(rows, colors):
@@ -104,6 +112,19 @@ def render_grid(rows, colors):
             if ch != ".":
                 i = (y * img.w + x) * 4
                 img.px[i : i + 4] = bytes(colors[ch])
+    return img
+
+
+def vertical_gradient(w, h, top, bottom):
+    """Interpolate the plate colours between the first and last pixel rows."""
+    img = Image(w, h)
+    if top == bottom:
+        img.fill_rect(0, 0, w, h, top)
+        return img
+    span = max(1, h - 1)
+    for y in range(h):
+        color = tuple((a * (span - y) + b * y + span // 2) // span for a, b in zip(top, bottom))
+        img.fill_rect(0, y, w, y + 1, color)
     return img
 
 
@@ -197,15 +218,14 @@ def fit(img, size):
     """Resize a square pixel-art image to size x size.
 
     A whole-number multiple is a plain nearest-neighbour enlargement, which
-    keeps every edge sharp. Any other size is first enlarged by the next whole
-    multiple and then reduced by area averaging.
+    keeps every edge sharp. Any other size is resampled by averaging the area
+    each destination pixel covers on the source grid.
     """
     if size == img.w:
         return img.copy()
     if size % img.w == 0:
         return scale_nearest(img, size // img.w)
-    k = -(-size // img.w)
-    return area_resize(scale_nearest(img, k), size, size)
+    return area_resize(img, size, size)
 
 
 def over(dst, src, ox=0, oy=0):
@@ -263,6 +283,30 @@ def plate_mask(size, radius, supersample=4):
     return mask
 
 
+def superellipse_mask(size, exponent, supersample=4):
+    """Coverage of abs(x)**exponent + abs(y)**exponent <= 1 in a square."""
+    radius = size / 2
+    axis = [
+        [abs((p + (s + 0.5) / supersample - radius) / radius) ** exponent for s in range(supersample)]
+        for p in range((size + 1) // 2)
+    ]
+    total = supersample * supersample
+    mask = bytearray(size * size)
+    for y, vertical in enumerate(axis):
+        row = bytearray(b"\xff" * size)
+        for x, horizontal in enumerate(axis):
+            # The first sample is furthest from the centre. Once the pixel
+            # is fully covered, so is the rest of the row between its mirrors.
+            if horizontal[0] + vertical[0] <= 1:
+                break
+            hits = sum(dx + dy <= 1 for dx in horizontal for dy in vertical)
+            row[x] = row[size - 1 - x] = (hits * 255 + total // 2) // total
+        mirror = size - 1 - y
+        mask[y * size : (y + 1) * size] = row
+        mask[mirror * size : (mirror + 1) * size] = row
+    return mask
+
+
 def apply_mask(img, mask):
     for i in range(img.w * img.h):
         m = mask[i]
@@ -270,43 +314,32 @@ def apply_mask(img, mask):
             img.px[i * 4 + 3] = (img.px[i * 4 + 3] * m + 127) // 255
 
 
-def _blur_line(line, radius):
-    """Box blur of one line, treating everything outside it as zero."""
-    n = len(line)
-    window = 2 * radius + 1
-    acc = sum(line[: radius + 1])
-    out = [0] * n
-    for k in range(n):
-        out[k] = acc // window
-        add = k + radius + 1
-        sub = k - radius
-        if add < n:
-            acc += line[add]
-        if sub >= 0:
-            acc -= line[sub]
-    return out
+def _gaussian_kernel(sigma, fraction=0):
+    radius = math.ceil(4 * sigma)
+    weights = [math.exp(-0.5 * ((i + fraction) / sigma) ** 2) for i in range(-radius, radius + 1)]
+    total = sum(weights)
+    return [weight / total for weight in weights]
 
 
-def shadow(size, mask, dy, blur, alpha):
-    """A soft black drop shadow of a size x size coverage mask.
+def _blur_line(line, weights, shift=0):
+    """Convolve a line with transparent padding and an optional positive offset."""
+    if not any(line):
+        return [0] * len(line)
+    width = len(weights)
+    radius = width // 2
+    padded = [0] * (radius + shift) + list(line) + [0] * radius
+    return [sum(map(mul, weights, padded[i : i + width])) for i in range(len(line))]
 
-    The shadow is moved down by dy and blurred with three box passes; alpha
-    (0-255) is its strongest opacity.
-    """
-    rows = [[0] * size for _ in range(size)]
-    for y in range(size):
-        if 0 <= y - dy < size:
-            rows[y] = list(mask[(y - dy) * size : (y - dy + 1) * size])
-    for _ in range(3):
-        rows = [_blur_line(r, blur) for r in rows]
-        cols = [_blur_line(list(c), blur) for c in zip(*rows)]
-        rows = [list(r) for r in zip(*cols)]
+
+def shadow(size, mask, dy, sigma, opacity):
+    """Shift a coverage mask down by dy and apply a separable Gaussian blur."""
+    shift = int(dy)
+    horizontal = _gaussian_kernel(sigma)
+    vertical = _gaussian_kernel(sigma, dy - shift)
+    rows = [_blur_line(mask[y * size : (y + 1) * size], horizontal) for y in range(size)]
+    cols = [_blur_line(col, vertical, shift) for col in zip(*rows)]
     img = Image(size, size)
-    for y, r in enumerate(rows):
-        for x, v in enumerate(r):
-            a = (v * alpha + 127) // 255
-            if a:
-                img.px[(y * size + x) * 4 + 3] = a
+    img.px[3::4] = bytes(int(coverage * opacity + 0.5) for row in zip(*cols) for coverage in row)
     return img
 
 

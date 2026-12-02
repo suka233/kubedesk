@@ -85,7 +85,10 @@ const STYLE: &str = r#"
   @media (prefers-reduced-motion: reduce) { .btn { transition: none; } .btn:active { transform: none; } }
 "#;
 
-const MARK: &str = r##"<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" fill="#2f5bea"/><path d="M9 9h4v5.2L18.2 9H23l-6.2 6.4L23.4 23h-4.8l-4.6-5.8V23H9z" fill="#fff"/></svg>"##;
+// The app icon as inline SVG, so the page needs no image request. It is the web favicon
+// written by the icon generator, so a new icon means pasting that file here again
+// (the test below fails when the two differ).
+const MARK: &str = r##"<svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" shape-rendering="crispEdges"><defs><linearGradient id="plate" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#0a1f3d"/><stop offset="100%" stop-color="#145073"/></linearGradient></defs><rect width="16" height="16" rx="3.6" fill="url(#plate)"/><g fill="#35e8c4"><rect x="2" y="2" width="1" height="1"/><rect x="2" y="3" width="1" height="1"/><rect x="2" y="4" width="1" height="1"/><rect x="2" y="5" width="1" height="1"/><rect x="2" y="6" width="1" height="1"/><rect x="2" y="7" width="1" height="1"/><rect x="2" y="8" width="1" height="1"/><rect x="2" y="9" width="1" height="1"/></g><g fill="#3ed4de"><rect x="3" y="2" width="1" height="1"/><rect x="3" y="3" width="1" height="1"/><rect x="3" y="4" width="1" height="1"/><rect x="3" y="5" width="1" height="1"/><rect x="3" y="6" width="1" height="1"/><rect x="3" y="7" width="1" height="1"/><rect x="3" y="8" width="1" height="1"/><rect x="3" y="9" width="1" height="1"/></g><g fill="#48bff4"><rect x="5" y="3" width="1" height="1"/><rect x="4" y="4" width="2" height="1"/><rect x="4" y="5" width="2" height="1"/><rect x="4" y="6" width="2" height="1"/><rect x="5" y="7" width="1" height="1"/></g><g fill="#65aaff"><rect x="6" y="2" width="1" height="1"/><rect x="6" y="3" width="1" height="1"/><rect x="6" y="4" width="1" height="1"/><rect x="6" y="6" width="1" height="1"/><rect x="6" y="7" width="1" height="1"/><rect x="6" y="8" width="1" height="1"/></g><g fill="#8494ff"><rect x="7" y="2" width="1" height="1"/><rect x="7" y="3" width="1" height="1"/><rect x="7" y="7" width="1" height="1"/><rect x="7" y="8" width="1" height="1"/></g><g fill="#9a7dff"><rect x="8" y="2" width="1" height="1"/></g><g fill="#0a1f3d"><rect x="8" y="8" width="1" height="1"/><rect x="8" y="9" width="2" height="1"/><rect x="8" y="10" width="1" height="1"/><rect x="10" y="10" width="1" height="1"/><rect x="8" y="11" width="1" height="1"/><rect x="11" y="11" width="1" height="1"/><rect x="8" y="12" width="1" height="1"/><rect x="12" y="12" width="1" height="1"/><rect x="8" y="13" width="1" height="1"/><rect x="10" y="13" width="2" height="1"/></g><g fill="#ffffff"><rect x="9" y="10" width="1" height="1"/><rect x="9" y="11" width="2" height="1"/><rect x="9" y="12" width="3" height="1"/><rect x="9" y="13" width="1" height="1"/></g></svg>"##;
 const ICON_APP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>"#;
 const ICON_WEB: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg>"#;
 const ICON_DOWNLOAD: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>"#;
@@ -276,4 +279,46 @@ async fn render(
             hint = messages.hint,
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MARK;
+
+    #[test]
+    fn mark_is_the_generated_web_icon() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/web-client/public/favicon.svg"
+        );
+        let icon = std::fs::read_to_string(path).expect("the generated favicon");
+        let inline = icon
+            .replacen(
+                r#"<svg xmlns="http://www.w3.org/2000/svg""#,
+                r#"<svg aria-hidden="true" focusable="false""#,
+                1,
+            )
+            .replace('\n', "");
+        assert_eq!(MARK, inline);
+    }
+
+    #[test]
+    fn mark_is_a_decorative_pixel_icon_that_needs_no_requests() {
+        assert!(
+            MARK.starts_with(r#"<svg aria-hidden="true" focusable="false" viewBox="0 0 16 16""#)
+        );
+        assert!(MARK.contains(r#"shape-rendering="crispEdges""#));
+        // The plate fades from the top colour to the bottom colour of the app icon.
+        assert!(MARK.contains(r##"stop-color="#0a1f3d""##));
+        assert!(MARK.contains(r##"stop-color="#145073""##));
+        assert!(!MARK.contains("2f5bea"), "the old blue mark is gone");
+        // The page's policy allows no images, fonts or scripts apart from its own.
+        for external in [
+            "href=", "src=", "<image", "<style", "<script", "@import", "url(http",
+        ] {
+            assert!(!MARK.contains(external), "{external}");
+        }
+        assert_eq!(MARK.matches("<svg").count(), 1);
+        assert_eq!(MARK.matches("</svg>").count(), 1);
+    }
 }

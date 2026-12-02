@@ -53,6 +53,42 @@ void _setView(WidgetTester tester, {required double ratio, Size size = const Siz
   addTearDown(tester.view.reset);
 }
 
+int _argb(Uint8List bytes, int i) =>
+    (bytes[i + 3] << 24) | (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+
+/// How far a channel of a gradient pixel may be from the exact value; the
+/// engine may dither gradients by a level.
+const _tolerance = 3;
+
+int _channel(int argb, int shift) => (argb >> shift) & 0xFF;
+
+/// The plate colour `t` of the way down, as red, green and blue.
+List<double> _plateAt(double t) => [
+  for (final shift in [16, 8, 0])
+    _channel(kBrandPixelPlateTop, shift) +
+        (_channel(kBrandPixelPlateBottom, shift) - _channel(kBrandPixelPlateTop, shift)) * t,
+];
+
+bool _closeTo(Uint8List bytes, int i, List<double> rgb) {
+  for (var c = 0; c < 3; c++) {
+    if ((bytes[i + c] - rgb[c]).abs() > _tolerance) return false;
+  }
+  return bytes[i + 3] == 255;
+}
+
+/// Whether the pixel at `i` is a colour on the plate gradient, wherever it is.
+bool _onPlate(Uint8List bytes, int i) {
+  final span = _channel(kBrandPixelPlateBottom, 8) - _channel(kBrandPixelPlateTop, 8);
+  final t = ((bytes[i + 1] - _channel(kBrandPixelPlateTop, 8)) / span).clamp(0.0, 1.0);
+  return _closeTo(bytes, i, _plateAt(t)) &&
+      (bytes[i + 1] - _channel(kBrandPixelPlateTop, 8)).abs() <= span + _tolerance;
+}
+
+bool _isInk(Uint8List bytes, int i) {
+  final rgb = _argb(bytes, i) & 0xFFFFFF;
+  return bytes[i + 3] == 255 && kBrandPixelColors.values.any((c) => (c & 0xFFFFFF) == rgb);
+}
+
 void main() {
   group('pixel grids', () {
     test('are square, ordered from simple to detailed, and use known colours', () {
@@ -68,6 +104,12 @@ void main() {
         }
       }
     });
+
+    test('come in three sizes and the plate fades from the top stop to the bottom stop', () {
+      expect([for (final grid in kBrandPixelGrids) grid.length], [16, 24, 26]);
+      expect(kBrandPixelPlateTop, 0xFF0A1F3D);
+      expect(kBrandPixelPlateBottom, 0xFF145073);
+    });
   });
 
   group('BrandMark', () {
@@ -82,30 +124,88 @@ void main() {
       );
     });
 
-    testWidgets('draws every cell of the detailed grid as a block of its own colour', (
+    // (size, device pixel ratio, cells per side, device pixels per cell, inset in device pixels)
+    // The inset is what is left when whole cells do not fill the mark; the
+    // picture sits in the middle of it.
+    for (final (size, ratio, cells, cell, inset) in [
+      (104.0, 1.0, 26, 4, 0),
+      (108.0, 1.0, 26, 4, 2),
+      (52.0, 2.0, 26, 4, 0),
+      (96.0, 1.0, 24, 4, 0),
+      (32.0, 1.0, 16, 2, 0),
+    ]) {
+      testWidgets(
+        'draws the $cells-cell grid at $size px and ratio $ratio as blocks of $cell px, '
+        'each in its own colour, with the picture $inset px in',
+        (tester) async {
+          _setView(tester, ratio: ratio);
+          await tester.pumpWidget(_host(BrandMark(size: size)));
+          final (bytes, width) = await _capture(tester);
+          final grid = kBrandPixelGrids.singleWhere((g) => g.length == cells);
+          final side = (size * ratio).round();
+          // The plate is rounded; skip the cells that its corners may cut.
+          final corner = (side * 0.225).ceil() + 1;
+          bool inCorner(int px, int py) =>
+              (px < corner || px >= side - corner) && (py < corner || py >= side - corner);
+          for (var y = 0; y < cells; y++) {
+            for (var x = 0; x < cells; x++) {
+              final ch = grid[y][x];
+              // Test the middle and two corners of the block, to prove edges are sharp.
+              for (final (dx, dy) in [(cell ~/ 2, cell ~/ 2), (0, 0), (cell - 1, cell - 1)]) {
+                final px = inset + x * cell + dx;
+                final py = inset + y * cell + dy;
+                final i = (py * width + px) * 4;
+                if (ch != '.') {
+                  expect(
+                    _argb(bytes, i),
+                    kBrandPixelColors[ch]!,
+                    reason: 'cell $x,$y pixel $dx,$dy',
+                  );
+                } else if (!inCorner(px, py)) {
+                  expect(
+                    _closeTo(bytes, i, _plateAt(py / (side - 1))),
+                    isTrue,
+                    reason: 'cell $x,$y pixel $dx,$dy is not plate',
+                  );
+                }
+              }
+            }
+          }
+          if (inset > 0) {
+            // The strip around the picture is plate, not a blend of anything.
+            final i = (side ~/ 2 * width + inset - 1) * 4;
+            expect(_closeTo(bytes, i, _plateAt((side ~/ 2) / (side - 1))), isTrue);
+          }
+        },
+      );
+    }
+
+    testWidgets('fills the plate with a vertical gradient from the top to the bottom stop', (
       tester,
     ) async {
       _setView(tester, ratio: 1);
-      await tester.pumpWidget(_host(const BrandMark(size: 96)));
+      await tester.pumpWidget(_host(const BrandMark(size: 104)));
       final (bytes, width) = await _capture(tester);
-      final grid = kBrandPixelGrids.last;
-      final cell = 96 ~/ grid.length;
-      for (var y = 0; y < grid.length; y++) {
-        for (var x = 0; x < grid.length; x++) {
-          final ch = grid[y][x];
-          final want = ch == '.' ? kBrandPixelPlate : kBrandPixelColors[ch]!;
-          // Test the middle and a corner of the block, to prove edges are sharp.
-          for (final (dx, dy) in [(cell ~/ 2, cell ~/ 2), (0, 0), (cell - 1, cell - 1)]) {
-            final i = ((y * cell + dy) * width + x * cell + dx) * 4;
-            final got =
-                (bytes[i + 3] << 24) | (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-            // Cells next to the rounded plate corners may be partly outside it.
-            final inCorner = (x < 8 || x >= grid.length - 8) && (y < 8 || y >= grid.length - 8);
-            if (inCorner) continue;
-            expect(got, want, reason: 'cell $x,$y pixel $dx,$dy');
-          }
-        }
+      // Rows of the first cell column hold no picture; the middle of the first and last rows are
+      // inside the rounded corners.
+      expect(_argb(bytes, (0 * width + 52) * 4), kBrandPixelPlateTop);
+      expect(_argb(bytes, (103 * width + 52) * 4), kBrandPixelPlateBottom);
+      var previousBlue = 0;
+      for (var y = 24; y <= 80; y += 8) {
+        final i = (y * width + 8) * 4;
+        expect(_closeTo(bytes, i, _plateAt(y / 103)), isTrue, reason: 'row $y');
+        expect(bytes[i + 2], greaterThanOrEqualTo(previousBlue));
+        previousBlue = bytes[i + 2];
       }
+    });
+
+    testWidgets('leaves the corners of the plate round', (tester) async {
+      _setView(tester, ratio: 1);
+      await tester.pumpWidget(_host(const BrandMark(size: 104)));
+      final (bytes, width) = await _capture(tester);
+      expect(bytes[(0 * width + 0) * 4 + 3], 0);
+      expect(bytes[(103 * width + 103) * 4 + 3], 0);
+      expect(bytes[(60 * width + 0) * 4 + 3], 255);
     });
 
     for (final (size, ratio) in [(28.0, 1.0), (28.0, 2.0), (32.0, 3.0), (52.0, 2.0), (56.0, 1.5)]) {
@@ -117,7 +217,6 @@ void main() {
           _setView(tester, ratio: ratio);
           await tester.pumpWidget(_host(BrandMark(size: size), offset: const Offset(10.3, 7.7)));
           final (bytes, width) = await _capture(tester);
-          final allowed = {kBrandPixelPlate, ...kBrandPixelColors.values};
           final seen = <int>{};
           final inner = (size * ratio * 0.18).ceil();
           final left = (10.3 * ratio).floor() + inner;
@@ -126,14 +225,19 @@ void main() {
           for (var y = top; y < top + span; y++) {
             for (var x = left; x < left + span; x++) {
               final i = (y * width + x) * 4;
-              final got =
-                  (bytes[i + 3] << 24) | (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-              expect(allowed, contains(got), reason: 'pixel $x,$y is blended');
-              seen.add(got);
+              // Every pixel is a palette colour or a colour of the plate gradient,
+              // never a blend of two.
+              expect(
+                _isInk(bytes, i) || _onPlate(bytes, i),
+                isTrue,
+                reason: 'pixel $x,$y is blended',
+              );
+              if (_isInk(bytes, i)) seen.add(_argb(bytes, i));
             }
           }
-          // The picture shows the plate, the screen and the white bricks.
+          // The picture shows the K in several colours and the white pointer.
           expect(seen.length, greaterThanOrEqualTo(4));
+          expect(seen, contains(kBrandPixelColors['W']));
         },
       );
     }
@@ -149,17 +253,13 @@ void main() {
         for (var x = 0; x < 112; x++) {
           final i = (y * 400 + x) * 4;
           // Pixels the plate does not cover show the page colour; skip them.
-          if (light[i + 3] == 255 && dark[i + 3] == 255 && _isPlateOrInk(light, i)) {
+          if (light[i + 3] == 255 &&
+              dark[i + 3] == 255 &&
+              (_isInk(light, i) || _onPlate(light, i))) {
             expect(dark.sublist(i, i + 4), light.sublist(i, i + 4), reason: 'pixel $x,$y');
           }
         }
       }
     });
   });
-}
-
-bool _isPlateOrInk(Uint8List bytes, int i) {
-  final rgb = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-  return rgb == (kBrandPixelPlate & 0xFFFFFF) ||
-      kBrandPixelColors.values.any((c) => (c & 0xFFFFFF) == rgb);
 }

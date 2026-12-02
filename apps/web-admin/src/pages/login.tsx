@@ -205,7 +205,7 @@ export function LoginPage() {
           className="pointer-events-none absolute -bottom-32 right-0 size-[26rem] rounded-full bg-[#1fa67a]/25 blur-3xl"
         />
         <div className="relative flex items-center gap-3">
-          <BrandMark className="size-9" />
+          <BrandMark />
           <span className="text-lg font-semibold tracking-tight">{BRAND_NAME}</span>
         </div>
         <div className="relative max-w-md">
@@ -234,7 +234,7 @@ export function LoginPage() {
         </div>
         <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-10">
           <div className="mb-8 flex items-center gap-3 lg:hidden">
-            <BrandMark className="size-9" />
+            <BrandMark />
             <span className="text-lg font-semibold tracking-tight">{BRAND_NAME}</span>
           </div>
 

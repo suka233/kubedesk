@@ -20,17 +20,18 @@ sys.path.insert(0, HERE)
 import pixels as px  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
-DEFAULT_MASTER = "brick-monitor"
+DEFAULT_MASTER = "aurora"
 
 # From this size on the largest grid is always used; below it the grid whose
 # cells come out closest to a whole number of pixels.
 LARGE_FROM = 96
-# Corner radius of the plate, as a share of its side.
+# Corner radius of the rounded plate used by Windows, Android legacy and web.
 PLATE_RADIUS = 0.225
 
 MAC_SET = "apps/desktop/macos/Runner/Assets.xcassets/AppIcon.appiconset"
 IOS_SET = "apps/mobile/ios/Runner/Assets.xcassets/AppIcon.appiconset"
 ANDROID_RES = "apps/mobile/android/app/src/main/res"
+ANDROID_STAT = "flutter_packages/kd_texture/android/src/main/res/drawable/ic_stat_kubedesk.xml"
 WINDOWS_ICO = "apps/desktop/windows/runner/resources/app_icon.ico"
 FAVICONS = ["apps/web-admin/public/favicon.svg", "apps/web-client/public/favicon.svg"]
 DART_PIXELS = [
@@ -40,10 +41,12 @@ DART_PIXELS = [
 ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
 # Android density -> pixels per dp.
 DENSITIES = {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi": 4}
-# The adaptive layers are 108 dp; one pixel cell of the large grid is 2 dp,
-# which is a whole number of pixels at every density.
 ADAPTIVE_DP = 108
-CELL_DP = 2
+ADAPTIVE_VIEWPORT_DP = 72
+ADAPTIVE_SAFE_DP = 66
+ADAPTIVE_INSET_DP = (ADAPTIVE_DP - ADAPTIVE_VIEWPORT_DP) // 2
+# 2 dp keeps the pixels integral even at 1.5x density.
+ADAPTIVE_CELL_DP = 2
 
 
 # ---------------------------------------------------------------- master ---
@@ -72,9 +75,9 @@ def pixel_grids(master):
 
 def grid_for(master, size):
     """Name of the grid to draw a size x size icon from."""
-    sides = pixel_grids(master)
     if size >= LARGE_FROM:
-        return sides[max(sides)]
+        return "large"
+    sides = pixel_grids(master)
     usable = [n for n in sides if n <= size] or [min(sides)]
     best = min(usable, key=lambda n: (abs(size / n - round(size / n)), -n))
     return sides[best]
@@ -86,13 +89,10 @@ def glyph(master, grid):
 
 
 def tile(master, size):
-    """Plate colour with the pixels on it, size x size, fully opaque."""
-    grid = master.grids[grid_for(master, size)]
-    n = len(grid)
-    base = px.Image(n, n)
-    base.fill_rect(0, 0, n, n, master.background)
-    px.over(base, px.render_grid(grid, master.colors))
-    return px.fit(base, size)
+    """The opaque plate with the scaled artwork over it."""
+    base = px.vertical_gradient(size, size, master.background, master.background_bottom)
+    px.over(base, px.fit(glyph(master, grid_for(master, size)), size))
+    return base
 
 
 def rounded_tile(master, size):
@@ -102,41 +102,27 @@ def rounded_tile(master, size):
 
 
 def mac_icon(master, size):
-    """macOS icon: rounded plate with a margin and a soft shadow.
+    """macOS icon with a fifth-power superellipse plate.
 
-    From 128 pixels up the plate is 13/16 of the canvas (824 of 1024 in the
-    system template, rounded to a whole number of pixel cells). Smaller sizes
-    are drawn edge to edge so the pixels stay sharp.
+    From 128 pixels up the plate is 13/16 of the canvas, with a drop shadow.
+    At 1024 pixels this is 832 pixels, or 32 pixels per cell of the 26-cell
+    grid. Smaller icon sizes are drawn edge to edge.
     """
     body = size * 13 // 16 if size >= 128 else size
     out = px.Image(size, size)
     off = (size - body) // 2
     plate = tile(master, body)
-    full = px.plate_mask(body, PLATE_RADIUS * body)
-    px.apply_mask(plate, full)
+    coverage = px.superellipse_mask(body, 5)
+    px.apply_mask(plate, coverage)
     if body < size:
         mask = bytearray(size * size)
         for y in range(body):
             row = (y + off) * size + off
-            mask[row : row + body] = full[y * body : (y + 1) * body]
-        out = soft_shadow(size, mask)
+            mask[row : row + body] = coverage[y * body : (y + 1) * body]
+        scale = size / 1024
+        out = px.shadow(size, mask, 14 * scale, 16 * scale, 0.3)
     px.over(out, plate, off, off)
     return out
-
-
-def soft_shadow(size, mask):
-    """Drop shadow under a body mask. Big canvases are blurred at a lower
-    resolution, since a blur has no detail to lose."""
-    f = max(1, size // 256)
-    n = size // f
-    small = bytearray(n * n)
-    for y in range(n):
-        for x in range(n):
-            small[y * n + x] = mask[(y * f) * size + x * f]
-    dy = max(1, round(size * 12 / 1024 / f))
-    blur = max(1, round(size * 16 / 1024 / f))
-    sh = px.shadow(n, small, dy, blur, 77)
-    return px.scale_nearest(sh, f) if f > 1 else sh
 
 
 def ios_icon(master, size):
@@ -148,13 +134,14 @@ def android_legacy(master, size):
 
 
 def adaptive_foreground(master, density):
-    """108 dp layer: the large grid, centred, 2 dp per cell (64 dp across, so
-    inside the 66 dp safe zone), on a transparent background."""
-    cell = int(CELL_DP * DENSITIES[density])
-    size = int(ADAPTIVE_DP * DENSITIES[density])
+    """Centre the 2 dp cells of the large grid on a transparent 108 dp layer."""
+    scale = DENSITIES[density]
+    size = int(ADAPTIVE_DP * scale)
+    cell = int(ADAPTIVE_CELL_DP * scale)
     grid = glyph(master, "large")
+    inset = (size - grid.w * cell) // 2
     layer = px.Image(size, size)
-    px.over(layer, px.scale_nearest(grid, cell), (size - grid.w * cell) // 2, (size - grid.h * cell) // 2)
+    px.over(layer, px.scale_nearest(grid, cell), inset, inset)
     return layer
 
 
@@ -182,15 +169,28 @@ def runs(rows):
 
 
 def favicon_svg(master):
-    rows = master.grids[pixel_grids(master)[min(pixel_grids(master))]]
+    sides = pixel_grids(master)
+    rows = master.grids[sides[min(sides)]]
     n = len(rows)
     by_colour = {}
     for ch, x, y, w in runs(rows):
         by_colour.setdefault(ch, []).append((x, y, w))
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {n} {n}" shape-rendering="crispEdges">',
-        f'<rect width="{n}" height="{n}" rx="{PLATE_RADIUS * n:g}" fill="{hex_of(master.background)}"/>',
     ]
+    top, bottom = hex_of(master.background), hex_of(master.background_bottom)
+    fill = top
+    if top != bottom:
+        parts += [
+            '<defs>',
+            '<linearGradient id="plate" x1="0%" y1="0%" x2="0%" y2="100%">',
+            f'<stop offset="0%" stop-color="{top}"/>',
+            f'<stop offset="100%" stop-color="{bottom}"/>',
+            '</linearGradient>',
+            '</defs>',
+        ]
+        fill = "url(#plate)"
+    parts.append(f'<rect width="{n}" height="{n}" rx="{PLATE_RADIUS * n:g}" fill="{fill}"/>')
     for ch in sorted(by_colour):
         parts.append(f'<g fill="{hex_of(master.colors[ch])}">')
         for x, y, w in by_colour[ch]:
@@ -230,12 +230,39 @@ def adaptive_xml():
 
 
 def adaptive_background_xml(master):
+    top = "#FF%02X%02X%02X" % master.background[:3]
+    bottom = "#FF%02X%02X%02X" % master.background_bottom[:3]
+    if top == bottom:
+        return (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<shape xmlns:android="http://schemas.android.com/apk/res/android"\n'
+            '    android:shape="rectangle">\n'
+            f'    <solid android:color="{top}" />\n'
+            '</shape>\n'
+        )
+    # Android shows the centre 72 dp of the 108 dp layer. Clamp the stops
+    # through the extra padding so the background stays opaque during motion.
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
-        '<shape xmlns:android="http://schemas.android.com/apk/res/android"\n'
-        '    android:shape="rectangle">\n'
-        f'    <solid android:color="#FF{hex_of(master.background)[1:].upper()}" />\n'
-        "</shape>\n"
+        '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
+        '    xmlns:aapt="http://schemas.android.com/aapt"\n'
+        f'    android:width="{ADAPTIVE_DP}dp"\n'
+        f'    android:height="{ADAPTIVE_DP}dp"\n'
+        f'    android:viewportWidth="{ADAPTIVE_DP}"\n'
+        f'    android:viewportHeight="{ADAPTIVE_DP}">\n'
+        f'    <path android:pathData="M0,0H{ADAPTIVE_DP}V{ADAPTIVE_DP}H0Z">\n'
+        '        <aapt:attr name="android:fillColor">\n'
+        '            <gradient android:type="linear"\n'
+        '                android:tileMode="clamp"\n'
+        '                android:startX="0"\n'
+        f'                android:startY="{ADAPTIVE_INSET_DP}"\n'
+        '                android:endX="0"\n'
+        f'                android:endY="{ADAPTIVE_DP - ADAPTIVE_INSET_DP}"\n'
+        f'                android:startColor="{top}"\n'
+        f'                android:endColor="{bottom}" />\n'
+        '        </aapt:attr>\n'
+        '    </path>\n'
+        '</vector>\n'
     )
 
 
@@ -254,8 +281,14 @@ def dart_pixels(master):
     lines += [
         "};",
         "",
-        "/// The colour of the plate behind the pixels.",
+        "/// The solid plate colour, taken from the top of the gradient.",
         f"const int kBrandPixelPlate = {argb(master.background)};",
+        "",
+        "/// The top stop of the plate gradient.",
+        "const int kBrandPixelPlateTop = kBrandPixelPlate;",
+        "",
+        "/// The bottom stop of the plate gradient.",
+        f"const int kBrandPixelPlateBottom = {argb(master.background_bottom)};",
     ]
     sides = pixel_grids(master)
     lines += [
@@ -306,7 +339,7 @@ def build(master):
         )
     files[f"{ANDROID_RES}/mipmap-anydpi-v26/ic_launcher.xml"] = adaptive_xml().encode()
     files[f"{ANDROID_RES}/drawable/ic_launcher_background.xml"] = adaptive_background_xml(master).encode()
-    files["flutter_packages/kd_texture/android/src/main/res/drawable/ic_stat_kubedesk.xml"] = stat_vector(master).encode()
+    files[ANDROID_STAT] = stat_vector(master).encode()
     files[WINDOWS_ICO] = ico_bytes(master)
     svg = favicon_svg(master).encode()
     for path in FAVICONS:
@@ -341,7 +374,7 @@ def check_files(files):
 
 # ---------------------------------------------------------------- preview ---
 
-DIGITS = {
+PREVIEW_FONT = {
     "0": "111101101101111",
     "1": "010110010010111",
     "2": "111001111100111",
@@ -352,16 +385,24 @@ DIGITS = {
     "7": "111001001001001",
     "8": "111101111101111",
     "9": "111101111001111",
-    "x": "000101010101000",
     "A": "010101111101101",
-    "B": "110101110101110",
     "C": "011100100100011",
+    "D": "110101101101110",
+    "I": "111010010010111",
+    "L": "100100100100111",
+    "M": "101111111101101",
+    "N": "101111111111101",
+    "O": "111101101101111",
+    "R": "110101110101101",
+    "S": "011100010001110",
+    "W": "101101111111101",
+    "x": "000101010101000",
 }
 
 
 def draw_text(img, x, y, text, rgba, scale=2):
     for ch in text:
-        bits = DIGITS[ch]
+        bits = PREVIEW_FONT[ch]
         for i, b in enumerate(bits):
             if b == "1":
                 cx = x + (i % 3) * scale
@@ -369,10 +410,6 @@ def draw_text(img, x, y, text, rgba, scale=2):
                 img.fill_rect(cx, cy, cx + scale, cy + scale, rgba)
         x += 4 * scale
     return x
-
-
-def text_width(text, scale=2):
-    return len(text) * 4 * scale - scale
 
 
 LIGHT_BG = (243, 244, 247, 255)
@@ -387,19 +424,15 @@ def sheet(w, h, bg):
 
 def preview_concepts(names):
     """One column per master: the big icon, then 16/24/32/48 and 4x zooms."""
-    cols = []
-    for name in names:
-        m = load_master(name)
-        cols.append((name, m))
-    colw = 300
+    colw = 312
     pad = 24
-    w = pad + len(cols) * (colw + pad)
+    w = pad + len(names) * (colw + pad)
     h = 720
     img = sheet(w, h, LIGHT_BG)
-    for i, (name, m) in enumerate(cols):
+    for i, name in enumerate(names):
+        m = load_master(name)
         x = pad + i * (colw + pad)
-        draw_text(img, x + 2, 4, "ABC"[i % 3], (60, 66, 80, 255), 3)
-        px.over(img, rounded_tile(m, 256), x + 22, pad + 14)
+        px.over(img, rounded_tile(m, 256), x + (colw - 256) // 2, pad)
         y = pad + 256 + 42
         cx = x
         for s in (16, 24, 32, 48):
@@ -422,100 +455,89 @@ def preview_concepts(names):
     return img
 
 
-def preview_sizes(master, bg, fg):
-    """Every Windows size at 1:1, the small ones zoomed 4x, then the macOS,
-    iOS and Android legacy looks."""
-    sizes = [16, 24, 32, 48, 64, 128, 256]
+def preview_rows(master):
+    """Labelled previews of every size, with large assets shown as thumbnails."""
+    targets = (
+        ("MACOS", mac_icon, sorted(set(appiconset_sizes(MAC_SET).values()))),
+        ("IOS", ios_icon, sorted(set(appiconset_sizes(IOS_SET).values()))),
+        ("ANDROID", android_legacy, [int(48 * scale) for scale in DENSITIES.values()]),
+        ("WINDOWS", rounded_tile, ICO_SIZES),
+    )
+    rows = []
+    for label, render, sizes in targets:
+        images = []
+        for size in sizes:
+            img = render(master, size)
+            if size > 192:
+                img = px.area_resize(img, 192, 192)
+            images.append((str(size), img))
+        rows.append((label, images))
+    rows.append(("SMALL", [(f"{s}x4", px.scale_nearest(rounded_tile(master, s), 4)) for s in ICO_SIZES[:4]]))
+    return rows
+
+
+def preview_sizes(rows, bg, fg):
     pad = 24
-    gap = 24
-    w = pad * 2 + sum(sizes) + gap * (len(sizes) - 1)
-    img = sheet(w, pad + 256 + 40 + 192 + pad + 256 + pad, bg)
-    x = pad
-    for s in sizes:
-        px.over(img, rounded_tile(master, s), x, pad + 256 - s)
-        draw_text(img, x, pad + 256 + 10, str(s), fg)
-        x += s + gap
-    y = pad + 256 + 40
-    x = pad
-    for s in (16, 24, 32, 48):
-        big = px.scale_nearest(rounded_tile(master, s), 4)
-        px.over(img, big, x, y)
-        x += big.w + gap
-    y += 192 + pad
-    x = pad
-    px.over(img, mac_icon(master, 256), x, y)
-    x += 256 + gap
-    px.over(img, ios_icon(master, 180), x, y)
-    x += 180 + gap
-    px.over(img, android_legacy(master, 96), x, y)
+    gap = 16
+    widths = [sum(image.w for _, image in row) + gap * (len(row) - 1) for _, row in rows]
+    heights = [max(image.h for _, image in row) for _, row in rows]
+    img = sheet(2 * pad + max(widths), pad + sum(height + 52 for height in heights), bg)
+    y = pad
+    for (label, row), height in zip(rows, heights):
+        draw_text(img, pad, y, label, fg)
+        baseline = y + 22 + height
+        x = pad
+        for size, icon in row:
+            px.over(img, icon, x, baseline - icon.h)
+            draw_text(img, x, baseline + 6, size, fg, scale=1)
+            x += icon.w + gap
+        y += height + 52
     return img
 
 
-def circle_mask(n):
-    m = bytearray(n * n)
-    r = n / 2
-    for y in range(n):
-        for x in range(n):
-            if (x + 0.5 - r) ** 2 + (y + 0.5 - r) ** 2 <= r * r:
-                m[y * n + x] = 255
-    return m
-
-
-def squircle_mask(n):
-    m = bytearray(n * n)
-    r = n / 2
-    for y in range(n):
-        for x in range(n):
-            if abs((x + 0.5 - r) / r) ** 4 + abs((y + 0.5 - r) / r) ** 4 <= 1:
-                m[y * n + x] = 255
-    return m
-
-
 def preview_adaptive(master):
-    """The 108 dp adaptive icon at xhdpi under four launcher masks, and the
-    foreground layer alone with the 66 dp safe circle drawn on it."""
-    d = DENSITIES["xhdpi"]
-    full = int(ADAPTIVE_DP * d)
-    visible = int(72 * d)
-    bg = px.Image(full, full)
-    bg.fill_rect(0, 0, full, full, master.background)
+    """Show the adaptive icon under four launcher masks at xhdpi."""
+    density = DENSITIES["xhdpi"]
+    full = int(ADAPTIVE_DP * density)
+    visible = int(ADAPTIVE_VIEWPORT_DP * density)
     fg = adaptive_foreground(master, "xhdpi")
-    layered = bg.copy()
-    px.over(layered, fg)
-    crop = px.Image(visible, visible)
     off = (full - visible) // 2
-    for y in range(visible):
-        i = ((y + off) * full + off) * 4
-        crop.px[y * visible * 4 : (y + 1) * visible * 4] = layered.px[i : i + visible * 4]
+    crop = px.vertical_gradient(visible, visible, master.background, master.background_bottom)
+    px.over(crop, fg, -off, -off)
     masks = [
-        ("circle", circle_mask(visible)),
-        ("squircle", squircle_mask(visible)),
-        ("rounded", px.plate_mask(visible, visible * 0.22)),
-        ("square", bytearray(b"\xff" * (visible * visible))),
+        px.superellipse_mask(visible, 2),
+        px.superellipse_mask(visible, 4),
+        px.plate_mask(visible, visible * 0.22),
     ]
+    pieces = []
+    for mask in masks:
+        piece = crop.copy()
+        px.apply_mask(piece, mask)
+        pieces.append(piece)
+    pieces.append(crop)
     pad = 24
-    w = pad + (full + pad) + len(masks) * (visible + pad)
-    img = sheet(w, full + 2 * pad, LIGHT_BG)
-    # Foreground layer on a checkerboard-free grey with the safe circle.
-    layer = px.Image(full, full)
-    layer.fill_rect(0, 0, full, full, (200, 204, 214, 255))
+    w = full + 2 * pad + len(pieces) * (visible + pad)
+    row_height = full + 2 * pad
+    img = sheet(w, 2 * row_height, LIGHT_BG)
+    img.fill_rect(0, row_height, w, img.h, DARK_BG)
+    # The red and green circles show the safe and visible areas respectively.
+    layer = sheet(full, full, (200, 204, 214, 255))
     px.over(layer, fg)
-    r = 33 * d
-    c = full / 2
+    safe_radius = ADAPTIVE_SAFE_DP * density / 2
+    centre = full / 2
     for y in range(full):
         for x in range(full):
-            dist = ((x + 0.5 - c) ** 2 + (y + 0.5 - c) ** 2) ** 0.5
-            if abs(dist - r) < 0.8:
+            dist = ((x + 0.5 - centre) ** 2 + (y + 0.5 - centre) ** 2) ** 0.5
+            if abs(dist - safe_radius) < 0.8:
                 layer.px[(y * full + x) * 4 : (y * full + x) * 4 + 4] = bytes((220, 40, 60, 255))
-            if abs(dist - 36 * d) < 0.8:
+            if abs(dist - visible / 2) < 0.8:
                 layer.px[(y * full + x) * 4 : (y * full + x) * 4 + 4] = bytes((40, 160, 90, 255))
-    px.over(img, layer, pad, pad)
-    x = pad + full + pad
-    for _, m in masks:
-        piece = crop.copy()
-        px.apply_mask(piece, m)
-        px.over(img, piece, x, pad + (full - visible) // 2)
-        x += visible + pad
+    for y in (pad, row_height + pad):
+        px.over(img, layer, pad, y)
+        x = full + 2 * pad
+        for piece in pieces:
+            px.over(img, piece, x, y + off)
+            x += visible + pad
     return img
 
 
@@ -525,10 +547,11 @@ def run_preview(out_dir, master_name):
         os.path.splitext(f)[0] for f in os.listdir(os.path.join(HERE, "masters")) if f.endswith(".txt")
     )
     m = load_master(master_name)
+    rows = preview_rows(m)
     outputs = {
         "concepts.png": preview_concepts(names),
-        "sizes-light.png": preview_sizes(m, LIGHT_BG, (60, 66, 80, 255)),
-        "sizes-dark.png": preview_sizes(m, DARK_BG, (200, 206, 220, 255)),
+        "sizes-light.png": preview_sizes(rows, LIGHT_BG, (60, 66, 80, 255)),
+        "sizes-dark.png": preview_sizes(rows, DARK_BG, (200, 206, 220, 255)),
         "adaptive-masks.png": preview_adaptive(m),
     }
     for name, img in outputs.items():

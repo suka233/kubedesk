@@ -1389,6 +1389,11 @@ async fn guest_landing_uses_the_published_origin_and_optional_download() {
             .contains("script-src 'sha256-")
     );
     assert!(html.contains("用 KubeDesk 打开"));
+    // The header mark is the pixel icon, drawn inline with its own gradient.
+    assert!(html.contains(
+        r#"<div class="brand"><svg aria-hidden="true" focusable="false" viewBox="0 0 16 16""#
+    ));
+    assert!(html.contains(r##"fill="url(#plate)""##));
     assert!(html.contains(&format!(
         "kubedesk://guest?server=https%3A%2F%2Fexample.com&amp;id={id}&amp;code={code}"
     )));

@@ -5,7 +5,8 @@ import 'brand_mark_pixels.dart';
 /// The brand mark: the app icon drawn as pixel bricks on a rounded plate.
 ///
 /// It is the same picture as the launcher icon, so it keeps its own colours in
-/// the light and the dark theme.
+/// the light and the dark theme. The plate fades from the top colour to the
+/// bottom colour of the icon.
 class BrandMark extends StatelessWidget {
   const BrandMark({super.key, this.size = 48});
 
@@ -24,6 +25,12 @@ class BrandMark extends StatelessWidget {
 
 /// Corner radius of the plate, as a share of its side.
 const double _plateRadius = 0.225;
+
+const LinearGradient _plateGradient = LinearGradient(
+  begin: Alignment.topCenter,
+  end: Alignment.bottomCenter,
+  colors: [Color(kBrandPixelPlateTop), Color(kBrandPixelPlateBottom)],
+);
 
 class _BrandMarkPainter extends CustomPainter {
   const _BrandMarkPainter(this.pixelRatio);
@@ -52,9 +59,15 @@ class _BrandMarkPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // The first and last pixel rows get exactly the two stops, like the exported
+    // icons, so the gradient spans the centres of those rows.
+    final edge = 0.5 / pixelRatio;
     canvas.drawRRect(
       RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(size.width * _plateRadius)),
-      Paint()..color = const Color(kBrandPixelPlate),
+      Paint()
+        ..shader = _plateGradient.createShader(
+          Rect.fromLTRB(0, edge, size.width, size.height - edge),
+        ),
     );
 
     // Every cell is a whole number of device pixels wide and drawn without
