@@ -2,7 +2,7 @@ use super::{
     Error, ListQuery, Result, auth::Principal, decode_json, now, optional_stamp, page, parse_stamp,
     stamp,
 };
-use crate::State;
+use crate::{State, platform};
 use axum::{
     Json,
     extract::{Path, Query, State as AxumState},
@@ -96,41 +96,16 @@ pub(crate) async fn terminate_one(state: &Arc<State>, tenant_id: &str, id: &str)
     }
     // Subscribe before delivering the event so an immediate ended report cannot
     // be missed. Direct sessions have no server relay to keep alive.
-    let relay_ended = state
-        .session_links
-        .lock()
-        .await
-        .get(id)
-        .map(|links| links.ended.subscribe());
-    let payload = Payload::TerminateSession(TerminateSession {
-        session_id: id.into(),
-        reason: "administrator".into(),
+    let relay_ended = state.session_links.lock().await.get_mut(id).map(|links| {
+        links.tenant_termination = state.platform.is_some();
+        links.ended.subscribe()
     });
-    let connections = [
-        row.get::<i64, _>("device_connection"),
-        row.get::<i64, _>("controller_connection"),
-    ];
-    let devices = state
-        .online
-        .lock()
-        .await
-        .values()
-        .filter(|d| connections.contains(&(d.connection as i64)))
-        .cloned()
-        .collect::<Vec<_>>();
-    for device in devices {
-        if device
-            .outgoing
-            .try_send(RendezvousMessage {
-                payload: Some(payload.clone()),
-            })
-            .is_err()
-        {
-            device
-                .link
-                .close("session termination delivery unavailable");
-        }
+    if state.platform.is_some() && relay_ended.is_none() {
+        finish(state, id, 0, "administrator").await?;
+        notify_termination(state, id, &row).await;
+        return Ok(());
     }
+    notify_termination(state, id, &row).await;
     if let Some(mut ended) = relay_ended {
         let state = state.clone();
         let id = id.to_owned();
@@ -146,6 +121,56 @@ pub(crate) async fn terminate_one(state: &Arc<State>, tenant_id: &str, id: &str)
     }
     Ok(())
 }
+pub(crate) async fn terminate_platform(
+    state: &State,
+    id: &str,
+    operation: Option<&platform::Operation>,
+) -> Result<()> {
+    let row = sqlx::query(
+        "SELECT ended_at, device_connection, controller_connection FROM sessions WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.store.pool)
+    .await?
+    .ok_or_else(Error::missing)?;
+    if row.get::<Option<i64>, _>("ended_at").is_none() {
+        let result = finish_one(state, id, 0, "platform", operation).await;
+        if !matches!(result, Ok(false)) {
+            notify_termination(state, id, &row).await;
+        }
+        result?;
+    }
+    Ok(())
+}
+
+async fn notify_termination(state: &State, id: &str, row: &SqliteRow) {
+    let payload = Payload::TerminateSession(TerminateSession {
+        session_id: id.into(),
+        reason: "administrator".into(),
+    });
+    let connections = [
+        row.get::<i64, _>("device_connection"),
+        row.get::<i64, _>("controller_connection"),
+    ];
+    let online = state.online.lock().await;
+    for device in online
+        .values()
+        .filter(|d| connections.contains(&(d.connection as i64)))
+    {
+        if device
+            .outgoing
+            .try_send(RendezvousMessage {
+                payload: Some(payload.clone()),
+            })
+            .is_err()
+        {
+            device
+                .link
+                .close("session termination delivery unavailable");
+        }
+    }
+}
+
 async fn device_sessions(state: &State, tenant_id: &str, device: &str) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(
         "SELECT id FROM sessions WHERE tenant_id = ?1 AND ended_at IS NULL
@@ -178,16 +203,40 @@ pub(crate) async fn end_device(
     }
     Ok(())
 }
-pub(crate) async fn end_connection(state: &Arc<State>, connection: u64) -> Result<()> {
+pub(crate) async fn end_connection(state: &State, connection: u64, reason: &str) -> Result<()> {
     let ids:Vec<String>=sqlx::query_scalar("SELECT id FROM sessions WHERE ended_at IS NULL AND (device_connection = ? OR controller_connection = ?)").bind(connection as i64).bind(connection as i64).fetch_all(&state.store.pool).await?;
     for id in ids {
-        finish(state, &id, 0, "control_disconnected").await?;
+        finish(state, &id, 0, reason).await?;
     }
     Ok(())
 }
-pub(crate) async fn finish(state: &Arc<State>, id: &str, bytes: u64, reason: &str) -> Result<()> {
+pub(crate) async fn finish(state: &State, id: &str, bytes: u64, reason: &str) -> Result<()> {
+    finish_one(state, id, bytes, reason, None).await?;
+    Ok(())
+}
+
+async fn finish_one(
+    state: &State,
+    id: &str,
+    bytes: u64,
+    reason: &str,
+    operation: Option<&platform::Operation>,
+) -> Result<bool> {
     let mut links = state.session_links.lock().await;
+    let mut tx = state.store.pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT tenant_id, device_id, started_at, ended_at, path, confirmed, bytes FROM sessions WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else { return Ok(false) };
+    let confirmed = row.get::<bool, _>("confirmed");
+    if reason == "connection_timeout" && confirmed && state.platform.is_some() {
+        return Ok(false);
+    }
     let live = links.remove(id);
+    let tenant_termination = live.as_ref().is_some_and(|live| live.tenant_termination);
     let bytes = if let Some(live) = live {
         live.ended.send_replace(true);
         live.a.close("session ended");
@@ -197,30 +246,60 @@ pub(crate) async fn finish(state: &Arc<State>, id: &str, bytes: u64, reason: &st
         bytes
     };
     let bytes = bytes.min(i64::MAX as u64) as i64;
-    let mut tx = state.store.pool.begin().await?;
-    let row = sqlx::query("SELECT tenant_id, device_id, ended_at, path FROM sessions WHERE id = ?")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some(row) = row else { return Ok(()) };
+    let path = row.get::<&str, _>("path");
     // Closing a losing relay must not end the selected direct session.
-    if reason == "relay_ended" && row.get::<String, _>("path") == "direct" {
-        return Ok(());
+    if reason == "relay_ended" && path == "direct" {
+        return Ok(false);
     }
-    let first = row.get::<Option<i64>, _>("ended_at").is_none();
+    // A relay can close during the candidate race before the direct peer reports selection.
+    let finish = reason != "relay_ended" || confirmed || state.platform.is_none();
+    let first = finish && row.get::<Option<i64>, _>("ended_at").is_none();
     let tenant_id: &str = row.get("tenant_id");
+    let ended = now();
     sqlx::query(
         "UPDATE sessions SET ended_at = COALESCE(ended_at, ?1),
              bytes = CASE WHEN bytes < ?2 THEN ?2 ELSE bytes END
          WHERE id = ?3 AND tenant_id = ?4",
     )
-    .bind(now())
+    .bind(finish.then_some(ended))
     .bind(bytes)
     .bind(id)
     .bind(tenant_id)
     .execute(&mut *tx)
     .await?;
+    if first && state.platform.is_some() {
+        let terminated_by = match reason {
+            "platform" => "platform",
+            "administrator" => "tenant_admin",
+            "relay_ended" | "device_report" | "control_disconnected" if tenant_termination => {
+                "tenant_admin"
+            }
+            "relay_ended" | "device_report" | "control_disconnected" => "peer",
+            _ => "server",
+        };
+        let mut event = json!({
+            "session_id": id,
+            "bytes": if path == "relay" { bytes.max(row.get("bytes")) } else { 0 },
+            "duration_ms": ended.saturating_sub(row.get("started_at")).max(0),
+            "confirmed": confirmed,
+            "terminated_by": terminated_by,
+        });
+        if let Some(operation) = operation {
+            event["actor"] = json!(operation.actor);
+            event["reason"] = json!(operation.reason);
+        }
+        if let Err(error) = platform::append(&mut tx, "session.end", event).await {
+            tracing::error!(%error, "platform session end event write failed");
+        }
+    }
     tx.commit().await?;
+    if first
+        && !confirmed
+        && reason != "server_restarted"
+        && let Some(runtime) = &state.platform
+    {
+        runtime.session_unconfirmed(id);
+    }
     drop(links);
     if let Ok(token) = session_token(id) {
         state.relays.lock().await.cancel(&token);
@@ -236,7 +315,7 @@ pub(crate) async fn finish(state: &Arc<State>, id: &str, bytes: u64, reason: &st
             )
             .await?;
     }
-    Ok(())
+    Ok(first)
 }
 pub(crate) async fn report(
     state: &Arc<State>,
@@ -248,7 +327,8 @@ pub(crate) async fn report(
     }
     let links = state.session_links.lock().await;
     let row = sqlx::query(
-        "SELECT tenant_id, device_key, device_id, controller_user_id, agent_token_id, ended_at
+        "SELECT tenant_id, device_key, device_id, controller_device_id, controller_user_id,
+                agent_token_id, ended_at, confirmed, controller_ip, device_ip
          FROM sessions WHERE id = ?",
     )
     .bind(&report.session_id)
@@ -310,7 +390,7 @@ pub(crate) async fn report(
         0
     };
     if row.get::<Option<i64>, _>("ended_at").is_none() {
-        sqlx::query(
+        let update = sqlx::query(
             "UPDATE sessions SET path = ?1, confirmed = 1,
                  bytes = CASE WHEN bytes < ?2 THEN ?2 ELSE bytes END
              WHERE id = ?3 AND tenant_id = ?4 AND ended_at IS NULL",
@@ -318,9 +398,29 @@ pub(crate) async fn report(
         .bind(&report.path)
         .bind(bytes as i64)
         .bind(&report.session_id)
-        .bind(tenant_id)
-        .execute(&state.store.pool)
-        .await?;
+        .bind(tenant_id);
+        if let Some(runtime) = &state.platform
+            && !row.get::<bool, _>("confirmed")
+        {
+            let mut tx = state.store.pool.begin().await?;
+            update.execute(&mut *tx).await?;
+            let event = json!({
+                "session_id": report.session_id,
+                "tenant_id": tenant_id,
+                "controller_id": row.get::<&str, _>("controller_device_id"),
+                "device_id": row.get::<&str, _>("device_id"),
+                "path": report.path,
+                "controller_ip": row.get::<Option<&str>, _>("controller_ip"),
+                "device_ip": row.get::<Option<&str>, _>("device_ip"),
+            });
+            if let Err(error) = platform::append(&mut tx, "session.start", event).await {
+                tracing::error!(%error, "platform session start event write failed");
+            }
+            tx.commit().await?;
+            runtime.session_confirmed(&report.session_id, &report.path);
+        } else {
+            update.execute(&state.store.pool).await?;
+        }
     }
     drop(links);
     if report.path == "direct"

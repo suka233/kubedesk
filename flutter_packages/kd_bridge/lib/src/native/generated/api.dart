@@ -232,6 +232,7 @@ abstract class DiscoveryProbe implements RustOpaqueInterface {
 
 /// Stable application error delivered as a Dart exception.
 class BridgeError implements FrbException {
+  /// A stable error code, including `blocked` and `rate_limited` for server policy failures.
   final String code;
   final String message;
   final int? retryAfter;

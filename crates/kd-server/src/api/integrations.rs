@@ -185,10 +185,13 @@ pub(crate) async fn put_settings(
     }
     tx.commit().await?;
     if let Some(shared) = shared_update {
-        state.relay_rate.store(
-            shared.relay_bandwidth_kbps.saturating_mul(1000) / 8,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        let rate = shared.relay_bandwidth_kbps.saturating_mul(1000) / 8;
+        state
+            .relay_rate
+            .store(rate, std::sync::atomic::Ordering::Relaxed);
+        if let Some(runtime) = &state.platform {
+            runtime.aggregate_limit.set_rate(rate);
+        }
         *server = shared;
     }
     drop(server);

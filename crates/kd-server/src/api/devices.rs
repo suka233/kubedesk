@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sqlx::{Row, sqlite::SqliteRow};
 use std::sync::Arc;
 
-pub(super) fn platform(value: i32) -> Option<&'static str> {
+pub(crate) fn platform(value: i32) -> Option<&'static str> {
     Some(match kd_proto::v1::Platform::try_from(value).ok()? {
         kd_proto::v1::Platform::Windows => "windows",
         kd_proto::v1::Platform::Macos => "macos",

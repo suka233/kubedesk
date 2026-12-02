@@ -29,6 +29,8 @@ mod admin_access;
 mod device_approval;
 #[path = "api/login_protection.rs"]
 mod login_protection;
+#[path = "api/platform.rs"]
+mod platform;
 #[path = "api/tenants.rs"]
 mod tenants;
 

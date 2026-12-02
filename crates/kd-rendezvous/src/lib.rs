@@ -57,6 +57,18 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether to wait at the capped retry interval for a server policy to change.
+    pub fn wait_for_policy(&self) -> bool {
+        matches!(
+            self,
+            Self::ConnectRejected(
+                ConnectErrorCode::PendingApproval
+                    | ConnectErrorCode::Blocked
+                    | ConnectErrorCode::RateLimited
+            ) | Self::RegistrationRejected(RegisterStatus::Blocked | RegisterStatus::RateLimited)
+        )
+    }
+
     /// Whether repeating discovery, authentication or registration may succeed.
     pub fn can_retry(&self) -> bool {
         self.permanent_code().is_none()

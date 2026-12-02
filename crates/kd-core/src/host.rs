@@ -1887,9 +1887,7 @@ pub(crate) async fn retry_registration<T>(
         let retry_at = code.is_none().then(|| {
             backoff.next_attempt(matches!(
                 error,
-                Error::Rendezvous(kd_rendezvous::Error::ConnectRejected(
-                    kd_proto::v1::ConnectErrorCode::PendingApproval
-                ))
+                Error::Rendezvous(ref cause) if cause.wait_for_policy()
             ))
         });
         node.reconnect

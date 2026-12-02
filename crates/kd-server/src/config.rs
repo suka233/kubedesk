@@ -40,6 +40,8 @@ pub struct Config {
     pub web_root: Option<PathBuf>,
     /// Optional installer URL shown on guest link pages.
     pub guest_download_url: Option<String>,
+    /// File containing the bearer token for the platform API.
+    pub platform_token_file: Option<PathBuf>,
     pub trusted_issuers: Vec<TrustedIssuer>,
     /// Networks allowed to use the administration API without QR sign-in.
     pub admin_allowlist: Vec<IpNet>,
@@ -60,6 +62,7 @@ impl Default for Config {
             relay_bytes_per_second: 0,
             web_root: None,
             guest_download_url: None,
+            platform_token_file: None,
             trusted_issuers: Vec::new(),
             admin_allowlist: [
                 "127.0.0.0/8",
@@ -167,6 +170,9 @@ struct Overrides {
     web_root: Option<PathBuf>,
     #[arg(long, global = true)]
     guest_download_url: Option<String>,
+    /// File containing the bearer token for the platform API.
+    #[arg(long, global = true)]
+    platform_token_file: Option<PathBuf>,
     /// Comma-separated CIDRs allowed to administer the server without QR sign-in.
     #[arg(long, global = true, value_delimiter = ',')]
     admin_allowlist: Vec<IpNet>,
@@ -251,6 +257,9 @@ impl Cli {
         if let Some(value) = &values.guest_download_url {
             config.guest_download_url = Some(value.clone());
         }
+        if let Some(value) = &values.platform_token_file {
+            config.platform_token_file = Some(value.clone());
+        }
         if !values.admin_allowlist.is_empty() {
             config.admin_allowlist.clone_from(&values.admin_allowlist);
         }
@@ -331,6 +340,29 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn platform_token_path_accepts_toml_and_cli_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "platform_token_file = 'token.txt'\n").unwrap();
+        assert_eq!(
+            Config::from_file(&file).unwrap().platform_token_file,
+            Some("token.txt".into())
+        );
+        let cli = Cli::try_parse_from([
+            "kubedesk-server",
+            "--config",
+            file.to_str().unwrap(),
+            "--platform-token-file",
+            "platform.txt",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.configuration().unwrap().platform_token_file,
+            Some("platform.txt".into())
+        );
     }
 
     #[test]

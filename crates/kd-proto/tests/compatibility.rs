@@ -938,6 +938,30 @@ fn pending_approval_has_a_distinct_connection_error_value() {
 }
 
 #[test]
+fn platform_rejections_keep_distinct_wire_values() {
+    for (value, status) in [
+        (7, RegisterStatus::Blocked),
+        (8, RegisterStatus::RateLimited),
+    ] {
+        let wire = [0x08, value];
+        let result = RegisterResult::decode(wire.as_slice()).unwrap();
+        assert_eq!(result.status(), status);
+        assert_eq!(result.encode_to_vec(), wire);
+        assert!(result.status > RegisterStatus::Rejected as i32);
+    }
+    for (value, code) in [
+        (6, ConnectErrorCode::Blocked),
+        (7, ConnectErrorCode::RateLimited),
+    ] {
+        let wire = [0x08, value];
+        let error = ConnectError::decode(wire.as_slice()).unwrap();
+        assert_eq!(error.code(), code);
+        assert_eq!(error.encode_to_vec(), wire);
+        assert!(error.code > ConnectErrorCode::PendingApproval as i32);
+    }
+}
+
+#[test]
 fn fixture_inventory_matches_the_reproducible_generator() {
     let expected: BTreeSet<_> = rendezvous_samples()
         .into_iter()

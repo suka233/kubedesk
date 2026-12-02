@@ -259,3 +259,20 @@ host ports with `HTTP_PORT` and `QUIC_PORT`; set `PUBLIC_URL` and
 `PUBLIC_QUIC_ADDRESS` to match. `COMPOSE_PROJECT_NAME`, `SERVER_IMAGE`, and
 `DATA_VOLUME` customize names. HTTP remains plain until TLS files or a proxy are
 configured. A bind-mounted data directory must be writable by UID 65532.
+
+## Platform API
+
+External management tools can use the platform API to inspect devices and
+sessions across tenants, enforce bans and traffic limits, and poll events.
+Enable it with `platform_token_file` in the server TOML or
+`--platform-token-file` on the command line. Put a dedicated bearer token in
+that file and restrict read access to the server account (mode 0600 on Unix).
+The server reads the token at startup and trims surrounding whitespace.
+
+Use `Authorization: Bearer <token>` from an address in `admin_allowlist`.
+HTTP and WebSocket client addresses follow the same `trusted_proxies` rules
+described above. Use HTTPS for requests that carry the token. Requests with
+missing configuration or a source outside the allowlist receive HTTP 404.
+Event collection starts when the platform API is enabled.
+
+See [Platform API](../../docs/platform-api.md) for routes and response fields.

@@ -151,6 +151,9 @@ pub enum Error {
     /// The target device's registration is awaiting administrator approval.
     #[error("This device is pending approval. Ask your server administrator to approve it.")]
     PendingApproval,
+    /// The server has blocked the device or its network address.
+    #[error("blocked by the server")]
+    Blocked,
     /// An operation exceeded its deadline.
     #[error("operation timed out")]
     Timeout,
@@ -209,29 +212,41 @@ impl From<kd_core::Error> for Error {
             kd_core::Error::Offline => Self::Offline,
             kd_core::Error::Session(error) => error.into(),
             kd_core::Error::Assistance(error) => error.into(),
-            kd_core::Error::Rendezvous(error) => match &error {
-                kd_core::internal::kd_rendezvous::Error::ServerKeyMismatch => {
-                    Self::ServerKeyMismatch
-                }
-                kd_core::internal::kd_rendezvous::Error::ConnectRejected(code) => match code {
-                    kd_core::internal::kd_proto::v1::ConnectErrorCode::Offline => Self::Offline,
-                    kd_core::internal::kd_proto::v1::ConnectErrorCode::NotFound => Self::NotFound,
-                    kd_core::internal::kd_proto::v1::ConnectErrorCode::Rejected => Self::Rejected,
-                    kd_core::internal::kd_proto::v1::ConnectErrorCode::PendingApproval => {
-                        Self::PendingApproval
+            kd_core::Error::Rendezvous(error) => {
+                use kd_core::internal::{
+                    kd_proto::v1::{ConnectErrorCode, RegisterStatus},
+                    kd_rendezvous::Error as Rendezvous,
+                };
+                match &error {
+                    kd_core::internal::kd_rendezvous::Error::ServerKeyMismatch => {
+                        Self::ServerKeyMismatch
                     }
+                    Rendezvous::ConnectRejected(code) => match code {
+                        ConnectErrorCode::Offline => Self::Offline,
+                        ConnectErrorCode::NotFound => Self::NotFound,
+                        ConnectErrorCode::Rejected => Self::Rejected,
+                        ConnectErrorCode::PendingApproval => Self::PendingApproval,
+                        ConnectErrorCode::Blocked => Self::Blocked,
+                        ConnectErrorCode::RateLimited => Self::RateLimited,
+                        _ => Self::Operation(Box::new(error)),
+                    },
+                    kd_core::internal::kd_rendezvous::Error::Timeout => Self::Timeout,
+                    kd_core::internal::kd_rendezvous::Error::Disconnected => {
+                        Self::ServerUnavailable
+                    }
+                    kd_core::internal::kd_rendezvous::Error::Http(error)
+                        if error.is_connect() || error.is_timeout() =>
+                    {
+                        Self::ServerUnavailable
+                    }
+                    Rendezvous::RegistrationRejected(RegisterStatus::Blocked) => Self::Blocked,
+                    Rendezvous::RegistrationRejected(RegisterStatus::RateLimited) => {
+                        Self::RateLimited
+                    }
+                    Rendezvous::RegistrationRejected(_) => Self::Rejected,
                     _ => Self::Operation(Box::new(error)),
-                },
-                kd_core::internal::kd_rendezvous::Error::Timeout => Self::Timeout,
-                kd_core::internal::kd_rendezvous::Error::Disconnected => Self::ServerUnavailable,
-                kd_core::internal::kd_rendezvous::Error::Http(error)
-                    if error.is_connect() || error.is_timeout() =>
-                {
-                    Self::ServerUnavailable
                 }
-                kd_core::internal::kd_rendezvous::Error::RegistrationRejected(_) => Self::Rejected,
-                _ => Self::Operation(Box::new(error)),
-            },
+            }
             error => Self::Operation(Box::new(error)),
         }
     }
@@ -1215,6 +1230,28 @@ mod error_tests {
             convert(ConnectErrorCode::Rejected),
             Error::Rejected
         ));
+    }
+
+    #[test]
+    fn platform_policy_errors_remain_typed_for_registration_and_connection() {
+        use kd_core::internal::{
+            kd_proto::v1::{ConnectErrorCode, RegisterStatus},
+            kd_rendezvous::Error as Rendezvous,
+        };
+
+        let convert = |error| Error::from(kd_core::Error::from(error));
+        for error in [
+            Rendezvous::ConnectRejected(ConnectErrorCode::Blocked),
+            Rendezvous::RegistrationRejected(RegisterStatus::Blocked),
+        ] {
+            assert!(matches!(convert(error), Error::Blocked));
+        }
+        for error in [
+            Rendezvous::ConnectRejected(ConnectErrorCode::RateLimited),
+            Rendezvous::RegistrationRejected(RegisterStatus::RateLimited),
+        ] {
+            assert!(matches!(convert(error), Error::RateLimited));
+        }
     }
 
     #[test]

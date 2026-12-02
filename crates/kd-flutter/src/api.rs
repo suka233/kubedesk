@@ -6,6 +6,7 @@ use crate::{frb_generated::StreamSink, runtime};
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{code}: {message}")]
 pub struct BridgeError {
+    /// A stable error code, including `blocked` and `rate_limited` for server policy failures.
     pub code: String,
     pub message: String,
     pub retry_after: Option<u32>,
@@ -64,6 +65,7 @@ impl From<kd_sdk::Error> for BridgeError {
             kd_sdk::Error::PendingApproval => {
                 return Self::new("pending_approval", error.to_string());
             }
+            kd_sdk::Error::Blocked => return Self::new("blocked", error.to_string()),
             kd_sdk::Error::Timeout => return Self::new("timeout", error.to_string()),
             kd_sdk::Error::ServerKeyMismatch => {
                 return Self::new("server_key_mismatch", error.to_string());
@@ -647,6 +649,8 @@ mod tests {
             (kd_sdk::Error::Closed, "closed"),
             (kd_sdk::Error::NotFound, "not_found"),
             (kd_sdk::Error::PendingApproval, "pending_approval"),
+            (kd_sdk::Error::Blocked, "blocked"),
+            (kd_sdk::Error::RateLimited, "rate_limited"),
             (
                 kd_sdk::FeatureError::ConfirmationChanged.into(),
                 "confirmation_changed",

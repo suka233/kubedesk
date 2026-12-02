@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::{net::IpAddr, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use kd_crypto::PublicIdentity;
@@ -8,12 +8,37 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
-use crate::api::integrations::TenantSettings;
+use crate::{api::integrations::TenantSettings, platform};
+use tokio::time::Instant;
 
 pub(crate) const DEFAULT_TENANT: &str = "default";
 
 pub(crate) struct Store {
     pub(crate) pool: SqlitePool,
+}
+
+pub(crate) struct Registration {
+    pub status: RegisterStatus,
+    pub id: String,
+    pub tenant_id: String,
+    pub new: bool,
+}
+
+impl Registration {
+    pub fn rejected(status: RegisterStatus, request: &Register) -> Self {
+        Self {
+            status,
+            id: request.id.to_ascii_lowercase(),
+            tenant_id: DEFAULT_TENANT.to_owned(),
+            new: false,
+        }
+    }
+}
+
+pub(crate) struct RegistrationPolicy<'a> {
+    pub runtime: &'a platform::Runtime,
+    pub bans: &'a platform::Bans,
+    pub ip: Option<IpAddr>,
 }
 
 impl Store {
@@ -55,81 +80,110 @@ impl Store {
         &self,
         key: PublicIdentity,
         request: &Register,
-    ) -> Result<std::result::Result<(String, String), RegisterStatus>> {
-        let mut transaction = self.pool.begin().await?;
+        policy: Option<RegistrationPolicy<'_>>,
+    ) -> Result<Registration> {
+        // Keep the connection through the quota update so the next registration
+        // cannot see the commit before its in-memory count.
+        let mut conn = self.pool.acquire().await?;
+        let mut transaction = conn.begin().await?;
         let key_bytes = key.as_bytes().as_slice();
-        let previous: Option<String> =
-            sqlx::query_scalar("SELECT id FROM devices WHERE pubkey = ?")
+        let previous: Option<(String, String)> =
+            sqlx::query_as("SELECT id, tenant_id FROM devices WHERE pubkey = ?")
                 .bind(key_bytes)
                 .fetch_optional(&mut *transaction)
                 .await?;
-        let pending_approval = if previous.is_none() {
+        let mut attempt = Registration {
+            status: RegisterStatus::Success,
+            id: request.id.to_ascii_lowercase(),
+            tenant_id: previous
+                .as_ref()
+                .map_or_else(|| DEFAULT_TENANT.to_owned(), |(_, tenant)| tenant.clone()),
+            new: previous.is_none(),
+        };
+        if attempt.id.is_empty()
+            && let Some((id, _)) = &previous
+        {
+            attempt.id.clone_from(id);
+        }
+        let now = crate::api::now();
+        if let Some(policy) = &policy
+            && (policy.bans.contains(&attempt.id, policy.ip, now)
+                || previous
+                    .as_ref()
+                    .is_some_and(|(id, _)| policy.bans.contains(id, None, now)))
+        {
+            attempt.status = RegisterStatus::Blocked;
+            return Ok(attempt);
+        }
+        let pending_approval = if attempt.new {
             match TenantSettings::load(&mut *transaction, DEFAULT_TENANT)
                 .await?
                 .registration_mode
                 .as_str()
             {
-                "closed" => return Ok(Err(RegisterStatus::Rejected)),
+                "closed" => {
+                    attempt.status = RegisterStatus::Rejected;
+                    return Ok(attempt);
+                }
                 "approval" => !request.controller_only,
                 _ => false,
             }
         } else {
             false
         };
-        let requested = &request.id;
-        if !requested.is_empty() && kd_proto::validate_device_id(requested).is_err() {
-            return Ok(Err(RegisterStatus::InvalidId));
+        if !request.id.is_empty() && kd_proto::validate_device_id(&request.id).is_err() {
+            attempt.status = RegisterStatus::InvalidId;
+            return Ok(attempt);
         }
-        let id = if requested.is_empty() {
-            if let Some(id) = &previous {
-                id.clone()
-            } else {
-                loop {
-                    let candidate = random_id()?;
-                    let exists: Option<String> =
-                        sqlx::query_scalar("SELECT id FROM devices WHERE id = ?")
-                            .bind(&candidate)
-                            .fetch_optional(&mut *transaction)
-                            .await?;
-                    if exists.is_none() {
-                        break candidate;
-                    }
+        if attempt.id.is_empty() {
+            loop {
+                let candidate = random_id()?;
+                if policy
+                    .as_ref()
+                    .is_some_and(|policy| policy.bans.contains(&candidate, None, now))
+                {
+                    continue;
+                }
+                let exists: bool =
+                    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM devices WHERE id = ?)")
+                        .bind(&candidate)
+                        .fetch_one(&mut *transaction)
+                        .await?;
+                if !exists {
+                    attempt.id = candidate;
+                    break;
                 }
             }
-        } else {
-            requested.to_ascii_lowercase()
-        };
+        }
         let owner: Option<Vec<u8>> = sqlx::query_scalar("SELECT pubkey FROM devices WHERE id = ?")
-            .bind(&id)
+            .bind(&attempt.id)
             .fetch_optional(&mut *transaction)
             .await?;
         if owner.is_some_and(|owner| owner != key_bytes) {
-            return Ok(Err(RegisterStatus::IdTaken));
+            attempt.status = RegisterStatus::IdTaken;
+            return Ok(attempt);
         }
-        let now = crate::api::now();
-        let tenant_id = if previous.is_some() {
-            sqlx::query_scalar(
-                "UPDATE devices SET id = ?, name = ?, platform = ?, last_seen_at = ?,
-                     os_version = ?, app_version = ?, controller_only = ?
-                 WHERE pubkey = ? RETURNING tenant_id",
-            )
-            .bind(&id)
-            .bind(&request.device_name)
-            .bind(request.platform)
-            .bind(now)
-            .bind(&request.os_version)
-            .bind(&request.app_version)
-            .bind(request.controller_only)
-            .bind(key_bytes)
-            .fetch_one(&mut *transaction)
-            .await?
-        } else {
+        let ip = policy
+            .as_ref()
+            .and_then(|policy| policy.ip)
+            .map(|ip| ip.to_string());
+        let checked_at = Instant::now();
+        if attempt.new {
+            if let Some(policy) = &policy
+                && !policy.runtime.traffic().can_register(policy.ip, checked_at)
+            {
+                attempt.status = RegisterStatus::RateLimited;
+                if request.id.is_empty() {
+                    attempt.id.clear();
+                }
+                return Ok(attempt);
+            }
             sqlx::query(
                 "INSERT INTO devices (id, pubkey, name, platform, created_at, last_seen_at,
-                     tenant_id, os_version, app_version, controller_only, pending_approval)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     tenant_id, os_version, app_version, controller_only, pending_approval, last_ip)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
-            .bind(&id)
+            .bind(&attempt.id)
             .bind(key_bytes)
             .bind(&request.device_name)
             .bind(request.platform)
@@ -140,12 +194,36 @@ impl Store {
             .bind(&request.app_version)
             .bind(request.controller_only)
             .bind(pending_approval)
+            .bind(ip)
             .execute(&mut *transaction)
             .await?;
-            DEFAULT_TENANT.to_owned()
-        };
+        } else {
+            sqlx::query(
+                "UPDATE devices SET id = ?, name = ?, platform = ?, last_seen_at = ?,
+                     os_version = ?, app_version = ?, controller_only = ?,
+                     last_ip = CASE WHEN ? THEN ? ELSE last_ip END
+                 WHERE pubkey = ?",
+            )
+            .bind(&attempt.id)
+            .bind(&request.device_name)
+            .bind(request.platform)
+            .bind(now)
+            .bind(&request.os_version)
+            .bind(&request.app_version)
+            .bind(request.controller_only)
+            .bind(policy.is_some())
+            .bind(ip)
+            .bind(key_bytes)
+            .execute(&mut *transaction)
+            .await?;
+        }
         transaction.commit().await?;
-        Ok(Ok((id, tenant_id)))
+        if attempt.new
+            && let Some(policy) = &policy
+        {
+            policy.runtime.traffic().registered(policy.ip, checked_at);
+        }
+        Ok(attempt)
     }
 
     pub async fn exists(&self, id: &str) -> Result<bool> {
@@ -156,12 +234,21 @@ impl Store {
             .is_some())
     }
 
-    pub async fn seen(&self, key: PublicIdentity) -> Result<()> {
-        sqlx::query("UPDATE devices SET last_seen_at = ? WHERE pubkey = ?")
-            .bind(crate::api::now())
-            .bind(key.as_bytes().as_slice())
-            .execute(&self.pool)
-            .await?;
+    pub async fn seen(
+        &self,
+        key: PublicIdentity,
+        platform_ip: Option<Option<IpAddr>>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE devices SET last_seen_at = ?, last_ip = CASE WHEN ? THEN ? ELSE last_ip END
+             WHERE pubkey = ?",
+        )
+        .bind(crate::api::now())
+        .bind(platform_ip.is_some())
+        .bind(platform_ip.flatten().map(|ip| ip.to_string()))
+        .bind(key.as_bytes().as_slice())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -201,7 +288,7 @@ mod tests {
         name: &str,
         platform: i32,
     ) -> std::result::Result<String, RegisterStatus> {
-        store
+        let attempt = store
             .register(
                 key,
                 &Register {
@@ -210,10 +297,14 @@ mod tests {
                     platform,
                     ..Default::default()
                 },
+                None,
             )
             .await
-            .unwrap()
-            .map(|(id, _)| id)
+            .unwrap();
+        match attempt.status {
+            RegisterStatus::Success => Ok(attempt.id),
+            status => Err(status),
+        }
     }
 
     #[tokio::test]

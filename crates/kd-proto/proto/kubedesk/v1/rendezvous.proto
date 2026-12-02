@@ -59,6 +59,8 @@ enum RegisterStatus {
   REGISTER_STATUS_INVALID_KEY = 4;
   REGISTER_STATUS_INTERNAL_ERROR = 5;
   REGISTER_STATUS_REJECTED = 6;
+  REGISTER_STATUS_BLOCKED = 7;
+  REGISTER_STATUS_RATE_LIMITED = 8;
 }
 
 // An observed UDP candidate is present only when the transport supplies one.
@@ -117,6 +119,8 @@ enum ConnectErrorCode {
   // The target's registration is awaiting administrator approval.
   // Older clients handle this unknown value as a connection failure.
   CONNECT_ERROR_CODE_PENDING_APPROVAL = 5;
+  CONNECT_ERROR_CODE_BLOCKED = 6;
+  CONNECT_ERROR_CODE_RATE_LIMITED = 7;
 }
 
 // Errors refer to the outstanding ConnectRequest.

@@ -6,7 +6,7 @@ extern crate sqlx_storage as sqlx;
 use std::{
     collections::HashMap,
     future::Future,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::Path,
     pin::Pin,
     sync::{Arc, atomic::AtomicU64},
@@ -32,6 +32,7 @@ pub mod config;
 mod control;
 mod db;
 mod events;
+mod platform;
 mod relay;
 mod routes;
 mod wire;
@@ -44,6 +45,7 @@ struct SessionLinks {
     b: Arc<dyn Link>,
     bytes: Arc<AtomicU64>,
     ended: watch::Sender<bool>,
+    tenant_termination: bool,
 }
 
 #[derive(Clone)]
@@ -57,6 +59,14 @@ struct OnlineDevice {
     outgoing: mpsc::Sender<RendezvousMessage>,
     link: Arc<dyn Link>,
     controller_only: bool,
+    address: client_address::ControlAddress,
+    kick: watch::Sender<bool>,
+}
+
+impl OnlineDevice {
+    fn ip(&self) -> Option<IpAddr> {
+        self.address.ip(&*self.link)
+    }
 }
 
 struct State {
@@ -74,6 +84,7 @@ struct State {
     server_settings: RwLock<api::integrations::ServerSettings>,
     session_links: Mutex<HashMap<String, SessionLinks>>,
     relay_rate: AtomicU64,
+    platform: Option<platform::Runtime>,
 }
 
 impl State {
@@ -241,6 +252,10 @@ pub async fn start(config: Config) -> Result<RunningServer> {
     api::auth::bootstrap(&store).await?;
     let (server_settings, relay_rate) =
         api::integrations::ServerSettings::load(&store, &config).await?;
+    let platform = match &config.platform_token_file {
+        Some(path) => Some(platform::Runtime::load(path, &store.pool, relay_rate).await?),
+        None => None,
+    };
     let auth = api::auth::Runtime::new().await?;
     let (shutdown, _) = watch::channel(false);
     let state = Arc::new(State {
@@ -258,6 +273,7 @@ pub async fn start(config: Config) -> Result<RunningServer> {
         server_settings: RwLock::new(server_settings),
         session_links: Mutex::new(HashMap::new()),
         relay_rate: AtomicU64::new(relay_rate),
+        platform,
     });
     let previous: Vec<String> =
         sqlx::query_scalar("SELECT id FROM sessions WHERE ended_at IS NULL")
@@ -365,7 +381,7 @@ async fn accept_quic(state: Arc<State>, endpoint: QuicEndpoint) -> Result<()> {
             accepted = endpoint.accept() => match accepted {
                 Ok(link) => {
                     match PublicIdentity::from_bytes(link.peer_public_key()) {
-                        Ok(peer) => { connections.spawn(control::serve(state.clone(), Arc::new(link), Some(peer))); }
+                        Ok(peer) => { connections.spawn(control::serve(state.clone(), Arc::new(link), Some(peer), client_address::ControlAddress::Quic)); }
                         Err(_) => link.close("invalid client identity"),
                     }
                 }
@@ -381,6 +397,7 @@ async fn accept_quic(state: Arc<State>, endpoint: QuicEndpoint) -> Result<()> {
 async fn maintain(state: Arc<State>) -> Result<()> {
     let mut shutdown = state.shutdown.subscribe();
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+    let mut prune_at = tokio::time::Instant::now();
     loop {
         tokio::select! {
             _ = shutdown.changed() => return Ok(()),
@@ -392,6 +409,16 @@ async fn maintain(state: Arc<State>) -> Result<()> {
                 sqlx::query("DELETE FROM connection_codes WHERE expires_at <= ?").bind(api::now()).execute(&state.store.pool).await?;
                 sqlx::query("DELETE FROM qr_logins WHERE expires_at <= ?").bind(api::now()).execute(&state.store.pool).await?;
                 api::auth::expire_login_state(&state.store.pool).await?;
+                let now = tokio::time::Instant::now();
+                if now >= prune_at {
+                    prune_at = now + std::time::Duration::from_secs(60);
+                    if let Some(runtime) = &state.platform {
+                        runtime.traffic().prune();
+                    }
+                    if let Err(error) = platform::prune(&state.store.pool).await {
+                        tracing::error!(%error, "platform event retention cleanup failed");
+                    }
+                }
             },
         }
     }

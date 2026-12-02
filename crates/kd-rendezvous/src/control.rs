@@ -42,9 +42,9 @@ impl Default for ReconnectBackoff {
 }
 
 impl ReconnectBackoff {
-    /// Schedules the next wait. An approval wait starts at the capped interval.
-    pub fn next_attempt(&mut self, pending_approval: bool) -> Instant {
-        let base = if pending_approval {
+    /// Schedules the next wait. A policy wait starts at the capped interval.
+    pub fn next_attempt(&mut self, waiting_for_policy: bool) -> Instant {
+        let base = if waiting_for_policy {
             MAX_RECONNECT_DELAY
         } else {
             self.0
@@ -801,12 +801,9 @@ async fn actor(
         let mut backoff = ReconnectBackoff::default();
         let retry = async {
             loop {
-                let retry_at = error.can_retry().then(|| {
-                    backoff.next_attempt(matches!(
-                        error,
-                        Error::ConnectRejected(ConnectErrorCode::PendingApproval)
-                    ))
-                });
+                let retry_at = error
+                    .can_retry()
+                    .then(|| backoff.next_attempt(error.wait_for_policy()));
                 reconnect
                     .wait(retry_at, || {
                         status.send_replace(if retry_at.is_some() {

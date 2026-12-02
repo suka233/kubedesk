@@ -64,6 +64,7 @@ impl From<crate::Error> for RpcError {
             crate::Error::PeerKeyChanged { .. } => "peer_key_changed",
             crate::Error::WrongPassword => "wrong_password",
             crate::Error::Rejected | crate::Error::PermissionDenied => "rejected",
+            crate::Error::Blocked => "blocked",
             crate::Error::Offline => "offline",
             crate::Error::ServerUnavailable => "server_unavailable",
             crate::Error::NotFound => "not_found",

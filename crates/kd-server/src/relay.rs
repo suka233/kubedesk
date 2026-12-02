@@ -20,7 +20,7 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{State, wire::Channel};
+use crate::{State, platform::RelayTraffic, wire::Channel};
 
 type Token = [u8; 16];
 
@@ -28,6 +28,7 @@ struct Ticket {
     expires: Instant,
     peers: [PublicIdentity; 2],
     claimed: [bool; 2],
+    managed: bool,
 }
 
 #[derive(Default)]
@@ -40,6 +41,7 @@ impl TicketBook {
         &mut self,
         controller: PublicIdentity,
         device: PublicIdentity,
+        managed: bool,
         now: Instant,
     ) -> Result<Token> {
         let token = loop {
@@ -56,6 +58,7 @@ impl TicketBook {
                 expires: now + Duration::from_secs(60),
                 peers: [controller, device],
                 claimed: [false; 2],
+                managed,
             },
         );
         Ok(token)
@@ -68,7 +71,7 @@ impl TicketBook {
         role: PeerRole,
         key: PublicIdentity,
         now: Instant,
-    ) -> Result<bool> {
+    ) -> Result<Option<Ticket>> {
         let slot = match role {
             PeerRole::Controller => 0,
             PeerRole::Device => 1,
@@ -85,13 +88,12 @@ impl TicketBook {
         );
         ensure!(!ticket.claimed[slot], "relay role already bound");
         ticket.claimed[slot] = true;
-        let paired = ticket.claimed.iter().all(|claimed| *claimed);
-        if paired {
-            self.tickets.remove(token);
+        if ticket.claimed.iter().all(|claimed| *claimed) {
+            Ok(self.tickets.remove(token))
         } else {
             ticket.expires = ticket.expires.min(now + Duration::from_secs(30));
+            Ok(None)
         }
-        Ok(paired)
     }
 }
 
@@ -110,17 +112,19 @@ pub(crate) struct Relays {
 }
 
 impl Relays {
-    pub fn issue(&mut self, controller: PublicIdentity, device: PublicIdentity) -> Result<Vec<u8>> {
+    pub fn issue(
+        &mut self,
+        controller: PublicIdentity,
+        device: PublicIdentity,
+        managed: bool,
+    ) -> Result<Token> {
         // A bounded cache also limits unaffiliated, unconsumed connection plans.
         self.expire(Instant::now());
         ensure!(
             self.book.tickets.len() < 4096,
             "relay ticket capacity reached"
         );
-        Ok(self
-            .book
-            .issue(controller, device, Instant::now())?
-            .to_vec())
+        self.book.issue(controller, device, managed, Instant::now())
     }
 
     pub fn cancel(&mut self, token: &Token) {
@@ -163,7 +167,7 @@ pub(crate) async fn bind(state: &Arc<State>, channel: Channel, bind: RelayBind) 
     let mut shutdown = state.shutdown.subscribe();
     let mut relays = state.relays.lock().await;
     relays.expire(Instant::now());
-    if relays.book.claim(&token, role, key, Instant::now())? {
+    if let Some(ticket) = relays.book.claim(&token, role, key, Instant::now())? {
         let waiting = relays
             .waiting
             .remove(&token)
@@ -177,10 +181,33 @@ pub(crate) async fn bind(state: &Arc<State>, channel: Channel, bind: RelayBind) 
         let _ = paired.send(());
         let session_id = BASE64_URL_SAFE_NO_PAD.encode(token);
         let mut links = state.session_links.lock().await;
-        let confirmed=sqlx::query("UPDATE sessions SET path = 'relay', confirmed = 1 WHERE id = ? AND ended_at IS NULL AND confirmed = 0").bind(&session_id).execute(&state.store.pool).await?.rows_affected();
-        ensure!(confirmed == 1, "session is no longer available for relay");
-        let rate = state.relay_rate.load(Ordering::Relaxed);
-        let limiter = Arc::new(RateLimiter::new(rate));
+        // A relay candidate may lose to a direct path. With platform accounting,
+        // the authenticated device report confirms the selected path.
+        let updated = sqlx::query(
+            "UPDATE sessions SET path = 'relay', confirmed = ? WHERE id = ? AND ended_at IS NULL AND confirmed = 0",
+        )
+        .bind(state.platform.is_none())
+        .bind(&session_id)
+        .execute(&state.store.pool)
+        .await?
+        .rows_affected();
+        ensure!(updated == 1, "session is no longer available for relay");
+        let (aggregate, session, traffic) = if let Some(runtime) = &state.platform {
+            (
+                runtime.aggregate_limit.clone(),
+                (!ticket.managed).then(|| RateLimiter::with_rate(runtime.session_rate.clone())),
+                Some(runtime.relay.clone()),
+            )
+        } else {
+            let rate = state.relay_rate.load(Ordering::Relaxed);
+            (Arc::new(RateLimiter::new(rate)), None, None)
+        };
+        let limiter = Arc::new(SessionBudget {
+            aggregate,
+            session,
+            bytes: Arc::new(AtomicU64::new(0)),
+            traffic,
+        });
         links.insert(
             session_id.clone(),
             crate::SessionLinks {
@@ -188,15 +215,21 @@ pub(crate) async fn bind(state: &Arc<State>, channel: Channel, bind: RelayBind) 
                 b: channel.link.clone(),
                 bytes: limiter.bytes.clone(),
                 ended: watch::channel(false).0,
+                tenant_termination: false,
             },
         );
         drop(links);
         let result = pair(waiting_channel, channel, limiter.clone(), &mut shutdown).await;
+        let reason = if state.platform.is_some() && *shutdown.borrow() {
+            "server_shutdown"
+        } else {
+            "relay_ended"
+        };
         if let Err(error) = crate::api::activity::finish(
             state,
             &session_id,
             limiter.bytes.load(Ordering::Relaxed),
-            "relay_ended",
+            reason,
         )
         .await
         {
@@ -238,69 +271,159 @@ pub(crate) async fn bind(state: &Arc<State>, channel: Channel, bind: RelayBind) 
 }
 
 struct Bucket {
+    rate: u64,
     available: f64,
     updated: Instant,
 }
 
-struct RateLimiter {
-    rate: u64,
-    capacity: usize,
+impl Bucket {
+    fn wait_for(&mut self, bytes: usize, rate: u64, now: Instant) -> Duration {
+        let capacity = RateLimiter::capacity(rate) as f64;
+        let elapsed = now.duration_since(self.updated).as_secs_f64();
+        self.available = if self.rate == 0 {
+            capacity
+        } else {
+            (self.available + elapsed * self.rate as f64).min(capacity)
+        };
+        self.updated = now;
+        self.rate = rate;
+        if rate == 0 || self.available >= bytes as f64 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64((bytes as f64 - self.available) / rate as f64)
+                .max(Duration::from_nanos(1))
+        }
+    }
+
+    fn consume(&mut self, bytes: usize) {
+        if self.rate != 0 {
+            self.available -= bytes as f64;
+        }
+    }
+}
+
+pub(crate) struct RateLimiter {
+    rate: Arc<watch::Sender<u64>>,
     bucket: Mutex<Bucket>,
-    bytes: Arc<AtomicU64>,
 }
 
 impl RateLimiter {
-    fn new(rate: u64) -> Self {
-        let capacity = rate
-            .max(kd_transport::MAX_DATAGRAM_SIZE as u64)
-            .min(usize::MAX as u64) as usize;
+    pub fn new(rate: u64) -> Self {
+        Self::with_rate(Arc::new(watch::channel(rate).0))
+    }
+
+    fn with_rate(rate: Arc<watch::Sender<u64>>) -> Self {
+        let initial = *rate.borrow();
         Self {
             rate,
-            bytes: Arc::new(AtomicU64::new(0)),
-            capacity,
             bucket: Mutex::new(Bucket {
-                available: capacity as f64,
+                rate: initial,
+                available: Self::capacity(initial) as f64,
                 updated: Instant::now(),
             }),
         }
     }
 
+    pub fn set_rate(&self, rate: u64) {
+        self.rate.send_replace(rate);
+    }
+
+    fn capacity(rate: u64) -> usize {
+        rate.max(kd_transport::MAX_DATAGRAM_SIZE as u64)
+            .min(usize::MAX as u64) as usize
+    }
+
     fn quantum(&self) -> usize {
-        if self.rate == 0 {
-            16 * 1024
-        } else {
-            self.capacity.min(16 * 1024)
+        match *self.rate.borrow() {
+            0 => 16 * 1024,
+            rate => Self::capacity(rate).min(16 * 1024),
         }
     }
 
-    async fn acquire(&self, bytes: usize) {
-        if self.rate == 0 {
-            return;
+    async fn acquire(&self, bytes: usize, session: Option<&Self>) -> usize {
+        if *self.rate.borrow() == 0 && session.is_none_or(|limit| *limit.rate.borrow() == 0) {
+            return bytes;
         }
-        debug_assert!(bytes <= self.capacity);
+        let mut updates = self.rate.subscribe();
+        let mut session_updates = session.map(|limit| limit.rate.subscribe());
         loop {
             let wait = {
-                let mut bucket = self.bucket.lock().await;
+                // Charge both budgets together. Otherwise a session could accumulate
+                // reservations while waiting for the aggregate bucket.
+                let mut total = self.bucket.lock().await;
+                let mut local = match session {
+                    Some(limit) => Some(limit.bucket.lock().await),
+                    None => None,
+                };
+                let rate = *updates.borrow_and_update();
+                let session_rate = session_updates
+                    .as_mut()
+                    .map_or(0, |rate| *rate.borrow_and_update());
+                let quantum = |rate| {
+                    if rate == 0 {
+                        usize::MAX
+                    } else {
+                        Self::capacity(rate)
+                    }
+                };
+                let chunk = bytes.min(quantum(rate)).min(quantum(session_rate));
                 let now = Instant::now();
-                bucket.available = (bucket.available
-                    + now.duration_since(bucket.updated).as_secs_f64() * self.rate as f64)
-                    .min(self.capacity as f64);
-                bucket.updated = now;
-                if bucket.available >= bytes as f64 {
-                    bucket.available -= bytes as f64;
-                    return;
+                let wait = total.wait_for(chunk, rate, now).max(
+                    local.as_mut().map_or(Duration::ZERO, |bucket| {
+                        bucket.wait_for(chunk, session_rate, now)
+                    }),
+                );
+                if wait.is_zero() {
+                    total.consume(chunk);
+                    if let Some(bucket) = local.as_mut() {
+                        bucket.consume(chunk);
+                    }
+                    return chunk;
                 }
-                Duration::from_secs_f64((bytes as f64 - bucket.available) / self.rate as f64)
+                wait
             };
-            tokio::time::sleep(wait).await;
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {},
+                _ = updates.changed() => {},
+                _ = async {
+                    match &mut session_updates {
+                        Some(updates) => { let _ = updates.changed().await; }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {},
+            }
         }
     }
+}
+
+struct SessionBudget {
+    aggregate: Arc<RateLimiter>,
+    session: Option<RateLimiter>,
+    bytes: Arc<AtomicU64>,
+    traffic: Option<Arc<RelayTraffic>>,
+}
+
+impl SessionBudget {
+    fn quantum(&self) -> usize {
+        let aggregate = self.aggregate.quantum();
+        self.session
+            .as_ref()
+            .map_or(aggregate, |limit| aggregate.min(limit.quantum()))
+    }
+
+    async fn acquire(&self, bytes: usize) -> usize {
+        self.aggregate.acquire(bytes, self.session.as_ref()).await
+    }
+
     fn count(&self, bytes: usize) {
         let _ = self
             .bytes
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                 Some(old.saturating_add(bytes as u64))
             });
+        if let Some(traffic) = &self.traffic {
+            traffic.record(bytes as u64);
+        }
     }
 }
 
@@ -317,7 +440,7 @@ async fn finish_bootstrap(channel: &mut Channel) -> Result<()> {
 async fn pair(
     mut a: Channel,
     mut b: Channel,
-    limiter: Arc<RateLimiter>,
+    limiter: Arc<SessionBudget>,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<()> {
     let result = async {
@@ -337,7 +460,7 @@ async fn pair(
 async fn forward(
     a: Arc<dyn Link>,
     b: Arc<dyn Link>,
-    limiter: Arc<RateLimiter>,
+    limiter: Arc<SessionBudget>,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<()> {
     let mut streams: JoinSet<Result<()>> = JoinSet::new();
@@ -373,12 +496,13 @@ async fn forward(
 async fn pump_datagrams(
     from: Arc<dyn Link>,
     to: Arc<dyn Link>,
-    limiter: Arc<RateLimiter>,
+    limiter: Arc<SessionBudget>,
 ) -> Result<()> {
     loop {
         let data = from.recv_datagram().await?;
-        limiter.acquire(data.len()).await;
         let size = data.len();
+        let admitted = limiter.acquire(size).await;
+        debug_assert_eq!(admitted, size);
         if send_datagram(&to, data).await? {
             limiter.count(size);
         }
@@ -396,7 +520,7 @@ async fn send_datagram(link: &Arc<dyn Link>, data: bytes::Bytes) -> Result<bool>
 async fn bridge(
     (a_send, a_recv): (BoxSendStream, BoxRecvStream),
     peer: Arc<dyn Link>,
-    limiter: Arc<RateLimiter>,
+    limiter: Arc<SessionBudget>,
 ) -> Result<()> {
     let (b_send, b_recv) = peer.open_stream().await?;
     tokio::try_join!(
@@ -409,7 +533,7 @@ async fn bridge(
 async fn copy(
     mut reader: BoxRecvStream,
     mut writer: BoxSendStream,
-    limiter: &RateLimiter,
+    limiter: &SessionBudget,
 ) -> Result<()> {
     let mut buffer = vec![0; limiter.quantum()];
     loop {
@@ -418,13 +542,15 @@ async fn copy(
             writer.shutdown().await?;
             return Ok(());
         }
-        limiter.acquire(length).await;
         let mut offset = 0;
         while offset < length {
-            let written = writer.write(&buffer[offset..length]).await?;
-            ensure!(written > 0, "relay write returned zero");
-            limiter.count(written);
-            offset += written;
+            let end = offset + limiter.acquire(length - offset).await;
+            while offset < end {
+                let written = writer.write(&buffer[offset..end]).await?;
+                ensure!(written > 0, "relay write returned zero");
+                limiter.count(written);
+                offset += written;
+            }
         }
     }
 }
@@ -440,15 +566,19 @@ mod tests {
         let b = DeviceIdentity::from_seed([2; 32]).public_identity();
         let mut book = TicketBook::default();
         let now = Instant::now();
-        let expired = book.issue(a, b, now).unwrap();
+        let expired = book.issue(a, b, false, now).unwrap();
         assert!(
             book.claim(&expired, PeerRole::Device, b, now + Duration::from_secs(60))
                 .is_err()
         );
-        let token = book.issue(a, b, now).unwrap();
+        let token = book.issue(a, b, false, now).unwrap();
         assert!(book.claim(&token, PeerRole::Controller, b, now).is_err());
         assert!(book.claim(&token, PeerRole::Unspecified, a, now).is_err());
-        assert!(!book.claim(&token, PeerRole::Device, b, now).unwrap());
+        assert!(
+            book.claim(&token, PeerRole::Device, b, now)
+                .unwrap()
+                .is_none()
+        );
         assert!(book.claim(&token, PeerRole::Device, b, now).is_err());
         assert!(
             book.claim(
@@ -458,10 +588,15 @@ mod tests {
                 now + Duration::from_secs(29)
             )
             .unwrap()
+            .is_some()
         );
         assert!(book.claim(&token, PeerRole::Controller, a, now).is_err());
-        let token = book.issue(a, b, now).unwrap();
-        assert!(!book.claim(&token, PeerRole::Controller, a, now).unwrap());
+        let token = book.issue(a, b, false, now).unwrap();
+        assert!(
+            book.claim(&token, PeerRole::Controller, a, now)
+                .unwrap()
+                .is_none()
+        );
         assert!(
             book.claim(&token, PeerRole::Device, b, now + Duration::from_secs(30))
                 .is_err()
@@ -471,20 +606,67 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn token_bucket_refill_burst_and_shared_budget() {
         let limiter = Arc::new(RateLimiter::new(1200));
-        limiter.acquire(1200).await;
+        limiter.acquire(1200, None).await;
         let started = Instant::now();
         let a = limiter.clone();
         let b = limiter.clone();
-        let ((), ()) = tokio::join!(a.acquire(600), b.acquire(600));
+        assert_eq!(
+            tokio::join!(a.acquire(600, None), b.acquire(600, None)),
+            (600, 600)
+        );
         assert!(started.elapsed() >= Duration::from_secs(1));
         tokio::time::sleep(Duration::from_secs(10)).await;
-        limiter.acquire(1200).await;
+        limiter.acquire(1200, None).await;
         let started = Instant::now();
-        limiter.acquire(1200).await;
+        limiter.acquire(1200, None).await;
         assert!(started.elapsed() >= Duration::from_secs(1));
         let unlimited = RateLimiter::new(0);
         let started = Instant::now();
-        unlimited.acquire(1200).await;
+        unlimited.acquire(1200, None).await;
         assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn per_session_budget_is_independent_and_composes_with_the_aggregate_budget() {
+        let aggregate = RateLimiter::new(2400);
+        let first = RateLimiter::new(1200);
+        let second = RateLimiter::new(1200);
+        let start = Instant::now();
+        assert_eq!(aggregate.acquire(1200, Some(&first)).await, 1200);
+        assert_eq!(aggregate.acquire(1200, Some(&second)).await, 1200);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // A managed session skips the local bucket but still waits on aggregate bandwidth.
+        assert_eq!(aggregate.acquire(1200, None).await, 1200);
+        assert!(start.elapsed() >= Duration::from_millis(500));
+        assert_eq!(aggregate.acquire(1200, Some(&first)).await, 1200);
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        let unlimited = RateLimiter::new(0);
+        let start = Instant::now();
+        assert_eq!(unlimited.acquire(1200, Some(&second)).await, 1200);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(
+            tokio::join!(
+                unlimited.acquire(600, Some(&second)),
+                unlimited.acquire(600, Some(&second))
+            ),
+            (600, 600),
+        );
+        assert!(start.elapsed() >= Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_existing_session_uses_new_bandwidth_settings_while_waiting() {
+        let aggregate = RateLimiter::new(0);
+        let rate = Arc::new(watch::channel(1).0);
+        let session = RateLimiter::with_rate(rate.clone());
+        let burst = RateLimiter::capacity(1);
+        assert_eq!(aggregate.acquire(burst, Some(&session)).await, burst);
+        let start = Instant::now();
+        let (admitted, ()) = tokio::join!(aggregate.acquire(1024, Some(&session)), async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            rate.send_replace(0);
+        });
+        assert_eq!(admitted, 1024);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

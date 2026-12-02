@@ -24,6 +24,7 @@ pub(crate) fn router(state: Arc<State>) -> Router {
         .route("/g/{code}", get(guest::landing))
         .route("/kd/ws", get(websocket::upgrade))
         .route("/healthz", get(|| async { "ok\n" }))
+        .nest("/api/platform", crate::platform::http::router(&state))
         .nest("/api", api::router(&state));
     if let Some(root) = &state.config.web_root {
         for name in ["admin", "web"] {
@@ -48,18 +49,34 @@ async fn security(
     next: Next,
 ) -> Response {
     use axum::response::IntoResponse;
-    let is_api = request.uri().path().starts_with("/api/");
-    let is_guest = request.uri().path().starts_with("/g/");
+    let path = request.uri().path();
+    let is_api = path.starts_with("/api/");
+    let is_platform = path == "/api/platform" || path.starts_with("/api/platform/");
+    let is_guest = path.starts_with("/g/");
     let is_head = request.method() == Method::HEAD;
+    let mut gate_error = None;
     if is_api {
         let peer = request
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|peer| peer.0.ip());
         let client = ClientAddress::resolve(peer, request.headers(), &state.config);
+        if is_platform {
+            use crate::api::{Error, auth::bearer};
+            gate_error = match &state.platform {
+                Some(runtime) if client.admin_network => match bearer(request.headers()) {
+                    Ok(token) if runtime.authorizes(token) => None,
+                    _ => Some(Error::unauthorized()),
+                },
+                _ => Some(Error::route_not_found()),
+            };
+        }
         request.extensions_mut().insert(client);
     }
-    let mut response = next.run(request).await;
+    let mut response = match gate_error {
+        Some(error) => error.into_response(),
+        None => next.run(request).await,
+    };
     if is_api
         && response.status().is_client_error()
         && !response
@@ -84,14 +101,20 @@ async fn security(
         if let Some(allow) = allow {
             response.headers_mut().insert(header::ALLOW, allow);
         }
-        if is_head {
-            if let Some(length) = response.body().size_hint().exact() {
-                response
-                    .headers_mut()
-                    .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-            }
-            *response.body_mut() = Body::empty();
-        }
+    }
+    if is_head
+        && is_api
+        && response.status().is_client_error()
+        && let Some(length) = response
+            .body()
+            .size_hint()
+            .exact()
+            .filter(|&length| length > 0)
+    {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        *response.body_mut() = Body::empty();
     }
     let public = state.server_settings.read().await.public_url.clone();
     let socket = public

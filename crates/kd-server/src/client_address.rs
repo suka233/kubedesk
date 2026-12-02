@@ -10,6 +10,24 @@ use ipnet::IpNet;
 
 use crate::Config;
 
+#[derive(Clone, Copy)]
+pub(crate) enum ControlAddress {
+    Quic,
+    WebSocket(Option<IpAddr>),
+}
+
+impl ControlAddress {
+    pub fn ip(self, link: &dyn kd_transport::Link) -> Option<IpAddr> {
+        match self {
+            Self::Quic => link
+                .metrics()
+                .peer_addr
+                .map(|addr| addr.ip().to_canonical()),
+            Self::WebSocket(ip) => ip,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ClientAddress {
     pub ip: Option<IpAddr>,
