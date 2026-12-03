@@ -58,15 +58,47 @@ String matchWindowReasonText(AppLocalizations l, String? code) => switch (code) 
   _ => l.sessionMatchWhyOther,
 };
 
-/// What to tell the user about [notice]: one sentence for a toast.
-String matchWindowNoticeText(AppLocalizations l, MatchWindowNotice notice) {
+/// Why taking the matching over did not work, in a few words that follow a
+/// colon: what to do about it where there is something to do.
+String matchWindowTakeOverReasonText(AppLocalizations l, String? code) => switch (code) {
+  KdErrorCode.controlRequired => l.sessionMatchTakeOverWhyControl,
+  'virtual_display_unsupported' || 'unsupported' => l.sessionMatchTakeOverWhyUnsupported,
+  'virtual_display_move_failed' => l.sessionMatchTakeOverWhyMove,
+  _ => matchWindowReasonText(l, code),
+};
+
+/// Matching did not start because somebody else has it: who, and that taking it
+/// over needs control where the user does not have it.
+String _occupiedText(AppLocalizations l, String? who, bool canTakeOver) {
+  final holder = who == null ? l.sessionMatchWhyOccupied : l.sessionMatchOccupiedBy(who);
+  return canTakeOver
+      ? l.sessionMatchFailedStart(holder)
+      : l.sessionMatchFailedStartNeedControl(holder);
+}
+
+/// What to tell the user about [notice]: one sentence for a toast. [who] is the
+/// name of the participant it is about (who has the matching, or took it over),
+/// where the roster knows them; [canTakeOver] says whether the user may take
+/// it over, which a notice about somebody else having it adds to.
+String matchWindowNoticeText(
+  AppLocalizations l,
+  MatchWindowNotice notice, {
+  String? who,
+  bool canTakeOver = true,
+}) {
   final reason = matchWindowReasonText(l, notice.code);
   return switch (notice.kind) {
     MatchWindowNoticeKind.startFailed => l.sessionMatchFailedStart(reason),
+    MatchWindowNoticeKind.occupied => _occupiedText(l, who, canTakeOver),
     MatchWindowNoticeKind.resizeFailed => l.sessionMatchFailedResize(reason),
     MatchWindowNoticeKind.endFailed => l.sessionMatchFailedEnd(reason),
     MatchWindowNoticeKind.hostEnded =>
       notice.code == null ? l.sessionMatchEndedByHost : l.sessionMatchEndedBecause(reason),
+    MatchWindowNoticeKind.takenOver =>
+      who == null ? l.sessionMatchTakenOverUnknown : l.sessionMatchTakenOver(who),
+    MatchWindowNoticeKind.takeOverFailed => l.sessionMatchTakeOverFailed(
+      matchWindowTakeOverReasonText(l, notice.code),
+    ),
   };
 }
 

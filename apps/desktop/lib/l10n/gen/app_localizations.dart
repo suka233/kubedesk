@@ -8787,6 +8787,90 @@ abstract class AppLocalizations {
   /// **'Window matching ended: {reason}. Showing the normal picture.'**
   String sessionMatchEndedBecause(String reason);
 
+  /// Subtitle of the window matching switch while another participant of the session has it; the name is drawn in their colour
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is using it'**
+  String sessionMatchOccupiedBy(String name);
+
+  /// Menu row and toast button that ends the other participant's window matching and starts one for this window
+  ///
+  /// In en, this message translates to:
+  /// **'Take over'**
+  String get sessionMatchTakeOver;
+
+  /// No description provided for @sessionMatchTakeOverHint.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} returns to the normal picture and this window\'s size is used'**
+  String sessionMatchTakeOverHint(String name);
+
+  /// No description provided for @sessionMatchTakeOverHintUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'The other connection returns to the normal picture and this window\'s size is used'**
+  String get sessionMatchTakeOverHintUnknown;
+
+  /// Why the take over row is greyed out: only whoever operates (or the only person connected) may take over
+  ///
+  /// In en, this message translates to:
+  /// **'Take control first, then take over'**
+  String get sessionMatchTakeOverNeedControl;
+
+  /// No description provided for @sessionMatchTakingOver.
+  ///
+  /// In en, this message translates to:
+  /// **'Taking over…'**
+  String get sessionMatchTakingOver;
+
+  /// No description provided for @sessionMatchTakingOverHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Restoring the old match and opening yours. This can take a few seconds.'**
+  String get sessionMatchTakingOverHint;
+
+  /// No description provided for @sessionMatchFailedStartNeedControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Window matching did not start: {reason}. Showing the normal picture. Take control first to take over.'**
+  String sessionMatchFailedStartNeedControl(String reason);
+
+  /// No description provided for @sessionMatchTakenOver.
+  ///
+  /// In en, this message translates to:
+  /// **'Window matching was taken over by {name}. Showing the normal picture.'**
+  String sessionMatchTakenOver(String name);
+
+  /// No description provided for @sessionMatchTakenOverUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Window matching was taken over by another connection. Showing the normal picture.'**
+  String get sessionMatchTakenOverUnknown;
+
+  /// No description provided for @sessionMatchTakeOverFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not take over window matching: {reason}'**
+  String sessionMatchTakeOverFailed(String reason);
+
+  /// No description provided for @sessionMatchTakeOverWhyControl.
+  ///
+  /// In en, this message translates to:
+  /// **'you do not have control, take control first'**
+  String get sessionMatchTakeOverWhyControl;
+
+  /// No description provided for @sessionMatchTakeOverWhyUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer\'s version cannot do this, update it and try again'**
+  String get sessionMatchTakeOverWhyUnsupported;
+
+  /// No description provided for @sessionMatchTakeOverWhyMove.
+  ///
+  /// In en, this message translates to:
+  /// **'the other connection did not let go in time, try again in a moment'**
+  String get sessionMatchTakeOverWhyMove;
+
   /// No description provided for @sessionMatchWhyDisabled.
   ///
   /// In en, this message translates to:

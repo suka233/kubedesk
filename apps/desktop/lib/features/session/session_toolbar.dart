@@ -16,8 +16,10 @@ import '../camera/camera_picker.dart';
 import '../chat/chat_feed.dart';
 import '../collaboration/collaboration_live.dart';
 import '../collaboration/collaboration_panel.dart';
+import '../collaboration/participant_style.dart';
 import '../voice/voice_live.dart';
 import 'display_text.dart';
+import 'match_occupant_line.dart';
 import 'session_assist.dart';
 import 'session_assist_controls.dart';
 import 'session_clipboard.dart';
@@ -721,6 +723,8 @@ class _SessionToolbarState extends State<SessionToolbar> {
   /// The switch for matching the window, and its HiDPI option. The switch
   /// stays open on a click so that the menu shows what comes of it; the
   /// subtitle says what it does, what size it made, or why it cannot be used.
+  /// Where somebody else has the matching, it says who, and a row below offers
+  /// to take it over.
   List<Widget> _matchEntries(
     AppLocalizations l,
     SessionMatchWindow match, {
@@ -730,11 +734,18 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final text = Theme.of(context).textTheme;
     final state = match.state;
     final on = match.switchedOn;
+    final occupied = match.occupied;
+    final holder = match.occupant;
+    final holderName = holder == null ? null : participantName(l, holder);
     // With several people connected it is for whoever operates.
     final usable = (state.available || on) && sharedWhy == null;
     final display = state.display;
-    final reason =
-        sharedWhy ?? l.sessionMatchUnavailable(matchWindowReasonText(l, state.unavailableCode));
+    final unavailable = l.sessionMatchUnavailable(matchWindowReasonText(l, state.unavailableCode));
+    // Somebody having it is the reason that counts, also while several people
+    // are connected: the row below says what that means for this viewer.
+    final reason = occupied
+        ? (holderName == null ? unavailable : l.sessionMatchOccupiedBy(holderName))
+        : sharedWhy ?? unavailable;
     final subtitle = !usable
         ? reason
         : match.starting
@@ -744,50 +755,64 @@ class _SessionToolbarState extends State<SessionToolbar> {
         : display.hiDpi
         ? l.sessionMatchSizeHiDpi(display.width, display.height)
         : l.sessionMatchSize(display.width, display.height);
+    final subtitleStyle = text.bodySmall!.copyWith(
+      color: on && display != null ? t.accent : t.textTertiary,
+      fontFeatures: KdTheme.tabularFigures,
+    );
     final row = MenuItemButton(
       key: const ValueKey('match-window-switch'),
       closeOnActivate: false,
       leadingIcon: const Icon(Icons.aspect_ratio_rounded),
       style: _dimmedStyle(),
       onPressed: usable && !match.starting ? () => unawaited(match.setOn(!on)) : null,
-      child: SizedBox(
-        width: 264,
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    l.sessionMatchTitle,
-                    style: text.bodyMedium!.copyWith(
-                      fontWeight: FontWeight.w500,
-                      color: usable ? t.textPrimary : t.textTertiary,
+      child: Padding(
+        // The row that takes it over hangs under this one: each gets some air.
+        padding: EdgeInsets.symmetric(vertical: occupied ? 5 : 0),
+        child: SizedBox(
+          width: 264,
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      l.sessionMatchTitle,
+                      style: text.bodyMedium!.copyWith(
+                        fontWeight: FontWeight.w500,
+                        color: usable ? t.textPrimary : t.textTertiary,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    key: const ValueKey('match-window-subtitle'),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: text.bodySmall!.copyWith(
-                      color: on && display != null ? t.accent : t.textTertiary,
-                      fontFeatures: KdTheme.tabularFigures,
-                    ),
-                  ),
-                ],
+                    const SizedBox(height: 2),
+                    if (!usable && occupied && holder != null && holderName != null)
+                      MatchOccupantLine(
+                        key: const ValueKey('match-window-occupant'),
+                        person: holder,
+                        name: holderName,
+                        text: reason,
+                        style: subtitleStyle,
+                      )
+                    else
+                      Text(
+                        subtitle,
+                        key: const ValueKey('match-window-subtitle'),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: subtitleStyle,
+                      ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-            // The row takes the click; the switch only shows the state.
-            ExcludeSemantics(
-              child: IgnorePointer(
-                child: Switch(value: on, onChanged: usable ? (_) {} : null),
+              const SizedBox(width: 12),
+              // The row takes the click; the switch only shows the state.
+              ExcludeSemantics(
+                child: IgnorePointer(
+                  child: Switch(value: on, onChanged: usable ? (_) {} : null),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -801,6 +826,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
         toggled: on,
         child: usable ? row : Tooltip(message: reason, child: row),
       ),
+      if (occupied) _takeOverEntry(l, match, holderName),
       SubmenuButton(
         key: const ValueKey('match-window-hidpi'),
         leadingIcon: const Icon(Icons.hd_outlined),
@@ -824,6 +850,74 @@ class _SessionToolbarState extends State<SessionToolbar> {
         ),
       ),
     ];
+  }
+
+  /// The row that takes the matching over from the one who has it. It is for
+  /// whoever operates (or the only person connected); anybody else sees it
+  /// greyed out and is told to take control first. It stays open on a click:
+  /// the other side puts its windows back before it opens the new screen, which
+  /// takes a few seconds, and the row shows that it is under way.
+  Widget _takeOverEntry(AppLocalizations l, SessionMatchWindow match, String? holderName) {
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    final busy = match.takingOver;
+    final allowed = match.canTakeOver;
+    final usable = allowed && !busy;
+    final subtitle = busy
+        ? l.sessionMatchTakingOverHint
+        : !allowed
+        ? l.sessionMatchTakeOverNeedControl
+        : holderName == null
+        ? l.sessionMatchTakeOverHintUnknown
+        : l.sessionMatchTakeOverHint(holderName);
+    final row = MenuItemButton(
+      key: const ValueKey('match-window-takeover'),
+      closeOnActivate: false,
+      leadingIcon: busy
+          // As wide as an icon, so that the words stay where they were.
+          ? SizedBox(
+              width: 24,
+              height: 24,
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: t.accent),
+                ),
+              ),
+            )
+          : Icon(Icons.swap_horiz_rounded, color: allowed ? t.accent : null),
+      style: _dimmedStyle(),
+      onPressed: usable ? () => unawaited(match.takeOver()) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: SizedBox(
+          width: 264,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                busy ? l.sessionMatchTakingOver : l.sessionMatchTakeOver,
+                style: text.bodyMedium!.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: allowed ? t.accent : t.textTertiary,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                key: const ValueKey('match-window-takeover-subtitle'),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: text.bodySmall!.copyWith(color: t.textTertiary),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return allowed ? row : Tooltip(message: l.sessionMatchTakeOverNeedControl, child: row);
   }
 
   /// What the other computer accepts for a virtual display.

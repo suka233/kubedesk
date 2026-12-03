@@ -28,7 +28,6 @@ import '../connect/connect_flow.dart';
 import '../files/file_manager.dart';
 import '../voice/voice_live.dart';
 import 'display_picture.dart';
-import 'display_text.dart';
 import 'remote_video_view.dart';
 import 'session_assist.dart';
 import 'session_badges.dart';
@@ -39,6 +38,7 @@ import 'session_elevation.dart';
 import 'session_health.dart';
 import 'session_input_hint.dart';
 import 'session_input_state.dart';
+import 'session_match_notices.dart';
 import 'session_match_window.dart';
 import 'session_notice.dart';
 import 'session_panels.dart';
@@ -399,7 +399,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   /// Something about matching the window the user is to be told, without being
   /// interrupted: it says why the normal picture is shown.
   void _onMatchNotice(MatchWindowNotice notice) {
-    if (mounted) showKdToast(context, matchWindowNoticeText(context.l10n, notice));
+    final match = _match;
+    if (mounted && match != null) showMatchWindowNotice(context, match, notice);
   }
 
   void _onViewChanged() {

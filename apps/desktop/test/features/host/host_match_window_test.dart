@@ -189,6 +189,122 @@ void main() {
     });
   });
 
+  group('when another controller takes the matching over', () {
+    const taken = MatchedDisplay(id: 9, width: 1200, height: 800, hiDpi: false);
+
+    /// What happens on the host: the old controller's screen goes first, and the
+    /// new one's comes once its screen is up.
+    Future<void> takeOver(
+      WidgetTester tester,
+      HostEnv env,
+      HostSessionInfo from,
+      HostSessionInfo to,
+    ) async {
+      env.client.simulateHostMatchedDisplay(from.sessionId, null);
+      await _flush(tester);
+      env.client.simulateHostMatchedDisplay(to.sessionId, taken);
+      await _flush(tester);
+    }
+
+    testWidgets('the card in the main window follows to the new owner', (tester) async {
+      final env = await HostEnv.create(tester);
+      final first = env.client.simulateHostSession(controllerName: 'Alex Chen');
+      final second = env.client.simulateHostSession(controllerName: 'Mia Lin');
+      env.client.simulateHostMatchedDisplay(first.sessionId, _matched);
+      await pumpApp(tester, const HostSessionsCard(gap: 0), size: const Size(480, 900));
+      expect(_note(first), findsOneWidget);
+      expect(find.textContaining('Alex Chen has this screen match their window'), findsOneWidget);
+      await takeOver(tester, env, first, second);
+      expect(_note(first), findsNothing);
+      expect(_note(second), findsOneWidget);
+      expect(find.text('Window matching in use 1200×800'), findsOneWidget);
+      expect(find.textContaining('Mia Lin has this screen match their window'), findsOneWidget);
+      expect(find.textContaining('Alex Chen has this screen'), findsNothing);
+      // The button now ends the new owner's matching.
+      await tester.tap(_end(second));
+      await _flush(tester);
+      await _flush(tester);
+      expect(_current(env, second), isNull);
+    });
+
+    testWidgets('the slim bar and the expanded panel say the new owner, at the same height', (
+      tester,
+    ) async {
+      final env = await HostEnv.create(tester);
+      final c = _controller(env)..start();
+      final first = env.client.simulateHostSession(controllerName: 'Alex Chen');
+      final second = env.client.simulateHostSession(controllerName: 'Mia Lin');
+      env.client.simulateHostMatchedDisplay(first.sessionId, _matched);
+      await _flush(tester);
+      final id = c.viewId!;
+      double windowHeight() => env.host.windows.firstWhere((x) => x.viewId == id).content.height;
+      final slim = c.size.height;
+      await pumpApp(tester, HostPanelPage(controller: c), size: Size(420, slim));
+      expect(find.text('Window matching in use 1456×940 · Alex Chen'), findsOneWidget);
+      await takeOver(tester, env, first, second);
+      await pumpApp(tester, HostPanelPage(controller: c), size: Size(420, c.size.height));
+      expect(find.text('Window matching in use 1200×800 · Mia Lin'), findsOneWidget);
+      expect(find.textContaining('Window matching in use 1456×940'), findsNothing);
+      // One note before and one after: the window is as tall as it was.
+      expect(c.size.height, slim);
+      expect(windowHeight(), slim);
+
+      // The expanded panel, drawn from the start (changing the size of the
+      // window under a page that is up is a different test).
+      await tester.pumpWidget(const SizedBox());
+      c.toggleCollapsed();
+      await _flush(tester);
+      final expanded = c.size.height;
+      await pumpApp(tester, HostPanelPage(controller: c), size: Size(420, expanded));
+      expect(find.text('Window matching in use 1200×800'), findsOneWidget);
+      expect(find.textContaining('Mia Lin has this screen match their window'), findsOneWidget);
+      expect(_note(first), findsNothing);
+      expect(_note(second), findsOneWidget);
+      // And back, as the old owner takes it again.
+      await takeOver(tester, env, second, first);
+      expect(c.size.height, expanded);
+      await pumpApp(tester, HostPanelPage(controller: c), size: Size(420, expanded));
+      expect(find.textContaining('Alex Chen has this screen match their window'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the new owner is there even if its screen is reported first', (tester) async {
+      final env = await HostEnv.create(tester);
+      final c = _controller(env)..start();
+      final first = env.client.simulateHostSession(controllerName: 'Alex Chen');
+      final second = env.client.simulateHostSession(controllerName: 'Mia Lin');
+      env.client.simulateHostMatchedDisplay(first.sessionId, _matched);
+      await _flush(tester);
+      c.toggleCollapsed();
+      await _flush(tester);
+      final one = c.size.height;
+      env.client.simulateHostMatchedDisplay(second.sessionId, taken);
+      await _flush(tester);
+      expect(c.matchWindowSessions.map((s) => s.sessionId), [first.sessionId, second.sessionId]);
+      expect(c.size.height, one + HostPanelController.matchWindowNoteHeight);
+      env.client.simulateHostMatchedDisplay(first.sessionId, null);
+      await _flush(tester);
+      expect(c.matchWindowSessions.map((s) => s.sessionId), [second.sessionId]);
+      expect(c.size.height, one);
+    });
+
+    testWidgets('a panel that was closed comes back for the new match', (tester) async {
+      final env = await HostEnv.create(tester);
+      final c = _controller(env)..start();
+      final first = env.client.simulateHostSession(controllerName: 'Alex Chen');
+      final second = env.client.simulateHostSession(controllerName: 'Mia Lin');
+      env.client.simulateHostMatchedDisplay(first.sessionId, _matched);
+      await _flush(tester);
+      env.host.emit(WindowClosed(c.viewId!));
+      await _flush(tester);
+      expect(c.dismissed, isTrue);
+      await takeOver(tester, env, first, second);
+      // The windows here were moved again, so the person here is told again.
+      expect(c.dismissed, isFalse);
+      expect(c.viewId, isNotNull);
+    });
+  });
+
   group('the expanded panel', () {
     testWidgets('shows the note, and the window is as tall as the note needs', (tester) async {
       final env = await HostEnv.create(tester);

@@ -5179,6 +5179,63 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String sessionMatchOccupiedBy(String name) {
+    return '$name is using it';
+  }
+
+  @override
+  String get sessionMatchTakeOver => 'Take over';
+
+  @override
+  String sessionMatchTakeOverHint(String name) {
+    return '$name returns to the normal picture and this window\'s size is used';
+  }
+
+  @override
+  String get sessionMatchTakeOverHintUnknown =>
+      'The other connection returns to the normal picture and this window\'s size is used';
+
+  @override
+  String get sessionMatchTakeOverNeedControl => 'Take control first, then take over';
+
+  @override
+  String get sessionMatchTakingOver => 'Taking over…';
+
+  @override
+  String get sessionMatchTakingOverHint =>
+      'Restoring the old match and opening yours. This can take a few seconds.';
+
+  @override
+  String sessionMatchFailedStartNeedControl(String reason) {
+    return 'Window matching did not start: $reason. Showing the normal picture. Take control first to take over.';
+  }
+
+  @override
+  String sessionMatchTakenOver(String name) {
+    return 'Window matching was taken over by $name. Showing the normal picture.';
+  }
+
+  @override
+  String get sessionMatchTakenOverUnknown =>
+      'Window matching was taken over by another connection. Showing the normal picture.';
+
+  @override
+  String sessionMatchTakeOverFailed(String reason) {
+    return 'Could not take over window matching: $reason';
+  }
+
+  @override
+  String get sessionMatchTakeOverWhyControl => 'you do not have control, take control first';
+
+  @override
+  String get sessionMatchTakeOverWhyUnsupported =>
+      'the other computer\'s version cannot do this, update it and try again';
+
+  @override
+  String get sessionMatchTakeOverWhyMove =>
+      'the other connection did not let go in time, try again in a moment';
+
+  @override
   String get sessionMatchWhyDisabled =>
       'the other computer has not allowed virtual displays (turn it on in its Settings › Host security)';
 

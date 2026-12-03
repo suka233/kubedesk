@@ -99,6 +99,80 @@
       "reason": "String"
     }
   },
+  "sessionMatchOccupiedBy": {
+    "en": "{name} is using it",
+    "zh": "{name} 正在使用",
+    "desc": "Subtitle of the window matching switch while another participant of the session has it; the name is drawn in their colour",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "sessionMatchTakeOver": {
+    "en": "Take over",
+    "zh": "接管",
+    "desc": "Menu row and toast button that ends the other participant's window matching and starts one for this window"
+  },
+  "sessionMatchTakeOverHint": {
+    "en": "{name} returns to the normal picture and this window's size is used",
+    "zh": "{name} 会退回普通画面，改用本窗口的大小",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "sessionMatchTakeOverHintUnknown": {
+    "en": "The other connection returns to the normal picture and this window's size is used",
+    "zh": "另一个连接会退回普通画面，改用本窗口的大小"
+  },
+  "sessionMatchTakeOverNeedControl": {
+    "en": "Take control first, then take over",
+    "zh": "请先接手控制，才能接管",
+    "desc": "Why the take over row is greyed out: only whoever operates (or the only person connected) may take over"
+  },
+  "sessionMatchTakingOver": {
+    "en": "Taking over…",
+    "zh": "正在接管…"
+  },
+  "sessionMatchTakingOverHint": {
+    "en": "Restoring the old match and opening yours. This can take a few seconds.",
+    "zh": "正在还原原来的画面匹配并重新开启，可能要几秒"
+  },
+  "sessionMatchFailedStartNeedControl": {
+    "en": "Window matching did not start: {reason}. Showing the normal picture. Take control first to take over.",
+    "zh": "画面匹配窗口没能开启：{reason}。已显示普通画面。先接手控制，才能接管。",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "sessionMatchTakenOver": {
+    "en": "Window matching was taken over by {name}. Showing the normal picture.",
+    "zh": "画面匹配窗口已被 {name} 接管，已显示普通画面。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "sessionMatchTakenOverUnknown": {
+    "en": "Window matching was taken over by another connection. Showing the normal picture.",
+    "zh": "画面匹配窗口已被另一个连接接管，已显示普通画面。"
+  },
+  "sessionMatchTakeOverFailed": {
+    "en": "Could not take over window matching: {reason}",
+    "zh": "没能接管画面匹配窗口：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "sessionMatchTakeOverWhyControl": {
+    "en": "you do not have control, take control first",
+    "zh": "你没有控制权，请先接手控制"
+  },
+  "sessionMatchTakeOverWhyUnsupported": {
+    "en": "the other computer's version cannot do this, update it and try again",
+    "zh": "对方电脑的版本不支持接管，请更新后再试"
+  },
+  "sessionMatchTakeOverWhyMove": {
+    "en": "the other connection did not let go in time, try again in a moment",
+    "zh": "原来的连接没能及时让出，请稍后再试"
+  },
   "sessionMatchWhyDisabled": {
     "en": "the other computer has not allowed virtual displays (turn it on in its Settings › Host security)",
     "zh": "对方没有允许使用虚拟显示器（请在对方的「设置 › 被控端安全」里开启）"

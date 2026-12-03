@@ -4831,6 +4831,58 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String sessionMatchOccupiedBy(String name) {
+    return '$name 正在使用';
+  }
+
+  @override
+  String get sessionMatchTakeOver => '接管';
+
+  @override
+  String sessionMatchTakeOverHint(String name) {
+    return '$name 会退回普通画面，改用本窗口的大小';
+  }
+
+  @override
+  String get sessionMatchTakeOverHintUnknown => '另一个连接会退回普通画面，改用本窗口的大小';
+
+  @override
+  String get sessionMatchTakeOverNeedControl => '请先接手控制，才能接管';
+
+  @override
+  String get sessionMatchTakingOver => '正在接管…';
+
+  @override
+  String get sessionMatchTakingOverHint => '正在还原原来的画面匹配并重新开启，可能要几秒';
+
+  @override
+  String sessionMatchFailedStartNeedControl(String reason) {
+    return '画面匹配窗口没能开启：$reason。已显示普通画面。先接手控制，才能接管。';
+  }
+
+  @override
+  String sessionMatchTakenOver(String name) {
+    return '画面匹配窗口已被 $name 接管，已显示普通画面。';
+  }
+
+  @override
+  String get sessionMatchTakenOverUnknown => '画面匹配窗口已被另一个连接接管，已显示普通画面。';
+
+  @override
+  String sessionMatchTakeOverFailed(String reason) {
+    return '没能接管画面匹配窗口：$reason';
+  }
+
+  @override
+  String get sessionMatchTakeOverWhyControl => '你没有控制权，请先接手控制';
+
+  @override
+  String get sessionMatchTakeOverWhyUnsupported => '对方电脑的版本不支持接管，请更新后再试';
+
+  @override
+  String get sessionMatchTakeOverWhyMove => '原来的连接没能及时让出，请稍后再试';
+
+  @override
   String get sessionMatchWhyDisabled => '对方没有允许使用虚拟显示器（请在对方的「设置 › 被控端安全」里开启）';
 
   @override

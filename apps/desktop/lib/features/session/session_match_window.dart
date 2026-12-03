@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
 import '../../shell/match_window_memory.dart';
+import '../collaboration/collaboration_live.dart';
+import '../collaboration/participant_style.dart';
 
 /// Pauses after the last change of the window before the other computer is
 /// asked for a new size.
@@ -93,10 +95,20 @@ bool _sameSize(MatchWindowSize a, MatchWindowSize b) =>
     a.maxWidth == b.maxWidth &&
     a.maxHeight == b.maxHeight;
 
+/// What the other computer says while somebody else has the matching.
+const String kMatchWindowOccupied = 'virtual_display_occupied';
+
+/// What it says to the one whose matching another participant took over.
+const String kMatchWindowTakenOver = 'virtual_display_taken_over';
+
 /// What the user is told about matching the window, for the page to say.
 enum MatchWindowNoticeKind {
   /// Switching it on failed; the normal picture is shown.
   startFailed,
+
+  /// It was wanted (chosen last time) but somebody else has it. The normal
+  /// picture is shown, and it is the user who decides whether to take it over.
+  occupied,
 
   /// The new size was not taken; the screen keeps its last size.
   resizeFailed,
@@ -106,16 +118,26 @@ enum MatchWindowNoticeKind {
 
   /// The other computer ended it (its person, a revoked permission).
   hostEnded,
+
+  /// Another participant took it over; the normal picture is shown.
+  takenOver,
+
+  /// Taking it over did not work.
+  takeOverFailed,
 }
 
 @immutable
 class MatchWindowNotice {
-  const MatchWindowNotice(this.kind, [this.code]);
+  const MatchWindowNotice(this.kind, [this.code, this.participantId]);
 
   final MatchWindowNoticeKind kind;
 
   /// The error code behind it, where there is one.
   final String? code;
+
+  /// Who holds the matching ([MatchWindowNoticeKind.occupied]) or took it
+  /// over ([MatchWindowNoticeKind.takenOver]), where the other computer said.
+  final int? participantId;
 }
 
 /// Matching the other computer's screen to the window of one session.
@@ -154,6 +176,7 @@ class SessionMatchWindow extends ChangeNotifier {
   bool _wasActive = false;
   bool _busy = false;
   bool _starting = false;
+  bool _takingOver = false;
   bool _again = false;
   MatchArea? _area;
   MatchWindowSize? _requested;
@@ -171,6 +194,29 @@ class SessionMatchWindow extends ChangeNotifier {
 
   /// The switch shows on while it is on or coming on.
   bool get switchedOn => active || starting;
+
+  /// Taking the matching over from somebody else is under way. The other side
+  /// first puts its windows back and then opens the new screen, which can take
+  /// a few seconds.
+  bool get takingOver => _takingOver;
+
+  /// Somebody else has the matching, so it cannot be switched on.
+  bool get occupied => !active && state.unavailableCode == kMatchWindowOccupied;
+
+  /// The person on the roster with [id]; null where the other computer did not
+  /// say who, or the roster does not know them.
+  CollaborationParticipant? participantOf(int? id) {
+    final person = CollaborationLive.of(session)?.state.byId(id);
+    return person?.kind == CollaborationParticipantKind.local ? null : person;
+  }
+
+  /// Whoever has the matching now, if the roster knows them.
+  CollaborationParticipant? get occupant => participantOf(state.occupantParticipantId);
+
+  /// Whether this viewer may take the matching over: it is for whoever
+  /// operates, or for the only person connected. The other computer decides in
+  /// the end.
+  bool get canTakeOver => !(CollaborationLive.of(session)?.restricted ?? false);
 
   MatchHiDpi get hiDpi => _choice.hiDpi;
 
@@ -227,13 +273,48 @@ class SessionMatchWindow extends ChangeNotifier {
     }
   }
 
+  /// Takes the matching over from the participant who has it: theirs ends and
+  /// one for this window starts. Only the user asks for this, never the app by
+  /// itself. From then on it is as if the user had switched it on.
+  Future<void> takeOver() async {
+    final area = _area;
+    final size = area == null ? null : matchWindowSizeFor(area, _choice.hiDpi);
+    if (size == null || _busy || active || session.currentState.isClosed) return;
+    _busy = _takingOver = true;
+    notifyListeners();
+    try {
+      await access.takeOverMatchWindow(size);
+      _requested = size;
+      _on = true;
+      _choice = MatchWindowChoice(on: true, hiDpi: _choice.hiDpi);
+      _remember();
+    } on Object catch (error) {
+      _notices.add(MatchWindowNotice(MatchWindowNoticeKind.takeOverFailed, _codeOf(error)));
+    } finally {
+      _busy = _takingOver = false;
+      notifyListeners();
+    }
+    if (_again) _afterRequest();
+  }
+
   void _remember() => MatchWindowMemory.instance?.remember(session.peerId, _choice);
 
   /// Starts when it is wanted (chosen last time, or just now), the other
-  /// computer can do it and the window has an area.
+  /// computer can do it and the window has an area. Where somebody else has
+  /// it, that is told once and nothing is taken from them.
   void _maybeStart() {
     final s = state;
-    if (_on && !active && !_busy && s.supported && s.available && _area != null) {
+    if (!_on || active || _busy || !s.supported || _area == null) return;
+    if (s.unavailableCode == kMatchWindowOccupied) {
+      _on = false;
+      _notices.add(
+        MatchWindowNotice(
+          MatchWindowNoticeKind.occupied,
+          kMatchWindowOccupied,
+          s.occupantParticipantId,
+        ),
+      );
+    } else if (s.available) {
       unawaited(_start());
     }
   }
@@ -250,7 +331,12 @@ class SessionMatchWindow extends ChangeNotifier {
       // The normal picture stays. What was chosen is not forgotten: the next
       // session tries again.
       _on = false;
-      _notices.add(MatchWindowNotice(MatchWindowNoticeKind.startFailed, _codeOf(error)));
+      final code = _codeOf(error);
+      _notices.add(
+        code == kMatchWindowOccupied
+            ? MatchWindowNotice(MatchWindowNoticeKind.occupied, code, state.occupantParticipantId)
+            : MatchWindowNotice(MatchWindowNoticeKind.startFailed, code),
+      );
     } finally {
       _busy = _starting = false;
       notifyListeners();
@@ -304,7 +390,12 @@ class SessionMatchWindow extends ChangeNotifier {
       // is over. Otherwise the other side did it, and the user is told once.
       if (_on && !session.currentState.isClosed) {
         _on = false;
-        _notices.add(MatchWindowNotice(MatchWindowNoticeKind.hostEnded, next.failureCode));
+        final by = next.takenOverByParticipantId;
+        _notices.add(
+          by != null || next.failureCode == kMatchWindowTakenOver
+              ? MatchWindowNotice(MatchWindowNoticeKind.takenOver, next.failureCode, by)
+              : MatchWindowNotice(MatchWindowNoticeKind.hostEnded, next.failureCode),
+        );
       }
     }
     notifyListeners();

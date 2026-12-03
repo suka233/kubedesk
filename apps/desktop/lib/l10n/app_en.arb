@@ -3323,6 +3323,62 @@
       }
     }
   },
+  "sessionMatchOccupiedBy": "{name} is using it",
+  "@sessionMatchOccupiedBy": {
+    "description": "Subtitle of the window matching switch while another participant of the session has it; the name is drawn in their colour",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionMatchTakeOver": "Take over",
+  "@sessionMatchTakeOver": {
+    "description": "Menu row and toast button that ends the other participant's window matching and starts one for this window"
+  },
+  "sessionMatchTakeOverHint": "{name} returns to the normal picture and this window's size is used",
+  "@sessionMatchTakeOverHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionMatchTakeOverHintUnknown": "The other connection returns to the normal picture and this window's size is used",
+  "sessionMatchTakeOverNeedControl": "Take control first, then take over",
+  "@sessionMatchTakeOverNeedControl": {
+    "description": "Why the take over row is greyed out: only whoever operates (or the only person connected) may take over"
+  },
+  "sessionMatchTakingOver": "Taking over…",
+  "sessionMatchTakingOverHint": "Restoring the old match and opening yours. This can take a few seconds.",
+  "sessionMatchFailedStartNeedControl": "Window matching did not start: {reason}. Showing the normal picture. Take control first to take over.",
+  "@sessionMatchFailedStartNeedControl": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionMatchTakenOver": "Window matching was taken over by {name}. Showing the normal picture.",
+  "@sessionMatchTakenOver": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionMatchTakenOverUnknown": "Window matching was taken over by another connection. Showing the normal picture.",
+  "sessionMatchTakeOverFailed": "Could not take over window matching: {reason}",
+  "@sessionMatchTakeOverFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionMatchTakeOverWhyControl": "you do not have control, take control first",
+  "sessionMatchTakeOverWhyUnsupported": "the other computer's version cannot do this, update it and try again",
+  "sessionMatchTakeOverWhyMove": "the other connection did not let go in time, try again in a moment",
   "sessionMatchWhyDisabled": "the other computer has not allowed virtual displays (turn it on in its Settings › Host security)",
   "sessionMatchWhyUnsupported": "the other computer does not support it (it needs macOS 14 or later)",
   "sessionMatchWhyPermission": "this connection may not control the other computer",
