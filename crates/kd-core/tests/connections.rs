@@ -1,4 +1,6 @@
 use std::{
+    fmt::Debug,
+    rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -19,6 +21,11 @@ use kd_transport::{Link, TransportKind};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     task::LocalSet,
+};
+use tracing::{
+    Event, Level, Metadata, Subscriber,
+    field::Field,
+    span::{Attributes, Id, Record},
 };
 
 async fn server(directory: &tempfile::TempDir) -> RunningServer {
@@ -536,6 +543,150 @@ fn node(directory: &tempfile::TempDir, name: &str, address: Option<&str>) -> Arc
         ..Default::default()
     })
     .unwrap()
+}
+
+#[derive(Default)]
+struct HostWarning {
+    session_id: String,
+    error: String,
+}
+
+struct HostWarnings(Arc<Mutex<Vec<HostWarning>>>);
+
+impl Subscriber for HostWarnings {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() == Level::WARN && metadata.target() == "kd_core::host"
+    }
+
+    fn event(&self, event: &Event<'_>) {
+        assert_eq!(*event.metadata().level(), Level::WARN);
+        let mut warning = HostWarning::default();
+        event.record(&mut |field: &Field, value: &dyn Debug| match field.name() {
+            "session_id" => warning.session_id = format!("{value:?}"),
+            "error" => warning.error = format!("{value:?}"),
+            _ => {}
+        });
+        self.0.lock().unwrap().push(warning);
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+async fn assert_host_startup_warning(
+    resources: kd_core::ResourceFactory,
+    expected_error: &str,
+    expect_approval: bool,
+) {
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let _subscriber = tracing::subscriber::set_default(HostWarnings(warnings.clone()));
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        LocalSet::new().run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let device = node(&directory, "host", Some(""));
+            let viewer = node(&directory, "viewer", Some(""));
+            let mut host = device
+                .host(HostConfig {
+                    approval: Approval::Prompt,
+                    resources: Some(resources),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let address = device.local_addr().unwrap();
+            let key = device.public_key();
+            let connecting = tokio::task::spawn_local(async move {
+                viewer
+                    .connect_direct(
+                        address,
+                        Some(key),
+                        ConnectConfig {
+                            permissions: vec![Permission::Chat],
+                            ..Default::default()
+                        },
+                    )
+                    .await
+            });
+            let mut approved = false;
+            let error = loop {
+                match host.next_event().await.unwrap() {
+                    HostEvent::ConnectionRequest(request) => {
+                        approved = host.approve(request.request_id, true);
+                        assert!(approved);
+                    }
+                    HostEvent::Error(error) => break error,
+                    HostEvent::SessionStarted { .. } => panic!("the session started"),
+                    _ => {}
+                }
+            };
+            assert_eq!(approved, expect_approval);
+            assert_eq!(error, expected_error);
+            connecting.abort();
+            host.stop().await.unwrap();
+        }),
+    )
+    .await
+    .unwrap();
+    let warnings = warnings.lock().unwrap();
+    let matches: Vec<_> = warnings
+        .iter()
+        .filter(|warning| warning.error == expected_error)
+        .collect();
+    let [warning] = matches.as_slice() else {
+        panic!(
+            "expected one warning for {expected_error}, found {}",
+            matches.len()
+        );
+    };
+    assert!(warning.session_id.starts_with("local-"));
+}
+
+#[tokio::test]
+async fn host_logs_a_resource_factory_failure() {
+    let fail = || kd_core::Error::Connection("test resource factory failed".into());
+    assert_host_startup_warning(Rc::new(move || Err(fail())), &fail().to_string(), false).await;
+}
+
+#[tokio::test]
+async fn host_logs_a_display_failure_after_approval() {
+    struct UnreadableDisplay;
+
+    impl kd_capture::Capturer for UnreadableDisplay {
+        fn displays(&self) -> kd_capture::Result<Vec<kd_capture::DisplayInfo>> {
+            Err(kd_capture::CaptureError::Platform(
+                "test display mode unavailable".into(),
+            ))
+        }
+
+        fn start(
+            &mut self,
+            _: &str,
+            _: kd_capture::CaptureOptions,
+        ) -> kd_capture::Result<kd_capture::FrameReceiver> {
+            panic!("capture started without display metadata");
+        }
+
+        fn stop(&mut self) -> kd_capture::Result<()> {
+            Ok(())
+        }
+    }
+
+    assert_host_startup_warning(
+        Rc::new(|| {
+            let mut resources = kd_core::pattern_resources()?;
+            resources.capturer = Box::new(UnreadableDisplay);
+            Ok(resources)
+        }),
+        "capture platform error: test display mode unavailable",
+        true,
+    )
+    .await;
 }
 
 async fn frames(session: &mut kd_core::RemoteSession) {

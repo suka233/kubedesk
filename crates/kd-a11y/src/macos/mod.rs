@@ -306,36 +306,63 @@ fn cf_boolean(value: &CFType) -> Option<bool> {
 }
 
 fn displays() -> Result<Vec<DisplayGeometry>> {
-    CGDisplay::active_displays()
-        .map_err(|code| Error::Platform(format!("CGGetActiveDisplayList: {code}")))?
-        .into_iter()
-        .map(|id| {
-            let display = CGDisplay::new(id);
-            let bounds = display.bounds();
-            let mode = display
-                .display_mode()
-                .ok_or_else(|| Error::Platform("display mode unavailable".into()))?;
-            let (mut width, mut height) = (mode.pixel_width(), mode.pixel_height());
-            if (bounds.size.width > bounds.size.height) != (width > height) {
-                std::mem::swap(&mut width, &mut height);
+    let ids = CGDisplay::active_displays()
+        .map_err(|code| Error::Platform(format!("CGGetActiveDisplayList: {code}")))?;
+    display_inventory(ids, display_geometry)
+}
+
+fn display_geometry(id: u32) -> Result<DisplayGeometry> {
+    let display = CGDisplay::new(id);
+    let bounds = display.bounds();
+    if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+        return Err(Error::Platform("display bounds unavailable".into()));
+    }
+    let mode = display
+        .display_mode()
+        .ok_or_else(|| Error::Platform("display mode unavailable".into()))?;
+    let (mut width, mut height) = (mode.pixel_width(), mode.pixel_height());
+    if width == 0 || height == 0 {
+        return Err(Error::Platform("display mode has no pixels".into()));
+    }
+    if (bounds.size.width > bounds.size.height) != (width > height) {
+        std::mem::swap(&mut width, &mut height);
+    }
+    let scale = width as f64 / bounds.size.width;
+    Ok(DisplayGeometry {
+        id: id.into(),
+        points: LogicalRect {
+            x: bounds.origin.x,
+            y: bounds.origin.y,
+            width: bounds.size.width,
+            height: bounds.size.height,
+        },
+        pixel_origin: (
+            (bounds.origin.x * scale).round() as i32,
+            (bounds.origin.y * scale).round() as i32,
+        ),
+        scale,
+    })
+}
+
+fn display_inventory(
+    ids: impl IntoIterator<Item = u32>,
+    read_geometry: impl Fn(u32) -> Result<DisplayGeometry>,
+) -> Result<Vec<DisplayGeometry>> {
+    let mut displays = Vec::new();
+    let mut first_error = None;
+    for id in ids {
+        match read_geometry(id) {
+            Ok(geometry) => displays.push(geometry),
+            Err(error) => {
+                tracing::warn!(%error, display_id = id, "skipping display with unavailable geometry");
+                first_error.get_or_insert(error);
             }
-            let scale = width as f64 / bounds.size.width;
-            Ok(DisplayGeometry {
-                id: id.into(),
-                points: LogicalRect {
-                    x: bounds.origin.x,
-                    y: bounds.origin.y,
-                    width: bounds.size.width,
-                    height: bounds.size.height,
-                },
-                pixel_origin: (
-                    (bounds.origin.x * scale).round() as i32,
-                    (bounds.origin.y * scale).round() as i32,
-                ),
-                scale,
-            })
-        })
-        .collect()
+        }
+    }
+    if displays.is_empty() {
+        return Err(first_error.unwrap_or_else(|| Error::Platform("no usable displays".into())));
+    }
+    Ok(displays)
 }
 
 fn dictionary_get(dictionary: &CFDictionary, name: &str) -> Option<CFType> {
@@ -624,5 +651,41 @@ impl Backend {
             Action::Select => element.set("AXSelected", &CFBoolean::true_value()),
             Action::ScrollIntoView => element.perform("AXScrollToVisible"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_inventory_keeps_readable_geometries() {
+        let geometry = DisplayGeometry {
+            id: 2,
+            points: LogicalRect {
+                width: 1920.0,
+                height: 1080.0,
+                ..Default::default()
+            },
+            pixel_origin: (0, 0),
+            scale: 2.0,
+        };
+        let displays = display_inventory([1, 2, 3], |id| {
+            if u64::from(id) == geometry.id {
+                Ok(geometry)
+            } else {
+                Err(Error::Platform("display mode unavailable".into()))
+            }
+        })
+        .unwrap();
+        assert_eq!(displays, [geometry]);
+    }
+
+    #[test]
+    fn display_inventory_requires_readable_geometry() {
+        let result = display_inventory([1, 2], |id| Err(Error::Platform(format!("display {id}"))));
+        assert!(matches!(result, Err(Error::Platform(error)) if error == "display 1"));
+        let result = display_inventory([], |_| unreachable!());
+        assert!(matches!(result, Err(Error::Platform(error)) if error == "no usable displays"));
     }
 }

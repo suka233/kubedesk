@@ -1299,12 +1299,13 @@ impl Callbacks {
     }
 
     #[cfg(feature = "assist")]
-    fn update_presence(&self) {
+    fn update_presence(&self, session_id: &str) {
         if let Err(error) = self
             .presence
             .borrow_mut()
             .keep_awake(self.security.borrow().keep_awake)
         {
+            tracing::warn!(%session_id, %error, "could not update host keep-awake state");
             let _ = self.events.send(HostEvent::Error(error.to_string()));
         }
     }
@@ -1678,7 +1679,7 @@ impl HostDelegate for Delegate {
                                 .is_none_or(|scopes| scopes.contains(grant))
                     })
                     .collect();
-                tracing::info!(peer = %self.peer.id, ?requested, ?grants, ?mode, "connection approved");
+                tracing::info!(session_id = %self.session_id, peer = %self.peer.id, ?requested, ?grants, ?mode, "connection approved");
                 if matches!(mode, Approval::Prompt) {
                     self.approval.set(crate::SessionApproval::User);
                 }
@@ -1767,7 +1768,7 @@ impl HostDelegate for Delegate {
                 .presence
                 .borrow_mut()
                 .start(&self.session_id, permissions.contains(&Permission::Input));
-            self.shared.update_presence();
+            self.shared.update_presence(&self.session_id);
         }
         let _ = self.shared.events.send(HostEvent::SessionStarted {
             session_id: self.session_id.clone(),
@@ -1784,7 +1785,7 @@ impl HostDelegate for Delegate {
         #[cfg(feature = "assist")]
         {
             let lock = self.shared.presence.borrow_mut().end(&self.session_id);
-            self.shared.update_presence();
+            self.shared.update_presence(&self.session_id);
             let system = self.windows.as_ref().map_or_else(
                 || Some(self.shared.assistance.system.clone()),
                 |windows| windows.system.borrow().clone(),
@@ -1794,6 +1795,7 @@ impl HostDelegate for Delegate {
                 && let Some(system) = system
                 && let Err(error) = system.power(kd_assist::system::PowerAction::Lock)
             {
+                tracing::warn!(session_id = %self.session_id, %error, "could not lock desktop after session ended");
                 let _ = self.shared.events.send(HostEvent::Error(error.to_string()));
             }
         }
@@ -2060,7 +2062,9 @@ async fn serve(
                             let interfaces = node.interface_snapshot();
                             let attempt = Attempt { role: Role::Device, token, peer_key: key, peer_id: &incoming.controller_id, candidates: &incoming.controller_candidates, interfaces: &interfaces, control: &control, path: ConnectionPath::Auto, scope, session_id: &session_id };
                             let candidate = tokio::select! { result = race::race(&node, attempt) => result?, _ = terminated(commands.clone()) => return Ok(()) };
-                            run_host(&node, candidate, scope, delegate.clone(), resources, stop, commands, session_id.clone(), hosted, Some(control.clone()), Some(incoming), false).await
+                            run_host(&node, candidate, scope, delegate.clone(), resources, stop, commands, session_id.clone(), hosted, Some(control.clone()), Some(incoming), false)
+                                .await
+                                .inspect_err(|error| log_host_session_error(&session_id, error))
                         }.await;
                         if let Err(Error::SessionResumed { recovery_id }) = &result {
                             if let Some(recovery) = node.recoveries.lock().expect("recovery registry poisoned").get(recovery_id) {
@@ -2117,7 +2121,9 @@ async fn serve(
                         race::await_selection(&mut candidate).await?;
                         let local_id = race::local_session_id(&candidate.session);
                         let hosted = node.track_hosted_session(None);
-                        run_host(&node, candidate, "direct-host", delegate.clone(), resources, stop, commands, local_id, hosted, None, None, local_policy).await
+                        run_host(&node, candidate, "direct-host", delegate.clone(), resources, stop, commands, local_id.clone(), hosted, None, None, local_policy)
+                            .await
+                            .inspect_err(|error| log_host_session_error(&local_id, error))
                     }.await;
                     if let Err(error) = result && !matches!(error, Error::SessionResumed { .. }) { let _ = delegate.events.send(HostEvent::Error(error.to_string())); }
                     (session_id, ())
@@ -2130,6 +2136,12 @@ async fn serve(
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), drain).await;
     sessions.abort_all();
     while sessions.join_next().await.is_some() {}
+}
+
+fn log_host_session_error(session_id: &str, error: &Error) {
+    if !matches!(error, Error::SessionResumed { .. }) {
+        tracing::warn!(%session_id, %error, "host session failed");
+    }
 }
 
 struct ActiveRegistration {
@@ -2739,7 +2751,7 @@ async fn run_host(
                 if !updated.allows(source_ip) { handle.close(kd_proto::v1::CloseReason::EndedByPolicy).await?; break driver.await.map(|_| ()).map_err(Error::from); }
                 handle.set_idle_timeout(crate::policy::stricter_idle(updated.idle_disconnect_minutes, policy.borrow().idle_disconnect_minutes)).await?;
                 #[cfg(feature = "assist")]
-                callbacks.update_presence();
+                callbacks.update_presence(&session_id);
             }
             change = policy.changed() => {
                 if change.is_err() { continue; }
@@ -2773,7 +2785,10 @@ async fn run_host(
             }
             event = events.recv() => match event {
                 Ok(crate::FeatureEvent::Chat(text)) => { let _ = callbacks.events.send(HostEvent::Chat { session_id: session_id.clone(), text }); }
-                Ok(crate::FeatureEvent::Error(error)) => { let _ = callbacks.events.send(HostEvent::Error(error)); }
+                Ok(crate::FeatureEvent::Error(error)) => {
+                    tracing::warn!(%session_id, %error, "host session feature failed");
+                    let _ = callbacks.events.send(HostEvent::Error(error));
+                }
                 _ => {},
             }
         }

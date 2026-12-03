@@ -97,7 +97,13 @@ fn display_geometry(
         let mode = mode?;
         return Ok((mode.pixels.0, mode.pixels.1, f64::from(mode.scale())));
     }
+    if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+        return Err(CaptureError::Platform("display bounds unavailable".into()));
+    }
     let (mut width, mut height) = read_mode_pixels()?;
+    if width == 0 || height == 0 {
+        return Err(CaptureError::Platform("display mode has no pixels".into()));
+    }
     if (bounds.size.width > bounds.size.height) != (width > height) {
         std::mem::swap(&mut width, &mut height);
     }
@@ -133,29 +139,32 @@ fn enumerate_displays() -> Result<Vec<DisplayInfo>> {
     session_inventory(
         active_display_ids()?,
         virtual_display::is_workspace_display,
-        |id| {
-            match display_info(id) {
-                Ok(info) => Ok(Some(info)),
-                // Quartz can list a display while its geometry is being created or torn down.
-                Err(error) if !CGDisplayIsActive(id) || virtual_display::is_matched_display(id) => {
-                    tracing::debug!(%error, display_id = id, "display geometry is temporarily unavailable");
-                    Ok(None)
-                }
-                Err(error) => Err(error),
-            }
-        },
+        display_info,
     )
 }
 
 fn session_inventory(
     ids: impl IntoIterator<Item = u32>,
     is_workspace: impl Fn(u32) -> bool,
-    read_info: impl Fn(u32) -> Result<Option<DisplayInfo>>,
+    read_info: impl Fn(u32) -> Result<DisplayInfo>,
 ) -> Result<Vec<DisplayInfo>> {
-    ids.into_iter()
-        .filter(|&id| !is_workspace(id))
-        .filter_map(|id| read_info(id).transpose())
-        .collect()
+    let mut displays = Vec::new();
+    let mut first_error = None;
+    for id in ids.into_iter().filter(|&id| !is_workspace(id)) {
+        match read_info(id) {
+            Ok(info) => displays.push(info),
+            Err(error) => {
+                tracing::warn!(%error, display_id = id, "skipping display with unavailable metadata");
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if displays.is_empty() {
+        return Err(
+            first_error.unwrap_or_else(|| CaptureError::Platform("no usable displays".into()))
+        );
+    }
+    Ok(displays)
 }
 
 pub(super) fn work_areas() -> Result<Vec<Rect>> {
@@ -900,6 +909,53 @@ impl CursorSource for MacCursorSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fmt::Debug, sync::Arc};
+    use tracing::{
+        Event, Level, Metadata, Subscriber,
+        field::Field,
+        span::{Attributes, Id, Record},
+    };
+
+    fn test_display(id: u32, is_primary: bool, is_virtual: bool) -> DisplayInfo {
+        DisplayInfo {
+            id: id.to_string(),
+            name: format!("Display {id}"),
+            width: 1920,
+            height: 1080,
+            scale_factor: 1.0,
+            position_points: LogicalPoint::default(),
+            position_pixels: Point::default(),
+            is_primary,
+            is_virtual,
+        }
+    }
+
+    struct DisplayWarnings(Arc<Mutex<Vec<(String, String)>>>);
+
+    impl Subscriber for DisplayWarnings {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            *metadata.level() == Level::WARN
+        }
+
+        fn event(&self, event: &Event<'_>) {
+            assert_eq!(*event.metadata().level(), Level::WARN);
+            let mut warning = (String::new(), String::new());
+            event.record(&mut |field: &Field, value: &dyn Debug| match field.name() {
+                "display_id" => warning.0 = format!("{value:?}"),
+                "error" => warning.1 = format!("{value:?}"),
+                _ => {}
+            });
+            self.0.lock().unwrap().push(warning);
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
 
     #[test]
     fn every_session_lists_the_matched_display_with_other_visible_displays() {
@@ -907,24 +963,17 @@ mod tests {
         let workspace = 2;
         let remote = 3;
         let matched = 4;
-        let disappearing = 5;
         let inventory = || {
             session_inventory(
-                [physical, workspace, remote, matched, disappearing],
+                [physical, workspace, remote, matched],
                 |id| id == workspace,
                 |id| {
                     assert_ne!(id, workspace);
-                    Ok((id != disappearing).then(|| DisplayInfo {
-                        id: id.to_string(),
-                        name: format!("Display {id}"),
-                        width: 1920,
-                        height: 1080,
-                        scale_factor: 1.0,
-                        position_points: LogicalPoint::default(),
-                        position_pixels: Point::default(),
-                        is_primary: id == matched,
-                        is_virtual: id == remote || id == matched,
-                    }))
+                    Ok(test_display(
+                        id,
+                        id == matched,
+                        id == remote || id == matched,
+                    ))
                 },
             )
             .unwrap()
@@ -940,5 +989,79 @@ mod tests {
             ["1", "3", "4"]
         );
         assert!(observer[2].is_virtual && observer[2].is_primary);
+    }
+
+    #[test]
+    fn unreadable_displays_are_warned_and_skipped() {
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let _subscriber = tracing::subscriber::set_default(DisplayWarnings(warnings.clone()));
+        let [unreadable, physical, matched, inactive, remote] = [1, 2, 3, 4, 5];
+        let inventory = session_inventory(
+            [unreadable, physical, matched, inactive, remote],
+            |_| false,
+            |id| {
+                let error = match id {
+                    id if id == unreadable => "display UUID unavailable",
+                    id if id == matched => "display mode unavailable",
+                    id if id == inactive => "display bounds unavailable",
+                    _ => return Ok(test_display(id, id == physical, id == remote)),
+                };
+                Err(CaptureError::Platform(error.into()))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            inventory,
+            [
+                test_display(physical, true, false),
+                test_display(remote, false, true)
+            ]
+        );
+        assert_eq!(
+            *warnings.lock().unwrap(),
+            [
+                (
+                    unreadable.to_string(),
+                    CaptureError::Platform("display UUID unavailable".into()).to_string()
+                ),
+                (
+                    matched.to_string(),
+                    CaptureError::Platform("display mode unavailable".into()).to_string()
+                ),
+                (
+                    inactive.to_string(),
+                    CaptureError::Platform("display bounds unavailable".into()).to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn inventory_requires_a_readable_display() {
+        let result = session_inventory(
+            [1, 2],
+            |_| false,
+            |id| Err(CaptureError::DisplayNotFound(id.to_string())),
+        );
+        assert!(matches!(result, Err(CaptureError::DisplayNotFound(id)) if id == "1"));
+
+        let result = session_inventory([1], |_| true, |_| panic!("workspace display was queried"));
+        assert!(
+            matches!(result, Err(CaptureError::Platform(error)) if error == "no usable displays")
+        );
+    }
+
+    #[test]
+    fn display_geometry_rejects_missing_bounds_or_mode_dimensions() {
+        let display = u32::MAX - 1;
+        let bounds = |width| CGRect::new(CGPoint::default(), CGSize::new(width, 1080.0));
+        let result = display_geometry(display, bounds(0.0), || panic!("bounds are unavailable"));
+        assert!(
+            matches!(result, Err(CaptureError::Platform(error)) if error == "display bounds unavailable")
+        );
+        let result = display_geometry(display, bounds(1920.0), || Ok((1920, 0)));
+        assert!(
+            matches!(result, Err(CaptureError::Platform(error)) if error == "display mode has no pixels")
+        );
     }
 }
