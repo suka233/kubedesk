@@ -1,9 +1,8 @@
 {
   "app": "desktop",
-  "source": "desktop-connect",
-  "template": "tools/media/templates/desktop.json",
-  "variants": [["zh", "light"]],
-  "formats": ["mp4"],
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["png"],
+  "still": "session.png",
   "website": {
     "slot": "platforms",
     "ratio": "16:10",

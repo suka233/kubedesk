@@ -16,6 +16,8 @@ import '../api/workspace.dart';
 import 'mock_annotation.dart';
 import 'mock_assistance.dart';
 import 'mock_collaboration.dart';
+import 'mock_demo.dart';
+import 'mock_demo_desktop.dart';
 import 'mock_desktop.dart';
 import 'mock_elevation.dart';
 import 'mock_files.dart';
@@ -101,8 +103,8 @@ class MockRemoteSession
        chat = MockChat(options: options) {
     files = MockFileTransfer(
       options: options,
-      local: localFileSystem ?? MockFileSystem.seeded(_flavorFor(options.platform)),
-      remote: MockFileSystem.seeded(_flavorFor(peerPlatform)),
+      local: localFileSystem ?? _fileSystemFor(options.platform),
+      remote: _fileSystemFor(peerPlatform),
       random: _random,
     );
     if (options.demoData == null) _clock.start();
@@ -122,6 +124,8 @@ class MockRemoteSession
             : 'com.apple.Terminal',
         virtualDisplay: options.workspaceVirtualDisplay,
         virtualDisplayFails: options.workspaceVirtualDisplayFails,
+        demoChinese: options.demoData?.chinese,
+        paintDemoWindow: options.demoData == null ? null : _paintDemoWindow,
       );
     }
     final defaults =
@@ -430,16 +434,33 @@ class MockRemoteSession
   @override
   late final MockFileTransfer files;
 
-  final List<RemoteDisplay> _displayList = [
-    const RemoteDisplay(
+  late final List<RemoteDisplay> _displayList = [
+    RemoteDisplay(
       id: 1,
-      name: 'Display 1',
+      name: _displayName(1),
       width: 1920,
       height: 1080,
       primary: true,
     ),
-    const RemoteDisplay(id: 2, name: 'Display 2', width: 1440, height: 900, x: 1920),
+    RemoteDisplay(id: 2, name: _displayName(2), width: 1440, height: 900, x: 1920),
   ];
+
+  /// The public demonstration names its displays in the selected language.
+  String _displayName(int number) =>
+      options.demoData?.chinese == true ? '显示器 $number' : 'Display $number';
+
+  MockFileSystem _fileSystemFor(DevicePlatform platform) => switch (options.demoData) {
+    final demo? => MockFileSystem.demo(
+      _flavorFor(platform),
+      chinese: demo.chinese,
+      now: options.now(),
+      user: switch (platform) {
+        DevicePlatform.windows || DevicePlatform.linux => MockDemo.leo.username,
+        _ => MockDemo.mia.username,
+      },
+    ),
+    null => MockFileSystem.seeded(_flavorFor(platform)),
+  };
 
   static MockFsFlavor _flavorFor(DevicePlatform p) => switch (p) {
     DevicePlatform.windows => MockFsFlavor.windows,
@@ -571,9 +592,12 @@ class MockRemoteSession
   }
 
   /// Switches the simulated viewer to an overlay direct path.
-  void simulateStatsOverlay() {
+  void simulateStatsOverlay() => simulateDirectRoute(DirectRoute.overlay);
+
+  /// Moves the simulated session to a direct path of the given [route].
+  void simulateDirectRoute(DirectRoute route) {
     _relay = null;
-    _directRoute = DirectRoute.overlay;
+    _directRoute = route;
     _setStats(_baseStats());
   }
 
@@ -722,7 +746,7 @@ class MockRemoteSession
     _displayList.add(
       RemoteDisplay(
         id: id,
-        name: 'Virtual Display',
+        name: options.demoData?.chinese == true ? '虚拟显示器' : 'Virtual Display',
         width: width,
         height: height,
         x: right.x + right.width,
@@ -1032,6 +1056,14 @@ class MockRemoteSession
   late final DesktopPainter _painter = DesktopPainter(
     deviceName: options.demoData == null ? null : peerName,
     fontFamily: options.demoData?.fontFamily,
+    demo: switch (options.demoData) {
+      final demo? => DemoDesktop(
+        chinese: demo.chinese,
+        platform: peerPlatform,
+        fontFamily: demo.fontFamily,
+      ),
+      null => null,
+    },
   );
   final Stopwatch _clock = Stopwatch();
   late final _startedAt = options.now();
@@ -1069,13 +1101,18 @@ class MockRemoteSession
   }
 
   /// Renders and publishes one frame right now (for tests and previews).
-  void debugRenderFrame() => _renderFrame();
+  void debugRenderFrame() {
+    _renderFrame();
+    for (final source in _displayFrames.values.toList()) {
+      source.render();
+    }
+  }
 
   void _renderFrame() {
     if (_closed || !_windowsDesktopReady) return;
     final target = _workspace?.currentTarget;
     if (_subscribed.isEmpty && target == null) return;
-    final image = target == null ? _renderDesktop() : MockWorkspace.render(target);
+    final image = target == null ? _renderDesktop() : _workspace!.renderTarget(target);
     _previous?.dispose();
     _previous = _latest;
     _latest = image;
@@ -1085,9 +1122,27 @@ class MockRemoteSession
 
   ui.Image _renderDesktop() => _renderScene(_display, _scene, _activeIndex);
 
+  void _paintDemoWindow(ui.Canvas canvas, ui.Size size, int appId) {
+    _scene
+      ..now = options.now()
+      ..t = _elapsed.inMilliseconds / 1000.0;
+    _painter.demo!.paintWindow(
+      canvas,
+      size,
+      switch (appId) {
+        1 => 1,
+        5 => 2,
+        6 => 3,
+        _ => 4,
+      },
+      _scene,
+    );
+  }
+
   ui.Image _renderScene(RemoteDisplay display, DesktopScene scene, int index) {
     scene
       ..size = ui.Size(display.width.toDouble(), display.height.toDouble())
+      ..matched = display.name == 'Window Match'
       ..displayIndex = index
       ..now = options.now()
       ..t = _elapsed.inMilliseconds / 1000.0;
@@ -1167,9 +1222,11 @@ class MockRemoteSession
         movedExternally: movedExternally,
       );
     }
-    final text = DesktopLayout(
-      ui.Size(_display.width.toDouble(), _display.height.toDouble()),
-    ).isTextArea(_cursorPos);
+    final displaySize = ui.Size(_display.width.toDouble(), _display.height.toDouble());
+    final text = options.demoData == null
+        ? DesktopLayout(displaySize).isTextArea(_cursorPos)
+        : _display.name != 'Window Match' &&
+              DemoLayout(displaySize, peerPlatform, _activeIndex).isTextArea(_cursorPos);
     return RemoteCursor(
       shape: text ? (_iBeam ??= MockCursorShapes.iBeam()) : (_arrow ??= MockCursorShapes.arrow()),
       hotspot: text ? _iBeamHotspot : _arrowHotspot,
@@ -1470,6 +1527,28 @@ class MockRemoteSession
       ..clear()
       ..addAll(_buttons.map((b) => b.name));
     _scene.lastEvent = '${button.name} ${down ? 'down' : 'up'}';
+    if (down && options.demoData != null) _demoPress(_scene.mouse);
+  }
+
+  /// A press on the fictional desktop moves the focus and selects a file.
+  void _demoPress(ui.Offset position) {
+    if (_display.name == 'Window Match' || _activeIndex != 0) return;
+    final layout = DemoLayout(
+      ui.Size(_display.width.toDouble(), _display.height.toDouble()),
+      peerPlatform,
+      _activeIndex,
+    );
+    final state = _scene.demo;
+    final focus = layout.filesSearch.contains(position)
+        ? DemoFocus.search
+        : layout.chatInput.contains(position)
+        ? DemoFocus.chat
+        : DemoFocus.none;
+    if (focus != state.focus) _scene.typed = '';
+    state.focus = focus;
+    for (var i = 0; i < mockDemoLaunchFiles.length; i++) {
+      if (layout.fileTile(i).contains(position)) state.selectedFile = i;
+    }
   }
 
   @override
@@ -1534,13 +1613,31 @@ class MockRemoteSession
       }
     } else if (usage == 0x28) {
       _terminal('\$ ${_scene.typed}');
-      _scene.typed = '';
-    } else if (character != null &&
-        character.isNotEmpty &&
-        character.codeUnitAt(0) >= 32 &&
-        character.codeUnitAt(0) != 127) {
-      _scene.typed += character;
+      if (options.demoData != null) {
+        if (_scene.demo.focus == DemoFocus.chat && _scene.typed.isNotEmpty) {
+          _scene.demo.sent.add(_scene.typed);
+        }
+        if (_scene.demo.focus != DemoFocus.search) _scene.typed = '';
+      } else {
+        _scene.typed = '';
+      }
+    } else if ((character ?? _demoCharacter(usage)) case final typed?
+        when typed.isNotEmpty && typed.codeUnitAt(0) >= 32 && typed.codeUnitAt(0) != 127) {
+      _scene.typed += typed;
     }
+  }
+
+  /// The letter, digit or space of a key press on a US layout. Only the public
+  /// demonstration uses it, so that keys without a character still type.
+  String? _demoCharacter(int usage) {
+    if (options.demoData == null) return null;
+    if (usage >= 0x04 && usage <= 0x1D) return String.fromCharCode(0x61 + usage - 0x04);
+    if (usage >= 0x1E && usage <= 0x26) return String.fromCharCode(0x31 + usage - 0x1E);
+    return switch (usage) {
+      0x27 => '0',
+      0x2C => ' ',
+      _ => null,
+    };
   }
 
   @override

@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'mock_demo_desktop.dart';
+
 /// Everything the fake desktop shows. The session mutates one instance and
 /// asks [DesktopPainter] to draw it.
 class DesktopScene {
@@ -27,6 +29,12 @@ class DesktopScene {
   /// Overlay text shown in the middle of the screen until [flashUntil].
   String? flash;
   double flashUntil = 0;
+
+  /// State of the public demonstration desktop that input can change.
+  final DemoDesktopState demo = DemoDesktopState();
+
+  /// Whether the display is a matched window, which has no desktop around it.
+  bool matched = false;
 }
 
 /// Window positions of the fake desktop, as fractions of the display size so
@@ -78,10 +86,13 @@ class DesktopLayout {
 
 /// Draws a [DesktopScene].
 class DesktopPainter {
-  DesktopPainter({this.deviceName, this.fontFamily});
+  DesktopPainter({this.deviceName, this.fontFamily, this.demo});
 
   final String? deviceName;
   final String? fontFamily;
+
+  /// Draws the fictional desktop of the public demonstration instead.
+  final DemoDesktop? demo;
   final Map<String, ui.Paragraph> _paragraphs = {};
 
   static const _white = ui.Color(0xFFFFFFFF);
@@ -135,6 +146,10 @@ class DesktopPainter {
 
   /// Paints the whole scene.
   void paint(ui.Canvas canvas, DesktopScene s) {
+    if (demo case final demo?) {
+      demo.paint(canvas, s);
+      return;
+    }
     final layout = DesktopLayout(s.size);
     final k = layout.scale;
     final w = s.size.width;

@@ -17,18 +17,60 @@ class MockWorkspace implements SessionWorkspace, WorkspaceZoom {
     required this._terminalIdentifier,
     required bool virtualDisplay,
     required this._virtualDisplayFails,
+    this.demoChinese,
+    this.paintDemoWindow,
   }) : capabilities = Set.unmodifiable(
          WorkspaceCapability.values.where(
            (capability) => capability != WorkspaceCapability.virtualDisplay || virtualDisplay,
          ),
        );
 
+  /// Set for the public demonstration: its applications and windows, in the
+  /// language selected.
+  final bool? demoChinese;
+
+  /// Draws the content of a demonstration window; the application is told by
+  /// its number in the catalog.
+  final void Function(ui.Canvas canvas, ui.Size size, int appId)? paintDemoWindow;
+
   static final _icon = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQ1cAAAAASUVORK5CYII=',
   );
-  static const _apps = {1: 'Notes', 2: 'Terminal', 3: 'Calculator', 4: 'Files'};
-  final Set<int> _running = {1, 2, 3};
-  final _windows = <int, WorkspaceWindow>{
+  late final Map<int, String> _apps = switch (demoChinese) {
+    true => const {1: '设计稿', 5: '表格', 6: '聊天', 7: '文件夹'},
+    false => const {1: 'Design', 5: 'Sheet', 6: 'Chat', 7: 'Files'},
+    null => const {1: 'Notes', 2: 'Terminal', 3: 'Calculator', 4: 'Files'},
+  };
+  late final Set<int> _running = demoChinese == null ? {1, 2, 3} : {1, 5, 6, 7};
+  late final _windows = demoChinese == null ? _defaultWindows() : _demoWindows();
+
+  Map<int, WorkspaceWindow> _demoWindows() {
+    final zh = demoChinese!;
+    return {
+      10: WorkspaceWindow(
+        id: 10,
+        appId: 1,
+        title: zh ? '秋季发布会' : 'Autumn launch',
+        minimized: false,
+      ),
+      11: WorkspaceWindow(id: 11, appId: 1, title: zh ? '品牌手册' : 'Brand guide', minimized: true),
+      12: WorkspaceWindow(
+        id: 12,
+        appId: 5,
+        title: zh ? '季度销售汇总' : 'Quarterly sales',
+        minimized: false,
+      ),
+      13: WorkspaceWindow(id: 13, appId: 6, title: zh ? '设计部' : 'Design team', minimized: false),
+      14: WorkspaceWindow(
+        id: 14,
+        appId: 7,
+        title: zh ? '发布会素材' : 'Launch assets',
+        minimized: false,
+      ),
+    };
+  }
+
+  Map<int, WorkspaceWindow> _defaultWindows() => <int, WorkspaceWindow>{
     10: const WorkspaceWindow(
       id: 10,
       appId: 1,
@@ -54,6 +96,7 @@ class MockWorkspace implements SessionWorkspace, WorkspaceZoom {
       minimized: false,
     ),
   };
+
   final bool Function() _inputAllowed;
   final bool _clipboardAllowed;
   final void Function() _targetChanged;
@@ -63,7 +106,7 @@ class MockWorkspace implements SessionWorkspace, WorkspaceZoom {
   final _changes = StreamController<WorkspaceTarget?>.broadcast();
   WorkspaceScreen? _screen;
   WorkspaceTarget? _target;
-  int _nextWindow = 14;
+  late int _nextWindow = demoChinese == null ? 14 : 20;
   int _nextInput = 1 << 40;
   bool _closed = false;
   Uint8List? hostClipboardPng;
@@ -301,7 +344,7 @@ class MockWorkspace implements SessionWorkspace, WorkspaceZoom {
     if (toHostClipboard && !_clipboardAllowed) return _denied;
     final target = _target;
     if (target == null) return _noWindow;
-    final image = render(target);
+    final image = renderTarget(target);
     try {
       final data = await image.toByteData(format: ui.ImageByteFormat.png);
       if (_closed || data == null) return _unavailable;
@@ -317,6 +360,23 @@ class MockWorkspace implements SessionWorkspace, WorkspaceZoom {
     } finally {
       image.dispose();
     }
+  }
+
+  /// Draws the picture of a target: the demonstration window, or the plain
+  /// placeholder.
+  ui.Image renderTarget(WorkspaceTarget target) {
+    final paint = paintDemoWindow;
+    if (paint == null) return render(target);
+    final recorder = ui.PictureRecorder();
+    paint(
+      ui.Canvas(recorder),
+      ui.Size(target.width.toDouble(), target.height.toDouble()),
+      target.window.appId,
+    );
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(target.width, target.height);
+    picture.dispose();
+    return image;
   }
 
   static ui.Image render(WorkspaceTarget target) {

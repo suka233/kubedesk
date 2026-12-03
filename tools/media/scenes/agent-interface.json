@@ -1,0 +1,13 @@
+{
+  "app": "desktop",
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["mp4", "webm", "png"],
+  "website": {
+    "slot": "agent-interface",
+    "ratio": "4:3",
+    "width": 1280,
+    "height": 960,
+    "fit": "pad",
+    "pad_color": "#f3f4f7"
+  }
+}

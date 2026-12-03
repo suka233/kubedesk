@@ -155,7 +155,7 @@ mixin MockAccountService on KubeDeskClient implements AccountService {
           name: demo.deviceName(device),
           platform: device.platform,
           online: device.online,
-          lastSeenAt: device.online ? null : MockDemo.epoch.subtract(const Duration(days: 2)),
+          lastSeenAt: device.online ? null : MockDemo.wallEpoch.subtract(const Duration(days: 2)),
         ),
     ],
     null => _seedDevices(),

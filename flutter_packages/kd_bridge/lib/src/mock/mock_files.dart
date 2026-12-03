@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import '../api/errors.dart';
 import '../api/files.dart';
 import '../api/models.dart';
+import 'mock_demo.dart';
 import 'mock_options.dart';
 
 class _Node {
@@ -43,7 +44,68 @@ enum MockFsFlavor { mac, linux, windows }
 
 /// In-memory file system with POSIX or Windows path syntax.
 class MockFileSystem {
-  MockFileSystem({required this.flavor}) : _root = _Node('', isDir: true);
+  MockFileSystem({required this.flavor, this._homeDirectory}) : _root = _Node('', isDir: true);
+
+  /// A file system for the public demonstration: the folders of a fictional
+  /// working day, named in the selected language and dated from [now].
+  factory MockFileSystem.demo(
+    MockFsFlavor flavor, {
+    required bool chinese,
+    required DateTime now,
+    required String user,
+  }) {
+    final home = switch (flavor) {
+      MockFsFlavor.mac => '/Users/$user',
+      MockFsFlavor.linux => '/home/$user',
+      MockFsFlavor.windows => 'C:\\Users\\$user',
+    };
+    final fs = MockFileSystem(flavor: flavor, homeDirectory: home).._createdAt = now;
+    String t(String zh, String en) => chinese ? zh : en;
+    void file(String rel, int size, double daysAgo) => fs.addFile(
+      _relJoin(fs, home, rel),
+      size: size,
+      modified: now.subtract(Duration(minutes: (daysAgo * 24 * 60).round())),
+    );
+    final launch = t('图片/发布会素材', 'Pictures/Launch assets');
+    for (final (i, item) in mockDemoLaunchFiles.indexed) {
+      final name = chinese ? item.zh : item.en;
+      switch (item.kind) {
+        case MockDemoFileKind.image:
+          file('$launch/$name.png', item.bytes, 0.3 + i * 0.4);
+        case MockDemoFileKind.folder:
+          for (var n = 1; n <= 3; n++) {
+            file('$launch/$name/${t('照片', 'Photo')} 0$n.jpg', 4118320 + n * 91200, 1.5);
+          }
+        case MockDemoFileKind.document:
+          file('$launch/$name.pdf', item.bytes, 2 + i * 0.3);
+        case MockDemoFileKind.sheet:
+          file('$launch/$name.xlsx', item.bytes, 1.2);
+      }
+    }
+    file('${t('文档', 'Documents')}/${t('会议纪要 11月', 'Meeting notes November')}.md', 8421, 1.1);
+    file(
+      '${t('文档', 'Documents')}/${t('合同', 'Contracts')}/${t('供应商协议', 'Supplier agreement')}.pdf',
+      886231,
+      22,
+    );
+    file('${t('文档', 'Documents')}/${t('预算 2027', 'Budget 2027')}.csv', 52340, 5.4);
+    if (user == MockDemo.mia.username) {
+      // What the designer has at hand on her own computer, to send over.
+      file('${t('下载', 'Downloads')}/${t('字体包', 'Font pack')}.zip', 28450117, 4);
+      file('${t('下载', 'Downloads')}/${t('发票 11月', 'Invoice November')}.pdf', 204412, 3);
+      file('${t('发布会彩排', 'Launch rehearsal')}.mov', 86420913, 0.2);
+      file('${t('主视觉 v4', 'Key visual v4')}.png', 2931204, 0.1);
+    } else {
+      file('${t('桌面', 'Desktop')}/${t('发布会流程', 'Run of show')}.docx', 235880, 0.6);
+      file('${t('桌面', 'Desktop')}/${t('待办', 'To do')}.txt', 912, 0.1);
+    }
+    return fs;
+  }
+
+  final String? _homeDirectory;
+
+  /// Time stamped on folders made without one; the real clock when null.
+  DateTime? _createdAt;
 
   /// A file system filled with a believable home directory.
   factory MockFileSystem.seeded(MockFsFlavor flavor) {
@@ -58,11 +120,13 @@ class MockFileSystem {
   bool get windowsStyle => flavor == MockFsFlavor.windows;
   String get separator => windowsStyle ? r'\' : '/';
 
-  String get home => switch (flavor) {
-    MockFsFlavor.mac => '/home/demo',
-    MockFsFlavor.linux => '/home/demo',
-    MockFsFlavor.windows => r'C:\Users\demo',
-  };
+  String get home =>
+      _homeDirectory ??
+      switch (flavor) {
+        MockFsFlavor.mac => '/home/demo',
+        MockFsFlavor.linux => '/home/demo',
+        MockFsFlavor.windows => r'C:\Users\demo',
+      };
 
   /// Splits [path] into components; the root has none.
   List<String> parts(String path) {
@@ -137,7 +201,7 @@ class MockFileSystem {
   _Node _ensureDir(List<String> parts) {
     var node = _root;
     for (final p in parts) {
-      node = node.children!.putIfAbsent(p, () => _Node(p, isDir: true));
+      node = node.children!.putIfAbsent(p, () => _Node(p, isDir: true, modified: _createdAt));
     }
     return node;
   }
@@ -149,7 +213,7 @@ class MockFileSystem {
     final parent = _node(p.sublist(0, p.length - 1));
     if (parent == null || !parent.isDir) throw KdError(KdErrorCode.notFound, path);
     if (parent.children!.containsKey(p.last)) throw const KdError(KdErrorCode.exists);
-    parent.children![p.last] = _Node(p.last, isDir: true);
+    parent.children![p.last] = _Node(p.last, isDir: true, modified: _createdAt);
   }
 
   /// Creates directories along [path] as needed.
@@ -673,7 +737,7 @@ class MockFileTransfer implements FileTransfer {
     final rel = [...item.rel];
     if (item.renamedTo != null) rel[rel.length - 1] = item.renamedTo!;
     final path = j.dst.format([...j.dst.parts(j.destDir), ...rel]);
-    j.dst.addFile(path, size: item.size, modified: DateTime.now());
+    j.dst.addFile(path, size: item.size, modified: options.now());
   }
 
   /// Stops timers and closes the job stream.

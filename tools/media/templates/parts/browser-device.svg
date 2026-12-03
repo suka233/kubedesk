@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1488" height="1054" viewBox="0 0 1488 1054">
+  <defs>
+    <filter id="far" filterUnits="userSpaceOnUse" x="-100" y="-100" width="1688" height="1254"><feGaussianBlur stdDeviation="26"/></filter>
+    <filter id="near" filterUnits="userSpaceOnUse" x="-100" y="-100" width="1688" height="1254"><feGaussianBlur stdDeviation="6"/></filter>
+    <linearGradient id="strip" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e3e7f0"/><stop offset="1" stop-color="#d9dee9"/>
+    </linearGradient>
+    <clipPath id="winClip"><path d="M94 40H1394A14 14 0 0 1 1408 54V940A14 14 0 0 1 1394 954H94A14 14 0 0 1 80 940V54A14 14 0 0 1 94 40Z"/></clipPath>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="1488" height="1054">
+      <rect width="1488" height="1054" fill="#fff"/>
+      <path d="M80 124H1408V940A14 14 0 0 1 1394 954H94A14 14 0 0 1 80 940V124Z" fill="#000"/>
+    </mask>
+  </defs>
+  <g mask="url(#cut)">
+    
+    <g opacity="0.28" filter="url(#far)" transform="translate(0 22)" fill="#1c2a55"><path d="M94 40H1394A14 14 0 0 1 1408 54V940A14 14 0 0 1 1394 954H94A14 14 0 0 1 80 940V54A14 14 0 0 1 94 40Z"/></g>
+    <g opacity="0.3" filter="url(#near)" transform="translate(0 5)" fill="#1c2a55"><path d="M94 40H1394A14 14 0 0 1 1408 54V940A14 14 0 0 1 1394 954H94A14 14 0 0 1 80 940V54A14 14 0 0 1 94 40Z"/></g>
+    <g clip-path="url(#winClip)">
+      <rect x="80" y="40" width="1328" height="914" fill="#f6f7fb"/>
+      <rect x="80" y="40" width="1328" height="38" fill="url(#strip)"/>
+      <circle cx="104" cy="59" r="6" fill="#b4bbca"/>
+      <circle cx="126" cy="59" r="6" fill="#b4bbca"/>
+      <circle cx="148" cy="59" r="6" fill="#b4bbca"/>
+      <path d="M186 48H402A10 10 0 0 1 412 58V79H176V58A10 10 0 0 1 186 48Z" fill="#f6f7fb"/>
+      <circle cx="198" cy="63" r="6" fill="#aab3c6"/>
+      <rect x="216" y="60" width="96" height="6" rx="3" fill="#cfd5e1"/>
+      <path d="M386 59l8 8m0 -8l-8 8" stroke="#a3acbf" stroke-width="1.8" stroke-linecap="round"/>
+      <path d="M434 63h12m-6 -6v12" stroke="#9aa3b7" stroke-width="1.8" stroke-linecap="round"/>
+      <path d="M3 -7L-5 0L3 7" transform="translate(114 101)" fill="none" stroke="#8a93a7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M-3 -7L5 0L-3 7" transform="translate(150 101)" fill="none" stroke="#8a93a7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M7 -2A8 8 0 1 0 8 3M7 -8V-2H1" transform="translate(188 101)" fill="none" stroke="#8a93a7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="230" y="86" width="1058" height="30" rx="15" fill="#ffffff" stroke="#d5dae6"/>
+      <rect x="248" y="99" width="10" height="8" rx="2" fill="#aab3c6"/>
+      <path d="M250 99v-3a3 3 0 0 1 6 0v3" fill="none" stroke="#aab3c6" stroke-width="1.8"/>
+      <circle cx="1366" cy="101" r="11" fill="#c3cad8"/>
+      <circle cx="1324" cy="95" r="2" fill="#8a93a7"/>
+      <circle cx="1324" cy="101" r="2" fill="#8a93a7"/>
+      <circle cx="1324" cy="107" r="2" fill="#8a93a7"/>
+      <rect x="80" y="123" width="1328" height="1" fill="#cfd5e2"/>
+    </g>
+    <path d="M94 40H1394A14 14 0 0 1 1408 54V940A14 14 0 0 1 1394 954H94A14 14 0 0 1 80 940V54A14 14 0 0 1 94 40Z" fill="none" stroke="#1c2a55" stroke-opacity="0.16" stroke-width="1"/>
+  </g>
+</svg>

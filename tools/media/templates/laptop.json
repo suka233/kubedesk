@@ -1,0 +1,9 @@
+{
+  "image": "laptop.svg",
+  "screen": {
+    "x": 160,
+    "y": 75,
+    "width": 1280,
+    "height": 800
+  }
+}

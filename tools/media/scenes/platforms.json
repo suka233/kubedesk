@@ -1,0 +1,15 @@
+{
+  "command": ["node", "tools/media/scenes/platforms.mjs"],
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["png"],
+  "still": "platforms.png",
+  "website": {
+    "slot": "platforms",
+    "ratio": "16:10",
+    "width": 1600,
+    "height": 1000,
+    "fit": "pad",
+    "pad_color": "#e8ecf6"
+  },
+  "readme": ["png"]
+}

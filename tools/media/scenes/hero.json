@@ -1,0 +1,14 @@
+{
+  "app": "desktop",
+  "template": "tools/media/templates/laptop-hero.json",
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["mp4", "webm", "png"],
+  "website": {
+    "slot": "hero",
+    "ratio": "16:9",
+    "width": 1920,
+    "height": 1080,
+    "fit": "pad",
+    "pad_color": "#e9edf7"
+  }
+}

@@ -164,7 +164,15 @@ class MockKubeDeskClient extends KubeDeskClient
             options.platform == DevicePlatform.macos || options.platform == DevicePlatform.android,
       ) {
     if (options.autoApproveGuests) guestApproval = (_) async => true;
-    _localFs = MockFileSystem.seeded(_flavor(options.platform));
+    _localFs = switch (options.demoData) {
+      final demo? => MockFileSystem.demo(
+        _flavor(options.platform),
+        chinese: demo.chinese,
+        now: options.now(),
+        user: MockDemo.mia.username,
+      ),
+      null => MockFileSystem.seeded(_flavor(options.platform)),
+    };
     _otp = options.demoData == null ? _newOtp(_settings.otpLength) : MockDemo.oneTimePassword;
     final now = options.now();
     _recents = [
@@ -987,6 +995,7 @@ class MockKubeDeskClient extends KubeDeskClient
   /// Simulates the arrival of a controller and applies the local approval setting.
   MockIncomingRequest simulateIncomingRequest({
     String? controllerName,
+    String? controllerId,
     Set<Permission>? requested,
     String? password,
     bool requireApproval = false,
@@ -1001,7 +1010,9 @@ class MockKubeDeskClient extends KubeDeskClient
     final request = MockIncomingRequest._(
       this,
       controllerName: controllerName ?? demo?.personName(demoPerson) ?? 'Remote Laptop',
-      controllerId: demo == null ? 'laptop-${(0x7f3a + n).toRadixString(16)}' : demoController.id,
+      controllerId:
+          controllerId ??
+          (demo == null ? 'laptop-${(0x7f3a + n).toRadixString(16)}' : demoController.id),
       fingerprint: '5be1 02a7 d94c 18f3 6a0e c7b2 93d5 e841',
       sas: '7B-3${n % 10}-E0',
       firstContact: firstContact && hostSecurity.fraudWarnings,
@@ -1436,6 +1447,17 @@ class MockKubeDeskClient extends KubeDeskClient
     _savedPasswords.remove(_savedPasswordKey(peerId));
   }
 
+  Completer<void>? _approvalGate;
+
+  /// Makes the next connection that needs the other side's approval wait until
+  /// [grantApproval], so that a recording can show the other side answering.
+  void holdNextApproval() => _approvalGate = Completer<void>();
+
+  /// Lets the connection held by [holdNextApproval] go on.
+  void grantApproval() {
+    if (_approvalGate case final gate? when !gate.isCompleted) gate.complete();
+  }
+
   @override
   Future<RemoteSession> connect(ConnectRequest request, {String viewerName = 'You'}) async {
     final id = request.peerId.trim();
@@ -1502,9 +1524,14 @@ class MockKubeDeskClient extends KubeDeskClient
         await mockWait(step * 6);
         throw const KdError(KdErrorCode.timeout, 'no answer');
       }
-      await mockWait(
-        key == 'slow' && step != Duration.zero ? const Duration(seconds: 8) : step * 2,
-      );
+      if (_approvalGate case final gate? when !gate.isCompleted) {
+        await gate.future;
+        _approvalGate = null;
+      } else {
+        await mockWait(
+          key == 'slow' && step != Duration.zero ? const Duration(seconds: 8) : step * 2,
+        );
+      }
       if (key == 'reject') throw const KdError(KdErrorCode.rejected, 'declined by the remote user');
     }
 

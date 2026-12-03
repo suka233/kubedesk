@@ -105,7 +105,14 @@ class MockOptions {
     DevicePlatform platform = DevicePlatform.macos,
     Duration Function()? elapsed,
     String? fontFamily,
+    Duration stepDelay = const Duration(milliseconds: 160),
+    bool holdTransfers = false,
+    bool remoteVirtualDisplays = false,
+    bool multiDisplay = true,
   }) : this(
+         holdTransfers: holdTransfers,
+         remoteVirtualDisplays: remoteVirtualDisplays,
+         multiDisplay: multiDisplay,
          demoData: MockDemo(chinese: chinese, elapsed: elapsed, fontFamily: fontFamily),
          initialSettings: AppSettings(
            serverAddress: 'https://${MockDemo.serverHost}',
@@ -114,7 +121,7 @@ class MockOptions {
          ),
          initialAccount: MockDemo.mia.username,
          platform: platform,
-         stepDelay: const Duration(milliseconds: 160),
+         stepDelay: stepDelay,
          animate: false,
        );
 
@@ -123,7 +130,7 @@ class MockOptions {
 
   /// Current mock wall time.
   DateTime now() => switch (demoData) {
-    final demo? => MockDemo.epoch.add(demo.elapsed?.call() ?? Duration.zero),
+    final demo? => MockDemo.wallEpoch.add(demo.elapsed?.call() ?? Duration.zero),
     null => DateTime.now(),
   };
 

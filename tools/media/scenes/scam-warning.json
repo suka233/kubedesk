@@ -1,13 +1,14 @@
 {
   "app": "desktop",
-  "variants": [["zh", "light"], ["en", "dark"]],
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["mp4", "webm", "png", "gif"],
   "website": {
     "slot": "scam-warning",
     "ratio": "4:3",
     "width": 1280,
     "height": 960,
     "fit": "pad",
-    "pad_color": "#20242c"
+    "pad_color": "#f3f4f7"
   },
   "readme": ["gif"]
 }

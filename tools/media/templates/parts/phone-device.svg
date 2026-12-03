@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="584" height="1034" viewBox="0 0 584 1034">
+  <defs>
+    <filter id="far" filterUnits="userSpaceOnUse" x="-100" y="-100" width="784" height="1234"><feGaussianBlur stdDeviation="26"/></filter>
+    <filter id="near" filterUnits="userSpaceOnUse" x="-100" y="-100" width="784" height="1234"><feGaussianBlur stdDeviation="6"/></filter>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d9dde6"/><stop offset="0.5" stop-color="#aeb5c3"/><stop offset="1" stop-color="#8e96a8"/>
+    </linearGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c2029"/><stop offset="1" stop-color="#0d1015"/>
+    </linearGradient>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="584" height="1034">
+      <rect width="584" height="1034" fill="#fff"/>
+      <path d="M134 58H450A40 40 0 0 1 490 98V876A40 40 0 0 1 450 916H134A40 40 0 0 1 94 876V98A40 40 0 0 1 134 58Z" fill="#000"/>
+    </mask>
+  </defs>
+  <g mask="url(#cut)">
+    
+    <g opacity="0.3" filter="url(#far)" transform="translate(0 24)" fill="#1c2a55"><path d="M134 40H450A54 54 0 0 1 504 94V880A54 54 0 0 1 450 934H134A54 54 0 0 1 80 880V94A54 54 0 0 1 134 40Z"/></g>
+    <g opacity="0.3" filter="url(#near)" transform="translate(0 6)" fill="#1c2a55"><path d="M134 40H450A54 54 0 0 1 504 94V880A54 54 0 0 1 450 934H134A54 54 0 0 1 80 880V94A54 54 0 0 1 134 40Z"/></g>
+    <rect x="78" y="230" width="3" height="54" rx="1.5" fill="#a4abbb"/>
+    <rect x="78" y="298" width="3" height="54" rx="1.5" fill="#a4abbb"/>
+    <rect x="503" y="266" width="3" height="88" rx="1.5" fill="#a4abbb"/>
+    <path d="M134 40H450A54 54 0 0 1 504 94V880A54 54 0 0 1 450 934H134A54 54 0 0 1 80 880V94A54 54 0 0 1 134 40Z" fill="url(#rim)"/>
+    <path d="M134 43H450A51 51 0 0 1 501 94V880A51 51 0 0 1 450 931H134A51 51 0 0 1 83 880V94A51 51 0 0 1 134 43Z" fill="url(#bezel)"/>
+    <path d="M134 40H450A54 54 0 0 1 504 94V880A54 54 0 0 1 450 934H134A54 54 0 0 1 80 880V94A54 54 0 0 1 134 40Z" fill="none" stroke="#fff" stroke-opacity="0.35" stroke-width="1"/>
+    <path d="M134 58H450A40 40 0 0 1 490 98V876A40 40 0 0 1 450 916H134A40 40 0 0 1 94 876V98A40 40 0 0 1 134 58Z" fill="none" stroke="#050607" stroke-width="3"/>
+    <circle cx="292" cy="50.5" r="4.4" fill="#07080b"/>
+    <circle cx="292" cy="50.5" r="2" fill="#1f2a44"/>
+  </g>
+</svg>

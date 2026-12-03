@@ -1,0 +1,15 @@
+{
+  "app": "desktop",
+  "template": "tools/media/templates/laptop-hero.json",
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["gif", "png"],
+  "website": {
+    "slot": "hero-short",
+    "ratio": "16:9",
+    "width": 1920,
+    "height": 1080,
+    "fit": "pad",
+    "pad_color": "#e9edf7"
+  },
+  "readme": ["gif"]
+}

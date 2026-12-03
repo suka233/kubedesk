@@ -83,12 +83,19 @@ class MediaRecorder {
   final bool dark;
   final Directory _output;
   final _boundary = GlobalKey();
-  final _overlay = ValueNotifier<_PointerFrame>((position: null, click: null, wave: 1));
+  final _overlay = ValueNotifier<_PointerFrame>((
+    position: null,
+    click: null,
+    wave: 1,
+    fingers: [],
+    arrow: true,
+  ));
 
   MockKubeDeskClient? _client;
   TestGesture? _mouse;
   Offset? _position;
   Offset? _click;
+  List<Offset> _fingers = const [];
   Duration _clickedAt = Duration.zero;
   Duration _elapsed = Duration.zero;
   Duration _scriptTime = Duration.zero;
@@ -114,6 +121,8 @@ class MediaRecorder {
       ..devicePixelRatio = spec.pixelRatio
       ..physicalSize = spec.size * spec.pixelRatio;
     addTearDown(tester.view.reset);
+    // The test binding draws every shadow as a hard solid shape; the real app blurs them.
+    debugDisableShadows = false;
     final data = ByteData.sublistView(File(fontPath).readAsBytesSync());
     await tester.runAsync(() async {
       for (final family in [_fontFamily, 'Menlo']) {
@@ -127,15 +136,19 @@ class MediaRecorder {
     _output.createSync(recursive: true);
   }
 
+  /// Options of a demo client of this recording's language and clock.
+  MockOptions demoOptions(DevicePlatform platform, {Duration? stepDelay}) => MockOptions.demo(
+    platform: platform,
+    chinese: locale.languageCode == 'zh',
+    dark: dark,
+    elapsed: () => elapsed,
+    fontFamily: _fontFamily,
+    stepDelay: stepDelay ?? const Duration(milliseconds: 160),
+  );
+
   /// Seeds and starts the public demo client before the recording begins.
-  Future<MockKubeDeskClient> startClient(DevicePlatform platform) async {
-    final options = MockOptions.demo(
-      platform: platform,
-      chinese: locale.languageCode == 'zh',
-      dark: dark,
-      elapsed: () => elapsed,
-      fontFamily: _fontFamily,
-    );
+  Future<MockKubeDeskClient> startClient(DevicePlatform platform, {Duration? stepDelay}) async {
+    final options = demoOptions(platform, stepDelay: stepDelay);
     final client = _client = MockKubeDeskClient(options: options);
     KubeDeskClient.instance = client;
     final starting = client.start(dataDir: '.');
@@ -151,6 +164,7 @@ class MediaRecorder {
     required LocalizationsDelegate<dynamic> localizations,
     required List<Locale> supportedLocales,
     GlobalKey<NavigatorState>? navigatorKey,
+    Widget? overlay,
   }) async {
     await tester.pumpWidget(
       RepaintBoundary(
@@ -173,6 +187,25 @@ class MediaRecorder {
               theme: _captureTheme(theme),
               home: child,
             ),
+            // Above the dialogs and menus of the app: another screen on screen.
+            // It takes no pointer events; its buttons are pressed by calling them.
+            if (overlay != null)
+              IgnorePointer(
+                child: MaterialApp(
+                  debugShowCheckedModeBanner: false,
+                  locale: locale,
+                  supportedLocales: supportedLocales,
+                  localizationsDelegates: [
+                    localizations,
+                    GlobalMaterialLocalizations.delegate,
+                    GlobalWidgetsLocalizations.delegate,
+                    GlobalCupertinoLocalizations.delegate,
+                  ],
+                  theme: _captureTheme(theme),
+                  color: Colors.transparent,
+                  home: Material(type: MaterialType.transparency, child: overlay),
+                ),
+              ),
             IgnorePointer(
               child: CustomPaint(painter: _PointerPainter(_overlay, touch: spec.touch)),
             ),
@@ -209,8 +242,18 @@ class MediaRecorder {
         textStyle: useFont(theme.popupMenuTheme.textStyle),
       ),
       tooltipTheme: theme.tooltipTheme.copyWith(textStyle: useFont(theme.tooltipTheme.textStyle)),
+      snackBarTheme: theme.snackBarTheme.copyWith(
+        contentTextStyle: useFont(
+          theme.snackBarTheme.contentTextStyle ?? theme.textTheme.bodyMedium,
+        ),
+      ),
     );
   }
+
+  /// Runs [update] once per frame with the progress of [duration], for
+  /// content the script animates itself.
+  Future<void> animate(Duration duration, void Function(double progress) update) =>
+      _advance(duration, (t) async => update(t));
 
   /// Records a period with no scripted user input; app timers keep running.
   Future<void> wait(Duration duration) => _advance(duration);
@@ -230,13 +273,100 @@ class MediaRecorder {
   }
 
   /// Moves the indicator smoothly to the center of a widget.
-  Future<void> moveTo(
-    Finder target, {
-    Duration duration = const Duration(milliseconds: 480),
-  }) async {
-    final end = tester.getCenter(target);
+  Future<void> moveTo(Finder target, {Duration? duration}) =>
+      moveToPoint(tester.getCenter(target), duration: duration);
+
+  /// Moves the pointer along a gentle arc with acceleration and braking. The
+  /// time grows with the distance unless [duration] is given.
+  Future<void> moveToPoint(Offset end, {Duration? duration, double bend = 0.07}) async {
     final start = _position ?? end;
-    await _advance(duration, (t) => place(Offset.lerp(start, end, Curves.easeInOut.transform(t))!));
+    final delta = end - start;
+    final distance = delta.distance;
+    duration ??= Duration(milliseconds: (330 + distance * 0.8).round().clamp(420, 1100));
+    final normal = distance == 0 ? Offset.zero : Offset(-delta.dy, delta.dx) / distance;
+    final control = Offset.lerp(start, end, 0.5)! + normal * distance * bend;
+    await _advance(duration, (t) {
+      final e = Curves.easeInOutCubic.transform(t);
+      final a = Offset.lerp(start, control, e)!;
+      final b = Offset.lerp(control, end, e)!;
+      return place(Offset.lerp(a, b, e)!);
+    });
+  }
+
+  /// Moves to a widget, rests a moment so that the viewer sees the target,
+  /// then clicks.
+  Future<void> clickOn(
+    Finder target, {
+    Duration? travel,
+    Duration settle = const Duration(milliseconds: 260),
+  }) async {
+    await moveTo(target, duration: travel);
+    await wait(settle);
+    await click();
+  }
+
+  /// Like [clickOn] for a point on the screen.
+  Future<void> clickAtPoint(
+    Offset point, {
+    Duration? travel,
+    Duration settle = const Duration(milliseconds: 260),
+  }) async {
+    await moveToPoint(point, duration: travel);
+    await wait(settle);
+    await click();
+  }
+
+  /// Drags one finger from [from] to [to] and lifts it.
+  Future<void> swipe(
+    Offset from,
+    Offset to, {
+    Duration duration = const Duration(milliseconds: 520),
+    Curve curve = Curves.easeInOut,
+  }) async {
+    final finger = await tester.startGesture(from);
+    _fingers = [from];
+    await _advance(duration, (t) async {
+      final at = Offset.lerp(from, to, curve.transform(t))!;
+      _fingers = [at];
+      await finger.moveTo(at);
+    });
+    await finger.up();
+    _fingers = const [];
+  }
+
+  /// Drags two fingers together by [delta], starting [spread] apart, or
+  /// spreads them from [spread] to [endSpread] for a pinch.
+  Future<void> twoFingers(
+    Offset center, {
+    Offset delta = Offset.zero,
+    double spread = 120,
+    double? endSpread,
+    Duration duration = const Duration(milliseconds: 700),
+  }) async {
+    final a = await tester.startGesture(center - Offset(spread / 2, 0), pointer: 21);
+    final b = await tester.startGesture(center + Offset(spread / 2, 0), pointer: 22);
+    await _advance(duration, (t) async {
+      final e = Curves.easeInOut.transform(t);
+      final gap = spread + ((endSpread ?? spread) - spread) * e;
+      final middle = center + delta * e;
+      final left = middle - Offset(gap / 2, 0);
+      final right = middle + Offset(gap / 2, 0);
+      _fingers = [left, right];
+      await a.moveTo(left);
+      await b.moveTo(right);
+    });
+    await a.up();
+    await b.up();
+    _fingers = const [];
+  }
+
+  /// Presses and holds one finger at [at] for [duration].
+  Future<void> hold(Offset at, Duration duration) async {
+    final finger = await tester.startGesture(at);
+    _fingers = [at];
+    await _advance(duration);
+    await finger.up();
+    _fingers = const [];
   }
 
   /// Sends a mouse click or touch tap and starts the visible click ripple.
@@ -269,6 +399,24 @@ class MediaRecorder {
     }
   }
 
+  /// Types on the keyboard of the controller, one key press per character,
+  /// which the open session sends to the other computer. Use letters, digits
+  /// and spaces.
+  Future<void> typeKeys(
+    String text, {
+    Duration interval = const Duration(milliseconds: 90),
+  }) async {
+    for (final character in text.characters) {
+      final key = character == ' '
+          ? LogicalKeyboardKey.space
+          : LogicalKeyboardKey.findKeyByKeyId(character.toLowerCase().codeUnitAt(0));
+      if (key == null) throw ArgumentError('No key for "$character".');
+      await tester.sendKeyDownEvent(key, character: character);
+      await tester.sendKeyUpEvent(key);
+      await wait(interval);
+    }
+  }
+
   Future<void> _advance(Duration duration, [Future<void> Function(double)? sample]) async {
     final start = _scriptTime;
     final end = start + duration;
@@ -293,10 +441,37 @@ class MediaRecorder {
     if (sample != null) await sample(1);
   }
 
+  /// Whether the pointer is over a remote picture of the app with nothing
+  /// above it. The app draws the remote cursor there, as it does for a user.
+  bool _overRemotePicture(Offset at) {
+    final views = find
+        .byElementPredicate((e) => e.widget.runtimeType.toString() == 'RemoteVideoView')
+        .evaluate()
+        .map((e) => e.renderObject)
+        .whereType<RenderObject>()
+        .toSet();
+    if (views.isEmpty) return false;
+    for (final entry in tester.hitTestOnBinding(at).path) {
+      final target = entry.target;
+      if (target is! RenderObject) continue;
+      for (RenderObject? node = target; node != null; node = node.parent) {
+        if (views.contains(node)) return true;
+      }
+    }
+    return false;
+  }
+
   Future<void> _capture() async {
     beforeFrame?.call();
     final wave = (_elapsed - _clickedAt).inMicroseconds / _waveDuration.inMicroseconds;
-    _overlay.value = (position: _position, click: _click, wave: wave);
+    _overlay.value = (
+      position: _position,
+      click: _click,
+      wave: wave,
+      fingers: _fingers,
+      // The remote cursor the app draws over the remote picture stands for the pointer.
+      arrow: spec.touch || _position == null || !_overRemotePicture(_position!),
+    );
     await tester.pump();
     final boundary = _boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary;
     final path = '${_output.path}/frame-${_frame.toString().padLeft(6, '0')}.png';
@@ -321,6 +496,8 @@ class MediaRecorder {
   }
 
   Future<void> _dispose() async {
+    // The test framework checks that its own default is back before the test ends.
+    debugDisableShadows = true;
     await _mouse?.removePointer();
     await tester.pumpWidget(const SizedBox.shrink());
     _overlay.dispose();
@@ -328,7 +505,13 @@ class MediaRecorder {
   }
 }
 
-typedef _PointerFrame = ({Offset? position, Offset? click, double wave});
+typedef _PointerFrame = ({
+  Offset? position,
+  Offset? click,
+  double wave,
+  List<Offset> fingers,
+  bool arrow,
+});
 
 class _PointerPainter extends CustomPainter {
   _PointerPainter(this.frame, {required this.touch}) : super(repaint: frame);
@@ -338,7 +521,7 @@ class _PointerPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final (:position, :click, :wave) = frame.value;
+    final (:position, :click, :wave, :fingers, :arrow) = frame.value;
     if (click != null && wave < 1) {
       canvas.drawCircle(
         click,
@@ -349,20 +532,28 @@ class _PointerPainter extends CustomPainter {
           ..color = const Color(0xFF547BFF).withValues(alpha: 1 - wave),
       );
     }
-    if (position == null || (touch && position == click && wave >= 1)) return;
     if (touch) {
-      canvas.drawCircle(position, 10, Paint()..color = const Color(0xB3547BFF));
-      canvas.drawCircle(
-        position,
-        10,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5
-          ..color = Colors.white,
-      );
+      // A tap shows its finger for a moment; a drag shows one disc per finger.
+      final shown = [
+        ...fingers,
+        if (fingers.isEmpty && click != null && wave < 0.6) click,
+      ];
+      for (final at in shown) {
+        canvas.drawCircle(at, 22, Paint()..color = const Color(0x40101828));
+        canvas.drawCircle(at, 18, Paint()..color = const Color(0x66FFFFFF));
+        canvas.drawCircle(
+          at,
+          18,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..color = const Color(0xCC547BFF),
+        );
+      }
       return;
     }
-    final arrow = Path()
+    if (position == null || !arrow) return;
+    final head = Path()
       ..moveTo(0, 0)
       ..lineTo(0, 21)
       ..lineTo(5.7, 16.3)
@@ -371,7 +562,7 @@ class _PointerPainter extends CustomPainter {
       ..lineTo(9.2, 14.7)
       ..lineTo(17, 14.4)
       ..close();
-    final path = arrow.shift(position);
+    final path = head.shift(position);
     canvas.drawPath(
       path,
       Paint()

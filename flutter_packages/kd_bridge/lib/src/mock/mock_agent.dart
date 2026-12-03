@@ -107,6 +107,8 @@ mixin MockHostAgentAccess on KubeDeskClient, MockHostSecurity implements HostAge
         peerName: peerName,
         method: method,
         allowed: allowed,
+        // The activity list measures the age of a call against the wall clock,
+        // so a call recorded on the demo clock would read as a date.
         at: DateTime.now(),
       ),
     );
@@ -127,7 +129,7 @@ mixin MockHostAgentAccess on KubeDeskClient, MockHostSecurity implements HostAge
     Duration timeout = confirmationTimeout,
   }) {
     if (!_agentEnabled) return null;
-    final now = DateTime.now();
+    final now = options.now();
     final confirmation = AgentConfirmation(
       id: 'agent-${++_agentSeq}',
       sessionId: 'agent-session-1',

@@ -20,20 +20,28 @@ export KD_MEDIA_FONT=/path/to/NotoSansSC.ttf
 
 ```sh
 just media
-python3 tools/media/build.py --only desktop-fraud
-python3 tools/media/build.py --only desktop-fraud --locale all --theme all
+python3 tools/media/build.py --only scam-warning
+python3 tools/media/build.py --only scam-warning --locale all --theme all
 python3 tools/media/build.py --only admin --locale en --theme dark
 python3 tools/media/build.py --only web-connect
 ```
 
-| Scene | Default variants | Output |
+| Scene | Website slot | Output |
 | --- | --- | --- |
-| `desktop-fraud` | Chinese light, English dark | GIF, MP4, WebM, poster |
-| `desktop-connect` | Chinese light | GIF, MP4, WebM, poster |
-| `mobile-home` | Chinese and English, light and dark | PNG |
-| `desktop-framed` | Chinese light | MP4 in the sample SVG frame |
-| `admin` | Chinese and English, light and dark | Device list, session history, active sessions, approval drawer, policies, and audit PNGs |
-| `web-connect` | Chinese and English, light | Web client connection page PNGs |
+| `hero` | `hero` | 16:9 video, laptop frame: connect, the other side allows, work on the remote desktop |
+| `hero-short` | `hero-short` | The same story, shorter, as a README GIF |
+| `platforms` | `platforms` | PNG: desktop session, phone home and web client side by side in device frames |
+| `connect-paths` | `connect-paths` | 16:10 video: LAN, hole-punched and relayed paths, then automatic selection |
+| `scam-warning` | `scam-warning` | 4:3 video: the first-contact warning, countdown, and Allow |
+| `remote-desktop` | `remote-desktop` | 16:10 video: tiled displays, tabs, clipboard, file transfer |
+| `collaboration` | `collaboration` | 16:10 video: a second person joins, pointers, control hand-over, shared annotation |
+| `macos-virtual-display` | `macos-virtual-display` | 16:10 video: a virtual display and window matching |
+| `mobile-touch` | `mobile-touch` | 4:3 video: touchpad and direct touch on a phone, workspace |
+| `admin-console` | `admin-console` | PNG: the device list in a browser frame |
+| `agent-interface` | `agent-interface` | 4:3 video: agent access on the host, paused by local input |
+| `platform-desktop`, `mobile-home`, `web-connect`, `admin` | `platforms`, `admin-console` | Source captures for the two composite images; they stay at native size |
+
+All video and image scenes are in Chinese and English, light theme. `--locale` and `--theme` override that.
 
 `--locale` accepts `zh`, `en`, or `all`. `--theme` accepts `light`, `dark`, or `all`. Specify both to generate an individual variant. The manifest in `target/media/manifest.json` records each file's dimensions, duration, size in bytes, and SHA-256, plus any GIF adjustments. Each run updates its generated files and adds their entries to the manifest.
 
@@ -42,6 +50,10 @@ The server applies its migrations in a temporary data directory. The script seed
 ## Write a scene
 
 Register the scene with `mediaScene` in the desktop or mobile `test/media/scenes_test.dart`. Give `MediaSpec` a logical size, pixel ratio, FPS, duration, and an optional poster time. For touch scenes set `touch: true`. Mount the app widgets through `run.mount` using the app theme and localizations. Use `run.startClient` to initialize `MockOptions.demo` in the requested language, and use `client.options.now` for widgets that accept a clock.
+
+The demo clock stands at 24 November 2026 and shows 10:08 on every machine. The remote desktop is drawn by the mock peer in the style of its operating system: a design file, a spreadsheet, a chat and a folder, all fictional (`flutter_packages/kd_bridge/lib/src/mock/mock_demo_desktop.dart`). `DemoLayout` gives their positions in remote pixels, and `remotePoint` in the scene support turns them into window coordinates.
+
+Recording sizes follow the frame template. The window is 1120 x 700 logical pixels. With pixel ratio 1.2 it fills the opening of `laptop-hero` (1344 x 840), and with 8/7 the opening of `laptop` (1280 x 800). The phone is 330 x 715 at 1.2, which fills the 396 x 858 opening of `phone`. Choose sizes whose product with the pixel ratio is exact, because the capture rounds up. Besides `wait`, `moveTo`, `click` and `type`, the recorder has `clickOn` and `clickAtPoint` (travel, rest, click), `typeKeys` (key presses for the remote desktop), `swipe`, `twoFingers`, `hold` for touch, `animate` for content the script moves itself, and `run.mount(..., overlay:)` for a second screen drawn above dialogs.
 
 ```dart
 final field = find.byType(TextField).first;
@@ -70,7 +82,7 @@ To retain raw frames, run the widget test directly with a fresh output directory
 
 ```sh
 export KD_MEDIA_DIR="$PWD/target/raw-demo"
-export KD_MEDIA_SCENE=desktop-connect
+export KD_MEDIA_SCENE=hero
 export KD_MEDIA_LOCALE=zh
 export KD_MEDIA_THEME=light
 cd apps/desktop
@@ -118,18 +130,18 @@ To export one scene, use `export --only <scene>` and build its declared variants
 
 ## Compose clips
 
-A template JSON file references a PNG or SVG relative to the JSON. Provide a transparent screen opening and describe its rectangle in pixels measured from the top left. For SVG, set integer `width` and `height` on the root. The clip is fitted within the opening with its aspect ratio preserved. [Sample template](templates/desktop.json)
+A template JSON file references a PNG or SVG relative to the JSON. Provide a transparent screen opening and describe its rectangle in pixels measured from the top left. For SVG, set integer `width` and `height` on the root. The clip is fitted within the opening with its aspect ratio preserved. [Laptop frame](templates/laptop.json)
 
 ```json
 {
-  "image": "desktop.svg",
-  "screen": { "x": 36, "y": 36, "width": 1160, "height": 820 }
+  "image": "laptop.svg",
+  "screen": { "x": 160, "y": 75, "width": 1280, "height": 800 }
 }
 ```
 
 ```sh
-python3 tools/media/compose.py frame target/raw-demo/desktop-connect \
-  --template tools/media/templates/desktop.json --output target/framed-frames
+python3 tools/media/compose.py frame target/raw-demo/hero \
+  --template tools/media/templates/laptop-hero.json --output target/framed-frames
 python3 tools/media/compose.py side-by-side left.mp4 right.webm \
   --height 720 --fps 24 --output target/paired-frames
 python3 tools/media/encode.py target/paired-frames --output target/paired-media

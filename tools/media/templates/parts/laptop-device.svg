@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1544" height="1014" viewBox="0 0 1544 1014">
+  <defs>
+    <filter id="far" filterUnits="userSpaceOnUse" x="-100" y="-100" width="1744" height="1214"><feGaussianBlur stdDeviation="26"/></filter>
+    <filter id="near" filterUnits="userSpaceOnUse" x="-100" y="-100" width="1744" height="1214"><feGaussianBlur stdDeviation="6"/></filter>
+    <linearGradient id="lid" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2f3b"/><stop offset="1" stop-color="#171b22"/>
+    </linearGradient>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#dfe3ec"/><stop offset="0.55" stop-color="#c3c9d6"/><stop offset="1" stop-color="#a5adbd"/>
+    </linearGradient>
+    <linearGradient id="hinge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#000" stop-opacity="0.34"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="baseClip"><path d="M83 888H1461A3 3 0 0 1 1464 891V898A16 16 0 0 1 1448 914H96A16 16 0 0 1 80 898V891A3 3 0 0 1 83 888Z"/></clipPath>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="1544" height="1014">
+      <rect width="1544" height="1014" fill="#fff"/>
+      <path d="M140 66H1404A8 8 0 0 1 1412 74V858A8 8 0 0 1 1404 866H140A8 8 0 0 1 132 858V74A8 8 0 0 1 140 66Z" fill="#000"/>
+    </mask>
+  </defs>
+  <g mask="url(#cut)">
+    
+    <g opacity="0.3" filter="url(#far)" transform="translate(0 26)" fill="#1c2a55">
+      <path d="M136 40H1408A20 20 0 0 1 1428 60V880A8 8 0 0 1 1420 888H124A8 8 0 0 1 116 880V60A20 20 0 0 1 136 40Z"/><path d="M83 888H1461A3 3 0 0 1 1464 891V898A16 16 0 0 1 1448 914H96A16 16 0 0 1 80 898V891A3 3 0 0 1 83 888Z"/>
+    </g>
+    <ellipse cx="772" cy="916" rx="650.48" ry="7" fill="#1c2a55" opacity="0.4" filter="url(#near)"/>
+    <path d="M83 888H1461A3 3 0 0 1 1464 891V898A16 16 0 0 1 1448 914H96A16 16 0 0 1 80 898V891A3 3 0 0 1 83 888Z" fill="url(#base)"/>
+    <g clip-path="url(#baseClip)">
+      <rect x="80" y="888" width="1384" height="7" fill="url(#hinge)"/>
+      <rect x="80" y="911" width="1384" height="3" fill="#8f97a9" opacity="0.7"/>
+      <path d="M687 888Q772 902 857 888Z" fill="#7d8598" opacity="0.38"/>
+    </g>
+    <path d="M136 40H1408A20 20 0 0 1 1428 60V880A8 8 0 0 1 1420 888H124A8 8 0 0 1 116 880V60A20 20 0 0 1 136 40Z" fill="url(#lid)"/>
+    <path d="M136 40H1408A20 20 0 0 1 1428 60V880A8 8 0 0 1 1420 888H124A8 8 0 0 1 116 880V60A20 20 0 0 1 136 40Z" fill="none" stroke="#fff" stroke-opacity="0.16" stroke-width="1"/>
+    <path d="M140 66H1404A8 8 0 0 1 1412 74V858A8 8 0 0 1 1404 866H140A8 8 0 0 1 132 858V74A8 8 0 0 1 140 66Z" fill="none" stroke="#07090c" stroke-width="4"/>
+    <circle cx="772" cy="53" r="4.6" fill="#0c0e13"/>
+    <circle cx="772" cy="53" r="2.1" fill="#1f2a44"/>
+    <circle cx="771.3" cy="52.3" r="0.7" fill="#6b7ea8" opacity="0.8"/>
+  </g>
+</svg>

@@ -1,0 +1,15 @@
+{
+  "app": "mobile",
+  "template": "tools/media/templates/phone.json",
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["mp4", "webm", "png", "gif"],
+  "website": {
+    "slot": "mobile-touch",
+    "ratio": "4:3",
+    "width": 1280,
+    "height": 960,
+    "fit": "pad",
+    "pad_color": "#eef1f8"
+  },
+  "readme": ["gif"]
+}

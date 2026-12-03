@@ -32,7 +32,10 @@ class MockDebugMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final client = KubeDeskClient.instance;
-    if (client is! MockKubeDeskClient) return const SizedBox.shrink();
+    // The public demonstration media hide the developer tools.
+    if (client is! MockKubeDeskClient || client.options.demoData != null) {
+      return const SizedBox.shrink();
+    }
     return MenuAnchor(
       menuChildren: [
         MenuItemButton(
