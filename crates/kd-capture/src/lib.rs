@@ -109,6 +109,28 @@ impl DisplayInfo {
     }
 }
 
+/// Purpose of a display created by the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VirtualDisplayKind {
+    /// Matches a viewer's window.
+    WindowMatch,
+    /// Extends the desktop at the request of a remote session.
+    Remote,
+    /// Isolates the window used by a workspace session.
+    Workspace,
+}
+
+impl VirtualDisplayKind {
+    /// Readable label for clients that only understand the display name.
+    pub fn default_name(self) -> &'static str {
+        match self {
+            Self::WindowMatch => "Window Match",
+            Self::Remote => "Virtual Display",
+            Self::Workspace => "Workspace Display",
+        }
+    }
+}
+
 /// Options for one display stream. Windows produces BGRA regardless of preference.
 #[derive(Clone, Copy, Debug)]
 pub struct CaptureOptions {
@@ -151,6 +173,10 @@ pub type DisplayCaptureFactory = Box<dyn FnOnce() -> Box<dyn Capturer> + Send>;
 pub trait Capturer {
     /// Enumerates currently attached displays without retaining an old snapshot.
     fn displays(&self) -> Result<Vec<DisplayInfo>>;
+    /// Identifies a host-created virtual display from its native inventory ID.
+    fn virtual_display_kind(&self, _display_id: &str) -> Option<VirtualDisplayKind> {
+        None
+    }
     /// Creates another capturer for a different display on the same desktop.
     fn independent_display_capturer(&self) -> Option<Box<dyn Capturer>> {
         None

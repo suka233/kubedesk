@@ -81,6 +81,8 @@ enum Feature {
   FEATURE_SHARED_ANNOTATION = 29;
   FEATURE_GROUP_CHAT = 30;
   FEATURE_GROUP_VOICE = 31;
+  // Window-match results can describe a subscription to several displays.
+  FEATURE_MATCH_WINDOW_MULTI_DISPLAY = 32;
 }
 
 // Each peer lists only capabilities it can use in its role in this session.

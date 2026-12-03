@@ -44,7 +44,7 @@ class MockOptions {
     this.workspaceVirtualDisplay = false,
     this.multiDisplay = true,
     this.videoCodecSwitch = true,
-    this.remoteVirtualDisplays = false,
+    this.remoteVirtualDisplays = true,
     this.matchWindowSupported = true,
     this.matchWindowTakeoverSupported = true,
     this.matchWindowOccupantName,
@@ -185,7 +185,8 @@ class MockOptions {
   /// Whether the simulated host supports switching codecs during a session.
   final bool videoCodecSwitch;
 
-  /// Allows the mock Mac peer to create controller-requested virtual displays.
+  /// Allows display creation and window matching on the mock Mac peer.
+  /// Enabled in the demo and off by default in test options.
   final bool remoteVirtualDisplays;
 
   /// Omits the window matching capability when simulating an older host.

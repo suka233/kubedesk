@@ -639,6 +639,9 @@ class SessionStats {
   final double decodeMs;
 }
 
+/// Origin or purpose reported for a display by the host.
+enum RemoteDisplayKind { physical, windowMatch, remoteVirtual, workspace }
+
 @immutable
 class RemoteDisplay {
   const RemoteDisplay({
@@ -653,6 +656,8 @@ class RemoteDisplay {
     this.logicalX,
     this.logicalY,
     this.isVirtual = false,
+    this.kind,
+    this.virtualOrdinal,
   });
 
   final int id;
@@ -673,6 +678,12 @@ class RemoteDisplay {
   final double? logicalX;
   final double? logicalY;
   final bool isVirtual;
+
+  /// Null for older hosts or an unrecognized kind. Use [name] in that case.
+  final RemoteDisplayKind? kind;
+
+  /// One-based ordinal for a remote virtual display, stable in this session.
+  final int? virtualOrdinal;
 }
 
 /// Remote cursor state. [position] is in remote display pixels.

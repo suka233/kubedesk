@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use kd_capture::VirtualDisplayKind;
 use kd_proto::v1::{self as wire, Feature, Permission, Platform, VirtualDisplayStatus as Status};
 use wire::session_message::Payload;
 
@@ -40,7 +41,7 @@ pub trait VirtualDisplayBackend {
 
 pub(super) struct OwnedVirtualDisplay {
     pub id: u64,
-    _lease: Box<dyn VirtualDisplayLease>,
+    lease: Box<dyn VirtualDisplayLease>,
 }
 
 impl HostSession {
@@ -94,29 +95,56 @@ impl HostSession {
     }
 
     pub(super) fn refresh_display_inventory(&mut self) -> Result<bool> {
+        self.refresh_display_inventory_with_remote(None)
+    }
+
+    fn refresh_display_inventory_with_remote(&mut self, new_remote: Option<&str>) -> Result<bool> {
         let mut next = self.displays.clone();
         let mut displays = self.resources.capturer.displays()?;
-        if let Some(active) = &self.matched_display {
+        let matched_id = if let Some(active) = &self.matched_display {
             let matched = active
                 .display_info()
                 .map_err(crate::Error::VirtualDisplay)?;
+            let id = matched.id.clone();
             if let Some(display) = displays.iter_mut().find(|display| display.id == matched.id) {
                 *display = matched;
             } else {
                 displays.push(matched);
             }
-        }
-        if !next.update(displays)? {
+            Some(id)
+        } else {
+            None
+        };
+        let remote_id = new_remote.or_else(|| {
+            self.remote_display
+                .as_ref()
+                .map(|display| display.lease.native_id())
+        });
+        let changed = next.update(displays)?;
+        let kinds_changed = next.classify_virtual_displays(|id| {
+            if matched_id.as_deref() == Some(id) {
+                Some(VirtualDisplayKind::WindowMatch)
+            } else if remote_id == Some(id) {
+                Some(VirtualDisplayKind::Remote)
+            } else {
+                self.resources.capturer.virtual_display_kind(id)
+            }
+        });
+        if !changed && !kinds_changed {
             return Ok(false);
         }
-        self.resources.input.borrow_mut().release_all()?;
-        *self.resources.input.borrow_mut() =
-            (self.resources.rebuild_input)(next.input_geometries())?;
-        if let Some(features) = &self.features {
-            features.annotation_displays(&next);
+        if changed {
+            self.resources.input.borrow_mut().release_all()?;
+            *self.resources.input.borrow_mut() =
+                (self.resources.rebuild_input)(next.input_geometries())?;
+            if let Some(features) = &self.features {
+                features.annotation_displays(&next);
+            }
         }
         self.displays = next;
-        self.refresh_collaboration_displays();
+        if changed {
+            self.refresh_collaboration_displays();
+        }
         Ok(true)
     }
 
@@ -177,7 +205,7 @@ impl HostSession {
         if status != Status::Success {
             return Err(status);
         }
-        if let Err(error) = self.refresh_display_inventory() {
+        if let Err(error) = self.refresh_display_inventory_with_remote(Some(lease.native_id())) {
             tracing::warn!(%error, "could not refresh displays after virtual display creation");
             return Err(Status::CreationFailed);
         }
@@ -190,7 +218,7 @@ impl HostSession {
             return Err(Status::CreationFailed);
         };
         let id = *id;
-        self.remote_display = Some(OwnedVirtualDisplay { id, _lease: lease });
+        self.remote_display = Some(OwnedVirtualDisplay { id, lease });
         self.virtual_display_backend
             .as_ref()
             .expect("available backend")

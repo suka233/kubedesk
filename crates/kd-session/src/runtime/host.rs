@@ -600,7 +600,7 @@ impl HostSession {
         let session = Arc::new(session);
         #[cfg(feature = "recording")]
         let recording = super::recording::RecordingControl::new(&session, false);
-        let displays = DisplayMap::new(resources.capturer.displays()?)?;
+        let displays = DisplayMap::from_capturer(resources.capturer.as_ref())?;
         let (commands, incoming) = mpsc::channel(16);
         let (stats, observed) = watch::channel(CongestionController::default().sample());
         let handle = HostHandle {
@@ -1236,6 +1236,7 @@ impl HostSession {
         let mut automatic_followup = None;
         let mut virtual_status = self.virtual_display_status(&grants);
         let match_negotiated = self.match_window_negotiated();
+        let multi_match = self.match_window_multi_display();
         let member = self.collaboration();
         let participant = member.peer().id();
         let mut match_slot = member.match_window_slot().subscribe();
@@ -1326,6 +1327,7 @@ impl HostSession {
             .as_ref()
             .map_or(0, |status| status.borrow().generation);
         let mut match_requests = VecDeque::new();
+        let mut selection_after_match = None;
         let mut end_match_requested = false;
         let mut match_takeover_notice = None;
         #[cfg(feature = "workspace")]
@@ -1486,7 +1488,13 @@ impl HostSession {
                 by = TakeoverNotice::next(&mut match_takeover_notice), if !matching && match_takeover_notice.is_some() => {
                     if let Some(by) = by { self.notify_match_taken_over(by).await?; }
                 }
-                control = self.session.recv_control() => {
+                control = async {
+                    if !matching && let Some(payload) = selection_after_match.take() {
+                        Ok(message(payload))
+                    } else {
+                        self.session.recv_control().await
+                    }
+                } => {
                     let control = match control { Ok(control) => control, Err(_) if self.session.end() != SessionEnd::Open => return Ok(()), Err(error) => return Err(error) };
                     match control.payload {
                         None => {},
@@ -1494,7 +1502,11 @@ impl HostSession {
                         Some(Payload::Pong(_)) => {},
                         Some(Payload::SelectDisplay(select)) => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
-                            if matching || self.matched_display.is_some() { continue; }
+                            if !multi_match && (matching || self.matched_display.is_some()) { continue; }
+                            if matching {
+                                selection_after_match = Some(Payload::SelectDisplay(select));
+                                continue;
+                            }
                             if !desktop_ready || self.windows_sessions.is_some() && self.displays.get(select.display_id).is_none() { continue; }
                             if self.elevation_preparing() && self.displays.get(select.display_id).is_some() {
                                 retry_display = Some(select.display_id);
@@ -1535,10 +1547,14 @@ impl HostSession {
                         }
                         Some(Payload::SubscribeDisplays(request)) if multi_display => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
-                            if matching || self.matched_display.is_some() { continue; }
+                            if !multi_match && (matching || self.matched_display.is_some()) { continue; }
                             if !super::media::valid_display_subscription(&request.display_ids)
                                 || self.session.ready().expect("authenticated").recording_required && request.display_ids.len() > 1 {
                                 return Err(Error::Protocol("invalid display subscription"));
+                            }
+                            if matching {
+                                selection_after_match = Some(Payload::SubscribeDisplays(request));
+                                continue;
                             }
                             if !desktop_ready || desktop_paused {
                                 for id in request.display_ids {
@@ -1763,7 +1779,7 @@ impl HostSession {
                                 *self.resources.input.borrow_mut() = resources.input;
                                 self.resources.encoders = resources.encoders;
                                 self.resources.rebuild_input = resources.rebuild_input;
-                                self.displays = DisplayMap::new(self.resources.capturer.displays()?)?;
+                                self.displays = DisplayMap::from_capturer(self.resources.capturer.as_ref())?;
                                 self.refresh_collaboration_displays();
                                 if let Some(features) = &self.features { features.annotation_displays(&self.displays); }
                             }
@@ -1816,12 +1832,13 @@ impl HostSession {
                 }
                 (display_id, event) = displays::next_video(&mut capture, &mut concurrent, &outputs, next_frame, &self.session.timings().encode, capture_frames) => {
                     let index = concurrent.iter().position(|active| active.id == display_id);
+                    let is_match = self.matched_display.as_ref().is_some_and(|active| active.display.display_id == display_id);
                     if matches!(event, VideoEvent::Captured(None)) {
                         if matching {
                             capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").ended = true;
                             continue;
                         }
-                        if self.matched_display.is_some() {
+                        if is_match {
                             self.end_match_window(wire::VirtualDisplayStatus::CreationFailed);
                             continue;
                         }
@@ -1898,7 +1915,7 @@ impl HostSession {
                             capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").ended = true;
                             continue;
                         }
-                        Err(error) if self.matched_display.is_some() && !rate_error => {
+                        Err(error) if is_match && !rate_error => {
                             tracing::warn!(%error, display_id, "could not encode matched display");
                             self.end_match_window(wire::VirtualDisplayStatus::CreationFailed);
                             continue;
@@ -2115,7 +2132,10 @@ impl HostSession {
                         sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
                     }
                     virtual_status = next_status;
-                    if self.matched_display.is_some() { continue; }
+                    if self.matched_display.is_some()
+                        && (!multi_match || (concurrent.is_empty() && capture.is_none())) {
+                        continue;
+                    }
                     if changed {
                         if capture.as_ref().is_some_and(|active| {
                             outputs[&active.id].is_virtual && self.displays.get(active.id).is_none()

@@ -542,6 +542,14 @@ class NativeRemoteSession
     logicalX: display.logicalX,
     logicalY: display.logicalY,
     isVirtual: display.isVirtual ?? false,
+    kind: switch (display.kind) {
+      1 => RemoteDisplayKind.physical,
+      2 => RemoteDisplayKind.windowMatch,
+      3 => RemoteDisplayKind.remoteVirtual,
+      4 => RemoteDisplayKind.workspace,
+      _ => null,
+    },
+    virtualOrdinal: display.virtualOrdinal,
   );
 
   /// Forwards a small ordered command; no frame payload can be supplied here.
@@ -962,6 +970,8 @@ class NativeRemoteSession
               a.logicalX == b.logicalX &&
               a.logicalY == b.logicalY &&
               a.isVirtual == b.isVirtual &&
+              a.kind == b.kind &&
+              a.virtualOrdinal == b.virtualOrdinal &&
               a.name == b.name;
         }).every((same) => same)) {
       return;
@@ -1030,14 +1040,12 @@ class NativeRemoteSession
   RemoteCursor get currentCursor => _cursor;
   @override
   Future<void> selectDisplay(int displayId) async {
-    if (matchWindowState.enabled) return;
     await command('display', text: '$displayId');
     if (!matchWindowState.enabled) _setDisplaySubscriptions([displayId]);
   }
 
   @override
   Future<void> subscribeDisplays(List<int> displayIds) async {
-    if (matchWindowState.enabled) return;
     if (displayIds.length > 4 || displayIds.toSet().length != displayIds.length) {
       throw const KdError('invalid_argument', 'Select up to four distinct displays');
     }

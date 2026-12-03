@@ -611,6 +611,14 @@ message Permissions {
   repeated Permission granted_permissions = 1;
 }
 
+enum DisplayKind {
+  DISPLAY_KIND_UNSPECIFIED = 0;
+  DISPLAY_KIND_PHYSICAL = 1;
+  DISPLAY_KIND_WINDOW_MATCH = 2;
+  DISPLAY_KIND_REMOTE_VIRTUAL = 3;
+  DISPLAY_KIND_WORKSPACE = 4;
+}
+
 // Size and desktop position are physical pixels. Scale is physical/logical
 // pixels, must be positive and finite, and may be fractional.
 message Display {
@@ -626,6 +634,10 @@ message Display {
   // Quartz origins in shared desktop points on mixed-scale macOS desktops.
   optional double logical_x = 857;
   optional double logical_y = 858;
+  // Unspecified when the host does not report a display kind.
+  DisplayKind kind = 859;
+  // One-based, stable within the session, for remote virtual displays.
+  optional uint32 virtual_ordinal = 860;
 }
 
 // Replaces the current display inventory.

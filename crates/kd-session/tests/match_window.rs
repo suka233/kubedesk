@@ -8,20 +8,23 @@ use std::{
 };
 
 use async_trait::async_trait;
-use kd_capture::{CaptureOptions, Capturer, DisplayInfo, FrameReceiver, frame_channel};
+use kd_capture::{
+    CaptureOptions, Capturer, DisplayInfo, FrameReceiver, VirtualDisplayKind, frame_channel,
+};
 use kd_input::HidUsage;
 use kd_proto::v1::{
-    self as wire, CloseReason, Codec, DisplayList, Feature, KeyEvent, KeyMode, KeyState, MouseMove,
-    Permission, Platform, QualityRequest, VirtualDisplayStatus as Status, session_message::Payload,
+    self as wire, CloseReason, Codec, DisplayKind, DisplayList, Feature, KeyEvent, KeyMode,
+    KeyState, MouseMove, Permission, Platform, QualityRequest, VirtualDisplayStatus as Status,
+    session_message::Payload,
 };
 use kd_session::{
     Error, HostSession, ViewerSession,
     runtime::{
         CollaborationHost, FeatureHandle, HostCollaborationHandle, HostControl, HostHandle,
         MatchWindowBackend, MatchWindowLease, MatchWindowReservation, MatchWindowSize,
-        MatchWindowState, MatchedDisplay, SessionEnd, SessionEvent, ViewerHandle,
-        advertise_match_window, advertise_multi_display, advertise_virtual_display, host_hello,
-        viewer_hello,
+        MatchWindowState, MatchedDisplay, RemoteVirtualDisplay, SessionEnd, SessionEvent,
+        ViewerHandle, VirtualDisplayBackend, VirtualDisplayLease, advertise_match_window,
+        advertise_multi_display, advertise_virtual_display, host_hello, viewer_hello,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
@@ -55,6 +58,7 @@ enum Step {
 #[derive(Default)]
 struct Desktop {
     active: Option<DisplayInfo>,
+    remote: Vec<DisplayInfo>,
     effective_mode: Option<MatchWindowSize>,
     owner: Option<&'static str>,
     failure: Option<Status>,
@@ -200,6 +204,56 @@ impl MatchWindowBackend for Backend {
     }
 }
 
+struct RemoteBackend(State);
+
+struct RemoteLease(State, String);
+
+impl VirtualDisplayLease for RemoteLease {
+    fn native_id(&self) -> &str {
+        &self.1
+    }
+}
+
+impl Drop for RemoteLease {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap()
+            .remote
+            .retain(|display| display.id != self.1);
+    }
+}
+
+#[async_trait(?Send)]
+impl VirtualDisplayBackend for RemoteBackend {
+    fn availability(&self) -> Status {
+        Status::Success
+    }
+
+    async fn create(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<Box<dyn VirtualDisplayLease>, Status> {
+        let mut desktop = self.0.lock().unwrap();
+        let mut display = new_display(
+            &mut desktop,
+            MatchWindowSize {
+                width,
+                height,
+                ..SIZE
+            },
+        );
+        display.id = format!("remote-{}", desktop.next_id);
+        display.is_primary = false;
+        let lease = RemoteLease(self.0.clone(), display.id.clone());
+        desktop.remote.push(display);
+        Ok(Box::new(lease))
+    }
+
+    fn changed(&self, _: Option<RemoteVirtualDisplay>) {}
+}
+
 struct Displays {
     state: State,
     physical: PatternCapturer,
@@ -219,13 +273,30 @@ impl Displays {
 impl Capturer for Displays {
     fn displays(&self) -> kd_capture::Result<Vec<DisplayInfo>> {
         let mut displays = self.physical.displays()?;
-        if let Some(matched) = self.state.lock().unwrap().active.clone() {
+        let desktop = self.state.lock().unwrap();
+        if let Some(matched) = &desktop.active {
             for display in &mut displays {
                 display.is_primary = false;
             }
-            displays.push(matched);
+            displays.push(matched.clone());
         }
+        displays.extend(desktop.remote.iter().cloned());
         Ok(displays)
+    }
+
+    fn virtual_display_kind(&self, id: &str) -> Option<VirtualDisplayKind> {
+        let desktop = self.state.lock().unwrap();
+        if desktop
+            .active
+            .as_ref()
+            .is_some_and(|display| display.id == id)
+        {
+            Some(VirtualDisplayKind::WindowMatch)
+        } else if desktop.remote.iter().any(|display| display.id == id) {
+            Some(VirtualDisplayKind::Remote)
+        } else {
+            None
+        }
     }
 
     fn independent_display_capturer(&self) -> Option<Box<dyn Capturer>> {
@@ -256,6 +327,12 @@ impl Capturer for Displays {
             });
             self.matched = Some(capture);
             return Ok(received);
+        }
+        if let Some(display) = state.remote.iter().find(|display| display.id == id) {
+            let mut capture = PatternCapturer::new(display.width, display.height)?;
+            let frames = capture.start(&capture.displays()?[0].id, options)?;
+            self.matched = Some(capture);
+            return Ok(frames);
         }
         self.physical.start(id, options)
     }
@@ -355,7 +432,8 @@ async fn connect_match(
     let (host, host_handle) = HostSession::new(links.host, resources, Box::new(host_ui)).unwrap();
     let (viewer, viewer_handle, _) = ViewerSession::new(links.viewer).unwrap();
     (
-        host.with_match_window(Box::new(Backend(state, id))),
+        host.with_virtual_displays(Box::new(RemoteBackend(state.clone())))
+            .with_match_window(Box::new(Backend(state, id))),
         host_handle,
         viewer,
         viewer_handle,
@@ -376,7 +454,7 @@ async fn subscribe(viewer: &ViewerHandle) -> Vec<u64> {
 }
 
 async fn verify_frame(viewer: &ViewerHandle, matched: MatchedDisplay) {
-    assert_eq!(viewer.subscribed_displays(), [matched.id]);
+    assert!(viewer.subscribed_displays().contains(&matched.id));
     let list = viewer.wait_displays().await.unwrap();
     let display = list
         .displays
@@ -388,6 +466,9 @@ async fn verify_frame(viewer: &ViewerHandle, matched: MatchedDisplay) {
         (matched.width, matched.height)
     );
     assert_eq!(display.scale, if matched.hi_dpi { 2.0 } else { 1.0 });
+    assert_eq!(display.kind(), DisplayKind::WindowMatch);
+    assert_eq!(display.name, "Window Match");
+    assert_eq!(display.virtual_ordinal, None);
     wait_for_frame(viewer, matched.id, (matched.width, matched.height)).await;
 }
 
@@ -642,7 +723,7 @@ async fn takeover_releases_the_old_match_and_announces_the_new_owner() {
             .await;
         assert_eq!(displaced.display, None);
         assert_eq!(displaced.failure, Some(Status::TakenOver));
-        assert_eq!(owner.viewer.subscribed_displays(), previous);
+        assert_eq!(owner.viewer.subscribed_displays(), previous[1..]);
         let inventory = wait_for_inventory(&owner.viewer, |list| {
             list.displays
                 .iter()
@@ -756,7 +837,7 @@ async fn takeover_without_an_owner_is_a_regular_match() {
         let matched = peer.viewer.take_over_match_window(SIZE).await.unwrap();
         verify_frame(&peer.viewer, matched).await;
         peer.viewer.end_match_window().await.unwrap();
-        assert_eq!(peer.viewer.subscribed_displays(), previous);
+        assert_eq!(peer.viewer.subscribed_displays(), previous[1..]);
         peer.close().await;
         lab.assert_released();
     })
@@ -963,7 +1044,7 @@ async fn only_one_takeover_can_wait_for_release_and_control_is_rechecked() {
 }
 
 #[tokio::test]
-async fn the_matched_display_resizes_and_restores_the_previous_subscription() {
+async fn the_matched_display_resizes_and_preserves_other_subscriptions() {
     let state = State::default();
     let (host, _, viewer, handle) = connect(state.clone(), "one", (true, true), true).await;
     let exercise = async {
@@ -972,6 +1053,7 @@ async fn the_matched_display_resizes_and_restores_the_previous_subscription() {
         assert_eq!(changes.borrow_and_update().availability, Status::Success);
         let first = handle.start_match_window(SIZE).await.unwrap();
         verify_frame(&handle, first).await;
+        assert_eq!(handle.subscribed_displays(), [first.id, previous[1]]);
         assert_eq!(changes.borrow_and_update().display, Some(first));
         failed(handle.start_match_window(SIZE).await, Status::SessionLimit);
         let resized = handle
@@ -984,6 +1066,7 @@ async fn the_matched_display_resizes_and_restores_the_previous_subscription() {
             .unwrap();
         assert_eq!(first.id, resized.id);
         verify_frame(&handle, resized).await;
+        assert_eq!(handle.subscribed_displays(), [resized.id, previous[1]]);
         failed(
             handle
                 .resize_match_window(MatchWindowSize { width: 481, ..SIZE })
@@ -1000,6 +1083,7 @@ async fn the_matched_display_resizes_and_restores_the_previous_subscription() {
         let replaced = handle.resize_match_window(larger).await.unwrap();
         assert_ne!(replaced.id, resized.id);
         verify_frame(&handle, replaced).await;
+        assert_eq!(handle.subscribed_displays(), [replaced.id, previous[1]]);
         let scaled = handle
             .resize_match_window(MatchWindowSize {
                 hi_dpi: true,
@@ -1012,10 +1096,10 @@ async fn the_matched_display_resizes_and_restores_the_previous_subscription() {
         verify_frame(&handle, scaled).await;
         handle.end_match_window().await.unwrap();
         assert!(changes.borrow_and_update().display.is_none());
-        assert_eq!(handle.subscribed_displays(), previous);
+        assert_eq!(handle.subscribed_displays(), previous[1..]);
         assert!(
             handle
-                .frames_for_display(previous[0])
+                .frames_for_display(previous[1])
                 .recv()
                 .await
                 .is_some()
@@ -1049,6 +1133,180 @@ async fn the_matched_display_resizes_and_restores_the_previous_subscription() {
         ]
     );
     assert_eq!(state.panel.last(), Some(&None));
+}
+
+#[tokio::test]
+async fn a_remote_virtual_display_can_be_added_and_subscribed_during_a_match() {
+    let (host, _, viewer, handle) = connect(State::default(), "one", (true, true), true).await;
+    let exercise = async {
+        let physical = subscribe(&handle).await;
+        let matched = handle.start_match_window(SIZE).await.unwrap();
+        let before_add = handle.subscribed_displays();
+        let remote = handle.add_virtual_display(400, 240).await.unwrap();
+        assert_eq!(handle.subscribed_displays(), before_add);
+        let list = handle.wait_displays().await.unwrap();
+        let display = list.displays.iter().find(|d| d.id == remote).unwrap();
+        assert_eq!(display.kind(), DisplayKind::RemoteVirtual);
+        assert_eq!(display.virtual_ordinal, Some(1));
+        assert_eq!(display.name, "Virtual Display");
+        assert!(matches!(
+            handle.add_virtual_display(400, 240).await,
+            Err(Error::VirtualDisplay(Status::SessionLimit))
+        ));
+
+        handle
+            .subscribe_displays(vec![remote, matched.id, physical[0]])
+            .await
+            .unwrap();
+        wait_for_frame(&handle, remote, (400, 240)).await;
+        verify_frame(&handle, matched).await;
+        let physical_display = list.displays.iter().find(|d| d.id == physical[0]).unwrap();
+        wait_for_frame(
+            &handle,
+            physical[0],
+            (physical_display.width, physical_display.height),
+        )
+        .await;
+
+        let rebuilt = handle
+            .resize_match_window(MatchWindowSize {
+                hi_dpi: true,
+                ..SIZE
+            })
+            .await
+            .unwrap();
+        assert_ne!(rebuilt.id, matched.id);
+        assert_eq!(
+            handle.subscribed_displays(),
+            [remote, rebuilt.id, physical[0]]
+        );
+        assert_eq!(
+            handle
+                .wait_displays()
+                .await
+                .unwrap()
+                .displays
+                .iter()
+                .find(|d| d.id == remote)
+                .unwrap()
+                .virtual_ordinal,
+            Some(1)
+        );
+        verify_frame(&handle, rebuilt).await;
+        handle.end_match_window().await.unwrap();
+        assert_eq!(handle.subscribed_displays(), [remote, physical[0]]);
+        wait_for_frame(&handle, remote, (400, 240)).await;
+        handle.remove_virtual_display(remote).await.unwrap();
+        let next = handle.add_virtual_display(400, 240).await.unwrap();
+        let list = handle.wait_displays().await.unwrap();
+        assert_eq!(
+            list.displays
+                .iter()
+                .find(|d| d.id == next)
+                .unwrap()
+                .virtual_ordinal,
+            Some(2)
+        );
+
+        let matched = handle.start_match_window(SIZE).await.unwrap();
+        handle.select_display(physical[1]).await.unwrap();
+        let resized = handle
+            .resize_match_window(MatchWindowSize {
+                hi_dpi: true,
+                ..SIZE
+            })
+            .await
+            .unwrap();
+        assert_ne!(resized.id, matched.id);
+        assert_eq!(handle.subscribed_displays(), [physical[1]]);
+        handle.subscribe_displays(vec![resized.id]).await.unwrap();
+        handle.end_match_window().await.unwrap();
+        assert!(handle.subscribed_displays().is_empty());
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    host.unwrap();
+    viewer.unwrap();
+}
+
+#[tokio::test]
+async fn a_legacy_host_or_viewer_keeps_the_single_match_result() {
+    for legacy_host in [true, false] {
+        let (host, _, viewer, handle) = connect_match(
+            State::default(),
+            "one",
+            (true, true),
+            true,
+            Platform::Windows,
+            Arc::default(),
+            |host, viewer| {
+                let legacy = if legacy_host { host } else { viewer };
+                legacy
+                    .capabilities
+                    .as_mut()
+                    .unwrap()
+                    .features
+                    .retain(|&feature| feature != Feature::MatchWindowMultiDisplay as i32);
+            },
+        )
+        .await;
+        let exercise = async {
+            let before = subscribe(&handle).await;
+            let matched = handle.start_match_window(SIZE).await.unwrap();
+            assert_eq!(handle.subscribed_displays(), [matched.id]);
+            verify_frame(&handle, matched).await;
+            let rebuilt = handle
+                .resize_match_window(MatchWindowSize {
+                    hi_dpi: true,
+                    ..SIZE
+                })
+                .await
+                .unwrap();
+            assert_eq!(handle.subscribed_displays(), [rebuilt.id]);
+            verify_frame(&handle, rebuilt).await;
+            handle.end_match_window().await.unwrap();
+            assert_eq!(handle.subscribed_displays(), before);
+            handle.close(CloseReason::Normal).await.unwrap();
+        };
+        let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+            tokio::join!(host.run(), viewer.run(), exercise)
+        })
+        .await
+        .unwrap();
+        host.unwrap();
+        viewer.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_selection_crossing_a_host_initiated_end_stays_active() {
+    match_lab(async {
+        let lab = MatchLab::new();
+        let peer = lab.join("owner").await;
+        let original = subscribe(&peer.viewer).await;
+        let physical = peer.viewer.wait_displays().await.unwrap().displays;
+        let selected = physical.iter().find(|d| d.id == original[0]).unwrap();
+        let matched = peer.viewer.start_match_window(SIZE).await.unwrap();
+        assert_eq!(peer.viewer.subscribed_displays(), [matched.id, original[1]]);
+        let (restoring, release) = lab.block_restore();
+        peer.panel.end_match_window().await.unwrap();
+        restoring.await.unwrap();
+        peer.viewer
+            .subscribe_displays(vec![selected.id])
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        peer.state(|state| state.display.is_none()).await;
+        assert_eq!(peer.viewer.subscribed_displays(), [selected.id]);
+        wait_for_frame(&peer.viewer, selected.id, (selected.width, selected.height)).await;
+        peer.close().await;
+        lab.assert_released();
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1117,7 +1375,6 @@ async fn panel_settings_and_revoked_permissions_restore_the_match() {
     let state = State::default();
     let (host, panel, viewer, handle) = connect(state.clone(), "one", (true, true), true).await;
     let exercise = async {
-        let previous = subscribe(&handle).await;
         let mut changes = handle.match_window_changes();
         for (forced, grants) in [
             (None, None),
@@ -1129,6 +1386,7 @@ async fn panel_settings_and_revoked_permissions_restore_the_match() {
                 Some(vec![Permission::Input]),
             ),
         ] {
+            let previous = subscribe(&handle).await;
             handle.start_match_window(SIZE).await.unwrap();
             let view_revoked = grants
                 .as_ref()
@@ -1145,7 +1403,11 @@ async fn panel_settings_and_revoked_permissions_restore_the_match() {
             assert_eq!(ended.failure, forced);
             assert_eq!(
                 handle.subscribed_displays(),
-                if view_revoked { &[][..] } else { &previous[..] }
+                if view_revoked {
+                    &[][..]
+                } else {
+                    &previous[1..]
+                }
             );
             state.lock().unwrap().failure = None;
             if grants == Some(vec![Permission::View]) {
@@ -1242,7 +1504,8 @@ async fn pending_window_match_keeps_control_and_video_running_and_orders_request
         let start = handle.start_match_window(SIZE);
         let resize = handle.resize_match_window(MatchWindowSize { width: 400, ..SIZE });
         let end = handle.end_match_window();
-        tokio::pin!(start, resize, end);
+        let select = handle.subscribe_displays(vec![previous[0]]);
+        tokio::pin!(start, resize, end, select);
         tokio::select! {
             result = started => result.unwrap(),
             result = &mut start => panic!("window match completed before release: {result:?}"),
@@ -1250,6 +1513,7 @@ async fn pending_window_match_keeps_control_and_video_running_and_orders_request
 
         assert!(futures::poll!(&mut resize).is_pending());
         assert!(futures::poll!(&mut end).is_pending());
+        assert!(futures::poll!(&mut select).is_pending());
         handle
             .request_quality(QualityRequest {
                 target_fps: 17,
@@ -1264,11 +1528,12 @@ async fn pending_window_match_keeps_control_and_video_running_and_orders_request
         assert_eq!(state.lock().unwrap().steps.len(), 3);
 
         release.send(()).unwrap();
-        let (matched, resized, ended) = tokio::join!(start, resize, end);
+        let (matched, resized, ended, selected) = tokio::join!(start, resize, end, select);
         assert_eq!(matched.unwrap().width, SIZE.width);
         assert_eq!(resized.unwrap().width, 400);
         ended.unwrap();
-        assert_eq!(handle.subscribed_displays(), previous);
+        selected.unwrap();
+        assert_eq!(handle.subscribed_displays(), [previous[0]]);
         handle.close(CloseReason::Normal).await.unwrap();
     };
     let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
@@ -1451,6 +1716,7 @@ async fn an_existing_session_can_control_the_match_but_only_the_owner_can_resize
             .find(|display| display.is_virtual)
             .unwrap();
         assert!(shared.primary);
+        assert_eq!(shared.kind(), DisplayKind::WindowMatch);
         second.select_display(shared.id).await.unwrap();
         wait_for_frame(&second, shared.id, (SIZE.width, SIZE.height)).await;
         check_input(&second, shared.id, &actions).await;

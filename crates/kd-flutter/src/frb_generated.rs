@@ -1556,6 +1556,8 @@ impl SseDecode for crate::api::DisplayInfo {
         let mut var_logicalX = <Option<f64>>::sse_decode(deserializer);
         let mut var_logicalY = <Option<f64>>::sse_decode(deserializer);
         let mut var_isVirtual = <Option<bool>>::sse_decode(deserializer);
+        let mut var_kind = <Option<i32>>::sse_decode(deserializer);
+        let mut var_virtualOrdinal = <Option<u32>>::sse_decode(deserializer);
         return crate::api::DisplayInfo {
             id: var_id,
             name: var_name,
@@ -1568,6 +1570,8 @@ impl SseDecode for crate::api::DisplayInfo {
             logical_x: var_logicalX,
             logical_y: var_logicalY,
             is_virtual: var_isVirtual,
+            kind: var_kind,
+            virtual_ordinal: var_virtualOrdinal,
         };
     }
 }
@@ -2242,6 +2246,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::DisplayInfo {
             self.logical_x.into_into_dart().into_dart(),
             self.logical_y.into_into_dart().into_dart(),
             self.is_virtual.into_into_dart().into_dart(),
+            self.kind.into_into_dart().into_dart(),
+            self.virtual_ordinal.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2564,6 +2570,8 @@ impl SseEncode for crate::api::DisplayInfo {
         <Option<f64>>::sse_encode(self.logical_x, serializer);
         <Option<f64>>::sse_encode(self.logical_y, serializer);
         <Option<bool>>::sse_encode(self.is_virtual, serializer);
+        <Option<i32>>::sse_encode(self.kind, serializer);
+        <Option<u32>>::sse_encode(self.virtual_ordinal, serializer);
     }
 }
 

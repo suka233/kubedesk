@@ -366,6 +366,12 @@ class DisplayInfo {
   final double? logicalY;
   final bool? isVirtual;
 
+  /// Protocol display kind, if reported by the remote host.
+  final int? kind;
+
+  /// Session-local number for a remote virtual display.
+  final int? virtualOrdinal;
+
   const DisplayInfo({
     required this.id,
     required this.name,
@@ -378,6 +384,8 @@ class DisplayInfo {
     this.logicalX,
     this.logicalY,
     this.isVirtual,
+    this.kind,
+    this.virtualOrdinal,
   });
 
   @override
@@ -392,7 +400,9 @@ class DisplayInfo {
       y.hashCode ^
       logicalX.hashCode ^
       logicalY.hashCode ^
-      isVirtual.hashCode;
+      isVirtual.hashCode ^
+      kind.hashCode ^
+      virtualOrdinal.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -409,7 +419,9 @@ class DisplayInfo {
           y == other.y &&
           logicalX == other.logicalX &&
           logicalY == other.logicalY &&
-          isVirtual == other.isVirtual;
+          isVirtual == other.isVirtual &&
+          kind == other.kind &&
+          virtualOrdinal == other.virtualOrdinal;
 }
 
 /// A host approval notification with requested grants and the core deadline.

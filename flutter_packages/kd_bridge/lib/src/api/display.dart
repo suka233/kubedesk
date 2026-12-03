@@ -32,6 +32,8 @@ abstract interface class SessionDisplayAccess {
   /// Emits a display ID when its first frame arrives after a reported failure.
   Stream<int> get displayRecoveries;
 
+  /// Adds a display to the host inventory and returns its session-local ID.
+  /// The current subscription stays in place.
   Future<int> addVirtualDisplay({required int width, required int height});
   Future<void> removeVirtualDisplay(int displayId);
 

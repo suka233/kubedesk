@@ -18,10 +18,10 @@ use objc2_foundation::{
 };
 use objc2_screen_capture_kit::*;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ptr::NonNull,
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -37,6 +37,10 @@ static DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
 static DISPLAY_INVENTORY: Mutex<DisplayInventory> = Mutex::new(DisplayInventory {
     unreadable: BTreeSet::new(),
     snapshot: None,
+});
+static DISPLAY_NAMES: Mutex<DisplayNames> = Mutex::new(DisplayNames {
+    snapshot: None,
+    queued: false,
 });
 
 // The display-identity function is public but absent from the generated bindings.
@@ -61,15 +65,19 @@ pub(super) fn request_permission() -> PermissionStatus {
     }
 }
 
-fn display_info(display: u32) -> Result<DisplayInfo> {
+fn native_display_id(display: u32) -> Result<String> {
     // SAFETY: The system returns an owned CFUUID for the active display identifier.
     let uuid = unsafe { CGDisplayCreateUUIDFromDisplayID(display) }
         .ok_or_else(|| CaptureError::Platform("display UUID unavailable".into()))?;
     // SAFETY: The create-rule reference is transferred exactly once.
     let uuid = unsafe { CFRetained::from_raw(uuid) };
-    let id = CFUUID::new_string(None, Some(&uuid))
-        .ok_or_else(|| CaptureError::Platform("display UUID string unavailable".into()))?
-        .to_string();
+    CFUUID::new_string(None, Some(&uuid))
+        .map(|id| id.to_string())
+        .ok_or_else(|| CaptureError::Platform("display UUID string unavailable".into()))
+}
+
+fn display_info(display: u32) -> Result<DisplayInfo> {
+    let id = native_display_id(display)?;
     let bounds = CGDisplayBounds(display);
     let (width, height, scale_factor) = display_geometry(display, bounds, || {
         let mode = CGDisplayCopyDisplayMode(display)
@@ -79,9 +87,10 @@ fn display_info(display: u32) -> Result<DisplayInfo> {
             CGDisplayMode::pixel_height(Some(&mode)),
         ))
     })?;
+    let kind = virtual_display::kind(display);
     Ok(DisplayInfo {
         id,
-        name: format!("Display {display}"),
+        name: display_name(display, kind, None),
         width,
         height,
         scale_factor,
@@ -94,8 +103,10 @@ fn display_info(display: u32) -> Result<DisplayInfo> {
             y: (bounds.origin.y * scale_factor).round() as i32,
         },
         is_primary: CGDisplayIsMain(display),
-        is_virtual: virtual_display::is_remote_display(display)
-            || virtual_display::is_matched_display(display),
+        is_virtual: matches!(
+            kind,
+            Some(VirtualDisplayKind::Remote | VirtualDisplayKind::WindowMatch)
+        ),
     })
 }
 
@@ -150,21 +161,101 @@ fn enumerate_displays() -> Result<Vec<DisplayInfo>> {
     with_display_inventory(false, <[DisplayInfo]>::to_vec)
 }
 
+type ScreenNames = BTreeMap<u32, String>;
+
+struct DisplayNames {
+    snapshot: Option<(u64, Arc<ScreenNames>)>,
+    queued: bool,
+}
+
+fn display_name(id: u32, kind: Option<VirtualDisplayKind>, names: Option<&ScreenNames>) -> String {
+    match kind {
+        Some(kind) => kind.default_name().into(),
+        None => names
+            .and_then(|names| names.get(&id))
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("Display {id}")),
+    }
+}
+
+fn screen_number(screen: &NSScreen, key: &NSString) -> Option<u32> {
+    screen
+        .deviceDescription()
+        .objectForKey(key)?
+        .downcast::<NSNumber>()
+        .ok()
+        .map(|number| number.unsignedIntValue())
+}
+
+fn read_screen_names(main: MainThreadMarker) -> Arc<ScreenNames> {
+    objc2::rc::autoreleasepool(|_| {
+        let key = NSString::from_str("NSScreenNumber");
+        Arc::new(
+            NSScreen::screens(main)
+                .iter()
+                .filter_map(|screen| {
+                    Some((
+                        screen_number(&screen, &key)?,
+                        screen.localizedName().to_string(),
+                    ))
+                })
+                .collect(),
+        )
+    })
+}
+
+fn screen_names(generation: u64) -> Option<Arc<ScreenNames>> {
+    if let Some(main) = MainThreadMarker::new() {
+        return Some(read_screen_names(main));
+    }
+    let mut state = DISPLAY_NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !state.queued {
+        // A native host can enumerate from a worker. Use the fallback until AppKit replies.
+        state.queued = true;
+        DispatchQueue::main().exec_async(move || {
+            let names = MainThreadMarker::new().map(read_screen_names);
+            let mut state = DISPLAY_NAMES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.snapshot = names.map(|names| (generation, names));
+            state.queued = false;
+        });
+    }
+    state
+        .snapshot
+        .as_ref()
+        .filter(|(seen, _)| *seen == generation)
+        .map(|(_, names)| names.clone())
+}
+
 fn with_display_inventory<T>(
     use_cache: bool,
     select: impl FnOnce(&[DisplayInfo]) -> T,
 ) -> Result<T> {
-    let use_cache = use_cache && display_notifications_registered();
+    let notifications = display_notifications_registered();
+    let generation = DISPLAY_GENERATION.load(Ordering::Relaxed);
+    let names = (!use_cache).then(|| screen_names(generation)).flatten();
+    let use_cache = use_cache && notifications;
     let mut inventory = DISPLAY_INVENTORY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let generation = DISPLAY_GENERATION.load(Ordering::Relaxed);
     match inventory.read(generation, use_cache, |unreadable| {
         session_inventory(
             unreadable,
             &active_display_ids()?,
             virtual_display::is_workspace_display,
-            display_info,
+            |id| {
+                let mut info = display_info(id)?;
+                if !info.is_virtual
+                    && let Some(names) = &names
+                {
+                    info.name = display_name(id, None, Some(names));
+                }
+                Ok(info)
+            },
         )
     }) {
         Ok(displays) => Ok(select(displays)),
@@ -284,21 +375,14 @@ pub(super) fn work_areas() -> Result<Vec<Rect>> {
 
 fn work_areas_on_main(main: MainThreadMarker) -> Vec<Rect> {
     let screens = NSScreen::screens(main);
+    let key = NSString::from_str("NSScreenNumber");
     let primary_height = screens
         .firstObject()
         .map_or(0.0, |screen| screen.frame().size.height);
     screens
         .iter()
         .filter(|screen| {
-            let key = NSString::from_str("NSScreenNumber");
-            screen
-                .deviceDescription()
-                .objectForKey(&key)
-                .is_none_or(|number| {
-                    number.downcast::<NSNumber>().ok().is_none_or(|number| {
-                        !virtual_display::is_workspace_display(number.unsignedIntValue())
-                    })
-                })
+            screen_number(screen, &key).is_none_or(|id| !virtual_display::is_workspace_display(id))
         })
         .map(|screen| {
             let frame = screen.visibleFrame();
@@ -554,6 +638,13 @@ impl Capturer for MacCapturer {
 
     fn displays(&self) -> Result<Vec<DisplayInfo>> {
         enumerate_displays()
+    }
+
+    fn virtual_display_kind(&self, display_id: &str) -> Option<VirtualDisplayKind> {
+        active_display_ids().ok()?.into_iter().find_map(|id| {
+            let kind = virtual_display::kind(id)?;
+            (native_display_id(id).ok()? == display_id).then_some(kind)
+        })
     }
 
     fn independent_display_capturer(&self) -> Option<Box<dyn Capturer>> {
@@ -1060,6 +1151,31 @@ mod tests {
             is_primary,
             is_virtual,
         }
+    }
+
+    #[test]
+    fn screen_names_match_quartz_numbers_even_in_a_different_order() {
+        let names = ScreenNames::from([
+            (42, "虚拟 16:9".into()),
+            (7, "Built-in Retina Display".into()),
+        ]);
+        assert_eq!(
+            display_name(7, None, Some(&names)),
+            "Built-in Retina Display"
+        );
+        assert_eq!(display_name(42, None, Some(&names)), "虚拟 16:9");
+        assert_eq!(
+            display_name(42, Some(VirtualDisplayKind::WindowMatch), Some(&names)),
+            "Window Match"
+        );
+    }
+
+    #[test]
+    fn missing_screen_names_use_quartz_number() {
+        let names = ScreenNames::from([(42, "  ".into())]);
+        assert_eq!(display_name(7, None, Some(&names)), "Display 7");
+        assert_eq!(display_name(42, None, Some(&names)), "Display 42");
+        assert_eq!(display_name(42, None, None), "Display 42");
     }
 
     struct DisplayEvents(Arc<Mutex<Vec<(Level, String, String)>>>);

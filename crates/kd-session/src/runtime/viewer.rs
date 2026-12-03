@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
@@ -1110,6 +1110,12 @@ impl ViewerSession {
         let mut virtual_requests = HashMap::<u64, oneshot::Sender<Result<u64>>>::new();
         let mut virtual_nonce = 0_u64;
         let match_window = self.match_window.borrow().supported;
+        let multi_match = match_window
+            && multi_display
+            && ready
+                .negotiated
+                .features
+                .contains(&wire::Feature::MatchWindowMultiDisplay);
         // A macOS host can share a matched display even with single-display mobile viewers.
         let macos_host = ready.peer_platform == wire::Platform::Macos;
         let changing_displays = macos_host
@@ -1119,6 +1125,7 @@ impl ViewerSession {
             || self.windows_sessions.is_some();
         let mut match_requests =
             HashMap::<u64, oneshot::Sender<Result<Option<wire::MatchedDisplay>>>>::new();
+        let mut selection_after_match = VecDeque::new();
         let mut match_nonce = 0_u64;
         let mut display_codecs = HashMap::new();
         let mut windows_request: Option<(u64, oneshot::Sender<Selection>)> = None;
@@ -1229,7 +1236,8 @@ impl ViewerSession {
                             let selection = self.selected.borrow().clone();
                             if desktop_active && self.grants.borrow().contains(&Permission::View)
                                 && changing_displays
-                                && self.match_window.borrow().display.is_none()
+                                && self.match_window.borrow().display.is_none_or(|matched|
+                                    multi_match && present(matched.id))
                             {
                                 let mut retained: Vec<_> = selection.iter().flatten().copied().filter(|&id| present(id)).collect();
                                 let fallback = (retained.is_empty()
@@ -1271,10 +1279,16 @@ impl ViewerSession {
                             }
                         }
                         Some(Payload::MatchWindowResult(result)) if match_window => {
-                            let response = self.update_match_window(&result)?;
+                            let response = self.update_match_window(&result, multi_match)?;
                             if let Some(subscription) = result.subscription {
+                                let selected = self.selected.borrow().clone().unwrap_or_default();
+                                if selected != subscription.display_ids {
+                                    sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays {
+                                        display_ids: selected.clone(),
+                                    }))).await?;
+                                }
                                 // The first keyframe can arrive on Video before this control reply.
-                                for display_id in subscription.display_ids {
+                                for display_id in selected {
                                     sender.send(message(Payload::KeyframeRequest(wire::KeyframeRequest { display_id }))).await?;
                                 }
                             }
@@ -1443,7 +1457,13 @@ impl ViewerSession {
                         Err(_) => {},
                     }
                 }
-                command = self.commands.recv(), if commands_open => {
+                command = async {
+                    if match_requests.is_empty() && let Some(command) = selection_after_match.pop_front() {
+                        Some(command)
+                    } else {
+                        self.commands.recv().await
+                    }
+                }, if commands_open || (match_requests.is_empty() && !selection_after_match.is_empty()) => {
                     match command {
                         Some(Command::Input(event, epoch, done)) => {
                             let stale_pointer = self.windows_sessions.is_some() && matches!(&event, Payload::MouseMove(movement)
@@ -1479,8 +1499,16 @@ impl ViewerSession {
                                 let _ = reply.send(Err(Error::Unavailable));
                                 continue;
                             }
-                            if self.match_window.borrow().display.is_some() || !match_requests.is_empty() {
+                            if !multi_match && (self.match_window.borrow().display.is_some() || !match_requests.is_empty()) {
                                 let _ = reply.send(Ok(()));
+                                continue;
+                            }
+                            if !match_requests.is_empty() {
+                                if selection_after_match.len() >= 16 {
+                                    let _ = reply.send(Err(Error::QueueFull));
+                                } else {
+                                    selection_after_match.push_back(Command::Select(id, reply));
+                                }
                                 continue;
                             }
                             let id = match self.displays.borrow().as_ref() {
@@ -1502,8 +1530,16 @@ impl ViewerSession {
                                 let _ = reply.send(Err(Error::PermissionDenied));
                                 continue;
                             }
-                            if self.match_window.borrow().display.is_some() || !match_requests.is_empty() {
+                            if !multi_match && (self.match_window.borrow().display.is_some() || !match_requests.is_empty()) {
                                 let _ = reply.send(Ok(()));
+                                continue;
+                            }
+                            if !match_requests.is_empty() {
+                                if selection_after_match.len() >= 16 {
+                                    let _ = reply.send(Err(Error::QueueFull));
+                                } else {
+                                    selection_after_match.push_back(Command::Subscribe(ids, reply));
+                                }
                                 continue;
                             }
                             if !self.displays.borrow().as_ref().is_some_and(|list| {
@@ -1617,8 +1653,11 @@ impl ViewerSession {
                                 return Err(Error::Protocol("video for unknown display"));
                             }
                             if multi_display && !window_frame && !self.selected.borrow().as_ref().is_some_and(|ids| ids.contains(&frame.display_id)) { continue; }
-                            if !window_frame && let Some(display) = self.match_window.borrow().display
-                                && (frame.display_id, frame.pixels.width, frame.pixels.height) != (display.id, display.width, display.height) { continue; }
+                            if !window_frame && let Some(display) = self.match_window.borrow().display {
+                                let matched_frame = frame.display_id == display.id;
+                                if (matched_frame && (frame.pixels.width, frame.pixels.height) != (display.width, display.height))
+                                    || (!multi_match && !matched_frame) { continue; }
+                            }
                             if let Some(previous) = display_streams.insert(frame.display_id, channel) && previous != channel {
                                 return Err(Error::Protocol("multiple video streams for one display"));
                             }
@@ -1714,6 +1753,7 @@ impl ViewerSession {
     fn update_match_window(
         &self,
         result: &wire::MatchWindowResult,
+        multi_match: bool,
     ) -> Result<Result<Option<wire::MatchedDisplay>>> {
         let status = result.status();
         if status == wire::VirtualDisplayStatus::Unspecified {
@@ -1742,26 +1782,54 @@ impl ViewerSession {
         {
             return Err(Error::Protocol("invalid matched display"));
         }
+        let display = result.display.map(Into::into);
         if let Some(subscription) = &result.subscription {
             let ids = &subscription.display_ids;
             if !super::media::valid_display_subscription(ids)
                 || !ids.iter().all(|&id| contains(id, None))
-                || result
-                    .display
-                    .is_some_and(|display| ids.as_slice() != [display.display_id])
+                || !multi_match
+                    && result
+                        .display
+                        .is_some_and(|display| ids.as_slice() != [display.display_id])
             {
                 return Err(Error::Protocol("invalid window match subscription"));
             }
-            if let Some(previous) = self.match_window.borrow().display {
+            let previous = self.match_window.borrow().display;
+            if let Some(previous) = previous
+                && (!multi_match || Some(previous) != display)
+            {
                 self.display_frames.send_modify(|frames| {
                     frames.remove(&previous.id);
                 });
             }
-            self.frames.send_replace(None);
-            self.set_selected(ids.clone());
+            let current = self.selected.borrow().clone().unwrap_or_default();
+            let previous_primary = current.first().copied();
+            let selected = if multi_match
+                && result.request_id == 0
+                && display.is_none()
+                && let Some(previous) = previous
+                && self.grants.borrow().contains(&Permission::View)
+            {
+                // An explicit selection can cross the host's end notification.
+                current
+                    .iter()
+                    .copied()
+                    .filter(|&id| id != previous.id && contains(id, None))
+                    .collect()
+            } else {
+                ids.clone()
+            };
+            if !multi_match
+                || previous_primary != selected.first().copied()
+                || previous.is_some_and(|previous| {
+                    Some(previous.id) == previous_primary && Some(previous) != display
+                })
+            {
+                self.frames.send_replace(None);
+            }
+            self.set_selected(selected);
         }
         let failure = (status != wire::VirtualDisplayStatus::Success).then_some(status);
-        let display = result.display.map(Into::into);
         self.match_window.send_if_modified(|state| {
             let mut next = MatchWindowState {
                 display,

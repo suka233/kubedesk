@@ -12,7 +12,13 @@ pub use window::windows_first_window_frame;
 use crate::{cursor::blend_cursor, rotation::Rotation, *};
 use ::windows::{
     Win32::{
-        Foundation::{FreeLibrary, HMODULE, RECT},
+        Devices::Display::{
+            DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+            DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_TARGET_DEVICE_NAME,
+            DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+            QueryDisplayConfig,
+        },
+        Foundation::{ERROR_SUCCESS, FreeLibrary, HMODULE, RECT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
@@ -24,6 +30,7 @@ use ::windows::{
     core::{Interface, PCWSTR, s, w},
 };
 use std::{
+    collections::HashMap,
     mem::size_of,
     sync::{
         Arc, Mutex,
@@ -40,6 +47,57 @@ fn platform(error: ::windows::core::Error) -> CaptureError {
 
 fn wide(value: &[u16]) -> String {
     String::from_utf16_lossy(&value[..value.iter().position(|c| *c == 0).unwrap_or(value.len())])
+}
+
+fn friendly_monitor_names() -> HashMap<String, String> {
+    let mut path_count = 0;
+    let mut mode_count = 0;
+    // SAFETY: The counts are writable and the flags request active paths only.
+    let status = unsafe {
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+    };
+    if status != ERROR_SUCCESS || path_count == 0 {
+        return HashMap::new();
+    }
+    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+    // SAFETY: The arrays have the advertised capacities; active paths do not use a topology ID.
+    let status = unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return HashMap::new();
+    }
+    paths
+        .into_iter()
+        .take(path_count as usize)
+        .filter_map(|path| {
+            let mut monitor = DISPLAYCONFIG_TARGET_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                    size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+                    adapterId: path.targetInfo.adapterId,
+                    id: path.targetInfo.id,
+                },
+                ..Default::default()
+            };
+            let packet = (&raw mut monitor).cast::<DISPLAYCONFIG_DEVICE_INFO_HEADER>();
+            // SAFETY: The header is first, and the pointer covers the entire writable request.
+            if unsafe { DisplayConfigGetDeviceInfo(packet) } != 0 {
+                return None;
+            }
+            let path = wide(&monitor.monitorDevicePath);
+            let name = wide(&monitor.monitorFriendlyDeviceName);
+            (!path.is_empty() && !name.trim().is_empty()).then(|| (path.to_ascii_lowercase(), name))
+        })
+        .collect()
 }
 
 struct Display {
@@ -216,9 +274,17 @@ impl Capturer for WindowsCapturer {
     }
 
     fn displays(&self) -> Result<Vec<DisplayInfo>> {
-        Ok(enumerate()?
+        let displays = enumerate()?;
+        let names = friendly_monitor_names();
+        Ok(displays
             .into_iter()
-            .map(|display| display.info)
+            .map(|display| {
+                let mut info = display.info;
+                if let Some(name) = names.get(&info.id.to_ascii_lowercase()) {
+                    info.name.clone_from(name);
+                }
+                info
+            })
             .collect())
     }
 

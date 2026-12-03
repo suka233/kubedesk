@@ -418,6 +418,16 @@ void main() {
             primary: true,
           ),
           rust.DisplayInfo(
+            id: 11,
+            name: 'Window Match',
+            width: 800,
+            height: 600,
+            scale: 1,
+            primary: false,
+            isVirtual: true,
+            kind: 2,
+          ),
+          rust.DisplayInfo(
             id: 10,
             name: 'Virtual',
             width: 640,
@@ -429,13 +439,34 @@ void main() {
             logicalX: -640,
             logicalY: 20,
             isVirtual: true,
+            kind: 3,
+            virtualOrdinal: 2,
           ),
         ],
       ),
     );
     expect(remote.canAddVirtualDisplay, isFalse);
+    expect(remote.currentDisplays.first.kind, isNull);
+    expect(remote.currentDisplays.first.name, 'Display');
     expect(remote.currentDisplays.last.isVirtual, isTrue);
+    expect(remote.currentDisplays.last.kind, RemoteDisplayKind.remoteVirtual);
+    expect(remote.currentDisplays.last.virtualOrdinal, 2);
     expect(remote.currentDisplays.last.x, -640);
+    remote.handleEvent(
+      const rust.NativeEvent(
+        kind: 'match_window',
+        sessionId: 'session-one',
+        operationId: '',
+        permissions: [],
+        peerId: '',
+        text: '{"supported":true,"available":true,'
+            '"display":{"id":11,"width":800,"height":600,"hi_dpi":false}}',
+      ),
+    );
+    expect(remote.matchWindowState.enabled, isTrue);
+    await remote.selectDisplay(10);
+    expect(api.commands.last.kind, 'display');
+    expect(api.commands.last.text, '10');
     api.workspaceReply = 'null';
     await remote.subscribeDisplays([9, 10]);
     expect(api.workspaceRequests.last, {

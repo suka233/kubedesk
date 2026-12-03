@@ -1,13 +1,13 @@
-use kd_capture::{DisplayInfo, Frame, PixelFormat as CaptureFormat};
-use std::sync::OnceLock;
+use kd_capture::{Capturer, DisplayInfo, Frame, PixelFormat as CaptureFormat, VirtualDisplayKind};
+use std::{collections::HashMap, sync::OnceLock};
 
 use kd_codec::{CodecInfo, CodecKind, EncoderConfig, PixelFormat, Plane, RawFrame, VideoEncoder};
 use kd_input::DisplayGeometry;
 use kd_proto::{
     NegotiatedCapabilities,
     v1::{
-        Capabilities, ChannelKind, Codec, Display, DisplayList, Feature, Hello, Permission,
-        Platform, VideoFeedback,
+        Capabilities, ChannelKind, Codec, Display, DisplayKind, DisplayList, Feature, Hello,
+        Permission, Platform, VideoFeedback,
     },
 };
 
@@ -400,6 +400,7 @@ pub fn advertise_virtual_display(hello: &mut Hello) {
 /// Advertises support for the window matching control messages.
 pub fn advertise_match_window(hello: &mut Hello) {
     advertise_display_feature(hello, Feature::MatchWindow);
+    advertise_display_feature(hello, Feature::MatchWindowMultiDisplay);
     hello.match_window_takeover = hello
         .capabilities
         .as_ref()
@@ -547,6 +548,8 @@ pub fn capture_frame(frame: &Frame, pts_us: i64) -> Result<RawFrame<'_>> {
 pub struct DisplayMap {
     entries: Vec<(u64, DisplayInfo)>,
     next: u64,
+    virtual_kinds: HashMap<u64, VirtualDisplayKind>,
+    virtual_ordinals: HashMap<String, u32>,
 }
 
 impl DisplayMap {
@@ -555,15 +558,25 @@ impl DisplayMap {
         let mut map = Self {
             entries: Vec::new(),
             next: 1,
+            virtual_kinds: HashMap::new(),
+            virtual_ordinals: HashMap::new(),
         };
         map.update(displays)?;
         Ok(map)
     }
+    pub(super) fn from_capturer(capturer: &dyn Capturer) -> Result<Self> {
+        let mut map = Self::new(capturer.displays()?)?;
+        map.classify_virtual_displays(|id| capturer.virtual_display_kind(id));
+        Ok(map)
+    }
+
     /// Uses fresh wire IDs so in-flight frames cannot refer to a different desktop.
     pub(super) fn replace(&self, displays: Vec<DisplayInfo>) -> Result<Self> {
         let mut map = Self {
             entries: Vec::new(),
             next: self.next,
+            virtual_kinds: HashMap::new(),
+            virtual_ordinals: self.virtual_ordinals.clone(),
         };
         map.update(displays)?;
         Ok(map)
@@ -608,6 +621,27 @@ impl DisplayMap {
         &self.entries
     }
 
+    pub(super) fn classify_virtual_displays(
+        &mut self,
+        kind_for: impl Fn(&str) -> Option<VirtualDisplayKind>,
+    ) -> bool {
+        let mut kinds = HashMap::new();
+        for (id, info) in self.entries.iter().filter(|(_, info)| info.is_virtual) {
+            let Some(kind) = kind_for(&info.id).or_else(|| self.virtual_kinds.get(id).copied())
+            else {
+                continue;
+            };
+            if kind == VirtualDisplayKind::Remote {
+                let next = self.virtual_ordinals.len() as u32 + 1;
+                self.virtual_ordinals.entry(info.id.clone()).or_insert(next);
+            }
+            kinds.insert(*id, kind);
+        }
+        let changed = self.virtual_kinds != kinds;
+        self.virtual_kinds = kinds;
+        changed
+    }
+
     /// Native metadata for a wire display ID.
     pub fn get(&self, id: u64) -> Option<&DisplayInfo> {
         self.entries
@@ -628,18 +662,33 @@ impl DisplayMap {
             displays: self
                 .entries
                 .iter()
-                .map(|(id, d)| Display {
-                    id: *id,
-                    name: d.name.clone(),
-                    width: d.width,
-                    height: d.height,
-                    scale: d.scale_factor as f32,
-                    x: d.position_pixels.x,
-                    y: d.position_pixels.y,
-                    primary: d.is_primary,
-                    is_virtual: d.is_virtual,
-                    logical_x: cfg!(target_os = "macos").then_some(d.position_points.x),
-                    logical_y: cfg!(target_os = "macos").then_some(d.position_points.y),
+                .map(|(id, d)| {
+                    let virtual_kind = self.virtual_kinds.get(id).copied();
+                    let kind = match virtual_kind {
+                        Some(VirtualDisplayKind::WindowMatch) => DisplayKind::WindowMatch,
+                        Some(VirtualDisplayKind::Remote) => DisplayKind::RemoteVirtual,
+                        Some(VirtualDisplayKind::Workspace) => DisplayKind::Workspace,
+                        None if d.is_virtual => DisplayKind::Unspecified,
+                        None => DisplayKind::Physical,
+                    };
+                    Display {
+                        id: *id,
+                        name: virtual_kind
+                            .map_or_else(|| d.name.clone(), |kind| kind.default_name().into()),
+                        width: d.width,
+                        height: d.height,
+                        scale: d.scale_factor as f32,
+                        x: d.position_pixels.x,
+                        y: d.position_pixels.y,
+                        primary: d.is_primary,
+                        is_virtual: d.is_virtual,
+                        logical_x: cfg!(target_os = "macos").then_some(d.position_points.x),
+                        logical_y: cfg!(target_os = "macos").then_some(d.position_points.y),
+                        kind: kind as i32,
+                        virtual_ordinal: (kind == DisplayKind::RemoteVirtual)
+                            .then(|| self.virtual_ordinals.get(&d.id).copied())
+                            .flatten(),
+                    }
                 })
                 .collect(),
             ..Default::default()

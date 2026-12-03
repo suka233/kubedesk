@@ -51,6 +51,64 @@ fn display_extensions_keep_their_control_tags() {
 }
 
 #[test]
+fn display_kinds_and_ordinals_are_compatible_with_the_original_fields() {
+    #[derive(Clone, PartialEq, Message)]
+    struct LegacyDisplay {
+        #[prost(uint64, tag = "1")]
+        id: u64,
+        #[prost(string, tag = "2")]
+        name: String,
+        #[prost(bool, tag = "855")]
+        is_virtual: bool,
+    }
+
+    assert_eq!(Feature::MatchWindowMultiDisplay as i32, 32);
+    for (kind, name, is_virtual, virtual_ordinal) in [
+        (
+            wire::DisplayKind::Physical,
+            "Built-in Retina Display",
+            false,
+            None,
+        ),
+        (wire::DisplayKind::WindowMatch, "Window Match", true, None),
+        (
+            wire::DisplayKind::RemoteVirtual,
+            "Virtual Display",
+            true,
+            Some(2),
+        ),
+        (
+            wire::DisplayKind::Workspace,
+            "Workspace Display",
+            false,
+            None,
+        ),
+    ] {
+        let display = wire::Display {
+            id: 7,
+            name: name.into(),
+            is_virtual,
+            kind: kind as i32,
+            virtual_ordinal,
+            ..Default::default()
+        };
+        let bytes = display.encode_to_vec();
+        assert_eq!(wire::Display::decode(&bytes[..]).unwrap(), display);
+
+        let legacy = LegacyDisplay::decode(&bytes[..]).unwrap();
+        assert_eq!(
+            (legacy.id, legacy.name.as_str(), legacy.is_virtual),
+            (7, name, is_virtual)
+        );
+        let from_legacy = wire::Display::decode(&legacy.encode_to_vec()[..]).unwrap();
+        assert_eq!(from_legacy.kind(), wire::DisplayKind::Unspecified);
+        assert_eq!(from_legacy.virtual_ordinal, None);
+        assert_eq!(from_legacy.name, name);
+        assert_eq!(from_legacy.is_virtual, is_virtual);
+    }
+}
+
+#[test]
 fn window_match_fields_use_new_control_tags() {
     assert_eq!(Feature::MatchWindow as i32, 26);
     let status = wire::VirtualDisplayStatus::AccessibilityDenied;

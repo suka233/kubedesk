@@ -176,6 +176,10 @@ pub struct DisplayInfo {
     pub logical_x: Option<f64>,
     pub logical_y: Option<f64>,
     pub is_virtual: Option<bool>,
+    /// Protocol display kind, if reported by the remote host.
+    pub kind: Option<i32>,
+    /// Session-local number for a remote virtual display.
+    pub virtual_ordinal: Option<u32>,
 }
 
 /// An authenticated viewer session and its engine-owned texture.

@@ -118,6 +118,17 @@ pub(super) enum MatchWindowEffect {
 pub(super) enum RestoreReply {
     End(Status),
     Failed(Status),
+    StartFailed(Status),
+}
+
+impl RestoreReply {
+    fn failed(status: Status, old_id: u64) -> Self {
+        if old_id == 0 {
+            Self::StartFailed(status)
+        } else {
+            Self::Failed(status)
+        }
+    }
 }
 
 pub(super) struct MatchWindowVideo<'a> {
@@ -136,14 +147,11 @@ impl MatchWindowVideo<'_> {
             .collect()
     }
 
-    fn stop(&mut self, resources: &mut SessionResources) {
-        self.capture.take();
-        self.concurrent.clear();
-        if let Err(error) = resources.capturer.stop() {
+    fn stop_single(&mut self, resources: &mut SessionResources) {
+        if self.capture.take().is_some()
+            && let Err(error) = resources.capturer.stop()
+        {
             tracing::warn!(%error, "could not stop capture for window matching");
-        }
-        if let Err(error) = resources.input.borrow_mut().release_all() {
-            tracing::warn!(%error, "could not release input for window matching");
         }
     }
 }
@@ -162,6 +170,17 @@ impl HostSession {
                 ready.peer_platform,
                 Platform::Macos | Platform::Windows | Platform::Linux
             )
+    }
+
+    pub(super) fn match_window_multi_display(&self) -> bool {
+        let ready = self.session.ready().expect("authenticated");
+        self.multi_display()
+            && !ready.recording_required
+            && self.match_window_negotiated()
+            && ready
+                .negotiated
+                .features
+                .contains(&Feature::MatchWindowMultiDisplay)
     }
 
     fn match_window_takeover_negotiated(&self) -> bool {
@@ -533,21 +552,15 @@ impl HostSession {
                     .err()
                     .or((available != Status::Success).then_some(available))
                 {
-                    self.begin_match_restore(request_id, RestoreReply::Failed(status));
+                    self.begin_match_restore(request_id, RestoreReply::failed(status, old_id));
                     return Ok(());
                 }
-                video.stop(&mut self.resources);
-                match self.install_match_capture(&mut video).await {
+                match self.install_match_capture(old_id, &mut video).await {
                     Ok(matched) => {
-                        self.matched_display.as_mut().expect("active match").display = matched;
                         self.match_window_backend
                             .as_ref()
                             .expect("active match backend")
                             .changed(Some(matched.into()));
-                        if old_id != matched.display_id {
-                            video.outputs.remove(&old_id);
-                            self.display_codecs.remove(&old_id);
-                        }
                         completed_takeover = takeover;
                         tracing::info!(
                             display_id = matched.display_id,
@@ -562,14 +575,14 @@ impl HostSession {
                         tracing::warn!(%error, "could not start window match capture");
                         self.begin_match_restore(
                             request_id,
-                            RestoreReply::Failed(Status::CreationFailed),
+                            RestoreReply::failed(Status::CreationFailed, old_id),
                         );
                         return Ok(());
                     }
                 }
             }
             MatchWindowEffect::StartFailed(previous, status) => {
-                self.resume_after_match(previous, grants, &mut video)
+                self.resume_after_match(previous, true, grants, &mut video)
                     .await?;
                 status
             }
@@ -581,10 +594,18 @@ impl HostSession {
             } => {
                 self.match_window_restored(status);
                 video.outputs.remove(&display_id);
-                self.resume_after_match(previous, grants, &mut video)
+                let restore_saved = !self.match_window_multi_display()
+                    || matches!(reply, RestoreReply::StartFailed(_));
+                let mut selected = if restore_saved {
+                    previous
+                } else {
+                    video.selection()
+                };
+                selected.retain(|&id| id != display_id);
+                self.resume_after_match(selected, restore_saved, grants, &mut video)
                     .await?;
                 match reply {
-                    RestoreReply::Failed(reason) => reason,
+                    RestoreReply::Failed(reason) | RestoreReply::StartFailed(reason) => reason,
                     RestoreReply::End(reason) if status == Status::Success => reason,
                     RestoreReply::End(_) => status,
                 }
@@ -611,16 +632,13 @@ impl HostSession {
 
     async fn install_match_capture(
         &mut self,
+        old_id: u64,
         video: &mut MatchWindowVideo<'_>,
     ) -> Result<wire::MatchedDisplay> {
+        let mut selected = video.selection();
         self.refresh_display_inventory()?;
-        let native_id = self
-            .matched_display
-            .as_ref()
-            .expect("active match")
-            .display_info()
-            .map_err(Error::VirtualDisplay)?
-            .id;
+        let state = self.matched_display.as_mut().expect("active match");
+        let native_id = state.display_info().map_err(Error::VirtualDisplay)?.id;
         let (id, info) = self
             .displays
             .entries()
@@ -633,10 +651,45 @@ impl HostSession {
             height: info.height,
             hi_dpi: info.scale_factor == 2.0,
         };
-        let active = self
-            .select_display(display.display_id, video.outputs, video.congestion)
+        state.display = display;
+        let source = self.displays.id(&state.owner.source);
+        let id = display.display_id;
+        if old_id != id {
+            video.outputs.remove(&old_id);
+            self.display_codecs.remove(&old_id);
+        }
+        video.stop_single(&mut self.resources);
+        if self.match_window_multi_display() {
+            let replaced = if old_id == 0 { source } else { Some(old_id) };
+            if let Some(index) = selected.iter().position(|id| Some(*id) == replaced) {
+                selected[index] = id;
+            } else if old_id == 0 {
+                // A takeover may start from another session's matched display.
+                selected.retain(|&id| self.displays.get(id).is_some());
+                if selected.len() == super::super::media::MAX_SUBSCRIBED_DISPLAYS {
+                    selected.remove(0);
+                }
+                selected.insert(0, id);
+            }
+            selected.retain(|&id| self.displays.get(id).is_some());
+            video.concurrent.retain(|active| active.id != old_id);
+            self.subscribe_displays(
+                &selected,
+                video.concurrent,
+                video.outputs,
+                &video.congestion.sample(),
+            )
             .await?;
-        *video.capture = Some(active);
+            if selected.contains(&id) && !video.concurrent.iter().any(|active| active.id == id) {
+                return Err(Error::VirtualDisplay(Status::CreationFailed));
+            }
+        } else {
+            video.concurrent.clear();
+            *video.capture = Some(
+                self.select_display(id, video.outputs, video.congestion)
+                    .await?,
+            );
+        }
         Ok(display)
     }
 
@@ -671,47 +724,38 @@ impl HostSession {
 
     async fn resume_after_match(
         &mut self,
-        previous: Vec<u64>,
+        mut selected: Vec<u64>,
+        fallback: bool,
         grants: &[Permission],
-        video: &mut MatchWindowVideo<'_>,
-    ) -> Result<()> {
-        video.stop(&mut self.resources);
-        if grants.contains(&Permission::View) {
-            self.resume_before_match(previous, video).await?;
-        } else if let Err(error) = self.refresh_display_inventory() {
-            tracing::warn!(%error, "could not refresh the restored display layout");
-        }
-        Ok(())
-    }
-
-    async fn resume_before_match(
-        &mut self,
-        mut previous: Vec<u64>,
         video: &mut MatchWindowVideo<'_>,
     ) -> Result<()> {
         if let Err(error) = self.refresh_display_inventory() {
             tracing::warn!(%error, "could not refresh the restored display layout");
         }
-        previous.retain(|&id| self.displays.get(id).is_some());
-        if previous.is_empty() {
+        if !grants.contains(&Permission::View) {
+            return Ok(());
+        }
+        selected.retain(|&id| self.displays.get(id).is_some());
+        if selected.is_empty() && fallback {
             let entries = self.displays.entries();
             if let Some((id, _)) = entries
                 .iter()
                 .find(|(_, display)| display.is_primary)
                 .or(entries.first())
             {
-                previous.push(*id);
+                selected.push(*id);
             }
         }
+        video.stop_single(&mut self.resources);
         if self.multi_display() {
             self.subscribe_displays(
-                &previous,
+                &selected,
                 video.concurrent,
                 video.outputs,
                 &video.congestion.sample(),
             )
             .await?;
-        } else if let Some(id) = previous.first().copied() {
+        } else if let Some(id) = selected.first().copied() {
             match self
                 .select_display(id, video.outputs, video.congestion)
                 .await

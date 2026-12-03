@@ -65,6 +65,7 @@ void main() {
       expect(state.enabled, isFalse);
       expect(state.failureCode, 'virtual_display_taken_over');
       expect(state.takenOverByParticipantId, occupant.id);
+      expect(session.displayAccess!.subscribedDisplayIds, isEmpty);
       expect(state.occupantParticipantId, occupant.id);
       expect(
         session.currentDisplays.where((display) => display.isVirtual),
@@ -78,6 +79,9 @@ void main() {
       client.simulateMatchWindowOccupancy(session.sessionId, null);
       expect(match.matchWindowState.occupantParticipantId, isNull);
       expect(match.matchWindowState.takenOverByParticipantId, occupant.id);
+      await session.selectDisplay(
+        session.currentDisplays.singleWhere((display) => display.primary).id,
+      );
       await match.startMatchWindow(initial);
       expect(match.matchWindowState.takenOverByParticipantId, isNull);
     },
@@ -109,13 +113,12 @@ void main() {
     });
   }
 
-  test('matches, resizes in place, rebuilds, and returns to the prior subscription', () async {
+  test('matches, resizes in place, rebuilds, and removes the sole subscription on end', () async {
     final session = viewer(const MockOptions.test(remoteVirtualDisplays: true));
     addTearDown(session.close);
     final match = (session as RemoteSession).displayAccess!.matchWindow!;
     expect(match.matchWindowState.available, isTrue);
     final states = match.matchWindowChanges.take(5).toList();
-    final previous = session.subscribedDisplayIds;
     final first = await match.startMatchWindow(initial);
     expect(session.activeDisplayId, first.id);
     expect(session.latestFrameForDisplay(first.id)?.width, 640);
@@ -152,8 +155,52 @@ void main() {
     expect(scaled.id, isNot(extended.id));
     expect(session.currentDisplays.singleWhere((display) => display.id == scaled.id).scale, 2);
     session.simulateMatchWindowEnd();
-    expect(session.subscribedDisplayIds, previous);
+    expect(session.subscribedDisplayIds, isEmpty);
+    expect(session.activeDisplayId, isNull);
     expect((await states).map((state) => state.enabled), [true, true, true, true, false]);
+  });
+
+  test('the demo can add a virtual display while matching without switching', () async {
+    final session = viewer(const MockOptions(animate: false));
+    addTearDown(session.close);
+    expect(session.currentDisplays.map((display) => display.kind), [
+      RemoteDisplayKind.physical,
+      RemoteDisplayKind.physical,
+    ]);
+    await session.subscribeDisplays([2, 1]);
+    final matched = await session.startMatchWindow(initial);
+    expect(session.subscribedDisplayIds, [matched.id, 1]);
+    expect(
+      session.currentDisplays.singleWhere((display) => display.id == matched.id).kind,
+      RemoteDisplayKind.windowMatch,
+    );
+
+    final remote = await session.addVirtualDisplay(width: 640, height: 480);
+    expect(session.subscribedDisplayIds, [matched.id, 1]);
+    final virtual = session.currentDisplays.singleWhere((display) => display.id == remote);
+    expect((virtual.kind, virtual.virtualOrdinal), (RemoteDisplayKind.remoteVirtual, 1));
+    await expectLater(
+      session.addVirtualDisplay(width: 640, height: 480),
+      throwsA(errorCode('virtual_display_session_limit')),
+    );
+
+    await session.subscribeDisplays([remote, matched.id, 2]);
+    final resized = await session.resizeMatchWindow(
+      const MatchWindowSize(
+        width: 800,
+        height: 600,
+        hiDpi: true,
+        maxWidth: 1024,
+        maxHeight: 768,
+      ),
+    );
+    expect(session.subscribedDisplayIds, [remote, resized.id, 2]);
+    await session.endMatchWindow();
+    expect(session.subscribedDisplayIds, [remote, 2]);
+    expect(
+      session.currentDisplays.singleWhere((display) => display.id == remote).virtualOrdinal,
+      1,
+    );
   });
 
   for (final (options, failure) in [

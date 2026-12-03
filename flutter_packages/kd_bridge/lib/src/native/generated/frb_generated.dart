@@ -1646,8 +1646,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   DisplayInfo dco_decode_display_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return DisplayInfo(
       id: dco_decode_CastedPrimitive_u_64(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -1660,6 +1660,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       logicalX: dco_decode_opt_box_autoadd_f_64(arr[8]),
       logicalY: dco_decode_opt_box_autoadd_f_64(arr[9]),
       isVirtual: dco_decode_opt_box_autoadd_bool(arr[10]),
+      kind: dco_decode_opt_box_autoadd_i_32(arr[11]),
+      virtualOrdinal: dco_decode_opt_box_autoadd_u_32(arr[12]),
     );
   }
 
@@ -2263,6 +2265,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     var var_logicalX = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_logicalY = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_isVirtual = sse_decode_opt_box_autoadd_bool(deserializer);
+    var var_kind = sse_decode_opt_box_autoadd_i_32(deserializer);
+    var var_virtualOrdinal = sse_decode_opt_box_autoadd_u_32(deserializer);
     return DisplayInfo(
       id: var_id,
       name: var_name,
@@ -2275,6 +2279,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       logicalX: var_logicalX,
       logicalY: var_logicalY,
       isVirtual: var_isVirtual,
+      kind: var_kind,
+      virtualOrdinal: var_virtualOrdinal,
     );
   }
 
@@ -3051,6 +3057,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     sse_encode_opt_box_autoadd_f_64(self.logicalX, serializer);
     sse_encode_opt_box_autoadd_f_64(self.logicalY, serializer);
     sse_encode_opt_box_autoadd_bool(self.isVirtual, serializer);
+    sse_encode_opt_box_autoadd_i_32(self.kind, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.virtualOrdinal, serializer);
   }
 
   @protected

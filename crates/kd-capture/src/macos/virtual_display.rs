@@ -415,6 +415,21 @@ pub(super) fn is_matched_display(id: u32) -> bool {
     is_kind(id, Kind::Matched)
 }
 
+pub(super) fn kind(id: u32) -> Option<VirtualDisplayKind> {
+    if CGDisplayVendorNumber(id) != VENDOR_ID {
+        return None;
+    }
+    let product = CGDisplayModelNumber(id);
+    [Kind::Workspace, Kind::Remote, Kind::Matched]
+        .into_iter()
+        .find(|kind| product == kind.product_id())
+        .map(|kind| match kind {
+            Kind::Workspace => VirtualDisplayKind::Workspace,
+            Kind::Remote => VirtualDisplayKind::Remote,
+            Kind::Matched => VirtualDisplayKind::WindowMatch,
+        })
+}
+
 fn is_kind(id: u32, kind: Kind) -> bool {
     CGDisplayVendorNumber(id) == VENDOR_ID && CGDisplayModelNumber(id) == kind.product_id()
 }

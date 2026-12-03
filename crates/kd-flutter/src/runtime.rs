@@ -3576,6 +3576,8 @@ fn displays(list: kd_sdk::DisplayList) -> Vec<DisplayInfo> {
             logical_x: display.logical_x,
             logical_y: display.logical_y,
             is_virtual: Some(display.is_virtual),
+            kind: (display.kind != 0).then_some(display.kind),
+            virtual_ordinal: display.virtual_ordinal,
         })
         .collect()
 }
@@ -4111,7 +4113,11 @@ async fn session_loop(
                     }
                     continue;
                 }
+                let selects_display = command.kind == "display";
                 let result = execute(&session, command, &mut active_display, &mut keys, &mut buttons, &mut view_only).await;
+                if selects_display && result.is_ok() {
+                    textures.reconcile(&session, &id).await;
+                }
                 let _ = reply.send(result);
             }
             Some((request, reply)) = display_requests.recv() => {
@@ -4119,12 +4125,10 @@ async fn session_loop(
                 let result: Result<String, BridgeError> = async {
                     match request {
                         Request::SubscribeDisplays { ids } => {
-                            if match_window.borrow().display.is_some() { return Ok("null".into()); }
                             release(&session, &mut keys, &mut buttons).await?;
-                            let primary = ids.first().copied();
                             session.subscribe_displays(ids).await?;
                             if session.supports_multiple_displays() { textures.enable(); }
-                            active_display = primary.unwrap_or_default();
+                            active_display = session.subscribed_displays().first().copied().unwrap_or_default();
                             textures.reconcile(&session, &id).await;
                             Ok("null".into())
                         }
@@ -4503,16 +4507,17 @@ async fn execute(
             None
         }
         "display" => {
-            if session.match_window_changes().borrow().display.is_some() {
-                return Ok(());
-            }
             let id = command
                 .text
                 .parse()
                 .map_err(|_| BridgeError::new("invalid_argument", "Invalid display ID"))?;
             release(session, keys, buttons).await?;
             session.select_display(id).await?;
-            *display = id;
+            *display = session
+                .subscribed_displays()
+                .first()
+                .copied()
+                .unwrap_or_default();
             None
         }
         "quality" => {

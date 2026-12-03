@@ -441,8 +441,16 @@ class MockRemoteSession
       width: 1920,
       height: 1080,
       primary: true,
+      kind: RemoteDisplayKind.physical,
     ),
-    RemoteDisplay(id: 2, name: _displayName(2), width: 1440, height: 900, x: 1920),
+    RemoteDisplay(
+      id: 2,
+      name: _displayName(2),
+      width: 1440,
+      height: 900,
+      x: 1920,
+      kind: RemoteDisplayKind.physical,
+    ),
   ];
 
   /// The public demonstration names its displays in the selected language.
@@ -607,6 +615,7 @@ class MockRemoteSession
   final StreamController<int?> _activeDisplayController = StreamController.broadcast();
   int _activeIndex = 0;
   int _nextVirtualDisplayId = 3;
+  int _nextVirtualDisplayOrdinal = 1;
   int? _virtualDisplayId;
   List<int> _subscribed = const [1];
   final _subscriptionChanges = StreamController<List<int>>.broadcast();
@@ -684,7 +693,7 @@ class MockRemoteSession
   @override
   Future<void> subscribeDisplays(List<int> displayIds) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
-    if (_matchedDisplay != null) return;
+    if (_matchedDisplay != null && !supportsMultipleDisplays) return;
     if (displayIds.length > 4 || displayIds.toSet().length != displayIds.length) {
       throw const KdError('invalid_argument', 'Select up to four distinct displays');
     }
@@ -751,6 +760,8 @@ class MockRemoteSession
         height: height,
         x: right.x + right.width,
         isVirtual: true,
+        kind: RemoteDisplayKind.remoteVirtual,
+        virtualOrdinal: _nextVirtualDisplayOrdinal++,
       ),
     );
     _displaysController.add(currentDisplays);
@@ -770,8 +781,8 @@ class MockRemoteSession
     if (canAddVirtualDisplay) _virtualAvailability.add(true);
     final retained = _subscribed.where((display) => display != id).toList();
     if (_subscribed.isNotEmpty && retained.isEmpty) retained.add(_displayList.first.id);
-    _setSubscriptions(retained);
     _displayList.removeWhere((display) => display.id == id);
+    _setSubscriptions(retained);
     _displaysController.add(currentDisplays);
   }
 
@@ -782,7 +793,7 @@ class MockRemoteSession
   int? _matchWindowOccupant;
   int? _matchWindowTakenOverBy;
   int? _sharedMatchDisplayId;
-  List<int> _beforeMatch = const [];
+  int? _matchSourceId;
   RemoteDisplay? _primaryBeforeMatch;
 
   bool get _matchWindowSupported => _virtualDisplaySupported && options.matchWindowSupported;
@@ -856,8 +867,8 @@ class MockRemoteSession
       _failMatchWindow('virtual_display_not_found');
     }
     if (replacing) _setMatchWindowOccupant(null);
-    _beforeMatch = _subscribed;
     _primaryBeforeMatch = _displayList.where((display) => display.primary).firstOrNull;
+    _matchSourceId = _display.isVirtual ? _primaryBeforeMatch?.id : activeDisplayId;
     if (_primaryBeforeMatch case final primary?) {
       _displayList[_displayList.indexOf(primary)] = RemoteDisplay(
         id: primary.id,
@@ -870,6 +881,8 @@ class MockRemoteSession
         logicalX: primary.logicalX,
         logicalY: primary.logicalY,
         isVirtual: primary.isVirtual,
+        kind: primary.kind,
+        virtualOrdinal: primary.virtualOrdinal,
       );
     }
     return _setMatchedDisplay(size, _nextVirtualDisplayId++);
@@ -916,8 +929,9 @@ class MockRemoteSession
   }
 
   MatchedDisplay _setMatchedDisplay(MatchWindowSize size, int id) {
-    if (_matchedDisplay?.id != id) _matchedMode = size;
-    _displayList.removeWhere((display) => display.id == _matchedDisplay?.id);
+    final oldId = _matchedDisplay?.id;
+    if (oldId != id) _matchedMode = size;
+    _displayList.removeWhere((display) => display.id == oldId);
     final matched = MatchedDisplay(
       id: id,
       width: size.width,
@@ -936,10 +950,23 @@ class MockRemoteSession
         scale: size.hiDpi ? 2 : 1,
         primary: true,
         isVirtual: true,
+        kind: RemoteDisplayKind.windowMatch,
       ),
     );
     _displaysController.add(currentDisplays);
-    _setSubscriptions([id]);
+    final replacingId = oldId ?? _matchSourceId;
+    final selected = [
+      for (final selectedId in _subscribed) selectedId == replacingId ? id : selectedId,
+    ];
+    if (!supportsMultipleDisplays) {
+      _setSubscriptions([id]);
+    } else {
+      if (oldId == null && !selected.contains(id)) {
+        if (selected.length == 4) selected.removeAt(0);
+        selected.insert(0, id);
+      }
+      _setSubscriptions(selected);
+    }
     _displayFrames[id]?.render();
     if (_frames.hasListener || _latest != null) _renderFrame();
     _matchWindowEvents.add(matchWindowState);
@@ -992,6 +1019,7 @@ class MockRemoteSession
           height: geometry?.height ?? 720,
           scale: geometry?.hiDpi == true ? 2 : 1,
           isVirtual: true,
+          kind: RemoteDisplayKind.windowMatch,
         ),
       );
     }
@@ -1011,16 +1039,20 @@ class MockRemoteSession
       if (index >= 0) _displayList[index] = primary;
     }
     _primaryBeforeMatch = null;
-    final previous = _beforeMatch
+    final retained = _subscribed
         .where((id) => _displayList.any((display) => display.id == id))
         .toList();
-    _beforeMatch = const [];
+    if (!supportsMultipleDisplays && retained.isEmpty && _subscribed.isNotEmpty) {
+      final source = _displayList.where((display) => display.id == _matchSourceId).firstOrNull;
+      retained.add(source?.id ?? _displayList.first.id);
+    }
+    _matchSourceId = null;
     if (takenOverBy != null) {
       _matchWindowTakenOverBy = takenOverBy;
       _setMatchWindowOccupant(takenOverBy, geometry: matched);
     }
     _displaysController.add(currentDisplays);
-    _setSubscriptions(previous.isEmpty ? [_displayList.first.id] : previous);
+    _setSubscriptions(retained);
     _matchWindowEvents.add(matchWindowState);
   }
 
