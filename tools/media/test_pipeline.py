@@ -1,14 +1,20 @@
 import hashlib
 import json
+import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from build import record_frames
 from compose import Screen, frame_filters, open_template
 from encode import (
-    GIF_LIMIT, Frames, encode_gif, file_entry, gif_args, new_output, video_args, write_manifest,
+    GIF_LIMIT, Canvas, Frames, encode_gif, ffmpeg, file_entry, gif_args, gif_variants,
+    new_output, video_args, write_manifest,
 )
+from export import export_media, export_plan
+from scene import discover_scenes
 
 
 class EncodingTest(unittest.TestCase):
@@ -20,11 +26,14 @@ class EncodingTest(unittest.TestCase):
 
     def test_video_formats(self):
         mp4 = video_args(self.frames, self.directory / "demo.mp4")
-        self.assertEqual(mp4[mp4.index("-c:v") + 1], "h264_videotoolbox")
-        self.assertEqual(mp4[mp4.index("-allow_sw") + 1], "0")
-        self.assertEqual(mp4[mp4.index("-movflags") + 1], "+faststart")
-        self.assertEqual(mp4[mp4.index("-framerate") + 1], "12")
-        self.assertEqual(mp4[mp4.index("-t") + 1], "3.000000000")
+        for option, expected in {
+            "-c:v": "libx264", "-preset": "medium", "-crf": "22", "-threads:v": "1",
+            "-x264-params": "lookahead-threads=1:sliced-threads=0",
+            "-flags:v": "+bitexact", "-fflags": "+bitexact", "-movflags": "+faststart",
+            "-map_metadata": "-1", "-framerate": "12", "-t": "3.000000000",
+        }.items():
+            with self.subTest(option=option):
+                self.assertEqual(mp4[mp4.index(option) + 1], expected)
         webm = video_args(self.frames, self.directory / "demo.webm")
         self.assertEqual(webm[webm.index("-c:v") + 1], "libvpx-vp9")
         for args in (mp4, webm):
@@ -36,6 +45,14 @@ class EncodingTest(unittest.TestCase):
         self.assertIn("palettegen=", graph)
         self.assertIn("paletteuse=", graph)
         self.assertEqual(args[args.index("-loop") + 1], "0")
+
+    def test_gif_width_limit_preserves_declared_ratio_through_retries(self):
+        for width, height in ((1920, 1080), (1600, 1000), (1280, 960)):
+            variants = list(gif_variants(12, width, height, exact_ratio=True))
+            self.assertEqual(variants[0], (12, 960, 960 * height // width))
+            for _, candidate_width, candidate_height in variants:
+                self.assertLessEqual(candidate_width, 960)
+                self.assertEqual(candidate_width * height, candidate_height * width)
 
     @patch("encode.probe", return_value=(640, 480, None))
     @patch("encode.ffmpeg")
@@ -92,6 +109,25 @@ class EncodingTest(unittest.TestCase):
 
 
 class CompositionTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is needed for the pixel check")
+    def test_crop_and_pad_keep_the_center_and_use_the_declared_color(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, output = (Path(directory) / name for name in ("input.rgb", "output.rgb"))
+            red, green, blue, teal = (bytes.fromhex(value) for value in ("ff0000", "00ff00", "0000ff", "1a7d80"))
+            source.write_bytes((red + green + green + blue) * 2)
+
+            def fit(canvas, source_size):
+                ffmpeg(
+                    "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", source_size, "-i", str(source),
+                    "-vf", canvas.filters(), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", str(output),
+                )
+                return output.read_bytes()
+
+            self.assertEqual(fit(Canvas(2, 2, "crop", None), "4x2"), green * 4)
+            source.write_bytes(green * 4)
+            padded = fit(Canvas(4, 2, "pad", "#1a7d80"), "2x2")
+            self.assertEqual(padded, (teal + green + green + teal) * 2)
+
     def test_screen_coordinates_are_used_in_the_filter(self):
         with tempfile.TemporaryDirectory() as directory:
             template = Path(directory) / "device.json"
@@ -121,6 +157,85 @@ class CompositionTest(unittest.TestCase):
             with new_output(output) as staged:
                 (staged / "frame-000000.png").write_bytes(b"frame")
             self.assertEqual((output / "frame-000000.png").read_bytes(), b"frame")
+
+
+class SceneTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.scenes = self.root / "scenes"
+        self.scenes.mkdir()
+        self.source, self.site, self.repo = (self.root / name for name in ("built", "site", "repo"))
+
+    def declare(self, name, **override):
+        data = {
+            "app": "desktop",
+            "variants": [["zh", "light"], ["en", "dark"], ["en", "light"]],
+            "formats": ["mp4", "webm", "png", "gif"],
+            "website": {"slot": "hero", "ratio": "16:9", "width": 1920, "height": 1080, "fit": "crop"},
+            "readme": ["gif"],
+        }
+        (self.scenes / f"{name}.json").write_text(json.dumps(data | override), encoding="utf-8")
+
+    def test_discovers_new_scene_files_and_runs_an_independent_recorder(self):
+        script = self.root / "record.py"
+        script.write_text(
+            'import os\nfrom pathlib import Path\n'
+            'assert (Path(os.environ["KD_MEDIA_ASSETS"]) / "component.png").is_file()\n'
+            'out = Path(os.environ["KD_MEDIA_DIR"]) / os.environ["KD_MEDIA_SCENE"]\n'
+            'out.mkdir(parents=True)\n'
+            '(out / "frames.json").write_text(\'{"fps": 12, "frames": 1, "poster": 0}\')\n'
+            '(out / "frame-000000.png").touch()\n',
+        )
+        self.declare("recorded", app=None, command=[sys.executable, str(script)])
+        self.declare("first")
+        (self.scenes / "example.md").touch()
+        found = discover_scenes(self.scenes, self.root)
+        self.assertEqual(list(found), ["first", "recorded"])
+        self.source.mkdir()
+        (self.source / "component.png").touch()
+        frames = record_frames(found["recorded"], "zh", "light", self.root / "font.ttf", self.root, self.source)
+        self.assertEqual((frames.fps, frames.count, frames.poster), (12, 1, 0))
+
+    def test_reports_the_declaration_with_invalid_dimensions(self):
+        self.declare("bad", website={"slot": "hero", "ratio": "16:9", "width": 1920, "height": 960, "fit": "crop"})
+        with self.assertRaisesRegex(ValueError, r"bad\.json: .*matching the declared ratio"):
+            discover_scenes(self.scenes, self.root)
+
+    @patch("export.probe")
+    def test_export_names_and_chooses_one_declared_theme_per_language(self, measure):
+        self.declare("sample")
+        self.declare(
+            "web", app=None, captures=["connect"], still="connect.png", readme=[],
+            formats=["png"], website={
+                "slot": "platforms", "ratio": "16:10", "width": 1600, "height": 1000, "fit": "pad",
+                "pad_color": "#ffffff", "source_only": True,
+            },
+        )
+        scenes = discover_scenes(self.scenes, self.root).values()
+        for variant in ("zh-light", "en-dark", "en-light"):
+            folder = self.source / "sample" / variant
+            folder.mkdir(parents=True)
+            for filename in ("sample.mp4", "sample.webm", "poster.png", "sample.gif"):
+                (folder / filename).write_text(variant)
+        measure.side_effect = lambda path: (960, 540, 0) if path.suffix == ".gif" else (1920, 1080, 0)
+        exported = export_media(scenes, self.source, self.site, self.repo)
+        self.assertEqual(
+            sorted(path.relative_to(self.root).as_posix() for path in exported),
+            ["repo/docs/media/hero.en.gif", "repo/docs/media/hero.gif", "site/public/media/hero.en.mp4",
+             "site/public/media/hero.en.png", "site/public/media/hero.en.webm", "site/public/media/hero.mp4",
+             "site/public/media/hero.png", "site/public/media/hero.webm"],
+        )
+        self.assertEqual((self.site / "public/media/hero.en.png").read_text(), "en-light")
+        self.assertEqual((self.repo / "docs/media/hero.gif").read_text(), "zh-light")
+
+    def test_duplicate_exports_fail_before_copying(self):
+        self.declare("one")
+        self.declare("two")
+        with self.assertRaisesRegex(ValueError, "Multiple scenes export hero"):
+            export_plan(discover_scenes(self.scenes, self.root).values(), self.source, self.site, self.repo)
+        self.assertFalse(self.site.exists())
 
 
 if __name__ == "__main__":

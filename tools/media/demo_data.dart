@@ -22,6 +22,7 @@ void main() {
             'zh': device.zh,
             'platform': device.platform,
             'owner': device.owner,
+            'online': device.online,
           },
       ],
     }),

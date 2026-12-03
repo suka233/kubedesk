@@ -1,5 +1,6 @@
-"""Seed and capture the admin console on an isolated local Docker server."""
+"""Seed and capture browser pages on an isolated local Docker server."""
 
+import base64
 import hashlib
 import http.client
 import json
@@ -10,6 +11,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -49,7 +51,7 @@ def wait_for_server(container):
     raise RuntimeError("The local demo container did not become ready.")
 
 
-def seed_database(path, demo, locale):
+def seed_database(path, demo, locale, totp_key):
     """Populate the server's own migrated database while the container is stopped."""
     epoch = demo["epoch"]
     mia, leo = demo["people"]
@@ -60,8 +62,9 @@ def seed_database(path, demo, locale):
             raise ValueError("Demo bootstrap did not create an administrator.")
         owners = {mia["username"]: admin[0], leo["username"]: "demo-leo"}
         db.execute(
-            "UPDATE users SET username = ?, display_name = ?, created_at = ? WHERE id = ?",
-            (mia[locale], mia[locale], epoch, admin[0]),
+            """UPDATE users SET username = ?, display_name = ?, created_at = ?,
+               totp_secret = ?, totp_last_step = -1 WHERE id = ?""",
+            (mia[locale], mia[locale], epoch, base64.b32encode(totp_key).decode(), admin[0]),
         )
         db.execute(
             """INSERT INTO users (id, username, password_hash, display_name, role, disabled, created_at)
@@ -96,7 +99,7 @@ def seed_database(path, demo, locale):
             (phone, windows, mia, "direct", 4, 7_450_000),
         ]
         audit = [(
-            "demo-approval", epoch, "device_register", {"device_id": server}, server,
+            "demo-approval", epoch, "device_registered", {"device_id": server}, server,
             {"pending_approval": True},
         )]
         for index, (source, target, person, route, minutes, byte_count) in enumerate(sessions, 1):
@@ -126,8 +129,19 @@ def seed_database(path, demo, locale):
              for event_id, at, event, actor, device, detail in audit],
         )
 
+    started = datetime.fromtimestamp(epoch / 1000 + 117 * 60, timezone.utc)
+    return [{
+        "id": "demo-session-active",
+        "controller": {"device_id": mac, "user": {"id": owners[mia["username"]], "username": mia[locale]}},
+        "device_id": windows,
+        "path": "direct",
+        "started_at": started.isoformat(),
+        "ended_at": None,
+        "bytes": 4_200_000,
+    }]
 
-def capture_admin(output, variants, font):
+
+def capture_browser(output, schedule, font):
     require_local_docker()
     image = os.environ.get("KD_MEDIA_SERVER_IMAGE") or SERVER_IMAGE
     try:
@@ -140,6 +154,7 @@ def capture_admin(output, variants, font):
     demo = json.loads(subprocess.check_output(["dart", str(HERE / "demo_data.dart")], text=True))
     name = f"media-console-{secrets.token_hex(6)}"
     password = secrets.token_urlsafe(24)
+    totp_key = secrets.token_bytes(20)
     with tempfile.TemporaryDirectory(prefix="media-console-", dir=output.parent) as temp:
         try:
             docker(
@@ -155,8 +170,8 @@ def capture_admin(output, variants, font):
             )
             wait_for_server(name)
             docker("stop", "--time", "2", name)
-            for locale in dict.fromkeys(locale for locale, _ in variants):
-                seed_database(Path(temp) / "devices.sqlite3", demo, locale)
+            for locale, captures in schedule.items():
+                active = seed_database(Path(temp) / "devices.sqlite3", demo, locale, totp_key)
                 docker("start", name)
                 origin = wait_for_server(name)
                 subprocess.run(
@@ -164,13 +179,15 @@ def capture_admin(output, variants, font):
                     input=json.dumps({
                         "origin": origin,
                         "locale": locale,
-                        "themes": [theme for lang, theme in variants if lang == locale],
+                        "captures": captures,
                         "username": demo["people"][0][locale],
                         "password": password,
+                        "totpKey": totp_key.hex(),
                         "epoch": demo["epoch"],
                         "output": str(output),
                         "font": str(font),
                         "devices": demo["devices"],
+                        "active": active,
                     }),
                 )
                 docker("stop", "--time", "2", name)
@@ -179,5 +196,3 @@ def capture_admin(output, variants, font):
                 ["docker", "rm", "--force", "--volumes", name],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
             )
-
-    return sorted(output.glob("*/*.png"))

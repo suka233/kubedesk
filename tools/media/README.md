@@ -1,13 +1,13 @@
 # Demonstration media
 
-Generate app screenshots, recordings, and admin console screenshots from the repository root. The Flutter recordings use widget tests. The console is served by a temporary local Docker container and captured with headless Chromium.
+Generate app screenshots, recordings, and browser screenshots from the repository root. The Flutter recordings use widget tests. A temporary local Docker container serves both browser interfaces, which headless Chromium captures.
 
 ## Setup
 
-- Install Flutter, Python 3.11 or newer, and `ffmpeg` with `ffprobe` and `libvpx-vp9`. MP4 encoding uses macOS VideoToolbox H.264 hardware.
+- Install Flutter, Python 3.11 or newer, and `ffmpeg` with `ffprobe`, `libx264`, and `libvpx-vp9`. MP4 uses single-threaded x264 encoding with fixed settings, yuv420p, and faststart. Use the same encoder build and input frames to reproduce file hashes.
 - Download Noto Sans SC and set `KD_MEDIA_FONT` to its local TTF path. Keep the font outside tracked sources. [Noto Sans SC variable font](https://github.com/google/fonts/blob/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf), [SIL Open Font License 1.1](https://github.com/google/fonts/blob/main/ofl/notosanssc/OFL.txt)
-- Install Node.js 18 or newer and the Chromium headless shell for console capture and SVG frames. [Playwright browser setup](https://playwright.dev/docs/browsers#chromium-headless-shell)
-- For console capture, use a local Docker engine. Build the server image from the same checkout, or set `KD_MEDIA_SERVER_IMAGE` to a matching image already present locally.
+- Install Node.js 18 or newer and the Chromium headless shell for browser capture and SVG frames. [Playwright browser setup](https://playwright.dev/docs/browsers#chromium-headless-shell)
+- For browser capture, use a local Docker engine. Build the server image from the same checkout, or set `KD_MEDIA_SERVER_IMAGE` to a matching image already present locally.
 
 ```sh
 npm ci --prefix tools/media
@@ -23,6 +23,7 @@ just media
 python3 tools/media/build.py --only desktop-fraud
 python3 tools/media/build.py --only desktop-fraud --locale all --theme all
 python3 tools/media/build.py --only admin --locale en --theme dark
+python3 tools/media/build.py --only web-connect
 ```
 
 | Scene | Default variants | Output |
@@ -31,11 +32,12 @@ python3 tools/media/build.py --only admin --locale en --theme dark
 | `desktop-connect` | Chinese light | GIF, MP4, WebM, poster |
 | `mobile-home` | Chinese and English, light and dark | PNG |
 | `desktop-framed` | Chinese light | MP4 in the sample SVG frame |
-| `admin` | Chinese and English, light and dark | Device list and session history PNGs |
+| `admin` | Chinese and English, light and dark | Device list, session history, active sessions, approval drawer, policies, and audit PNGs |
+| `web-connect` | Chinese and English, light | Web client connection page PNGs |
 
-`--locale` accepts `zh`, `en`, or `all`. `--theme` accepts `light`, `dark`, or `all`. Specify both to generate an individual variant. The manifest in `target/media/manifest.json` records each file's dimensions, duration, size in bytes, and SHA-256. It also records any GIF adjustments made to meet the 3,000,000-byte limit. Each run updates its generated files and adds their entries to the manifest.
+`--locale` accepts `zh`, `en`, or `all`. `--theme` accepts `light`, `dark`, or `all`. Specify both to generate an individual variant. The manifest in `target/media/manifest.json` records each file's dimensions, duration, size in bytes, and SHA-256, plus any GIF adjustments. Each run updates its generated files and adds their entries to the manifest.
 
-The console starts with an empty temporary data directory, applies its migrations, and seeds SQLite while the server is stopped. It then serves the genuine admin UI on a loopback port. The device list includes a pending device, and the console contains completed direct and relay sessions and their audit entries.
+The server applies its migrations in a temporary data directory. The script seeds SQLite while the container is stopped, then signs in using the demo administrator's password and a server-verified TOTP code. Playwright sets the demo devices' `online` flags on local device reads and appends one demo item to the first page of active sessions. The history, pending device, policy, and audit records come from the server. The audit capture filters to the date of the seeded events. The approval screenshot shows the action before the script exercises it on the local server. The web client connection page shows the demo device ID entered in the form.
 
 ## Write a scene
 
@@ -64,7 +66,7 @@ The demo has Mia Chen / 林悦, Leo Zhou / 周远, and `server.desk.usekube.com`
 
 The first three are online in the Flutter mock. The initial one-time password is `m3k8p7`. The console reads the same device and person names from the Dart fixture.
 
-Add the scene to `SCENES` in `build.py` to include it in the media command. To retain raw frames, run the widget test directly with a fresh output directory. Without `KD_MEDIA_DIR` the test is skipped.
+To retain raw frames, run the widget test directly with a fresh output directory. Without `KD_MEDIA_DIR` the test is skipped.
 
 ```sh
 export KD_MEDIA_DIR="$PWD/target/raw-demo"
@@ -76,6 +78,43 @@ flutter test --dart-define=KD_PRODUCT_NAME=KubeDesk test/media/scenes_test.dart
 ```
 
 The scene directory contains `frame-000000.png` onward and `frames.json` with `fps`, the frame count in `frames`, and the zero-based `poster` index. Frame zero is at simulated time zero. Match the Flutter SDK, font file, and scene parameters to reproduce frame bytes.
+
+## Declare and export a scene
+
+Add one file to `tools/media/scenes/` named `<scene>.json`. The filename stem is the value for `--only` and the default Flutter scene name. Here is a Flutter scene declaration.
+
+```json
+{
+  "app": "desktop",
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["mp4", "webm", "png", "gif"],
+  "website": {
+    "slot": "hero",
+    "ratio": "16:9",
+    "width": 1920,
+    "height": 1080,
+    "fit": "pad",
+    "pad_color": "#20242c"
+  },
+  "readme": ["gif"]
+}
+```
+
+- Declare the website slot and exact pixel dimensions. `crop` fits and center-crops the source, while `pad` centers it on the `#RRGGBB` background specified by `pad_color`. Both preserve source proportions. Website video declarations include `png` for the poster and use even dimensions.
+- Use `source` to reuse a named recording in the same Flutter app, and `template` for a frame template path relative to the repository root. Use `still` to name a PNG other than `poster.png`.
+- For an independent recorder, replace `app` with `command`, an array such as `["python3", "tools/media/capture/record.py"]`. It runs from the repository root for each selected language and theme after the selected Flutter and browser captures. It receives `KD_MEDIA_DIR`, `KD_MEDIA_SCENE`, `KD_MEDIA_LOCALE`, `KD_MEDIA_THEME`, and `KD_MEDIA_FONT`. Write the PNG sequence and `frames.json` under `$KD_MEDIA_DIR/$KD_MEDIA_SCENE`. For a still image, write one frame and set its poster index to zero. Composition scripts can read this run's captures from `KD_MEDIA_ASSETS`, using the same paths as in `target/media/`. When running only the composition scene, build its inputs first and read them from `target/media/`.
+- Set `website.source_only` to `true` for a component of a larger asset. It keeps its native resolution and is available under `target/media/` for composition. The framed desktop sample, phone home, and web client connection page supply components for `platforms`. For an example of a browser declaration, see [admin.json](scenes/admin.json).
+
+Build the desired scenes, then give export both repository roots.
+
+```sh
+just media
+python3 tools/media/build.py export --site-root ../website --repo-root .
+```
+
+Website media goes to `public/media/` as `<slot>.mp4`, `<slot>.webm`, and `<slot>.png` for the formats present. English variants add `.en` before the extension. Export uses one declared theme per language, preferring light when available. `readme` selects the GIF and PNG files to copy to `docs/media/`, using the same names. GIF encoding limits width to 960 pixels and file size to 3,000,000 bytes, reducing frame rate and then size as needed.
+
+To export one scene, use `export --only <scene>` and build its declared variants first. If two scenes target the same output name, select the scene you want to export or update the declarations to choose one publisher for that slot.
 
 ## Compose clips
 

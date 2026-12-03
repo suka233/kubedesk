@@ -1,0 +1,15 @@
+{
+  "app": "mobile",
+  "variants": [["zh", "light"], ["zh", "dark"], ["en", "light"], ["en", "dark"]],
+  "formats": ["png"],
+  "still": "home.png",
+  "website": {
+    "slot": "platforms",
+    "ratio": "16:10",
+    "width": 1600,
+    "height": 1000,
+    "fit": "pad",
+    "pad_color": "#ffffff",
+    "source_only": true
+  }
+}

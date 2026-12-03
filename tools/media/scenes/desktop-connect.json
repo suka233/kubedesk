@@ -1,0 +1,13 @@
+{
+  "app": "desktop",
+  "variants": [["zh", "light"]],
+  "website": {
+    "slot": "hero",
+    "ratio": "16:9",
+    "width": 1920,
+    "height": 1080,
+    "fit": "pad",
+    "pad_color": "#101216"
+  },
+  "readme": ["gif"]
+}

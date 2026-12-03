@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,7 @@ from pathlib import Path
 
 
 GIF_LIMIT = 3_000_000
+GIF_MAX_WIDTH = 960
 FRAME_PATTERN = "frame-%06d.png"
 FORMATS = ("gif", "mp4", "webm", "png")
 
@@ -66,6 +68,28 @@ class Frames:
         ]
 
 
+@dataclass(frozen=True)
+class Canvas:
+    """Fit square-pixel source frames to a declared output size."""
+
+    width: int
+    height: int
+    fit: str
+    pad_color: str | None
+
+    def filters(self):
+        fill = "increase" if self.fit == "crop" else "decrease"
+        if self.fit == "crop":
+            finish = f"crop={self.width}:{self.height}"
+        else:
+            color = self.pad_color.removeprefix("#")
+            finish = f"pad={self.width}:{self.height}:(ow-iw)/2:(oh-ih)/2:color=0x{color}"
+        return (
+            f"format=rgba,scale={self.width}:{self.height}:flags=lanczos:"
+            f"force_original_aspect_ratio={fill},{finish},setsar=1"
+        )
+
+
 def ffmpeg(*args):
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -106,46 +130,57 @@ def write_manifest(path, entries):
     ) + "\n", encoding="utf-8")
 
 
-def video_args(frames, output):
-    """Use hardware H.264 on macOS and VP9 for WebM."""
+def video_args(frames, output, canvas=None):
+    """Encode reproducible H.264 MP4 or VP9 WebM from square-pixel PNG frames."""
     if output.suffix == ".mp4":
         codec = [
-            "-c:v", "h264_videotoolbox", "-allow_sw", "0",
-            "-b:v", "4M", "-movflags", "+faststart",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-threads:v", "1",
+            "-x264-params", "lookahead-threads=1:sliced-threads=0",
+            "-flags:v", "+bitexact", "-fflags", "+bitexact", "-movflags", "+faststart",
         ]
     elif output.suffix == ".webm":
         codec = ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-row-mt", "1"]
     else:
         raise ValueError(f"Unsupported video format: {output.suffix}")
+    filters = canvas.filters() if canvas else "pad=ceil(iw/2)*2:ceil(ih/2)*2"
     return [
-        *frames.input_args(), "-an", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+        *frames.input_args(), "-an", "-vf", filters,
         "-pix_fmt", "yuv420p", *codec, "-map_metadata", "-1", str(output),
     ]
 
 
-def gif_args(frames, output, fps, width, height):
+def gif_args(frames, output, fps, width, height, canvas=None):
+    fit = f"{canvas.filters()}," if canvas else ""
     filters = (
-        f"[0:v]fps={fps}:round=up:start_time=0,scale={width}:{height}:flags=lanczos,split[frames][colors];"
+        f"[0:v]fps={fps}:round=up:start_time=0,{fit}"
+        f"scale={width}:{height}:flags=lanczos,split[frames][colors];"
         "[colors]palettegen=stats_mode=diff[palette];"
         "[frames][palette]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle"
     )
     return [*frames.input_args(), "-filter_complex", filters, "-an", "-loop", "0", str(output)]
 
 
-def gif_variants(fps, width, height):
-    yield fps, width, height
+def gif_variants(fps, width, height, *, exact_ratio=False):
+    divisor = math.gcd(width, height)
+    step_width, step_height = (width // divisor, height // divisor) if exact_ratio else (1, 1)
+    columns, rows = width // step_width, height // step_height
+    capped = min(columns, GIF_MAX_WIDTH // step_width)
+    if capped == 0:
+        raise ValueError("The GIF ratio cannot fit within the width limit.")
+    columns, rows = capped, max(1, rows * capped // columns)
+    yield fps, columns * step_width, rows * step_height
     while fps > 1:
         fps = max(1, fps * 2 // 3)
-        yield fps, width, height
-    while width > 1 or height > 1:
-        width, height = max(1, width * 3 // 4), max(1, height * 3 // 4)
-        yield fps, width, height
+        yield fps, columns * step_width, rows * step_height
+    while columns > 1 or rows > 1:
+        columns, rows = max(1, columns * 3 // 4), max(1, rows * 3 // 4)
+        yield fps, columns * step_width, rows * step_height
 
 
-def encode_gif(frames, output, limit=GIF_LIMIT):
-    width, height, _ = probe(frames.frame(0))
-    for fps, gif_width, gif_height in gif_variants(frames.fps, width, height):
-        ffmpeg(*gif_args(frames, output, fps, gif_width, gif_height))
+def encode_gif(frames, output, limit=GIF_LIMIT, canvas=None):
+    width, height = (canvas.width, canvas.height) if canvas else probe(frames.frame(0))[:2]
+    for fps, gif_width, gif_height in gif_variants(frames.fps, width, height, exact_ratio=canvas is not None):
+        ffmpeg(*gif_args(frames, output, fps, gif_width, gif_height, canvas))
         if output.stat().st_size <= limit:
             if (fps, gif_width, gif_height) == (frames.fps, width, height):
                 return None
@@ -161,17 +196,24 @@ def encode_gif(frames, output, limit=GIF_LIMIT):
     raise ValueError(f"{output.name} cannot meet the {limit}-byte GIF limit.")
 
 
-def encode_media(frames, directory, root, name, formats=FORMATS, *, still="poster.png"):
+def encode_still(source, output, canvas=None):
+    if canvas:
+        ffmpeg("-i", str(source), "-vf", canvas.filters(), "-frames:v", "1", str(output))
+    else:
+        shutil.copyfile(source, output)
+
+
+def encode_media(frames, directory, root, name, formats=FORMATS, *, still="poster.png", canvas=None):
     directory.mkdir(parents=True, exist_ok=True)
     for extension in formats:
         output = directory / (still if extension == "png" else f"{name}.{extension}")
         adjustment = None
         if extension == "png":
-            shutil.copyfile(frames.frame(frames.poster), output)
+            encode_still(frames.frame(frames.poster), output, canvas)
         elif extension == "gif":
-            adjustment = encode_gif(frames, output)
+            adjustment = encode_gif(frames, output, canvas=canvas)
         else:
-            ffmpeg(*video_args(frames, output))
+            ffmpeg(*video_args(frames, output, canvas))
         entry = file_entry(output, root)
         if adjustment:
             entry["gif_adjustment"] = adjustment

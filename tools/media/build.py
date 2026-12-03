@@ -6,43 +6,23 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
-from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 
-from admin import capture_admin
+from admin import capture_browser
 from compose import frame_clip
-from encode import FORMATS, Frames, encode_media, file_entry, write_manifest
+from encode import Frames, encode_media, encode_still, file_entry, write_manifest
+from export import export_media
+from scene import LOCALES, THEMES, discover_scenes
 
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 TARGET = ROOT / "target"
 OUTPUT = TARGET / "media"
-LOCALES = ("zh", "en")
-THEMES = ("light", "dark")
-ALL_VARIANTS = tuple(product(LOCALES, THEMES))
-
-
-@dataclass(frozen=True)
-class Scene:
-    app: str
-    variants: tuple
-    formats: tuple
-    source: str | None = None
-    template: Path | None = None
-
-
-SCENES = {
-    "desktop-fraud": Scene("desktop", (("zh", "light"), ("en", "dark")), FORMATS),
-    "desktop-connect": Scene("desktop", (("zh", "light"),), FORMATS),
-    "mobile-home": Scene("mobile", ALL_VARIANTS, ("png",)),
-    "desktop-framed": Scene(
-        "desktop", (("zh", "light"),), ("mp4",),
-        source="desktop-connect", template=HERE / "templates" / "desktop.json",
-    ),
-}
+LOCK = TARGET / ".media.lock"
 
 
 def variants_for(defaults, locale, theme):
@@ -61,17 +41,22 @@ def variants_for(defaults, locale, theme):
     return tuple(product(languages, themes))
 
 
-def record_flutter(app, name, locale, theme, font, staging):
-    capture = staging / "captures" / f"{name}-{locale}-{theme}"
+def record_frames(scene, locale, theme, font, staging, assets):
+    name = scene.source or scene.name
+    capture = staging / "captures" / (scene.app or "command") / f"{name}-{locale}-{theme}"
     path = capture / name
     if not (path / "frames.json").exists():
         print(f"Recording {name} ({locale}-{theme})", flush=True)
-        subprocess.run(
-            [
+        if scene.app:
+            command = [
                 "flutter", "test", "--no-pub", "--reporter", "expanded",
                 "--dart-define=KD_PRODUCT_NAME=KubeDesk", "test/media/scenes_test.dart",
-            ],
-            cwd=ROOT / "apps" / app, check=True,
+            ]
+            directory = ROOT / "apps" / scene.app
+        else:
+            command, directory = scene.command, ROOT
+        subprocess.run(
+            command, cwd=directory, check=True,
             env={
                 **os.environ,
                 "KD_MEDIA_DIR": str(capture),
@@ -79,27 +64,45 @@ def record_flutter(app, name, locale, theme, font, staging):
                 "KD_MEDIA_LOCALE": locale,
                 "KD_MEDIA_THEME": theme,
                 "KD_MEDIA_FONT": str(font),
+                "KD_MEDIA_ASSETS": str(assets),
             },
         )
     return Frames.read(path)
 
 
-def render_scene(name, scene, variants, font, staging, assets):
+def render_scene(scene, variants, font, staging, assets):
     for locale, theme in variants:
         variant = f"{locale}-{theme}"
-        frames = record_flutter(scene.app, scene.source or name, locale, theme, font, staging)
+        frames = record_frames(scene, locale, theme, font, staging, assets)
         if scene.template:
-            frames = frame_clip(frames, scene.template, staging / "composites" / name / variant)
-        directory = assets / name / variant
+            frames = frame_clip(frames, scene.template, staging / "composites" / scene.name / variant)
+        directory = assets / scene.name / variant
         yield from encode_media(
-            frames, directory, assets, name, scene.formats,
-            still="home.png" if scene.app == "mobile" else "poster.png",
+            frames, directory, assets, scene.name, scene.formats, still=scene.still, canvas=scene.canvas,
         )
+
+
+def render_browser(scenes, font, staging, assets):
+    screenshots = staging / "browser"
+    schedule = {}
+    for scene, variants in scenes:
+        for locale, theme in variants:
+            schedule.setdefault(locale, {}).setdefault(theme, {})[scene.name] = scene.captures
+    capture_browser(screenshots, schedule, font)
+    for scene, variants in scenes:
+        for locale, theme in variants:
+            folder = Path(scene.name) / f"{locale}-{theme}"
+            (assets / folder).mkdir(parents=True, exist_ok=True)
+            for page in scene.captures:
+                relative = folder / f"{page}.png"
+                canvas = scene.canvas if relative.name == scene.still else None
+                encode_still(screenshots / relative, assets / relative, canvas)
+                yield file_entry(assets / relative, assets)
 
 
 def publish(assets, entries):
     """Publish completed files and merge the manifest with earlier variants."""
-    with (TARGET / ".media.lock").open("a") as lock:
+    with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         manifest = OUTPUT / "manifest.json"
         prior = json.loads(manifest.read_text())["files"] if manifest.is_file() else []
@@ -123,41 +126,62 @@ def font_path():
     return Path(value).resolve()
 
 
-def build(args):
+def build(scenes, locale, theme):
     font = font_path()
-    selected = [args.only] if args.only else [*SCENES, "admin"]
     TARGET.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="media-build-", dir=TARGET) as temp:
         staging = Path(temp)
         assets = staging / "assets"
         assets.mkdir()
         entries = []
-        if any(name in SCENES for name in selected):
+        if any(scene.app for scene in scenes):
             subprocess.run(["flutter", "pub", "get", "--enforce-lockfile"], cwd=ROOT, check=True)
-        for name in selected:
-            if name == "admin":
-                variants = variants_for(ALL_VARIANTS, args.locale, args.theme)
-                files = capture_admin(assets / "admin", variants, font)
-                if len(files) != 2 * len(variants):
-                    raise ValueError("Admin capture did not produce both screenshots for every variant.")
-                entries.extend(file_entry(path, assets) for path in files)
-            else:
-                scene = SCENES[name]
-                variants = variants_for(scene.variants, args.locale, args.theme)
-                entries.extend(render_scene(name, scene, variants, font, staging, assets))
+        jobs = [(scene, variants_for(scene.variants, locale, theme)) for scene in scenes]
+        for scene, variants in jobs:
+            if scene.app:
+                entries.extend(render_scene(scene, variants, font, staging, assets))
+        browser = [(scene, variants) for scene, variants in jobs if scene.captures]
+        if browser:
+            entries.extend(render_browser(browser, font, staging, assets))
+        for scene, variants in jobs:
+            if scene.command:
+                entries.extend(render_scene(scene, variants, font, staging, assets))
         publish(assets, entries)
     print(f"Wrote {len(entries)} media files. Manifest: {OUTPUT.relative_to(ROOT) / 'manifest.json'}")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--only", choices=[*SCENES, "admin"], help="Generate one scene.")
-    parser.add_argument("--locale", choices=[*LOCALES, "all"], help="Override the scene language.")
-    parser.add_argument("--theme", choices=[*THEMES, "all"], help="Override the scene theme.")
+    arguments = sys.argv[1:]
+    exporting = arguments[:1] == ["export"]
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Run %(prog)s export --help to export media.")
+    operation = "export" if exporting else "build"
     try:
-        build(parser.parse_args())
+        scenes = discover_scenes(HERE / "scenes", ROOT)
+        parser.add_argument("--only", choices=list(scenes), help=f"Select one scene to {operation}.")
+        if exporting:
+            parser.prog += " export"
+            parser.epilog = None
+            parser.description = "Copy generated media into the website and README repositories."
+            parser.add_argument("--site-root", type=Path, required=True, help="Website repository root.")
+            parser.add_argument("--repo-root", type=Path, required=True, help="README repository root.")
+            args = parser.parse_args(arguments[1:])
+            selected = [scenes[args.only]] if args.only else scenes.values()
+            if not OUTPUT.is_dir():
+                raise ValueError("Generate media before exporting.")
+            with LOCK.open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH)
+                files = export_media(selected, OUTPUT, args.site_root, args.repo_root)
+            for path in files:
+                print(path)
+            print(f"Exported {len(files)} media files.")
+        else:
+            parser.add_argument("--locale", choices=[*LOCALES, "all"], help="Override the scene language.")
+            parser.add_argument("--theme", choices=[*THEMES, "all"], help="Override the scene theme.")
+            args = parser.parse_args(arguments)
+            selected = [scenes[args.only]] if args.only else scenes.values()
+            build(selected, args.locale, args.theme)
     except (ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.CalledProcessError) as error:
-        parser.exit(1, f"Media build failed: {error}\n")
+        parser.exit(1, f"Media {operation} failed: {error}\n")
 
 
 if __name__ == "__main__":

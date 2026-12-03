@@ -1,0 +1,14 @@
+{
+  "captures": ["devices", "sessions", "sessions-active", "pending-approval", "policies", "audit"],
+  "variants": [["zh", "light"], ["zh", "dark"], ["en", "light"], ["en", "dark"]],
+  "still": "devices.png",
+  "website": {
+    "slot": "admin-console",
+    "ratio": "16:10",
+    "width": 1600,
+    "height": 1000,
+    "fit": "pad",
+    "pad_color": "#ffffff"
+  },
+  "readme": ["png"]
+}
