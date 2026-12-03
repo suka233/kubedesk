@@ -615,6 +615,93 @@ void main() {
     }, variant: mac);
   });
 
+  group('the quick restore row', () {
+    const key = ValueKey('settings-match-restore-shortcut');
+    final mac = TargetPlatformVariant.only(TargetPlatform.macOS);
+
+    testWidgets('tells the shortcut and the button on the real screen, in English', (
+      tester,
+    ) async {
+      await TestEnv.create(initial: settingsConfigured);
+      await pumpSettingsPage(tester);
+      expect(find.byKey(key), findsOneWidget);
+      expect(find.text('Quick restore during window matching'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'press $macosMatchWindowRestoreShortcut, or click “Restore Now” '
+          "on this computer's real screen",
+        ),
+        findsOneWidget,
+      );
+      // The key cap shows the same shortcut as the sentence.
+      expect(
+        find.descendant(of: find.byKey(key), matching: find.text(macosMatchWindowRestoreShortcut)),
+        findsOneWidget,
+      );
+    }, variant: mac);
+
+    testWidgets('says the same in Chinese', (tester) async {
+      await TestEnv.create(initial: settingsConfigured);
+      await pumpSettingsPage(tester, locale: const Locale('zh'));
+      expect(find.text('画面匹配期间一键恢复'), findsOneWidget);
+      expect(
+        find.textContaining('按 $macosMatchWindowRestoreShortcut，或点本机实体屏上的「立即恢复」'),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: find.byKey(key), matching: find.text(macosMatchWindowRestoreShortcut)),
+        findsOneWidget,
+      );
+    }, variant: mac);
+
+    testWidgets('is only told: nothing in it can be changed', (tester) async {
+      final env = await TestEnv.create(initial: settingsConfigured);
+      await pumpSettingsPage(tester);
+      expect(
+        find.descendant(of: find.byKey(key), matching: find.byType(Switch)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: find.byKey(key), matching: find.byType(TextField)),
+        findsNothing,
+      );
+      final before = env.client.hostSecurity;
+      await tester.tap(find.byKey(key));
+      await tester.pumpAndSettle();
+      expect(env.client.hostSecurity, before);
+    }, variant: mac);
+
+    testWidgets('comes after the switch for virtual displays', (tester) async {
+      await TestEnv.create(initial: settingsConfigured);
+      await pumpSettingsPage(tester);
+      final remote = tester.getTopLeft(
+        find.byKey(const ValueKey('settings-remote-virtual-displays')),
+      );
+      expect(tester.getTopLeft(find.byKey(key)).dy, greaterThan(remote.dy));
+    }, variant: mac);
+
+    testWidgets('fits a narrow window, in Chinese and dark', (tester) async {
+      await TestEnv.create(initial: settingsConfigured);
+      await pumpSettingsPage(
+        tester,
+        size: const Size(480, 7000),
+        brightness: Brightness.dark,
+        locale: const Locale('zh'),
+      );
+      expect(find.byKey(key), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }, variant: mac);
+
+    for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
+      testWidgets('is not there on ${platform.name}', (tester) async {
+        await TestEnv.create(initial: settingsConfigured);
+        await pumpSettingsPage(tester);
+        expect(find.byKey(key), findsNothing);
+        expect(find.text('Quick restore during window matching'), findsNothing);
+      }, variant: TargetPlatformVariant.only(platform));
+    }
+  });
+
   testWidgets('the section reads in Chinese and dark in a narrow window', (tester) async {
     final env = await TestEnv.create(initial: settingsConfigured);
     env.client.simulateHostSecurity(

@@ -5859,6 +5859,18 @@ abstract class AppLocalizations {
   /// **'When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller\'s window, the windows on this computer\'s screen are moved onto it, and they are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer\'s screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.'**
   String get settingsHostSecRemoteVirtualHint;
 
+  /// macOS only. Read-only row below the virtual displays switch: the shortcut shown next to it, and the button on the Mac's real screen, put everything back while a controller has the screen matching its window
+  ///
+  /// In en, this message translates to:
+  /// **'Quick restore during window matching'**
+  String get settingsHostSecMatchRestoreTitle;
+
+  /// No description provided for @settingsHostSecMatchRestoreHint.
+  ///
+  /// In en, this message translates to:
+  /// **'While a controller has the screen match its window, press {shortcut}, or click “Restore Now” on this computer\'s real screen, to end it and put the screens and windows back at once.'**
+  String settingsHostSecMatchRestoreHint(String shortcut);
+
   /// No description provided for @hostVirtualDisplayTitle.
   ///
   /// In en, this message translates to:

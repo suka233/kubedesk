@@ -69,8 +69,18 @@ class SessionDisplayViews extends ChangeNotifier {
   /// session only switches between them.
   bool get multi => access.supportsMultipleDisplays;
 
+  /// The screen that matches the window is up on a computer that then sends
+  /// nothing but that screen: it cannot send several displays at once, or did
+  /// not agree to it for a match (an older app). Until the screen goes, there is
+  /// nothing to tile and no display to open in a window of its own; what was
+  /// chosen before comes back with it.
+  bool get matchOnly {
+    final state = access.matchWindow?.matchWindowState;
+    return state != null && state.enabled && !state.multiDisplay;
+  }
+
   /// The tab shows all displays in one picture.
-  bool get tiled => _tiled && multi;
+  bool get tiled => _tiled && multi && !matchOnly;
 
   /// Displays that have a window of their own.
   Set<int> get windowDisplays => Set.unmodifiable(_windows);
@@ -241,7 +251,7 @@ class SessionDisplayViews extends ChangeNotifier {
   /// Makes the tab show all displays in one picture, or one again.
   Future<void> setTiled(bool on) async {
     if (on == _tiled) return;
-    if (on && !multi) return;
+    if (on && (!multi || matchOnly)) return;
     _tiled = on;
     if (_wanted().length > maxDisplays) {
       _tiled = false;
@@ -264,7 +274,7 @@ class SessionDisplayViews extends ChangeNotifier {
     required WindowControls controls,
     required String title,
   }) async {
-    if (!multi) return false;
+    if (!multi || matchOnly) return false;
     final added = _windows.add(displayId);
     if (added) {
       if (_wanted().length > maxDisplays) {

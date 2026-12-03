@@ -3229,6 +3229,14 @@ class AppLocalizationsZh extends AppLocalizations {
       '开启后，你允许控制这台电脑的桌面控制端在这里使用虚拟显示器：可以添加一块虚拟显示器并在上面操作，也可以让画面匹配它的窗口——这台电脑会建一块和控制端窗口一样大的虚拟主屏，本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原。\n虚拟屏上的操作，坐在这台电脑前的人看不到。使用期间，控制窗口会一直提示，并且可以随时结束。\n画面匹配窗口还需要「辅助功能」权限，用来搬动窗口。\n它依赖 macOS 的私有接口，系统升级后可能失效。默认关闭。';
 
   @override
+  String get settingsHostSecMatchRestoreTitle => '画面匹配期间一键恢复';
+
+  @override
+  String settingsHostSecMatchRestoreHint(String shortcut) {
+    return '画面匹配期间，按 $shortcut，或点本机实体屏上的「立即恢复」，可以马上结束匹配，把屏幕和窗口还原。';
+  }
+
+  @override
   String hostVirtualDisplayTitle(int width, int height) {
     return '虚拟显示器使用中 $width×$height';
   }

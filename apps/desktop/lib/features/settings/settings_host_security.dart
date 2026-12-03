@@ -163,6 +163,7 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
                   managed: s.managed.contains('allowRemoteVirtualDisplays'),
                   onChanged: (v) => _apply((s) => s.copyWith(allowRemoteVirtualDisplays: v)),
                 ),
+                const _MatchRestoreTile(),
               ],
             ],
           );
@@ -173,6 +174,24 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
 }
 
 typedef _Apply = Future<String?> Function(HostSecuritySettings Function(HostSecuritySettings s));
+
+/// What the person at the Mac can do while a controller has the screen match its
+/// window: a fixed shortcut, and the button on the real screen. Nothing to
+/// change here, so the row only tells.
+class _MatchRestoreTile extends StatelessWidget {
+  const _MatchRestoreTile();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    return SettingTile(
+      key: const ValueKey('settings-match-restore-shortcut'),
+      title: l.settingsHostSecMatchRestoreTitle,
+      hint: l.settingsHostSecMatchRestoreHint(macosMatchWindowRestoreShortcut),
+      child: const KdKeyCap(macosMatchWindowRestoreShortcut),
+    );
+  }
+}
 
 /// A pill that says an administrator fixed this field ([label] says what they did, when it is
 /// more than "set it").

@@ -456,9 +456,10 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final canAdd = views != null && widget.live.canAddVirtualDisplay.value;
     final match = _match;
     final offersMatch = match != null && match.state.supported;
-    // A host that cannot send several displays at once shows nothing but the
-    // screen of the match while it is up.
-    final onlyMatch = !multi && (match?.switchedOn ?? false);
+    // A host that cannot send several displays at once, or whose app is too old
+    // to do it for a match, shows nothing but the screen of the match while it
+    // is up.
+    final onlyMatch = match?.showsOnlyScreen ?? false;
     final entries = displayEntries(l, displays, matchedId: match?.state.display?.id);
     return ToolbarMenuButton(
       controller: _displaysController,
@@ -475,22 +476,31 @@ class _SessionToolbarState extends State<SessionToolbar> {
             multi: multi,
             // Its own screen is what the host shows.
             waits: onlyMatch && !entry.isMatch,
+            windowWaits: onlyMatch,
           ),
         if (multi && entries.length > 1) ...[
           const Divider(height: 8),
-          MenuItemButton(
-            key: const ValueKey('display-menu-tiled'),
-            leadingIcon: _check(tiled),
-            trailingIcon: const Icon(Icons.grid_view_rounded, size: 18),
-            onPressed: () => unawaited(_setTiled(!tiled)),
-            child: Text(l.sessionDisplayTiled),
-          ),
+          _tiledEntry(l, tiled: tiled, waits: onlyMatch),
         ],
         if (canAdd || offersMatch) const Divider(height: 8),
         if (canAdd) _addVirtualEntry(l, sharedWhy: _sharedWhy(l)),
         if (offersMatch) ..._matchEntries(l, match, sharedWhy: _sharedWhy(l)),
       ],
     );
+  }
+
+  /// "All displays side by side". Greyed while the host shows nothing but the
+  /// screen of the match, and says why.
+  Widget _tiledEntry(AppLocalizations l, {required bool tiled, required bool waits}) {
+    final item = MenuItemButton(
+      key: const ValueKey('display-menu-tiled'),
+      leadingIcon: _check(tiled),
+      trailingIcon: const Icon(Icons.grid_view_rounded, size: 18),
+      onPressed: waits ? null : () => unawaited(_setTiled(!tiled)),
+      style: waits ? _dimmedStyle() : null,
+      child: Text(l.sessionDisplayTiled),
+    );
+    return waits ? Tooltip(message: l.sessionMatchOldHost, child: item) : item;
   }
 
   /// Greys a menu row that cannot be used now.
@@ -508,13 +518,15 @@ class _SessionToolbarState extends State<SessionToolbar> {
 
   /// One row of the display menu: the display, and next to it a "more" menu
   /// (also on a right click) with what can be done with it. [waits] says the
-  /// row cannot be used now, and why is in its tooltip.
+  /// row cannot be used now, and why is in its tooltip; [windowWaits] says the
+  /// same of opening a display in a window of its own.
   Widget _displayEntry(
     AppLocalizations l,
     DisplayEntry entry, {
     required bool selected,
     required bool multi,
     required bool waits,
+    required bool windowWaits,
   }) {
     final d = entry.display;
     final t = context.kd;
@@ -565,7 +577,12 @@ class _SessionToolbarState extends State<SessionToolbar> {
     if (!multi && !entry.removable) return item;
     return GestureDetector(
       onSecondaryTapUp: (details) => unawaited(
-        _showDisplayActions(entry, multi: multi, anchor: details.globalPosition & Size.zero),
+        _showDisplayActions(
+          entry,
+          multi: multi,
+          windowWaits: windowWaits,
+          anchor: details.globalPosition & Size.zero,
+        ),
       ),
       child: Row(
         children: [
@@ -583,6 +600,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
                   _showDisplayActions(
                     entry,
                     multi: multi,
+                    windowWaits: windowWaits,
                     anchor: box.localToGlobal(Offset.zero) & box.size,
                   ),
                 );
@@ -604,6 +622,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
   Future<void> _showDisplayActions(
     DisplayEntry entry, {
     required bool multi,
+    required bool windowWaits,
     required Rect anchor,
   }) async {
     final d = entry.display;
@@ -639,7 +658,17 @@ class _SessionToolbarState extends State<SessionToolbar> {
               key: ValueKey('display-open-window-${d.id}'),
               value: _DisplayAction.openWindow,
               height: 36,
-              child: label(Icons.open_in_new_rounded, l.sessionDisplayOpenWindow),
+              enabled: !windowWaits,
+              child: windowWaits
+                  ? Tooltip(
+                      message: l.sessionMatchOldHost,
+                      child: label(
+                        Icons.open_in_new_rounded,
+                        l.sessionDisplayOpenWindow,
+                        color: t.textTertiary,
+                      ),
+                    )
+                  : label(Icons.open_in_new_rounded, l.sessionDisplayOpenWindow),
             ),
           if (entry.removable)
             PopupMenuItem(

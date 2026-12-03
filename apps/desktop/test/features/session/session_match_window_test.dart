@@ -44,6 +44,7 @@ class _MacSession extends MockRemoteSession {
     if (shown == null || state.display == null) return state;
     return MatchWindowState(
       supported: state.supported,
+      multiDisplay: state.multiDisplay,
       available: state.available,
       display: shown,
       unavailableCode: state.unavailableCode,
@@ -884,6 +885,113 @@ void main() {
       await tester.tap(item(2), warnIfMissed: false);
       await _settle(tester);
       expect(s.subscribedDisplayIds, [matched]);
+    });
+
+    group('where the host\'s app cannot show several displays during a match', () {
+      // It sends several displays at once as a rule; only the match is different.
+      const oldHost = MockOptions.test(remoteVirtualDisplays: true, matchWindowMultiDisplay: false);
+      const reason =
+          "The other computer's app is out of date: to show another display, "
+          'turn off “Match window size” first';
+      final windowItem = find.byWidgetPredicate(
+        (widget) =>
+            widget.key is ValueKey &&
+            (widget.key! as ValueKey).value.toString().startsWith('display-open-window-'),
+      );
+
+      testWidgets('is told apart from a host that has no several displays at all', (
+        tester,
+      ) async {
+        final (s, _) = await _pumpMac(tester, session: _MacSession(options: oldHost));
+        expect(s.supportsMultipleDisplays, isTrue);
+        expect(s.matchWindowState.multiDisplay, isFalse);
+        await _openDisplayMenu(tester);
+        // Before the match everything is usable.
+        for (final key in ['display-item-1', 'display-item-2', 'display-menu-tiled']) {
+          expect(_enabled(tester, find.byKey(ValueKey(key))), isTrue, reason: key);
+        }
+        expect(find.byTooltip(reason), findsNothing);
+      });
+
+      testWidgets('the other displays and the tiled view wait, and the tooltip says why', (
+        tester,
+      ) async {
+        final (s, _) = await _pumpMac(tester, session: _MacSession(options: oldHost));
+        await _toggle(tester);
+        final matched = s.matchWindowState.display!.id;
+        expect(_enabled(tester, item(1)), isFalse);
+        expect(_enabled(tester, item(2)), isFalse);
+        expect(_enabled(tester, item(matched)), isTrue);
+        // The tiled entry is there, greyed, rather than gone.
+        expect(find.byKey(const ValueKey('display-menu-tiled')), findsOneWidget);
+        expect(_enabled(tester, find.byKey(const ValueKey('display-menu-tiled'))), isFalse);
+        expect(find.byTooltip(reason), findsNWidgets(3));
+        await tester.tap(item(2), warnIfMissed: false);
+        await tester.tap(find.byKey(const ValueKey('display-menu-tiled')), warnIfMissed: false);
+        await _settle(tester);
+        expect(s.subscribedDisplayIds, [matched]);
+        expect(SessionDisplayViews.of(s)!.tiled, isFalse);
+      });
+
+      testWidgets('opening a display in a window waits too', (tester) async {
+        final (s, controls) = await _pumpMac(tester, session: _MacSession(options: oldHost));
+        await _toggle(tester);
+        final matched = s.matchWindowState.display!.id;
+        await tester.tap(find.byKey(ValueKey('display-more-$matched')));
+        await tester.pumpAndSettle();
+        expect(windowItem, findsOneWidget);
+        expect(tester.widget<PopupMenuItem<Object?>>(windowItem).enabled, isFalse);
+        expect(find.byTooltip(reason), findsNWidgets(3 + 1));
+        await tester.tap(find.text('Open in new window'), warnIfMissed: false);
+        await tester.pumpAndSettle();
+        expect(controls.displayWindows, isEmpty);
+        expect(SessionDisplayViews.of(s)!.windowDisplays, isEmpty);
+      });
+
+      testWidgets('what was tiled comes back when the match is over', (tester) async {
+        final (s, _) = await _pumpMac(tester, session: _MacSession(options: oldHost));
+        final views = SessionDisplayViews.of(s)!;
+        await views.setTiled(true);
+        await tester.pump();
+        expect(views.tiled, isTrue);
+        await _toggle(tester);
+        // The host shows nothing else: the tab is not left tiled, and follows the screen.
+        expect(views.tiled, isFalse);
+        expect(SessionMatchWindow.of(s)!.following, isTrue);
+        expect(s.resized, isEmpty);
+        await tester.tap(find.byKey(_switch));
+        await _settle(tester);
+        await tester.pumpAndSettle();
+        expect(views.tiled, isTrue);
+        expect(_enabled(tester, find.byKey(const ValueKey('display-menu-tiled'))), isTrue);
+        expect(find.byTooltip(reason), findsNothing);
+      });
+
+      testWidgets('after the switch is off all of it is as it was', (tester) async {
+        final (s, _) = await _pumpMac(tester, session: _MacSession(options: oldHost));
+        await _toggle(tester);
+        await tester.tap(find.byKey(_switch));
+        await _settle(tester);
+        await tester.pumpAndSettle();
+        for (final key in ['display-item-1', 'display-item-2', 'display-menu-tiled']) {
+          expect(_enabled(tester, find.byKey(ValueKey(key))), isTrue, reason: key);
+        }
+        await tester.tap(item(2));
+        await tester.pumpAndSettle();
+        expect(s.activeDisplayId, 2);
+      });
+
+      testWidgets('says the same in Chinese', (tester) async {
+        await _pumpMac(
+          tester,
+          session: _MacSession(options: oldHost),
+          brightness: Brightness.dark,
+          locale: const Locale('zh'),
+        );
+        await _toggle(tester);
+        expect(find.byTooltip('对方的应用版本较旧：要显示其他显示器，请先关闭「画面匹配窗口」'), findsNWidgets(3));
+        expect(tester.takeException(), isNull);
+      });
     });
 
     testWidgets('after the switch is off all of it is as it was', (tester) async {

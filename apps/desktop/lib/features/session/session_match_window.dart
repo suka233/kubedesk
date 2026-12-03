@@ -215,6 +215,11 @@ class SessionMatchWindow extends ChangeNotifier {
   /// The switch shows on while it is on or coming on.
   bool get switchedOn => active || starting;
 
+  /// While it is on, the other computer shows nothing but its screen: it cannot
+  /// send several displays at once, or its app is too old to do that for a
+  /// match.
+  bool get showsOnlyScreen => switchedOn && !state.multiDisplay;
+
   /// The screen is up and the tab shows it by itself, so it takes the size of
   /// the window as it changes.
   bool get following => active && _views.showsMatch;

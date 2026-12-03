@@ -8,6 +8,18 @@
     "en": "When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller's window, the windows on this computer's screen are moved onto it, and they are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer's screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.",
     "zh": "开启后，你允许控制这台电脑的桌面控制端在这里使用虚拟显示器：可以添加一块虚拟显示器并在上面操作，也可以让画面匹配它的窗口——这台电脑会建一块和控制端窗口一样大的虚拟主屏，本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原。\n虚拟屏上的操作，坐在这台电脑前的人看不到。使用期间，控制窗口会一直提示，并且可以随时结束。\n画面匹配窗口还需要「辅助功能」权限，用来搬动窗口。\n它依赖 macOS 的私有接口，系统升级后可能失效。默认关闭。"
   },
+  "settingsHostSecMatchRestoreTitle": {
+    "en": "Quick restore during window matching",
+    "zh": "画面匹配期间一键恢复",
+    "desc": "macOS only. Read-only row below the virtual displays switch: the shortcut shown next to it, and the button on the Mac's real screen, put everything back while a controller has the screen matching its window"
+  },
+  "settingsHostSecMatchRestoreHint": {
+    "en": "While a controller has the screen match its window, press {shortcut}, or click “Restore Now” on this computer's real screen, to end it and put the screens and windows back at once.",
+    "zh": "画面匹配期间，按 {shortcut}，或点本机实体屏上的「立即恢复」，可以马上结束匹配，把屏幕和窗口还原。",
+    "placeholders": {
+      "shortcut": "String"
+    }
+  },
   "hostVirtualDisplayTitle": {
     "en": "Virtual display in use {width}×{height}",
     "zh": "虚拟显示器使用中 {width}×{height}",
