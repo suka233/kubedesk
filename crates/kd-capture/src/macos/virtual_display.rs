@@ -23,7 +23,7 @@ static WORKSPACE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static REMOTE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static MATCHED_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static NEXT_SERIAL: AtomicU32 = AtomicU32::new(1);
-static OWNED_DISPLAYS: Mutex<BTreeMap<u32, bool>> = Mutex::new(BTreeMap::new());
+static OWNED_DISPLAYS: Mutex<BTreeMap<u32, OwnedDisplay>> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -303,11 +303,22 @@ impl fmt::Display for Mode {
     }
 }
 
+struct OwnedDisplay {
+    hi_dpi: bool,
+    log_match_capture: bool,
+}
+
 struct DisplayRegistration(u32);
 
 impl DisplayRegistration {
-    fn new(id: u32, hi_dpi: bool) -> Self {
-        owned_displays().insert(id, hi_dpi);
+    fn new(id: u32, kind: Kind, hi_dpi: bool) -> Self {
+        owned_displays().insert(
+            id,
+            OwnedDisplay {
+                hi_dpi,
+                log_match_capture: matches!(kind, Kind::Matched),
+            },
+        );
         Self(id)
     }
 }
@@ -318,19 +329,25 @@ impl Drop for DisplayRegistration {
     }
 }
 
-fn owned_displays() -> std::sync::MutexGuard<'static, BTreeMap<u32, bool>> {
+fn owned_displays() -> std::sync::MutexGuard<'static, BTreeMap<u32, OwnedDisplay>> {
     OWNED_DISPLAYS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(super) fn owned_mode(id: u32, bounds: CGRect) -> Option<Result<Mode>> {
-    let hi_dpi = *owned_displays().get(&id)?;
+    let hi_dpi = owned_displays().get(&id)?.hi_dpi;
     // The current mode can stay unavailable to the process that created this display.
     Some(
         Mode::from_bounds(bounds, hi_dpi)
             .ok_or_else(|| CaptureError::DisplayNotFound(id.to_string())),
     )
+}
+
+pub(super) fn take_match_capture_diagnostics(id: u32) -> bool {
+    owned_displays()
+        .get_mut(&id)
+        .is_some_and(|display| std::mem::take(&mut display.log_match_capture))
 }
 
 enum CreateError {
@@ -357,7 +374,7 @@ impl NativeDisplay {
                 .map_err(CreateError::Native)?;
         let display = Self {
             object: Some(object),
-            registration: DisplayRegistration::new(id, mode.hi_dpi),
+            registration: DisplayRegistration::new(id, kind, mode.hi_dpi),
         };
         let actual = wait_for_mode(id, mode).map_err(CreateError::BoundsUnavailable)?;
         Ok((display, actual))
@@ -1145,7 +1162,7 @@ mod tests {
                 create_mode(requested, limit, retry_substituted, |limit, mode| {
                     assert!(!owned_displays().contains_key(&id));
                     attempts.push((limit, mode));
-                    let display = DisplayRegistration::new(id, mode.hi_dpi);
+                    let display = DisplayRegistration::new(id, Kind::Matched, mode.hi_dpi);
                     if !mode.hi_dpi {
                         return Err(CreateError::BoundsUnavailable(CaptureError::Platform(
                             "effective bounds unavailable".into(),
@@ -1247,7 +1264,7 @@ mod tests {
     #[test]
     fn display_info_geometry_reads_owned_bounds_without_accessing_the_display_mode() {
         let id = u32::MAX;
-        let registration = DisplayRegistration::new(id, true);
+        let registration = DisplayRegistration::new(id, Kind::Matched, true);
         let read_mode = || panic!("should not query the mode of an owned display");
         assert_eq!(
             display_geometry(id, bounds(960.0, 540.0), read_mode).unwrap(),
@@ -1271,6 +1288,19 @@ mod tests {
             display_geometry(id, bounds(540.0, 1080.0), || Ok((2160, 1080))).unwrap(),
             (1080, 2160, 2.0)
         );
+    }
+
+    #[test]
+    fn capture_diagnostics_are_reserved_once_per_matched_display() {
+        let [matched, remote] = [u32::MAX - 2, u32::MAX - 3];
+        let registration = DisplayRegistration::new(matched, Kind::Matched, false);
+        let _remote = DisplayRegistration::new(remote, Kind::Remote, false);
+        assert!(!take_match_capture_diagnostics(remote));
+        assert!(take_match_capture_diagnostics(matched));
+        assert!(!take_match_capture_diagnostics(matched));
+        drop(registration);
+        let _replacement = DisplayRegistration::new(matched, Kind::Matched, false);
+        assert!(take_match_capture_diagnostics(matched));
     }
 
     #[test]

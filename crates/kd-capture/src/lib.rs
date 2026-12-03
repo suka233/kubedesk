@@ -28,7 +28,7 @@ pub use geometry::{LogicalPoint, MoveRect, Point, Rect, merge_dirty_rects, move_
 use bytes::Bytes;
 
 /// Errors at the operating-system or caller-input boundary.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum CaptureError {
     /// The current build has no backend for this platform.
     #[error("screen capture is unsupported on this platform or disabled in this build")]

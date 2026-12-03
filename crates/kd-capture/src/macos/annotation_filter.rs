@@ -37,7 +37,7 @@ impl Registry {
         display_filter(display, self.exclusions())
     }
 
-    fn exclusions(&self) -> impl Iterator<Item = &Retained<SCWindow>> {
+    pub(super) fn exclusions(&self) -> impl Iterator<Item = &Retained<SCWindow>> {
         self.windows
             .values()
             .filter_map(|window| window.as_ref().map(|window| &window.0))

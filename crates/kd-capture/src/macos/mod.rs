@@ -18,15 +18,26 @@ use objc2_foundation::{
 };
 use objc2_screen_capture_kit::*;
 use std::{
+    collections::BTreeSet,
     ptr::NonNull,
-    sync::{Mutex, mpsc},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
 pub(super) mod annotation_filter;
+mod match_capture;
 pub(super) mod virtual_display;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
+static DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
+static DISPLAY_INVENTORY: Mutex<DisplayInventory> = Mutex::new(DisplayInventory {
+    unreadable: BTreeSet::new(),
+    snapshot: None,
+});
 
 // The display-identity function is public but absent from the generated bindings.
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -136,25 +147,111 @@ fn active_display_ids() -> Result<Vec<u32>> {
 }
 
 fn enumerate_displays() -> Result<Vec<DisplayInfo>> {
-    session_inventory(
-        active_display_ids()?,
-        virtual_display::is_workspace_display,
-        display_info,
-    )
+    with_display_inventory(false, <[DisplayInfo]>::to_vec)
+}
+
+fn with_display_inventory<T>(
+    use_cache: bool,
+    select: impl FnOnce(&[DisplayInfo]) -> T,
+) -> Result<T> {
+    let use_cache = use_cache && display_notifications_registered();
+    let mut inventory = DISPLAY_INVENTORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let generation = DISPLAY_GENERATION.load(Ordering::Relaxed);
+    match inventory.read(generation, use_cache, |unreadable| {
+        session_inventory(
+            unreadable,
+            &active_display_ids()?,
+            virtual_display::is_workspace_display,
+            display_info,
+        )
+    }) {
+        Ok(displays) => Ok(select(displays)),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+fn display_notifications_registered() -> bool {
+    static REGISTERED: OnceLock<bool> = OnceLock::new();
+    *REGISTERED.get_or_init(|| {
+        // SAFETY: The callback and its atomic state live for the process and need no context.
+        let error = unsafe {
+            CGDisplayRegisterReconfigurationCallback(
+                Some(display_reconfigured),
+                std::ptr::null_mut(),
+            )
+        };
+        if error != CGError::Success {
+            tracing::warn!(?error, "could not register display change notifications");
+            return false;
+        }
+        // Discard snapshots taken before notifications were available.
+        DISPLAY_GENERATION.fetch_add(1, Ordering::Relaxed);
+        true
+    })
+}
+
+extern "C-unwind" fn display_reconfigured(
+    _: u32,
+    flags: CGDisplayChangeSummaryFlags,
+    _: *mut std::ffi::c_void,
+) {
+    if !flags.contains(CGDisplayChangeSummaryFlags::BeginConfigurationFlag) {
+        DISPLAY_GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+struct DisplayInventory {
+    unreadable: BTreeSet<u32>,
+    snapshot: Option<(u64, Result<Vec<DisplayInfo>>)>,
+}
+
+impl DisplayInventory {
+    fn read(
+        &mut self,
+        generation: u64,
+        use_cache: bool,
+        enumerate: impl FnOnce(&mut BTreeSet<u32>) -> Result<Vec<DisplayInfo>>,
+    ) -> &Result<Vec<DisplayInfo>> {
+        // Explicit inventory reads still check for recovered metadata and refresh the cursor view.
+        if !use_cache
+            || self
+                .snapshot
+                .as_ref()
+                .is_none_or(|(seen, _)| *seen != generation)
+        {
+            self.snapshot = Some((generation, enumerate(&mut self.unreadable)));
+        }
+        &self
+            .snapshot
+            .as_ref()
+            .expect("display inventory was read")
+            .1
+    }
 }
 
 fn session_inventory(
-    ids: impl IntoIterator<Item = u32>,
+    unreadable: &mut BTreeSet<u32>,
+    ids: &[u32],
     is_workspace: impl Fn(u32) -> bool,
     read_info: impl Fn(u32) -> Result<DisplayInfo>,
 ) -> Result<Vec<DisplayInfo>> {
+    unreadable.retain(|id| ids.contains(id));
     let mut displays = Vec::new();
     let mut first_error = None;
-    for id in ids.into_iter().filter(|&id| !is_workspace(id)) {
+    for id in ids.iter().copied().filter(|&id| !is_workspace(id)) {
         match read_info(id) {
-            Ok(info) => displays.push(info),
+            Ok(info) => {
+                if unreadable.remove(&id) {
+                    tracing::info!(display_id = id, "display metadata available again");
+                }
+                displays.push(info);
+            }
             Err(error) => {
-                tracing::warn!(%error, display_id = id, "skipping display with unavailable metadata");
+                if unreadable.insert(id) {
+                    tracing::warn!(%error, display_id = id, "skipping display with unavailable metadata");
+                }
                 first_error.get_or_insert(error);
             }
         }
@@ -311,6 +408,7 @@ fn complete(stream: &SCStream, start: bool) -> Result<()> {
 struct OutputState {
     sender: Mutex<Option<FrameSender>>,
     format: PixelFormat,
+    match_diagnostics: Option<match_capture::Diagnostics>,
 }
 
 define_class!(
@@ -335,7 +433,11 @@ define_class!(
             if kind != SCStreamOutputType::Screen {
                 return;
             }
-            match copy_frame(sample, self.ivars().format) {
+            let frame = copy_frame(sample, self.ivars().format);
+            if let Some(diagnostics) = &self.ivars().match_diagnostics {
+                diagnostics.record(sample, frame.as_ref().ok().and_then(Option::as_ref));
+            }
+            match frame {
                 Ok(Some(frame)) => {
                     if let Ok(sender) = self.ivars().sender.lock()
                         && let Some(sender) = sender.as_ref()
@@ -363,16 +465,24 @@ define_class!(
 );
 
 impl Output {
-    fn new(sender: FrameSender, format: PixelFormat) -> Retained<Self> {
+    fn new(
+        sender: FrameSender,
+        format: PixelFormat,
+        match_diagnostics: Option<match_capture::Diagnostics>,
+    ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(OutputState {
             sender: Mutex::new(Some(sender)),
             format,
+            match_diagnostics,
         });
         // SAFETY: NSObject init is called once after initializing Rust ivars.
         unsafe { msg_send![super(this), init] }
     }
 
     fn close(&self) -> bool {
+        if let Some(diagnostics) = &self.ivars().match_diagnostics {
+            diagnostics.finish();
+        }
         self.ivars()
             .sender
             .lock()
@@ -468,15 +578,20 @@ impl Capturer for MacCapturer {
             })
             .ok_or_else(|| CaptureError::DisplayNotFound(display_id.into()))?;
         // SAFETY: display is a live SCDisplay from the current snapshot.
-        let info = display_info(unsafe { display.displayID() })?;
+        let cg_id = unsafe { display.displayID() };
+        let info = display_info(cg_id)?;
         let mut registry = annotation_filter::registry();
         let filter = registry.filter(&display);
+        let match_diagnostics = virtual_display::take_match_capture_diagnostics(cg_id).then(|| {
+            match_capture::Diagnostics::new(cg_id, &display, &info, registry.exclusions().count())
+        });
         let frames = self.start_filter(
             &filter,
             info.width as usize,
             info.height as usize,
             options,
             false,
+            match_diagnostics,
         )?;
         let session = self.session.as_mut().expect("capture just started");
         session.display_stream = Some(registry.add(display, session.stream.clone()));
@@ -530,6 +645,7 @@ impl Capturer for MacCapturer {
             info.height as usize,
             options,
             false,
+            None,
         )
     }
 
@@ -600,7 +716,7 @@ impl Capturer for MacCapturer {
                 "window capture dimensions".into(),
             ));
         }
-        self.start_filter(&filter, width, height, options, true)
+        self.start_filter(&filter, width, height, options, true, None)
     }
 
     fn stop(&mut self) -> Result<()> {
@@ -622,10 +738,11 @@ impl MacCapturer {
         height: usize,
         options: CaptureOptions,
         window: bool,
+        match_diagnostics: Option<match_capture::Diagnostics>,
     ) -> Result<FrameReceiver> {
         self.stop()?;
         let (sender, receiver) = frame_channel();
-        let output = Output::new(sender, options.preferred_format);
+        let output = Output::new(sender, options.preferred_format, match_diagnostics);
         let queue = DispatchQueue::new("capture.frames", None);
         // SAFETY: All Objective-C arguments have the documented types and outlive setup.
         let stream = unsafe {
@@ -695,6 +812,14 @@ fn attachments(sample: &CMSampleBuffer) -> Option<Retained<NSDictionary<NSString
     }
 }
 
+fn frame_status(metadata: &NSDictionary<NSString, AnyObject>) -> Option<isize> {
+    // SAFETY: The key is initialized by ScreenCaptureKit.
+    metadata
+        .objectForKey(unsafe { SCStreamFrameInfoStatus })?
+        .downcast_ref::<NSNumber>()
+        .map(NSNumber::integerValue)
+}
+
 fn dirty_rects(
     metadata: &NSDictionary<NSString, AnyObject>,
     width: u32,
@@ -739,14 +864,12 @@ fn dirty_rects(
 fn copy_frame(sample: &CMSampleBuffer, preference: PixelFormat) -> Result<Option<Frame>> {
     let timestamp = Instant::now();
     let metadata = attachments(sample);
-    if let Some(metadata) = &metadata {
-        // SAFETY: Framework key is valid and retained for the duration of this lookup.
-        if let Some(status) = metadata.objectForKey(unsafe { SCStreamFrameInfoStatus })
-            && let Some(status) = status.downcast_ref::<NSNumber>()
-            && status.integerValue() != SCFrameStatus::Complete.0
-        {
-            return Ok(None);
-        }
+    if metadata
+        .as_deref()
+        .and_then(frame_status)
+        .is_some_and(|status| status != SCFrameStatus::Complete.0)
+    {
+        return Ok(None);
     }
     // SAFETY: The sample buffer is borrowed from the callback and valid until return.
     let Some(buffer) = (unsafe { sample.image_buffer() }) else {
@@ -875,32 +998,41 @@ impl CursorSource for MacCursorSource {
             x: position.x,
             y: position.y,
         };
-        let display = enumerate_displays()?.into_iter().find(|info| {
-            position.x >= info.position_points.x
-                && position.y >= info.position_points.y
-                && position.x < info.position_points.x + f64::from(info.width) / info.scale_factor
-                && position.y < info.position_points.y + f64::from(info.height) / info.scale_factor
-        });
-        let position_pixels = display
-            .as_ref()
-            .map(|info| {
-                let local = info.point_to_local_pixel(position_points);
-                Point {
-                    x: info.position_pixels.x + local.x,
-                    y: info.position_pixels.y + local.y,
-                }
-            })
-            .unwrap_or(Point {
-                x: position.x.round() as i32,
-                y: position.y.round() as i32,
+        let (position_pixels, display_id) = with_display_inventory(true, |displays| {
+            let display = displays.iter().find(|info| {
+                position.x >= info.position_points.x
+                    && position.y >= info.position_points.y
+                    && position.x
+                        < info.position_points.x + f64::from(info.width) / info.scale_factor
+                    && position.y
+                        < info.position_points.y + f64::from(info.height) / info.scale_factor
             });
+            if let Some(info) = display {
+                let local = info.point_to_local_pixel(position_points);
+                (
+                    Point {
+                        x: info.position_pixels.x + local.x,
+                        y: info.position_pixels.y + local.y,
+                    },
+                    Some(info.id.clone()),
+                )
+            } else {
+                (
+                    Point {
+                        x: position.x.round() as i32,
+                        y: position.y.round() as i32,
+                    },
+                    None,
+                )
+            }
+        })?;
         #[allow(deprecated)]
         let visible = CGCursorIsVisible();
         Ok(CursorState {
             shape,
             position_pixels,
             position_points,
-            display_id: display.map(|info| info.id),
+            display_id,
             visible,
         })
     }
@@ -909,7 +1041,7 @@ impl CursorSource for MacCursorSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fmt::Debug, sync::Arc};
+    use std::{cell::Cell, fmt::Debug, sync::Arc};
     use tracing::{
         Event, Level, Metadata, Subscriber,
         field::Field,
@@ -930,22 +1062,21 @@ mod tests {
         }
     }
 
-    struct DisplayWarnings(Arc<Mutex<Vec<(String, String)>>>);
+    struct DisplayEvents(Arc<Mutex<Vec<(Level, String, String)>>>);
 
-    impl Subscriber for DisplayWarnings {
+    impl Subscriber for DisplayEvents {
         fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-            *metadata.level() == Level::WARN
+            matches!(*metadata.level(), Level::WARN | Level::INFO)
         }
 
         fn event(&self, event: &Event<'_>) {
-            assert_eq!(*event.metadata().level(), Level::WARN);
-            let mut warning = (String::new(), String::new());
+            let mut entry = (*event.metadata().level(), String::new(), String::new());
             event.record(&mut |field: &Field, value: &dyn Debug| match field.name() {
-                "display_id" => warning.0 = format!("{value:?}"),
-                "error" => warning.1 = format!("{value:?}"),
+                "display_id" => entry.1 = format!("{value:?}"),
+                "error" => entry.2 = format!("{value:?}"),
                 _ => {}
             });
-            self.0.lock().unwrap().push(warning);
+            self.0.lock().unwrap().push(entry);
         }
 
         fn new_span(&self, _: &Attributes<'_>) -> Id {
@@ -965,7 +1096,8 @@ mod tests {
         let matched = 4;
         let inventory = || {
             session_inventory(
-                [physical, workspace, remote, matched],
+                &mut BTreeSet::new(),
+                &[physical, workspace, remote, matched],
                 |id| id == workspace,
                 |id| {
                     assert_ne!(id, workspace);
@@ -992,60 +1124,133 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_displays_are_warned_and_skipped() {
-        let warnings = Arc::new(Mutex::new(Vec::new()));
-        let _subscriber = tracing::subscriber::set_default(DisplayWarnings(warnings.clone()));
+    fn unreadable_displays_are_skipped_and_log_only_on_transitions() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let _subscriber = tracing::subscriber::set_default(DisplayEvents(events.clone()));
         let [unreadable, physical, matched, inactive, remote] = [1, 2, 3, 4, 5];
-        let inventory = session_inventory(
-            [unreadable, physical, matched, inactive, remote],
-            |_| false,
-            |id| {
-                let error = match id {
-                    id if id == unreadable => "display UUID unavailable",
-                    id if id == matched => "display mode unavailable",
-                    id if id == inactive => "display bounds unavailable",
-                    _ => return Ok(test_display(id, id == physical, id == remote)),
-                };
-                Err(CaptureError::Platform(error.into()))
-            },
-        )
-        .unwrap();
+        let mut failures = BTreeSet::new();
+        let mut scan = |uuid_available: bool| {
+            session_inventory(
+                &mut failures,
+                &[unreadable, physical, matched, inactive, remote],
+                |_| false,
+                |id| {
+                    let error = match id {
+                        id if id == unreadable && !uuid_available => "display UUID unavailable",
+                        id if id == matched => "display mode unavailable",
+                        id if id == inactive => "display bounds unavailable",
+                        _ => return Ok(test_display(id, id == physical, id == remote)),
+                    };
+                    Err(CaptureError::Platform(error.into()))
+                },
+            )
+            .unwrap()
+        };
         assert_eq!(
-            inventory,
+            scan(false),
             [
                 test_display(physical, true, false),
                 test_display(remote, false, true)
             ]
         );
+        for (uuid_available, expected_logs) in [(false, 3), (true, 4), (false, 5)] {
+            for _ in 0..5 {
+                assert_eq!(
+                    scan(uuid_available).len(),
+                    if uuid_available { 3 } else { 2 }
+                );
+                assert_eq!(events.lock().unwrap().len(), expected_logs);
+            }
+        }
         assert_eq!(
-            *warnings.lock().unwrap(),
+            *events.lock().unwrap(),
             [
                 (
+                    Level::WARN,
                     unreadable.to_string(),
                     CaptureError::Platform("display UUID unavailable".into()).to_string()
                 ),
                 (
+                    Level::WARN,
                     matched.to_string(),
                     CaptureError::Platform("display mode unavailable".into()).to_string()
                 ),
                 (
+                    Level::WARN,
                     inactive.to_string(),
                     CaptureError::Platform("display bounds unavailable".into()).to_string()
+                ),
+                (Level::INFO, unreadable.to_string(), String::new()),
+                (
+                    Level::WARN,
+                    unreadable.to_string(),
+                    CaptureError::Platform("display UUID unavailable".into()).to_string()
                 ),
             ]
         );
     }
 
     #[test]
+    fn cursor_uses_one_inventory_per_display_configuration() {
+        let mut inventory = DisplayInventory {
+            unreadable: BTreeSet::new(),
+            snapshot: None,
+        };
+        let queries = Cell::new(0);
+        let enumerate = |_: &mut BTreeSet<u32>| {
+            let count = queries.get() + 1;
+            queries.set(count);
+            Ok(vec![test_display(count, true, false)])
+        };
+        for generation in 0..2 {
+            for _ in 0..60 {
+                let displays = inventory
+                    .read(generation, true, enumerate)
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(displays[0].id, (generation + 1).to_string());
+            }
+        }
+        assert_eq!(queries.get(), 2);
+        assert!(
+            inventory
+                .read(2, true, |_| Err(CaptureError::Unsupported))
+                .is_err()
+        );
+        assert!(
+            inventory
+                .read(2, true, |_| panic!("repeated an unsuccessful query"))
+                .is_err()
+        );
+        // The explicit inventory read also refreshes the cache if metadata recovered.
+        assert_eq!(
+            inventory.read(2, false, enumerate).as_ref().unwrap()[0].id,
+            "3"
+        );
+        assert_eq!(
+            inventory.read(2, true, enumerate).as_ref().unwrap()[0].id,
+            "3"
+        );
+        assert_eq!(queries.get(), 3);
+    }
+
+    #[test]
     fn inventory_requires_a_readable_display() {
+        let mut unreadable = BTreeSet::from([1, 2]);
         let result = session_inventory(
-            [1, 2],
+            &mut unreadable,
+            &[1, 2],
             |_| false,
             |id| Err(CaptureError::DisplayNotFound(id.to_string())),
         );
         assert!(matches!(result, Err(CaptureError::DisplayNotFound(id)) if id == "1"));
 
-        let result = session_inventory([1], |_| true, |_| panic!("workspace display was queried"));
+        let result = session_inventory(
+            &mut unreadable,
+            &[1],
+            |_| true,
+            |_| panic!("workspace display was queried"),
+        );
         assert!(
             matches!(result, Err(CaptureError::Platform(error)) if error == "no usable displays")
         );
