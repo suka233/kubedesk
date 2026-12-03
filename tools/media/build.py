@@ -67,6 +67,9 @@ def record_frames(scene, locale, theme, font, staging, assets):
                 "KD_MEDIA_ASSETS": str(assets),
             },
         )
+    encoded = assets / scene.name / f"{locale}-{theme}" / "manifest.json"
+    if scene.command and encoded.is_file() and not path.exists():
+        return None
     return Frames.read(path)
 
 
@@ -74,9 +77,19 @@ def render_scene(scene, variants, font, staging, assets):
     for locale, theme in variants:
         variant = f"{locale}-{theme}"
         frames = record_frames(scene, locale, theme, font, staging, assets)
+        directory = assets / scene.name / variant
+        if frames is None:
+            # A standalone command can use the media encoder in its own container.
+            entries = json.loads((directory / "manifest.json").read_text())["files"]
+            expected = [directory / scene.filename(fmt) for fmt in scene.formats]
+            if (sorted(entry["file"] for entry in entries) !=
+                    sorted(path.relative_to(assets).as_posix() for path in expected)
+                    or not all(path.is_file() for path in expected)):
+                raise ValueError(f"Incomplete media from {scene.name} ({variant}).")
+            yield from entries
+            continue
         if scene.template:
             frames = frame_clip(frames, scene.template, staging / "composites" / scene.name / variant)
-        directory = assets / scene.name / variant
         yield from encode_media(
             frames, directory, assets, scene.name, scene.formats, still=scene.still, canvas=scene.canvas,
         )
@@ -127,7 +140,9 @@ def font_path():
 
 
 def build(scenes, locale, theme):
-    font = font_path()
+    font = font_path() if os.environ.get("KD_MEDIA_FONT") or any(
+        scene.app or scene.captures for scene in scenes
+    ) else ""
     TARGET.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="media-build-", dir=TARGET) as temp:
         staging = Path(temp)

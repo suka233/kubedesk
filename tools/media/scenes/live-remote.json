@@ -1,0 +1,14 @@
+{
+  "command": ["python3", "tools/media/live/record.py"],
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["mp4", "webm", "gif", "png"],
+  "readme": ["gif"],
+  "website": {
+    "slot": "remote-live",
+    "ratio": "16:9",
+    "width": 1920,
+    "height": 1080,
+    "fit": "pad",
+    "pad_color": "#101827"
+  }
+}
