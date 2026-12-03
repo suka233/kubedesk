@@ -796,6 +796,7 @@ class NativeRemoteSession
         _setMatchWindowState(
           MatchWindowState(
             supported: state['supported'] as bool,
+            multiDisplay: state['multi_display'] as bool? ?? false,
             available: state['available'] as bool,
             display: nativeMatchedDisplay(state['display']),
             unavailableCode: state['unavailable_code'] as String?,

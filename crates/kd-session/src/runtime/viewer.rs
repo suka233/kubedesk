@@ -156,6 +156,8 @@ pub enum VideoCodecSwitchResult {
 pub struct MatchWindowState {
     /// Whether the host and viewer both support the feature.
     pub supported: bool,
+    /// Whether the session negotiated concurrent display subscriptions during a match.
+    pub multi_display: bool,
     /// Current eligibility to start or resize a match.
     pub availability: wire::VirtualDisplayStatus,
     /// Current matched display, if active.
@@ -806,6 +808,12 @@ impl ViewerSession {
                 .contains(&wire::Feature::MatchWindow);
         let (match_window, observed_match_window) = watch::channel(MatchWindowState {
             supported: match_supported,
+            multi_display: match_supported
+                && multi_display
+                && ready
+                    .negotiated
+                    .features
+                    .contains(&wire::Feature::MatchWindowMultiDisplay),
             availability: if !match_supported {
                 wire::VirtualDisplayStatus::Unsupported
             } else if !ready.permissions.contains(&Permission::View)
@@ -1109,13 +1117,9 @@ impl ViewerSession {
             .contains(&wire::Feature::VirtualDisplay);
         let mut virtual_requests = HashMap::<u64, oneshot::Sender<Result<u64>>>::new();
         let mut virtual_nonce = 0_u64;
-        let match_window = self.match_window.borrow().supported;
-        let multi_match = match_window
-            && multi_display
-            && ready
-                .negotiated
-                .features
-                .contains(&wire::Feature::MatchWindowMultiDisplay);
+        let match_state = *self.match_window.borrow();
+        let match_window = match_state.supported;
+        let multi_match = match_state.multi_display;
         // A macOS host can share a matched display even with single-display mobile viewers.
         let macos_host = ready.peer_platform == wire::Platform::Macos;
         let changing_displays = macos_host

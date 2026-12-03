@@ -46,6 +46,7 @@ class MockOptions {
     this.videoCodecSwitch = true,
     this.remoteVirtualDisplays = true,
     this.matchWindowSupported = true,
+    this.matchWindowMultiDisplay = true,
     this.matchWindowTakeoverSupported = true,
     this.matchWindowOccupantName,
     this.matchWindowOccupantHoldsControl = false,
@@ -83,6 +84,7 @@ class MockOptions {
     this.videoCodecSwitch = true,
     this.remoteVirtualDisplays = false,
     this.matchWindowSupported = true,
+    this.matchWindowMultiDisplay = true,
     this.matchWindowTakeoverSupported = true,
     this.matchWindowOccupantName,
     this.matchWindowOccupantHoldsControl = false,
@@ -109,10 +111,12 @@ class MockOptions {
     bool holdTransfers = false,
     bool remoteVirtualDisplays = false,
     bool multiDisplay = true,
+    bool matchWindowMultiDisplay = true,
   }) : this(
          holdTransfers: holdTransfers,
          remoteVirtualDisplays: remoteVirtualDisplays,
          multiDisplay: multiDisplay,
+         matchWindowMultiDisplay: matchWindowMultiDisplay,
          demoData: MockDemo(chinese: chinese, elapsed: elapsed, fontFamily: fontFamily),
          initialSettings: AppSettings(
            serverAddress: 'https://${MockDemo.serverHost}',
@@ -191,6 +195,9 @@ class MockOptions {
 
   /// Omits the window matching capability when simulating an older host.
   final bool matchWindowSupported;
+
+  /// Allows simultaneous display subscriptions while matching a window.
+  final bool matchWindowMultiDisplay;
 
   /// Whether the host supports taking over a match.
   final bool matchWindowTakeoverSupported;

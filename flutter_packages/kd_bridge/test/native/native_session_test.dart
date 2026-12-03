@@ -459,11 +459,13 @@ void main() {
         operationId: '',
         permissions: [],
         peerId: '',
-        text: '{"supported":true,"available":true,'
+        text:
+            '{"supported":true,"available":true,'
             '"display":{"id":11,"width":800,"height":600,"hi_dpi":false}}',
       ),
     );
     expect(remote.matchWindowState.enabled, isTrue);
+    expect(remote.matchWindowState.multiDisplay, isFalse);
     await remote.selectDisplay(10);
     expect(api.commands.last.kind, 'display');
     expect(api.commands.last.text, '10');
@@ -508,6 +510,7 @@ void main() {
     addTearDown(remote.disposeStreams);
     final match = (remote as RemoteSession).displayAccess!.matchWindow!;
     expect(match.matchWindowState.supported, isFalse);
+    expect(match.matchWindowState.multiDisplay, isFalse);
     const size = MatchWindowSize(
       width: 640,
       height: 480,
@@ -544,26 +547,31 @@ void main() {
       ),
     );
     final states = match.matchWindowChanges.take(2).toList();
-    update({'supported': true, 'available': true, 'display': display});
+    update({'supported': true, 'multi_display': true, 'available': true, 'display': display});
+    expect(match.matchWindowState.multiDisplay, isTrue);
     expect(match.matchWindowState.display?.width, 640);
     update({
       'supported': true,
+      'multi_display': true,
       'available': false,
       'unavailable_code': 'virtual_display_disabled',
       'failure_code': 'virtual_display_disabled',
     });
     final seen = await states;
     expect(seen.map((state) => state.enabled), [true, false]);
+    expect(seen.map((state) => state.multiDisplay), [true, true]);
     expect(seen.last.failureCode, 'virtual_display_disabled');
     expect(seen.last.unavailableCode, 'virtual_display_disabled');
     update({
       'supported': true,
+      'multi_display': false,
       'available': false,
       'unavailable_code': 'virtual_display_occupied',
       'occupant_participant_id': 4294967297,
       'taken_over_by_participant_id': 4294967297,
       'failure_code': 'virtual_display_taken_over',
     });
+    expect(match.matchWindowState.multiDisplay, isFalse);
     expect(match.matchWindowState.occupantParticipantId, 4294967297);
     expect(match.matchWindowState.takenOverByParticipantId, 4294967297);
     expect(match.matchWindowState.failureCode, 'virtual_display_taken_over');

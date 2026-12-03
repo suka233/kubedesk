@@ -140,6 +140,7 @@ pub(crate) fn emit_match_window(id: &str, state: MatchWindowState) {
         session_id: id.into(),
         text: json!({
             "supported": state.supported, "available": available, "display": state.display,
+            "multi_display": state.multi_display,
             "unavailable_code": unavailable, "failure_code": state.failure.map(virtual_display_code),
             "occupant_participant_id": state.occupant_participant_id,
             "taken_over_by_participant_id": state.taken_over_by_participant_id,

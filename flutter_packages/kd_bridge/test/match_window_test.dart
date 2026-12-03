@@ -118,6 +118,7 @@ void main() {
     addTearDown(session.close);
     final match = (session as RemoteSession).displayAccess!.matchWindow!;
     expect(match.matchWindowState.available, isTrue);
+    expect(match.matchWindowState.multiDisplay, isTrue);
     final states = match.matchWindowChanges.take(5).toList();
     final first = await match.startMatchWindow(initial);
     expect(session.activeDisplayId, first.id);
@@ -157,8 +158,36 @@ void main() {
     session.simulateMatchWindowEnd();
     expect(session.subscribedDisplayIds, isEmpty);
     expect(session.activeDisplayId, isNull);
-    expect((await states).map((state) => state.enabled), [true, true, true, true, false]);
+    final seen = await states;
+    expect(seen.map((state) => state.enabled), [true, true, true, true, false]);
+    expect(seen.every((state) => state.multiDisplay), isTrue);
   });
+
+  test(
+    'a legacy match limits subscriptions while ordinary multi-display stays available',
+    () async {
+      final session = viewer(
+        const MockOptions.test(remoteVirtualDisplays: true, matchWindowMultiDisplay: false),
+      );
+      addTearDown(session.close);
+      final displays = (session as RemoteSession).displayAccess!;
+      final match = displays.matchWindow!;
+      expect(displays.supportsMultipleDisplays, isTrue);
+      expect(match.matchWindowState.available, isTrue);
+      expect(match.matchWindowState.multiDisplay, isFalse);
+      await displays.subscribeDisplays([2, 1]);
+
+      final states = match.matchWindowChanges.take(2).toList();
+      final matched = await match.startMatchWindow(initial);
+      expect(displays.subscribedDisplayIds, [matched.id]);
+      await displays.subscribeDisplays([1, matched.id]);
+      expect(displays.subscribedDisplayIds, [matched.id]);
+
+      await match.endMatchWindow();
+      expect(displays.subscribedDisplayIds, [2, 1]);
+      expect((await states).map((state) => state.multiDisplay), [false, false]);
+    },
+  );
 
   test('the demo can add a virtual display while matching without switching', () async {
     final session = viewer(const MockOptions(animate: false));

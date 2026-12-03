@@ -4637,6 +4637,29 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     #[test]
+    fn match_window_event_carries_the_negotiated_multi_display_flag() {
+        for multi_display in [true, false] {
+            display_controls::emit_match_window(
+                "session-one",
+                kd_sdk::MatchWindowState {
+                    supported: true,
+                    multi_display,
+                    availability: kd_sdk::VirtualDisplayStatus::Success,
+                    display: None,
+                    failure: None,
+                    occupant_participant_id: None,
+                    taken_over_by_participant_id: None,
+                },
+            );
+            let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
+            assert_eq!(event.kind, "match_window");
+            assert_eq!(event.session_id, "session-one");
+            let state: serde_json::Value = serde_json::from_str(&event.text).unwrap();
+            assert_eq!(state["multi_display"], multi_display);
+        }
+    }
+
+    #[test]
     fn runtime_watchdog_reports_stall_and_recovery_once() {
         use std::io::{self, Write};
 

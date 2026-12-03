@@ -69,6 +69,7 @@ class MatchWindowSize {
 class MatchWindowState {
   const MatchWindowState({
     this.supported = false,
+    this.multiDisplay = false,
     this.available = false,
     this.display,
     this.unavailableCode,
@@ -78,6 +79,10 @@ class MatchWindowState {
   });
 
   final bool supported;
+
+  /// Whether the session negotiated concurrent display subscriptions during a match.
+  final bool multiDisplay;
+
   final bool available;
   final MatchedDisplay? display;
 

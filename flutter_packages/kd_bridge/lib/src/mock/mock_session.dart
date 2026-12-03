@@ -693,7 +693,7 @@ class MockRemoteSession
   @override
   Future<void> subscribeDisplays(List<int> displayIds) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
-    if (_matchedDisplay != null && !supportsMultipleDisplays) return;
+    if (_matchedDisplay != null && !_matchWindowMultiDisplay) return;
     if (displayIds.length > 4 || displayIds.toSet().length != displayIds.length) {
       throw const KdError('invalid_argument', 'Select up to four distinct displays');
     }
@@ -794,9 +794,12 @@ class MockRemoteSession
   int? _matchWindowTakenOverBy;
   int? _sharedMatchDisplayId;
   int? _matchSourceId;
+  List<int>? _subscriptionsBeforeMatch;
   RemoteDisplay? _primaryBeforeMatch;
 
   bool get _matchWindowSupported => _virtualDisplaySupported && options.matchWindowSupported;
+  bool get _matchWindowMultiDisplay =>
+      _matchWindowSupported && supportsMultipleDisplays && options.matchWindowMultiDisplay;
 
   String? get _matchWindowUnavailable {
     if (!_matchWindowSupported) return 'virtual_display_unsupported';
@@ -823,6 +826,7 @@ class MockRemoteSession
     final unavailable = _matchWindowUnavailable;
     return MatchWindowState(
       supported: _matchWindowSupported && !_closed,
+      multiDisplay: _matchWindowMultiDisplay && !_closed,
       available: !_closed && unavailable == null,
       display: _matchedDisplay,
       unavailableCode: unavailable,
@@ -869,6 +873,7 @@ class MockRemoteSession
     if (replacing) _setMatchWindowOccupant(null);
     _primaryBeforeMatch = _displayList.where((display) => display.primary).firstOrNull;
     _matchSourceId = _display.isVirtual ? _primaryBeforeMatch?.id : activeDisplayId;
+    _subscriptionsBeforeMatch = _matchWindowMultiDisplay ? null : _subscribed;
     if (_primaryBeforeMatch case final primary?) {
       _displayList[_displayList.indexOf(primary)] = RemoteDisplay(
         id: primary.id,
@@ -958,7 +963,7 @@ class MockRemoteSession
     final selected = [
       for (final selectedId in _subscribed) selectedId == replacingId ? id : selectedId,
     ];
-    if (!supportsMultipleDisplays) {
+    if (!_matchWindowMultiDisplay) {
       _setSubscriptions([id]);
     } else {
       if (oldId == null && !selected.contains(id)) {
@@ -1039,10 +1044,11 @@ class MockRemoteSession
       if (index >= 0) _displayList[index] = primary;
     }
     _primaryBeforeMatch = null;
-    final retained = _subscribed
+    final retained = (_subscriptionsBeforeMatch ?? _subscribed)
         .where((id) => _displayList.any((display) => display.id == id))
         .toList();
-    if (!supportsMultipleDisplays && retained.isEmpty && _subscribed.isNotEmpty) {
+    _subscriptionsBeforeMatch = null;
+    if (!_matchWindowMultiDisplay && retained.isEmpty && _subscribed.isNotEmpty) {
       final source = _displayList.where((display) => display.id == _matchSourceId).firstOrNull;
       retained.add(source?.id ?? _displayList.first.id);
     }

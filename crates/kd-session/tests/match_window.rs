@@ -1060,14 +1060,16 @@ async fn only_one_takeover_can_wait_for_release_and_control_is_rechecked() {
 async fn the_matched_display_resizes_and_preserves_other_subscriptions() {
     let state = State::default();
     let (host, _, viewer, handle) = connect(state.clone(), "one", (true, true), true).await;
+    let mut changes = handle.match_window_changes();
+    assert!(changes.borrow().multi_display);
     let exercise = async {
         let previous = subscribe(&handle).await;
-        let mut changes = handle.match_window_changes();
         assert_eq!(changes.borrow_and_update().availability, Status::Success);
         let first = handle.start_match_window(SIZE).await.unwrap();
         verify_frame(&handle, first).await;
         assert_eq!(handle.subscribed_displays(), [first.id, previous[1]]);
         assert_eq!(changes.borrow_and_update().display, Some(first));
+        assert!(changes.borrow().multi_display);
         failed(handle.start_match_window(SIZE).await, Status::SessionLimit);
         let resized = handle
             .resize_match_window(MatchWindowSize {
@@ -1109,6 +1111,7 @@ async fn the_matched_display_resizes_and_preserves_other_subscriptions() {
         verify_frame(&handle, scaled).await;
         handle.end_match_window().await.unwrap();
         assert!(changes.borrow_and_update().display.is_none());
+        assert!(changes.borrow().multi_display);
         assert_eq!(handle.subscribed_displays(), previous[1..]);
         assert!(
             handle
@@ -1267,9 +1270,14 @@ async fn a_legacy_host_or_viewer_keeps_the_single_match_result() {
             },
         )
         .await;
+        let changes = handle.match_window_changes();
+        assert!(handle.supports_multiple_displays());
+        assert!(changes.borrow().supported);
+        assert!(!changes.borrow().multi_display);
         let exercise = async {
             let before = subscribe(&handle).await;
             let matched = handle.start_match_window(SIZE).await.unwrap();
+            assert!(!changes.borrow().multi_display);
             assert_eq!(handle.subscribed_displays(), [matched.id]);
             verify_frame(&handle, matched).await;
             let rebuilt = handle
@@ -1714,6 +1722,10 @@ async fn incompatible_or_unauthorized_peers_leave_the_desktop_untouched() {
         let state = State::default();
         state.lock().unwrap().failure = Some(Status::AccessibilityDenied);
         let (host, _, viewer, handle) = connect(state.clone(), "one", features, input).await;
+        assert_eq!(
+            handle.match_window_changes().borrow().multi_display,
+            features.0 && features.1
+        );
         let exercise = async {
             let previous = subscribe(&handle).await;
             failed(handle.start_match_window(SIZE).await, status);
