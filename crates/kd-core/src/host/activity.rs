@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use objc2::{
     rc::{Retained, autoreleasepool},
@@ -19,16 +19,15 @@ pub(super) struct HostActivity;
 impl HostActivity {
     pub(super) fn acquire() -> Self {
         let mut activity = ACTIVITY.lock().expect("host activity poisoned");
-        if let Some((sessions, _)) = &mut *activity {
-            *sessions += 1;
-        } else {
+        if acquire_activity(&mut activity, || {
             let token = autoreleasepool(|_| {
                 NSProcessInfo::processInfo().beginActivityWithOptions_reason(
                     NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical,
                     ns_string!("Hosting a remote session"),
                 )
             });
-            *activity = Some((1, ActivityToken(token)));
+            ActivityToken(token)
+        }) {
             tracing::info!("macOS host activity started");
         }
         Self
@@ -37,11 +36,8 @@ impl HostActivity {
 
 impl Drop for HostActivity {
     fn drop(&mut self) {
-        let mut activity = ACTIVITY.lock().expect("host activity poisoned");
-        let (sessions, _) = activity.as_mut().expect("active host session");
-        *sessions -= 1;
-        if *sessions == 0 {
-            let (_, token) = activity.take().expect("active host token");
+        let mut activity = ACTIVITY.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(token) = release_activity(&mut activity) {
             autoreleasepool(|_| {
                 // SAFETY: the token was returned by beginActivityWithOptions.
                 unsafe { NSProcessInfo::processInfo().endActivity(&token.0) }
@@ -51,18 +47,39 @@ impl Drop for HostActivity {
     }
 }
 
+fn acquire_activity<T>(activity: &mut Option<(usize, T)>, begin: impl FnOnce() -> T) -> bool {
+    if let Some((sessions, _)) = activity {
+        *sessions += 1;
+        false
+    } else {
+        *activity = Some((1, begin()));
+        true
+    }
+}
+
+fn release_activity<T>(activity: &mut Option<(usize, T)>) -> Option<T> {
+    let (sessions, _) = activity.as_mut().expect("active host session");
+    *sessions -= 1;
+    if *sessions == 0 {
+        activity.take().map(|(_, token)| token)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{acquire_activity, release_activity};
 
     #[test]
     fn activity_lasts_until_the_last_host_session_ends() {
-        let first = HostActivity::acquire();
-        let second = HostActivity::acquire();
-        assert_eq!(ACTIVITY.lock().unwrap().as_ref().unwrap().0, 2);
-        drop(first);
-        assert_eq!(ACTIVITY.lock().unwrap().as_ref().unwrap().0, 1);
-        drop(second);
-        assert!(ACTIVITY.lock().unwrap().is_none());
+        let mut activity = None;
+        assert!(acquire_activity(&mut activity, || "token"));
+        assert!(!acquire_activity(&mut activity, || panic!(
+            "activity already started"
+        )));
+        assert_eq!(release_activity(&mut activity), None);
+        assert_eq!(release_activity(&mut activity), Some("token"));
+        assert!(activity.is_none());
     }
 }
