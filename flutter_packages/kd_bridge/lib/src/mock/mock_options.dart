@@ -1,5 +1,6 @@
 import '../api/models.dart';
 import '../api/windows_install.dart';
+import 'mock_demo.dart';
 
 /// Result simulated when the app requests Windows elevation and installation.
 enum MockInstallOutcome {
@@ -54,6 +55,7 @@ class MockOptions {
     this.cursorFollow = false,
     this.remoteCursorMoves = false,
     this.directRoute = DirectRoute.lan,
+    this.demoData,
   });
 
   /// Settings for widget and unit tests: every delay is zero and nothing runs
@@ -92,7 +94,38 @@ class MockOptions {
   }) : stepDelay = Duration.zero,
        frameRate = 30,
        animate = false,
-       remoteCursorMoves = false;
+       remoteCursorMoves = false,
+       demoData = null;
+
+  /// Uses the shared fictional devices and accounts. The capture clock is
+  /// supplied by the caller, or stays at the demo epoch if omitted.
+  MockOptions.demo({
+    bool chinese = false,
+    bool dark = false,
+    DevicePlatform platform = DevicePlatform.macos,
+    Duration Function()? elapsed,
+    String? fontFamily,
+  }) : this(
+         demoData: MockDemo(chinese: chinese, elapsed: elapsed, fontFamily: fontFamily),
+         initialSettings: AppSettings(
+           serverAddress: 'https://${MockDemo.serverHost}',
+           language: chinese ? LanguageSetting.zh : LanguageSetting.en,
+           theme: dark ? ThemeSetting.dark : ThemeSetting.light,
+         ),
+         initialAccount: MockDemo.mia.username,
+         platform: platform,
+         stepDelay: const Duration(milliseconds: 160),
+         animate: false,
+       );
+
+  /// Localized fixture, when a public demo is selected.
+  final MockDemo? demoData;
+
+  /// Current mock wall time.
+  DateTime now() => switch (demoData) {
+    final demo? => MockDemo.epoch.add(demo.elapsed?.call() ?? Duration.zero),
+    null => DateTime.now(),
+  };
 
   /// Base delay of one connection or server step.
   final Duration stepDelay;

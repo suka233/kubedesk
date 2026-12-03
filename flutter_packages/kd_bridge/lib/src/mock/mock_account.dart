@@ -6,6 +6,7 @@ import '../api/account.dart';
 import '../api/client.dart';
 import '../api/errors.dart';
 import '../api/models.dart';
+import 'mock_demo.dart';
 import 'mock_options.dart';
 
 /// Accounts and credentials of the mock server, for previews and tests.
@@ -146,10 +147,24 @@ mixin MockAccountService on KubeDeskClient implements AccountService {
   final _totpPending = <String, DateTime>{};
 
   /// Devices the signed-in user sees. Edit it to script a preview or a test.
-  late List<AccountDevice> mockAccountDevices = _seedDevices();
+  late List<AccountDevice> mockAccountDevices = switch (options.demoData) {
+    final demo? => [
+      for (final device in MockDemo.devices)
+        AccountDevice(
+          id: device.id,
+          name: demo.deviceName(device),
+          platform: device.platform,
+          online: device.online,
+          lastSeenAt: device.online ? null : MockDemo.epoch.subtract(const Duration(days: 2)),
+        ),
+    ],
+    null => _seedDevices(),
+  };
 
   /// Devices of other users, added for administrators.
-  late List<AccountDevice> mockOtherUsersDevices = _seedOthersDevices();
+  late List<AccountDevice> mockOtherUsersDevices = options.demoData == null
+      ? _seedOthersDevices()
+      : [];
 
   final Map<String, AddressBook> _books = {};
   final Map<String, List<AddressBookEntry>> _entries = {};
@@ -160,9 +175,18 @@ mixin MockAccountService on KubeDeskClient implements AccountService {
   void _ensureAccountState() {
     if (_accountReady) return;
     _accountReady = true;
-    _user = MockAccounts.find(options.initialAccount ?? '');
+    _user = _findAccount(options.initialAccount ?? '');
     if (_user case final user?) {
-      _recordLogin(user.username, DateTime.now(), 'refresh', 'success');
+      _recordLogin(user.username, options.now(), 'refresh', 'success');
+    }
+    if (options.demoData case final demo?) {
+      const bookId = 'book-1';
+      _books[bookId] = AddressBook(id: bookId, name: demo.chinese ? '工作' : 'Work');
+      _entries[bookId] = [
+        for (final device in MockDemo.devices)
+          AddressBookEntry(id: 'entry-${device.id}', deviceId: device.id),
+      ];
+      return;
     }
     _books['book-1'] = const AddressBook(id: 'book-1', name: 'Work');
     _books['book-2'] = const AddressBook(id: 'book-2', name: 'Home');
@@ -192,6 +216,23 @@ mixin MockAccountService on KubeDeskClient implements AccountService {
     ];
   }
 
+  AccountUser? _findAccount(String username) {
+    final demo = options.demoData;
+    if (demo == null) return MockAccounts.find(username);
+    for (final person in MockDemo.people) {
+      if (person.username != username.trim().toLowerCase()) continue;
+      return AccountUser(
+        id: 'user-${person.username}',
+        username: person.username,
+        displayName: demo.personName(person),
+        isAdmin: false,
+        totpEnabled: false,
+        adminTrusted: true,
+      );
+    }
+    return null;
+  }
+
   AccountUser _requireUser() {
     _ensureAccountState();
     final user = _user;
@@ -210,7 +251,7 @@ mixin MockAccountService on KubeDeskClient implements AccountService {
     _ensureAccountState();
     final user = name == null
         ? null
-        : MockAccounts.find(name) ??
+        : _findAccount(name) ??
               AccountUser(
                 id: 'user-x',
                 username: name,
@@ -369,7 +410,7 @@ mixin MockAccountService on KubeDeskClient implements AccountService {
       _recordLogin(name, now, 'password', 'captcha_required', 'captcha_missing');
       throw const KdError(KdErrorCode.captchaRequired, 'A verification image is required');
     }
-    final user = MockAccounts.find(name);
+    final user = _findAccount(name);
     if (user == null || password != MockAccounts.password) {
       throw _failedLogin(name, now, 'password', 'failure', 'invalid_credentials');
     }
@@ -423,7 +464,7 @@ mixin MockAccountService on KubeDeskClient implements AccountService {
 
   /// Approves the current mock QR sign-in as [username].
   void approveMockQrSignIn(String username) {
-    _approvedQrUser = MockAccounts.find(username);
+    _approvedQrUser = _findAccount(username);
   }
 
   @override

@@ -27,6 +27,7 @@ import 'mock_agent.dart';
 import 'mock_camera.dart';
 import 'mock_client_assistance.dart';
 import 'mock_collaboration.dart';
+import 'mock_demo.dart';
 import 'mock_elevation.dart';
 import 'mock_files.dart';
 import 'mock_group_chat.dart';
@@ -156,7 +157,7 @@ class MockKubeDeskClient extends KubeDeskClient
   GroupChatAccess get hostGroupChatAccess => mockGroupChat;
 
   MockKubeDeskClient({this.options = const MockOptions(), math.Random? random})
-    : _random = random ?? math.Random(),
+    : _random = random ?? (options.demoData == null ? math.Random() : math.Random(0)),
       _settings = options.initialSettings,
       _permissions = SystemPermissionStatus(
         applicable:
@@ -164,8 +165,8 @@ class MockKubeDeskClient extends KubeDeskClient
       ) {
     if (options.autoApproveGuests) guestApproval = (_) async => true;
     _localFs = MockFileSystem.seeded(_flavor(options.platform));
-    _otp = _newOtp(_settings.otpLength);
-    final now = DateTime.now();
+    _otp = options.demoData == null ? _newOtp(_settings.otpLength) : MockDemo.oneTimePassword;
+    final now = options.now();
     _recents = [
       for (var i = 0; i < _directory.length; i++)
         RecentConnection(
@@ -433,9 +434,29 @@ class MockKubeDeskClient extends KubeDeskClient
   static const peerPassword = 'demo123';
   static const peerOneTimePassword = '123456';
 
-  static const _deviceId = 'desk-482907';
+  late final _demoDevice = options.demoData == null
+      ? null
+      : MockDemo.devices.firstWhere(
+          (device) => device.platform == options.platform.name,
+          orElse: () => options.platform == DevicePlatform.ios ? MockDemo.phone : MockDemo.macBook,
+        );
 
-  static const List<({String id, String name, DevicePlatform platform, bool online})> _directory = [
+  String get _deviceId => _demoDevice?.id ?? 'desk-482907';
+
+  late final _directory = switch (options.demoData) {
+    final demo? => [
+      for (final device in MockDemo.devices)
+        (
+          id: device.id,
+          name: demo.deviceName(device),
+          platform: DevicePlatform.values.byName(device.platform),
+          online: device.online,
+        ),
+    ],
+    null => _defaultDirectory,
+  };
+
+  static const _defaultDirectory = [
     (id: 'office-pc', name: 'Office PC', platform: DevicePlatform.windows, online: true),
     (id: 'mac-mini', name: 'Mac mini (living room)', platform: DevicePlatform.macos, online: true),
     (id: 'build-box', name: 'Build box', platform: DevicePlatform.linux, online: false),
@@ -509,6 +530,7 @@ class MockKubeDeskClient extends KubeDeskClient
     id: _hostServiceConnection.controllerOnly ? null : _registeredId,
     name:
         _deviceName ??
+        (_demoDevice == null ? null : options.demoData!.deviceName(_demoDevice)) ??
         switch (options.platform) {
           DevicePlatform.windows => 'Studio PC',
           DevicePlatform.linux => 'Studio Linux',
@@ -971,17 +993,22 @@ class MockKubeDeskClient extends KubeDeskClient
     bool firstContact = false,
   }) {
     final n = ++_hostSeq;
+    final demo = options.demoData;
+    final demoController = _demoDevice == MockDemo.frontDesk
+        ? MockDemo.macBook
+        : MockDemo.frontDesk;
+    final demoPerson = demoController == MockDemo.frontDesk ? MockDemo.leo : MockDemo.mia;
     final request = MockIncomingRequest._(
       this,
-      controllerName: controllerName ?? 'Remote Laptop',
-      controllerId: 'laptop-${(0x7f3a + n).toRadixString(16)}',
+      controllerName: controllerName ?? demo?.personName(demoPerson) ?? 'Remote Laptop',
+      controllerId: demo == null ? 'laptop-${(0x7f3a + n).toRadixString(16)}' : demoController.id,
       fingerprint: '5be1 02a7 d94c 18f3 6a0e c7b2 93d5 e841',
       sas: '7B-3${n % 10}-E0',
       firstContact: firstContact && hostSecurity.fraudWarnings,
       requestedPermissions:
           requested ??
           const {Permission.view, Permission.input, Permission.clipboard, Permission.file},
-      expiresAt: DateTime.now().add(const Duration(seconds: 30)),
+      expiresAt: options.now().add(const Duration(seconds: 30)),
       onlineParticipants: List.unmodifiable(
         mockHostCollaboration.room.state.participants
             .where((person) => person.id != 0)
@@ -1276,7 +1303,7 @@ class MockKubeDeskClient extends KubeDeskClient
         sessionId: 'host-${++_hostSeq}',
         controllerName: r.controllerName,
         controllerId: r.controllerId,
-        startedAt: DateTime.now(),
+        startedAt: options.now(),
         permissions: r.granted,
         sessionPermissions: grants,
         maxPermissions: grants,
@@ -1446,6 +1473,10 @@ class MockKubeDeskClient extends KubeDeskClient
       case 'srvkey':
         throw const KdError(KdErrorCode.serverKeyMismatch, 'server key changed');
     }
+    if (options.demoData != null &&
+        _directory.any((device) => device.id == key && !device.online)) {
+      throw const KdError(KdErrorCode.offline, 'device is offline');
+    }
 
     stage(SessionStateKind.authenticating);
     await mockWait(step);
@@ -1485,7 +1516,9 @@ class MockKubeDeskClient extends KubeDeskClient
       id,
       info.name,
       info.platform,
-      viewerName: viewerName,
+      viewerName: viewerName == 'You'
+          ? options.demoData?.personName(MockDemo.mia) ?? viewerName
+          : viewerName,
       viewOnly: request.viewOnly,
       passwordSaved: passwordSaved,
       preferredVideoCodec: request.preferredVideoCodec,
@@ -1555,7 +1588,7 @@ class MockKubeDeskClient extends KubeDeskClient
         peerId: id,
         name: name,
         platform: platform,
-        lastConnectedAt: DateTime.now(),
+        lastConnectedAt: options.now(),
         online: true,
         alias: _aliases[key] ?? '',
         pinned: pinned,

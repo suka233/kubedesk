@@ -77,6 +77,10 @@ l10n:
     cd apps/desktop && dart run tool/merge_l10n.dart && flutter gen-l10n
     apps/mobile/tool/l10n.sh
 
+# Generate demonstration media offscreen.
+media:
+    python3 tools/media/build.py
+
 # Run the complete local verification sequence.
 ci: fmt-check lint test deny ts flutter
 

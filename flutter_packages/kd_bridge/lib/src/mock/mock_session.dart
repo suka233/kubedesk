@@ -105,7 +105,7 @@ class MockRemoteSession
       remote: MockFileSystem.seeded(_flavorFor(peerPlatform)),
       random: _random,
     );
-    _clock.start();
+    if (options.demoData == null) _clock.start();
     _directRoute = options.directRoute;
     _resetMouse();
     _syncInputSource();
@@ -530,7 +530,7 @@ class MockRemoteSession
 
   void _tickStats() {
     if (_closed) return;
-    final nowMs = _clock.elapsedMilliseconds;
+    final nowMs = _elapsed.inMilliseconds;
     _frameTimes.removeWhere((t) => nowMs - t > 1000);
     final base = _baseStats();
     final rttCenter = base.rttMs;
@@ -1029,8 +1029,14 @@ class MockRemoteSession
     onCancel: _onFramesCancel,
   );
   final DesktopScene _scene;
-  final DesktopPainter _painter = DesktopPainter();
+  late final DesktopPainter _painter = DesktopPainter(
+    deviceName: options.demoData == null ? null : peerName,
+    fontFamily: options.demoData?.fontFamily,
+  );
   final Stopwatch _clock = Stopwatch();
+  late final _startedAt = options.now();
+  Duration get _elapsed =>
+      options.demoData == null ? _clock.elapsed : options.now().difference(_startedAt);
   Timer? _frameTimer;
   ui.Image? _latest;
   ui.Image? _previous;
@@ -1073,7 +1079,7 @@ class MockRemoteSession
     _previous?.dispose();
     _previous = _latest;
     _latest = image;
-    _frameTimes.add(_clock.elapsedMilliseconds);
+    _frameTimes.add(_elapsed.inMilliseconds);
     if (_frames.hasListener) _frames.add(image);
   }
 
@@ -1083,8 +1089,8 @@ class MockRemoteSession
     scene
       ..size = ui.Size(display.width.toDouble(), display.height.toDouble())
       ..displayIndex = index
-      ..now = DateTime.now()
-      ..t = _clock.elapsedMilliseconds / 1000.0;
+      ..now = options.now()
+      ..t = _elapsed.inMilliseconds / 1000.0;
     final recorder = ui.PictureRecorder();
     _painter.paint(ui.Canvas(recorder), scene);
     final picture = recorder.endRecording();
@@ -1553,7 +1559,7 @@ class MockRemoteSession
     _log('ctrl-alt-del');
     _scene
       ..flash = 'Ctrl+Alt+Del received'
-      ..flashUntil = _clock.elapsedMilliseconds / 1000.0 + 1.5
+      ..flashUntil = _elapsed.inMilliseconds / 1000.0 + 1.5
       ..lastEvent = 'ctrl-alt-del';
     _terminal('ctrl-alt-del received');
   }

@@ -78,6 +78,10 @@ class DesktopLayout {
 
 /// Draws a [DesktopScene].
 class DesktopPainter {
+  DesktopPainter({this.deviceName, this.fontFamily});
+
+  final String? deviceName;
+  final String? fontFamily;
   final Map<String, ui.Paragraph> _paragraphs = {};
 
   static const _white = ui.Color(0xFFFFFFFF);
@@ -102,7 +106,7 @@ class DesktopPainter {
           color: color,
           fontSize: size,
           fontWeight: weight,
-          fontFamily: mono ? 'Menlo' : null,
+          fontFamily: fontFamily ?? (mono ? 'Menlo' : null),
           fontFamilyFallback: mono
               ? const ['Menlo', 'Consolas', 'Courier New', 'monospace']
               : const ['PingFang SC', 'Microsoft YaHei', 'sans-serif'],
@@ -168,7 +172,14 @@ class DesktopPainter {
   void _menuBar(ui.Canvas canvas, DesktopScene s, DesktopLayout l, double k) {
     canvas.drawRect(l.menuBar, ui.Paint()..color = const ui.Color(0x66000000));
     final y = 6 * k;
-    _label(canvas, 'KubeDesk Demo', ui.Offset(16 * k, y), size: 16 * k, weight: ui.FontWeight.w700);
+    _label(
+      canvas,
+      deviceName ?? 'KubeDesk Demo',
+      ui.Offset(16 * k, y),
+      size: 16 * k,
+      weight: ui.FontWeight.w700,
+      maxWidth: deviceName == null ? 4000 : 142 * k,
+    );
     var x = 170 * k;
     for (final item in const ['File', 'Edit', 'View', 'Window', 'Help']) {
       _label(canvas, item, ui.Offset(x, y), size: 16 * k);
