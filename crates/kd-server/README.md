@@ -249,10 +249,21 @@ Build and run a Linux image:
 
 ```sh
 docker build --platform linux/amd64 -f deploy/docker/Dockerfile -t kubedesk-server:local .
-PUBLIC_URL=http://example.com:443 docker compose -f deploy/docker/compose.example.yaml up -d
+KD_BOOTSTRAP_ADMIN='admin:replace-with-a-long-password' \
+  PUBLIC_URL=http://example.com:443 \
+  docker compose -f deploy/docker/compose.example.yaml up -d
 ```
 
-The image builds the console in a separate Node stage and includes it in `/opt/web/admin`.
+This starts the server on plain HTTP. Compose creates no administrator by itself:
+without `KD_BOOTSTRAP_ADMIN` the new data volume still needs one. The administrator
+is created only when the default tenant has no users yet. The example also limits
+administrator password sign-in to loopback (`ADMIN_ALLOWLIST`), so sign in to the
+console from the host itself, and set `ADMIN_ALLOWLIST` to allow other networks.
+For HTTPS, use the direct TLS or reverse-proxy commands in the self-hosting guide
+on the website.
+
+The image builds the console in a separate Node stage and includes it in `/opt/web/admin`,
+and the web controller in `/opt/web/web`; they are served at `/admin/` and `/web/`.
 The final Debian slim image runs as UID/GID 65532 and stores data in `/data`.
 Compose exposes configurable TCP and UDP ports, defaulting to 443. Choose high
 host ports with `HTTP_PORT` and `QUIC_PORT`; set `PUBLIC_URL` and

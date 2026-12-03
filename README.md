@@ -1,32 +1,134 @@
 # KubeDesk
 
-KubeDesk is a remote desktop workspace with a Rust core, native application entry points, and a browser SDK.
+**English** | [简体中文](README.zh-CN.md)
 
-## Repository layout
+KubeDesk is an open-source remote desktop with end-to-end encryption. Control other computers, let others control yours, and run the server yourself.
+
+<!-- Badges: add the CI, release and license badges here once the repository is public. -->
+
+![KubeDesk connecting to a computer: an ID is entered, the other side allows the request, and the remote desktop opens.](docs/media/hero-short.en.gif)
+
+[Website and downloads](https://desk.usekube.com/en/) · [Documentation](https://desk.usekube.com/en/docs/) · [Self-hosting guide](https://desk.usekube.com/en/docs/self-hosting/)
+
+## Highlights
+
+### End-to-end encrypted
+
+The server and relays only forward encrypted data and cannot see what is on the screen. Every device has its own identity key, and you are warned when a peer's key changes. The desktop apps, the phone app and the browser controller all use the same encryption.
+
+![The KubeDesk desktop app, phone app and web controller side by side.](docs/media/platforms.en.png)
+
+### A warning before the first connection
+
+When a device that has never connected before asks for control, the controlled computer shows a scam warning first, and "Allow" stays locked for 5 seconds. Control also needs a one-time password, a fixed password, or confirmation on the computer, and each permission can be switched on or off, or limited to "view only".
+
+![The scam warning dialog: the Allow button counts down from 5 seconds before it can be clicked.](docs/media/scam-warning.en.gif)
+
+### Several people, one computer
+
+Several people can connect to the same computer at once. Everyone has an avatar and a pointer in their own colour. Only one person drives at a time, and control can be handed over at any moment. Annotations, group chat and voice calls are shared.
+
+![A second person joins a remote desktop session, asks for control and draws an annotation. Each person has a pointer in their own colour.](docs/media/collaboration.en.gif)
+
+### Control from your phone
+
+The phone app controls your computers with a trackpad mode or a direct-touch mode, and two fingers move the picture. A workspace view shows a single window and zooms in on it.
+
+![The phone app controlling a computer: trackpad mode, direct touch and the workspace view.](docs/media/mobile-touch.en.gif)
+
+### Host it yourself
+
+The server is one program, or one Docker image. It includes connection, relay, API, the admin console and the web controller, and clients only need one address. The admin console manages and approves devices, shows and ends sessions, sets policies, keeps an audit log and configures webhooks.
+
+![The device list of the server admin console, with one device waiting for approval.](docs/media/admin-console.en.png)
+
+## See it run for real
+
+This is a real recording, not an interface mock-up. On the left is the web controller running in a browser; on the right is the controlled computer's own screen. Both were recorded at the same time and placed side by side. The device name, ID and desktop content are made-up demo data.
+
+![A real recording: the web controller on the left and the controlled computer's own screen on the right. A window is opened, text is typed and the window is dragged, and the right side follows.](docs/media/remote-live.en.gif)
+
+## More features
+
+- **Connection:** picks a LAN connection, a hole-punched direct connection or a relay automatically. LAN discovery finds computers on your local network. QUIC is the default, with WebSocket as the fallback.
+- **Remote desktop:** multiple monitors, tiled in one window or one window per monitor. Tabs and windows. Clipboard sync for text, images and files, and file transfer. Remote audio. Privacy mode on Windows, which blacks out the local screen of the controlled computer. Session recording, from the session toolbar or the [command line](crates/kd-cli/README.md#assistance-commands), saves files an ordinary player can open: WebM for VP8, VP9 and AV1, fragmented MP4 for H.264 and H.265, with the video and any remote audio kept in their original compression. Automatic reconnect after lock, sign-out and restart. Remote terminal, port forwarding and remote wake.
+- **Controlling a Mac (experimental):** create a virtual display, and let the remote screen follow the size of the controller's window with no black bars.
+- **Agent interface (optional):** a computer can choose to let AI agents operate it, over the MCP protocol. The agent pauses automatically when a person takes over.
+
+## Platform support
+
+| Platform | Control other computers | Be controlled |
+| --- | --- | --- |
+| Windows | Desktop app | Desktop app |
+| macOS (Apple silicon) | Desktop app | Desktop app; virtual displays and window matching are experimental |
+| Android | App | Experimental |
+| iOS | Coming soon | No |
+| Linux | Command line | X11 desktops, and the command line |
+| Browser | Web controller, nothing to install | No |
+
+## Download
+
+Get the installers for Windows, macOS and Android from the [download page](https://desk.usekube.com/en/download/) on the website. Check the SHA-256 value shown there before you install.
+
+<!-- GitHub Releases: link the release page here once the first release is published. -->
+
+## Self-host a server
+
+You need a Linux server with Docker, a domain name that points to it with a TLS certificate (`fullchain.pem` and `private-key.pem`), and ports 443/tcp and 443/udp open. From the root of this repository, build the image, then start it:
+
+```sh
+docker build --platform linux/amd64 -f deploy/docker/Dockerfile -t kubedesk-server:latest .
+```
+
+```sh
+docker run -d --name kubedesk-server --restart unless-stopped \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -p 443:8080/tcp -p 443:8080/udp \
+  -v kubedesk-data:/data -v /path/to/certs:/certs:ro \
+  -e KD_BOOTSTRAP_ADMIN='admin:replace-with-a-long-password' \
+  kubedesk-server:latest \
+  --data-dir /data --http-listen 0.0.0.0:8080 --web-root /opt/web \
+  --public-url https://example.com --public-quic-address example.com:443 \
+  --tls-cert /certs/fullchain.pem --tls-key /certs/private-key.pem
+```
+
+Replace `example.com` with your domain, `/path/to/certs` with the folder that holds your certificate, and the administrator password with a long one. `KD_BOOTSTRAP_ADMIN` creates the administrator only when the default tenant has no users yet; to remove the variable later, recreate the container without that line (the data volume keeps your accounts).
+
+If the certificate is self-signed, every client has to trust it first, or it is refused before the server's fingerprint can be shown. Check with `curl --cacert`, then import the same certificate into the client computer's system trust store (the guide shows the steps for Debian-based Linux):
+
+```sh
+curl -fsS --cacert /path/to/certs/fullchain.pem https://example.com/healthz
+curl -fsS --cacert /path/to/certs/fullchain.pem https://example.com/.well-known/kubedesk
+```
+
+Then enter `example.com` as the server address in the app, compare the fingerprint it shows with the one printed by `docker exec kubedesk-server kubedesk-server --data-dir /data key show`, and continue.
+
+`deploy/docker/compose.example.yaml` is a Compose example for trying the server out. It serves plain HTTP and creates no administrator unless you set `KD_BOOTSTRAP_ADMIN`; for HTTPS, use the command above or the guide.
+
+The [self-hosting guide](https://desk.usekube.com/en/docs/self-hosting/) covers running behind a reverse proxy, the admin console and its sign-in options, backups and upgrading from a local image. The server's own options are documented in [`crates/kd-server`](crates/kd-server/README.md).
+
+## Build from source
+
+### Repository layout
 
 | Directory | Contents |
 | --- | --- |
-| `crates/` | Protocol, cryptography, transports, session features, SDKs, and executable entry points |
-| `packages/web-sdk/` | TypeScript browser SDK |
-| `apps/web-*` | Web application workspace locations |
-| `apps/desktop/` | Desktop Flutter application location |
+| `crates/` | Rust core: protocol, cryptography, transports, session features, SDKs, the server (`kd-server`), the command line (`kd-cli`) and the native bridge for the apps (`kd-flutter`) |
+| `apps/desktop/` | Flutter desktop app for macOS and Windows |
+| `apps/mobile/` | Flutter app for Android and iOS |
+| `apps/web-client/` | Browser controller |
+| `apps/web-admin/` | Server admin console |
+| `flutter_packages/` | Shared Flutter packages: the bridge to the Rust core, texture rendering and the UI kit |
+| `packages/` | TypeScript browser SDK (`web-sdk`) and API client |
 | `config/` | Brand and build-channel configuration template |
-| `docs/` | Public architecture documentation |
-| `.github/workflows/` | Continuous integration workflows |
+| `deploy/` | Docker image and Compose example for the server, Windows installer |
+| `docs/` | Architecture and API documentation |
+| `tools/` | Development tools: demo media, release, network simulation, Linux and macOS helpers |
+| `examples/` | SDK examples |
 
-The Rust crates currently contain documented library entry points and executables that print their version. The browser SDK exports a `VERSION` constant. Application directories are reserved workspace locations.
+### Toolchain
 
-## Session recording
-
-The desktop session toolbar and the [CLI recording commands](crates/kd-cli/README.md#assistance-commands)
-save recordings you can open in a media player. Sessions using VP8, VP9 or AV1
-produce WebM files. Sessions using H.264 or H.265 produce fragmented MP4 files.
-The recorded video and authorized remote Opus audio retain their original
-compression. The recorder reports the file path with the actual extension.
-
-## Development
-
-Install Rust with rustup, Node.js 24, pnpm 11.15.0, just 1.59.0, and cargo-deny 0.20.2. The Rust toolchain file selects Rust 1.94.1 and installs rustfmt, clippy, and the Windows and WebAssembly targets.
+Install Rust with rustup, Node.js 24, pnpm 11.15.0, just 1.59.0 and cargo-deny 0.20.2. The Rust toolchain file selects Rust 1.94.1 and installs rustfmt, Clippy, and the Windows and WebAssembly targets. The Flutter apps need the Flutter SDK (3.44.x) and, for native builds, Cargo, pkg-config, libvpx and dav1d; see [`apps/desktop`](apps/desktop/README.md) and [`apps/mobile`](apps/mobile/README.md) for the platform details.
 
 Run all local checks from the repository root:
 
@@ -34,15 +136,20 @@ Run all local checks from the repository root:
 just ci
 ```
 
-This checks Rust formatting, Clippy, tests, dependency advisories and licenses, and TypeScript linting, types, tests, and production dependency licenses. TypeScript dependencies are installed from `pnpm-lock.yaml`. Flutter analysis and tests run when `apps/desktop/pubspec.yaml` exists and require the Flutter SDK.
+This checks Rust formatting, Clippy, tests, dependency advisories and licenses, the boundary between the two licenses, TypeScript linting, types, tests and production dependency licenses, and Flutter analysis and tests. TypeScript dependencies are installed from `pnpm-lock.yaml`.
+
+### Build and run
 
 ```sh
 cargo build --workspace
+cargo run -p kd-server -- --data-dir data --http-listen 127.0.0.1:8080 --public-url http://127.0.0.1:8080
+cargo run -p kd-cli --bin kubedesk -- --help
 just wasm
-cargo run -p kd-cli
 ```
 
-`just build-windows` requires cargo-xwin and builds for `x86_64-pc-windows-msvc`. Run `just --list` to see the available commands.
+Run an app from its directory, for example `cd apps/desktop && flutter run -d macos`, `flutter run -d windows` or, in `apps/mobile`, `flutter run -d <device>`. `just build-windows` cross-compiles for `x86_64-pc-windows-msvc` and requires cargo-xwin. Run `just --list` to see all commands.
+
+The screenshots and recordings above are generated from the apps by the tools in [`tools/media`](tools/media/README.md).
 
 See [Architecture](docs/architecture.md) for module responsibilities and [Contributing](CONTRIBUTING.md) for the contribution workflow.
 
