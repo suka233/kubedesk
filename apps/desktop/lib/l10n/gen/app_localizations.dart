@@ -7038,7 +7038,7 @@ abstract class AppLocalizations {
   /// No description provided for @sessionDisplayPrimary.
   ///
   /// In en, this message translates to:
-  /// **'primary'**
+  /// **'Primary'**
   String get sessionDisplayPrimary;
 
   /// No description provided for @sessionToolbarScaleMode.
@@ -8103,6 +8103,36 @@ abstract class AppLocalizations {
   /// **'Virtual'**
   String get sessionDisplayVirtualTag;
 
+  /// No description provided for @sessionDisplayMatchTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Window match'**
+  String get sessionDisplayMatchTag;
+
+  /// Name of the screen that takes the size of the window, in the list of displays
+  ///
+  /// In en, this message translates to:
+  /// **'Window match display'**
+  String get sessionDisplayNameMatch;
+
+  /// Name of a virtual display this app added, numbered in the order they came
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual display {number}'**
+  String sessionDisplayNameVirtual(int number);
+
+  /// Name of a display that the other computer gave no name, numbered from the left
+  ///
+  /// In en, this message translates to:
+  /// **'Display {number}'**
+  String sessionDisplayNameUnnamed(int number);
+
+  /// Name of one of several displays that are called the same
+  ///
+  /// In en, this message translates to:
+  /// **'{name} ({number})'**
+  String sessionDisplayNumbered(String name, int number);
+
   /// No description provided for @sessionDisplayRemoveVirtual.
   ///
   /// In en, this message translates to:
@@ -8258,6 +8288,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not add a virtual display'**
   String get sessionDisplayAddVirtualFailedTitle;
+
+  /// No description provided for @sessionDisplayAddedVirtual.
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual display added. Pick it in the display menu to see it.'**
+  String get sessionDisplayAddedVirtual;
 
   /// No description provided for @sessionElevateEntry.
   ///
@@ -8709,6 +8745,18 @@ abstract class AppLocalizations {
   /// **'{width}×{height} · HiDPI'**
   String sessionMatchSizeHiDpi(int width, int height);
 
+  /// Subtitle of the switch while the matched screen is part of the tiled picture: it keeps this size
+  ///
+  /// In en, this message translates to:
+  /// **'Following paused while tiled ({width}×{height})'**
+  String sessionMatchPausedTiled(int width, int height);
+
+  /// Subtitle of the switch while the tab shows another display: the matched screen keeps this size
+  ///
+  /// In en, this message translates to:
+  /// **'Following paused while another display is shown ({width}×{height})'**
+  String sessionMatchPausedOther(int width, int height);
+
   /// No description provided for @sessionMatchUnavailable.
   ///
   /// In en, this message translates to:
@@ -8745,11 +8793,11 @@ abstract class AppLocalizations {
   /// **'Off'**
   String get sessionMatchHiDpiOff;
 
-  /// No description provided for @sessionMatchLocked.
+  /// No description provided for @sessionMatchOldHost.
   ///
   /// In en, this message translates to:
-  /// **'Turn off “Match window size” first'**
-  String get sessionMatchLocked;
+  /// **'The other computer\'s app is out of date: to show another display, turn off “Match window size” first'**
+  String get sessionMatchOldHost;
 
   /// No description provided for @sessionMatchScaleHint.
   ///

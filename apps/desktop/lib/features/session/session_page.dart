@@ -635,7 +635,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final displays = _live.displays.value;
     // Matching the window moves the picture by itself; that is not said again.
     // Neither is following the operator, which says where it went in its own words.
-    if (first || displays.length < 2 || !mounted || (_match?.active ?? false)) return;
+    if (first || displays.length < 2 || !mounted || display.id == _match?.state.display?.id) {
+      return;
+    }
     if (_collab?.follow.switchedTo(display.id) ?? false) return;
     final l = context.l10n;
     final number = displays.indexWhere((d) => d.id == display.id) + 1;
@@ -1245,7 +1247,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                   session: widget.session,
                   live: _live,
                   // The screen that matches the window has the window's shape.
-                  scaleMode: (_match?.switchedOn ?? false) ? VideoScaleMode.fit : _view.scaleMode,
+                  scaleMode: (_match?.following ?? false) ? VideoScaleMode.fit : _view.scaleMode,
                   showRemoteCursor: _view.showRemoteCursor,
                   swapMouseButtons: _view.swapMouseButtons,
                   inputMethodMode: _view.inputMethodMode,

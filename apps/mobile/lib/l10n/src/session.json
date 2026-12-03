@@ -258,6 +258,36 @@
     "en": "primary",
     "zh": "主屏"
   },
+  "sessionDisplayNameMatch": {
+    "en": "Window match display",
+    "zh": "画面匹配屏",
+    "desc": "Name of the screen that takes the size of the controller's window, in the list of displays"
+  },
+  "sessionDisplayNameVirtual": {
+    "en": "Virtual display {number}",
+    "zh": "虚拟显示器 {number}",
+    "desc": "Name of a virtual display a controller added, numbered in the order they came",
+    "placeholders": {
+      "number": "int"
+    }
+  },
+  "sessionDisplayNameUnnamed": {
+    "en": "Display {number}",
+    "zh": "显示器 {number}",
+    "desc": "Name of a display that the other computer gave no name, numbered from the left",
+    "placeholders": {
+      "number": "int"
+    }
+  },
+  "sessionDisplayNumbered": {
+    "en": "{name} ({number})",
+    "zh": "{name} ({number})",
+    "desc": "Name of one of several displays that are called the same",
+    "placeholders": {
+      "name": "String",
+      "number": "int"
+    }
+  },
   "sessionClipboardSent": {
     "en": "Last sent: {summary}",
     "zh": "最近发送：{summary}",

@@ -18,6 +18,7 @@ import '../collaboration/collaboration_live.dart';
 import '../collaboration/collaboration_panel.dart';
 import '../collaboration/participant_style.dart';
 import '../voice/voice_live.dart';
+import 'display_names.dart';
 import 'display_text.dart';
 import 'match_occupant_line.dart';
 import 'session_assist.dart';
@@ -455,46 +456,44 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final canAdd = views != null && widget.live.canAddVirtualDisplay.value;
     final match = _match;
     final offersMatch = match != null && match.state.supported;
-    // While the screen matches the window the session looks at that screen: it
-    // is what the switch stands for, so it is not listed, and the other
-    // displays wait until the switch is off.
-    final locked = match?.switchedOn ?? false;
-    final others = [
-      for (final d in displays)
-        if (d.id != match?.state.display?.id) d,
-    ];
+    // A host that cannot send several displays at once shows nothing but the
+    // screen of the match while it is up.
+    final onlyMatch = !multi && (match?.switchedOn ?? false);
+    final entries = displayEntries(l, displays, matchedId: match?.state.display?.id);
     return ToolbarMenuButton(
       controller: _displaysController,
       icon: Icons.desktop_windows_outlined,
       tooltip: l.sessionToolbarDisplays,
-      active: tiled || locked,
+      active: tiled,
       onOpenChanged: _menuOpenChanged,
       children: [
-        for (final d in others)
-          _displayEntry(l, d, selected: d.id == active, multi: multi, locked: locked),
-        if (multi && others.length > 1) ...[
-          const Divider(height: 8),
-          _lockedWhileMatching(
+        for (final entry in entries)
+          _displayEntry(
             l,
-            locked: locked,
-            child: MenuItemButton(
-              key: const ValueKey('display-menu-tiled'),
-              leadingIcon: _check(tiled),
-              trailingIcon: const Icon(Icons.grid_view_rounded, size: 18),
-              onPressed: locked ? null : () => unawaited(_setTiled(!tiled)),
-              style: locked ? _dimmedStyle() : null,
-              child: Text(l.sessionDisplayTiled),
-            ),
+            entry,
+            selected: entry.display.id == active,
+            multi: multi,
+            // Its own screen is what the host shows.
+            waits: onlyMatch && !entry.isMatch,
+          ),
+        if (multi && entries.length > 1) ...[
+          const Divider(height: 8),
+          MenuItemButton(
+            key: const ValueKey('display-menu-tiled'),
+            leadingIcon: _check(tiled),
+            trailingIcon: const Icon(Icons.grid_view_rounded, size: 18),
+            onPressed: () => unawaited(_setTiled(!tiled)),
+            child: Text(l.sessionDisplayTiled),
           ),
         ],
         if (canAdd || offersMatch) const Divider(height: 8),
-        if (canAdd) _addVirtualEntry(l, locked: locked, sharedWhy: _sharedWhy(l)),
+        if (canAdd) _addVirtualEntry(l, sharedWhy: _sharedWhy(l)),
         if (offersMatch) ..._matchEntries(l, match, sharedWhy: _sharedWhy(l)),
       ],
     );
   }
 
-  /// Greys a menu row that has to wait for the switch of the matching window.
+  /// Greys a menu row that cannot be used now.
   ButtonStyle _dimmedStyle() {
     final t = context.kd;
     return ButtonStyle(
@@ -507,41 +506,66 @@ class _SessionToolbarState extends State<SessionToolbar> {
     );
   }
 
-  /// A row that is locked says what to do about it.
-  Widget _lockedWhileMatching(AppLocalizations l, {required bool locked, required Widget child}) =>
-      locked ? Tooltip(message: l.sessionMatchLocked, child: child) : child;
-
   /// One row of the display menu: the display, and next to it a "more" menu
-  /// (also on a right click) with what can be done with it.
+  /// (also on a right click) with what can be done with it. [waits] says the
+  /// row cannot be used now, and why is in its tooltip.
   Widget _displayEntry(
     AppLocalizations l,
-    RemoteDisplay d, {
+    DisplayEntry entry, {
     required bool selected,
     required bool multi,
-    required bool locked,
+    required bool waits,
   }) {
-    final label = l.sessionDisplayItem(d.name, d.width, d.height);
+    final d = entry.display;
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
     final item = MenuItemButton(
       key: ValueKey('display-item-${d.id}'),
       leadingIcon: _check(selected),
-      onPressed: locked ? null : () => unawaited(_selectDisplay(d.id)),
-      style: locked ? _dimmedStyle() : null,
+      onPressed: waits ? null : () => unawaited(_selectDisplay(d.id)),
+      style: waits ? _dimmedStyle() : null,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(d.primary ? '$label · ${l.sessionDisplayPrimary}' : label),
-          if (d.isVirtual) ...[
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 240),
+            child: Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '${d.width}×${d.height}',
+            style: text.bodySmall!.copyWith(
+              color: t.textTertiary,
+              fontFeatures: KdTheme.tabularFigures,
+            ),
+          ),
+          if (d.primary) ...[
             const SizedBox(width: 8),
-            _VirtualTag(label: l.sessionDisplayVirtualTag),
+            _DisplayTag(label: l.sessionDisplayPrimary, tone: _TagTone.neutral),
+          ],
+          if (entry.isMatch) ...[
+            const SizedBox(width: 6),
+            _DisplayTag(
+              label: l.sessionDisplayMatchTag,
+              icon: Icons.aspect_ratio_rounded,
+              tone: _TagTone.accent,
+            ),
+          ] else if (entry.isVirtual) ...[
+            const SizedBox(width: 6),
+            _DisplayTag(
+              label: l.sessionDisplayVirtualTag,
+              icon: Icons.add_to_queue_rounded,
+              tone: _TagTone.accent,
+            ),
           ],
         ],
       ),
     );
-    if (locked) return _lockedWhileMatching(l, locked: true, child: item);
-    if (!multi && !d.isVirtual) return item;
+    if (waits) return Tooltip(message: l.sessionMatchOldHost, child: item);
+    if (!multi && !entry.removable) return item;
     return GestureDetector(
       onSecondaryTapUp: (details) => unawaited(
-        _showDisplayActions(d, multi: multi, anchor: details.globalPosition & Size.zero),
+        _showDisplayActions(entry, multi: multi, anchor: details.globalPosition & Size.zero),
       ),
       child: Row(
         children: [
@@ -557,7 +581,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
                 final box = context.findRenderObject()! as RenderBox;
                 unawaited(
                   _showDisplayActions(
-                    d,
+                    entry,
                     multi: multi,
                     anchor: box.localToGlobal(Offset.zero) & box.size,
                   ),
@@ -578,15 +602,16 @@ class _SessionToolbarState extends State<SessionToolbar> {
   /// outside it or Esc, keeps the toolbar out while it is up, and is kept
   /// inside the window.
   Future<void> _showDisplayActions(
-    RemoteDisplay d, {
+    DisplayEntry entry, {
     required bool multi,
     required Rect anchor,
   }) async {
+    final d = entry.display;
     final l = context.l10n;
     final t = context.kd;
     final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
     final local = overlay.globalToLocal(anchor.topLeft) & anchor.size;
-    Widget entry(IconData icon, String text, {Color? color}) => Row(
+    Widget label(IconData icon, String text, {Color? color}) => Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(icon, size: 18, color: color ?? t.textSecondary),
@@ -614,23 +639,23 @@ class _SessionToolbarState extends State<SessionToolbar> {
               key: ValueKey('display-open-window-${d.id}'),
               value: _DisplayAction.openWindow,
               height: 36,
-              child: entry(Icons.open_in_new_rounded, l.sessionDisplayOpenWindow),
+              child: label(Icons.open_in_new_rounded, l.sessionDisplayOpenWindow),
             ),
-          if (d.isVirtual)
+          if (entry.removable)
             PopupMenuItem(
               key: ValueKey('display-remove-virtual-${d.id}'),
               value: _DisplayAction.removeVirtual,
               height: 36,
               enabled: sharedWhy == null,
               child: sharedWhy == null
-                  ? entry(
+                  ? label(
                       Icons.remove_circle_outline_rounded,
                       l.sessionDisplayRemoveVirtual,
                       color: t.danger,
                     )
                   : Tooltip(
                       message: sharedWhy,
-                      child: entry(
+                      child: label(
                         Icons.remove_circle_outline_rounded,
                         l.sessionDisplayRemoveVirtual,
                         color: t.textTertiary,
@@ -649,7 +674,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
     if (action != null) _displaysController.close();
     switch (action) {
       case _DisplayAction.openWindow:
-        await _openWindow(d);
+        await _openWindow(entry);
       case _DisplayAction.removeVirtual:
         await _removeVirtual(d);
       case null:
@@ -659,24 +684,11 @@ class _SessionToolbarState extends State<SessionToolbar> {
 
   /// "Add virtual display": a few resolutions to choose from, this screen's
   /// own first.
-  Widget _addVirtualEntry(AppLocalizations l, {required bool locked, String? sharedWhy}) {
+  Widget _addVirtualEntry(AppLocalizations l, {String? sharedWhy}) {
     if (sharedWhy != null) {
       // With several people connected, whoever operates changes the displays.
       return Tooltip(
         message: sharedWhy,
-        child: MenuItemButton(
-          key: const ValueKey('display-add-virtual'),
-          leadingIcon: const Icon(Icons.add_to_queue_rounded),
-          style: _dimmedStyle(),
-          child: Text(l.sessionDisplayAddVirtual),
-        ),
-      );
-    }
-    if (locked) {
-      // Adding one switches the picture to it, which the matched screen holds.
-      return _lockedWhileMatching(
-        l,
-        locked: true,
         child: MenuItemButton(
           key: const ValueKey('display-add-virtual'),
           leadingIcon: const Icon(Icons.add_to_queue_rounded),
@@ -746,17 +758,29 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final reason = occupied
         ? (holderName == null ? unavailable : l.sessionMatchOccupiedBy(holderName))
         : sharedWhy ?? unavailable;
+    final pause = match.pause;
     final subtitle = !usable
         ? reason
         : match.starting
         ? l.sessionMatchStarting
         : display == null
         ? l.sessionMatchHint
-        : display.hiDpi
-        ? l.sessionMatchSizeHiDpi(display.width, display.height)
-        : l.sessionMatchSize(display.width, display.height);
+        : switch (pause) {
+            MatchPause.tiled => l.sessionMatchPausedTiled(display.width, display.height),
+            MatchPause.elsewhere => l.sessionMatchPausedOther(display.width, display.height),
+            null =>
+              display.hiDpi
+                  ? l.sessionMatchSizeHiDpi(display.width, display.height)
+                  : l.sessionMatchSize(display.width, display.height),
+          };
     final subtitleStyle = text.bodySmall!.copyWith(
-      color: on && display != null ? t.accent : t.textTertiary,
+      // The screen keeps its size, and the switch stays on: not an alarm, but
+      // not the colour of one that follows.
+      color: pause != null
+          ? t.textSecondary
+          : on && display != null
+          ? t.accent
+          : t.textTertiary,
       fontFeatures: KdTheme.tabularFigures,
     );
     final row = MenuItemButton(
@@ -953,14 +977,14 @@ class _SessionToolbarState extends State<SessionToolbar> {
     }
   }
 
-  Future<void> _openWindow(RemoteDisplay d) async {
+  Future<void> _openWindow(DisplayEntry entry) async {
     final views = _views;
     if (views == null) return;
     final l = context.l10n;
     final controls = WindowScope.of(context);
-    final title = displayWindowTitle(l, widget.session, d);
+    final title = displayWindowTitle(l, widget.session, entry.name);
     try {
-      await views.openWindow(d.id, controls: controls, title: title);
+      await views.openWindow(entry.display.id, controls: controls, title: title);
     } on DisplayLimitReached {
       if (mounted) showKdToast(context, l.sessionDisplayLimit, tone: KdTone.warning);
     } on Object {
@@ -968,33 +992,16 @@ class _SessionToolbarState extends State<SessionToolbar> {
     }
   }
 
-  /// Asks for the virtual display and, once it is there, shows it in a window
-  /// of its own. Where windows cannot be opened, or the limit of displays is
-  /// reached, the tab switches to it instead.
+  /// Asks for the virtual display. It is not shown by itself: it comes up in
+  /// the list of displays, and the viewer chooses what to do with it.
   Future<void> _addVirtual(int width, int height) async {
     final views = _views;
     if (views == null || _addingVirtual) return;
     final l = context.l10n;
-    final controls = WindowScope.of(context);
     setState(() => _addingVirtual = true);
     try {
-      final id = await views.addVirtualDisplay(width, height);
-      var shown = false;
-      if (views.multi) {
-        final display = widget.live.displays.value.where((d) => d.id == id).firstOrNull;
-        try {
-          shown = await views.openWindow(
-            id,
-            controls: controls,
-            title: display == null
-                ? l.sessionDisplayAddVirtual
-                : displayWindowTitle(l, widget.session, display),
-          );
-        } on DisplayLimitReached {
-          // The tab takes it.
-        }
-      }
-      if (!shown) await views.selectMain(id);
+      await views.addVirtualDisplay(width, height);
+      if (mounted) showKdToast(context, l.sessionDisplayAddedVirtual);
     } on Object catch (error) {
       if (mounted) await _tellVirtualFailure(virtualDisplayErrorText(l, error));
     } finally {
@@ -1036,8 +1043,9 @@ class _SessionToolbarState extends State<SessionToolbar> {
   }
 
   Widget _scaleMenu(AppLocalizations l) {
-    // While the screen matches the window, the picture fits it by itself.
-    final matching = _match?.switchedOn ?? false;
+    // While the tab shows the screen that matches the window, the picture fits
+    // it by itself.
+    final matching = _match?.following ?? false;
     final mode = matching ? VideoScaleMode.fit : widget.view.scaleMode;
     final entries = [
       (VideoScaleMode.fit, l.sessionScaleFit, Icons.fit_screen_outlined),
@@ -1443,31 +1451,39 @@ class _SessionToolbarState extends State<SessionToolbar> {
 /// What the menu of a display offers.
 enum _DisplayAction { openWindow, removeVirtual }
 
-/// Marks a virtual display in the list of displays.
-class _VirtualTag extends StatelessWidget {
-  const _VirtualTag({required this.label});
+enum _TagTone { neutral, accent }
+
+/// A small mark after a display in the list: the main one, a virtual one, the
+/// one that matches the window.
+class _DisplayTag extends StatelessWidget {
+  const _DisplayTag({required this.label, required this.tone, this.icon});
 
   final String label;
+  final _TagTone tone;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
     final t = context.kd;
+    final color = tone == _TagTone.accent ? t.accent : t.textSecondary;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
-        color: t.accentSoft,
+        color: tone == _TagTone.accent ? t.accentSoft : t.surfaceSunken,
         borderRadius: BorderRadius.circular(99),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.add_to_queue_rounded, size: 12, color: t.accent),
-          const SizedBox(width: 4),
+          if (icon != null) ...[
+            Icon(icon, size: 12, color: color),
+            const SizedBox(width: 4),
+          ],
           Text(
             label,
             style: Theme.of(
               context,
-            ).textTheme.labelSmall!.copyWith(color: t.accent, fontWeight: FontWeight.w600),
+            ).textTheme.labelSmall!.copyWith(color: color, fontWeight: FontWeight.w600),
           ),
         ],
       ),

@@ -4165,7 +4165,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get sessionDisplayPrimary => 'primary';
+  String get sessionDisplayPrimary => 'Primary';
 
   @override
   String get sessionToolbarScaleMode => 'Display mode';
@@ -4768,6 +4768,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionDisplayVirtualTag => 'Virtual';
 
   @override
+  String get sessionDisplayMatchTag => 'Window match';
+
+  @override
+  String get sessionDisplayNameMatch => 'Window match display';
+
+  @override
+  String sessionDisplayNameVirtual(int number) {
+    return 'Virtual display $number';
+  }
+
+  @override
+  String sessionDisplayNameUnnamed(int number) {
+    return 'Display $number';
+  }
+
+  @override
+  String sessionDisplayNumbered(String name, int number) {
+    return '$name ($number)';
+  }
+
+  @override
   String get sessionDisplayRemoveVirtual => 'Remove virtual display';
 
   @override
@@ -4857,6 +4878,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionDisplayAddVirtualFailedTitle => 'Could not add a virtual display';
+
+  @override
+  String get sessionDisplayAddedVirtual =>
+      'Virtual display added. Pick it in the display menu to see it.';
 
   @override
   String get sessionElevateEntry => 'Request administrator permission';
@@ -5126,6 +5151,16 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String sessionMatchPausedTiled(int width, int height) {
+    return 'Following paused while tiled ($width×$height)';
+  }
+
+  @override
+  String sessionMatchPausedOther(int width, int height) {
+    return 'Following paused while another display is shown ($width×$height)';
+  }
+
+  @override
   String sessionMatchUnavailable(String reason) {
     return 'Unavailable: $reason';
   }
@@ -5148,7 +5183,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionMatchHiDpiOff => 'Off';
 
   @override
-  String get sessionMatchLocked => 'Turn off “Match window size” first';
+  String get sessionMatchOldHost =>
+      'The other computer\'s app is out of date: to show another display, turn off “Match window size” first';
 
   @override
   String get sessionMatchScaleHint =>

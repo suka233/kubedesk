@@ -5199,6 +5199,30 @@ abstract class AppLocalizations {
   /// **'primary'**
   String get sessionDisplayPrimary;
 
+  /// Name of the screen that takes the size of the controller's window, in the list of displays
+  ///
+  /// In en, this message translates to:
+  /// **'Window match display'**
+  String get sessionDisplayNameMatch;
+
+  /// Name of a virtual display a controller added, numbered in the order they came
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual display {number}'**
+  String sessionDisplayNameVirtual(int number);
+
+  /// Name of a display that the other computer gave no name, numbered from the left
+  ///
+  /// In en, this message translates to:
+  /// **'Display {number}'**
+  String sessionDisplayNameUnnamed(int number);
+
+  /// Name of one of several displays that are called the same
+  ///
+  /// In en, this message translates to:
+  /// **'{name} ({number})'**
+  String sessionDisplayNumbered(String name, int number);
+
   /// No description provided for @sessionClipboardSent.
   ///
   /// In en, this message translates to:

@@ -152,9 +152,11 @@ void main() {
     final (s, _) = await pumpPage(tester, displays: _twoDisplays);
     await tester.tap(find.byIcon(Icons.desktop_windows_outlined));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Display 1 (1920×1080)'), findsOneWidget);
-    expect(find.textContaining('primary'), findsOneWidget);
-    await tester.tap(find.text('Display 2 (1440×900)'));
+    expect(find.text('Display 1'), findsOneWidget);
+    expect(find.text('1920×1080'), findsOneWidget);
+    expect(find.text('Primary'), findsOneWidget);
+    expect(find.text('1440×900'), findsOneWidget);
+    await tester.tap(find.text('Display 2'));
     await tester.pumpAndSettle();
     expect(s.log, contains('select 2'));
     expect(s.activeDisplayId, 2);
@@ -400,6 +402,8 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.tap(find.byIcon(Icons.desktop_windows_outlined));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Display 2（1440×900）'), findsOneWidget);
+    expect(find.text('Display 2'), findsOneWidget);
+    expect(find.text('1440×900'), findsOneWidget);
+    expect(find.text('主屏'), findsOneWidget);
   });
 }

@@ -2011,6 +2011,40 @@
     }
   },
   "sessionDisplayPrimary": "primary",
+  "sessionDisplayNameMatch": "Window match display",
+  "@sessionDisplayNameMatch": {
+    "description": "Name of the screen that takes the size of the controller's window, in the list of displays"
+  },
+  "sessionDisplayNameVirtual": "Virtual display {number}",
+  "@sessionDisplayNameVirtual": {
+    "description": "Name of a virtual display a controller added, numbered in the order they came",
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionDisplayNameUnnamed": "Display {number}",
+  "@sessionDisplayNameUnnamed": {
+    "description": "Name of a display that the other computer gave no name, numbered from the left",
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionDisplayNumbered": "{name} ({number})",
+  "@sessionDisplayNumbered": {
+    "description": "Name of one of several displays that are called the same",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "sessionClipboardSent": "Last sent: {summary}",
   "@sessionClipboardSent": {
     "placeholders": {

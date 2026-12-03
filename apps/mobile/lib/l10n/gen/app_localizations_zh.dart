@@ -2876,6 +2876,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionDisplayPrimary => '主屏';
 
   @override
+  String get sessionDisplayNameMatch => '画面匹配屏';
+
+  @override
+  String sessionDisplayNameVirtual(int number) {
+    return '虚拟显示器 $number';
+  }
+
+  @override
+  String sessionDisplayNameUnnamed(int number) {
+    return '显示器 $number';
+  }
+
+  @override
+  String sessionDisplayNumbered(String name, int number) {
+    return '$name ($number)';
+  }
+
+  @override
   String sessionClipboardSent(String summary) {
     return '最近发送：$summary';
   }

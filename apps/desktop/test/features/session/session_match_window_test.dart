@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
@@ -529,41 +530,363 @@ void main() {
   });
 
   group('while it is on', () {
-    testWidgets(
-      'the other displays, the tiled view and a new virtual display wait for the switch',
-      (
-        tester,
-      ) async {
-        final (s, _) = await _pumpMac(tester);
-        await _toggle(tester);
-        final subscribed = s.subscribedDisplayIds;
-        for (final key in [
-          'display-item-1',
-          'display-item-2',
-          'display-menu-tiled',
-          'display-add-virtual',
-        ]) {
-          expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
-          expect(_enabled(tester, find.byKey(ValueKey(key))), isFalse, reason: key);
-        }
-        // The screen of the match is what the switch stands for, not a row.
-        expect(
-          find.byKey(ValueKey('display-item-${s.matchWindowState.display!.id}')),
-          findsNothing,
-        );
-        expect(find.byKey(const ValueKey('display-more-1')), findsNothing);
-        await tester.tap(find.byKey(const ValueKey('display-item-2')), warnIfMissed: false);
-        await _settle(tester);
-        expect(s.subscribedDisplayIds, subscribed);
-        // The scale mode waits too, with the reason on it.
-        expect(
-          find.byTooltip('While the window is matched, the picture always fits the window'),
-          findsOneWidget,
-        );
-      },
-    );
+    Finder item(int id) => find.byKey(ValueKey('display-item-$id'));
 
-    testWidgets('after the switch is off they are there again', (tester) async {
+    testWidgets('the other displays, windows, the tiled view and a new virtual display work', (
+      tester,
+    ) async {
+      final (s, _) = await _pumpMac(tester);
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      for (final key in [
+        'display-item-1',
+        'display-item-2',
+        'display-item-$matched',
+        'display-menu-tiled',
+        'display-add-virtual',
+      ]) {
+        expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
+        expect(_enabled(tester, find.byKey(ValueKey(key))), isTrue, reason: key);
+      }
+      // Nothing is said to wait for the switch.
+      expect(find.text('Turn off “Match window size” first'), findsNothing);
+      // The screen of the match is in the list like the others, and says what it is.
+      expect(
+        find.descendant(of: item(matched), matching: find.text('Window match display')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: item(matched), matching: find.text('Window match')),
+        findsOneWidget,
+      );
+      expect(find.byKey(ValueKey('display-more-$matched')), findsOneWidget);
+      // The picture is the match: it is the one that is ticked, and the scale mode waits.
+      expect(
+        find.descendant(of: item(matched), matching: find.byIcon(Icons.check_rounded)),
+        findsOneWidget,
+      );
+      expect(
+        find.byTooltip('While the window is matched, the picture always fits the window'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('the screen of the match cannot be removed, a virtual display can', (
+      tester,
+    ) async {
+      final (s, _) = await _pumpMac(tester);
+      await s.addVirtualDisplay(width: 1280, height: 720);
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      final added = s.currentDisplays.firstWhere((d) => d.kind == RemoteDisplayKind.remoteVirtual);
+      await tester.tap(find.byKey(ValueKey('display-more-$matched')));
+      await tester.pumpAndSettle();
+      expect(find.text('Open in new window'), findsOneWidget);
+      expect(find.text('Remove virtual display'), findsNothing);
+      // Only the menu of the display goes; the list is still open.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('display-more-${added.id}')));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove virtual display'), findsOneWidget);
+    });
+
+    testWidgets('choosing another display shows it, and the screen keeps its size', (
+      tester,
+    ) async {
+      final (s, _) = await _pumpMac(tester);
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      expect(s.subscribedDisplayIds, [matched]);
+      await tester.tap(item(2));
+      await tester.pumpAndSettle();
+      expect(s.activeDisplayId, 2);
+      expect(s.subscribedDisplayIds, [2]);
+      // The screen of the match is still there, and the switch is on.
+      expect(s.matchWindowState.enabled, isTrue);
+      expect(s.ended, 0);
+      await _openDisplayMenu(tester);
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+      expect(_subtitle(tester), 'Following paused while another display is shown (1000×600)');
+      // The scale mode is the viewer's again.
+      expect(
+        find.byTooltip('While the window is matched, the picture always fits the window'),
+        findsNothing,
+      );
+      await _closeMenu(tester);
+      // Whatever the window does, nothing is asked.
+      for (final width in [900.0, 700.0, 1100.0]) {
+        await _window(tester, size: Size(width, 600));
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(s.resized, isEmpty);
+      // Back on the screen of the match: it follows the window again, once.
+      await _window(tester, size: const Size(800, 600));
+      await _openDisplayMenu(tester);
+      await tester.tap(item(matched));
+      await _settle(tester);
+      expect(s.subscribedDisplayIds, [matched]);
+      await tester.pump(const Duration(milliseconds: 399));
+      expect(s.resized, isEmpty);
+      await tester.pump(const Duration(milliseconds: 2));
+      await _settle(tester);
+      expect((s.resized.single.width, s.resized.single.height), (800, 600));
+      await tester.pump(const Duration(seconds: 2));
+      expect(s.resized, hasLength(1));
+    });
+
+    testWidgets('tiled, the screen keeps its size and says so; on its own again it follows once', (
+      tester,
+    ) async {
+      final (s, _) = await _pumpMac(tester);
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
+      await tester.pumpAndSettle();
+      expect(SessionDisplayViews.of(s)!.tiled, isTrue);
+      expect(s.subscribedDisplayIds, [1, 2, matched]);
+      await _openDisplayMenu(tester);
+      expect(_subtitle(tester), 'Following paused while tiled (1000×600)');
+      // The switch stays on.
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+      expect(_enabled(tester, find.byKey(_switch)), isTrue);
+      await _closeMenu(tester);
+      expect(s.ended, 0);
+
+      // However the window changes and however long it takes: nothing is asked.
+      for (final width in [900.0, 700.0, 1100.0, 800.0]) {
+        await _window(tester, size: Size(width, 600));
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await tester.pump(const Duration(seconds: 5));
+      expect(s.resized, isEmpty);
+      expect(s.started, hasLength(1));
+      expect(s.matchWindowState.display?.width, 1000);
+
+      // Back to one display: the window as it is now is asked for, once, after
+      // the same pause as ever.
+      await _openDisplayMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
+      await _settle(tester);
+      expect(SessionDisplayViews.of(s)!.tiled, isFalse);
+      expect(s.subscribedDisplayIds, [matched]);
+      await tester.pump(const Duration(milliseconds: 399));
+      expect(s.resized, isEmpty);
+      await tester.pump(const Duration(milliseconds: 2));
+      await _settle(tester);
+      expect((s.resized.single.width, s.resized.single.height), (800, 600));
+      await tester.pump(const Duration(seconds: 3));
+      expect(s.resized, hasLength(1));
+      await _openDisplayMenu(tester);
+      expect(_subtitle(tester), '800×600');
+    });
+
+    testWidgets('coming back asks for nothing when the window is as it was', (tester) async {
+      final (s, _) = await _pumpMac(tester);
+      await _toggle(tester);
+      await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
+      await tester.pumpAndSettle();
+      await _window(tester, size: const Size(900, 600));
+      await tester.pump(const Duration(seconds: 1));
+      await _window(tester, size: const Size(1000, 600));
+      await _openDisplayMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      expect(s.resized, isEmpty);
+    });
+
+    testWidgets('a change of the window before the pause was over does not go out while tiled', (
+      tester,
+    ) async {
+      final (s, _) = await _pumpMac(tester);
+      await _toggle(tester);
+      await _closeMenu(tester);
+      await _window(tester, size: const Size(900, 600));
+      await tester.pump(const Duration(milliseconds: 200));
+      // The tiled view comes before the request would have gone out.
+      await SessionDisplayViews.of(s)!.setTiled(true);
+      await tester.pump(const Duration(seconds: 2));
+      expect(s.resized, isEmpty);
+    });
+
+    testWidgets('the HiDPI choice made while tiled is asked for when it follows again', (
+      tester,
+    ) async {
+      final (s, _) = await _pumpMac(tester);
+      await _toggle(tester);
+      await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
+      await tester.pumpAndSettle();
+      await SessionMatchWindow.of(s)!.setHiDpi(MatchHiDpi.on);
+      await _settle(tester);
+      expect(s.resized, isEmpty);
+      await _openDisplayMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 450));
+      await _settle(tester);
+      expect(s.resized.single.hiDpi, isTrue);
+    });
+
+    testWidgets('turned on while tiled, it is up at the window size and waits to be on its own', (
+      tester,
+    ) async {
+      final (s, _) = await _pumpMac(tester);
+      await SessionDisplayViews.of(s)!.setTiled(true);
+      await _settle(tester);
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      expect((s.started.single.width, s.started.single.height), (1000, 600));
+      // The screen is one of the tiles.
+      expect(s.subscribedDisplayIds, [1, 2, matched]);
+      expect(_subtitle(tester), 'Following paused while tiled (1000×600)');
+      await _closeMenu(tester);
+      await _window(tester, size: const Size(800, 600));
+      await tester.pump(const Duration(seconds: 2));
+      expect(s.resized, isEmpty);
+      // On its own it shows, because that is what it was turned on for.
+      await SessionDisplayViews.of(s)!.setTiled(false);
+      await _settle(tester);
+      expect(s.subscribedDisplayIds, [matched]);
+      await tester.pump(const Duration(milliseconds: 450));
+      await _settle(tester);
+      expect((s.resized.single.width, s.resized.single.height), (800, 600));
+    });
+
+    testWidgets('switching it off while tiled leaves the tiled view as it is', (tester) async {
+      final (s, _) = await _pumpMac(tester);
+      await _toggle(tester);
+      await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
+      await tester.pumpAndSettle();
+      await _openDisplayMenu(tester);
+      await tester.tap(find.byKey(_switch));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(s.ended, 1);
+      expect(SessionDisplayViews.of(s)!.tiled, isTrue);
+      expect(s.subscribedDisplayIds, [1, 2]);
+      expect(s.resized, isEmpty);
+    });
+
+    testWidgets('a window for another display opens, and the tab goes on following the window', (
+      tester,
+    ) async {
+      final (s, controls) = await _pumpMac(tester);
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      await tester.tap(find.byKey(const ValueKey('display-more-2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open in new window'));
+      await tester.pumpAndSettle();
+      expect(controls.displayWindows.single.$2, 2);
+      // The tab keeps the screen of the match; the window has the other.
+      expect(s.subscribedDisplayIds, [matched, 2]);
+      expect(SessionMatchWindow.of(s)!.following, isTrue);
+      await _window(tester, size: const Size(800, 600));
+      await tester.pump(const Duration(milliseconds: 500));
+      await _settle(tester);
+      expect((s.resized.single.width, s.resized.single.height), (800, 600));
+    });
+
+    testWidgets('it takes the place of the display on show and gives it back, windows stay', (
+      tester,
+    ) async {
+      final (s, controls) = await _pumpMac(tester);
+      await _openDisplayMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('display-more-2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open in new window'));
+      await tester.pumpAndSettle();
+      expect(controls.displayWindows, hasLength(1));
+      expect(s.subscribedDisplayIds, [1, 2]);
+      final asked = s.subscriptions.length;
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      // In the place of display 1, which the tab showed; the window is left alone.
+      expect(s.subscribedDisplayIds, [matched, 2]);
+      expect(s.subscriptions, hasLength(asked));
+      await tester.tap(find.byKey(_switch));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      // What it was before comes back, with the window's display.
+      expect(SessionDisplayViews.of(s)!.windowDisplays, {2});
+      expect(s.subscribedDisplayIds, [1, 2]);
+    });
+
+    testWidgets('on its end the tab goes back to the display it was on', (tester) async {
+      final (s, _) = await _pumpMac(tester);
+      await _openDisplayMenu(tester);
+      await tester.tap(item(2));
+      await tester.pumpAndSettle();
+      expect(s.subscribedDisplayIds, [2]);
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      expect(s.subscribedDisplayIds, [matched]);
+      await tester.tap(find.byKey(_switch));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(s.matchWindowState.enabled, isFalse);
+      expect(s.subscribedDisplayIds, [2]);
+      expect(s.activeDisplayId, 2);
+      // The rows are what they were: the menu is still open.
+      expect(find.byKey(ValueKey('display-item-$matched')), findsNothing);
+      expect(_enabled(tester, item(1)), isTrue);
+    });
+
+    testWidgets('the other side ending it gives the picture back too', (tester) async {
+      final (s, _) = await _pumpMac(tester);
+      await _toggle(tester);
+      await _closeMenu(tester);
+      s.simulateMatchWindowEnd();
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(s.subscribedDisplayIds, [1]);
+      expect(s.activeDisplayId, 1);
+    });
+
+    testWidgets('adding a virtual display does not change what is shown', (tester) async {
+      final (s, controls) = await _pumpMac(tester);
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      await tester.tap(find.byKey(const ValueKey('display-add-virtual')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('display-add-virtual-1920x1080')));
+      await tester.pumpAndSettle();
+      expect(s.currentDisplays.any((d) => d.kind == RemoteDisplayKind.remoteVirtual), isTrue);
+      expect(s.subscribedDisplayIds, [matched]);
+      expect(controls.displayWindows, isEmpty);
+      expect(SessionMatchWindow.of(s)!.following, isTrue);
+      expect(s.resized, isEmpty);
+    });
+
+    testWidgets('where the host cannot send several displays, only the screen of the match shows', (
+      tester,
+    ) async {
+      final (s, _) = await _pumpMac(
+        tester,
+        session: _MacSession(
+          options: const MockOptions.test(remoteVirtualDisplays: true, multiDisplay: false),
+        ),
+      );
+      await _toggle(tester);
+      final matched = s.matchWindowState.display!.id;
+      expect(_enabled(tester, item(1)), isFalse);
+      expect(_enabled(tester, item(2)), isFalse);
+      expect(_enabled(tester, item(matched)), isTrue);
+      expect(find.byKey(const ValueKey('display-menu-tiled')), findsNothing);
+      expect(
+        find.byTooltip(
+          "The other computer's app is out of date: to show another display, "
+          'turn off “Match window size” first',
+        ),
+        findsNWidgets(2),
+      );
+      await tester.tap(item(2), warnIfMissed: false);
+      await _settle(tester);
+      expect(s.subscribedDisplayIds, [matched]);
+    });
+
+    testWidgets('after the switch is off all of it is as it was', (tester) async {
       final (s, _) = await _pumpMac(tester);
       await _toggle(tester);
       await tester.tap(find.byKey(_switch));
@@ -582,28 +905,34 @@ void main() {
       expect(s.activeDisplayId, 2);
     });
 
-    testWidgets('a window that was open for a display does not make the session leave the screen', (
-      tester,
-    ) async {
-      final (s, controls) = await _pumpMac(tester);
-      await _openDisplayMenu(tester);
-      await tester.tap(find.byKey(const ValueKey('display-more-2')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Open in new window'));
-      await tester.pumpAndSettle();
-      expect(controls.displayWindows, hasLength(1));
-      expect(s.subscribedDisplayIds, [1, 2]);
+    testWidgets('says why it waits, in Chinese and dark', (tester) async {
+      final (s, _) = await _pumpMac(
+        tester,
+        brightness: Brightness.dark,
+        locale: const Locale('zh'),
+      );
       await _toggle(tester);
-      final matched = s.matchWindowState.display!.id;
-      expect(s.subscribedDisplayIds, [matched]);
-      // The views leave the session where the match put it.
-      expect(s.subscriptions.last, [1, 2]);
-      await tester.tap(find.byKey(_switch));
-      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
       await tester.pumpAndSettle();
-      // What it was before comes back, with the window's display.
-      expect(SessionDisplayViews.of(s)!.windowDisplays, {2});
-      expect(s.subscribedDisplayIds, [1, 2]);
+      await _openDisplayMenu(tester);
+      expect(_subtitle(tester), '平铺时已暂停跟随（1000×600）');
+      await _closeMenu(tester);
+      await _openDisplayMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SessionToolbar),
+          matching: find.byIcon(Icons.desktop_windows_outlined),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('display-item-2')));
+      await tester.pumpAndSettle();
+      await _openDisplayMenu(tester);
+      expect(_subtitle(tester), '显示其他显示器时已暂停跟随（1000×600）');
+      expect(s.resized, isEmpty);
+      expect(tester.takeException(), isNull);
     });
   });
 

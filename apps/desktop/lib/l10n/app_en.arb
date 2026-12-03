@@ -2675,7 +2675,7 @@
       }
     }
   },
-  "sessionDisplayPrimary": "primary",
+  "sessionDisplayPrimary": "Primary",
   "sessionToolbarScaleMode": "Display mode",
   "sessionScaleFit": "Fit to window",
   "sessionScaleOriginal": "Original size",
@@ -3032,6 +3032,41 @@
   "sessionDisplayMore": "More for this display",
   "sessionDisplayTiled": "All displays (tiled)",
   "sessionDisplayVirtualTag": "Virtual",
+  "sessionDisplayMatchTag": "Window match",
+  "sessionDisplayNameMatch": "Window match display",
+  "@sessionDisplayNameMatch": {
+    "description": "Name of the screen that takes the size of the window, in the list of displays"
+  },
+  "sessionDisplayNameVirtual": "Virtual display {number}",
+  "@sessionDisplayNameVirtual": {
+    "description": "Name of a virtual display this app added, numbered in the order they came",
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionDisplayNameUnnamed": "Display {number}",
+  "@sessionDisplayNameUnnamed": {
+    "description": "Name of a display that the other computer gave no name, numbered from the left",
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionDisplayNumbered": "{name} ({number})",
+  "@sessionDisplayNumbered": {
+    "description": "Name of one of several displays that are called the same",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "sessionDisplayRemoveVirtual": "Remove virtual display",
   "sessionDisplayAddVirtual": "Add virtual display",
   "sessionDisplayAddingVirtual": "Adding virtual display…",
@@ -3079,6 +3114,7 @@
   "sessionVirtualErrNotFound": "That virtual display is gone, or it was not added by this connection.",
   "sessionVirtualErrOther": "The virtual display could not be added or removed. Try again.",
   "sessionDisplayAddVirtualFailedTitle": "Could not add a virtual display",
+  "sessionDisplayAddedVirtual": "Virtual display added. Pick it in the display menu to see it.",
   "sessionElevateEntry": "Request administrator permission",
   "sessionElevateEntryBusy": "A request is in progress",
   "sessionElevateWaiting": "Waiting for the other side to approve…",
@@ -3268,6 +3304,30 @@
       }
     }
   },
+  "sessionMatchPausedTiled": "Following paused while tiled ({width}×{height})",
+  "@sessionMatchPausedTiled": {
+    "description": "Subtitle of the switch while the matched screen is part of the tiled picture: it keeps this size",
+    "placeholders": {
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionMatchPausedOther": "Following paused while another display is shown ({width}×{height})",
+  "@sessionMatchPausedOther": {
+    "description": "Subtitle of the switch while the tab shows another display: the matched screen keeps this size",
+    "placeholders": {
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
   "sessionMatchUnavailable": "Unavailable: {reason}",
   "@sessionMatchUnavailable": {
     "placeholders": {
@@ -3288,7 +3348,7 @@
   "sessionMatchHiDpiAutoShort": "Auto",
   "sessionMatchHiDpiOn": "On",
   "sessionMatchHiDpiOff": "Off",
-  "sessionMatchLocked": "Turn off “Match window size” first",
+  "sessionMatchOldHost": "The other computer's app is out of date: to show another display, turn off “Match window size” first",
   "sessionMatchScaleHint": "While the window is matched, the picture always fits the window",
   "sessionMatchFailedStart": "Window matching did not start: {reason}. Showing the normal picture.",
   "@sessionMatchFailedStart": {

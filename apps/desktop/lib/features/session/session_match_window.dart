@@ -8,6 +8,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import '../../shell/match_window_memory.dart';
 import '../collaboration/collaboration_live.dart';
 import '../collaboration/participant_style.dart';
+import 'session_displays.dart';
 
 /// Pauses after the last change of the window before the other computer is
 /// asked for a new size.
@@ -140,6 +141,15 @@ class MatchWindowNotice {
   final int? participantId;
 }
 
+/// Why the screen that matches the window is not following the window.
+enum MatchPause {
+  /// The tab shows all displays in one picture, the screen among them.
+  tiled,
+
+  /// The tab shows another display.
+  elsewhere,
+}
+
 /// Matching the other computer's screen to the window of one session.
 ///
 /// Like [SessionViewState], one is kept per session, so it survives moving the
@@ -147,12 +157,19 @@ class MatchWindowNotice {
 /// other computer for the size the window needs and follows the window as it
 /// changes: whatever changes the area (resizing, full screen, another monitor)
 /// starts the same pause, and the other computer is asked once it ended.
+///
+/// The screen only follows the window that shows it by itself. While the tab
+/// shows it among others (tiled) or shows another display, the screen keeps the
+/// size it has, however the window changes, and no request is made; when it is
+/// shown by itself again the window is looked at once more.
 class SessionMatchWindow extends ChangeNotifier {
-  SessionMatchWindow._(this.session, this.access) {
+  SessionMatchWindow._(this.session, this.access, this._views) {
     _choice = MatchWindowMemory.instance?.of(session.peerId) ?? const MatchWindowChoice();
     _on = _choice.on;
     _wasActive = access.matchWindowState.enabled;
+    _wasPaused = pause != null;
     access.matchWindowChanges.listen(_onState);
+    _views.addListener(_onViews);
     session.state.listen((state) {
       if (state.isClosed) _timer?.cancel();
     });
@@ -164,12 +181,14 @@ class SessionMatchWindow extends ChangeNotifier {
   /// Whether the other computer can do it is [MatchWindowState.supported].
   static SessionMatchWindow? of(RemoteSession session) {
     final access = session.displayAccess?.matchWindow;
-    if (access == null) return null;
-    return _all[session] ??= SessionMatchWindow._(session, access);
+    final views = SessionDisplayViews.of(session);
+    if (access == null || views == null) return null;
+    return _all[session] ??= SessionMatchWindow._(session, access, views);
   }
 
   final RemoteSession session;
   final MatchWindowAccess access;
+  final SessionDisplayViews _views;
 
   late MatchWindowChoice _choice;
   bool _on = false;
@@ -178,6 +197,7 @@ class SessionMatchWindow extends ChangeNotifier {
   bool _starting = false;
   bool _takingOver = false;
   bool _again = false;
+  bool _wasPaused = false;
   MatchArea? _area;
   MatchWindowSize? _requested;
   Timer? _timer;
@@ -194,6 +214,17 @@ class SessionMatchWindow extends ChangeNotifier {
 
   /// The switch shows on while it is on or coming on.
   bool get switchedOn => active || starting;
+
+  /// The screen is up and the tab shows it by itself, so it takes the size of
+  /// the window as it changes.
+  bool get following => active && _views.showsMatch;
+
+  /// Why the screen that is up does not follow the window; null while it does.
+  MatchPause? get pause => !active || following
+      ? null
+      : _views.tiled
+      ? MatchPause.tiled
+      : MatchPause.elsewhere;
 
   /// Taking the matching over from somebody else is under way. The other side
   /// first puts its windows back and then opens the new screen, which can take
@@ -228,11 +259,30 @@ class SessionMatchWindow extends ChangeNotifier {
   void updateArea(MatchArea area) {
     if (_area == area) return;
     _area = area;
-    if (active) {
-      _timer?.cancel();
-      _timer = Timer(kMatchWindowDebounce, () => unawaited(_resize()));
-    } else {
+    if (!active) {
       _maybeStart();
+    } else if (following) {
+      _wait();
+    }
+  }
+
+  /// Starts the pause again; the other computer is asked when it is over.
+  void _wait() {
+    _timer?.cancel();
+    _timer = Timer(kMatchWindowDebounce, () => unawaited(_resize()));
+  }
+
+  /// The tab shows the screen by itself again, or no longer does. Nothing is
+  /// asked while it does not: what the window did meanwhile is looked at when it
+  /// does, after the same pause, and asked for if the size is not the one it has.
+  void _onViews() {
+    final paused = pause != null;
+    if (paused == _wasPaused) return;
+    _wasPaused = paused;
+    if (paused) {
+      _timer?.cancel();
+    } else if (active) {
+      _wait();
     }
   }
 
@@ -348,7 +398,7 @@ class SessionMatchWindow extends ChangeNotifier {
   /// size the other computer made of it can differ (it may have had to pick
   /// another mode); that is shown as it is and not asked for again.
   Future<void> _resize() async {
-    if (!_on || !active || session.currentState.isClosed) return;
+    if (!_on || !following || session.currentState.isClosed) return;
     if (_busy) {
       _again = true;
       return;
@@ -383,6 +433,7 @@ class SessionMatchWindow extends ChangeNotifier {
   void _onState(MatchWindowState next) {
     final ended = _wasActive && !next.enabled;
     _wasActive = next.enabled;
+    _wasPaused = pause != null;
     if (ended) {
       _timer?.cancel();
       _requested = null;

@@ -29,6 +29,24 @@
       "height": "int"
     }
   },
+  "sessionMatchPausedTiled": {
+    "en": "Following paused while tiled ({width}×{height})",
+    "zh": "平铺时已暂停跟随（{width}×{height}）",
+    "desc": "Subtitle of the switch while the matched screen is part of the tiled picture: it keeps this size",
+    "placeholders": {
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "sessionMatchPausedOther": {
+    "en": "Following paused while another display is shown ({width}×{height})",
+    "zh": "显示其他显示器时已暂停跟随（{width}×{height}）",
+    "desc": "Subtitle of the switch while the tab shows another display: the matched screen keeps this size",
+    "placeholders": {
+      "width": "int",
+      "height": "int"
+    }
+  },
   "sessionMatchUnavailable": {
     "en": "Unavailable: {reason}",
     "zh": "不可用：{reason}",
@@ -59,9 +77,9 @@
     "en": "Off",
     "zh": "关"
   },
-  "sessionMatchLocked": {
-    "en": "Turn off “Match window size” first",
-    "zh": "请先关闭「画面匹配窗口」"
+  "sessionMatchOldHost": {
+    "en": "The other computer's app is out of date: to show another display, turn off “Match window size” first",
+    "zh": "对方的应用版本较旧：要显示其他显示器，请先关闭「画面匹配窗口」"
   },
   "sessionMatchScaleHint": {
     "en": "While the window is matched, the picture always fits the window",

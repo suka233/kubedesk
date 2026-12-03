@@ -102,7 +102,7 @@ String matchWindowNoticeText(
   };
 }
 
-/// Title of the window that shows [display] of [session]: the computer and the
-/// display.
-String displayWindowTitle(AppLocalizations l, RemoteSession session, RemoteDisplay display) =>
-    l.sessionDisplayWindowTitle(nameOrId(session.peerName, session.peerId), display.name);
+/// Title of the window that shows the display called [displayName] of
+/// [session]: the computer and the display.
+String displayWindowTitle(AppLocalizations l, RemoteSession session, String displayName) =>
+    l.sessionDisplayWindowTitle(nameOrId(session.peerName, session.peerId), displayName);

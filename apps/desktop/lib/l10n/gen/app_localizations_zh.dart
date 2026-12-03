@@ -4455,6 +4455,27 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionDisplayVirtualTag => '虚拟';
 
   @override
+  String get sessionDisplayMatchTag => '画面匹配';
+
+  @override
+  String get sessionDisplayNameMatch => '画面匹配屏';
+
+  @override
+  String sessionDisplayNameVirtual(int number) {
+    return '虚拟显示器 $number';
+  }
+
+  @override
+  String sessionDisplayNameUnnamed(int number) {
+    return '显示器 $number';
+  }
+
+  @override
+  String sessionDisplayNumbered(String name, int number) {
+    return '$name ($number)';
+  }
+
+  @override
   String get sessionDisplayRemoveVirtual => '移除虚拟显示器';
 
   @override
@@ -4536,6 +4557,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionDisplayAddVirtualFailedTitle => '无法添加虚拟显示器';
+
+  @override
+  String get sessionDisplayAddedVirtual => '已添加虚拟显示器，可在显示器菜单里选择它。';
 
   @override
   String get sessionElevateEntry => '请求管理员权限';
@@ -4780,6 +4804,16 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String sessionMatchPausedTiled(int width, int height) {
+    return '平铺时已暂停跟随（$width×$height）';
+  }
+
+  @override
+  String sessionMatchPausedOther(int width, int height) {
+    return '显示其他显示器时已暂停跟随（$width×$height）';
+  }
+
+  @override
   String sessionMatchUnavailable(String reason) {
     return '不可用：$reason';
   }
@@ -4802,7 +4836,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionMatchHiDpiOff => '关';
 
   @override
-  String get sessionMatchLocked => '请先关闭「画面匹配窗口」';
+  String get sessionMatchOldHost => '对方的应用版本较旧：要显示其他显示器，请先关闭「画面匹配窗口」';
 
   @override
   String get sessionMatchScaleHint => '画面匹配窗口开启时，画面始终适应窗口';

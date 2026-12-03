@@ -3043,6 +3043,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionDisplayPrimary => 'primary';
 
   @override
+  String get sessionDisplayNameMatch => 'Window match display';
+
+  @override
+  String sessionDisplayNameVirtual(int number) {
+    return 'Virtual display $number';
+  }
+
+  @override
+  String sessionDisplayNameUnnamed(int number) {
+    return 'Display $number';
+  }
+
+  @override
+  String sessionDisplayNumbered(String name, int number) {
+    return '$name ($number)';
+  }
+
+  @override
   String sessionClipboardSent(String summary) {
     return 'Last sent: $summary';
   }

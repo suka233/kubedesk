@@ -282,11 +282,24 @@ void main() {
       await s.addVirtualDisplay(width: 1280, height: 720);
       await settle(tester);
       await openDisplayMenu(tester);
-      expect(find.textContaining('Display 1 (1920×1080)'), findsOneWidget);
-      expect(find.text('Display 2 (1440×900)'), findsOneWidget);
-      expect(find.textContaining('Virtual Display (1280×720)'), findsOneWidget);
-      // The marker next to the virtual display, and only there.
+      Finder row(int id) => find.byKey(ValueKey('display-item-$id'));
+      expect(find.descendant(of: row(1), matching: find.text('Display 1')), findsOneWidget);
+      expect(find.descendant(of: row(1), matching: find.text('1920×1080')), findsOneWidget);
+      expect(find.descendant(of: row(2), matching: find.text('Display 2')), findsOneWidget);
+      expect(find.descendant(of: row(2), matching: find.text('1440×900')), findsOneWidget);
+      final added = s.currentDisplays.last.id;
+      // The ones this app asked for are named here, numbered.
+      expect(
+        find.descendant(of: row(added), matching: find.text('Virtual display 1')),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: row(added), matching: find.text('1280×720')), findsOneWidget);
+      // The marker next to the virtual display, and only there; the main
+      // display has its own.
       expect(find.text('Virtual'), findsOneWidget);
+      expect(find.descendant(of: row(added), matching: find.text('Virtual')), findsOneWidget);
+      expect(find.text('Primary'), findsOneWidget);
+      expect(find.descendant(of: row(1), matching: find.text('Primary')), findsOneWidget);
       expect(find.text('All displays (tiled)'), findsOneWidget);
       expect(moreButtons, findsNWidgets(3));
     });
@@ -626,7 +639,7 @@ void main() {
       await openDisplayMenu(tester);
       expect(find.text('All displays (tiled)'), findsNothing);
       expect(moreButtons, findsNothing);
-      await tester.tap(find.text('Display 2 (1440×900)'));
+      await tester.tap(find.text('Display 2'));
       await tester.pumpAndSettle();
       expect(s.log, contains('select 2'));
     });
@@ -651,11 +664,19 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('display-add-virtual')));
       await tester.pumpAndSettle();
       expect(find.textContaining('This screen\'s resolution'), findsOneWidget);
-      expect(find.text('1920×1080'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('display-add-virtual-1920x1080')),
+          matching: find.text('1920×1080'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('2560×1440'), findsOneWidget);
     });
 
-    testWidgets('success shows the new display in a window of its own', (tester) async {
+    testWidgets('success only adds it to the list: nothing opens and the tab stays', (
+      tester,
+    ) async {
       final (s, controls) = await _pumpMac(tester);
       await openDisplayMenu(tester);
       await tester.tap(find.byKey(const ValueKey('display-add-virtual')));
@@ -665,28 +686,43 @@ void main() {
       final added = s.currentDisplays.last;
       expect(added.isVirtual, isTrue);
       expect((added.width, added.height), (1920, 1080));
-      expect(s.subscribedDisplayIds, [1, added.id]);
-      final (_, display, title) = controls.displayWindows.single;
-      expect(display, added.id);
-      expect(title, 'Office Mac · Virtual Display');
-      // The host takes one per session: the entry is gone until it is removed.
+      // No window, no switch: the subscription is what it was.
+      expect(controls.displayWindows, isEmpty);
+      expect(s.activeDisplayId, 1);
+      expect(s.subscribedDisplayIds, [1]);
+      expect(SessionDisplayViews.of(s)!.windowDisplays, isEmpty);
+      // It says so, and says where to find it.
+      expect(
+        find.text('Virtual display added. Pick it in the display menu to see it.'),
+        findsOneWidget,
+      );
+      // The new one is in the list, and the host takes one per session: the
+      // entry is gone until it is removed.
       await openDisplayMenu(tester);
+      expect(find.byKey(ValueKey('display-item-${added.id}')), findsOneWidget);
       expect(find.byKey(const ValueKey('display-add-virtual')), findsNothing);
+      // Choosing it from the list shows it.
+      await tester.tap(find.byKey(ValueKey('display-item-${added.id}')));
+      await tester.pumpAndSettle();
+      expect(s.activeDisplayId, added.id);
     });
 
-    testWidgets('where no window can be opened the tab switches to the new display', (
+    testWidgets('a window of its own and the tiled view are for the viewer to choose', (
       tester,
     ) async {
       final (s, controls) = await _pumpMac(tester);
-      controls.canOpenWindows = false;
-      await openDisplayMenu(tester);
-      await tester.tap(find.byKey(const ValueKey('display-add-virtual')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('display-add-virtual-2560x1440')));
-      await tester.pumpAndSettle();
+      await s.addVirtualDisplay(width: 1280, height: 720);
+      await settle(tester);
       final added = s.currentDisplays.last;
-      expect(s.activeDisplayId, added.id);
-      expect(s.subscribedDisplayIds, [added.id]);
+      await openDisplayMenu(tester);
+      await openMoreOf(tester, added.id);
+      await tester.tap(find.text('Open in new window'));
+      await tester.pumpAndSettle();
+      final (_, display, title) = controls.displayWindows.single;
+      expect(display, added.id);
+      // The window is titled with the name the list gives it.
+      expect(title, 'Office Mac · Virtual display 1');
+      expect(s.subscribedDisplayIds, [1, added.id]);
     });
 
     testWidgets('with the host setting off it says where to switch it on', (tester) async {
@@ -761,6 +797,11 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('display-add-virtual-1920x1080')));
       await tester.pumpAndSettle();
       final id = s.currentDisplays.last.id;
+      await openDisplayMenu(tester);
+      await openMoreOf(tester, id);
+      await tester.tap(find.text('Open in new window'));
+      await tester.pumpAndSettle();
+      expect(controls.displayWindows, hasLength(1));
       await openDisplayMenu(tester);
       await openMoreOf(tester, id);
       await tester.tap(find.text('Remove virtual display'));

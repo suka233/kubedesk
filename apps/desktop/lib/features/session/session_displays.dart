@@ -20,11 +20,19 @@ class DisplayLimitReached implements Exception {
 /// subscribes the union, so that closing one window lets go of its display and
 /// nothing else. Like [SessionViewState], one is kept per session, so it
 /// survives moving the tab to another window.
+///
+/// The screen that matches the window of the session is one display like the
+/// others. It takes the picture of the tab when it comes up, and gives it back
+/// to the display it replaced when it goes; until then the tab can show
+/// another display, or all of them, and the screen stays where it is.
 class SessionDisplayViews extends ChangeNotifier {
   SessionDisplayViews._(this.session, this.access) {
     // The session can be set back to one display from outside (it reconnected):
     // what the views want is then subscribed again.
     access.displaySubscriptionChanges.listen(_onSubscribed);
+    _seenMatch = _matchedId;
+    _matchOnMain = _seenMatch != null && access.subscribedDisplayIds.firstOrNull == _seenMatch;
+    access.matchWindow?.matchWindowChanges.listen((_) => _onMatchChanged());
   }
 
   static final Expando<SessionDisplayViews> _all = Expando('SessionDisplayViews');
@@ -44,6 +52,13 @@ class SessionDisplayViews extends ChangeNotifier {
 
   bool _tiled = false;
   int? _mainId;
+
+  /// The screen that matches the window is what the tab shows, whatever
+  /// [_mainId] is: that is the display the tab goes back to when it ends.
+  bool _matchOnMain = false;
+
+  /// The screen that matched the window the last time it was looked at.
+  int? _seenMatch;
   int _mainViews = 0;
   final Set<int> _windows = {};
   Future<void> _queue = Future.value();
@@ -65,11 +80,17 @@ class SessionDisplayViews extends ChangeNotifier {
   /// ([followMain]).
   Stream<void> get manualSwitches => _manual.stream;
 
+  /// The tab shows the screen that matches its window, by itself: the one case
+  /// in which that screen follows the size of the window.
+  bool get showsMatch => _mainViews > 0 && !tiled && _matchOnMain && _matchedId != null;
+
   /// The tab shows one display by itself and nothing has taken the picture
-  /// over (all displays side by side, a screen that matches the window): it
+  /// over (all displays side by side, the screen that matches the window): it
   /// can be sent to another display.
-  bool get followable =>
-      _mainViews > 0 && !tiled && access.matchWindow?.matchWindowState.display == null;
+  bool get followable => _mainViews > 0 && !tiled && !showsMatch;
+
+  /// The screen of this session that matches its window, while there is one.
+  int? get _matchedId => access.matchWindow?.matchWindowState.display?.id;
 
   /// Displays the tiled picture is made of, and so subscribes.
   List<RemoteDisplay> tileDisplays(List<RemoteDisplay> displays) =>
@@ -78,7 +99,8 @@ class SessionDisplayViews extends ChangeNotifier {
   /// Told by the tab of the session when it is built and when it is gone.
   void attachMain() {
     _mainViews++;
-    _mainId ??= session.activeDisplayId;
+    final shown = session.activeDisplayId;
+    if (shown != _matchedId) _mainId ??= shown;
     _scheduleSync();
   }
 
@@ -89,18 +111,12 @@ class SessionDisplayViews extends ChangeNotifier {
 
   /// The IDs the views want, the one of the main picture first.
   List<int> _wanted() {
-    // While the screen matches the window, the session looks at that screen
-    // alone; what the views want comes back once it ended.
-    if (access.matchWindow?.matchWindowState.display case final matched?) return [matched.id];
     final ids = <int>[];
     if (_mainViews > 0) {
       if (tiled) {
         ids.addAll(tileDisplays(session.currentDisplays).map((d) => d.id));
-      } else {
-        final shown = session.currentDisplays.any((d) => d.id == _mainId)
-            ? _mainId
-            : session.activeDisplayId;
-        if (shown != null) ids.add(shown);
+      } else if (_mainShown() case final shown?) {
+        ids.add(shown);
       }
     }
     final known = session.currentDisplays;
@@ -109,6 +125,39 @@ class SessionDisplayViews extends ChangeNotifier {
       if (!ids.contains(id) && (known.isEmpty || known.any((d) => d.id == id))) ids.add(id);
     }
     return ids;
+  }
+
+  /// The display the tab shows by itself: the screen of the match while it has
+  /// the picture, else the one chosen, else wherever the session is.
+  int? _mainShown() {
+    final displays = session.currentDisplays;
+    final matched = _matchedId;
+    if (_matchOnMain && displays.any((d) => d.id == matched)) return matched;
+    if (displays.any((d) => d.id == _mainId)) return _mainId;
+    return pickCurrentDisplay(displays, session.activeDisplayId)?.id;
+  }
+
+  /// Takes note of the screen that matches the window coming and going. The
+  /// match is looked at where something changed, as the news of it and the news
+  /// of the subscription it comes with arrive in no fixed order. Returns
+  /// whether the screen went.
+  bool _watchMatch() {
+    final now = _matchedId;
+    final before = _seenMatch;
+    _seenMatch = now;
+    if (before == null && now != null) _matchOnMain = true;
+    final ended = before != null && now == null;
+    if (ended) _matchOnMain = false;
+    return ended;
+  }
+
+  bool _isMatchScreen(int id) =>
+      session.currentDisplays.any((d) => d.id == id && d.kind == RemoteDisplayKind.windowMatch);
+
+  void _onMatchChanged() {
+    _watchMatch();
+    notifyListeners();
+    _scheduleSync();
   }
 
   Future<void> _apply() {
@@ -138,11 +187,29 @@ class SessionDisplayViews extends ChangeNotifier {
   /// display, or set back to its main one when it reconnected). The tab follows
   /// where the session went, and the displays of the windows are subscribed
   /// again if they were lost.
-  void _onSubscribed(List<int> ids) {
+  void _onSubscribed(List<int> _) {
     if (_applying) return;
-    if (_mainViews > 0 && !tiled && ids.isNotEmpty) _mainId = ids.first;
+    // What is subscribed now, not what this event said: news of the
+    // subscription and of the match come in a row, each with the state of the
+    // moment it was made.
+    final ids = access.subscribedDisplayIds;
+    // When the screen of the match goes, what is left subscribed is not where
+    // the tab goes: it goes back to the display it was on.
+    final ended = _watchMatch();
+    if (_mainViews > 0 && !tiled && ids.isNotEmpty && !ended) {
+      final first = ids.first;
+      if (_matchedId == null && _isMatchScreen(first)) {
+        // The screen of the match has the picture, and the news that it is up is
+        // still on its way: it settles then.
+        return;
+      }
+      _matchOnMain = first == _matchedId;
+      // A display that has a window is not where the tab goes: it keeps its own.
+      if (!_matchOnMain && !_windows.contains(first)) _mainId = first;
+    }
     final wanted = _wanted();
     if (wanted.isNotEmpty && !listEquals(wanted, ids)) _scheduleSync();
+    notifyListeners();
   }
 
   void _scheduleSync() => scheduleMicrotask(() => unawaited(_apply().catchError((Object _) {})));
@@ -163,7 +230,10 @@ class SessionDisplayViews extends ChangeNotifier {
 
   Future<void> _show(int id) async {
     _tiled = false;
-    _mainId = id;
+    // The screen of the match is chosen like any display; it is not what the
+    // tab goes back to.
+    _matchOnMain = id == _matchedId;
+    if (!_matchOnMain) _mainId = id;
     notifyListeners();
     await _apply();
   }

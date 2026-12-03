@@ -5,7 +5,7 @@
     "zh": "{name}（{width}×{height}）",
     "placeholders": {"name": "String", "width": "int", "height": "int"}
   },
-  "sessionDisplayPrimary": {"en": "primary", "zh": "主屏"},
+  "sessionDisplayPrimary": {"en": "Primary", "zh": "主屏"},
   "sessionToolbarScaleMode": {"en": "Display mode", "zh": "显示方式"},
   "sessionScaleFit": {"en": "Fit to window", "zh": "适应窗口"},
   "sessionScaleOriginal": {"en": "Original size", "zh": "原始大小"},

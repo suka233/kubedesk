@@ -12,6 +12,7 @@ import '../chat/chat_sheet.dart';
 import '../collab/session_collab.dart';
 import '../collab/session_follow.dart';
 import 'clipboard_row.dart';
+import 'display_names.dart';
 import 'peer_platform.dart';
 import 'session_assist.dart';
 import 'session_camera.dart';
@@ -235,11 +236,11 @@ class _OptionsBodyState extends State<_OptionsBody> {
       builder: (context) => _PickList<int>(
         value: widget.live.activeDisplay.value ?? displays.first.id,
         options: [
-          for (final d in displays)
+          for (final (:display, :name) in displayNames(l, displays))
             _PickOption(
-              d.id,
-              l.sessionDisplayItem(d.name, d.width, d.height),
-              d.primary ? l.sessionDisplayPrimary : null,
+              display.id,
+              l.sessionDisplayItem(name, display.width, display.height),
+              display.primary ? l.sessionDisplayPrimary : null,
             ),
         ],
       ),
@@ -332,7 +333,11 @@ class _OptionsBodyState extends State<_OptionsBody> {
                   KdNavRow(
                     icon: Icons.desktop_windows_outlined,
                     title: l.sessionMoreDisplays,
-                    subtitle: l.sessionDisplayItem(active.name, active.width, active.height),
+                    subtitle: l.sessionDisplayItem(
+                      displayNameOf(l, displays, active),
+                      active.width,
+                      active.height,
+                    ),
                     onTap: _pickDisplay,
                   ),
                 KdNavRow(

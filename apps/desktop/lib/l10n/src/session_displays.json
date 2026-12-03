@@ -15,6 +15,40 @@
     "en": "Virtual",
     "zh": "虚拟"
   },
+  "sessionDisplayMatchTag": {
+    "en": "Window match",
+    "zh": "画面匹配"
+  },
+  "sessionDisplayNameMatch": {
+    "en": "Window match display",
+    "zh": "画面匹配屏",
+    "desc": "Name of the screen that takes the size of the window, in the list of displays"
+  },
+  "sessionDisplayNameVirtual": {
+    "en": "Virtual display {number}",
+    "zh": "虚拟显示器 {number}",
+    "desc": "Name of a virtual display this app added, numbered in the order they came",
+    "placeholders": {
+      "number": "int"
+    }
+  },
+  "sessionDisplayNameUnnamed": {
+    "en": "Display {number}",
+    "zh": "显示器 {number}",
+    "desc": "Name of a display that the other computer gave no name, numbered from the left",
+    "placeholders": {
+      "number": "int"
+    }
+  },
+  "sessionDisplayNumbered": {
+    "en": "{name} ({number})",
+    "zh": "{name} ({number})",
+    "desc": "Name of one of several displays that are called the same",
+    "placeholders": {
+      "name": "String",
+      "number": "int"
+    }
+  },
   "sessionDisplayRemoveVirtual": {
     "en": "Remove virtual display",
     "zh": "移除虚拟显示器"
@@ -127,5 +161,9 @@
   "sessionDisplayAddVirtualFailedTitle": {
     "en": "Could not add a virtual display",
     "zh": "无法添加虚拟显示器"
+  },
+  "sessionDisplayAddedVirtual": {
+    "en": "Virtual display added. Pick it in the display menu to see it.",
+    "zh": "已添加虚拟显示器，可在显示器菜单里选择它。"
   }
 }
