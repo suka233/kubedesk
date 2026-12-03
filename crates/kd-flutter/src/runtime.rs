@@ -152,9 +152,15 @@ thread_local! {
     #[cfg(test)]
     static TEST_EVENTS: RefCell<Vec<NativeEvent>> = const { RefCell::new(Vec::new()) };
 }
+#[cfg(any(not(target_os = "macos"), test))]
 struct Executor {
     local: LocalSet,
     runtime: Runtime,
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+struct Executor {
+    stop: oneshot::Sender<()>,
 }
 
 pub(crate) fn initialize() -> bool {
@@ -183,20 +189,53 @@ pub(crate) fn initialize() -> bool {
         else {
             return false;
         };
-        let local = LocalSet::new();
-        start_runtime_watchdog(&local);
         let (sender, receiver) = mpsc::channel(256);
+        let Ok(executor) = start_executor(runtime, receiver) else {
+            return false;
+        };
         *COMMANDS
             .get_or_init(|| Mutex::new(None))
             .lock()
             .expect("command registry poisoned") = Some(sender);
-        local.spawn_local(Root::default().run(receiver, kd_overlay::interfaces));
-        *owner.borrow_mut() = Some(Executor { local, runtime });
+        *owner.borrow_mut() = Some(executor);
         true
     })
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
+fn start_executor(
+    runtime: Runtime,
+    receiver: mpsc::Receiver<Command>,
+) -> std::io::Result<Executor> {
+    let local = LocalSet::new();
+    start_runtime_watchdog(&local);
+    local.spawn_local(Root::default().run(receiver, kd_overlay::interfaces));
+    Ok(Executor { local, runtime })
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn start_executor(
+    runtime: Runtime,
+    receiver: mpsc::Receiver<Command>,
+) -> std::io::Result<Executor> {
+    // Keep the AppKit event loop responsive to desktop recovery if a session stalls.
+    let (stop, stopped) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("native-sessions".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let local = LocalSet::new();
+            start_runtime_watchdog(&local);
+            local.spawn_local(Root::default().run(receiver, kd_overlay::interfaces));
+            let _ = local.block_on(&runtime, stopped);
+            drop(local);
+            runtime.shutdown_background();
+        })?;
+    Ok(Executor { stop })
+}
+
 pub(crate) fn poll() {
+    #[cfg(any(not(target_os = "macos"), test))]
     EXECUTOR.with(|owner| {
         if let Some(executor) = owner.borrow().as_ref() {
             executor
@@ -212,9 +251,15 @@ pub(crate) fn shutdown() {
         .lock()
         .expect("command registry poisoned") = None;
     EXECUTOR.with(|owner| {
+        #[cfg(any(not(target_os = "macos"), test))]
         if let Some(Executor { local, runtime }) = owner.borrow_mut().take() {
             drop(local);
             runtime.shutdown_background();
+        }
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(Executor { stop }) = owner.borrow_mut().take() {
+            // A stalled session must not block the platform thread during shutdown.
+            let _ = stop.send(());
         }
     });
 }
@@ -3836,7 +3881,7 @@ async fn register_viewer(
             return Err(error);
         }
     };
-    let texture_id = match texture::register() {
+    let texture_id = match texture::register().await {
         Ok(id) => id,
         Err(error) => {
             let _ = session.close().await;

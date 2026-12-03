@@ -31,10 +31,10 @@ cc = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.3", optional = true }
-objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString", "NSValue", "NSGeometry", "NSObject", "NSEnumerator"] }
-objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSCursor", "NSGraphics", "NSImage", "NSImageRep", "NSGraphicsContext", "NSScreen", "NSWorkspace", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSString", "NSUserDefaults", "NSValue", "NSGeometry", "NSLocale", "NSNotification", "NSObject", "NSEnumerator"] }
+objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSAccessibilityProtocols", "NSAppearance", "NSApplication", "NSAttributedString", "NSButton", "NSColor", "NSControl", "NSCursor", "NSEvent", "NSFont", "NSGraphics", "NSImage", "NSImageRep", "NSGraphicsContext", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSWorkspace", "objc2-core-graphics"] }
 objc2-core-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CFArray", "CFDictionary", "CFString", "CFUUID", "CFNumber", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CGDirectDisplay", "CGDisplayConfiguration", "CGDisplayStream", "CGEvent", "CGEventTypes", "CGImage", "CGColorSpace", "CGBitmapContext", "CGContext", "CGGeometry", "CGRemoteOperation", "CGWindow", "CGError", "libc"] }
+objc2-core-graphics = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CGDirectDisplay", "CGDisplayConfiguration", "CGDisplayStream", "CGEvent", "CGEventTypes", "CGImage", "CGColorSpace", "CGBitmapContext", "CGContext", "CGGeometry", "CGPath", "CGRemoteOperation", "CGWindow", "CGError", "libc"] }
 objc2-core-media = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CMSampleBuffer", "CMTime", "objc2-core-video"] }
 objc2-core-video = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-screen-capture-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "SCShareableContent", "SCStream", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }

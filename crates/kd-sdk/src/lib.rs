@@ -1127,9 +1127,9 @@ impl Builder {
 }
 
 /// Runs an application on a main-thread LocalSet, with network workers in Tokio.
-/// Native hosting must call this from the process main thread. On macOS this
-/// also pumps CFRunLoop for platform callbacks. UI applications may supply their
-/// own main-thread LocalSet and event loop instead.
+/// On macOS, the process main thread must service platform callbacks. This
+/// function pumps CFRunLoop when used on that thread. Hosts with an AppKit event
+/// loop on the main thread may run their LocalSet separately.
 pub fn run<F: Future>(future: F) -> Result<F::Output> {
     // Avoid moving a user future through the nested LocalSet and runtime adapters.
     let future = Box::pin(future);

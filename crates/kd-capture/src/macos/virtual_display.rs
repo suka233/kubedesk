@@ -444,7 +444,7 @@ pub struct VirtualDisplay {
     requested: Mode,
     limit: (u32, u32),
     commands: mpsc::Sender<Command>,
-    removed: mpsc::Receiver<()>,
+    removed: Option<mpsc::Receiver<()>>,
     removal_timeout: Duration,
 }
 
@@ -519,7 +519,7 @@ impl VirtualDisplay {
             requested: mode,
             limit,
             commands,
-            removed,
+            removed: Some(removed),
             removal_timeout: match kind {
                 Kind::Workspace => Duration::from_millis(500),
                 Kind::Remote | Kind::Matched => READY_TIMEOUT + Duration::from_millis(100),
@@ -606,12 +606,39 @@ impl VirtualDisplay {
         let positions = before.primary_positions(&current, self.id, source, replacing)?;
         configure_layout(&positions)
     }
+
+    /// Releases the display and waits for Quartz to remove it from the desktop.
+    pub fn release_and_wait(mut self, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        self.request_release(timeout)?;
+        while active_display_ids()?.contains(&self.id) {
+            if Instant::now() >= deadline {
+                return Err(CaptureError::Timeout("releasing the matched display"));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    fn request_release(&mut self, timeout: Duration) -> Result<()> {
+        if let Some(removed) = self.removed.take() {
+            let _ = self.commands.send(Command::Release);
+            removed.recv_timeout(timeout).map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => {
+                    CaptureError::Timeout("releasing a virtual display")
+                }
+                mpsc::RecvTimeoutError::Disconnected => {
+                    CaptureError::Platform("virtual display worker stopped".into())
+                }
+            })?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for VirtualDisplay {
     fn drop(&mut self) {
-        let _ = self.commands.send(Command::Release);
-        let _ = self.removed.recv_timeout(self.removal_timeout);
+        let _ = self.request_release(self.removal_timeout);
     }
 }
 
@@ -1068,7 +1095,7 @@ mod tests {
             requested: original,
             limit: original.creation_limit(limit),
             commands,
-            removed,
+            removed: Some(removed),
             removal_timeout: Duration::ZERO,
         };
 

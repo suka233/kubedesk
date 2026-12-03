@@ -85,7 +85,7 @@ pub(crate) fn present(id: String, camera: CameraHandle) -> tokio::task::AbortHan
                     }
                     let submitted = if let Ok(Ok(pixels)) = pixels {
                         if texture.is_none() {
-                            texture = texture::register().ok().map(Texture);
+                            texture = texture::register().await.ok().map(Texture);
                         }
                         texture.as_ref().filter(|texture| texture::submit(texture.0, &pixels, width, height))
                     } else { None };

@@ -30,6 +30,7 @@ use std::{
 
 pub(super) mod annotation_filter;
 mod match_capture;
+pub(super) mod match_recovery;
 pub(super) mod virtual_display;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -212,23 +213,31 @@ fn screen_names(generation: u64) -> Option<Arc<ScreenNames>> {
     let mut state = DISPLAY_NAMES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !state.queued {
-        // A native host can enumerate from a worker. Use the fallback until AppKit replies.
-        state.queued = true;
-        DispatchQueue::main().exec_async(move || {
-            let names = MainThreadMarker::new().map(read_screen_names);
-            let mut state = DISPLAY_NAMES
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.snapshot = names.map(|names| (generation, names));
-            state.queued = false;
-        });
-    }
-    state
+    let cached = state
         .snapshot
         .as_ref()
         .filter(|(seen, _)| *seen == generation)
-        .map(|(_, names)| names.clone())
+        .map(|(_, names)| names.clone());
+    if state.queued || cached.is_some() {
+        return cached;
+    }
+    state.queued = true;
+    drop(state);
+    // Populate the initial inventory with AppKit names when its thread is available.
+    let (done, snapshot) = mpsc::sync_channel(1);
+    match_recovery::dispatch_macos_main(move || {
+        let names = MainThreadMarker::new().map(read_screen_names);
+        let mut state = DISPLAY_NAMES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.snapshot = names.clone().map(|names| (generation, names));
+        state.queued = false;
+        let _ = done.send(names);
+    });
+    snapshot
+        .recv_timeout(Duration::from_millis(250))
+        .ok()
+        .flatten()
 }
 
 fn with_display_inventory<T>(
@@ -265,22 +274,38 @@ fn with_display_inventory<T>(
 
 fn display_notifications_registered() -> bool {
     static REGISTERED: OnceLock<bool> = OnceLock::new();
-    *REGISTERED.get_or_init(|| {
-        // SAFETY: The callback and its atomic state live for the process and need no context.
-        let error = unsafe {
-            CGDisplayRegisterReconfigurationCallback(
-                Some(display_reconfigured),
-                std::ptr::null_mut(),
-            )
-        };
-        if error != CGError::Success {
-            tracing::warn!(?error, "could not register display change notifications");
-            return false;
-        }
-        // Discard snapshots taken before notifications were available.
-        DISPLAY_GENERATION.fetch_add(1, Ordering::Relaxed);
-        true
-    })
+    if let Some(&registered) = REGISTERED.get() {
+        return registered;
+    }
+    let register = || {
+        *REGISTERED.get_or_init(|| {
+            // SAFETY: The callback and its atomic state live for the process and need no context.
+            let error = unsafe {
+                CGDisplayRegisterReconfigurationCallback(
+                    Some(display_reconfigured),
+                    std::ptr::null_mut(),
+                )
+            };
+            if error != CGError::Success {
+                tracing::warn!(?error, "could not register display change notifications");
+                return false;
+            }
+            // Discard snapshots taken before notifications were available.
+            DISPLAY_GENERATION.fetch_add(1, Ordering::Relaxed);
+            true
+        })
+    };
+    if MainThreadMarker::new().is_some() {
+        return register();
+    }
+    // The AppKit run loop receives display changes even while the host worker is busy.
+    let (done, registered) = mpsc::sync_channel(1);
+    match_recovery::dispatch_macos_main(move || {
+        let _ = done.send(register());
+    });
+    registered
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap_or(false)
 }
 
 extern "C-unwind" fn display_reconfigured(
@@ -1056,9 +1081,22 @@ pub(super) struct MacCursorSource;
 
 impl CursorSource for MacCursorSource {
     fn poll(&mut self) -> Result<CursorState> {
-        let _main = MainThreadMarker::new().ok_or_else(|| {
-            CaptureError::Platform("cursor polling requires the main thread".into())
-        })?;
+        if let Some(main) = MainThreadMarker::new() {
+            return Self::poll_on_main(main);
+        }
+        let (done, state) = mpsc::sync_channel(1);
+        match_recovery::dispatch_macos_main(move || {
+            let main = MainThreadMarker::new().expect("AppKit queue");
+            let _ = done.send(Self::poll_on_main(main));
+        });
+        state
+            .recv_timeout(CALLBACK_TIMEOUT)
+            .map_err(|_| CaptureError::Timeout("reading the macOS cursor"))?
+    }
+}
+
+impl MacCursorSource {
+    fn poll_on_main(_main: MainThreadMarker) -> Result<CursorState> {
         // This public API remains the only system-wide cursor bitmap source in AppKit.
         #[allow(deprecated)]
         let cursor = NSCursor::currentSystemCursor()

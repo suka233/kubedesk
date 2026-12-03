@@ -46,6 +46,10 @@ pub trait MatchWindowLease: Send {
     fn resize(&mut self, size: MatchWindowSize) -> Outcome<()>;
     /// Restores the desktop and releases the display. Drop must also restore on cancellation.
     fn restore(&mut self) -> Outcome<()>;
+    /// Signals that platform controls restored the desktop independently of this session.
+    fn restoration(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
 }
 
 /// Platform operations and local panel updates for window matching.
@@ -75,6 +79,10 @@ pub(super) struct OwnedMatchWindow {
 impl OwnedMatchWindow {
     pub(super) fn display_info(&self) -> Outcome<DisplayInfo> {
         self.lease.display()
+    }
+
+    pub(super) fn restoration(&self) -> Option<watch::Receiver<bool>> {
+        self.lease.restoration()
     }
 
     fn restore(mut self) -> Status {
@@ -536,7 +544,17 @@ impl HostSession {
             }
             MatchWindowEffect::Update(state, resized, takeover) => {
                 let old_id = state.display.display_id;
+                let restored = state
+                    .restoration()
+                    .is_some_and(|restored| *restored.borrow());
                 self.matched_display = Some(state);
+                if restored {
+                    self.begin_match_restore(
+                        request_id,
+                        RestoreReply::failed(Status::NotFound, old_id),
+                    );
+                    return Ok(());
+                }
                 let available = cancelled.unwrap_or_else(|| {
                     if self.collaboration().peer().shared_action().is_err() {
                         if takeover.is_some() {

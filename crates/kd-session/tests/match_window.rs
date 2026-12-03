@@ -30,7 +30,7 @@ use kd_session::{
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
 use support::{Action, HostUi, ViewerUi, pair, policy, resources, wait_for};
 use tokio::{
-    sync::oneshot,
+    sync::{oneshot, watch},
     task::{JoinHandle, LocalSet},
 };
 
@@ -66,12 +66,22 @@ struct Desktop {
     fail_capture: bool,
     start_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     restore_gate: Option<(oneshot::Sender<()>, blocking::Receiver<()>)>,
+    platform_restore: Option<watch::Sender<bool>>,
     next_id: u32,
     steps: Vec<Step>,
     panel: Vec<Option<MatchedDisplay>>,
 }
 
 type State = Arc<Mutex<Desktop>>;
+
+impl Desktop {
+    fn restore(&mut self) {
+        if self.active.take().is_some() {
+            self.steps
+                .extend([Step::RestoreLayout, Step::RestoreWindows, Step::Destroy]);
+        }
+    }
+}
 
 struct Lease {
     state: State,
@@ -129,14 +139,17 @@ impl MatchWindowLease for Lease {
             let _ = entered.send(());
             wait.recv_timeout(TIMEOUT).map_err(|_| Status::MoveFailed)?;
         }
-        let mut state = self.state.lock().unwrap();
-        if state.active.is_some() {
-            state
-                .steps
-                .extend([Step::RestoreLayout, Step::RestoreWindows, Step::Destroy]);
-            state.active = None;
-        }
+        self.state.lock().unwrap().restore();
         Ok(())
+    }
+
+    fn restoration(&self) -> Option<watch::Receiver<bool>> {
+        self.state
+            .lock()
+            .unwrap()
+            .platform_restore
+            .as_ref()
+            .map(watch::Sender::subscribe)
     }
 }
 
@@ -1445,6 +1458,52 @@ async fn panel_settings_and_revoked_permissions_restore_the_match() {
             .chunks_exact(6)
             .all(|steps| steps[3..] == [Step::RestoreLayout, Step::RestoreWindows, Step::Destroy])
     );
+}
+
+#[tokio::test]
+async fn native_restoration_notifies_the_viewer_and_refreshes_capture() {
+    let state = Arc::new(Mutex::new(Desktop {
+        platform_restore: Some(watch::channel(false).0),
+        ..Default::default()
+    }));
+    let (host, _, viewer, handle) = connect(state.clone(), "one", (true, true), true).await;
+    let exercise = async {
+        let previous = subscribe(&handle).await;
+        let matched = handle.start_match_window(SIZE).await.unwrap();
+        let mut changes = handle.match_window_changes();
+        assert!(changes.borrow().display.is_some());
+        {
+            let mut desktop = state.lock().unwrap();
+            desktop.restore();
+            desktop
+                .platform_restore
+                .as_ref()
+                .unwrap()
+                .send_replace(true);
+        }
+        let ended = *changes
+            .wait_for(|change| change.display.is_none())
+            .await
+            .unwrap();
+        assert_eq!(ended.failure, None);
+        assert!(!handle.subscribed_displays().contains(&matched.id));
+        assert!(handle.subscribed_displays().contains(&previous[1]));
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    host.unwrap();
+    viewer.unwrap();
+    let state = state.lock().unwrap();
+    assert_eq!(
+        &state.steps[3..],
+        [Step::RestoreLayout, Step::RestoreWindows, Step::Destroy]
+    );
+    assert_eq!(state.panel.len(), 2);
+    assert_eq!(state.panel[1], None);
 }
 
 #[tokio::test]

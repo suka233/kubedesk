@@ -255,6 +255,9 @@ pub use macos::virtual_display::{DisplayArrangement, VirtualDisplay};
 #[cfg(all(target_os = "macos", feature = "native"))]
 pub use macos::annotation_filter::{AnnotationWindow, reserve_annotation_window};
 
+#[cfg(all(target_os = "macos", feature = "native"))]
+pub use macos::match_recovery::{MatchRecoveryControls, run_macos_accessory};
+
 /// Tests availability of the macOS workspace display runtime.
 #[cfg(all(feature = "native", target_os = "macos"))]
 pub fn macos_virtual_display_supported() -> bool {

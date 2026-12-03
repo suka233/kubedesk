@@ -468,6 +468,15 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    let command = match command {
+        Command::Serve(serve) if !serve.pattern => {
+            return kd_sdk::unstable_internal::internal::kd_capture::run_macos_accessory(
+                move || kd_sdk::run(serve_host(config, serve))?,
+            )?;
+        }
+        command => command,
+    };
     kd_sdk::run(async move {
         match command {
             Command::Info { server } => {

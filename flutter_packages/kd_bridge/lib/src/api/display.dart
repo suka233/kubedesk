@@ -128,6 +128,9 @@ extension KubeDeskHostVirtualDisplays on KubeDeskClient {
   };
 }
 
+/// Global shortcut shown to the person at the Mac while window matching is active.
+const macosMatchWindowRestoreShortcut = '⌃⌥⌘R';
+
 /// Ends window matching from the local host panel.
 abstract interface class HostMatchWindowAccess {
   Future<void> endHostMatchWindow(String sessionId);

@@ -1431,6 +1431,10 @@ impl HostSession {
                     let status = status.borrow();
                     status.generation == video_generation && status.connected
                 });
+            let restoration = self
+                .matched_display
+                .as_ref()
+                .and_then(OwnedMatchWindow::restoration);
             tokio::select! {
                 current = input_method.changed() => {
                     sender.send(message(Payload::InputSourceStatus(wire::InputSourceStatus { current }))).await?;
@@ -1478,6 +1482,15 @@ impl HostSession {
                 }
                 (request_id, cancelled, effect) = Self::next_match_window(&mut self.match_window_operation), if matching => {
                     self.finish_match_window(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
+                }
+                _ = async move {
+                    if let Some(mut restoration) = restoration {
+                        let _ = restoration.wait_for(|&done| done).await;
+                    } else {
+                        std::future::pending().await
+                    }
+                }, if !matching => {
+                    self.end_match_window(wire::VirtualDisplayStatus::Success);
                 }
                 _ = match_slot.changed(), if match_negotiated => {
                     if desktop_ready && !desktop_paused && !agent_session && has_display_access(&grants)

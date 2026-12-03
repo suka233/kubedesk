@@ -45,6 +45,14 @@ pub(super) struct MatchWindowOwner {
 /// Backends must retain it until their native lease has been cleaned up, even on cancellation.
 pub struct MatchWindowReservation {
     slot: MatchWindowSlot,
+    restored: Arc<OnceLock<Status>>,
+}
+
+impl MatchWindowReservation {
+    /// Records the native restoration outcome before releasing the reservation.
+    pub fn mark_restored(&self, status: Status) {
+        let _ = self.restored.set(status);
+    }
 }
 
 impl Drop for MatchWindowReservation {
@@ -153,7 +161,11 @@ impl MatchWindowSlot {
         }) {
             return Err(Status::Occupied);
         }
-        Ok((MatchWindowReservation { slot: self.clone() }, owner))
+        let reservation = MatchWindowReservation {
+            slot: self.clone(),
+            restored: owner.restored.clone(),
+        };
+        Ok((reservation, owner))
     }
 
     pub(super) fn begin_takeover(

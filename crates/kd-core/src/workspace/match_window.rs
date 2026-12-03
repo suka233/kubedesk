@@ -6,7 +6,9 @@ use std::{
 
 use async_trait::async_trait;
 use kd_a11y::{Error as AccessibilityError, PermissionStatus, WindowId, WindowInfo};
-use kd_capture::{CaptureError, DisplayArrangement, DisplayInfo, VirtualDisplay};
+use kd_capture::{
+    CaptureError, DisplayArrangement, DisplayInfo, MatchRecoveryControls, VirtualDisplay,
+};
 use kd_proto::v1::VirtualDisplayStatus as MatchStatus;
 use kd_session::runtime::{
     MatchWindowBackend, MatchWindowLease, MatchWindowReservation, MatchWindowSize, MatchedDisplay,
@@ -16,8 +18,12 @@ use tokio::sync::watch;
 use super::*;
 use crate::HostSecuritySettings;
 
+mod recovery;
+use recovery::Recovery;
+
 type Outcome<T> = Result<T, MatchStatus>;
 
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
 static OCCUPIED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct Backend {
@@ -126,16 +132,27 @@ impl MatchWindowBackend for Backend {
                 let directory = crate::default_data_dir(false).map_err(lock_error)?;
                 std::fs::create_dir_all(&directory).map_err(lock_error)?;
                 let desktop_lock = lock_desktop(&directory.join("match-window.lock"))?;
-                Lease::start(
+                let (desktop, source_area, skipped) = DesktopMatch::prepare(
                     reservation,
                     slot,
                     desktop_lock,
                     registry,
                     session,
                     &source,
-                    size,
-                )
-                .map(|lease| Box::new(lease) as Box<dyn MatchWindowLease>)
+                )?;
+                let original_primary = desktop.arrangement.displays()[0].0;
+                let lease = Lease(Recovery::start(
+                    desktop,
+                    original_primary,
+                    MatchRecoveryControls::show,
+                    DesktopMatch::finish,
+                    RESTORE_TIMEOUT,
+                    Arc::new(exit_for_recovery),
+                ));
+                lease
+                    .0
+                    .with_desktop(|desktop| desktop.activate(size, source_area, skipped))?;
+                Ok(Box::new(lease) as Box<dyn MatchWindowLease>)
             })
         })
         .await
@@ -150,11 +167,11 @@ impl MatchWindowBackend for Backend {
     }
 }
 
-struct Lease {
+struct DesktopMatch {
     // Released after all desktop restoration, including when an in-flight request is dropped.
     _desktop_lock: File,
     _slot: Slot,
-    _reservation: MatchWindowReservation,
+    reservation: MatchWindowReservation,
     windows: SavedWindows,
     arrangement: DisplayArrangement,
     source_display: u32,
@@ -163,16 +180,15 @@ struct Lease {
     replacement: Option<VirtualDisplay>,
 }
 
-impl Lease {
-    fn start(
+impl DesktopMatch {
+    fn prepare(
         reservation: MatchWindowReservation,
         slot: Slot,
         desktop_lock: File,
         registry: Arc<Registry>,
         session: String,
         source: &str,
-        size: MatchWindowSize,
-    ) -> Outcome<Self> {
+    ) -> Outcome<(Self, LogicalRect, usize)> {
         let arrangement = DisplayArrangement::capture().map_err(display_error)?;
         let (id, bounds) = arrangement
             .physical_display(source)
@@ -181,7 +197,7 @@ impl Lease {
         let mut lease = Self {
             _desktop_lock: desktop_lock,
             _slot: slot,
-            _reservation: reservation,
+            reservation,
             windows: SavedWindows {
                 registry,
                 session,
@@ -222,21 +238,30 @@ impl Lease {
         if !accessibility_granted() {
             return Err(MatchStatus::AccessibilityDenied);
         }
-        lease.layout_changed = true;
-        lease.display = Some(new_display(size)?);
-        let display = lease.display.as_ref().expect("display created");
+        Ok((lease, area, save_skipped))
+    }
+
+    fn activate(
+        &mut self,
+        size: MatchWindowSize,
+        area: LogicalRect,
+        save_skipped: usize,
+    ) -> Outcome<()> {
+        self.layout_changed = true;
+        self.display = Some(new_display(size)?);
+        let display = self.display.as_ref().expect("display created");
         display
-            .make_primary(&lease.arrangement, lease.source_display, None)
+            .make_primary(&self.arrangement, self.source_display, None)
             .map_err(display_error)?;
         let target = as_logical(display.bounds().map_err(display_error)?);
-        let (moved, move_skipped) = lease.windows.move_to_display(area, target, move_native)?;
+        let (moved, move_skipped) = self.windows.move_to_display(area, target, move_native)?;
         tracing::info!(
-            source_display = id,
+            source_display = self.source_display,
             windows_moved = moved,
             windows_skipped = save_skipped + move_skipped,
             "matched display became primary"
         );
-        Ok(lease)
+        Ok(())
     }
 
     fn change_size(&mut self, size: MatchWindowSize) -> Outcome<()> {
@@ -305,7 +330,7 @@ impl Lease {
         Ok(())
     }
 
-    fn restore_desktop(&mut self) -> Outcome<()> {
+    fn restore_desktop(&mut self, confirm_removal: bool) -> Outcome<()> {
         let temporary: Vec<_> = self
             .display
             .iter()
@@ -327,34 +352,62 @@ impl Lease {
                         Ok(())
                     }
                 });
-        self.replacement.take();
-        self.display.take();
+        let mut displays_removed = true;
+        for display in self
+            .replacement
+            .take()
+            .into_iter()
+            .chain(self.display.take())
+        {
+            if confirm_removal {
+                displays_removed &= display
+                    .release_and_wait(RESTORE_TIMEOUT)
+                    .map_err(display_error)
+                    .is_ok();
+            }
+        }
         self.layout_changed = false;
         windows_restored?;
-        if layout_restored {
+        if layout_restored && displays_removed {
             Ok(())
         } else {
             Err(MatchStatus::MoveFailed)
         }
     }
+
+    fn finish(mut self) -> Outcome<()> {
+        let result = kd_capture::with_platform_context(|| self.restore_desktop(true));
+        self.reservation
+            .mark_restored(result.err().unwrap_or(MatchStatus::Success));
+        result
+    }
 }
+
+struct Lease(Arc<Recovery<DesktopMatch, MatchRecoveryControls>>);
 
 impl MatchWindowLease for Lease {
     fn display(&self) -> Outcome<DisplayInfo> {
-        let display = self.display.as_ref().ok_or(MatchStatus::NotFound)?;
-        let info = display.info().map_err(display_error)?;
-        if !info.is_primary {
-            return Err(MatchStatus::CreationFailed);
-        }
-        Ok(info)
+        self.0.with_desktop(|desktop| {
+            let display = desktop.display.as_ref().ok_or(MatchStatus::NotFound)?;
+            let info = display.info().map_err(display_error)?;
+            if !info.is_primary {
+                return Err(MatchStatus::CreationFailed);
+            }
+            Ok(info)
+        })
     }
 
     fn resize(&mut self, size: MatchWindowSize) -> Outcome<()> {
-        kd_capture::with_platform_context(|| self.change_size(size))
+        self.0
+            .with_desktop(|desktop| kd_capture::with_platform_context(|| desktop.change_size(size)))
     }
 
     fn restore(&mut self) -> Outcome<()> {
-        kd_capture::with_platform_context(|| self.restore_desktop())
+        self.0.restore()
+    }
+
+    fn restoration(&self) -> Option<watch::Receiver<bool>> {
+        Some(self.0.subscribe())
     }
 }
 
@@ -362,6 +415,23 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let _ = self.restore();
     }
+}
+
+impl Drop for DesktopMatch {
+    fn drop(&mut self) {
+        if self.layout_changed || !self.windows.records.is_empty() {
+            let _ = self.restore_desktop(false);
+        }
+    }
+}
+
+fn exit_for_recovery() {
+    unsafe extern "C" {
+        fn _exit(status: i32) -> !;
+    }
+    // SAFETY: Placements were synced before moving windows. Bypass process cleanup
+    // because an exit handler could wait for the stalled desktop operation.
+    unsafe { _exit(1) }
 }
 
 struct SavedWindows {
@@ -619,7 +689,7 @@ fn journal_error(error: journal::Error) -> MatchStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::{cell::Cell, sync::mpsc, thread};
 
     const SOURCE: LogicalRect = LogicalRect {
         x: 0.0,
@@ -683,6 +753,283 @@ mod tests {
             session: "match".into(),
             records: Vec::new(),
         }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Step {
+        RegisterShortcut,
+        ShowPanel(u32),
+        RestoreLayout,
+        RestoreWindows,
+        DestroyDisplay,
+        UnlockDesktop,
+        UnregisterShortcut,
+        HidePanel,
+    }
+
+    type Action = Arc<dyn Fn() + Send + Sync>;
+    type Steps = Arc<Mutex<Vec<Step>>>;
+
+    struct FakeDesktop {
+        steps: Steps,
+        gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+        windows: SavedWindows,
+    }
+
+    impl FakeDesktop {
+        fn finish(mut self) -> Outcome<()> {
+            self.steps.lock().unwrap().push(Step::RestoreLayout);
+            if let Some((entered, resume)) = self.gate.take() {
+                entered.send(()).unwrap();
+                resume
+                    .recv_timeout(RESTORE_TIMEOUT)
+                    .map_err(|_| MatchStatus::MoveFailed)?;
+            }
+            self.windows.restore_windows(true, |_, _| {
+                self.steps.lock().unwrap().push(Step::RestoreWindows);
+                Ok(())
+            })?;
+            self.steps
+                .lock()
+                .unwrap()
+                .extend([Step::DestroyDisplay, Step::UnlockDesktop]);
+            Ok(())
+        }
+    }
+
+    struct FakeControls(Steps);
+
+    impl Drop for FakeControls {
+        fn drop(&mut self) {
+            self.0
+                .lock()
+                .unwrap()
+                .extend([Step::UnregisterShortcut, Step::HidePanel]);
+        }
+    }
+
+    fn install_controls(
+        windows: SavedWindows,
+        gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+        timeout: Duration,
+        exit: Action,
+    ) -> (Arc<Recovery<FakeDesktop, FakeControls>>, [Action; 2], Steps) {
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let desktop = FakeDesktop {
+            steps: steps.clone(),
+            gate,
+            windows,
+        };
+        let mut callbacks = None;
+        let recovery = Recovery::start(
+            desktop,
+            ORIGIN.id,
+            |primary, action| {
+                steps
+                    .lock()
+                    .unwrap()
+                    .extend([Step::RegisterShortcut, Step::ShowPanel(primary)]);
+                callbacks = Some([action.clone(), action]);
+                FakeControls(steps.clone())
+            },
+            FakeDesktop::finish,
+            timeout,
+            exit,
+        );
+        (recovery, callbacks.unwrap(), steps)
+    }
+
+    fn prepare_window(path: &Path) -> SavedWindows {
+        let mut windows = saved_windows(path);
+        windows
+            .save_windows(ORIGIN, listed_windows(1), |item| {
+                Ok(Some((window(item.id.0), PLACEMENT)))
+            })
+            .unwrap();
+        windows
+    }
+
+    const RESTORED: [Step; 8] = [
+        Step::RegisterShortcut,
+        Step::ShowPanel(ORIGIN.id),
+        Step::RestoreLayout,
+        Step::RestoreWindows,
+        Step::DestroyDisplay,
+        Step::UnlockDesktop,
+        Step::UnregisterShortcut,
+        Step::HidePanel,
+    ];
+
+    #[test]
+    fn restoration_during_installation_withdraws_the_new_controls() {
+        let directory = tempfile::tempdir().unwrap();
+        let steps = Steps::default();
+        let desktop = FakeDesktop {
+            steps: steps.clone(),
+            gate: None,
+            windows: prepare_window(directory.path()),
+        };
+        let recovery = Recovery::start(
+            desktop,
+            ORIGIN.id,
+            |primary, recover| {
+                steps
+                    .lock()
+                    .unwrap()
+                    .extend([Step::RegisterShortcut, Step::ShowPanel(primary)]);
+                recover();
+                FakeControls(steps.clone())
+            },
+            FakeDesktop::finish,
+            RESTORE_TIMEOUT,
+            Arc::new(|| panic!("unexpected timeout")),
+        );
+        assert!(*recovery.subscribe().borrow());
+        assert_eq!(*steps.lock().unwrap(), RESTORED);
+    }
+
+    #[test]
+    fn both_local_controls_restore_while_the_session_executor_is_blocked() {
+        let (entered, blocked) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let session = thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    entered.send(()).unwrap();
+                    wait.recv().unwrap();
+                });
+        });
+        blocked.recv().unwrap();
+        for activate in [0, 1] {
+            let directory = tempfile::tempdir().unwrap();
+            let (recovery, controls, steps) = install_controls(
+                prepare_window(directory.path()),
+                None,
+                RESTORE_TIMEOUT,
+                Arc::new(|| panic!("unexpected timeout")),
+            );
+            let completed = recovery.subscribe();
+            assert_eq!(*steps.lock().unwrap(), RESTORED[..2]);
+            assert!(!*completed.borrow());
+            controls[activate]();
+            assert!(*completed.borrow());
+            controls[0]();
+            controls[1]();
+            assert_eq!(recovery.restore(), Ok(()));
+            assert_eq!(*steps.lock().unwrap(), RESTORED);
+        }
+        resume.send(()).unwrap();
+        session.join().unwrap();
+    }
+
+    #[test]
+    fn local_and_remote_restoration_share_the_result_in_either_order() {
+        for local_first in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let (entered, moving) = mpsc::channel();
+            let (resume, wait) = mpsc::channel();
+            let (recovery, [button, key], steps) = install_controls(
+                prepare_window(directory.path()),
+                Some((entered, wait)),
+                RESTORE_TIMEOUT,
+                Arc::new(|| panic!("unexpected timeout")),
+            );
+            let first = {
+                let recovery = recovery.clone();
+                let button = button.clone();
+                thread::spawn(move || {
+                    if local_first {
+                        button();
+                    } else {
+                        recovery.restore().unwrap();
+                    }
+                })
+            };
+            moving.recv().unwrap();
+            let second = {
+                let recovery = recovery.clone();
+                thread::spawn(move || recovery.restore())
+            };
+            button();
+            key();
+            assert_eq!(*steps.lock().unwrap(), RESTORED[..3]);
+            resume.send(()).unwrap();
+            first.join().unwrap();
+            assert_eq!(second.join().unwrap(), Ok(()));
+            assert_eq!(*steps.lock().unwrap(), RESTORED);
+        }
+    }
+
+    #[test]
+    fn watchdog_can_exit_while_restoration_is_blocked_and_the_journal_is_readable() {
+        let directory = tempfile::tempdir().unwrap();
+        let windows = prepare_window(directory.path());
+        let journal = journal::Journal::new(directory.path().into());
+        let (entered, moving) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let (exit, exiting) = mpsc::channel();
+        let (recovery, [button, _], steps) = install_controls(
+            windows,
+            Some((entered, wait)),
+            Duration::from_millis(100),
+            Arc::new(move || {
+                exit.send(
+                    journal
+                        .load(window(1))
+                        .unwrap()
+                        .unwrap()
+                        .placement
+                        .unwrap()
+                        .bounds,
+                )
+                .unwrap();
+            }),
+        );
+        let clicked = thread::spawn(move || button());
+        moving.recv().unwrap();
+        assert_eq!(
+            exiting.recv_timeout(Duration::from_secs(2)).unwrap(),
+            PLACEMENT.bounds
+        );
+        assert!(!*recovery.subscribe().borrow());
+        assert_eq!(*steps.lock().unwrap(), RESTORED[..3]);
+        resume.send(()).unwrap();
+        clicked.join().unwrap();
+        assert_eq!(*steps.lock().unwrap(), RESTORED);
+    }
+
+    #[test]
+    fn watchdog_covers_waiting_for_an_in_flight_display_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let (exit, exiting) = mpsc::channel();
+        let (recovery, [_, key], steps) = install_controls(
+            prepare_window(directory.path()),
+            None,
+            Duration::from_millis(100),
+            Arc::new(move || exit.send(()).unwrap()),
+        );
+        let (entered, changing) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let resize = {
+            let recovery = recovery.clone();
+            thread::spawn(move || {
+                recovery.with_desktop(|_| {
+                    entered.send(()).unwrap();
+                    wait.recv_timeout(RESTORE_TIMEOUT)
+                        .map_err(|_| MatchStatus::MoveFailed)
+                })
+            })
+        };
+        changing.recv().unwrap();
+        let pressed = thread::spawn(move || key());
+        exiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(*steps.lock().unwrap(), RESTORED[..2]);
+        resume.send(()).unwrap();
+        assert_eq!(resize.join().unwrap(), Ok(()));
+        pressed.join().unwrap();
+        assert_eq!(*steps.lock().unwrap(), RESTORED);
     }
 
     #[test]

@@ -16,6 +16,22 @@ pub struct TextureCallbacks {
 
 static CALLBACKS: OnceLock<Mutex<Option<TextureCallbacks>>> = OnceLock::new();
 
+#[cfg(all(target_os = "macos", not(test)))]
+type PlatformCall = Box<dyn FnOnce() + Send>;
+
+#[cfg(all(target_os = "macos", not(test)))]
+static PLATFORM_CALLS: Mutex<Option<Vec<PlatformCall>>> = Mutex::new(None);
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn call_on_platform(work: impl FnOnce() + Send + 'static) {
+    if let Some(queue) = &mut *PLATFORM_CALLS
+        .lock()
+        .expect("texture platform queue poisoned")
+    {
+        queue.push(Box::new(work));
+    }
+}
+
 fn callbacks() -> Result<TextureCallbacks, BridgeError> {
     CALLBACKS
         .get_or_init(|| Mutex::new(None))
@@ -29,7 +45,38 @@ fn callbacks() -> Result<TextureCallbacks, BridgeError> {
         })
 }
 
-pub(crate) fn register() -> Result<i64, BridgeError> {
+pub(crate) async fn register() -> Result<i64, BridgeError> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let (done, registered) = tokio::sync::oneshot::channel();
+        call_on_platform(move || {
+            if !done.is_closed() {
+                let _ = done.send(register_on_platform().map(PendingTexture));
+            }
+        });
+        let texture = registered.await.map_err(|_| {
+            BridgeError::new("network", "The platform texture registry did not respond")
+        })??;
+        let id = texture.0;
+        // Once accepted, the viewer owns this registration and releases it on close.
+        std::mem::forget(texture);
+        Ok(id)
+    }
+    #[cfg(any(not(target_os = "macos"), test))]
+    register_on_platform()
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+struct PendingTexture(i64);
+
+#[cfg(all(target_os = "macos", not(test)))]
+impl Drop for PendingTexture {
+    fn drop(&mut self) {
+        unregister(self.0);
+    }
+}
+
+fn register_on_platform() -> Result<i64, BridgeError> {
     let callback = callbacks()?.register_texture.expect("validated callback");
     // SAFETY: installed by the engine plugin; this function runs on its platform thread.
     let id = unsafe { callback() };
@@ -58,13 +105,20 @@ pub(crate) fn submit(id: i64, pixels: &[u8], width: u32, height: u32) -> bool {
 }
 
 pub(crate) fn unregister(id: i64) {
+    #[cfg(all(target_os = "macos", not(test)))]
+    call_on_platform(move || unregister_on_platform(id));
+    #[cfg(any(not(target_os = "macos"), test))]
+    unregister_on_platform(id);
+}
+
+fn unregister_on_platform(id: i64) {
     if let Ok(callbacks) = callbacks() {
         // SAFETY: platform-thread actor owns the registration and calls once.
         unsafe { callbacks.unregister_texture.expect("validated callback")(id) };
     }
 }
 
-/// Installs one engine's texture callbacks and starts its platform-thread executor.
+/// Installs one engine's texture callbacks and starts its session executor.
 ///
 /// # Safety
 /// The table must point to a readable TextureCallbacks with functions that remain
@@ -91,19 +145,40 @@ pub unsafe extern "C" fn kd_flutter_initialize(table: *const TextureCallbacks) -
         .get_or_init(|| Mutex::new(None))
         .lock()
         .expect("texture callbacks poisoned") = Some(table);
+    #[cfg(all(target_os = "macos", not(test)))]
+    PLATFORM_CALLS
+        .lock()
+        .expect("texture platform queue poisoned")
+        .get_or_insert_with(Vec::new);
     true
 }
 
-/// Gives ready SDK tasks a bounded turn on the owning platform thread.
+/// Runs queued texture callbacks and gives any platform-thread SDK tasks a turn.
 #[unsafe(no_mangle)]
 pub extern "C" fn kd_flutter_poll() {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let pending = PLATFORM_CALLS
+            .lock()
+            .expect("texture platform queue poisoned")
+            .as_mut()
+            .map(std::mem::take);
+        for work in pending.into_iter().flatten() {
+            work();
+        }
+    }
     crate::runtime::poll();
 }
 
-/// Releases SDK tasks before the engine's texture registry is destroyed.
+/// Stops the SDK executor and detaches the engine's texture callbacks.
 #[unsafe(no_mangle)]
 pub extern "C" fn kd_flutter_shutdown() {
     crate::runtime::shutdown();
+    #[cfg(all(target_os = "macos", not(test)))]
+    PLATFORM_CALLS
+        .lock()
+        .expect("texture platform queue poisoned")
+        .take();
     *CALLBACKS
         .get_or_init(|| Mutex::new(None))
         .lock()

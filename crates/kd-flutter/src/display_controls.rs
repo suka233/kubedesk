@@ -300,7 +300,7 @@ impl Textures {
             }
             for &id in &self.ids {
                 if let std::collections::btree_map::Entry::Vacant(entry) = self.streams.entry(id) {
-                    match texture::register() {
+                    match texture::register().await {
                         Ok(texture_id) => {
                             entry.insert((session.frames_for_display(id), Output::new(texture_id)));
                         }

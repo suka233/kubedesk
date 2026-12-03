@@ -82,20 +82,13 @@ pub fn main() -> anyhow::Result<()> {
     if lock.try_lock().is_err() {
         return Ok(());
     }
-    // SAFETY: called on the process main thread before creating host resources.
-    unsafe {
-        NSApplicationLoad();
-    }
-    let handoff = kd_sdk::run(serve(directory))??;
+    let handoff = kd_core::internal::kd_capture::run_macos_accessory(move || {
+        kd_sdk::run(serve(directory))?
+    })??;
     drop(lock);
     // EOF lets the replacement compete for the lock only after cleanup.
     drop(handoff);
     Ok(())
-}
-
-#[link(name = "AppKit", kind = "framework")]
-unsafe extern "C" {
-    fn NSApplicationLoad() -> bool;
 }
 
 struct Running {
