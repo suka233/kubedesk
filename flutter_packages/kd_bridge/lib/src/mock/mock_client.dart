@@ -1167,6 +1167,22 @@ class MockKubeDeskClient extends KubeDeskClient
     simulateHostMatchedDisplay(sessionId, null);
   }
 
+  /// Changes the remote match owner for an existing mock viewer session.
+  void simulateMatchWindowOccupancy(String sessionId, int? participantId) {
+    _sessions
+        .where((session) => session.sessionId == sessionId)
+        .firstOrNull
+        ?.simulateMatchWindowOccupancy(participantId);
+  }
+
+  /// Simulates another participant taking over an existing mock viewer's match.
+  void simulateMatchWindowTakenOver(String sessionId, int participantId) {
+    _sessions
+        .where((session) => session.sessionId == sessionId)
+        .firstOrNull
+        ?.simulateMatchWindowTakenOver(participantId);
+  }
+
   bool get _annotationHost =>
       {DevicePlatform.macos, DevicePlatform.windows}.contains(options.platform);
 

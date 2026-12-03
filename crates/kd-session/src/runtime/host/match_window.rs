@@ -8,6 +8,7 @@ use kd_proto::v1::{
     VirtualDisplayStatus as Status, session_message::Payload,
 };
 
+use super::match_window_slot::{MatchWindowOwner, TakeoverAttempt};
 use super::*;
 
 type Outcome<T> = std::result::Result<T, Status>;
@@ -53,10 +54,12 @@ pub trait MatchWindowBackend {
     /// Current host settings, accessibility permission and ownership.
     fn availability(&self) -> Status;
     /// Creates the display and moves windows from the selected native display.
+    /// Retains the reservation until the native lease and desktop lock have been released.
     async fn start(
         &self,
         source: &DisplayInfo,
         size: MatchWindowSize,
+        reservation: MatchWindowReservation,
     ) -> Outcome<Box<dyn MatchWindowLease>>;
     /// Reports the active display to the host panel.
     fn changed(&self, display: Option<MatchedDisplay>);
@@ -66,22 +69,43 @@ pub(super) struct OwnedMatchWindow {
     pub(super) display: wire::MatchedDisplay,
     lease: Box<dyn MatchWindowLease>,
     previous: Vec<u64>,
+    owner: MatchWindowOwner,
 }
 
 impl OwnedMatchWindow {
     pub(super) fn display_info(&self) -> Outcome<DisplayInfo> {
         self.lease.display()
     }
+
+    fn restore(mut self) -> Status {
+        let status = self.lease.restore().err().unwrap_or(Status::Success);
+        let _ = self.owner.restored.set(status);
+        status
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MatchWindowAvailability {
+    pub(super) status: Status,
+    pub(super) occupant: Option<u64>,
 }
 
 pub(super) struct MatchWindowOperation {
     request_id: u64,
     cancelled: Option<Status>,
+    pub(super) waiting_for_release: bool,
     job: LocalBoxFuture<'static, Result<MatchWindowEffect>>,
 }
 
+pub(super) struct MatchWindowStart {
+    source: DisplayInfo,
+    size: MatchWindowSize,
+    previous: Vec<u64>,
+}
+
 pub(super) enum MatchWindowEffect {
-    Update(OwnedMatchWindow, Outcome<()>),
+    Released(MatchWindowStart, TakeoverAttempt, Status),
+    Update(OwnedMatchWindow, Outcome<()>, Option<TakeoverAttempt>),
     StartFailed(Vec<u64>, Status),
     Restored {
         display_id: u64,
@@ -140,25 +164,54 @@ impl HostSession {
             )
     }
 
-    /// Availability included in the display list for the controller.
-    pub(super) fn match_window_status(&self, grants: &[Permission]) -> Status {
-        let status = self.match_window_availability(grants);
-        if self.reported_match_window_status.replace(status) != status {
-            tracing::info!(?status, "window match availability advertised");
-        }
-        status
+    fn match_window_takeover_negotiated(&self) -> bool {
+        self.session
+            .ready()
+            .expect("authenticated")
+            .match_window_takeover
     }
 
-    pub(super) fn match_window_availability(&self, grants: &[Permission]) -> Status {
-        if !self.match_window_negotiated() {
-            return Status::Unspecified;
+    /// Availability included in the display list for the controller.
+    pub(super) fn report_match_window_status(
+        &self,
+        grants: &[Permission],
+    ) -> MatchWindowAvailability {
+        let available = self.match_window_availability(grants);
+        if self.reported_match_window_status.replace(available) != available {
+            tracing::info!(?available, "window match availability advertised");
         }
-        if !grants.contains(&Permission::View) || !grants.contains(&Permission::Input) {
-            return Status::PermissionDenied;
+        available
+    }
+
+    pub(super) fn match_window_availability(
+        &self,
+        grants: &[Permission],
+    ) -> MatchWindowAvailability {
+        let status = if !self.match_window_negotiated() {
+            Status::Unspecified
+        } else if !grants.contains(&Permission::View) || !grants.contains(&Permission::Input) {
+            Status::PermissionDenied
+        } else {
+            self.match_window_backend
+                .as_ref()
+                .map_or(Status::Unsupported, |backend| backend.availability())
+        };
+        let occupant = matches!(status, Status::Success | Status::Occupied)
+            .then(|| self.match_window_occupant())
+            .flatten();
+        MatchWindowAvailability {
+            status: if occupant.is_some() {
+                Status::Occupied
+            } else {
+                status
+            },
+            occupant,
         }
-        self.match_window_backend
-            .as_ref()
-            .map_or(Status::Unsupported, |backend| backend.availability())
+    }
+
+    fn match_window_occupant(&self) -> Option<u64> {
+        let member = self.collaboration();
+        member.match_window_slot().occupant(member.peer().id())
     }
 
     pub(super) fn receive_match_window_request(
@@ -192,18 +245,29 @@ impl HostSession {
         video: MatchWindowVideo<'_>,
     ) -> Result<()> {
         let request_id = request.request_id;
+        let action = request.action();
+        let takeover = action == Action::TakeOver;
+        if takeover && !self.match_window_takeover_negotiated() {
+            return self
+                .publish_match_window_result(request_id, Status::Unsupported, false, grants, &video)
+                .await;
+        }
         if self.collaboration().peer().shared_action().is_err() {
             return self
                 .publish_match_window_result(
                     request_id,
-                    self.control_required_status(),
+                    if takeover {
+                        Status::ControlRequired
+                    } else {
+                        self.control_required_status()
+                    },
                     false,
                     grants,
                     &video,
                 )
                 .await;
         }
-        let status = match request.action() {
+        let status = match action {
             Action::End => {
                 if self.begin_match_restore(request_id, RestoreReply::End(Status::Success)) {
                     return Ok(());
@@ -213,22 +277,21 @@ impl HostSession {
             }
             action => {
                 let available = self.match_window_availability(grants);
-                if available != Status::Success {
-                    if self.begin_match_restore(request_id, RestoreReply::Failed(available)) {
+                let can_replace = takeover && available.occupant.is_some();
+                if available.status != Status::Success && !can_replace {
+                    if self.begin_match_restore(request_id, RestoreReply::Failed(available.status))
+                    {
                         return Ok(());
                     }
-                    available
+                    available.status
                 } else if let Some(size) = request.size.filter(valid_size) {
                     match action {
-                        Action::Start if self.matched_display.is_some() => Status::SessionLimit,
-                        Action::Start => {
+                        Action::Start | Action::TakeOver if self.matched_display.is_some() => {
+                            Status::SessionLimit
+                        }
+                        Action::Start | Action::TakeOver => {
                             let previous = video.selection();
-                            match previous
-                                .first()
-                                .and_then(|&id| self.displays.get(id))
-                                .filter(|source| !source.is_virtual)
-                                .cloned()
-                            {
+                            match self.match_window_source(&previous, can_replace) {
                                 Some(source) => {
                                     #[cfg(feature = "workspace")]
                                     if let Some(workspace) = &self.workspace {
@@ -245,8 +308,15 @@ impl HostSession {
                                         }
                                         self.leave_workspace(video.capture, None).await?;
                                     }
-                                    self.start_match_window(request_id, source, size, previous);
-                                    return Ok(());
+                                    let start = MatchWindowStart {
+                                        source,
+                                        size,
+                                        previous,
+                                    };
+                                    match self.begin_match_start(request_id, start, takeover) {
+                                        Ok(()) => return Ok(()),
+                                        Err(status) => status,
+                                    }
                                 }
                                 None => Status::NotFound,
                             }
@@ -278,30 +348,96 @@ impl HostSession {
             .await
     }
 
+    fn match_window_source(&self, previous: &[u64], replacing: bool) -> Option<DisplayInfo> {
+        let selected = previous.first().and_then(|&id| self.displays.get(id));
+        if let Some(source) = selected.filter(|source| !source.is_virtual) {
+            return Some(source.clone());
+        }
+        // A viewer following the virtual primary may have no physical display selected.
+        if replacing {
+            let owner = self.collaboration().match_window_slot().owner();
+            let physical = self
+                .displays
+                .entries()
+                .iter()
+                .map(|(_, info)| info)
+                .filter(|info| !info.is_virtual);
+            return physical
+                .clone()
+                .find(|info| owner.as_ref().is_some_and(|owner| info.id == owner.source))
+                .or_else(|| physical.clone().find(|info| info.is_primary))
+                .or_else(|| physical.into_iter().next())
+                .cloned();
+        }
+        None
+    }
+
+    fn begin_match_start(
+        &mut self,
+        request_id: u64,
+        start: MatchWindowStart,
+        takeover: bool,
+    ) -> Outcome<()> {
+        let member = self.collaboration();
+        if takeover && member.peer().shared_action().is_err() {
+            return Err(Status::ControlRequired);
+        }
+        if takeover
+            && let Some(attempt) = member
+                .match_window_slot()
+                .begin_takeover(member.peer().id())?
+        {
+            self.run_match_window_job(request_id, async move {
+                let status = attempt.wait_for_release().await;
+                Ok(MatchWindowEffect::Released(start, attempt, status))
+            });
+            self.match_window_operation
+                .as_mut()
+                .expect("takeover operation")
+                .waiting_for_release = true;
+            Ok(())
+        } else {
+            self.start_match_window(request_id, start, None)
+        }
+    }
+
     fn start_match_window(
         &mut self,
         request_id: u64,
-        source: DisplayInfo,
-        size: MatchWindowSize,
-        previous: Vec<u64>,
-    ) {
+        start: MatchWindowStart,
+        takeover: Option<TakeoverAttempt>,
+    ) -> Outcome<()> {
+        let MatchWindowStart {
+            source,
+            size,
+            previous,
+        } = start;
+        let member = self.collaboration();
+        let (reservation, owner) = member.match_window_slot().reserve(
+            member.peer().id(),
+            source.id.clone(),
+            takeover.as_ref(),
+        )?;
         let backend = self
             .match_window_backend
             .clone()
             .expect("available backend");
         self.run_match_window_job(request_id, async move {
-            Ok(match backend.start(&source, size).await {
+            Ok(match backend.start(&source, size, reservation).await {
                 Ok(lease) => MatchWindowEffect::Update(
                     OwnedMatchWindow {
                         display: wire::MatchedDisplay::default(),
                         lease,
                         previous,
+                        owner,
                     },
                     Ok(()),
+                    takeover,
                 ),
                 Err(status) => MatchWindowEffect::StartFailed(previous, status),
             })
         });
+        Ok(())
     }
 
     fn resize_match_window(&mut self, request_id: u64, size: MatchWindowSize) {
@@ -309,7 +445,7 @@ impl HostSession {
         self.run_match_window_job(request_id, async move {
             tokio::task::spawn_blocking(move || {
                 let status = state.lease.resize(size);
-                MatchWindowEffect::Update(state, status)
+                MatchWindowEffect::Update(state, status, None)
             })
             .await
             .map_err(|_| Error::Unavailable)
@@ -328,6 +464,7 @@ impl HostSession {
         self.match_window_operation = Some(MatchWindowOperation {
             request_id,
             cancelled: None,
+            waiting_for_release: false,
             job: Box::pin(job),
         });
     }
@@ -351,15 +488,45 @@ impl HostSession {
         grants: &[Permission],
         mut video: MatchWindowVideo<'_>,
     ) -> Result<()> {
+        let mut completed_takeover = None;
         let status = match effect.inspect_err(|_| self.match_window_restored(Status::MoveFailed))? {
-            MatchWindowEffect::Update(state, resized) => {
+            MatchWindowEffect::Released(start, takeover, released) => {
+                if self.session.is_closing() || self.session.end() != SessionEnd::Open {
+                    return Ok(());
+                }
+                let status = if let Some(status) = cancelled {
+                    status
+                } else if released != Status::Success {
+                    released
+                } else if self.collaboration().peer().shared_action().is_err() {
+                    Status::ControlRequired
+                } else {
+                    self.match_window_availability(grants).status
+                };
+                let status = if status == Status::Success {
+                    match self.start_match_window(request_id, start, Some(takeover)) {
+                        Ok(()) => return Ok(()),
+                        Err(status) => status,
+                    }
+                } else {
+                    status
+                };
+                return self
+                    .publish_match_window_result(request_id, status, false, grants, &video)
+                    .await;
+            }
+            MatchWindowEffect::Update(state, resized, takeover) => {
                 let old_id = state.display.display_id;
                 self.matched_display = Some(state);
                 let available = cancelled.unwrap_or_else(|| {
                     if self.collaboration().peer().shared_action().is_err() {
-                        self.control_required_status()
+                        if takeover.is_some() {
+                            Status::ControlRequired
+                        } else {
+                            self.control_required_status()
+                        }
                     } else {
-                        self.match_window_availability(grants)
+                        self.match_window_availability(grants).status
                     }
                 });
                 if let Some(status) = resized
@@ -381,6 +548,7 @@ impl HostSession {
                             video.outputs.remove(&old_id);
                             self.display_codecs.remove(&old_id);
                         }
+                        completed_takeover = takeover;
                         tracing::info!(
                             display_id = matched.display_id,
                             width = matched.width,
@@ -422,13 +590,23 @@ impl HostSession {
                 }
             }
         };
+        if completed_takeover.is_some()
+            && (self.session.is_closing() || self.session.end() != SessionEnd::Open)
+        {
+            self.end_match_window(Status::Success);
+            return Ok(());
+        }
         if request_id != 0 && status == Status::Success {
             self.collaboration()
                 .peer()
                 .announce(wire::SharedAction::MatchWindow);
         }
         self.publish_match_window_result(request_id, status, true, grants, &video)
-            .await
+            .await?;
+        if let Some(takeover) = completed_takeover {
+            takeover.complete();
+        }
+        Ok(())
     }
 
     async fn install_match_capture(
@@ -477,12 +655,10 @@ impl HostSession {
         let display_id = state.display.display_id;
         self.display_codecs.remove(&display_id);
         self.run_match_window_job(request_id, async move {
-            let previous = state.previous;
-            let status = match tokio::task::spawn_blocking(move || state.lease.restore()).await {
-                Ok(Ok(())) => Status::Success,
-                Ok(Err(status)) => status,
-                Err(_) => Status::MoveFailed,
-            };
+            let previous = std::mem::take(&mut state.previous);
+            let status = tokio::task::spawn_blocking(move || state.restore())
+                .await
+                .unwrap_or(Status::MoveFailed);
             Ok(MatchWindowEffect::Restored {
                 display_id,
                 previous,
@@ -558,14 +734,15 @@ impl HostSession {
                 .await
                 .2
             {
-                Ok(MatchWindowEffect::Update(state, _)) => {
+                Ok(MatchWindowEffect::Update(state, _, _)) => {
                     self.matched_display = Some(state);
                     self.begin_match_restore(0, RestoreReply::End(Status::Success));
                 }
                 Ok(MatchWindowEffect::Restored { status, .. }) => {
                     self.match_window_restored(status)
                 }
-                Ok(MatchWindowEffect::StartFailed(_, _)) => {}
+                Ok(MatchWindowEffect::StartFailed(_, _) | MatchWindowEffect::Released(_, _, _)) => {
+                }
                 Err(_) => self.match_window_restored(Status::MoveFailed),
             }
         }
@@ -581,8 +758,8 @@ impl HostSession {
 
     pub(super) fn drop_match_window(&mut self) {
         let pending = self.match_window_operation.take().is_some();
-        if let Some(mut state) = self.matched_display.take() {
-            let _ = state.lease.restore();
+        if let Some(state) = self.matched_display.take() {
+            state.restore();
         } else if !pending {
             return;
         }
@@ -613,8 +790,17 @@ impl HostSession {
             request_id,
             status,
             selection_changed.then(|| video.selection()),
+            None,
         )
         .await
+    }
+
+    pub(super) async fn notify_match_taken_over(&self, participant: u64) -> Result<()> {
+        if self.match_window_takeover_negotiated() && self.matched_display.is_none() {
+            self.send_match_window_result(0, Status::TakenOver, None, Some(participant))
+                .await?;
+        }
+        Ok(())
     }
 
     async fn send_match_window_result(
@@ -622,6 +808,7 @@ impl HostSession {
         request_id: u64,
         status: Status,
         selection: Option<Vec<u64>>,
+        taken_over_by_participant_id: Option<u64>,
     ) -> Result<()> {
         self.session
             .control_sender()
@@ -632,6 +819,10 @@ impl HostSession {
                     display: self.matched_display.as_ref().map(|state| state.display),
                     subscription: selection
                         .map(|display_ids| wire::SubscribeDisplays { display_ids }),
+                    occupant_participant_id: (status == Status::Occupied)
+                        .then(|| self.match_window_occupant())
+                        .flatten(),
+                    taken_over_by_participant_id,
                 },
             )))
             .await

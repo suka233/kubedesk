@@ -188,6 +188,16 @@ impl Features {
     pub(crate) async fn call(&self, payload: &str) -> Result<String, BridgeError> {
         let json: Value = serde_json::from_str(payload)
             .map_err(|error| BridgeError::new("invalid_argument", error.to_string()))?;
+        if json["kind"] == "take_over_match_window" {
+            let size = crate::display_controls::Viewport::deserialize(&json["size"])
+                .map_err(|error| BridgeError::new("invalid_argument", error.to_string()))?;
+            let matched = self
+                .handle
+                .take_over_match_window(size.into())
+                .await
+                .map_err(failure)?;
+            return Ok(json!(matched).to_string());
+        }
         if json["kind"] == "group_chat_send" {
             let (Some(generation), Some(data)) =
                 (json["generation"].as_u64(), json["data"].as_str())

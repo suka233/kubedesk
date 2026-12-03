@@ -792,6 +792,8 @@ class NativeRemoteSession
             display: nativeMatchedDisplay(state['display']),
             unavailableCode: state['unavailable_code'] as String?,
             failureCode: state['failure_code'] as String?,
+            occupantParticipantId: state['occupant_participant_id'] as int?,
+            takenOverByParticipantId: state['taken_over_by_participant_id'] as int?,
           ),
         );
       case 'chat':
@@ -1062,6 +1064,10 @@ class NativeRemoteSession
   @override
   Future<MatchedDisplay> startMatchWindow(MatchWindowSize size) =>
       _matchWindowCommand('start_match_window', size);
+
+  @override
+  Future<MatchedDisplay> takeOverMatchWindow(MatchWindowSize size) =>
+      _matchWindowCommand('take_over_match_window', size);
 
   @override
   Future<MatchedDisplay> resizeMatchWindow(MatchWindowSize size) =>

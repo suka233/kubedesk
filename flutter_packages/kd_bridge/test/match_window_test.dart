@@ -10,6 +10,8 @@ const initial = MatchWindowSize(
   maxHeight: 768,
 );
 
+Matcher errorCode(String code) => isA<KdError>().having((error) => error.code, 'code', code);
+
 MockRemoteSession viewer(MockOptions options) => MockRemoteSession(
   options: options,
   sessionId: 'one',
@@ -20,6 +22,92 @@ MockRemoteSession viewer(MockOptions options) => MockRemoteSession(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'mock client scripts an occupied match, a takeover and a later displacement',
+    () async {
+      final client = MockKubeDeskClient(
+        options: const MockOptions.test(
+          remoteVirtualDisplays: true,
+          matchWindowOccupantName: 'Other viewer',
+        ),
+      );
+      addTearDown(client.dispose);
+      final session = await client.connect(
+        const ConnectRequest(peerId: 'mac-mini'),
+      );
+      final match = session.displayAccess!.matchWindow!;
+      final room = session.collaboration!;
+      final occupant = room.state.participants.singleWhere(
+        (entry) => entry.displayName == 'Other viewer',
+      );
+
+      expect(room.state.holderId, room.state.selfId);
+      expect(match.matchWindowState.occupantParticipantId, occupant.id);
+      expect(
+        match.matchWindowState.unavailableCode,
+        'virtual_display_occupied',
+      );
+      final shared = session.currentDisplays.singleWhere(
+        (display) => display.isVirtual,
+      );
+      await session.selectDisplay(shared.id);
+      final matched = await match.takeOverMatchWindow(initial);
+      expect(matched.id, isNot(shared.id));
+      expect((matched.width, matched.height), (initial.width, initial.height));
+      expect(match.matchWindowState.occupantParticipantId, isNull);
+
+      final displaced = match.matchWindowChanges.firstWhere(
+        (state) => state.takenOverByParticipantId != null,
+      );
+      client.simulateMatchWindowTakenOver(session.sessionId, occupant.id);
+      final state = await displaced;
+      expect(state.enabled, isFalse);
+      expect(state.failureCode, 'virtual_display_taken_over');
+      expect(state.takenOverByParticipantId, occupant.id);
+      expect(state.occupantParticipantId, occupant.id);
+      expect(
+        session.currentDisplays.where((display) => display.isVirtual),
+        hasLength(1),
+      );
+      await expectLater(
+        match.resizeMatchWindow(initial),
+        throwsA(errorCode('virtual_display_occupied')),
+      );
+
+      client.simulateMatchWindowOccupancy(session.sessionId, null);
+      expect(match.matchWindowState.occupantParticipantId, isNull);
+      expect(match.matchWindowState.takenOverByParticipantId, occupant.id);
+      await match.startMatchWindow(initial);
+      expect(match.matchWindowState.takenOverByParticipantId, isNull);
+    },
+  );
+
+  for (final (legacy, code) in [
+    (false, KdErrorCode.controlRequired),
+    (true, 'virtual_display_unsupported'),
+  ]) {
+    test('mock takeover returns $code and preserves the occupant', () async {
+      final session = viewer(
+        MockOptions.test(
+          remoteVirtualDisplays: true,
+          matchWindowTakeoverSupported: !legacy,
+          matchWindowOccupantName: 'Other viewer',
+          matchWindowOccupantHoldsControl: true,
+        ),
+      );
+      addTearDown(session.close);
+      final occupant = session.matchWindowState.occupantParticipantId;
+      expect(occupant, isNotNull);
+      expect(session.mockCollaboration.state.holderId, occupant);
+      await expectLater(
+        session.takeOverMatchWindow(initial),
+        throwsA(errorCode(code)),
+      );
+      expect(session.matchWindowState.occupantParticipantId, occupant);
+      expect(session.matchWindowState.enabled, isFalse);
+    });
+  }
 
   test('matches, resizes in place, rebuilds, and returns to the prior subscription', () async {
     final session = viewer(const MockOptions.test(remoteVirtualDisplays: true));

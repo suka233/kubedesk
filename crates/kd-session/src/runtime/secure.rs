@@ -97,6 +97,8 @@ pub struct SessionReady {
     pub peer_elevation_mode: kd_proto::v1::ElevationMode,
     /// Both peers support input status and extended close reasons.
     pub session_health: bool,
+    /// Both peers support the window match takeover operation and notification.
+    pub(super) match_window_takeover: bool,
     /// Controller's original request, bounding subsequent explicit local grants.
     pub requested_permissions: Vec<Permission>,
     /// The host requires a cooperating controller to keep local recording active.

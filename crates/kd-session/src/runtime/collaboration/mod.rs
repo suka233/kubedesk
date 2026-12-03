@@ -16,6 +16,7 @@ use tokio::{
 };
 
 use super::DisplayMap;
+use super::host::MatchWindowSlot;
 use crate::{Error, Result};
 
 pub(super) mod capture;
@@ -245,6 +246,7 @@ struct HostState {
     commands: Option<mpsc::Receiver<LocalCommand>>,
     physical: HashMap<u64, watch::Receiver<Option<Instant>>>,
     captures: capture::SharedCaptures,
+    match_window: MatchWindowSlot,
 }
 
 /// Owner-thread collaboration arbiter. Share one instance between all host sessions.
@@ -279,6 +281,7 @@ impl CollaborationHost {
             commands: Some(incoming),
             physical: HashMap::new(),
             captures: capture::SharedCaptures::default(),
+            match_window: MatchWindowSlot::default(),
         })));
         let handle = HostCollaborationHandle {
             changes: CollaborationChanges(observed),
@@ -610,6 +613,10 @@ pub(super) struct Membership {
 }
 
 impl Membership {
+    pub(super) fn match_window_slot(&self) -> MatchWindowSlot {
+        self.host.0.borrow().match_window.clone()
+    }
+
     pub(super) fn capture(
         &self,
         display: &kd_capture::DisplayInfo,

@@ -347,7 +347,8 @@ class MockSessionCollaboration implements SessionCollaborationAccess {
     if (!_owns) throw const KdError('permission_denied', 'Control is held by another participant');
   }
 
-  void _requireSharedAction() {
+  /// Checks whether the viewer can perform a host-wide action.
+  void requireSharedAction() {
     if (!_supported) throw const KdError('unsupported');
     if (_people.length > 2 && !_owns) {
       throw const KdError(
@@ -423,7 +424,7 @@ class MockSessionCollaboration implements SessionCollaborationAccess {
 
   @override
   Future<CollaborationPowerConfirmation> preparePowerAction(RemotePowerAction action) async {
-    _requireSharedAction();
+    requireSharedAction();
     return CollaborationPowerConfirmation(
       action,
       action == RemotePowerAction.lock ? 0 : _otherCount,

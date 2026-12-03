@@ -76,8 +76,8 @@ pub use features::{
 };
 pub use host::{
     CongestionController, CongestionSample, HostHandle, HostResources, HostSession, InputRebuilder,
-    MatchWindowBackend, MatchWindowLease, MatchedDisplay, RemoteVirtualDisplay,
-    VirtualDisplayBackend, VirtualDisplayLease,
+    MatchWindowBackend, MatchWindowLease, MatchWindowReservation, MatchedDisplay,
+    RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease,
 };
 pub use kd_proto::v1::{
     DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize, VirtualDisplayStatus,

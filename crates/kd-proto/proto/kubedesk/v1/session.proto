@@ -142,6 +142,8 @@ message Hello {
   WindowsSessionSelector windows_session_hint = 820;
   // Explicit annotation-only requests. Input also requests annotation when negotiated.
   bool annotation_requested = 831;
+  // Opts into window match takeover requests and unsolicited taken-over results.
+  bool match_window_takeover = 859;
   // Optional account display name. The existing handshake label supplies the device name.
   // This is a presentation label supplied by the controller; it confers no authorization.
   string participant_name = 870;
@@ -633,6 +635,8 @@ message DisplayList {
   VirtualDisplayStatus virtual_display_status = 856;
   // Eligibility for a negotiated window match, including the host's current policy.
   VirtualDisplayStatus match_window_status = 861;
+  // The other participant occupying window matching, if known to this host.
+  optional uint64 match_window_occupant_participant_id = 862;
 }
 
 // Requests the display whose video stream should be presented.
@@ -674,6 +678,7 @@ enum VirtualDisplayStatus {
   VIRTUAL_DISPLAY_STATUS_ACCESSIBILITY_DENIED = 11;
   VIRTUAL_DISPLAY_STATUS_MOVE_FAILED = 12;
   VIRTUAL_DISPLAY_STATUS_CONTROL_REQUIRED = 13;
+  VIRTUAL_DISPLAY_STATUS_TAKEN_OVER = 14;
 }
 
 message AddVirtualDisplay {
@@ -699,6 +704,7 @@ enum MatchWindowAction {
   MATCH_WINDOW_ACTION_START = 1;
   MATCH_WINDOW_ACTION_RESIZE = 2;
   MATCH_WINDOW_ACTION_END = 3;
+  MATCH_WINDOW_ACTION_TAKE_OVER = 4;
 }
 
 message MatchWindowSize {
@@ -713,7 +719,7 @@ message MatchWindowSize {
 message MatchWindowRequest {
   uint64 request_id = 850;
   MatchWindowAction action = 851;
-  // Required for start and resize.
+  // Required for start, resize and takeover.
   MatchWindowSize size = 852;
 }
 
@@ -725,13 +731,17 @@ message MatchedDisplay {
 }
 
 message MatchWindowResult {
-  // Zero for a host-initiated end.
+  // Zero for a host-initiated end or takeover notification.
   uint64 request_id = 850;
   VirtualDisplayStatus status = 851;
   // The resulting state, also included when a request fails with a match still active.
   MatchedDisplay display = 852;
   // Present when the host changes the viewer's subscription as part of this operation.
   SubscribeDisplays subscription = 853;
+  // Present on Occupied when the occupying participant is known to this host.
+  optional uint64 occupant_participant_id = 854;
+  // Present on a TakenOver notification.
+  optional uint64 taken_over_by_participant_id = 855;
 }
 
 // A coarse quality target subject to bandwidth adaptation.

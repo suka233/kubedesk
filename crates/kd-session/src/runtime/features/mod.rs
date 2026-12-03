@@ -374,8 +374,23 @@ impl Context {
 #[derive(Clone)]
 pub struct FeatureHandle {
     context: Arc<Context>,
+    pub(super) match_window: Option<super::viewer::MatchWindowControl>,
 }
 impl FeatureHandle {
+    /// Starts a window match or takes it over if the host grants this viewer control.
+    pub async fn take_over_match_window(
+        &self,
+        size: wire::MatchWindowSize,
+    ) -> Result<super::MatchedDisplay> {
+        self.match_window
+            .as_ref()
+            .ok_or(Error::VirtualDisplay(
+                wire::VirtualDisplayStatus::Unsupported,
+            ))?
+            .take_over(size)
+            .await
+    }
+
     /// Checks a host-wide operation and returns the number of other affected controllers.
     pub fn shared_action_allowed(&self) -> Result<u32> {
         self.context
@@ -772,7 +787,10 @@ impl Features {
             Self {
                 context: context.clone(),
             },
-            FeatureHandle { context },
+            FeatureHandle {
+                context,
+                match_window: None,
+            },
         )
     }
     #[cfg(feature = "workspace")]

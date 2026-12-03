@@ -15,6 +15,7 @@ class FakeApi implements KdRustApi {
   final assistanceRequests = <Map<String, dynamic>>[];
   final clipboardRequests = <(String, rust.ClipboardContentInfo)>[];
   String workspaceReply = '{"status":"success","resize_status":"system_denied"}';
+  rust.BridgeError? workspaceError;
   String videoCodecReply = '"sent"';
   final videoCodecRequests = <Map<String, dynamic>>[];
   Future<void> Function(rust.SessionCommand)? handle;
@@ -35,6 +36,7 @@ class FakeApi implements KdRustApi {
       return videoCodecReply;
     }
     workspaceRequests.add(request);
+    if (workspaceError case final error?) throw error;
     return workspaceReply;
   }
 
@@ -486,8 +488,9 @@ void main() {
     api.workspaceReply = jsonEncode(display);
     expect((await match.startMatchWindow(size)).id, 10);
     expect((await match.resizeMatchWindow(size)).hiDpi, isTrue);
+    expect((await match.takeOverMatchWindow(size)).id, 10);
     expect(api.workspaceRequests, [
-      for (final kind in ['start_match_window', 'resize_match_window'])
+      for (final kind in ['start_match_window', 'resize_match_window', 'take_over_match_window'])
         {
           'kind': kind,
           'size': {
@@ -522,6 +525,34 @@ void main() {
     expect(seen.map((state) => state.enabled), [true, false]);
     expect(seen.last.failureCode, 'virtual_display_disabled');
     expect(seen.last.unavailableCode, 'virtual_display_disabled');
+    update({
+      'supported': true,
+      'available': false,
+      'unavailable_code': 'virtual_display_occupied',
+      'occupant_participant_id': 4294967297,
+      'taken_over_by_participant_id': 4294967297,
+      'failure_code': 'virtual_display_taken_over',
+    });
+    expect(match.matchWindowState.occupantParticipantId, 4294967297);
+    expect(match.matchWindowState.takenOverByParticipantId, 4294967297);
+    expect(match.matchWindowState.failureCode, 'virtual_display_taken_over');
+    update({'supported': true, 'available': true, 'display': display});
+    expect(match.matchWindowState.occupantParticipantId, isNull);
+    expect(match.matchWindowState.takenOverByParticipantId, isNull);
+    for (final code in [
+      KdErrorCode.controlRequired,
+      'virtual_display_unsupported',
+    ]) {
+      api.workspaceError = rust.BridgeError(
+        code: code,
+        message: 'Takeover unavailable',
+      );
+      await expectLater(
+        match.takeOverMatchWindow(size),
+        throwsA(isA<KdError>().having((error) => error.code, 'code', code)),
+      );
+    }
+    api.workspaceError = null;
     api.workspaceReply = 'null';
     await match.endMatchWindow();
     expect(api.workspaceRequests.last, {'kind': 'end_match_window'});

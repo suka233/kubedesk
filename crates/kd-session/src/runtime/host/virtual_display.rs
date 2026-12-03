@@ -87,7 +87,9 @@ impl HostSession {
             status => status,
         };
         list.virtual_display_status = status as i32;
-        list.match_window_status = self.match_window_status(grants) as i32;
+        let match_window = self.report_match_window_status(grants);
+        list.match_window_status = match_window.status as i32;
+        list.match_window_occupant_participant_id = match_window.occupant;
         list
     }
 

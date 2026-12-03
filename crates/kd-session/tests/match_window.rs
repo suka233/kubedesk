@@ -3,7 +3,7 @@
 mod support;
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc as blocking},
     time::Duration,
 };
 
@@ -11,20 +11,25 @@ use async_trait::async_trait;
 use kd_capture::{CaptureOptions, Capturer, DisplayInfo, FrameReceiver, frame_channel};
 use kd_input::HidUsage;
 use kd_proto::v1::{
-    CloseReason, Codec, DisplayList, Feature, KeyEvent, KeyMode, KeyState, MouseMove, Permission,
-    Platform, QualityRequest, VirtualDisplayStatus as Status, session_message::Payload,
+    self as wire, CloseReason, Codec, DisplayList, Feature, KeyEvent, KeyMode, KeyState, MouseMove,
+    Permission, Platform, QualityRequest, VirtualDisplayStatus as Status, session_message::Payload,
 };
 use kd_session::{
     Error, HostSession, ViewerSession,
     runtime::{
-        HostHandle, MatchWindowBackend, MatchWindowLease, MatchWindowSize, MatchedDisplay,
-        SessionEnd, SessionEvent, ViewerHandle, advertise_match_window, advertise_multi_display,
-        advertise_virtual_display, host_hello, viewer_hello,
+        CollaborationHost, FeatureHandle, HostCollaborationHandle, HostControl, HostHandle,
+        MatchWindowBackend, MatchWindowLease, MatchWindowReservation, MatchWindowSize,
+        MatchWindowState, MatchedDisplay, SessionEnd, SessionEvent, ViewerHandle,
+        advertise_match_window, advertise_multi_display, advertise_virtual_display, host_hello,
+        viewer_hello,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
 use support::{Action, HostUi, ViewerUi, pair, policy, resources, wait_for};
-use tokio::sync::oneshot;
+use tokio::{
+    sync::oneshot,
+    task::{JoinHandle, LocalSet},
+};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const SIZE: MatchWindowSize = MatchWindowSize {
@@ -56,6 +61,7 @@ struct Desktop {
     fail_move: bool,
     fail_capture: bool,
     start_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    restore_gate: Option<(oneshot::Sender<()>, blocking::Receiver<()>)>,
     next_id: u32,
     steps: Vec<Step>,
     panel: Vec<Option<MatchedDisplay>>,
@@ -66,6 +72,7 @@ type State = Arc<Mutex<Desktop>>;
 struct Lease {
     state: State,
     mode: MatchWindowSize,
+    _reservation: MatchWindowReservation,
 }
 
 fn new_display(desktop: &mut Desktop, mode: MatchWindowSize) -> DisplayInfo {
@@ -113,13 +120,17 @@ impl MatchWindowLease for Lease {
     }
 
     fn restore(&mut self) -> Result<(), Status> {
+        let gate = self.state.lock().unwrap().restore_gate.take();
+        if let Some((entered, wait)) = gate {
+            let _ = entered.send(());
+            wait.recv_timeout(TIMEOUT).map_err(|_| Status::MoveFailed)?;
+        }
         let mut state = self.state.lock().unwrap();
         if state.active.is_some() {
             state
                 .steps
                 .extend([Step::RestoreLayout, Step::RestoreWindows, Step::Destroy]);
             state.active = None;
-            state.owner = None;
         }
         Ok(())
     }
@@ -128,6 +139,7 @@ impl MatchWindowLease for Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let _ = self.restore();
+        self.state.lock().unwrap().owner = None;
     }
 }
 
@@ -148,6 +160,7 @@ impl MatchWindowBackend for Backend {
         &self,
         source: &DisplayInfo,
         mode: MatchWindowSize,
+        reservation: MatchWindowReservation,
     ) -> Result<Box<dyn MatchWindowLease>, Status> {
         let (actual, fail_move, start_gate) = {
             let mut state = self.0.lock().unwrap();
@@ -170,6 +183,7 @@ impl MatchWindowBackend for Backend {
                 hi_dpi: actual.hi_dpi,
                 ..mode
             },
+            _reservation: reservation,
         };
         if let Some((entered, release)) = start_gate {
             let _ = entered.send(());
@@ -277,6 +291,27 @@ async fn connect_with_platform(
     platform: Platform,
     actions: Arc<Mutex<Vec<Action>>>,
 ) -> (HostSession, HostHandle, ViewerSession, ViewerHandle) {
+    connect_match(
+        state,
+        id,
+        match_features,
+        input,
+        platform,
+        actions,
+        |_, _| {},
+    )
+    .await
+}
+
+async fn connect_match(
+    state: State,
+    id: &'static str,
+    match_features: (bool, bool),
+    input: bool,
+    platform: Platform,
+    actions: Arc<Mutex<Vec<Action>>>,
+    configure: impl FnOnce(&mut wire::Hello, &mut wire::Hello),
+) -> (HostSession, HostHandle, ViewerSession, ViewerHandle) {
     let mut links = pair(MemoryOptions::default()).await;
     let mut resources = resources(actions, 320, 180);
     resources.capturer = Box::new(Displays::new(state.clone()));
@@ -308,6 +343,7 @@ async fn connect_with_platform(
             feature != Feature::MultiDisplay as i32 && feature != Feature::VirtualDisplay as i32
         });
     }
+    configure(&mut host, &mut viewer);
     let (authenticated_host, authenticated_viewer) = tokio::join!(
         links.host.authenticate_host(host, policy(input), &host_ui),
         links
@@ -417,6 +453,513 @@ fn failed(result: Result<MatchedDisplay, Error>, expected: Status) {
         matches!(result, Err(Error::VirtualDisplay(status)) if status == expected),
         "{result:?}"
     );
+}
+
+struct MatchLab {
+    desktop: State,
+    collaboration: CollaborationHost,
+    control: HostCollaborationHandle,
+}
+
+struct MatchPeer {
+    participant_id: u64,
+    panel: HostHandle,
+    viewer: ViewerHandle,
+    features: FeatureHandle,
+    host_task: JoinHandle<kd_session::Result<SessionEnd>>,
+    viewer_task: JoinHandle<kd_session::Result<SessionEnd>>,
+}
+
+impl MatchLab {
+    fn new() -> Self {
+        let (collaboration, control) = CollaborationHost::new();
+        let runner = collaboration.clone();
+        tokio::task::spawn_local(async move { runner.run().await });
+        Self {
+            desktop: State::default(),
+            collaboration,
+            control,
+        }
+    }
+
+    async fn join(&self, name: &'static str) -> MatchPeer {
+        self.join_with_protocol(name, true, true).await
+    }
+
+    async fn join_with_protocol(
+        &self,
+        name: &'static str,
+        host_takeover: bool,
+        viewer_takeover: bool,
+    ) -> MatchPeer {
+        let (host, panel, viewer, handle) = connect_match(
+            self.desktop.clone(),
+            name,
+            (true, true),
+            true,
+            Platform::Windows,
+            Arc::default(),
+            |host, viewer| {
+                host.match_window_takeover = host_takeover;
+                viewer.match_window_takeover = viewer_takeover;
+            },
+        )
+        .await;
+        let (host, _) = host
+            .with_collaboration(self.collaboration.clone(), name.into())
+            .with_features(Default::default());
+        let host_task = tokio::task::spawn_local(host.run());
+        let (viewer, features) = viewer.with_features(Default::default());
+        let viewer_task = tokio::task::spawn_local(viewer.run());
+        let mut presence = handle.collaboration().unwrap().changes();
+        let mut state = presence.latest();
+        let participant_id = loop {
+            if let Some(id) = state.self_id {
+                break id;
+            }
+            state = presence.changed().await.unwrap();
+        };
+        MatchPeer {
+            participant_id,
+            panel,
+            viewer: handle,
+            features,
+            host_task,
+            viewer_task,
+        }
+    }
+
+    async fn transfer(&self, peer: &MatchPeer) {
+        self.control
+            .control(0, HostControl::Transfer(peer.participant_id))
+            .await
+            .unwrap();
+    }
+
+    fn block_restore(&self) -> (oneshot::Receiver<()>, blocking::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, blocked) = blocking::channel();
+        self.desktop.lock().unwrap().restore_gate = Some((entered, blocked));
+        (wait, release)
+    }
+
+    fn assert_released(&self) {
+        let desktop = self.desktop.lock().unwrap();
+        assert!(desktop.owner.is_none(), "match reservation was retained");
+        assert!(desktop.active.is_none(), "virtual display was retained");
+    }
+}
+
+impl MatchPeer {
+    async fn state(&self, check: impl Fn(&MatchWindowState) -> bool) -> MatchWindowState {
+        *self
+            .viewer
+            .match_window_changes()
+            .wait_for(check)
+            .await
+            .unwrap()
+    }
+
+    async fn close(self) {
+        if self.viewer.end() == SessionEnd::Open {
+            self.viewer.close(CloseReason::Normal).await.unwrap();
+        }
+        self.host_task.await.unwrap().unwrap();
+        self.viewer_task.await.unwrap().unwrap();
+    }
+}
+
+async fn match_lab(exercise: impl Future<Output = ()>) {
+    tokio::time::timeout(TIMEOUT, LocalSet::new().run_until(exercise))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn takeover_releases_the_old_match_and_announces_the_new_owner() {
+    match_lab(async {
+        let lab = MatchLab::new();
+        let owner = lab.join("owner").await;
+        let previous = subscribe(&owner.viewer).await;
+        let old = owner.viewer.start_match_window(SIZE).await.unwrap();
+        let next = lab.join("next").await;
+        let observer = lab.join("observer").await;
+
+        let list = wait_for_inventory(&next.viewer, |list| {
+            list.match_window_occupant_participant_id == Some(owner.participant_id)
+                && list.displays.iter().any(|display| display.is_virtual)
+        })
+        .await;
+        let shared = list
+            .displays
+            .iter()
+            .find(|display| display.is_virtual)
+            .unwrap();
+        next.viewer
+            .subscribe_displays(vec![shared.id])
+            .await
+            .unwrap();
+        wait_for_frame(&next.viewer, shared.id, (old.width, old.height)).await;
+        assert_eq!(list.match_window_status(), Status::Occupied);
+        assert!(matches!(
+            next.viewer.take_over_match_window(SIZE).await,
+            Err(Error::ControlRequired)
+        ));
+        assert_eq!(lab.desktop.lock().unwrap().owner, Some("owner"));
+        assert_eq!(
+            owner.viewer.match_window_changes().borrow().display,
+            Some(old)
+        );
+
+        lab.transfer(&next).await;
+        failed(next.viewer.start_match_window(SIZE).await, Status::Occupied);
+        let occupied = next
+            .state(|state| state.failure == Some(Status::Occupied))
+            .await;
+        assert_eq!(occupied.occupant_participant_id, Some(owner.participant_id));
+        failed(
+            next.viewer
+                .take_over_match_window(MatchWindowSize { width: 321, ..SIZE })
+                .await,
+            Status::InvalidSize,
+        );
+        assert!(matches!(
+            lab.desktop.lock().unwrap().steps.as_slice(),
+            [Step::SaveWindows(_), Step::Primary, Step::Move]
+        ));
+
+        let mut events = observer.viewer.collaboration().unwrap().events();
+        let size = MatchWindowSize {
+            width: 420,
+            height: 300,
+            ..SIZE
+        };
+        let matched = next.features.take_over_match_window(size).await.unwrap();
+        assert_eq!((matched.width, matched.height), (420, 300));
+        verify_frame(&next.viewer, matched).await;
+        let displaced = owner
+            .state(|state| state.taken_over_by_participant_id == Some(next.participant_id))
+            .await;
+        assert_eq!(displaced.display, None);
+        assert_eq!(displaced.failure, Some(Status::TakenOver));
+        assert_eq!(owner.viewer.subscribed_displays(), previous);
+        let inventory = wait_for_inventory(&owner.viewer, |list| {
+            list.displays
+                .iter()
+                .any(|display| display.is_virtual && display.width == size.width)
+        })
+        .await;
+        let new_display = inventory
+            .displays
+            .iter()
+            .find(|display| display.is_virtual)
+            .unwrap();
+        assert_ne!(new_display.id, old.id);
+        owner
+            .viewer
+            .subscribe_displays(vec![new_display.id])
+            .await
+            .unwrap();
+        wait_for_frame(&owner.viewer, new_display.id, (size.width, size.height)).await;
+
+        let state = observer
+            .state(|state| state.occupant_participant_id == Some(next.participant_id))
+            .await;
+        assert_eq!(state.availability, Status::Occupied);
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.shared_action() == wire::SharedAction::MatchWindow {
+                assert_eq!(event.participant.unwrap().id, next.participant_id);
+                break;
+            }
+        }
+        assert!(matches!(
+            owner.viewer.resize_match_window(SIZE).await,
+            Err(Error::ControlRequired)
+        ));
+        {
+            let desktop = lab.desktop.lock().unwrap();
+            assert_eq!(desktop.owner, Some("next"));
+            assert_eq!(
+                &desktop.steps[3..6],
+                [Step::RestoreLayout, Step::RestoreWindows, Step::Destroy]
+            );
+            assert_eq!(
+                desktop.steps[0], desktop.steps[6],
+                "a viewer on the matched primary reuses the physical source"
+            );
+        }
+
+        lab.transfer(&owner).await;
+        failed(
+            owner.viewer.resize_match_window(SIZE).await,
+            Status::Occupied,
+        );
+        assert_eq!(
+            next.viewer.match_window_changes().borrow().display,
+            Some(matched)
+        );
+        lab.transfer(&next).await;
+        next.viewer.end_match_window().await.unwrap();
+        let available = observer
+            .state(|state| state.availability == Status::Success)
+            .await;
+        assert_eq!(available.occupant_participant_id, None);
+        lab.assert_released();
+        let still_displaced = owner
+            .state(|state| state.availability == Status::Success)
+            .await;
+        assert_eq!(
+            still_displaced.taken_over_by_participant_id,
+            Some(next.participant_id)
+        );
+        lab.transfer(&owner).await;
+        let physical = wait_for_inventory(&owner.viewer, |list| {
+            !list.displays.iter().any(|d| d.is_virtual)
+        })
+        .await;
+        owner
+            .viewer
+            .subscribe_displays(vec![physical.displays[0].id])
+            .await
+            .unwrap();
+        verify_frame(
+            &owner.viewer,
+            owner.viewer.start_match_window(SIZE).await.unwrap(),
+        )
+        .await;
+        assert_eq!(
+            owner
+                .viewer
+                .match_window_changes()
+                .borrow()
+                .taken_over_by_participant_id,
+            None
+        );
+        owner.close().await;
+        observer
+            .state(|state| state.occupant_participant_id.is_none())
+            .await;
+        next.close().await;
+        observer.close().await;
+        lab.assert_released();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn takeover_without_an_owner_is_a_regular_match() {
+    match_lab(async {
+        let lab = MatchLab::new();
+        let peer = lab.join("solo").await;
+        let previous = subscribe(&peer.viewer).await;
+        let matched = peer.viewer.take_over_match_window(SIZE).await.unwrap();
+        verify_frame(&peer.viewer, matched).await;
+        peer.viewer.end_match_window().await.unwrap();
+        assert_eq!(peer.viewer.subscribed_displays(), previous);
+        peer.close().await;
+        lab.assert_released();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_older_peer_can_keep_using_the_original_window_match_protocol() {
+    match_lab(async {
+        let lab = MatchLab::new();
+        let legacy_host = lab.join_with_protocol("legacy-host", false, true).await;
+        subscribe(&legacy_host.viewer).await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            legacy_host.features.take_over_match_window(SIZE),
+        )
+        .await
+        .unwrap();
+        failed(result, Status::Unsupported);
+        lab.assert_released();
+        legacy_host.viewer.start_match_window(SIZE).await.unwrap();
+        legacy_host.viewer.end_match_window().await.unwrap();
+        legacy_host.close().await;
+
+        let legacy_viewer = lab.join_with_protocol("legacy-viewer", true, false).await;
+        subscribe(&legacy_viewer.viewer).await;
+        legacy_viewer.viewer.start_match_window(SIZE).await.unwrap();
+        legacy_viewer
+            .viewer
+            .resize_match_window(MatchWindowSize { width: 400, ..SIZE })
+            .await
+            .unwrap();
+        legacy_viewer.viewer.end_match_window().await.unwrap();
+        legacy_viewer.viewer.start_match_window(SIZE).await.unwrap();
+        let next = lab.join("next").await;
+        subscribe(&next.viewer).await;
+        lab.transfer(&next).await;
+        let matched = next
+            .viewer
+            .take_over_match_window(MatchWindowSize {
+                height: 300,
+                ..SIZE
+            })
+            .await
+            .unwrap();
+        let state = legacy_viewer.state(|state| state.display.is_none()).await;
+        assert_eq!(state.failure, None);
+        assert_eq!(state.taken_over_by_participant_id, None);
+        let list = wait_for_inventory(&legacy_viewer.viewer, |list| {
+            list.displays
+                .iter()
+                .any(|d| d.is_virtual && d.height == matched.height)
+        })
+        .await;
+        let shared = list.displays.iter().find(|d| d.is_virtual).unwrap();
+        legacy_viewer
+            .viewer
+            .subscribe_displays(vec![shared.id])
+            .await
+            .unwrap();
+        wait_for_frame(
+            &legacy_viewer.viewer,
+            shared.id,
+            (matched.width, matched.height),
+        )
+        .await;
+        legacy_viewer.close().await;
+        next.close().await;
+        lab.assert_released();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn disconnects_during_takeover_do_not_leave_a_display_or_reservation_behind() {
+    for close_requester in [false, true] {
+        match_lab(async {
+            let lab = MatchLab::new();
+            let owner = lab.join("owner").await;
+            subscribe(&owner.viewer).await;
+            owner.viewer.start_match_window(SIZE).await.unwrap();
+            let next = lab.join("next").await;
+            subscribe(&next.viewer).await;
+            lab.transfer(&next).await;
+            let (restoring, release) = lab.block_restore();
+            let requester = next.viewer.clone();
+            let pending =
+                tokio::task::spawn_local(
+                    async move { requester.take_over_match_window(SIZE).await },
+                );
+            restoring.await.unwrap();
+            assert_eq!(lab.desktop.lock().unwrap().owner, Some("owner"));
+
+            if close_requester {
+                next.panel.close(CloseReason::Normal).await.unwrap();
+                next.viewer.ended().await;
+                // The requester exits while the old blocking restore is still running.
+                next.close().await;
+                assert!(pending.await.unwrap().is_err());
+                release.send(()).unwrap();
+                let state = owner.state(|state| state.display.is_none()).await;
+                assert_eq!(state.taken_over_by_participant_id, None);
+                lab.assert_released();
+                owner.viewer.start_match_window(SIZE).await.unwrap();
+                owner.close().await;
+            } else {
+                owner.panel.close(CloseReason::Normal).await.unwrap();
+                owner.viewer.ended().await;
+                release.send(()).unwrap();
+                let matched = pending.await.unwrap().unwrap();
+                verify_frame(&next.viewer, matched).await;
+                assert_eq!(lab.desktop.lock().unwrap().owner, Some("next"));
+                owner.close().await;
+                next.close().await;
+            }
+            lab.assert_released();
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_requester_that_disconnects_during_creation_never_commits_the_takeover() {
+    match_lab(async {
+        let lab = MatchLab::new();
+        let owner = lab.join("owner").await;
+        subscribe(&owner.viewer).await;
+        owner.viewer.start_match_window(SIZE).await.unwrap();
+        let next = lab.join("next").await;
+        subscribe(&next.viewer).await;
+        lab.transfer(&next).await;
+
+        let (entered, creating) = oneshot::channel();
+        let (release, blocked) = oneshot::channel();
+        lab.desktop.lock().unwrap().start_gate = Some((entered, blocked));
+        let requester = next.viewer.clone();
+        let pending =
+            tokio::task::spawn_local(async move { requester.take_over_match_window(SIZE).await });
+        creating.await.unwrap();
+        assert_eq!(lab.desktop.lock().unwrap().owner, Some("next"));
+        next.panel.close(CloseReason::Normal).await.unwrap();
+        next.viewer.ended().await;
+        release.send(()).unwrap();
+        next.close().await;
+        assert!(pending.await.unwrap().is_err());
+        let state = owner
+            .state(|state| state.display.is_none() && state.availability == Status::Success)
+            .await;
+        assert_eq!(state.taken_over_by_participant_id, None);
+        owner.close().await;
+        lab.assert_released();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_one_takeover_can_wait_for_release_and_control_is_rechecked() {
+    match_lab(async {
+        let lab = MatchLab::new();
+        let owner = lab.join("owner").await;
+        subscribe(&owner.viewer).await;
+        owner.viewer.start_match_window(SIZE).await.unwrap();
+        let first = lab.join("first").await;
+        let second = lab.join("second").await;
+        subscribe(&first.viewer).await;
+        subscribe(&second.viewer).await;
+        lab.transfer(&first).await;
+        let (restoring, release) = lab.block_restore();
+        let requester = first.viewer.clone();
+        let request = requester.take_over_match_window(SIZE);
+        tokio::pin!(request);
+        tokio::select! {
+            result = &mut request => panic!("takeover finished before release: {result:?}"),
+            entered = restoring => entered.unwrap(),
+        }
+        lab.transfer(&second).await;
+        failed(
+            second.viewer.take_over_match_window(SIZE).await,
+            Status::Occupied,
+        );
+        assert_eq!(lab.desktop.lock().unwrap().owner, Some("owner"));
+        release.send(()).unwrap();
+        assert!(matches!(request.await, Err(Error::ControlRequired)));
+        let restored = owner.state(|state| state.display.is_none()).await;
+        assert_eq!(restored.taken_over_by_participant_id, None);
+        lab.assert_released();
+        let physical = wait_for_inventory(&second.viewer, |list| {
+            !list.displays.iter().any(|d| d.is_virtual)
+        })
+        .await;
+        second
+            .viewer
+            .subscribe_displays(vec![physical.displays[0].id])
+            .await
+            .unwrap();
+        let matched = second.viewer.take_over_match_window(SIZE).await.unwrap();
+        verify_frame(&second.viewer, matched).await;
+        owner.close().await;
+        first.close().await;
+        second.close().await;
+        lab.assert_released();
+    })
+    .await;
 }
 
 #[tokio::test]

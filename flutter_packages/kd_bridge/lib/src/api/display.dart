@@ -71,6 +71,8 @@ class MatchWindowState {
     this.display,
     this.unavailableCode,
     this.failureCode,
+    this.occupantParticipantId,
+    this.takenOverByParticipantId,
   });
 
   final bool supported;
@@ -82,6 +84,13 @@ class MatchWindowState {
 
   /// Last unsuccessful request or forced end. Cleared after a successful operation.
   final String? failureCode;
+
+  /// The other participant holding the match, if the host can identify them.
+  final int? occupantParticipantId;
+
+  /// Who took over this session's match. Cleared when this session matches again.
+  final int? takenOverByParticipantId;
+
   bool get enabled => display != null;
 }
 
@@ -90,6 +99,10 @@ abstract interface class MatchWindowAccess {
   MatchWindowState get matchWindowState;
   Stream<MatchWindowState> get matchWindowChanges;
   Future<MatchedDisplay> startMatchWindow(MatchWindowSize size);
+
+  /// Starts a match, taking over the current match if the host grants this viewer control.
+  Future<MatchedDisplay> takeOverMatchWindow(MatchWindowSize size);
+
   Future<MatchedDisplay> resizeMatchWindow(MatchWindowSize size);
   Future<void> endMatchWindow();
 }

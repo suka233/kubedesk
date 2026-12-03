@@ -137,6 +137,17 @@ class MockRemoteSession
       ...defaults.where((codec) => codec != _initialVideoCodec),
     ]);
     _stats = _baseStats();
+    if (_matchWindowSupported && options.matchWindowOccupantName != null) {
+      final occupant = mockCollaboration.simulateJoin(
+        options.matchWindowOccupantName!,
+      );
+      if (options.matchWindowOccupantHoldsControl) {
+        mockCollaboration.simulateHolder(occupant);
+      } else if (grantedPermissions.contains(SessionPermission.input)) {
+        mockCollaboration.simulateHolder(mockCollaboration.state.selfId);
+      }
+      simulateMatchWindowOccupancy(occupant);
+    }
     if (options.animate) {
       _statsTimer = Timer.periodic(
         const Duration(seconds: 1),
@@ -744,6 +755,9 @@ class MockRemoteSession
   MatchedDisplay? _matchedDisplay;
   MatchWindowSize? _matchedMode;
   String? _matchWindowFailure;
+  int? _matchWindowOccupant;
+  int? _matchWindowTakenOverBy;
+  int? _sharedMatchDisplayId;
   List<int> _beforeMatch = const [];
   RemoteDisplay? _primaryBeforeMatch;
 
@@ -751,7 +765,10 @@ class MockRemoteSession
 
   String? get _matchWindowUnavailable {
     if (!_matchWindowSupported) return 'virtual_display_unsupported';
-    if (!grantedPermissions.containsAll({SessionPermission.view, SessionPermission.input})) {
+    if (!grantedPermissions.containsAll({
+      SessionPermission.view,
+      SessionPermission.input,
+    })) {
       return 'virtual_display_permission_denied';
     }
     if (!options.remoteVirtualDisplays) return 'virtual_display_disabled';
@@ -762,29 +779,59 @@ class MockRemoteSession
             'virtual_display_occupied',
           }.contains(code) =>
         code,
-      _ => null,
+      _ => _matchWindowOccupant == null ? null : 'virtual_display_occupied',
     };
   }
 
   @override
-  MatchWindowState get matchWindowState => MatchWindowState(
-    supported: _matchWindowSupported && !_closed,
-    available: !_closed && _matchWindowUnavailable == null,
-    display: _matchedDisplay,
-    unavailableCode: _matchWindowUnavailable,
-    failureCode: _matchWindowFailure,
-  );
+  MatchWindowState get matchWindowState {
+    final unavailable = _matchWindowUnavailable;
+    return MatchWindowState(
+      supported: _matchWindowSupported && !_closed,
+      available: !_closed && unavailable == null,
+      display: _matchedDisplay,
+      unavailableCode: unavailable,
+      failureCode: _matchWindowFailure,
+      occupantParticipantId: unavailable == 'virtual_display_occupied'
+          ? _matchWindowOccupant
+          : null,
+      takenOverByParticipantId: _matchWindowTakenOverBy,
+    );
+  }
 
   @override
   Stream<MatchWindowState> get matchWindowChanges => _matchWindowEvents.stream;
 
   @override
-  Future<MatchedDisplay> startMatchWindow(MatchWindowSize size) async {
-    _checkMatchWindow(size);
+  Future<MatchedDisplay> startMatchWindow(MatchWindowSize size) async => _startMatchWindow(size);
+
+  @override
+  Future<MatchedDisplay> takeOverMatchWindow(MatchWindowSize size) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (!_matchWindowSupported || !options.matchWindowTakeoverSupported) {
+      _failMatchWindow('virtual_display_unsupported');
+    }
+    try {
+      mockCollaboration.requireSharedAction();
+    } on KdError catch (error) {
+      _failMatchWindow(error.code);
+    }
+    return _startMatchWindow(size, takeOver: true);
+  }
+
+  MatchedDisplay _startMatchWindow(
+    MatchWindowSize size, {
+    bool takeOver = false,
+  }) {
+    final replacing = takeOver && _matchWindowOccupant != null;
+    _checkMatchWindow(size, replacing: replacing);
     if (_matchedDisplay != null || _workspace?.currentTarget != null) {
       _failMatchWindow('virtual_display_session_limit');
     }
-    if (_subscribed.isEmpty || _display.isVirtual) _failMatchWindow('virtual_display_not_found');
+    if (!replacing && (_subscribed.isEmpty || _display.isVirtual)) {
+      _failMatchWindow('virtual_display_not_found');
+    }
+    if (replacing) _setMatchWindowOccupant(null);
     _beforeMatch = _subscribed;
     _primaryBeforeMatch = _displayList.where((display) => display.primary).firstOrNull;
     if (_primaryBeforeMatch case final primary?) {
@@ -812,12 +859,18 @@ class MockRemoteSession
     final mode = _matchedMode!;
     final rebuild =
         mode.hiDpi != size.hiDpi || size.width > mode.maxWidth || size.height > mode.maxHeight;
-    return _setMatchedDisplay(size, rebuild ? _nextVirtualDisplayId++ : current.id);
+    return _setMatchedDisplay(
+      size,
+      rebuild ? _nextVirtualDisplayId++ : current.id,
+    );
   }
 
-  void _checkMatchWindow(MatchWindowSize size) {
+  void _checkMatchWindow(MatchWindowSize size, {bool replacing = false}) {
     if (_closed) throw const KdError('closed', 'The session has closed');
-    if (_matchWindowUnavailable case final code?) _failMatchWindow(code);
+    if (_matchWindowUnavailable case final code?
+        when !replacing || code != 'virtual_display_occupied') {
+      _failMatchWindow(code);
+    }
     if (size.width < 320 ||
         size.height < 180 ||
         size.width.isOdd ||
@@ -849,6 +902,7 @@ class MockRemoteSession
     );
     _matchedDisplay = matched;
     _matchWindowFailure = null;
+    _matchWindowTakenOverBy = null;
     _displayList.add(
       RemoteDisplay(
         id: id,
@@ -877,7 +931,49 @@ class MockRemoteSession
   }
 
   /// Simulates the host ending the match from its local panel.
-  void simulateMatchWindowEnd({String? failureCode}) {
+  void simulateMatchWindowEnd({String? failureCode}) => _endMatchWindow(failureCode: failureCode);
+
+  /// Simulates another participant taking over this session's match.
+  void simulateMatchWindowTakenOver(int participantId) => _endMatchWindow(
+    failureCode: 'virtual_display_taken_over',
+    takenOverBy: participantId,
+  );
+
+  /// Changes or clears the match owned by another participant in the mock roster.
+  void simulateMatchWindowOccupancy(int? participantId) {
+    if (_closed || _matchedDisplay != null || _matchWindowOccupant == participantId) return;
+    _setMatchWindowOccupant(participantId);
+    _displaysController.add(currentDisplays);
+    _matchWindowEvents.add(matchWindowState);
+  }
+
+  void _setMatchWindowOccupant(int? participantId, {MatchedDisplay? geometry}) {
+    final oldId = _sharedMatchDisplayId;
+    _matchWindowOccupant = participantId;
+    _sharedMatchDisplayId = null;
+    if (oldId != null) {
+      _displayList.removeWhere((display) => display.id == oldId);
+      final retained = _subscribed.where((id) => id != oldId).toList();
+      if (retained.isEmpty && _subscribed.isNotEmpty) retained.add(_displayList.first.id);
+      _setSubscriptions(retained);
+    }
+    if (participantId != null) {
+      final id = _nextVirtualDisplayId++;
+      _sharedMatchDisplayId = id;
+      _displayList.add(
+        RemoteDisplay(
+          id: id,
+          name: 'Window Match',
+          width: geometry?.width ?? 1280,
+          height: geometry?.height ?? 720,
+          scale: geometry?.hiDpi == true ? 2 : 1,
+          isVirtual: true,
+        ),
+      );
+    }
+  }
+
+  void _endMatchWindow({String? failureCode, int? takenOverBy}) {
     final matched = _matchedDisplay;
     if (matched == null) return;
     _matchedDisplay = null;
@@ -885,7 +981,9 @@ class MockRemoteSession
     _matchWindowFailure = failureCode;
     _displayList.removeWhere((display) => display.id == matched.id);
     if (_primaryBeforeMatch case final primary?) {
-      final index = _displayList.indexWhere((display) => display.id == primary.id);
+      final index = _displayList.indexWhere(
+        (display) => display.id == primary.id,
+      );
       if (index >= 0) _displayList[index] = primary;
     }
     _primaryBeforeMatch = null;
@@ -893,6 +991,10 @@ class MockRemoteSession
         .where((id) => _displayList.any((display) => display.id == id))
         .toList();
     _beforeMatch = const [];
+    if (takenOverBy != null) {
+      _matchWindowTakenOverBy = takenOverBy;
+      _setMatchWindowOccupant(takenOverBy, geometry: matched);
+    }
     _displaysController.add(currentDisplays);
     _setSubscriptions(previous.isEmpty ? [_displayList.first.id] : previous);
     _matchWindowEvents.add(matchWindowState);

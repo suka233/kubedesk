@@ -45,6 +45,9 @@ class MockOptions {
     this.videoCodecSwitch = true,
     this.remoteVirtualDisplays = false,
     this.matchWindowSupported = true,
+    this.matchWindowTakeoverSupported = true,
+    this.matchWindowOccupantName,
+    this.matchWindowOccupantHoldsControl = false,
     this.matchWindowFailureCode,
     this.workspaceVirtualDisplayFails = false,
     this.windowsInstallFailureReason = InstallFailureReason.filesInUse,
@@ -78,6 +81,9 @@ class MockOptions {
     this.videoCodecSwitch = true,
     this.remoteVirtualDisplays = false,
     this.matchWindowSupported = true,
+    this.matchWindowTakeoverSupported = true,
+    this.matchWindowOccupantName,
+    this.matchWindowOccupantHoldsControl = false,
     this.matchWindowFailureCode,
     this.workspaceVirtualDisplayFails = false,
     this.windowsInstallFailureReason = InstallFailureReason.filesInUse,
@@ -144,6 +150,15 @@ class MockOptions {
 
   /// Omits the window matching capability when simulating an older host.
   final bool matchWindowSupported;
+
+  /// Whether the host supports taking over a match.
+  final bool matchWindowTakeoverSupported;
+
+  /// Adds a named collaborator who already owns the match when the viewer connects.
+  final String? matchWindowOccupantName;
+
+  /// Gives the named occupant control instead of the viewer.
+  final bool matchWindowOccupantHoldsControl;
 
   /// Stable error code returned by mock start and resize requests.
   final String? matchWindowFailureCode;

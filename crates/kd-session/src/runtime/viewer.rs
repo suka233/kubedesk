@@ -162,6 +162,53 @@ pub struct MatchWindowState {
     pub display: Option<super::MatchedDisplay>,
     /// Latest unsuccessful operation or host-initiated end reason.
     pub failure: Option<wire::VirtualDisplayStatus>,
+    /// The other participant occupying window matching, when known to the host.
+    pub occupant_participant_id: Option<u64>,
+    /// Who took over this session's match. Cleared when this session matches again.
+    pub taken_over_by_participant_id: Option<u64>,
+}
+
+#[derive(Clone)]
+pub(super) struct MatchWindowControl {
+    commands: mpsc::WeakSender<Command>,
+    supported: bool,
+    takeover_supported: bool,
+}
+
+impl MatchWindowControl {
+    pub(super) async fn take_over(
+        &self,
+        size: wire::MatchWindowSize,
+    ) -> Result<super::MatchedDisplay> {
+        self.request(wire::MatchWindowAction::TakeOver, Some(size))
+            .await?
+            .map(Into::into)
+            .ok_or(Error::Protocol("missing matched display after takeover"))
+    }
+
+    async fn request(
+        &self,
+        action: wire::MatchWindowAction,
+        size: Option<wire::MatchWindowSize>,
+    ) -> Result<Option<wire::MatchedDisplay>> {
+        if !self.supported
+            || action == wire::MatchWindowAction::TakeOver && !self.takeover_supported
+        {
+            return Err(Error::VirtualDisplay(
+                wire::VirtualDisplayStatus::Unsupported,
+            ));
+        }
+        let commands = self.commands.upgrade().ok_or(Error::Closed)?;
+        let (reply, received) = oneshot::channel();
+        commands
+            .send(Command::MatchWindow(action, size, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        tokio::time::timeout(Duration::from_secs(30), received)
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)?
+    }
 }
 
 /// Commands, current inventory, permissions and measurements for a viewer driver.
@@ -177,6 +224,7 @@ pub struct ViewerHandle {
     multi_display: bool,
     virtual_display: bool,
     match_window: watch::Receiver<MatchWindowState>,
+    match_window_control: MatchWindowControl,
     cursor: watch::Receiver<CursorSnapshot>,
     cursor_follow: bool,
     stats: watch::Receiver<SessionStats>,
@@ -484,10 +532,19 @@ impl ViewerHandle {
         &self,
         size: wire::MatchWindowSize,
     ) -> Result<super::MatchedDisplay> {
-        self.match_window_request(wire::MatchWindowAction::Start, Some(size))
+        self.match_window_control
+            .request(wire::MatchWindowAction::Start, Some(size))
             .await?
             .map(Into::into)
             .ok_or(Error::Protocol("missing matched display"))
+    }
+
+    /// Starts a match, restoring another participant's active match first if needed.
+    pub async fn take_over_match_window(
+        &self,
+        size: wire::MatchWindowSize,
+    ) -> Result<super::MatchedDisplay> {
+        self.match_window_control.take_over(size).await
     }
 
     /// Resizes the current matched display, replacing it if needed.
@@ -495,7 +552,8 @@ impl ViewerHandle {
         &self,
         size: wire::MatchWindowSize,
     ) -> Result<super::MatchedDisplay> {
-        self.match_window_request(wire::MatchWindowAction::Resize, Some(size))
+        self.match_window_control
+            .request(wire::MatchWindowAction::Resize, Some(size))
             .await?
             .map(Into::into)
             .ok_or(Error::Protocol("missing resized display"))
@@ -503,31 +561,12 @@ impl ViewerHandle {
 
     /// Ends window matching and restores the original desktop.
     pub async fn end_match_window(&self) -> Result<()> {
-        self.match_window_request(wire::MatchWindowAction::End, None)
+        self.match_window_control
+            .request(wire::MatchWindowAction::End, None)
             .await
             .map(drop)
     }
 
-    async fn match_window_request(
-        &self,
-        action: wire::MatchWindowAction,
-        size: Option<wire::MatchWindowSize>,
-    ) -> Result<Option<wire::MatchedDisplay>> {
-        if !self.match_window.borrow().supported {
-            return Err(Error::VirtualDisplay(
-                wire::VirtualDisplayStatus::Unsupported,
-            ));
-        }
-        let (reply, received) = oneshot::channel();
-        self.commands
-            .send(Command::MatchWindow(action, size, reply))
-            .await
-            .map_err(|_| Error::Closed)?;
-        tokio::time::timeout(Duration::from_secs(30), received)
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Closed)?
-    }
     /// Requests quality targets, subject to host congestion adaptation.
     pub async fn request_quality(&self, request: wire::QualityRequest) -> Result<()> {
         if !self.grants.borrow().contains(&Permission::View) {
@@ -718,6 +757,7 @@ pub struct ViewerSession {
     failed_displays: HashSet<u64>,
     selected: watch::Sender<Option<Vec<u64>>>,
     match_window: watch::Sender<MatchWindowState>,
+    match_window_control: MatchWindowControl,
     cursor: watch::Sender<CursorSnapshot>,
     pending_cursor: Option<wire::CursorPosition>,
     cursor_follow: bool,
@@ -777,7 +817,14 @@ impl ViewerSession {
             },
             display: None,
             failure: None,
+            occupant_participant_id: None,
+            taken_over_by_participant_id: None,
         });
+        let match_window_control = MatchWindowControl {
+            commands: commands.downgrade(),
+            supported: match_supported,
+            takeover_supported: ready.match_window_takeover,
+        };
         let (cursor, observed_cursor) = watch::channel(CursorSnapshot::default());
         let cursor_follow = ready
             .negotiated
@@ -837,6 +884,7 @@ impl ViewerSession {
             multi_display,
             virtual_display,
             match_window: observed_match_window,
+            match_window_control: match_window_control.clone(),
             cursor: observed_cursor,
             cursor_follow,
             stats: observed_stats,
@@ -866,6 +914,7 @@ impl ViewerSession {
                 failed_displays: HashSet::new(),
                 selected,
                 match_window,
+                match_window_control,
                 cursor,
                 pending_cursor: None,
                 cursor_follow,
@@ -959,7 +1008,7 @@ impl ViewerSession {
 
     /// Attaches permission-aware application services.
     pub fn with_features(mut self, options: super::FeatureOptions) -> (Self, super::FeatureHandle) {
-        let (features, handle) = super::features::Features::new(
+        let (features, mut handle) = super::features::Features::new(
             self.session.clone(),
             options,
             None,
@@ -967,6 +1016,7 @@ impl ViewerSession {
             #[cfg(all(feature = "audio", feature = "recording"))]
             self.recording.clone(),
         );
+        handle.match_window = Some(self.match_window_control.clone());
         self.features = Some(features);
         (self, handle)
     }
@@ -1166,8 +1216,11 @@ impl ViewerSession {
                             if match_window {
                                 self.match_window.send_if_modified(|state| {
                                     let availability = list.match_window_status();
-                                    if state.availability == availability { return false; }
+                                    let occupant = list.match_window_occupant_participant_id.filter(|&id|
+                                        id != 0 && availability == wire::VirtualDisplayStatus::Occupied);
+                                    if state.availability == availability && state.occupant_participant_id == occupant { return false; }
                                     state.availability = availability;
+                                    state.occupant_participant_id = occupant;
                                     true
                                 });
                             }
@@ -1309,8 +1362,9 @@ impl ViewerSession {
                             }
                             if match_window && (!updated.contains(&Permission::View) || !updated.contains(&Permission::Input)) {
                                 self.match_window.send_if_modified(|state| {
-                                    if state.availability == wire::VirtualDisplayStatus::PermissionDenied { return false; }
+                                    if state.availability == wire::VirtualDisplayStatus::PermissionDenied && state.occupant_participant_id.is_none() { return false; }
                                     state.availability = wire::VirtualDisplayStatus::PermissionDenied;
+                                    state.occupant_participant_id = None;
                                     true
                                 });
                             }
@@ -1665,6 +1719,13 @@ impl ViewerSession {
         if status == wire::VirtualDisplayStatus::Unspecified {
             return Err(Error::Protocol("invalid window match result"));
         }
+        if status == wire::VirtualDisplayStatus::TakenOver
+            && (result.request_id != 0
+                || result.display.is_some()
+                || result.taken_over_by_participant_id.is_none_or(|id| id == 0))
+        {
+            return Err(Error::Protocol("invalid window match takeover notice"));
+        }
         let inventory = self.displays.borrow();
         let contains = |id, size: Option<(u32, u32)>| {
             inventory.as_ref().is_some_and(|list| {
@@ -1702,11 +1763,26 @@ impl ViewerSession {
         let failure = (status != wire::VirtualDisplayStatus::Success).then_some(status);
         let display = result.display.map(Into::into);
         self.match_window.send_if_modified(|state| {
-            if state.display == display && state.failure == failure {
+            let mut next = MatchWindowState {
+                display,
+                failure,
+                ..*state
+            };
+            if status == wire::VirtualDisplayStatus::TakenOver {
+                next.taken_over_by_participant_id = result.taken_over_by_participant_id;
+            } else if status == wire::VirtualDisplayStatus::Success && display.is_some() {
+                next.taken_over_by_participant_id = None;
+            }
+            if status == wire::VirtualDisplayStatus::Occupied
+                && let Some(id) = result.occupant_participant_id.filter(|&id| id != 0)
+            {
+                next.availability = status;
+                next.occupant_participant_id = Some(id);
+            }
+            if *state == next {
                 return false;
             }
-            state.display = display;
-            state.failure = failure;
+            *state = next;
             true
         });
         Ok(match failure {

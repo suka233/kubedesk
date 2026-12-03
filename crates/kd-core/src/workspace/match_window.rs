@@ -8,7 +8,9 @@ use async_trait::async_trait;
 use kd_a11y::{Error as AccessibilityError, PermissionStatus, WindowId, WindowInfo};
 use kd_capture::{CaptureError, DisplayArrangement, DisplayInfo, VirtualDisplay};
 use kd_proto::v1::VirtualDisplayStatus as MatchStatus;
-use kd_session::runtime::{MatchWindowBackend, MatchWindowLease, MatchWindowSize, MatchedDisplay};
+use kd_session::runtime::{
+    MatchWindowBackend, MatchWindowLease, MatchWindowReservation, MatchWindowSize, MatchedDisplay,
+};
 use tokio::sync::watch;
 
 use super::*;
@@ -92,10 +94,10 @@ impl MatchWindowBackend for Backend {
     fn availability(&self) -> MatchStatus {
         if !self.security.borrow().allow_remote_virtual_displays {
             MatchStatus::Disabled
-        } else if OCCUPIED.load(Ordering::Acquire) && !self.owner.load(Ordering::Acquire) {
-            MatchStatus::Occupied
         } else if !accessibility_granted() {
             MatchStatus::AccessibilityDenied
+        } else if OCCUPIED.load(Ordering::Acquire) && !self.owner.load(Ordering::Acquire) {
+            MatchStatus::Occupied
         } else {
             MatchStatus::Success
         }
@@ -105,6 +107,7 @@ impl MatchWindowBackend for Backend {
         &self,
         source: &DisplayInfo,
         size: MatchWindowSize,
+        reservation: MatchWindowReservation,
     ) -> Outcome<Box<dyn MatchWindowLease>> {
         let slot = Slot::reserve(self.owner.clone())?;
         let registry = self.registry.clone();
@@ -123,8 +126,16 @@ impl MatchWindowBackend for Backend {
                 let directory = crate::default_data_dir(false).map_err(lock_error)?;
                 std::fs::create_dir_all(&directory).map_err(lock_error)?;
                 let desktop_lock = lock_desktop(&directory.join("match-window.lock"))?;
-                Lease::start(slot, desktop_lock, registry, session, &source, size)
-                    .map(|lease| Box::new(lease) as Box<dyn MatchWindowLease>)
+                Lease::start(
+                    reservation,
+                    slot,
+                    desktop_lock,
+                    registry,
+                    session,
+                    &source,
+                    size,
+                )
+                .map(|lease| Box::new(lease) as Box<dyn MatchWindowLease>)
             })
         })
         .await
@@ -143,6 +154,7 @@ struct Lease {
     // Released after all desktop restoration, including when an in-flight request is dropped.
     _desktop_lock: File,
     _slot: Slot,
+    _reservation: MatchWindowReservation,
     windows: SavedWindows,
     arrangement: DisplayArrangement,
     source_display: u32,
@@ -153,6 +165,7 @@ struct Lease {
 
 impl Lease {
     fn start(
+        reservation: MatchWindowReservation,
         slot: Slot,
         desktop_lock: File,
         registry: Arc<Registry>,
@@ -168,6 +181,7 @@ impl Lease {
         let mut lease = Self {
             _desktop_lock: desktop_lock,
             _slot: slot,
+            _reservation: reservation,
             windows: SavedWindows {
                 registry,
                 session,

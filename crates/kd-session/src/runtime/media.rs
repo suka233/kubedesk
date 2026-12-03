@@ -400,6 +400,10 @@ pub fn advertise_virtual_display(hello: &mut Hello) {
 /// Advertises support for the window matching control messages.
 pub fn advertise_match_window(hello: &mut Hello) {
     advertise_display_feature(hello, Feature::MatchWindow);
+    hello.match_window_takeover = hello
+        .capabilities
+        .as_ref()
+        .is_some_and(|caps| caps.features.contains(&(Feature::MatchWindow as i32)));
 }
 
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {

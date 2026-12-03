@@ -37,13 +37,19 @@ mod cursor;
 mod displays;
 mod input_method;
 mod match_window;
+mod match_window_slot;
 mod video;
 mod virtual_display;
 mod windows_sessions;
 
 use cursor::CursorFeedback;
+use match_window::{
+    MatchWindowAvailability, MatchWindowOperation, MatchWindowVideo, OwnedMatchWindow,
+};
 pub use match_window::{MatchWindowBackend, MatchWindowLease, MatchedDisplay};
-use match_window::{MatchWindowOperation, MatchWindowVideo, OwnedMatchWindow};
+pub use match_window_slot::MatchWindowReservation;
+pub(super) use match_window_slot::MatchWindowSlot;
+use match_window_slot::TakeoverNotice;
 use video::{CaptureEncoder, VideoEvent};
 use virtual_display::OwnedVirtualDisplay;
 pub use virtual_display::{RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease};
@@ -567,7 +573,7 @@ pub struct HostSession {
     match_window_backend: Option<Rc<dyn MatchWindowBackend>>,
     matched_display: Option<OwnedMatchWindow>,
     match_window_operation: Option<MatchWindowOperation>,
-    reported_match_window_status: Cell<wire::VirtualDisplayStatus>,
+    reported_match_window_status: Cell<MatchWindowAvailability>,
     #[cfg(feature = "recording")]
     recording: super::recording::RecordingControl,
 }
@@ -635,7 +641,7 @@ impl HostSession {
                 match_window_backend: None,
                 matched_display: None,
                 match_window_operation: None,
-                reported_match_window_status: Cell::new(wire::VirtualDisplayStatus::Unspecified),
+                reported_match_window_status: Cell::default(),
                 #[cfg(feature = "recording")]
                 recording,
             },
@@ -800,6 +806,14 @@ impl HostSession {
             Err(Error::Closed) if self.session.end() != SessionEnd::Open => Ok(()),
             result => result,
         };
+        // Withdraw a requester that has no lease before waiting for desktop cleanup.
+        if self
+            .match_window_operation
+            .as_ref()
+            .is_some_and(|operation| operation.waiting_for_release)
+        {
+            self.match_window_operation = None;
+        }
         if let Err(error) = &result {
             tracing::info!(%error, "host session driver failed");
         }
@@ -1221,7 +1235,10 @@ impl HostSession {
         let mut automatic_codec = false;
         let mut automatic_followup = None;
         let mut virtual_status = self.virtual_display_status(&grants);
-        let mut match_status = self.match_window_availability(&grants);
+        let match_negotiated = self.match_window_negotiated();
+        let member = self.collaboration();
+        let participant = member.peer().id();
+        let mut match_slot = member.match_window_slot().subscribe();
         if has_display_access(&grants) && !agent_session && self.windows_ready() {
             sender
                 .send(message(Payload::DisplayList(self.display_list(&grants))))
@@ -1310,6 +1327,7 @@ impl HostSession {
             .map_or(0, |status| status.borrow().generation);
         let mut match_requests = VecDeque::new();
         let mut end_match_requested = false;
+        let mut match_takeover_notice = None;
         #[cfg(feature = "workspace")]
         let mut workspace_after_match: Option<super::features::workspace::Call> = None;
         loop {
@@ -1317,7 +1335,19 @@ impl HostSession {
                 return Ok(());
             }
             let matching = self.match_window_operation.is_some();
+            if let Some(notice) = match_slot.borrow().takeover_for(participant) {
+                match_takeover_notice = Some(notice);
+                if !matching && self.matched_display.is_some() {
+                    self.end_match_window(wire::VirtualDisplayStatus::Success);
+                    continue;
+                }
+            }
             if !matching {
+                if let Some(Some(by)) =
+                    TakeoverNotice::next(&mut match_takeover_notice).now_or_never()
+                {
+                    self.notify_match_taken_over(by).await?;
+                }
                 if std::mem::take(&mut end_match_requested) && self.matched_display.is_some() {
                     self.end_match_window(wire::VirtualDisplayStatus::Success);
                     continue;
@@ -1446,6 +1476,15 @@ impl HostSession {
                 }
                 (request_id, cancelled, effect) = Self::next_match_window(&mut self.match_window_operation), if matching => {
                     self.finish_match_window(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
+                }
+                _ = match_slot.changed(), if match_negotiated => {
+                    if desktop_ready && !desktop_paused && !agent_session && has_display_access(&grants)
+                        && self.reported_match_window_status.get() != self.match_window_availability(&grants) {
+                        sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                    }
+                }
+                by = TakeoverNotice::next(&mut match_takeover_notice), if !matching && match_takeover_notice.is_some() => {
+                    if let Some(by) = by { self.notify_match_taken_over(by).await?; }
                 }
                 control = self.session.recv_control() => {
                     let control = match control { Ok(control) => control, Err(_) if self.session.end() != SessionEnd::Open => return Ok(()), Err(error) => return Err(error) };
@@ -1745,18 +1784,17 @@ impl HostSession {
                             self.workspace_grants_changed(&grants, &updated, &mut capture).await?;
                             let next_status = self.virtual_display_status(&updated);
                             let next_match_status = self.match_window_availability(&updated);
-                            if next_match_status != wire::VirtualDisplayStatus::Success {
-                                self.end_match_window(next_match_status);
+                            if !matches!(next_match_status.status, wire::VirtualDisplayStatus::Success | wire::VirtualDisplayStatus::Occupied) {
+                                self.end_match_window(next_match_status.status);
                             }
                             let removed = if let Some(id) = self.remote_display.as_ref().map(|display| display.id)
                                 && next_status != wire::VirtualDisplayStatus::Success {
                                 self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs)
                             } else { false };
-                            if desktop_ready && !agent_session && (removed || has_display_access(&updated) && (!has_display_access(&grants) || next_status != virtual_status || next_match_status != match_status)) {
+                            if desktop_ready && !agent_session && (removed || has_display_access(&updated) && (!has_display_access(&grants) || next_status != virtual_status || next_match_status != self.reported_match_window_status.get())) {
                                 sender.send(message(Payload::DisplayList(self.display_list(&updated)))).await?;
                             }
                             virtual_status = next_status;
-                            match_status = next_match_status;
                             if desktop_ready && !updated.contains(&Permission::View) {
                                 #[cfg(feature = "workspace")]
                                 let owner_capture = self.workspace.as_ref().is_none_or(workspace::HostWorkspace::uses_session_capture);
@@ -2040,8 +2078,8 @@ impl HostSession {
                 _ = layout_tick.tick(), if desktop_ready && !desktop_paused && !matching && !agent_session => {
                     if self.elevation_preparing() { continue; }
                     let next_match_status = self.match_window_availability(&grants);
-                    if self.matched_display.is_some() && next_match_status != wire::VirtualDisplayStatus::Success {
-                        self.end_match_window(next_match_status);
+                    if self.matched_display.is_some() && next_match_status.status != wire::VirtualDisplayStatus::Success {
+                        self.end_match_window(next_match_status.status);
                         continue;
                     }
                     let next_status = self.virtual_display_status(&grants);
@@ -2073,11 +2111,10 @@ impl HostSession {
                     if changed && let Some(feedback) = &mut cursor_feedback {
                         *feedback = CursorFeedback::default();
                     }
-                    if (changed || removed || next_status != virtual_status || next_match_status != match_status) && has_display_access(&grants) {
+                    if (changed || removed || next_status != virtual_status || next_match_status != self.reported_match_window_status.get()) && has_display_access(&grants) {
                         sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
                     }
                     virtual_status = next_status;
-                    match_status = next_match_status;
                     if self.matched_display.is_some() { continue; }
                     if changed {
                         if capture.as_ref().is_some_and(|active| {

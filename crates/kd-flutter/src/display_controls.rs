@@ -138,8 +138,12 @@ pub(crate) fn emit_match_window(id: &str, state: MatchWindowState) {
     emit(NativeEvent {
         kind: "match_window".into(),
         session_id: id.into(),
-        text: json!({ "supported": state.supported, "available": available, "display": state.display,
-            "unavailable_code": unavailable, "failure_code": state.failure.map(virtual_display_code) }).to_string(),
+        text: json!({
+            "supported": state.supported, "available": available, "display": state.display,
+            "unavailable_code": unavailable, "failure_code": state.failure.map(virtual_display_code),
+            "occupant_participant_id": state.occupant_participant_id,
+            "taken_over_by_participant_id": state.taken_over_by_participant_id,
+        }).to_string(),
         ..Default::default()
     });
 }

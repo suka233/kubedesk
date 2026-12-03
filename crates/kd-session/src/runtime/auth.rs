@@ -273,6 +273,7 @@ impl SecureSession {
             },
             peer_elevation_mode: peer_hello.elevation_mode(),
             session_health: hello.session_health && peer_hello.session_health,
+            match_window_takeover: hello.match_window_takeover && peer_hello.match_window_takeover,
             permissions: grants,
             requested_permissions: requested,
             recording_required: hello.recording_required,
@@ -430,6 +431,8 @@ impl SecureSession {
                 },
                 peer_elevation_mode: peer_hello.elevation_mode(),
                 session_health: hello.session_health && peer_hello.session_health,
+                match_window_takeover: hello.match_window_takeover
+                    && peer_hello.match_window_takeover,
                 requested_permissions: SWITCH_PERMISSIONS.to_vec(),
                 recording_required: peer_hello.recording_required,
                 permissions: grants,
@@ -499,6 +502,8 @@ impl SecureSession {
                         },
                         peer_elevation_mode: peer_hello.elevation_mode(),
                         session_health: hello.session_health && peer_hello.session_health,
+                        match_window_takeover: hello.match_window_takeover
+                            && peer_hello.match_window_takeover,
                         requested_permissions: requested,
                         recording_required: peer_hello.recording_required,
                         permissions: auth.finish(&result)?,

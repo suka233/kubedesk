@@ -78,6 +78,7 @@ fn window_match_fields_use_new_control_tags() {
                 subscription: Some(wire::SubscribeDisplays {
                     display_ids: vec![2, 1],
                 }),
+                ..Default::default()
             }),
         ),
     ];
@@ -103,4 +104,49 @@ fn window_match_fields_use_new_control_tags() {
         prost::decode_length_delimiter(list.encode_to_vec().as_slice()).unwrap(),
         861 << 3
     );
+}
+
+#[test]
+fn window_takeover_extends_the_existing_wire_messages() {
+    use wire::{MatchWindowAction as Action, VirtualDisplayStatus as Status};
+    assert_eq!(Action::TakeOver as i32, 4);
+    assert_eq!(Status::ControlRequired as i32, 13);
+    assert_eq!(Status::TakenOver as i32, 14);
+
+    let participant = u64::from(u32::MAX) + 1;
+    let hello = wire::Hello {
+        match_window_takeover: true,
+        ..Default::default()
+    };
+    let list = wire::DisplayList {
+        match_window_status: Status::Occupied as i32,
+        match_window_occupant_participant_id: Some(participant),
+        ..Default::default()
+    };
+    assert_eq!(
+        wire::Hello::decode(hello.encode_to_vec().as_slice()).unwrap(),
+        hello
+    );
+    assert_eq!(
+        wire::DisplayList::decode(list.encode_to_vec().as_slice()).unwrap(),
+        list
+    );
+    for result in [
+        wire::MatchWindowResult {
+            request_id: 1,
+            status: Status::Occupied as i32,
+            occupant_participant_id: Some(participant),
+            ..Default::default()
+        },
+        wire::MatchWindowResult {
+            status: Status::TakenOver as i32,
+            taken_over_by_participant_id: Some(participant),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            wire::MatchWindowResult::decode(result.encode_to_vec().as_slice()).unwrap(),
+            result
+        );
+    }
 }
