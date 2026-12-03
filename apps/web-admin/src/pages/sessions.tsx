@@ -55,7 +55,7 @@ function SessionList({ active }: { active: boolean }) {
   const [ending, setEnding] = useState<Session | null>(null);
 
   const list = useInfiniteQuery({
-    queryKey: [...keys.sessions, active ? "active" : "history"],
+    queryKey: [...keys.sessions, "list", active ? "active" : "history"],
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => api.sessions.list({ active, limit: 50, cursor: pageParam }),
     getNextPageParam: (last) => last.next_cursor ?? undefined,

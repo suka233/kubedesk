@@ -11,7 +11,12 @@ import { useToast } from "../ui/toast";
 import { useApi } from "./context";
 import { useDescribeError } from "./errors";
 
-/** Cache keys, grouped so a mutation can invalidate a whole family at once. */
+/**
+ * Cache keys, grouped so a mutation can invalidate a whole family at once.
+ *
+ * One key holds one data shape. Paged lists (`useInfiniteQuery`) live under `[family, "list", ...]`;
+ * a plain `useQuery` must never reuse such a key, because the two cache different structures.
+ */
 export const keys = {
   devices: ["devices"] as const,
   deviceList: (filter: DeviceFilter) => ["devices", "list", filter] as const,
