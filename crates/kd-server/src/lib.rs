@@ -82,7 +82,7 @@ struct State {
     next_connection: AtomicU64,
     auth: api::auth::Runtime,
     server_settings: RwLock<api::integrations::ServerSettings>,
-    session_links: Mutex<HashMap<String, SessionLinks>>,
+    sessions: Mutex<api::activity::LiveSessions>,
     relay_rate: AtomicU64,
     platform: Option<platform::Runtime>,
 }
@@ -211,6 +211,7 @@ impl State {
 
 /// Starts HTTP(S), QUIC, and persistent registration on the local machine.
 pub async fn start(config: Config) -> Result<RunningServer> {
+    let started = tokio::time::Instant::now();
     config.validate()?;
     let (identity, created) = load_identity(&config.data_dir)?;
     if created {
@@ -257,6 +258,8 @@ pub async fn start(config: Config) -> Result<RunningServer> {
         None => None,
     };
     let auth = api::auth::Runtime::new().await?;
+    let (sessions, next_connection) =
+        api::activity::LiveSessions::restore(&store.pool, started).await?;
     let (shutdown, _) = watch::channel(false);
     let state = Arc::new(State {
         config,
@@ -268,20 +271,13 @@ pub async fn start(config: Config) -> Result<RunningServer> {
         http_addr,
         quic_addr,
         shutdown,
-        next_connection: AtomicU64::new(1),
+        next_connection: AtomicU64::new(next_connection),
         auth,
         server_settings: RwLock::new(server_settings),
-        session_links: Mutex::new(HashMap::new()),
+        sessions: Mutex::new(sessions),
         relay_rate: AtomicU64::new(relay_rate),
         platform,
     });
-    let previous: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM sessions WHERE ended_at IS NULL")
-            .fetch_all(&state.store.pool)
-            .await?;
-    for id in previous {
-        api::activity::finish(&state, &id, 0, "server_restarted").await?;
-    }
     let router = routes::router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let http_handle = axum_server::Handle::new();
     let server: Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>> =
@@ -402,14 +398,13 @@ async fn maintain(state: Arc<State>) -> Result<()> {
         tokio::select! {
             _ = shutdown.changed() => return Ok(()),
             _ = interval.tick() => {
-                state.relays.lock().await.expire(tokio::time::Instant::now());
-                let pending:Vec<String>=sqlx::query_scalar("SELECT id FROM sessions WHERE ended_at IS NULL AND confirmed = 0 AND started_at <= ?").bind(api::now()-60_000).fetch_all(&state.store.pool).await?;
-                for id in pending {api::activity::finish(&state,&id,0,"connection_timeout").await?;}
+                let now = tokio::time::Instant::now();
+                state.relays.lock().await.expire(now);
+                api::activity::expire_sessions(&state, now).await?;
                 sqlx::query("DELETE FROM refresh_tokens WHERE expires_at <= ?").bind(api::now()).execute(&state.store.pool).await?;
                 sqlx::query("DELETE FROM connection_codes WHERE expires_at <= ?").bind(api::now()).execute(&state.store.pool).await?;
                 sqlx::query("DELETE FROM qr_logins WHERE expires_at <= ?").bind(api::now()).execute(&state.store.pool).await?;
                 api::auth::expire_login_state(&state.store.pool).await?;
-                let now = tokio::time::Instant::now();
                 if now >= prune_at {
                     prune_at = now + std::time::Duration::from_secs(60);
                     if let Some(runtime) = &state.platform {

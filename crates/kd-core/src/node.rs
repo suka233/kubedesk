@@ -34,6 +34,7 @@ use zeroize::Zeroizing;
 use crate::{
     ApprovalMode, BuildConfig, Error, HostServerStatus, NodeConfig, Result, ServerTransport,
     ServerTrust, build_config, default_data_dir,
+    paths::ServerSessionId,
     state::{Peers, State},
 };
 
@@ -68,6 +69,22 @@ impl Drop for RouteGuard {
     }
 }
 
+type HostedSessionIds = Arc<Mutex<Vec<ServerSessionId>>>;
+
+pub(crate) struct HostedSession {
+    pub(crate) server_id: ServerSessionId,
+    ids: HostedSessionIds,
+}
+
+impl Drop for HostedSession {
+    fn drop(&mut self) {
+        self.ids
+            .lock()
+            .expect("hosted session IDs poisoned")
+            .retain(|id| !Arc::ptr_eq(id, &self.server_id));
+    }
+}
+
 /// A persistent device identity with a shared UDP endpoint when direct traffic is enabled.
 /// Host tasks run on the LocalSet that calls `host`, preserving platform thread affinity.
 pub struct Node {
@@ -80,6 +97,7 @@ pub struct Node {
     pub(crate) policy: SharedAuthPolicy,
     pub(crate) routes: Arc<Routes>,
     pub(crate) recoveries: Arc<Mutex<HashMap<[u8; 32], crate::paths::RecoveryRegistration>>>,
+    hosted_session_ids: HostedSessionIds,
     pub(crate) direct: tokio::sync::Mutex<mpsc::Receiver<QuicLink>>,
     pub(crate) hosting: Arc<AtomicBool>,
     pub(crate) control: tokio::sync::Mutex<Option<Arc<ControlConnection>>>,
@@ -209,6 +227,7 @@ impl Node {
                 policy: Arc::new(Mutex::new(policy)),
                 routes,
                 recoveries: Arc::new(Mutex::new(HashMap::new())),
+                hosted_session_ids: HostedSessionIds::default(),
                 direct: tokio::sync::Mutex::new(direct),
                 hosting,
                 control: tokio::sync::Mutex::new(None),
@@ -670,6 +689,18 @@ impl Node {
         self.server_control_with_config(build_config()).await
     }
 
+    pub(crate) fn track_hosted_session(&self, id: Option<String>) -> HostedSession {
+        let server_id = Arc::new(Mutex::new(id));
+        self.hosted_session_ids
+            .lock()
+            .expect("hosted session IDs poisoned")
+            .push(server_id.clone());
+        HostedSession {
+            server_id,
+            ids: self.hosted_session_ids.clone(),
+        }
+    }
+
     /// Closes the current server control connection and drops its registration.
     pub async fn disconnect_server(&self) {
         if let Some(control) = self.control.lock().await.take() {
@@ -740,6 +771,15 @@ impl Node {
                 transports.quic = self.endpoint.clone();
             }
             ControlConnection::connect(info, self.identity.clone(), transports).await?
+        });
+        let hosted_session_ids = self.hosted_session_ids.clone();
+        control.set_active_session_ids_source(move || {
+            hosted_session_ids
+                .lock()
+                .expect("hosted session IDs poisoned")
+                .iter()
+                .filter_map(|id| id.lock().expect("server session ID poisoned").clone())
+                .collect()
         });
         // Save deployment trust only after the authenticated connection succeeds.
         if let Some(key) = embedded_key {

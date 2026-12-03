@@ -54,14 +54,14 @@ pub(crate) async fn serve(
     } else {
         "control_disconnected"
     };
-    if let Err(error) = api::activity::end_connection(&state, connection, reason).await {
+    let mut online = state.online.lock().await;
+    let mut sessions = state.sessions.lock().await;
+    if let Err(error) =
+        api::activity::end_connection(&state, &mut sessions, connection, reason).await
+    {
         tracing::error!(%error,"session cleanup failed");
     }
-    state
-        .online
-        .lock()
-        .await
-        .retain(|_, device| device.connection != connection);
+    online.retain(|_, device| device.connection != connection);
     tracing::info!(connection, transport = ?kind, "connection closed");
 }
 
@@ -144,7 +144,23 @@ async fn process(
             state.store.seen(channel.noise.peer_identity(), ip).await?;
             channel.send(Payload::Heartbeat(Heartbeat {})).await?;
         }
-        Some(Payload::Register(request)) => register(state, channel, request, control).await?,
+        Some(Payload::RegistrationSessions(list)) => {
+            let next = tokio::time::timeout(Duration::from_secs(5), channel.receive()).await??;
+            let Some(Payload::Register(request)) = next.payload else {
+                bail!("session list must be followed by registration");
+            };
+            register(
+                state,
+                channel,
+                request,
+                control,
+                Some(&list.active_session_ids),
+            )
+            .await?;
+        }
+        Some(Payload::Register(request)) => {
+            register(state, channel, request, control, None).await?
+        }
         Some(Payload::ConnectRequest(request)) => {
             connect(state, channel, control, request).await?;
         }
@@ -518,6 +534,7 @@ async fn register(
     channel: &mut Channel,
     request: Register,
     control: &Control,
+    active_session_ids: Option<&[String]>,
 ) -> Result<()> {
     let runtime = state.platform.as_ref();
     let ip = runtime.and_then(|_| control.address.ip(&*channel.link));
@@ -607,15 +624,33 @@ async fn register(
             merge_candidates(&mut candidates, vec![observed.clone()]);
         }
         let mut online = state.online.lock().await;
-        online.retain(|_, old| {
-            if old.key != key {
-                return true;
-            }
-            if old.connection != control.connection {
-                old.link.close("registration replaced");
-            }
-            false
-        });
+        let mut sessions = state.sessions.lock().await;
+        // Serialize replacement with disconnect cleanup so the new list also
+        // covers sessions on the connection we are about to replace.
+        if let Some(old) = online
+            .values()
+            .find(|old| old.key == key && old.connection != control.connection)
+        {
+            old.link.close("registration replaced");
+            api::activity::end_connection(
+                state,
+                &mut sessions,
+                old.connection,
+                "control_disconnected",
+            )
+            .await?;
+        }
+        if !request.controller_only {
+            api::activity::reconcile(
+                state,
+                &mut sessions,
+                key,
+                control.connection,
+                active_session_ids,
+            )
+            .await?;
+        }
+        online.retain(|_, old| old.key != key);
         online.insert(
             attempt.id.clone(),
             OnlineDevice {

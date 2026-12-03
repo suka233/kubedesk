@@ -2053,13 +2053,14 @@ async fn serve(
                     active.insert(session_id.clone(), directive);
                     sessions.spawn_local(async move {
                         let result = async {
+                            let hosted = node.track_hosted_session((!session_id.is_empty()).then(|| session_id.clone()));
                             let key = PublicIdentity::from_bytes(incoming.controller_public_key.as_slice().try_into().map_err(|_| Error::Connection("invalid controller key".into()))?)?;
                             let token = incoming.token.as_slice().try_into().map_err(|_| Error::Connection("invalid session token".into()))?;
                             let scope = node.server.as_deref().unwrap_or_default();
                             let interfaces = node.interface_snapshot();
                             let attempt = Attempt { role: Role::Device, token, peer_key: key, peer_id: &incoming.controller_id, candidates: &incoming.controller_candidates, interfaces: &interfaces, control: &control, path: ConnectionPath::Auto, scope, session_id: &session_id };
                             let candidate = tokio::select! { result = race::race(&node, attempt) => result?, _ = terminated(commands.clone()) => return Ok(()) };
-                            run_host(&node, candidate, scope, delegate.clone(), resources, stop, commands, session_id.clone(), Some(control.clone()), Some(incoming), false).await
+                            run_host(&node, candidate, scope, delegate.clone(), resources, stop, commands, session_id.clone(), hosted, Some(control.clone()), Some(incoming), false).await
                         }.await;
                         if let Err(Error::SessionResumed { recovery_id }) = &result {
                             if let Some(recovery) = node.recoveries.lock().expect("recovery registry poisoned").get(recovery_id) {
@@ -2115,7 +2116,8 @@ async fn serve(
                         let mut candidate = race::handshake(&node, Box::new(link), Role::Device, "", Some(key), "direct-host", Some(&interfaces)).await?;
                         race::await_selection(&mut candidate).await?;
                         let local_id = race::local_session_id(&candidate.session);
-                        run_host(&node, candidate, "direct-host", delegate.clone(), resources, stop, commands, local_id, None, None, local_policy).await
+                        let hosted = node.track_hosted_session(None);
+                        run_host(&node, candidate, "direct-host", delegate.clone(), resources, stop, commands, local_id, hosted, None, None, local_policy).await
                     }.await;
                     if let Err(error) = result && !matches!(error, Error::SessionResumed { .. }) { let _ = delegate.events.send(HostEvent::Error(error.to_string())); }
                     (session_id, ())
@@ -2190,6 +2192,7 @@ async fn run_host(
     mut stopped: watch::Receiver<bool>,
     directive: watch::Receiver<Directive>,
     session_id: String,
+    hosted: crate::node::HostedSession,
     control: Option<Arc<kd_rendezvous::ControlConnection>>,
     invitation: Option<kd_proto::v1::IncomingConnection>,
     local_policy: bool,
@@ -2453,7 +2456,7 @@ async fn run_host(
         }
         None => pattern_resources()?,
     };
-    let _paths = crate::paths::start(node, &candidate.session, std::mem::take(&mut candidate.probes), candidate.mode, if control.is_some() { &session_id } else { "" }).await?;
+    let _paths = crate::paths::start(node, &candidate.session, std::mem::take(&mut candidate.probes), candidate.mode, &session_id, hosted.server_id.clone()).await?;
     let initial_path = candidate.path;
     let mut path_status = candidate.session.recovery_handle().and_then(|recovery| recovery.subscribe());
     #[cfg(feature = "agent")]
@@ -2780,19 +2783,36 @@ async fn run_host(
     }
     result
     }.await;
-    if let Some(control) = &control
-        && let Err(error) = control
-            .report_session(kd_proto::v1::SessionReport {
-                session_id,
-                ended: true,
-                path: path.into(),
-                bytes: traffic.total_bytes().min(i64::MAX as u64),
-                ..Default::default()
-            })
-            .await
-    {
-        tracing::debug!(%error, "session end report unavailable");
-    };
+    let server_id = hosted
+        .server_id
+        .lock()
+        .expect("server session ID poisoned")
+        .clone();
+    drop(hosted);
+    if let Some(server_id) = server_id {
+        let path = if server_id == session_id {
+            path
+        } else {
+            "relay"
+        };
+        let control = match control {
+            Some(control) => Some(control),
+            None => node.control.lock().await.clone(),
+        };
+        if let Some(control) = control
+            && let Err(error) = control
+                .report_session(kd_proto::v1::SessionReport {
+                    session_id: server_id,
+                    ended: true,
+                    path: path.into(),
+                    bytes: traffic.total_bytes().min(i64::MAX as u64),
+                    ..Default::default()
+                })
+                .await
+        {
+            tracing::debug!(%error, "session end report unavailable");
+        }
+    }
     result
 }
 

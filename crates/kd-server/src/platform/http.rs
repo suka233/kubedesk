@@ -237,10 +237,10 @@ async fn device(
     .bind(id)
     .fetch_all(&state.store.pool)
     .await?;
-    let links = state.session_links.lock().await;
+    let sessions = state.sessions.lock().await;
     let recent = rows
         .iter()
-        .map(|row| session_value(row, &links))
+        .map(|row| session_value(row, &sessions.links))
         .collect::<Vec<_>>();
     let mut device = device_value(&row, online, ip, blocked);
     device["recent_sessions"] = json!(recent);
@@ -323,10 +323,10 @@ async fn sessions(
     .bind(page.fetch_limit())
     .fetch_all(&state.store.pool)
     .await?;
-    let links = state.session_links.lock().await;
+    let sessions = state.sessions.lock().await;
     let items = rows
         .iter()
-        .map(|row| (row.get("started_at"), session_value(row, &links)))
+        .map(|row| (row.get("started_at"), session_value(row, &sessions.links)))
         .collect();
     Ok(page.response(items))
 }

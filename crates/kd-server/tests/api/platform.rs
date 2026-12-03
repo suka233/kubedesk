@@ -1066,7 +1066,7 @@ async fn platform_retention_keeps_sequence_and_reports_a_gap_after_every_event_i
 }
 
 #[tokio::test]
-async fn platform_records_the_quic_address_and_server_shutdown_cause() {
+async fn platform_records_the_quic_address_and_keeps_direct_sessions_at_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     let config = enabled(&dir);
     let server = kd_server::start(config.clone()).await.unwrap();
@@ -1112,14 +1112,18 @@ async fn platform_records_the_quic_address_and_server_shutdown_cause() {
     assert_eq!(sessions["items"][0]["controller_ip"], "127.0.0.1");
     server.shutdown().await.unwrap();
     let mut conn = db(&config).await;
-    let end: String =
-        sqlx::query_scalar("SELECT detail FROM platform_events WHERE type = 'session.end'")
+    let ended_at: Option<i64> = sqlx::query_scalar("SELECT ended_at FROM sessions WHERE id = ?")
+        .bind(&plan.session_id)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert!(ended_at.is_none());
+    let end_events: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM platform_events WHERE type = 'session.end'")
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    let end: Value = serde_json::from_str(&end).unwrap();
-    assert_eq!(end["session_id"], plan.session_id);
-    assert_eq!(end["terminated_by"], "server");
+    assert_eq!(end_events, 0);
     conn.close().await.unwrap();
 }
 

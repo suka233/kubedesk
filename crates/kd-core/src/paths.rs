@@ -25,10 +25,12 @@ use crate::{
     race::ranked_addresses,
 };
 
+pub(crate) type ServerSessionId = Arc<Mutex<Option<String>>>;
+
 #[derive(Clone)]
 pub(crate) struct RecoveryRegistration {
     pub handle: RecoveryHandle,
-    pub server_id: Arc<Mutex<Option<String>>>,
+    pub server_id: ServerSessionId,
     pub logical_id: String,
 }
 
@@ -39,7 +41,7 @@ pub(crate) struct PathMonitor {
     registry: Recoveries,
     id: [u8; 32],
     _route: RouteGuard,
-    server_id: Arc<Mutex<Option<String>>>,
+    server_id: ServerSessionId,
     policy_ended: Arc<AtomicBool>,
 }
 
@@ -71,6 +73,7 @@ pub(crate) async fn start(
     candidates: Vec<SocketAddr>,
     mode: ConnectionPath,
     session_id: &str,
+    server_id: ServerSessionId,
 ) -> Result<Option<PathMonitor>> {
     let Some(recovery) = session.recovery_handle() else {
         return Ok(None);
@@ -79,9 +82,6 @@ pub(crate) async fn start(
     let token: [u8; 16] = id[..16].try_into().expect("fixed routing token");
     let peer_key = session.info().peer_identity;
     let (route, incoming) = node.route(token, peer_key)?;
-    let server_id = Arc::new(Mutex::new(
-        (!session_id.is_empty()).then(|| session_id.to_owned()),
-    ));
     let policy_ended = Arc::new(AtomicBool::new(false));
     node.recoveries
         .lock()
@@ -144,7 +144,7 @@ struct MonitorOptions {
     peer_key: [u8; 32],
     token: [u8; 16],
     session_id: String,
-    server_id: Arc<Mutex<Option<String>>>,
+    server_id: ServerSessionId,
     policy_ended: Arc<AtomicBool>,
 }
 
@@ -523,12 +523,26 @@ mod tests {
         )
         .await;
         let recovery = a.recovery_handle().unwrap();
-        let host_paths = start(&device, &b, Vec::new(), ConnectionPath::Auto, "")
-            .await
-            .unwrap();
-        let viewer_paths = start(&controller, &a, Vec::new(), ConnectionPath::Auto, "")
-            .await
-            .unwrap();
+        let host_paths = start(
+            &device,
+            &b,
+            Vec::new(),
+            ConnectionPath::Auto,
+            "",
+            ServerSessionId::default(),
+        )
+        .await
+        .unwrap();
+        let viewer_paths = start(
+            &controller,
+            &a,
+            Vec::new(),
+            ConnectionPath::Auto,
+            "",
+            ServerSessionId::default(),
+        )
+        .await
+        .unwrap();
         let address = device.local_addr().unwrap();
         // Classify a documentation address and use loopback to open the QUIC link.
         let public_address = SocketAddr::new("192.0.2.1".parse().unwrap(), address.port());
@@ -645,10 +659,17 @@ mod tests {
         .await;
         let recovery = a.recovery_handle().unwrap();
         let host_recovery = b.recovery_handle().unwrap();
-        let host_paths = start(&device, &b, Vec::new(), ConnectionPath::Auto, "initial")
-            .await
-            .unwrap()
-            .unwrap();
+        let host_paths = start(
+            &device,
+            &b,
+            Vec::new(),
+            ConnectionPath::Auto,
+            "initial",
+            Arc::new(Mutex::new(Some("initial".into()))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let (outgoing, incoming) = kd_testkit::memory_link_pair(Default::default()).unwrap();
         let overlay: Arc<dyn Link> = Arc::from(outgoing);
         let (viewer_result, host_result) = tokio::join!(
@@ -674,6 +695,7 @@ mod tests {
                 vec![device.local_addr().unwrap()],
                 ConnectionPath::Auto,
                 "initial",
+                Arc::new(Mutex::new(Some("initial".into()))),
             )
             .await
             .unwrap()

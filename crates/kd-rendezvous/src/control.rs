@@ -9,8 +9,8 @@ use futures::StreamExt;
 use kd_crypto::{DeviceIdentity, PublicIdentity};
 use kd_proto::v1::{
     AddressCandidate, ConnectErrorCode, ConnectPlan, ConnectRequest, DeviceClaim, Heartbeat,
-    IncomingConnection, PeerRole, Platform, PolicyUpdate, Register, RegisterStatus, RelayBind,
-    SessionReport, TerminateSession, rendezvous_message::Payload,
+    IncomingConnection, PeerRole, Platform, PolicyUpdate, Register, RegisterStatus,
+    RegistrationSessions, RelayBind, SessionReport, TerminateSession, rendezvous_message::Payload,
 };
 use kd_transport::{
     Connector, Link, Target, TransportKind,
@@ -195,6 +195,8 @@ struct Pending {
     deadline: Instant,
 }
 
+type ActiveSessionIds = Mutex<Option<Box<dyn Fn() -> Vec<String> + Send + Sync>>>;
+
 /// An encrypted control connection with heartbeats and exponential reconnects.
 pub struct ControlConnection {
     policy: watch::Sender<Option<PolicyUpdate>>,
@@ -205,6 +207,7 @@ pub struct ControlConnection {
     status: watch::Receiver<ControlStatus>,
     retry_status: watch::Receiver<(ControlStatus, Option<&'static str>)>,
     reconnect: Arc<ReconnectTrigger>,
+    active_session_ids: Arc<ActiveSessionIds>,
     task: JoinHandle<()>,
     info: watch::Receiver<ServerInfo>,
     identity: Arc<DeviceIdentity>,
@@ -266,6 +269,7 @@ impl ControlConnection {
         };
         let (info_tx, info) = watch::channel(info);
         let reconnect = Arc::new(ReconnectTrigger::default());
+        let active_session_ids = Arc::new(ActiveSessionIds::default());
         let task = tokio::spawn(actor(
             channel,
             info_tx,
@@ -277,6 +281,7 @@ impl ControlConnection {
             registration_tx,
             publish_status,
             reconnect.clone(),
+            active_session_ids.clone(),
         ));
         Ok(Self {
             policy,
@@ -287,6 +292,7 @@ impl ControlConnection {
             status,
             retry_status,
             reconnect,
+            active_session_ids,
             task,
             info,
             identity,
@@ -354,6 +360,17 @@ impl ControlConnection {
     pub fn disconnect(&self) {
         self.task.abort();
         self.policy_task.abort();
+    }
+
+    /// Supplies the current hosted session IDs for device registrations, including empty lists.
+    pub fn set_active_session_ids_source(
+        &self,
+        source: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    ) {
+        *self
+            .active_session_ids
+            .lock()
+            .expect("session ID source poisoned") = Some(Box::new(source));
     }
 
     /// Registers an optional ID; interface candidates are added automatically.
@@ -790,6 +807,7 @@ async fn actor(
     registration: watch::Sender<Option<Registration>>,
     publish_status: impl Fn(ControlStatus, Option<&'static str>),
     reconnect: Arc<ReconnectTrigger>,
+    active_session_ids: Arc<ActiveSessionIds>,
 ) {
     let mut saved = None;
     loop {
@@ -799,6 +817,7 @@ async fn actor(
             &events,
             &registration,
             &mut saved,
+            &active_session_ids,
         )
         .await
         {
@@ -835,7 +854,15 @@ async fn actor(
                 let current = info.borrow().clone();
                 match establish(&current, &identity, &transports, proxy.as_ref(), false).await {
                     Ok(mut next) => {
-                        match restore(&mut next, saved.as_ref(), &registration, &events).await {
+                        match restore(
+                            &mut next,
+                            saved.as_ref(),
+                            &registration,
+                            &events,
+                            &active_session_ids,
+                        )
+                        .await
+                        {
                             Ok(()) => break next,
                             Err(cause) => {
                                 next.link.close("registration restore failed");
@@ -881,10 +908,11 @@ async fn restore(
     saved: Option<&Register>,
     registration: &watch::Sender<Option<Registration>>,
     events: &broadcast::Sender<Event>,
+    active_session_ids: &ActiveSessionIds,
 ) -> Result<()> {
     let Some(saved) = saved else { return Ok(()) };
     tokio::time::timeout(Duration::from_secs(10), async {
-        channel.send(Payload::Register(saved.clone())).await?;
+        send_registration(channel, saved, active_session_ids).await?;
         loop {
             match channel.receive().await?.payload {
                 Some(Payload::RegisterResult(result)) => {
@@ -925,12 +953,35 @@ async fn restore(
     .map_err(|_| Error::Timeout)?
 }
 
+async fn send_registration(
+    channel: &mut Channel,
+    request: &Register,
+    active_session_ids: &ActiveSessionIds,
+) -> Result<()> {
+    if !request.controller_only {
+        let active_session_ids = active_session_ids
+            .lock()
+            .expect("session ID source poisoned")
+            .as_ref()
+            .map(|source| source());
+        if let Some(active_session_ids) = active_session_ids {
+            channel
+                .send(Payload::RegistrationSessions(RegistrationSessions {
+                    active_session_ids,
+                }))
+                .await?;
+        }
+    }
+    channel.send(Payload::Register(request.clone())).await
+}
+
 async fn connected(
     channel: &mut Channel,
     commands: &mut mpsc::Receiver<Command>,
     events: &broadcast::Sender<Event>,
     registration: &watch::Sender<Option<Registration>>,
     saved: &mut Option<Register>,
+    active_session_ids: &ActiveSessionIds,
 ) -> Result<()> {
     let mut pending: Option<Pending> = None;
     let mut heartbeat = tokio::time::interval_at(
@@ -994,7 +1045,11 @@ async fn connected(
             }
             command = commands.recv(), if pending.is_none() => {
                 let Some(command) = command else { return Ok(()) };
-                channel.send(command.payload.clone()).await?;
+                if let Payload::Register(request) = &command.payload {
+                    send_registration(channel, request, active_session_ids).await?;
+                } else {
+                    channel.send(command.payload.clone()).await?;
+                }
                 pending = Some(Pending { command, deadline: Instant::now() + Duration::from_secs(10) });
             }
             _ = heartbeat.tick() => channel.send(Payload::Heartbeat(Heartbeat {})).await?,
@@ -1071,6 +1126,149 @@ mod tests {
     };
 
     use super::*;
+
+    async fn accept_control(endpoint: &QuicEndpoint, identity: &DeviceIdentity) -> Channel {
+        use kd_crypto::ServerHandshake;
+        use tokio_util::codec::LengthDelimitedCodec;
+
+        let link = Arc::new(endpoint.accept().await.unwrap());
+        let (mut writer, reader) = link.accept_stream().await.unwrap();
+        let mut reader = LengthDelimitedCodec::builder()
+            .max_frame_length(65535)
+            .new_read(reader);
+        let mut noise = ServerHandshake::responder(identity).unwrap();
+        noise
+            .read_message(&reader.next().await.unwrap().unwrap())
+            .unwrap();
+        crate::wire::write_frame(&mut writer, &noise.write_message(&[]).unwrap())
+            .await
+            .unwrap();
+        Channel {
+            link,
+            noise: noise.finish().unwrap(),
+            writer,
+            reader,
+        }
+    }
+
+    async fn acknowledge_registration(
+        channel: &mut Channel,
+        controller_only: bool,
+        expected_session_ids: Option<&[&str]>,
+    ) {
+        if let Some(expected_session_ids) = expected_session_ids {
+            let payload = channel.receive().await.unwrap().payload;
+            let Some(Payload::RegistrationSessions(list)) = payload else {
+                panic!("expected session list, got {payload:?}");
+            };
+            assert_eq!(list.active_session_ids.as_slice(), expected_session_ids);
+        }
+        assert!(matches!(channel.receive().await.unwrap().payload,
+            Some(Payload::Register(request)) if request.controller_only == controller_only));
+        channel
+            .send(Payload::RegisterResult(kd_proto::v1::RegisterResult {
+                status: RegisterStatus::Success as i32,
+                id: "device-test".into(),
+                observed_candidate: None,
+            }))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn registration_sends_session_lists_only_for_devices_with_a_source() {
+        use base64::{Engine, prelude::BASE64_STANDARD};
+
+        let identity = DeviceIdentity::generate().unwrap();
+        let endpoint = QuicEndpoint::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            *identity.to_seed(),
+            QuicOptions::default(),
+        )
+        .unwrap();
+        let quic = endpoint.local_addr().unwrap().to_string();
+        let key = identity.public_identity();
+        let mut info: ServerInfo = serde_json::from_value(serde_json::json!({
+            "version": kd_proto::PROTOCOL_VERSION,
+            "server_key": BASE64_STANDARD.encode(key.as_bytes()),
+            "quic": quic,
+            "ws": "ws://127.0.0.1:1",
+            "api": "http://127.0.0.1:1/api",
+            "relay": {"quic": quic, "ws": "ws://127.0.0.1:1"},
+            "controller_only": true,
+        }))
+        .unwrap();
+        crate::ServerPin::Manual(key).verify(&mut info).unwrap();
+        let first_close = Notify::new();
+        let second_close = Notify::new();
+
+        let server = async {
+            let mut channel = accept_control(&endpoint, &identity).await;
+            acknowledge_registration(&mut channel, false, Some(&[])).await;
+            first_close.notified().await;
+            channel.link.close("first reconnect");
+
+            let mut channel = accept_control(&endpoint, &identity).await;
+            acknowledge_registration(&mut channel, false, Some(&["live-session"])).await;
+            second_close.notified().await;
+            channel.link.close("second reconnect");
+
+            let mut channel = accept_control(&endpoint, &identity).await;
+            acknowledge_registration(&mut channel, false, Some(&[])).await;
+            acknowledge_registration(&mut channel, true, None).await;
+            channel.link.closed().await;
+
+            let mut channel = accept_control(&endpoint, &identity).await;
+            acknowledge_registration(&mut channel, false, None).await;
+            channel.link.closed().await;
+        };
+        let client = async {
+            let connect = || {
+                let identity = Arc::new(DeviceIdentity::generate().unwrap());
+                let mut transports = Transports::new(&identity).unwrap();
+                transports.websocket = false;
+                ControlConnection::connect(info.clone(), identity, transports)
+            };
+            let control = connect().await.unwrap();
+            let ids = Arc::new(Mutex::new(Vec::new()));
+            control.set_active_session_ids_source({
+                let ids = ids.clone();
+                move || ids.lock().unwrap().clone()
+            });
+            let mut events = control.events();
+            control
+                .register(None, "Controlled", Platform::Linux, vec![])
+                .await
+                .unwrap();
+
+            *ids.lock().unwrap() = vec!["live-session".into()];
+            first_close.notify_one();
+            while !matches!(events.recv().await.unwrap(), Event::Reconnected) {}
+
+            ids.lock().unwrap().clear();
+            second_close.notify_one();
+            while !matches!(events.recv().await.unwrap(), Event::Reconnected) {}
+
+            *ids.lock().unwrap() = vec!["live-session".into()];
+            control
+                .register_controller(None, "Controller", Platform::Linux, vec![])
+                .await
+                .unwrap();
+            control.disconnect();
+
+            let without_source = connect().await.unwrap();
+            without_source
+                .register(None, "Controlled", Platform::Linux, vec![])
+                .await
+                .unwrap();
+            without_source.disconnect();
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn reconnect_waits_double_with_jitter_and_cap() {

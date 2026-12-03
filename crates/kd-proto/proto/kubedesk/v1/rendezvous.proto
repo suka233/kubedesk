@@ -22,6 +22,7 @@ message RendezvousMessage {
     TerminateSession terminate_session = 11;
     PolicyUpdate policy_update = 12;
     DeviceClaim device_claim = 13;
+    RegistrationSessions registration_sessions = 14;
   }
 }
 
@@ -48,6 +49,15 @@ message Register {
   string app_version = 9;
   // May request sessions, but is not published as a connection target.
   bool controller_only = 10;
+}
+
+// Devices that report active session IDs send this frame immediately before
+// Register on the same authenticated stream, even when the list is empty.
+// RegisterResult covers both messages. A present list is authoritative for
+// device reconciliation. Without this frame, pending sessions keep their
+// original deadlines. Older servers ignore this frame.
+message RegistrationSessions {
+  repeated string active_session_ids = 1;
 }
 
 // Registration outcome. An existing id cannot be rebound to another key.

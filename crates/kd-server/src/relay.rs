@@ -180,7 +180,7 @@ pub(crate) async fn bind(state: &Arc<State>, channel: Channel, bind: RelayBind) 
         } = waiting;
         let _ = paired.send(());
         let session_id = BASE64_URL_SAFE_NO_PAD.encode(token);
-        let mut links = state.session_links.lock().await;
+        let mut sessions = state.sessions.lock().await;
         // A relay candidate may lose to a direct path. With platform accounting,
         // the authenticated device report confirms the selected path.
         let updated = sqlx::query(
@@ -208,7 +208,7 @@ pub(crate) async fn bind(state: &Arc<State>, channel: Channel, bind: RelayBind) 
             bytes: Arc::new(AtomicU64::new(0)),
             traffic,
         });
-        links.insert(
+        sessions.links.insert(
             session_id.clone(),
             crate::SessionLinks {
                 a: waiting_channel.link.clone(),
@@ -218,18 +218,14 @@ pub(crate) async fn bind(state: &Arc<State>, channel: Channel, bind: RelayBind) 
                 tenant_termination: false,
             },
         );
-        drop(links);
+        drop(sessions);
         let result = pair(waiting_channel, channel, limiter.clone(), &mut shutdown).await;
-        let reason = if state.platform.is_some() && *shutdown.borrow() {
-            "server_shutdown"
-        } else {
-            "relay_ended"
-        };
-        if let Err(error) = crate::api::activity::finish(
+        let shutting_down = *shutdown.borrow();
+        if let Err(error) = crate::api::activity::finish_relay(
             state,
             &session_id,
             limiter.bytes.load(Ordering::Relaxed),
-            reason,
+            shutting_down,
         )
         .await
         {

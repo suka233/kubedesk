@@ -2084,10 +2084,10 @@ async fn expired_codes_and_scoped_admin_tokens_cannot_escape_devices() {
 }
 
 #[tokio::test]
-async fn only_controlled_identity_can_report_and_control_disconnect_ends_session() {
+async fn only_controlled_identity_can_report_and_controller_disconnect_preserves_session() {
     let fixture = TestServer::new().await;
     let (device, id, _) = fixture.device("Controlled").await;
-    let (controller, _, _) = fixture.device("Controller").await;
+    let (controller, controller_id, _) = fixture.device("Controller").await;
     let (outsider, _, _) = fixture.device("Unrelated").await;
     let plan = controller.connect_request(&id, vec![]).await.unwrap();
     assert!(
@@ -2118,9 +2118,10 @@ async fn only_controlled_identity_can_report_and_control_disconnect_ends_session
     drop(controller);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let ended = fixture.call("GET", "/sessions?active=false", None).await.1;
-            if !ended["items"].as_array().unwrap().is_empty() {
-                assert_eq!(ended["items"][0]["bytes"], 42);
+            let (_, device, _) = fixture
+                .call("GET", &format!("/devices/{controller_id}"), None)
+                .await;
+            if device["online"] == false {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2128,6 +2129,22 @@ async fn only_controlled_identity_can_report_and_control_disconnect_ends_session
     })
     .await
     .unwrap();
+    let active = fixture.call("GET", "/sessions?active=true", None).await.1;
+    assert_eq!(active["items"][0]["id"], plan.session_id);
+    assert_eq!(active["items"][0]["bytes"], 42);
+    device
+        .report_session(SessionReport {
+            session_id: plan.session_id.clone(),
+            ended: true,
+            path: "direct".into(),
+            bytes: 42,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ended = fixture.call("GET", "/sessions?active=false", None).await.1;
+    assert_eq!(ended["items"][0]["id"], plan.session_id);
+    assert_eq!(ended["items"][0]["bytes"], 42);
     drop(device);
     drop(outsider);
     fixture.server.shutdown().await.unwrap();

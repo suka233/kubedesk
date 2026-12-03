@@ -1,4 +1,9 @@
-use std::{cell::Cell, net::SocketAddr, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    net::SocketAddr,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use kd_crypto::PublicIdentity;
@@ -732,7 +737,8 @@ impl Node {
             &candidate.session,
             std::mem::take(&mut candidate.probes),
             candidate.mode,
-            rendezvous_id.as_deref().unwrap_or_default(),
+            &session_id,
+            Arc::new(Mutex::new(rendezvous_id.clone())),
         )
         .await?;
         #[cfg(feature = "workspace")]

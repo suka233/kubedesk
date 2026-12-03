@@ -1081,6 +1081,8 @@ async fn false_server_plan_key_is_rejected_by_noise() {
             let link = endpoint.accept().await.unwrap();
             let (send, recv) = link.accept_stream().await.unwrap();
             let mut control = FalseControl::accept(send, recv, &identity).await;
+            assert!(matches!(control.recv().await.payload,
+                Some(Payload::RegistrationSessions(list)) if list.active_session_ids.is_empty()));
             assert!(matches!(control.recv().await.payload, Some(Payload::Register(_))));
             control.send(Payload::RegisterResult(kd_proto::v1::RegisterResult { status: RegisterStatus::Success as i32, observed_candidate: None, id: "viewer-key".into() })).await;
             assert!(matches!(control.recv().await.payload, Some(Payload::ConnectRequest(_))));

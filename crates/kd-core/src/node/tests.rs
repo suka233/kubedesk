@@ -139,6 +139,180 @@ fn node_config(data_dir: std::path::PathBuf, server: Option<&str>) -> NodeConfig
 }
 
 #[tokio::test]
+async fn server_replaces_host_control_without_ending_the_direct_session() {
+    use crate::{
+        Approval, ConnectConfig, ConnectionPath, HostConfig, HostEvent, Permission, SessionPath,
+    };
+    use axum::{
+        body::{Body, to_bytes},
+        extract::ConnectInfo,
+        http::Request,
+    };
+    use kd_rendezvous::Event;
+    use tokio::task::LocalSet;
+    use tower::ServiceExt;
+
+    const TOKEN: &str = "example-platform-token";
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        LocalSet::new().run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let token = directory.path().join("platform-token");
+            std::fs::write(&token, TOKEN).unwrap();
+            let server = kd_server::start(kd_server::Config {
+                data_dir: directory.path().join("server"),
+                http_listen: "127.0.0.1:0".parse().unwrap(),
+                public_url: "http://127.0.0.1:0".into(),
+                platform_token_file: Some(token),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let router = server.router();
+            let get = async |path: &str| {
+                let mut request = Request::builder()
+                    .uri(path)
+                    .header("Authorization", format!("Bearer {TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap();
+                request.extensions_mut().insert(ConnectInfo(
+                    "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
+                ));
+                let response = router.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), 200);
+                let body = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+            };
+            let address = format!("http://{}", server.http_addr);
+            let host_node =
+                Node::new(node_config(directory.path().join("host"), Some(&address))).unwrap();
+            let mut host = host_node
+                .clone()
+                .host(HostConfig {
+                    id: Some("device-test".into()),
+                    approval: Approval::Auto,
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let controller = Node::new(node_config(
+                directory.path().join("controller"),
+                Some(&address),
+            ))
+            .unwrap();
+            let mut session = controller
+                .connect(
+                    "device-test",
+                    ConnectConfig {
+                        path: ConnectionPath::DirectOnly,
+                        permissions: vec![Permission::Chat],
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(matches!(session.path(), SessionPath::Direct(_)));
+            let id = session.server_session_id().unwrap();
+            session.send_chat("before reconnect").await.unwrap();
+            assert_eq!(session.recv_chat().await.unwrap(), "before reconnect");
+            let confirmed = get("/api/platform/sessions?active=true").await;
+            assert_eq!(confirmed["items"][0]["id"], id);
+            assert_eq!(confirmed["items"][0]["confirmed"], true);
+            assert_eq!(confirmed["items"][0]["path"], "direct");
+            {
+                let active_ids = host_node.hosted_session_ids.lock().unwrap();
+                assert_eq!(active_ids.len(), 1);
+                assert_eq!(active_ids[0].lock().unwrap().as_deref(), Some(id.as_str()));
+            }
+
+            // The server closes only the old host control link when replacing its registration.
+            let control = host_node.server_control().await.unwrap();
+            let mut events = control.events();
+            let (info, _) = kd_rendezvous::discover_with_pin(
+                &address,
+                &mut ServerPin::Manual(server.public_key()),
+            )
+            .await
+            .unwrap();
+            let replacement = ControlConnection::connect(
+                info,
+                host_node.identity.clone(),
+                Transports::websocket_only(),
+            )
+            .await
+            .unwrap();
+            replacement
+                .register(
+                    Some("device-test".into()),
+                    "Replacement",
+                    Platform::Linux,
+                    vec![],
+                )
+                .await
+                .unwrap();
+            replacement.disconnect();
+            while !matches!(events.recv().await.unwrap(), Event::Disconnected) {}
+            while !matches!(events.recv().await.unwrap(), Event::Reconnected) {}
+
+            let active = get("/api/platform/sessions?active=true").await;
+            assert_eq!(active["items"], confirmed["items"]);
+            assert_eq!(session.server_session_id().as_deref(), Some(id.as_str()));
+            session.send_chat("after reconnect").await.unwrap();
+            assert_eq!(session.recv_chat().await.unwrap(), "after reconnect");
+            assert!(
+                !get("/api/platform/events").await["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["type"] == "session.end")
+            );
+
+            session.close().await.unwrap();
+            loop {
+                if let HostEvent::SessionEnded {
+                    session_id, reason, ..
+                } = host.next_event().await.unwrap()
+                {
+                    assert_eq!(session_id, id);
+                    assert_eq!(reason, "Closed(Normal)");
+                    break;
+                }
+            }
+            let ended = loop {
+                let sessions = get("/api/platform/sessions?active=false").await;
+                if !sessions["items"].as_array().unwrap().is_empty() {
+                    break sessions;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            assert_eq!(ended["items"][0]["id"], id);
+            assert!(!ended["items"][0]["ended_at"].is_null());
+            assert!(host_node.hosted_session_ids.lock().unwrap().is_empty());
+            assert_eq!(
+                get("/api/platform/sessions?active=true").await["items"],
+                serde_json::json!([])
+            );
+            let events = get("/api/platform/events").await;
+            let ends: Vec<_> = events["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["type"] == "session.end")
+                .collect();
+            assert_eq!(ends.len(), 1);
+            assert_eq!(ends[0]["session_id"], id);
+            assert_eq!(ends[0]["terminated_by"], "peer");
+
+            host.stop().await.unwrap();
+            server.shutdown().await.unwrap();
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn publishing_a_claim_code_reuses_the_registered_control_connection() {
     use kd_rendezvous::ControlStatus;
     use kd_testkit::proxy::{Protocol, TestProxy};

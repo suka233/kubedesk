@@ -908,6 +908,48 @@ fn unknown_fields_and_oneof_branches_do_not_break_known_payloads() {
 }
 
 #[test]
+fn registration_session_list_is_a_separate_backward_compatible_payload() {
+    #[derive(Clone, PartialEq, Message)]
+    struct LegacyRegistrationEnvelope {
+        #[prost(message, optional, tag = "1")]
+        register: Option<Register>,
+    }
+
+    let register = rendezvous_samples()[0].1.clone();
+    for (active_session_ids, expected_bytes) in [
+        (
+            vec!["one".into(), "two".into()],
+            &b"\x72\x0a\x0a\x03one\x0a\x03two"[..],
+        ),
+        (vec![], &b"\x72\x00"[..]),
+    ] {
+        let message = RendezvousMessage {
+            payload: Some(rendezvous_message::Payload::RegistrationSessions(
+                RegistrationSessions { active_session_ids },
+            )),
+        };
+        let bytes = message.encode_to_vec();
+        assert_eq!(bytes, expected_bytes);
+        assert_eq!(
+            RendezvousMessage::decode(bytes.as_slice()).unwrap(),
+            message
+        );
+        assert!(
+            LegacyRegistrationEnvelope::decode(bytes.as_slice())
+                .unwrap()
+                .register
+                .is_none()
+        );
+    }
+    assert!(
+        LegacyRegistrationEnvelope::decode(register.encode_to_vec().as_slice())
+            .unwrap()
+            .register
+            .is_some()
+    );
+}
+
+#[test]
 fn unknown_enum_values_survive_decoding_without_becoming_known_capabilities() {
     let future = Hello {
         platform: 999,
