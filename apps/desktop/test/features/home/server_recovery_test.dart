@@ -204,24 +204,26 @@ void main() {
       expect(find.text(client.localDevice.name), findsOneWidget);
     });
 
-    testWidgets('Learn more unfolds a second paragraph in place and Show less folds it', (
+    testWidgets('keeps the card to a short note, and Learn more opens the rest in a dialog', (
       tester,
     ) async {
       await pumpWith(tester, HostServiceConnection.otherSession);
-      final more = find.byKey(const ValueKey('device-card-service-more'));
-      expect(more, findsNothing);
+      final learnMore = find.byKey(const ValueKey('device-card-learn-more'));
+      final dialog = find.byKey(const ValueKey('device-card-service-dialog'));
+      expect(find.textContaining('signed in through Remote Desktop'), findsOneWidget);
+      expect(find.textContaining('works as usual'), findsNothing);
+      expect(dialog, findsNothing);
 
-      await tester.tap(find.byKey(const ValueKey('device-card-service-toggle')));
+      await tester.tap(learnMore);
       await tester.pumpAndSettle();
-      expect(more, findsOneWidget);
+      expect(dialog, findsOneWidget);
+      expect(find.textContaining('serves whoever is signed in at the computer'), findsOneWidget);
       expect(find.textContaining('works as usual'), findsOneWidget);
-      expect(find.text('Show less'), findsOneWidget);
-      expect(find.byType(Dialog), findsNothing);
 
-      await tester.tap(find.byKey(const ValueKey('device-card-service-toggle')));
+      await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
-      expect(more, findsNothing);
-      expect(find.text('Learn more'), findsOneWidget);
+      expect(dialog, findsNothing);
+      expect(learnMore, findsOneWidget);
     });
 
     testWidgets('while the service starts: one quiet line with a spinner', (tester) async {

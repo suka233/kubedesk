@@ -3222,6 +3222,39 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostChatGroupOpen => '打开群聊';
 
   @override
+  String get hostServiceReadOnlyDifferentUser => '密码只对在这台电脑前登录的账号显示';
+
+  @override
+  String get hostServiceReadOnlyVacantConsole => '控制台没人登录时，只有本机管理员能查看密码';
+
+  @override
+  String get hostServiceReadOnlyUnavailable => '控制面板暂时不可用';
+
+  @override
+  String get hostServiceSessionSelectable => '别人连进来时，可以选择进入你这个远程桌面会话';
+
+  @override
+  String get hostServiceInfoTitle => '后台服务与远程桌面';
+
+  @override
+  String get hostServiceInfoServiceHeading => '后台服务';
+
+  @override
+  String get hostServiceInfoService => '这台电脑由后台服务托管。ID 和设备名对每个登录的账号都一样，也不是秘密。';
+
+  @override
+  String get hostServiceInfoPasswordHeading => '谁能看到密码';
+
+  @override
+  String get hostServiceInfoPassword => '一次性密码和固定密码只对在电脑前（控制台）登录的账号显示。电脑前没人登录时，只有本机管理员能看到。';
+
+  @override
+  String get hostServiceInfoSessionHeading => '别人怎么选会话';
+
+  @override
+  String get hostServiceInfoSession => '别人连进来并通过验证后，可以选择进入哪个已登录的会话：电脑前的桌面，或者某个远程桌面会话。';
+
+  @override
   String get settingsHostSecRemoteVirtualTitle => '允许控制端使用虚拟显示器（实验性）';
 
   @override
@@ -3830,17 +3863,23 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostServiceOtherSessionTitle => '由后台服务托管';
 
   @override
-  String get hostServiceOtherSessionBody =>
+  String get hostServiceOtherSessionBody => '你是通过远程桌面登录的，这里不显示这台电脑的 ID 和密码。';
+
+  @override
+  String get hostServiceOtherSessionWhyHeading => '为什么这里没有 ID';
+
+  @override
+  String get hostServiceOtherSessionWhy =>
       '这台电脑由后台服务托管，它服务的是在电脑前登录的用户。你现在是通过远程桌面登录的，所以这里不显示它的 ID 和密码。';
+
+  @override
+  String get hostServiceOtherSessionMoreHeading => '还能做什么';
 
   @override
   String get hostServiceOtherSessionMore => '连接别的设备的功能照常可用。你在电脑前登录后，这里会自动切换成显示 ID 和一次性密码。';
 
   @override
   String get hostServiceLearnMore => '了解更多';
-
-  @override
-  String get hostServiceLearnLess => '收起';
 
   @override
   String get hostServiceStarting => '正在连接后台服务…';

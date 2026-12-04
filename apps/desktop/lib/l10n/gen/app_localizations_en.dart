@@ -3454,6 +3454,45 @@ class AppLocalizationsEn extends AppLocalizations {
   String get hostChatGroupOpen => 'Open the group chat';
 
   @override
+  String get hostServiceReadOnlyDifferentUser =>
+      'Passwords are only shown to the account signed in at this computer';
+
+  @override
+  String get hostServiceReadOnlyVacantConsole =>
+      'While nobody is signed in at the computer, only a local administrator can see the password';
+
+  @override
+  String get hostServiceReadOnlyUnavailable => 'The control panel isn\'t available right now';
+
+  @override
+  String get hostServiceSessionSelectable =>
+      'When someone connects, they can choose to enter your Remote Desktop session';
+
+  @override
+  String get hostServiceInfoTitle => 'Background service and Remote Desktop';
+
+  @override
+  String get hostServiceInfoServiceHeading => 'The background service';
+
+  @override
+  String get hostServiceInfoService =>
+      'This computer is hosted by the background service. Its ID and name are the same in every sign-in, and they aren\'t secret.';
+
+  @override
+  String get hostServiceInfoPasswordHeading => 'Who can see the passwords';
+
+  @override
+  String get hostServiceInfoPassword =>
+      'The one-time and fixed passwords are shown only to the account signed in at the computer itself (the console). While nobody is signed in there, only a local administrator can see them.';
+
+  @override
+  String get hostServiceInfoSessionHeading => 'How others choose a session';
+
+  @override
+  String get hostServiceInfoSession =>
+      'After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.';
+
+  @override
   String get settingsHostSecRemoteVirtualTitle =>
       'Allow controllers to use virtual displays (experimental)';
 
@@ -4108,7 +4147,17 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hostServiceOtherSessionBody =>
+      'You\'re signed in through Remote Desktop, so this computer\'s ID and password aren\'t shown here.';
+
+  @override
+  String get hostServiceOtherSessionWhyHeading => 'Why there\'s no ID here';
+
+  @override
+  String get hostServiceOtherSessionWhy =>
       'This computer is hosted by the background service, which serves whoever is signed in at the computer. You\'re signed in through Remote Desktop, so its ID and password aren\'t shown here.';
+
+  @override
+  String get hostServiceOtherSessionMoreHeading => 'What still works';
 
   @override
   String get hostServiceOtherSessionMore =>
@@ -4116,9 +4165,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hostServiceLearnMore => 'Learn more';
-
-  @override
-  String get hostServiceLearnLess => 'Show less';
 
   @override
   String get hostServiceStarting => 'Connecting to the background service…';

@@ -111,5 +111,44 @@
   },
   "hostChatGroupEmpty": {"en": "No messages yet. Say hello to everyone controlling this computer.", "zh": "还没有消息。可以和正在控制这台电脑的所有人打个招呼。"},
   "hostChatGroupHint": {"en": "Chat with everyone controlling this computer", "zh": "和所有控制这台电脑的人聊天"},
-  "hostChatGroupOpen": {"en": "Open the group chat", "zh": "打开群聊"}
+  "hostChatGroupOpen": {"en": "Open the group chat", "zh": "打开群聊"},
+
+  "hostServiceReadOnlyDifferentUser": {
+    "en": "Passwords are only shown to the account signed in at this computer",
+    "zh": "密码只对在这台电脑前登录的账号显示",
+    "desc": "Shown on the home card, in place of the passwords, to a Remote Desktop sign-in that is not the account signed in at the computer itself"
+  },
+  "hostServiceReadOnlyVacantConsole": {
+    "en": "While nobody is signed in at the computer, only a local administrator can see the password",
+    "zh": "控制台没人登录时，只有本机管理员能查看密码",
+    "desc": "Shown on the home card, in place of the passwords, when nobody is signed in at the computer itself and this sign-in is not an administrator"
+  },
+  "hostServiceReadOnlyUnavailable": {
+    "en": "The control panel isn't available right now",
+    "zh": "控制面板暂时不可用",
+    "desc": "Shown on the home card, in place of the passwords, when the background service gives no reason"
+  },
+  "hostServiceSessionSelectable": {
+    "en": "When someone connects, they can choose to enter your Remote Desktop session",
+    "zh": "别人连进来时，可以选择进入你这个远程桌面会话"
+  },
+  "hostServiceInfoTitle": {
+    "en": "Background service and Remote Desktop",
+    "zh": "后台服务与远程桌面"
+  },
+  "hostServiceInfoServiceHeading": {"en": "The background service", "zh": "后台服务"},
+  "hostServiceInfoService": {
+    "en": "This computer is hosted by the background service. Its ID and name are the same in every sign-in, and they aren't secret.",
+    "zh": "这台电脑由后台服务托管。ID 和设备名对每个登录的账号都一样，也不是秘密。"
+  },
+  "hostServiceInfoPasswordHeading": {"en": "Who can see the passwords", "zh": "谁能看到密码"},
+  "hostServiceInfoPassword": {
+    "en": "The one-time and fixed passwords are shown only to the account signed in at the computer itself (the console). While nobody is signed in there, only a local administrator can see them.",
+    "zh": "一次性密码和固定密码只对在电脑前（控制台）登录的账号显示。电脑前没人登录时，只有本机管理员能看到。"
+  },
+  "hostServiceInfoSessionHeading": {"en": "How others choose a session", "zh": "别人怎么选会话"},
+  "hostServiceInfoSession": {
+    "en": "After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.",
+    "zh": "别人连进来并通过验证后，可以选择进入哪个已登录的会话：电脑前的桌面，或者某个远程桌面会话。"
+  }
 }

@@ -31,8 +31,20 @@
     "zh": "由后台服务托管"
   },
   "hostServiceOtherSessionBody": {
+    "en": "You're signed in through Remote Desktop, so this computer's ID and password aren't shown here.",
+    "zh": "你是通过远程桌面登录的，这里不显示这台电脑的 ID 和密码。"
+  },
+  "hostServiceOtherSessionWhyHeading": {
+    "en": "Why there's no ID here",
+    "zh": "为什么这里没有 ID"
+  },
+  "hostServiceOtherSessionWhy": {
     "en": "This computer is hosted by the background service, which serves whoever is signed in at the computer. You're signed in through Remote Desktop, so its ID and password aren't shown here.",
     "zh": "这台电脑由后台服务托管，它服务的是在电脑前登录的用户。你现在是通过远程桌面登录的，所以这里不显示它的 ID 和密码。"
+  },
+  "hostServiceOtherSessionMoreHeading": {
+    "en": "What still works",
+    "zh": "还能做什么"
   },
   "hostServiceOtherSessionMore": {
     "en": "Connecting to other devices works as usual. Once you sign in at the computer itself, this card switches to the ID and password automatically.",
@@ -41,10 +53,6 @@
   "hostServiceLearnMore": {
     "en": "Learn more",
     "zh": "了解更多"
-  },
-  "hostServiceLearnLess": {
-    "en": "Show less",
-    "zh": "收起"
   },
   "hostServiceStarting": {
     "en": "Connecting to the background service…",

@@ -5847,6 +5847,72 @@ abstract class AppLocalizations {
   /// **'Open the group chat'**
   String get hostChatGroupOpen;
 
+  /// Shown on the home card, in place of the passwords, to a Remote Desktop sign-in that is not the account signed in at the computer itself
+  ///
+  /// In en, this message translates to:
+  /// **'Passwords are only shown to the account signed in at this computer'**
+  String get hostServiceReadOnlyDifferentUser;
+
+  /// Shown on the home card, in place of the passwords, when nobody is signed in at the computer itself and this sign-in is not an administrator
+  ///
+  /// In en, this message translates to:
+  /// **'While nobody is signed in at the computer, only a local administrator can see the password'**
+  String get hostServiceReadOnlyVacantConsole;
+
+  /// Shown on the home card, in place of the passwords, when the background service gives no reason
+  ///
+  /// In en, this message translates to:
+  /// **'The control panel isn\'t available right now'**
+  String get hostServiceReadOnlyUnavailable;
+
+  /// No description provided for @hostServiceSessionSelectable.
+  ///
+  /// In en, this message translates to:
+  /// **'When someone connects, they can choose to enter your Remote Desktop session'**
+  String get hostServiceSessionSelectable;
+
+  /// No description provided for @hostServiceInfoTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Background service and Remote Desktop'**
+  String get hostServiceInfoTitle;
+
+  /// No description provided for @hostServiceInfoServiceHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'The background service'**
+  String get hostServiceInfoServiceHeading;
+
+  /// No description provided for @hostServiceInfoService.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer is hosted by the background service. Its ID and name are the same in every sign-in, and they aren\'t secret.'**
+  String get hostServiceInfoService;
+
+  /// No description provided for @hostServiceInfoPasswordHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Who can see the passwords'**
+  String get hostServiceInfoPasswordHeading;
+
+  /// No description provided for @hostServiceInfoPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'The one-time and fixed passwords are shown only to the account signed in at the computer itself (the console). While nobody is signed in there, only a local administrator can see them.'**
+  String get hostServiceInfoPassword;
+
+  /// No description provided for @hostServiceInfoSessionHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'How others choose a session'**
+  String get hostServiceInfoSessionHeading;
+
+  /// No description provided for @hostServiceInfoSession.
+  ///
+  /// In en, this message translates to:
+  /// **'After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.'**
+  String get hostServiceInfoSession;
+
   /// macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window
   ///
   /// In en, this message translates to:
@@ -6942,8 +7008,26 @@ abstract class AppLocalizations {
   /// No description provided for @hostServiceOtherSessionBody.
   ///
   /// In en, this message translates to:
-  /// **'This computer is hosted by the background service, which serves whoever is signed in at the computer. You\'re signed in through Remote Desktop, so its ID and password aren\'t shown here.'**
+  /// **'You\'re signed in through Remote Desktop, so this computer\'s ID and password aren\'t shown here.'**
   String get hostServiceOtherSessionBody;
+
+  /// No description provided for @hostServiceOtherSessionWhyHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Why there\'s no ID here'**
+  String get hostServiceOtherSessionWhyHeading;
+
+  /// No description provided for @hostServiceOtherSessionWhy.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer is hosted by the background service, which serves whoever is signed in at the computer. You\'re signed in through Remote Desktop, so its ID and password aren\'t shown here.'**
+  String get hostServiceOtherSessionWhy;
+
+  /// No description provided for @hostServiceOtherSessionMoreHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'What still works'**
+  String get hostServiceOtherSessionMoreHeading;
 
   /// No description provided for @hostServiceOtherSessionMore.
   ///
@@ -6956,12 +7040,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Learn more'**
   String get hostServiceLearnMore;
-
-  /// No description provided for @hostServiceLearnLess.
-  ///
-  /// In en, this message translates to:
-  /// **'Show less'**
-  String get hostServiceLearnLess;
 
   /// No description provided for @hostServiceStarting.
   ///

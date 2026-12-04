@@ -2226,6 +2226,26 @@
   "hostChatGroupEmpty": "No messages yet. Say hello to everyone controlling this computer.",
   "hostChatGroupHint": "Chat with everyone controlling this computer",
   "hostChatGroupOpen": "Open the group chat",
+  "hostServiceReadOnlyDifferentUser": "Passwords are only shown to the account signed in at this computer",
+  "@hostServiceReadOnlyDifferentUser": {
+    "description": "Shown on the home card, in place of the passwords, to a Remote Desktop sign-in that is not the account signed in at the computer itself"
+  },
+  "hostServiceReadOnlyVacantConsole": "While nobody is signed in at the computer, only a local administrator can see the password",
+  "@hostServiceReadOnlyVacantConsole": {
+    "description": "Shown on the home card, in place of the passwords, when nobody is signed in at the computer itself and this sign-in is not an administrator"
+  },
+  "hostServiceReadOnlyUnavailable": "The control panel isn't available right now",
+  "@hostServiceReadOnlyUnavailable": {
+    "description": "Shown on the home card, in place of the passwords, when the background service gives no reason"
+  },
+  "hostServiceSessionSelectable": "When someone connects, they can choose to enter your Remote Desktop session",
+  "hostServiceInfoTitle": "Background service and Remote Desktop",
+  "hostServiceInfoServiceHeading": "The background service",
+  "hostServiceInfoService": "This computer is hosted by the background service. Its ID and name are the same in every sign-in, and they aren't secret.",
+  "hostServiceInfoPasswordHeading": "Who can see the passwords",
+  "hostServiceInfoPassword": "The one-time and fixed passwords are shown only to the account signed in at the computer itself (the console). While nobody is signed in there, only a local administrator can see them.",
+  "hostServiceInfoSessionHeading": "How others choose a session",
+  "hostServiceInfoSession": "After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.",
   "settingsHostSecRemoteVirtualTitle": "Allow controllers to use virtual displays (experimental)",
   "@settingsHostSecRemoteVirtualTitle": {
     "description": "macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window"
@@ -2656,10 +2676,12 @@
   "connectServerUnavailableHint": "The app keeps trying to reconnect. Try again in a moment, or check the network and the server address.",
   "accountListStale": "Can't reach the server. Showing the last list.",
   "hostServiceOtherSessionTitle": "Hosted by the background service",
-  "hostServiceOtherSessionBody": "This computer is hosted by the background service, which serves whoever is signed in at the computer. You're signed in through Remote Desktop, so its ID and password aren't shown here.",
+  "hostServiceOtherSessionBody": "You're signed in through Remote Desktop, so this computer's ID and password aren't shown here.",
+  "hostServiceOtherSessionWhyHeading": "Why there's no ID here",
+  "hostServiceOtherSessionWhy": "This computer is hosted by the background service, which serves whoever is signed in at the computer. You're signed in through Remote Desktop, so its ID and password aren't shown here.",
+  "hostServiceOtherSessionMoreHeading": "What still works",
   "hostServiceOtherSessionMore": "Connecting to other devices works as usual. Once you sign in at the computer itself, this card switches to the ID and password automatically.",
   "hostServiceLearnMore": "Learn more",
-  "hostServiceLearnLess": "Show less",
   "hostServiceStarting": "Connecting to the background service…",
   "serverErrorKeyMismatch": "The server's identity doesn't match the one this device remembers. The server may have been reinstalled, or someone may be posing as it. Check with your administrator, then trust it again in the server settings.",
   "serverErrorProtocol": "The server's version isn't compatible with this app. Update the app or the server.",
