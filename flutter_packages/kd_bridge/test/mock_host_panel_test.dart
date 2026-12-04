@@ -89,6 +89,42 @@ void main() {
       await c.dispose();
     });
 
+    test('simulates all Windows service access levels with independent status', () async {
+      final client = newClient();
+      addTearDown(client.dispose);
+      final panel = client.hostPanel!;
+      expect(panel.hostServiceConnection.access, HostServiceAccess.unavailable);
+      expect(panel.hostServiceStatus, isNull);
+      client.setHostServiceConnection(HostServiceConnection.attached);
+      expect(panel.hostServiceConnection.access, HostServiceAccess.full);
+      expect(client.oneTimePassword, isNotEmpty);
+
+      const status = WindowsHostStatus(
+        deviceId: 'service-id',
+        deviceName: 'Example PC',
+        serverStatus: ServerStatusKind.offline,
+        readOnlyReason: HostServiceReadOnlyReason.differentConsoleUser,
+        currentWindowsSessionId: 4,
+        windowsSessions: [
+          HostWindowsSession(id: 4, kind: WindowsSessionKind.rdp, selectable: false),
+        ],
+      );
+      final readOnly = panel.hostServiceStatusChanges.first;
+      client.setHostServiceConnection(HostServiceConnection.readOnly, status: status);
+      expect(await readOnly, same(status));
+      expect(panel.hostServiceConnection.access, HostServiceAccess.readOnly);
+      expect(panel.hostServiceConnection.controllerOnly, isTrue);
+      expect(panel.hostServiceStatus?.currentWindowsSessionSelectable, isFalse);
+      expect(panel.hostServiceStatus?.online, isFalse);
+      expect(client.oneTimePassword, isEmpty);
+      await expectLater(client.setFixedPassword('private-password'), throwsA(isA<KdError>()));
+
+      final cleared = panel.hostServiceStatusChanges.first;
+      client.setHostServiceConnection(HostServiceConnection.otherSession);
+      expect(await cleared, isNull);
+      expect(panel.hostServiceConnection.access, HostServiceAccess.unavailable);
+    });
+
     test('host sessions carry the controller platform, path and approval', () async {
       final c = newClient();
       final shown = c.simulateHostSession(

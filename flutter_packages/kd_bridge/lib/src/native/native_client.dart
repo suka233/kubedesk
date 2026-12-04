@@ -192,6 +192,7 @@ class NativeKubeDeskClient
   final _recent = StreamController<List<RecentConnection>>.broadcast();
   final _backendChanges = StreamController<HostBackend>.broadcast();
   final _serviceConnectionChanges = StreamController<HostServiceConnection>.broadcast();
+  final _hostServiceStatusChanges = StreamController<WindowsHostStatus?>.broadcast();
   final _hostActivity = StreamController<HostActivity>.broadcast();
   final _hostEnds = StreamController<HostSessionEnd>.broadcast();
   final _hostRejections = StreamController<HostRejection>.broadcast();
@@ -264,6 +265,7 @@ class NativeKubeDeskClient
   bool _permissionPoll = false;
   bool _sharing = false;
   HostServiceConnection _serviceConnection = HostServiceConnection.notRunning;
+  WindowsHostStatus? _hostServiceStatus;
   String? _controllerName;
   String _serviceServer = '';
   String _serviceServerKey = '';
@@ -283,6 +285,10 @@ class NativeKubeDeskClient
   @override
   Stream<HostServiceConnection> get hostServiceConnectionChanges =>
       _serviceConnectionChanges.stream;
+  @override
+  WindowsHostStatus? get hostServiceStatus => _hostServiceStatus;
+  @override
+  Stream<WindowsHostStatus?> get hostServiceStatusChanges => _hostServiceStatusChanges.stream;
   @override
   Stream<HostActivity> get hostActivity => _hostActivity.stream;
   @override
@@ -561,11 +567,12 @@ class NativeKubeDeskClient
   }
 
   void _updateClient(rust.ClientInfo info) {
-    if (_store.hasFixedPassword != info.hasFixedPassword) {
-      _store.hasFixedPassword = info.hasFixedPassword;
-      _fixed.add(info.hasFixedPassword);
+    final hasFixedPassword = !_serviceConnection.controllerOnly && info.hasFixedPassword;
+    if (_store.hasFixedPassword != hasFixedPassword) {
+      _store.hasFixedPassword = hasFixedPassword;
+      _fixed.add(hasFixedPassword);
     }
-    _otp = info.oneTimePassword;
+    _otp = _serviceConnection.controllerOnly ? '' : info.oneTimePassword;
     if (Platform.isAndroid && _otp.isEmpty) _sharing = false;
     final device = LocalDevice(
       id: info.deviceId,
@@ -602,6 +609,47 @@ class NativeKubeDeskClient
     _setStatus(_currentStatus);
   }
 
+  void _setHostServiceStatus(WindowsHostStatus? status) {
+    if (_hostServiceStatus == status) return;
+    _hostServiceStatus = status;
+    _hostServiceStatusChanges.add(status);
+  }
+
+  void _receiveWindowsHostStatus(String text) {
+    final value = jsonDecode(text) as Map<String, dynamic>?;
+    if (value == null || _serviceConnection.access == HostServiceAccess.unavailable) {
+      _setHostServiceStatus(null);
+      return;
+    }
+    final host = value['host'] as Map<String, dynamic>;
+    final sessions = host['sessions'] as List<dynamic>?;
+    _setHostServiceStatus(
+      WindowsHostStatus(
+        deviceId: host['device_id'] as String?,
+        deviceName: host['device_name'] as String,
+        serverStatus: ServerStatusKind.values.byName(host['server_status'] as String),
+        readOnlyReason: value['read_only'] != true
+            ? null
+            : host['panel_access'] == 'different_console_user'
+            ? HostServiceReadOnlyReason.differentConsoleUser
+            : HostServiceReadOnlyReason.fullPanelUnavailable,
+        currentWindowsSessionId: host['current_session_id'] as int,
+        windowsSessions: sessions == null
+            ? null
+            : List.unmodifiable(
+                sessions.cast<Map<String, dynamic>>().map(
+                  (session) => HostWindowsSession(
+                    id: session['id'] as int,
+                    kind: WindowsSessionKind.values.byName(session['kind'] as String),
+                    username: session['username'] as String?,
+                    selectable: session['selectable'] as bool,
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+
   void _event(rust.NativeEvent event) {
     switch (event.kind) {
       case 'control_switch':
@@ -624,8 +672,19 @@ class NativeKubeDeskClient
           (true, _) => HostServiceConnection.attached,
           (_, 'starting') => HostServiceConnection.starting,
           (_, 'other_session') => HostServiceConnection.otherSession,
+          (_, 'read_only') => HostServiceConnection.readOnly,
           _ => HostServiceConnection.notRunning,
         };
+        if (_serviceConnection.controllerOnly) {
+          _otp = '';
+          if (_store.hasFixedPassword) {
+            _store.hasFixedPassword = false;
+            _fixed.add(false);
+          }
+        }
+        if (_serviceConnection.access == HostServiceAccess.unavailable) {
+          _setHostServiceStatus(null);
+        }
         if (previousBackend != hostBackend) _backendChanges.add(hostBackend);
         if (previousConnection != _serviceConnection) {
           _serviceConnectionChanges.add(_serviceConnection);
@@ -642,6 +701,8 @@ class NativeKubeDeskClient
                 platform: _platform,
               )
             : null;
+      case 'windows_host_status':
+        _receiveWindowsHostStatus(event.text);
       case 'account_user' || 'account_device_claim':
         _account.receive(event);
       case 'agent_enabled' ||
@@ -1586,6 +1647,7 @@ class NativeKubeDeskClient
       _fixed.close(),
       _backendChanges.close(),
       _serviceConnectionChanges.close(),
+      _hostServiceStatusChanges.close(),
       _hostActivity.close(),
       _hostEnds.close(),
       _hostCollaboration.dispose(),

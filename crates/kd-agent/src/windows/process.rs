@@ -1,5 +1,6 @@
 use super::wide;
 use crate::config::{child_arguments, quote_argument};
+use std::os::windows::io::BorrowedHandle;
 use std::{
     ffi::OsStr,
     io,
@@ -22,6 +23,7 @@ use windows_sys::Win32::{
             WTSActive, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSINFOEXW,
             WTSQuerySessionInformationW, WTSQueryUserToken, WTSSessionInfoEx,
         },
+        SystemServices::SE_GROUP_ENABLED,
         Threading::*,
     },
 };
@@ -60,6 +62,13 @@ impl Token {
             )
         })?;
         // SAFETY: OpenProcessToken transferred this handle to the caller.
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(token) }))
+    }
+    pub(super) fn for_process(process: BorrowedHandle<'_>) -> io::Result<Self> {
+        let mut token = ptr::null_mut();
+        // SAFETY: the process handle is live and OpenProcessToken writes an owned handle.
+        check(unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) })?;
+        // SAFETY: ownership was transferred by OpenProcessToken.
         Ok(Self(unsafe { OwnedHandle::from_raw_handle(token) }))
     }
     pub fn user(session: u32) -> io::Result<Self> {
@@ -116,6 +125,35 @@ impl Token {
                 WinLocalSystemSid,
             )
         } != 0)
+    }
+    pub(super) fn is_interactive(&self) -> io::Result<bool> {
+        let mut length = 0;
+        // SAFETY: the first query obtains the required size only.
+        unsafe { GetTokenInformation(self.raw(), TokenGroups, ptr::null_mut(), 0, &mut length) };
+        let mut data = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
+        // SAFETY: usize storage is aligned for TOKEN_GROUPS and sized by the OS query.
+        check(unsafe {
+            GetTokenInformation(
+                self.raw(),
+                TokenGroups,
+                data.as_mut_ptr().cast(),
+                length,
+                &mut length,
+            )
+        })?;
+        // SAFETY: TokenGroups initialized the count and its trailing SID_AND_ATTRIBUTES array.
+        let groups = unsafe {
+            let groups = data.as_ptr().cast::<TOKEN_GROUPS>();
+            std::slice::from_raw_parts(
+                ptr::addr_of!((*groups).Groups).cast::<SID_AND_ATTRIBUTES>(),
+                (*groups).GroupCount as usize,
+            )
+        };
+        Ok(groups.iter().any(|group| {
+            group.Attributes & SE_GROUP_ENABLED as u32 != 0
+                // SAFETY: SIDs stay valid within the token information buffer.
+                && unsafe { IsWellKnownSid(group.Sid, WinInteractiveSid) != 0 }
+        }))
     }
     pub(super) fn raw(&self) -> HANDLE {
         self.0.as_raw_handle()
@@ -242,7 +280,7 @@ impl Token {
     }
 }
 
-/// Pins a query-only process object for peer lifetime checks, without opening its token.
+/// Pins a query-only process object for peer lifetime and identity checks.
 pub fn query_process(pid: u32) -> io::Result<OwnedHandle> {
     // SAFETY: scalar PID and query/synchronization access; handles are not inherited.
     let handle = unsafe {
@@ -280,6 +318,46 @@ pub struct UserContext {
     pub session: u32,
     pub sid: String,
     pub logon_time: i64,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct ConsoleLogin {
+    pub session: u32,
+    pub user: Option<UserContext>,
+}
+
+/// Distinguishes the console login screen from an unsuccessful identity query.
+pub(super) fn console_login() -> io::Result<ConsoleLogin> {
+    let session = active_session().ok_or_else(no_session_user)?;
+    let logon_time = console_logon_time(session)?;
+    let user = match (logon_time, Token::user(session)) {
+        (Some(logon_time), Ok(token)) if !token.is_system()? && token.session()? == session => {
+            Some(UserContext {
+                session,
+                sid: token.sid()?,
+                logon_time,
+            })
+        }
+        (None, Err(error)) if error.raw_os_error() == Some(ERROR_NO_TOKEN as i32) => None,
+        _ => return Err(no_session_user()),
+    };
+    if console_logon_time(session)? != logon_time || active_session() != Some(session) {
+        return Err(no_session_user());
+    }
+    Ok(ConsoleLogin { session, user })
+}
+
+fn console_logon_time(session: u32) -> io::Result<Option<i64>> {
+    let info = session_info(session)?;
+    if info.Level != 1 {
+        return Err(no_session_user());
+    }
+    // SAFETY: level 1 selects the initialized WTS record.
+    let info = unsafe { info.Data.WTSInfoExLevel1 };
+    if info.SessionId != session {
+        return Err(no_session_user());
+    }
+    Ok((info.UserName[0] != 0).then_some(info.LogonTime))
 }
 
 /// Only a logged-in physical console user may own user resources, including while locked.

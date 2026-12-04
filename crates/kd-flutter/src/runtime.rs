@@ -621,9 +621,11 @@ struct Root {
     server_status: Option<watch::Receiver<HostServerStatus>>,
     controller: JoinSet<()>,
     #[cfg(windows)]
-    service_probe: JoinSet<std::io::Result<ServiceConnection>>,
+    service_probe: JoinSet<WindowsServiceProbe>,
     #[cfg(any(windows, test))]
     waiting_for_service: Option<WindowsServiceAccess>,
+    #[cfg(any(windows, test))]
+    windows_host_status: Option<(bool, kd_agent::control_protocol::WindowsHostStatus)>,
     interface_addresses: Option<BTreeSet<IpAddr>>,
     startup: JoinSet<StartupHost>,
     service: Option<crate::service_host::ServiceHost>,
@@ -664,6 +666,13 @@ type ServiceConnection = (
     kd_agent::control_client::Client,
     tokio::sync::watch::Receiver<kd_agent::control_protocol::Snapshot>,
 );
+#[cfg(windows)]
+struct WindowsServiceProbe {
+    access: WindowsServiceAccess,
+    status: Option<kd_agent::control_protocol::WindowsHostStatus>,
+    panel: Option<std::io::Result<ServiceConnection>>,
+}
+
 type AppHost = (kd_sdk::HostHandle, Option<String>);
 
 enum StartupHost {
@@ -1079,7 +1088,10 @@ impl Root {
         access: WindowsServiceAccess,
     ) -> Result<(), BridgeError> {
         self.ensure_windows_controller().await?;
-        let access = if access == WindowsServiceAccess::OtherSession {
+        let access = if matches!(
+            access,
+            WindowsServiceAccess::OtherSession | WindowsServiceAccess::ReadOnly
+        ) {
             access
         } else {
             WindowsServiceAccess::Starting
@@ -1088,6 +1100,7 @@ impl Root {
             self.waiting_for_service = Some(access);
             let reason = match access {
                 WindowsServiceAccess::OtherSession => "other_session",
+                WindowsServiceAccess::ReadOnly => "read_only",
                 _ => "starting",
             };
             tracing::info!(reason, "local service control panel unavailable");
@@ -1107,6 +1120,27 @@ impl Root {
             self.publish_controller_status(status);
         }
         Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    fn publish_windows_host_status(
+        &mut self,
+        status: Option<kd_agent::control_protocol::WindowsHostStatus>,
+    ) {
+        let status = status.map(|status| (self.service.is_none(), status));
+        if self.windows_host_status != status {
+            emit(NativeEvent {
+                kind: "windows_host_status".into(),
+                text: status.as_ref().map_or_else(
+                    || "null".into(),
+                    |(read_only, host)| {
+                        serde_json::json!({"read_only": read_only, "host": host}).to_string()
+                    },
+                ),
+                ..Default::default()
+            });
+            self.windows_host_status = status;
+        }
     }
 
     #[cfg(any(windows, test))]
@@ -1262,9 +1296,14 @@ impl Root {
         });
         #[cfg(windows)]
         {
+            self.service_probe.shutdown().await;
+            self.publish_windows_host_status(None);
             let access = kd_agent::windows::control::desktop_access();
             if access != WindowsServiceAccess::NotRunning {
-                if let Err(error) = self.wait_for_windows_service(access).await {
+                if let Err(error) = self
+                    .wait_for_windows_service(WindowsServiceAccess::Starting)
+                    .await
+                {
                     self.publish_start_error(error);
                 }
                 return;
@@ -2172,7 +2211,7 @@ impl Root {
                     if network_check.is_empty() && self.desk.as_ref().is_some_and(|desk| desk.core_node().server_address().is_some()) {
                         network_check.spawn_blocking(read_interfaces.clone());
                     }
-                    if self.startup.is_empty() && self.service.is_none() && cfg!(any(windows, target_os = "macos")) && event_sink_ready() {
+                    if self.startup.is_empty() && (cfg!(windows) || cfg!(target_os = "macos") && self.service.is_none()) && event_sink_ready() {
                         self.update_desktop_backend().await;
                     }
                 },
@@ -2182,10 +2221,14 @@ impl Root {
                 Some(result) = self.startup.join_next(), if !self.startup.is_empty() => self.finish_startup(result).await,
                 result = async {
                     #[cfg(windows)]
-                    if !self.service_probe.is_empty() {
-                        return self.service_probe.join_next().await;
+                    {
+                        if !self.service_probe.is_empty() {
+                            return self.service_probe.join_next().await;
+                        }
+                        std::future::pending::<Option<Result<WindowsServiceProbe, JoinError>>>().await
                     }
-                    std::future::pending::<Option<Result<std::io::Result<ServiceConnection>, JoinError>>>().await
+                    #[cfg(not(windows))]
+                    std::future::pending::<Option<()>>().await
                 } => {
                     #[cfg(windows)]
                     if let Some(Ok(result)) = result {
@@ -2311,44 +2354,70 @@ impl Root {
             return Ok(());
         }
         let access = kd_agent::windows::control::desktop_access();
-        if access == WindowsServiceAccess::NotRunning {
-            self.service_probe.shutdown().await;
-            if self.host.is_none() {
-                self.start_app_host().await?;
-            }
-        } else if access == WindowsServiceAccess::Console {
-            if self.waiting_for_service.is_none() {
-                self.wait_for_windows_service(access).await?;
+        let attached = self.service.is_some();
+        if attached
+            || matches!(
+                access,
+                WindowsServiceAccess::Console | WindowsServiceAccess::OtherSession
+            )
+        {
+            if !attached && self.waiting_for_service.is_none() {
+                self.wait_for_windows_service(WindowsServiceAccess::Starting)
+                    .await?;
             }
             if self.service_probe.is_empty() {
                 let directory = self.service_directory.clone();
                 self.service_probe.spawn_local(async move {
-                    kd_agent::control_client::Client::connect(&directory).await
+                    use kd_agent::control_protocol::WindowsPanelAccess;
+                    let status = kd_agent::windows::control::host_status().await.ok();
+                    let eligible = status
+                        .as_ref()
+                        .map_or(access == WindowsServiceAccess::Console, |status| {
+                            status.panel_access == WindowsPanelAccess::Full
+                        });
+                    let panel = if !attached && eligible {
+                        Some(kd_agent::control_client::Client::connect(&directory).await)
+                    } else {
+                        None
+                    };
+                    WindowsServiceProbe {
+                        access,
+                        status,
+                        panel,
+                    }
                 });
             }
         } else {
             self.service_probe.shutdown().await;
-            self.wait_for_windows_service(access).await?;
+            self.publish_windows_host_status(None);
+            if access == WindowsServiceAccess::Starting {
+                self.wait_for_windows_service(access).await?;
+            } else if self.host.is_none() {
+                self.start_app_host().await?;
+            }
         }
         Ok(())
     }
 
     #[cfg(windows)]
-    async fn finish_windows_service_probe(&mut self, result: std::io::Result<ServiceConnection>) {
-        let result = match result {
-            Ok((client, states)) => self.attach_service(client, states).await,
-            Err(error) => {
-                let access = if error.kind() == std::io::ErrorKind::PermissionDenied {
-                    WindowsServiceAccess::OtherSession
-                } else {
-                    WindowsServiceAccess::Starting
-                };
-                self.wait_for_windows_service(access).await
+    async fn finish_windows_service_probe(&mut self, probe: WindowsServiceProbe) {
+        let result = match probe.panel {
+            Some(Ok((client, states))) => self.attach_service(client, states).await,
+            _ if self.service.is_some() => Ok(()),
+            _ if probe.status.is_some() => {
+                self.wait_for_windows_service(WindowsServiceAccess::ReadOnly)
+                    .await
             }
+            Some(Err(error)) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                self.wait_for_windows_service(WindowsServiceAccess::OtherSession)
+                    .await
+            }
+            _ => self.wait_for_windows_service(probe.access).await,
         };
         if let Err(error) = result {
             self.publish_start_error(error);
         }
+        self.publish_windows_host_status(probe.status);
     }
 
     async fn set_device_name(&self, name: &str) -> Result<String, BridgeError> {
@@ -2513,6 +2582,8 @@ impl Root {
         });
         self.emit_agent_state();
         self.service = None;
+        #[cfg(windows)]
+        self.publish_windows_host_status(None);
         self.desk = None;
         self.app_directory = std::path::PathBuf::from(&directory);
         self.service_directory = std::path::Path::new(&directory)
@@ -2580,7 +2651,8 @@ impl Root {
         {
             self.waiting_for_service = None;
             if windows_controller {
-                self.wait_for_windows_service(windows_access).await?;
+                self.wait_for_windows_service(WindowsServiceAccess::Starting)
+                    .await?;
                 return Ok(self.info.clone().expect("controller initialized"));
             }
         }
@@ -3351,6 +3423,8 @@ impl Root {
                 #[cfg(windows)]
                 let elevation = self.end_elevation(false).await;
                 self.service = None;
+                #[cfg(windows)]
+                self.publish_windows_host_status(None);
                 self.abandon_switches();
                 for (_, task) in self.attempts.borrow_mut().drain() {
                     task.abort();

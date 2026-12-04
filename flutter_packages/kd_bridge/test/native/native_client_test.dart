@@ -83,6 +83,102 @@ void main() {
     expect(await stopped, HostServiceConnection.notRunning);
   });
 
+  test(
+    'publishes public Windows host status separately and clears cached panel credentials',
+    () async {
+      await client.start(dataDir: directory.path);
+      final attached = client.hostServiceConnectionChanges.first;
+      api.emit('service_mode', '{"enabled":true,"app_fingerprint":"controller-key"}');
+      expect(await attached, HostServiceConnection.attached);
+      expect(client.hostServiceConnection.access, HostServiceAccess.full);
+
+      final initial = client.serverStatus.first;
+      api.emit(
+        'client',
+        '',
+        client: const rust.ClientInfo(
+          deviceId: 'service-id',
+          fingerprint: 'service-key',
+          status: 'online',
+          oneTimePassword: 'private-password',
+          hasFixedPassword: true,
+        ),
+      );
+      await initial;
+      expect(client.oneTimePassword, 'private-password');
+
+      final downgraded = client.hostServiceConnectionChanges.first;
+      api.emit('service_mode', '{"enabled":false,"reason":"read_only","app_name":"App"}');
+      expect(await downgraded, HostServiceConnection.readOnly);
+      expect(client.hostServiceConnection.access, HostServiceAccess.readOnly);
+      expect(client.oneTimePassword, isEmpty);
+      expect(client.hasFixedPassword, isFalse);
+
+      final controller = client.serverStatus.first;
+      api.emit(
+        'client',
+        '',
+        client: const rust.ClientInfo(
+          deviceId: 'controller-id',
+          fingerprint: 'controller-key',
+          status: 'online',
+          oneTimePassword: '',
+          hasFixedPassword: false,
+        ),
+      );
+      expect(await controller, const ServerStatus.online('controller-id'));
+      final host = <String, Object?>{
+        'device_id': 'service-id',
+        'device_name': 'Example PC',
+        'server_status': 'online',
+        'panel_access': 'different_console_user',
+        'current_session_id': 3,
+        'sessions': [
+          {'id': 1, 'kind': 'console', 'username': 'Example Owner', 'selectable': true},
+          {'id': 3, 'kind': 'rdp', 'username': 'Example User', 'selectable': true},
+        ],
+      };
+      Future<WindowsHostStatus?> emitStatus() {
+        final change = client.hostServiceStatusChanges.first;
+        api.emit('windows_host_status', jsonEncode({'read_only': true, 'host': host}));
+        return change;
+      }
+
+      final public = (await emitStatus())!;
+      expect(public.deviceId, 'service-id');
+      expect(public.deviceName, 'Example PC');
+      expect(public.online, isTrue);
+      expect(public.readOnlyReason, HostServiceReadOnlyReason.differentConsoleUser);
+      expect(public.currentWindowsSessionId, 3);
+      expect(public.currentWindowsSessionSelectable, isTrue);
+      expect(public.windowsSessions?.last.kind, WindowsSessionKind.rdp);
+      expect(public.windowsSessions?.last.username, 'Example User');
+      expect(client.applicationDevice?.id, 'controller-id');
+      expect(client.localDevice.id, isNull);
+
+      host['server_status'] = 'connecting';
+      host['sessions'] = [
+        {'id': 3, 'kind': 'rdp', 'username': 'Example User', 'selectable': false},
+      ];
+      final updated = (await emitStatus())!;
+      expect(updated.serverStatus, ServerStatusKind.connecting);
+      expect(updated.online, isFalse);
+      expect(updated.currentWindowsSessionSelectable, isFalse);
+      expect(client.currentServerStatus, const ServerStatus.online('controller-id'));
+
+      final reattached = client.hostServiceConnectionChanges.first;
+      api.emit('service_mode', '{"enabled":true,"app_fingerprint":"controller-key"}');
+      expect(await reattached, HostServiceConnection.attached);
+      expect(client.oneTimePassword, isEmpty);
+      expect(client.hasFixedPassword, isFalse);
+
+      final unavailable = client.hostServiceStatusChanges.first;
+      api.emit('service_mode', '{"enabled":false,"reason":"other_session"}');
+      expect(await unavailable, isNull);
+      expect(client.hostServiceConnection.access, HostServiceAccess.unavailable);
+    },
+  );
+
   for (final eventBeforeReply in [false, true]) {
     test('native startup with registration event before reply: $eventBeforeReply', () async {
       const registered = rust.ClientInfo(

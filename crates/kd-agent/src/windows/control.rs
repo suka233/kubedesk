@@ -1,15 +1,25 @@
-//! Console-user-only desktop control pipe, with independent peer validation.
+//! Local Windows control and public status pipes, with independent peer validation.
 
 use super::{
-    process::{self, Token},
+    process::{self, ConsoleLogin, Token},
     sessions::Catalog,
     wide,
 };
-use crate::{config::Names, control::Panel, control_client::WindowsServiceAccess};
+use crate::{
+    config::Names,
+    control::Panel,
+    control_client::WindowsServiceAccess,
+    control_protocol::{self as wire, ConsoleAccount, WindowsHostStatus, WindowsPanelAccess},
+};
 use std::{
+    fs::OpenOptions,
+    future::Future,
     io,
     mem::size_of,
-    os::windows::io::AsRawHandle,
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsHandle, AsRawHandle, IntoRawHandle, OwnedHandle},
+    },
     ptr,
     rc::Rc,
     sync::{
@@ -18,32 +28,47 @@ use std::{
     },
     time::Duration,
 };
-use tokio::net::windows::named_pipe::{
-    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+use tokio::{
+    net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions},
+    task::JoinSet,
 };
 use windows_sys::Win32::{
-    Foundation::{LocalFree, WAIT_TIMEOUT},
+    Foundation::{HANDLE, LocalFree, WAIT_TIMEOUT},
     Security::{
         Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
         SECURITY_ATTRIBUTES,
     },
-    Storage::FileSystem::SECURITY_IDENTIFICATION,
+    Storage::FileSystem::{
+        FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_WRITE_DATA, SECURITY_IDENTIFICATION,
+    },
     System::{
-        Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
+        Pipes::{
+            GetNamedPipeClientProcessId, GetNamedPipeClientSessionId, GetNamedPipeServerProcessId,
+        },
         RemoteDesktop::ProcessIdToSessionId,
         Threading::{GetCurrentProcessId, WaitForSingleObject},
     },
 };
 
-fn name() -> String {
+const MAX_INSTANCES: usize = 32;
+const CONTROL_RIGHTS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
+const STATUS_TIMEOUT: Duration = Duration::from_secs(1);
+
+fn name(suffix: &str) -> String {
     format!(
-        r"\\.\pipe\{}.control",
+        r"\\.\pipe\{}.{suffix}",
         kd_core::build_config().application_id
     )
 }
 
-fn create(sid: &str) -> io::Result<NamedPipeServer> {
-    let sddl = wide(&format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})"));
+fn create(name: &str, sid: &str, read_only: bool, first: bool) -> io::Result<NamedPipeServer> {
+    // Generic write would also grant the right to create a server instance.
+    let rights = if read_only {
+        FILE_GENERIC_READ
+    } else {
+        CONTROL_RIGHTS
+    };
+    let sddl = wide(&format!("D:P(A;;GA;;;SY)(A;;0x{rights:x};;;{sid})"));
     let mut descriptor = ptr::null_mut();
     // SAFETY: fixed SDDL syntax and an OS-supplied SID; descriptor is released below.
     process::check(unsafe {
@@ -62,11 +87,12 @@ fn create(sid: &str) -> io::Result<NamedPipeServer> {
     // SAFETY: CreateNamedPipe copies this non-inheritable descriptor synchronously.
     let pipe = unsafe {
         ServerOptions::new()
-            .first_pipe_instance(true)
+            .access_inbound(!read_only)
+            .first_pipe_instance(first)
             .reject_remote_clients(true)
-            .max_instances(1)
+            .max_instances(MAX_INSTANCES)
             .create_with_security_attributes_raw(
-                name(),
+                name,
                 (&mut attributes as *mut SECURITY_ATTRIBUTES).cast(),
             )
     };
@@ -77,60 +103,124 @@ fn create(sid: &str) -> io::Result<NamedPipeServer> {
     pipe
 }
 
-/// Serves only the current console login and retires its connection on any login change.
+struct Peer {
+    process: OwnedHandle,
+    sid: String,
+    session: u32,
+}
+
+impl Peer {
+    fn query(pipe: &NamedPipeServer) -> io::Result<Self> {
+        let mut pid = 0;
+        let mut session = 0;
+        let handle = pipe.as_raw_handle();
+        // SAFETY: the pipe is connected and both outputs are writable.
+        process::check(unsafe { GetNamedPipeClientProcessId(handle, &mut pid) })?;
+        let process = process::query_process(pid)?;
+        // SAFETY: the pipe is still connected and the peer process is pinned.
+        process::check(unsafe { GetNamedPipeClientSessionId(handle, &mut session) })?;
+        let token = Token::for_process(process.as_handle())?;
+        if session == 0 || token.session()? != session || !token.is_interactive()? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Self {
+            process,
+            sid: token.sid()?,
+            session,
+        })
+    }
+
+    fn access(&self, console: Option<&ConsoleLogin>) -> WindowsPanelAccess {
+        let account = match console {
+            Some(ConsoleLogin {
+                user: Some(user), ..
+            }) => ConsoleAccount::SignedIn(&user.sid),
+            Some(_) => ConsoleAccount::Vacant,
+            None => ConsoleAccount::Unknown,
+        };
+        WindowsPanelAccess::for_peer(&self.sid, account)
+    }
+
+    fn alive(&self) -> bool {
+        // SAFETY: query-only wait on the live, owned process handle.
+        (unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) }) == WAIT_TIMEOUT
+    }
+
+    // The caller has read from the connected pipe and still owns it.
+    unsafe fn matches_pipe(&self, pipe: HANDLE) -> bool {
+        // SAFETY: the pipe remains connected and was read by Panel before authorization.
+        unsafe { Token::pipe_client(pipe) }.is_ok_and(|token| {
+            token.session().is_ok_and(|id| id == self.session)
+                && token.sid().is_ok_and(|sid| sid == self.sid)
+        })
+    }
+}
+
+/// Serves privileged panels and a status pipe that only writes public data.
 pub(super) async fn serve(
     panel: Rc<Panel>,
     stop: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     catalog: Arc<Catalog>,
 ) {
+    tokio::join!(
+        serve_control(&panel, &stop, &epoch, &catalog),
+        serve_status(&panel, &stop, &catalog),
+    );
+}
+
+async fn serve_control(
+    panel: &Rc<Panel>,
+    stop: &Arc<AtomicBool>,
+    epoch: &Arc<AtomicU64>,
+    catalog: &Arc<Catalog>,
+) {
+    let name = name("control");
     while !stop.load(Ordering::Acquire) {
         let result = async {
-            let user = process::active_user()?;
             let generation = epoch.load(Ordering::Acquire);
-            let pipe = create(&user.sid)?;
-            let valid = || {
+            let console = Rc::new(process::console_login()?);
+            let sid = console.user.as_ref().map_or("IU", |user| user.sid.as_str());
+            let authorized_console = |console: &ConsoleLogin| {
                 !stop.load(Ordering::Acquire)
+                    && process::console_login().is_ok_and(|current| current == *console)
                     && epoch.load(Ordering::Acquire) == generation
-                    && process::active_user().is_ok_and(|current| current == user)
             };
-            let mut tick = tokio::time::interval(Duration::from_millis(100));
-            loop {
-                tokio::select! {
-                    result = pipe.connect() => { result?; break; }
-                    _ = tick.tick() => if !valid() { return Ok::<_, io::Error>(()); },
-                }
-            }
-            let mut pid = 0;
-            // SAFETY: connected server handle and writable PID output.
-            process::check(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })?;
-            let process = process::query_process(pid)?;
-            let pipe_handle = pipe.as_raw_handle() as usize;
-            let mut session = 0;
-            // SAFETY: the authenticated process object is pinned and session is writable.
-            process::check(unsafe { ProcessIdToSessionId(pid, &mut session) })?;
-            if session != user.session || !valid() {
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-            }
-            let stop = stop.clone();
-            let epoch = epoch.clone();
-            let console_login = catalog.console_login(&user);
-            panel
-                .clone()
-                .serve_with_console(pipe, console_login, move || {
-                    // SAFETY: query-only wait on the live, owned peer process handle.
-                    let alive =
-                        unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT;
-                    alive
-                        && !stop.load(Ordering::Acquire)
-                        && epoch.load(Ordering::Acquire) == generation
-                        && process::active_user().is_ok_and(|current| current == user)
-                        // SAFETY: the pipe remains owned by serve throughout this synchronous check.
-                        && unsafe { Token::pipe_client(pipe_handle as _) }
-                            .and_then(|token| token.sid())
-                            .is_ok_and(|sid| sid == user.sid)
-                })
-                .await
+            listen(
+                |first| create(&name, sid, false, first),
+                || authorized_console(&console),
+                |pipe| {
+                    let (panel, console, catalog, stop, epoch) = (
+                        panel.clone(),
+                        console.clone(),
+                        catalog.clone(),
+                        stop.clone(),
+                        epoch.clone(),
+                    );
+                    async move {
+                        let peer = Peer::query(&pipe)?;
+                        if peer.access(Some(&console)) != WindowsPanelAccess::Full {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        let console_login = console
+                            .user
+                            .as_ref()
+                            .and_then(|user| catalog.console_login(user));
+                        let handle = pipe.as_raw_handle();
+                        panel
+                            .serve_panel(pipe, Some(peer.session), console_login, move || {
+                                peer.alive()
+                                && !stop.load(Ordering::Acquire)
+                                && process::console_login().is_ok_and(|current| current == *console)
+                                && epoch.load(Ordering::Acquire) == generation
+                                // SAFETY: Panel owns the connected pipe throughout this check.
+                                && unsafe { peer.matches_pipe(handle) }
+                            })
+                            .await
+                    }
+                },
+            )
+            .await
         }
         .await;
         if let Err(error) = result {
@@ -140,11 +230,98 @@ pub(super) async fn serve(
     }
 }
 
+async fn serve_status(panel: &Rc<Panel>, stop: &AtomicBool, catalog: &Arc<Catalog>) {
+    let name = name("host-status");
+    while !stop.load(Ordering::Acquire) {
+        if let Err(error) = listen(
+            |first| create(&name, "IU", true, first),
+            || !stop.load(Ordering::Acquire),
+            |mut pipe| {
+                let (panel, catalog) = (panel.clone(), catalog.clone());
+                async move {
+                    let peer = Peer::query(&pipe)?;
+                    if !peer.alive() {
+                        return Err(io::ErrorKind::NotConnected.into());
+                    }
+                    let sessions = catalog.snapshot().ok();
+                    let access = peer.access(process::console_login().ok().as_ref());
+                    let status =
+                        panel.windows_host_status(sessions.as_deref(), peer.session, access)?;
+                    tokio::time::timeout(STATUS_TIMEOUT, wire::write(&mut pipe, &status))
+                        .await
+                        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+                }
+            },
+        )
+        .await
+        {
+            tracing::debug!(%error, "desktop status connection unavailable");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn listen<F: Future<Output = io::Result<()>> + 'static>(
+    create: impl Fn(bool) -> io::Result<NamedPipeServer>,
+    valid: impl Fn() -> bool,
+    serve: impl Fn(NamedPipeServer) -> F,
+) -> io::Result<()> {
+    let mut connections = JoinSet::new();
+    let result = async {
+        let mut pipe = create(true)?;
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        loop {
+            tokio::select! {
+                _ = tick.tick() => if !valid() { return Ok(()); },
+                result = pipe.connect(), if connections.len() < MAX_INSTANCES - 1 => {
+                    result?;
+                    let next = create(false)?;
+                    connections.spawn_local(serve(pipe));
+                    pipe = next;
+                },
+                Some(result) = connections.join_next(), if !connections.is_empty() => {
+                    if let Ok(Err(error)) = result {
+                        tracing::debug!(%error, "desktop pipe connection closed");
+                    }
+                },
+            }
+        }
+    }
+    .await;
+    connections.shutdown().await;
+    result
+}
+
 /// Validates the pipe server against the running, SYSTEM-configured SCM service.
 pub async fn connect() -> io::Result<NamedPipeClient> {
-    let pipe = ClientOptions::new()
+    let pipe = open_command_pipe(&name("control"))?;
+    verify_server(&pipe)?;
+    Ok(pipe)
+}
+
+fn open_command_pipe(name: &str) -> io::Result<NamedPipeClient> {
+    let file = OpenOptions::new()
+        .access_mode(CONTROL_RIGHTS)
+        .custom_flags(FILE_FLAG_OVERLAPPED)
         .security_qos_flags(SECURITY_IDENTIFICATION)
-        .open(name())?;
+        .open(name)?;
+    // SAFETY: the handle was opened for overlapped I/O and ownership transfers to Tokio.
+    unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle()) }
+}
+
+/// Reads public status from the installed service without opening its command pipe.
+pub async fn host_status() -> io::Result<WindowsHostStatus> {
+    let mut pipe = ClientOptions::new()
+        .write(false)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(name("host-status"))?;
+    verify_server(&pipe)?;
+    tokio::time::timeout(STATUS_TIMEOUT, wire::read(&mut pipe))
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+}
+
+fn verify_server(pipe: &NamedPipeClient) -> io::Result<()> {
     let mut pid = 0;
     // SAFETY: connected client handle and writable PID output.
     process::check(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) })?;
@@ -152,7 +329,7 @@ pub async fn connect() -> io::Result<NamedPipeClient> {
     if pid == 0 || pid != expected {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
-    Ok(pipe)
+    Ok(())
 }
 
 fn service_pid() -> io::Result<u32> {
@@ -242,21 +419,53 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn windows_status_pipe_rejects_handles_that_could_send_control_commands() {
+        let name = name(&format!("host-status-test-{}", std::process::id()));
+        let sid = Token::current().unwrap().sid().unwrap();
+        let mut server = create(&name, &sid, true, true).unwrap();
+        assert!(open_command_pipe(&name).is_err());
+        let mut client = ClientOptions::new().write(false).open(&name).unwrap();
+        server.connect().await.unwrap();
+        let mut pid = 0;
+        let mut session = 0;
+        // SAFETY: the outbound pipe is connected and the two outputs are writable.
+        process::check(unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &mut pid) })
+            .unwrap();
+        // SAFETY: the same connected pipe carries the client session ID.
+        process::check(unsafe {
+            GetNamedPipeClientSessionId(server.as_raw_handle(), &mut session)
+        })
+        .unwrap();
+        assert_eq!(pid, std::process::id());
+        assert_eq!(session, Token::current().unwrap().session().unwrap());
+        let status = wire::Snapshot {
+            device_id: Some("example-device".into()),
+            device_name: "Example PC".into(),
+            status: "offline".into(),
+            one_time_password: "private-password".into(),
+            ..Default::default()
+        }
+        .windows_host_status(None, 2, WindowsPanelAccess::DifferentConsoleUser);
+        let (sent, received) = tokio::join!(
+            wire::write(&mut server, &status),
+            wire::read::<serde_json::Value>(&mut client),
+        );
+        sent.unwrap();
+        let received = received.unwrap();
+        assert_eq!(received, serde_json::to_value(status).unwrap());
+        assert!(received.get("one_time_password").is_none());
+    }
+
+    #[tokio::test]
     async fn identification_peer_query_restores_the_service_thread_identity() {
         let name = format!(
             r"\\.\pipe\{}.control-test-{}",
             kd_core::build_config().application_id,
             std::process::id()
         );
-        let mut server = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(&name)
-            .unwrap();
-        let mut client = ClientOptions::new()
-            .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(&name)
-            .unwrap();
+        let sid = Token::current().unwrap().sid().unwrap();
+        let mut server = create(&name, &sid, false, true).unwrap();
+        let mut client = open_command_pipe(&name).unwrap();
         server.connect().await.unwrap();
         client.write_all(b"hello").await.unwrap();
         server.read_exact(&mut [0; 5]).await.unwrap();

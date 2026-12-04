@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'annotation.dart';
 import 'assistance.dart';
 import 'errors.dart';
+import 'windows_sessions.dart';
 import 'workspace.dart';
 
 // ---------------------------------------------------------------------------
@@ -461,10 +462,73 @@ enum HostServiceConnection {
   otherSession,
 
   /// The app is connected to the service as its control panel.
-  attached;
+  attached,
+
+  /// The installed Windows service exposes public status to this login.
+  readOnly;
 
   /// The app can connect to other devices while the service hosts this device.
-  bool get controllerOnly => this == starting || this == otherSession;
+  bool get controllerOnly => this == starting || this == otherSession || this == readOnly;
+
+  HostServiceAccess get access => switch (this) {
+    attached => HostServiceAccess.full,
+    readOnly => HostServiceAccess.readOnly,
+    _ => HostServiceAccess.unavailable,
+  };
+}
+
+enum HostServiceAccess { full, readOnly, unavailable }
+
+enum HostServiceReadOnlyReason {
+  differentConsoleUser,
+  fullPanelUnavailable,
+}
+
+/// Public information about one Windows session offered to remote controllers.
+@immutable
+class HostWindowsSession {
+  const HostWindowsSession({
+    required this.id,
+    required this.kind,
+    this.username,
+    required this.selectable,
+  });
+
+  final int id;
+  final WindowsSessionKind kind;
+  final String? username;
+  final bool selectable;
+}
+
+/// Public service identity and status for the current Windows login.
+@immutable
+class WindowsHostStatus {
+  const WindowsHostStatus({
+    this.deviceId,
+    required this.deviceName,
+    required this.serverStatus,
+    this.readOnlyReason,
+    this.currentWindowsSessionId,
+    this.windowsSessions,
+  });
+
+  final String? deviceId;
+  final String deviceName;
+  final ServerStatusKind serverStatus;
+  final HostServiceReadOnlyReason? readOnlyReason;
+  final int? currentWindowsSessionId;
+
+  /// Null when Windows could not provide a current inventory.
+  final List<HostWindowsSession>? windowsSessions;
+
+  bool get online => serverStatus == ServerStatusKind.online;
+
+  /// Null when the current session or its inventory is unknown.
+  bool? get currentWindowsSessionSelectable {
+    final id = currentWindowsSessionId;
+    if (id == null) return null;
+    return windowsSessions?.any((session) => session.id == id && session.selectable);
+  }
 }
 
 /// What the controller is doing in an incoming session, for a live indicator.

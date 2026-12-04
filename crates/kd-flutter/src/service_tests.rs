@@ -399,6 +399,69 @@ fn device_claim_uses_the_attached_service_registration_and_negotiates_support() 
 }
 
 #[test]
+fn windows_read_only_service_keeps_public_host_status_separate_from_controller_state() {
+    use kd_agent::control_protocol::{WindowsHostStatus, WindowsPanelAccess};
+
+    kd_sdk::run(async {
+        let directory = tempfile::tempdir().unwrap();
+        let mut root = Root {
+            service_directory: directory.path().into(),
+            app_directory: directory.path().join("core"),
+            ..Default::default()
+        };
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        root.wait_for_windows_service(WindowsServiceAccess::ReadOnly)
+            .await
+            .unwrap();
+        let status = WindowsHostStatus {
+            device_id: Some("example-host".into()),
+            device_name: "Example PC".into(),
+            server_status: "online".into(),
+            sessions: Some(Vec::new()),
+            current_session_id: 5,
+            panel_access: WindowsPanelAccess::DifferentConsoleUser,
+        };
+        root.publish_windows_host_status(Some(status.clone()));
+        root.publish_windows_host_status(Some(status));
+        root.desktop_server_status(HostServerStatus::Offline);
+        assert!(root.service.is_none() && root.host.is_none());
+        assert_ne!(
+            root.info.as_ref().unwrap().device_id.as_deref(),
+            Some("example-host")
+        );
+        assert!(root.info.as_ref().unwrap().one_time_password.is_empty());
+        assert_eq!(
+            root.set_device_name("New name").await.unwrap_err().code,
+            "offline"
+        );
+        root.publish_windows_host_status(None);
+        root.wait_for_windows_service(WindowsServiceAccess::OtherSession)
+            .await
+            .unwrap();
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            let statuses: Vec<Value> = events
+                .iter()
+                .filter(|event| event.kind == "windows_host_status")
+                .map(|event| serde_json::from_str(&event.text).unwrap())
+                .collect();
+            assert_eq!(statuses.len(), 2);
+            assert_eq!(statuses[0]["read_only"], true);
+            assert_eq!(statuses[0]["host"]["device_id"], "example-host");
+            assert_eq!(statuses[0]["host"]["current_session_id"], 5);
+            assert!(statuses[1].is_null());
+            let reasons: Vec<Value> = events
+                .iter()
+                .filter(|event| event.kind == "service_mode")
+                .map(|event| serde_json::from_str::<Value>(&event.text).unwrap()["reason"].clone())
+                .collect();
+            assert_eq!(reasons, [json!("read_only"), json!("other_session")]);
+        });
+    })
+    .unwrap();
+}
+
+#[test]
 fn windows_service_in_another_session_leaves_an_online_controller_without_hosting() {
     kd_sdk::run(async {
         let directory = tempfile::tempdir().unwrap();

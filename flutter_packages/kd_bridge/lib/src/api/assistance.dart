@@ -142,6 +142,10 @@ abstract interface class HostPanel {
   HostServiceConnection get hostServiceConnection;
   Stream<HostServiceConnection> get hostServiceConnectionChanges;
 
+  /// Public information from the installed Windows service, when available.
+  WindowsHostStatus? get hostServiceStatus;
+  Stream<WindowsHostStatus?> get hostServiceStatusChanges;
+
   /// The app's own controller identity while the service manages hosting.
   /// Null until available, or when the app hosts.
   LocalDevice? get applicationDevice;

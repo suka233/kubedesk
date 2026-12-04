@@ -20,6 +20,7 @@ import '../api/qr.dart';
 import '../api/session.dart';
 import '../api/voice.dart';
 import '../api/windows_install.dart';
+import '../api/windows_sessions.dart';
 import '../api/workspace.dart';
 import '../recent_targets.dart';
 import 'mock_account.dart';
@@ -554,6 +555,7 @@ class MockKubeDeskClient extends KubeDeskClient
 
   @override
   Future<void> setDeviceName(String name) async {
+    _requireFullHostPanel();
     requireMockSettingsUnlocked();
     final label = name.trim();
     if (label.isEmpty ||
@@ -638,6 +640,7 @@ class MockKubeDeskClient extends KubeDeskClient
 
   @override
   Future<void> setFixedPassword(String? password) async {
+    _requireFullHostPanel();
     requireMockSettingsUnlocked();
     _fixedPassword = (password == null || password.isEmpty) ? null : password;
     _hasFixed = _fixedPassword != null;
@@ -684,9 +687,11 @@ class MockKubeDeskClient extends KubeDeskClient
 
   HostBackend _hostBackend = HostBackend.app;
   HostServiceConnection _hostServiceConnection = HostServiceConnection.notRunning;
+  WindowsHostStatus? _hostServiceStatus;
   static const _appDeviceId = 'app-731520';
   final StreamController<HostBackend> _hostBackendController = StreamController.broadcast();
   final _serviceConnectionController = StreamController<HostServiceConnection>.broadcast();
+  final _hostServiceStatusController = StreamController<WindowsHostStatus?>.broadcast();
   final StreamController<HostActivity> _hostActivityController = StreamController.broadcast();
   final _hostEnds = StreamController<HostSessionEnd>.broadcast();
   final _hostRejections = StreamController<HostRejection>.broadcast();
@@ -911,6 +916,16 @@ class MockKubeDeskClient extends KubeDeskClient
   @override
   Stream<HostServiceConnection> get hostServiceConnectionChanges =>
       _serviceConnectionController.stream;
+  @override
+  WindowsHostStatus? get hostServiceStatus => _hostServiceStatus;
+  @override
+  Stream<WindowsHostStatus?> get hostServiceStatusChanges => _hostServiceStatusController.stream;
+
+  void _requireFullHostPanel() {
+    if (_hostServiceConnection == HostServiceConnection.readOnly) {
+      throw const KdError('permission_denied', 'The service panel is read-only');
+    }
+  }
 
   /// Switches who hosts incoming sessions, as starting or stopping the
   /// background service does. [localDevice] stays the identity shown to
@@ -922,10 +937,37 @@ class MockKubeDeskClient extends KubeDeskClient
   );
 
   /// Simulates the App moving between Windows logins or attaching to its service.
-  void setHostServiceConnection(HostServiceConnection connection) {
-    if (_hostServiceConnection == connection) return;
+  void setHostServiceConnection(HostServiceConnection connection, {WindowsHostStatus? status}) {
+    final changed = _hostServiceConnection != connection;
+    if (!changed && status == null) return;
     final previousBackend = _hostBackend;
     _hostServiceConnection = connection;
+    if (connection.access == HostServiceAccess.unavailable) {
+      status = null;
+    } else if (status == null &&
+        (options.platform == DevicePlatform.windows ||
+            connection == HostServiceConnection.readOnly)) {
+      final readOnly = connection == HostServiceConnection.readOnly;
+      status = WindowsHostStatus(
+        deviceId: _registeredId ?? _deviceId,
+        deviceName: localDevice.name,
+        serverStatus: _status.kind,
+        readOnlyReason: readOnly ? HostServiceReadOnlyReason.differentConsoleUser : null,
+        currentWindowsSessionId: 2,
+        windowsSessions: [
+          HostWindowsSession(
+            id: 2,
+            kind: readOnly ? WindowsSessionKind.rdp : WindowsSessionKind.console,
+            username: 'Example User',
+            selectable: true,
+          ),
+        ],
+      );
+    }
+    if (_hostServiceStatus != status && !_hostServiceStatusController.isClosed) {
+      _hostServiceStatus = status;
+      _hostServiceStatusController.add(status);
+    }
     final backend = connection == HostServiceConnection.attached
         ? HostBackend.service
         : HostBackend.app;
@@ -933,7 +975,9 @@ class MockKubeDeskClient extends KubeDeskClient
     if (backend != previousBackend && !_hostBackendController.isClosed) {
       _hostBackendController.add(backend);
     }
-    if (!_serviceConnectionController.isClosed) _serviceConnectionController.add(connection);
+    if (changed && !_serviceConnectionController.isClosed) {
+      _serviceConnectionController.add(connection);
+    }
     if (_status.isOnline) {
       _setStatus(
         ServerStatus.online(connection.controllerOnly ? _appDeviceId : _registeredId ?? _deviceId),
@@ -1340,7 +1384,8 @@ class MockKubeDeskClient extends KubeDeskClient
     final windows = options.platform == DevicePlatform.windows;
     final service =
         _hostBackend == HostBackend.service ||
-        _hostServiceConnection == HostServiceConnection.otherSession;
+        _hostServiceConnection == HostServiceConnection.otherSession ||
+        _hostServiceConnection == HostServiceConnection.readOnly;
     return UnattendedStatus(
       hasFixedPassword: hasFixedPassword,
       backgroundAvailable:
@@ -1919,6 +1964,7 @@ class MockKubeDeskClient extends KubeDeskClient
       _hostController,
       _hostBackendController,
       _serviceConnectionController,
+      _hostServiceStatusController,
       _hostActivityController,
       _permissionController,
       _stageController,

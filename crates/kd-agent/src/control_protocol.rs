@@ -8,6 +8,65 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const VERSION: u32 = 1;
 const MAX_MESSAGE: usize = 1024 * 1024;
 
+/// Public status served on the Windows read-only control pipe.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsHostStatus {
+    pub device_id: Option<String>,
+    pub device_name: String,
+    pub server_status: String,
+    /// Absent when the Windows session inventory could not be queried.
+    pub sessions: Option<Vec<WindowsHostSession>>,
+    pub current_session_id: u32,
+    /// The caller's eligibility for the full panel before checking its availability.
+    pub panel_access: WindowsPanelAccess,
+}
+
+/// Public Windows session metadata from the same inventory used by remote controllers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsHostSession {
+    pub id: u32,
+    pub kind: WindowsHostSessionKind,
+    pub username: Option<String>,
+    pub selectable: bool,
+}
+
+/// Desktop type of one entry in the public Windows session inventory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsHostSessionKind {
+    Console,
+    Rdp,
+}
+
+/// Whether the caller is eligible for a privileged Windows panel connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsPanelAccess {
+    Full,
+    DifferentConsoleUser,
+    ConsoleUnknown,
+}
+
+#[cfg(any(windows, test))]
+pub(crate) enum ConsoleAccount<'a> {
+    SignedIn(&'a str),
+    Vacant,
+    Unknown,
+}
+
+#[cfg(any(windows, test))]
+impl WindowsPanelAccess {
+    /// Classifies a verified peer in an interactive session using verified console metadata.
+    pub(crate) fn for_peer(peer_sid: &str, console: ConsoleAccount<'_>) -> Self {
+        match console {
+            ConsoleAccount::Vacant => Self::Full,
+            ConsoleAccount::SignedIn(sid) if sid == peer_sid => Self::Full,
+            ConsoleAccount::SignedIn(_) => Self::DifferentConsoleUser,
+            ConsoleAccount::Unknown => Self::ConsoleUnknown,
+        }
+    }
+}
+
 /// Authoritative host state, also sent immediately after every reconnect.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -70,6 +129,40 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    #[cfg(any(windows, test))]
+    pub(crate) fn windows_host_status(
+        &self,
+        sessions: Option<&[kd_core::WindowsSessionCandidate]>,
+        current_session_id: u32,
+        panel_access: WindowsPanelAccess,
+    ) -> WindowsHostStatus {
+        WindowsHostStatus {
+            device_id: self.device_id.clone(),
+            device_name: self.device_name.clone(),
+            server_status: self.status.clone(),
+            sessions: sessions.map(|sessions| {
+                sessions
+                    .iter()
+                    .map(|session| WindowsHostSession {
+                        id: session.id,
+                        kind: if session.kind() == kd_core::WindowsSessionKind::Rdp {
+                            WindowsHostSessionKind::Rdp
+                        } else {
+                            WindowsHostSessionKind::Console
+                        },
+                        username: (!session.username.is_empty()).then(|| session.username.clone()),
+                        selectable:
+                            kd_core::internal::kd_session::runtime::windows_session_selectable(
+                                session,
+                            ),
+                    })
+                    .collect()
+            }),
+            current_session_id,
+            panel_access,
+        }
+    }
+
     pub(crate) fn for_panel(&self, fraud_warnings_supported: bool) -> Self {
         let mut snapshot = self.clone();
         if !fraud_warnings_supported {
@@ -470,6 +563,76 @@ pub(crate) fn milliseconds(time: std::time::SystemTime) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_access_follows_the_peer_sid_and_current_console_login() {
+        use ConsoleAccount::*;
+        use WindowsPanelAccess::*;
+
+        let peer = "S-1-5-21-123-456-789-1001";
+        let next_user = "S-1-5-21-123-456-789-1002";
+        assert_eq!(WindowsPanelAccess::for_peer(peer, SignedIn(peer)), Full);
+        assert_eq!(WindowsPanelAccess::for_peer(peer, Vacant), Full);
+        assert_eq!(WindowsPanelAccess::for_peer(peer, Unknown), ConsoleUnknown);
+        assert_eq!(
+            WindowsPanelAccess::for_peer(peer, SignedIn(next_user)),
+            DifferentConsoleUser
+        );
+        assert_eq!(
+            WindowsPanelAccess::for_peer(next_user, SignedIn(next_user)),
+            Full
+        );
+    }
+
+    #[test]
+    fn windows_status_projects_only_public_fields_from_the_full_snapshot() {
+        use kd_core::{WindowsSessionCandidate, WindowsSessionConnection, WindowsSessionKind};
+
+        let full = Snapshot {
+            device_id: Some("example-device".into()),
+            device_name: "Example PC".into(),
+            status: "online".into(),
+            one_time_password: "private-password".into(),
+            has_fixed_password: true,
+            has_settings_pin: true,
+            server: "https://example.com".into(),
+            fingerprint: "private-fingerprint".into(),
+            ..Default::default()
+        };
+        let sessions = [
+            WindowsSessionCandidate {
+                id: 1,
+                kind: WindowsSessionKind::Console as i32,
+                connection: WindowsSessionConnection::Active as i32,
+                ..Default::default()
+            },
+            WindowsSessionCandidate {
+                id: 3,
+                kind: WindowsSessionKind::Rdp as i32,
+                connection: WindowsSessionConnection::Disconnected as i32,
+                username: "Example User".into(),
+                key: 42,
+                logon_time_ms: Some(10),
+            },
+        ];
+        let status =
+            full.windows_host_status(Some(&sessions), 3, WindowsPanelAccess::DifferentConsoleUser);
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            serde_json::json!({
+                "device_id": "example-device",
+                "device_name": "Example PC",
+                "server_status": "online",
+                "sessions": [
+                    {"id": 1, "kind": "console", "username": null, "selectable": true},
+                    {"id": 3, "kind": "rdp", "username": "Example User", "selectable": false},
+                ],
+                "current_session_id": 3,
+                "panel_access": "different_console_user",
+            })
+        );
+    }
+
     #[test]
     fn old_local_peers_omit_live_events_and_new_metadata() {
         #[derive(Deserialize)]

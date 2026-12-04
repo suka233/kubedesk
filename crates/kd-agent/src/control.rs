@@ -55,7 +55,7 @@ pub struct Panel {
     pending: RefCell<HashMap<String, u64>>,
     confirmations: RefCell<HashMap<String, u64>>,
     paused: RefCell<HashSet<String>>,
-    attached: Cell<Option<u64>>,
+    attached: RefCell<HashMap<Option<u32>, u64>>,
     healthy: Cell<bool>,
     next_connection: Cell<u64>,
     epoch: u64,
@@ -139,7 +139,7 @@ impl Panel {
             pending: RefCell::new(HashMap::new()),
             confirmations: RefCell::new(HashMap::new()),
             paused: RefCell::new(HashSet::new()),
-            attached: Cell::new(None),
+            attached: RefCell::new(HashMap::new()),
             healthy: Cell::new(true),
             next_connection: Cell::new(0),
             epoch: NEXT_HOST.fetch_add(1, Ordering::Relaxed),
@@ -280,7 +280,7 @@ impl Panel {
                 if self.host.approval_permissions(request.request_id).is_none() {
                     return;
                 }
-                if self.attached.get().is_some() {
+                if !self.attached.borrow().is_empty() {
                     let id = self.key(request.request_id);
                     self.pending
                         .borrow_mut()
@@ -517,7 +517,7 @@ impl Panel {
                 requested_at,
                 expires_at,
             } => {
-                if self.attached.get().is_some() {
+                if !self.attached.borrow().is_empty() {
                     let id = self.key(approval_id);
                     self.confirmations
                         .borrow_mut()
@@ -638,7 +638,7 @@ impl Panel {
         self.host.switch_issuer().revoke_pending();
         self.switch_links.borrow_mut().abort_all();
         self.host.lock_settings();
-        self.attached.set(None);
+        self.attached.borrow_mut().clear();
         self.fallback.attached(false);
         for (_, id) in self.pending.borrow_mut().drain() {
             self.host.approve(id, false);
@@ -932,12 +932,29 @@ impl Panel {
     where
         S: AsyncRead + AsyncWrite + Unpin + 'static,
     {
-        self.serve_with_console(stream, None, authorized).await
+        self.serve_panel(stream, None, None, authorized).await
     }
 
-    pub(crate) async fn serve_with_console<S>(
+    #[cfg(windows)]
+    pub(crate) fn windows_host_status(
+        &self,
+        sessions: Option<&[kd_core::WindowsSessionCandidate]>,
+        current_session_id: u32,
+        access: WindowsPanelAccess,
+    ) -> io::Result<WindowsHostStatus> {
+        if !self.healthy.get() {
+            return Err(io::Error::from(io::ErrorKind::NotConnected));
+        }
+        Ok(self
+            .states
+            .borrow()
+            .windows_host_status(sessions, current_session_id, access))
+    }
+
+    pub(crate) async fn serve_panel<S>(
         self: Rc<Self>,
         mut stream: S,
+        windows_session: Option<u32>,
         console_login: Option<u64>,
         authorized: impl Fn() -> bool + 'static,
     ) -> io::Result<()>
@@ -968,22 +985,42 @@ impl Panel {
                     ));
                 }
             };
-        if self.attached.get().is_some() || !authorized() || !self.healthy.get() {
+        if !authorized() || !self.healthy.get() {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
-        let lease = self.next_connection.get() + 1;
-        self.next_connection.set(lease);
-        self.attached.set(Some(lease));
-        self.fallback.attached(true);
-        struct Lease(Rc<Panel>, u64);
+        let id = self.next_connection.get() + 1;
+        {
+            let mut attached = self.attached.borrow_mut();
+            let std::collections::hash_map::Entry::Vacant(entry) = attached.entry(windows_session)
+            else {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            };
+            entry.insert(id);
+        }
+        self.next_connection.set(id);
+        if self.attached.borrow().len() == 1 {
+            self.fallback.attached(true);
+        }
+        struct Lease(Rc<Panel>, Option<u32>, u64);
         impl Drop for Lease {
             fn drop(&mut self) {
-                if self.0.attached.get() == Some(self.1) {
+                let mut attached = self.0.attached.borrow_mut();
+                if attached.get(&self.1) != Some(&self.2) {
+                    return;
+                }
+                attached.remove(&self.1);
+                if attached.is_empty() {
+                    drop(attached);
                     self.0.detach_current();
                 }
             }
         }
-        let _lease = Lease(self.clone(), lease);
+        let _lease = Lease(self.clone(), windows_session, id);
+        let valid = || {
+            authorized()
+                && self.healthy.get()
+                && self.attached.borrow().get(&windows_session) == Some(&id)
+        };
         let mut events = self.events.subscribe();
         let mut states = self.states.subscribe();
         let state_message = |states: &mut watch::Receiver<Snapshot>| {
@@ -993,7 +1030,12 @@ impl Panel {
                     .for_panel(fraud_warnings_supported),
             ))
         };
-        wire::write(&mut stream, &state_message(&mut states)).await?;
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            wire::write(&mut stream, &state_message(&mut states)),
+        )
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         let (mut reader, mut writer) = tokio::io::split(stream);
         let (requests, mut incoming) = mpsc::channel(16);
         let reader = tokio::task::spawn_local(async move {
@@ -1014,7 +1056,7 @@ impl Panel {
         loop {
             let response = tokio::select! {
                 request = incoming.recv() => {
-                    if !authorized() || self.attached.get() != Some(lease) || !self.healthy.get() { break; }
+                    if !valid() { break; }
                     match request {
                         Some(ClientMessage::Call { id, command }) => ServerMessage::Reply { id, result: self.call(command, console_login, fraud_warnings_supported).await },
                         _ => break,
@@ -1034,11 +1076,11 @@ impl Panel {
                     state_message(&mut states)
                 }
                 _ = tick.tick() => {
-                    if !authorized() || self.attached.get() != Some(lease) { break; }
+                    if !valid() { break; }
                     continue;
                 }
             };
-            if !authorized() || self.attached.get() != Some(lease) || !self.healthy.get() {
+            if !valid() {
                 break;
             }
             // Session metadata must reach the app before its first live message.
@@ -1048,7 +1090,7 @@ impl Panel {
                 tokio::time::timeout(Duration::from_secs(3), wire::write(&mut writer, &state))
                     .await
                     .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
-                if !authorized() || self.attached.get() != Some(lease) || !self.healthy.get() {
+                if !valid() {
                     break;
                 }
             }
@@ -1262,4 +1304,66 @@ pub fn listen_unix(
         stop: Some(stop),
         path: path.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control_client::Client;
+
+    #[tokio::test]
+    async fn authorized_windows_sessions_hold_independent_panel_leases() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let directory = tempfile::tempdir().unwrap();
+                let node = Node::new(kd_core::NodeConfig {
+                    data_dir: Some(directory.path().into()),
+                    server: Some(String::new()),
+                    listen: "127.0.0.1:0".parse().unwrap(),
+                    ..Default::default()
+                })
+                .unwrap();
+                let host = Rc::new(
+                    node.host(kd_core::HostConfig {
+                        pattern: true,
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap(),
+                );
+                let panel = Panel::start(&node, host.clone(), false, false, Rc::new(Deny)).unwrap();
+                let open = |session| {
+                    let (server, client) = tokio::io::duplex(4096);
+                    let task = tokio::task::spawn_local(panel.clone().serve_panel(
+                        server,
+                        Some(session),
+                        None,
+                        || true,
+                    ));
+                    (task, client)
+                };
+                let (console_task, console) = open(1);
+                let (console, _) = Client::from_stream(console).await.unwrap();
+                let (rdp_task, rdp) = open(2);
+                let (rdp, mut states) = Client::from_stream(rdp).await.unwrap();
+                let (duplicate, client) = open(1);
+                assert!(Client::from_stream(client).await.is_err());
+                assert_eq!(
+                    duplicate.await.unwrap().unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+
+                drop(console);
+                console_task.await.unwrap().unwrap();
+                let password = rdp.call(Command::RefreshPassword).await.unwrap();
+                states
+                    .wait_for(|state| password.as_str() == Some(state.one_time_password.as_str()))
+                    .await
+                    .unwrap();
+                drop(rdp);
+                rdp_task.await.unwrap().unwrap();
+                host.shutdown().await.unwrap();
+            })
+            .await;
+    }
 }

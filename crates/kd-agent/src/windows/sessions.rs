@@ -76,7 +76,7 @@ impl Catalog {
         }
     }
 
-    fn snapshot(&self) -> io::Result<Vec<WindowsSessionCandidate>> {
+    pub(super) fn snapshot(&self) -> io::Result<Vec<WindowsSessionCandidate>> {
         self.read(|inventory| {
             inventory
                 .records

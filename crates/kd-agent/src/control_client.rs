@@ -18,6 +18,8 @@ pub enum WindowsServiceAccess {
     Starting,
     /// The running service belongs to a different console login.
     OtherSession,
+    /// The running service is exposing public status for this login.
+    ReadOnly,
     /// This is the active console session. The pipe still authenticates its user.
     Console,
 }
