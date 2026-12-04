@@ -1174,7 +1174,6 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                                         camera: _camera,
                                         onViewCamera: () => unawaited(_viewCamera()),
                                         windows: _windows,
-                                        onSwitchWindowsSession: _windows?.openPicker,
                                         annotation: _tiled ? null : _annotation,
                                         collaboration: _collab,
                                         secondary: _secondary,
@@ -1305,8 +1304,6 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
             // With several people the toolbar has the call, and the corner only
             // says it while the toolbar is tucked away. A call of two keeps both.
             voiceInToolbar: visible && (_collab?.multi ?? false),
-            windows: _windows,
-            onSwitchWindowsSession: _windows?.openPicker,
           ),
         ),
         // Why a click or key did not reach the other computer.
@@ -1540,15 +1537,13 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
             ),
           ),
         _toolbarLayer(context, visible),
-        // Which Windows session to look at: the first choice, or switching.
+        // Which Windows session to look at, asked for before there is a picture.
         if (_windows case final windows? when windows.pickerShown)
           Positioned.fill(
             child: WindowsSessionPicker(
               live: windows,
               peerName: _peerName,
-              onCancel: windows.choosing && windows.current == null
-                  ? () => unawaited(_disconnect(context))
-                  : windows.closePicker,
+              onCancel: () => unawaited(_disconnect(context)),
             ),
           ),
       ],

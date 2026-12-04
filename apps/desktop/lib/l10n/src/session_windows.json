@@ -17,15 +17,9 @@
   },
   "winSessionDisconnectedShort": {"en": "disconnected", "zh": "已断开"},
   "winSessionPickerTitle": {"en": "Choose a Windows session", "zh": "选择 Windows 会话"},
-  "winSessionPickerSwitchTitle": {"en": "Switch Windows session", "zh": "切换 Windows 会话"},
   "winSessionPickerIntro": {
     "en": "{name} has more than one Windows session. Choose the one you want to see and control.",
     "zh": "{name} 上有不止一个 Windows 会话，选择你要查看和控制的那一个。",
-    "placeholders": {"name": "String"}
-  },
-  "winSessionPickerSwitchIntro": {
-    "en": "Choose another Windows session on {name}. The picture, keyboard, files and clipboard then belong to that session.",
-    "zh": "选择 {name} 上的另一个 Windows 会话。画面、键盘、文件和剪贴板都会改为那个会话的。",
     "placeholders": {"name": "String"}
   },
   "winSessionStatusActive": {"en": "Active", "zh": "活动中"},
@@ -62,12 +56,18 @@
     "en": "That session cannot be used right now.",
     "zh": "暂时无法使用这个会话。"
   },
-  "winSessionErrOther": {"en": "Switching did not work.", "zh": "没能切换。"},
-  "winSessionMenuEntry": {"en": "Switch Windows session", "zh": "切换 Windows 会话"},
-  "winSessionMenuEntryHint": {
-    "en": "Choose another sign-in on the other computer.",
-    "zh": "选择对方电脑上的另一个登录会话。"
+  "winSessionSection": {"en": "Windows session", "zh": "Windows 会话"},
+  "sessionDisplaysSection": {"en": "Displays", "zh": "显示器"},
+  "sessionToolbarDisplaysAndSessions": {
+    "en": "Switch display or Windows session",
+    "zh": "切换显示器或 Windows 会话"
   },
+  "winSessionSwitchTip": {"en": "Switch Windows session", "zh": "切换 Windows 会话"},
+  "winSessionMenuWhy": {
+    "en": "Disconnected. You can pick it again after they reconnect.",
+    "zh": "已断开，对方重新连接后可以再选。"
+  },
+  "winSessionErrOther": {"en": "Switching did not work.", "zh": "没能切换。"},
   "winSessionNoticeDisconnected": {
     "en": "The other side's remote desktop disconnected. The picture is paused.",
     "zh": "对方的远程桌面已断开，画面暂停。"

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 import 'package:kubedesk_desktop/features/session/session_page.dart';
+import 'package:kubedesk_desktop/features/session/session_toolbar.dart';
 import 'package:kubedesk_desktop/features/session/session_view_state.dart';
 
 import '../voice/_voice_fakes.dart';
@@ -13,7 +14,7 @@ import '_harness.dart';
 /// A session of a Windows computer whose sessions the test gives by hand, and
 /// that records what is chosen.
 class _WinSession extends FakeRemoteSession implements SessionWindowsAccess {
-  _WinSession(this._windows);
+  _WinSession(this._windows, {super.displays});
 
   WindowsSessionsState _windows;
   final _changes = StreamController<WindowsSessionsState>.broadcast();
@@ -101,8 +102,9 @@ Future<_WinSession> _pump(
   Locale locale = const Locale('en'),
   FakeVoiceClient? voice,
   FakeControlSwitch? controlSwitch,
+  List<RemoteDisplay>? displays,
 }) async {
-  final session = _WinSession(state);
+  final session = _WinSession(state, displays: displays);
   SessionViewState.of(session).toolbarPinned = true;
   await pumpSession(
     tester,
@@ -122,10 +124,28 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 final _picker = find.byKey(const ValueKey('windows-session-picker'));
-final _badge = find.byKey(const ValueKey('windows-session-badge'));
-const _menuEntry = 'Switch Windows session';
+final _chip = find.byKey(const ValueKey('windows-session-chip'));
+final _section = find.byKey(const ValueKey('windows-session-section'));
 
 Finder _tile(int id) => find.byKey(ValueKey('windows-session-$id'));
+Finder _item(int id) => find.byKey(ValueKey('windows-session-item-$id'));
+
+/// Opens the display menu, the one that lists the Windows sessions.
+Future<void> _openDisplayMenu(WidgetTester tester) async {
+  await tester.tap(
+    find.descendant(
+      of: find.byType(SessionToolbar),
+      matching: find.byIcon(Icons.desktop_windows_outlined),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
+}
+
+const _twoDisplays = [
+  RemoteDisplay(id: 1, name: 'Display 1', width: 1920, height: 1080, primary: true),
+  RemoteDisplay(id: 2, name: 'Display 2', width: 1280, height: 720, x: 1920),
+];
 
 void main() {
   group('the first choice', () {
@@ -181,7 +201,7 @@ void main() {
       await _settle(tester);
       expect(session.selected.single.key, 'k2');
       expect(_picker, findsNothing);
-      expect(_badge, findsOneWidget);
+      expect(_chip, findsOneWidget);
     });
 
     testWidgets('shows that the choice is on its way, and takes no second one', (tester) async {
@@ -236,7 +256,7 @@ void main() {
     testWidgets('is not asked for before it is time', (tester) async {
       await _pump(tester, const WindowsSessionsState(WindowsSessionPhase.unsupported));
       expect(_picker, findsNothing);
-      expect(_badge, findsNothing);
+      expect(_chip, findsNothing);
     });
 
     testWidgets('comes up when the core asks, and goes when the choice is made elsewhere', (
@@ -253,120 +273,298 @@ void main() {
     });
   });
 
-  group('switching later', () {
-    testWidgets('the entry is there only while there is more than one session', (tester) async {
-      await _pump(tester, _on(_console, [_console]));
-      await openToolbarMore(tester);
-      expect(find.text(_menuEntry), findsNothing);
-    });
-
-    testWidgets('the entry is not there where the other side has no sessions to pick', (
-      tester,
-    ) async {
-      await _pump(tester, const WindowsSessionsState(WindowsSessionPhase.unsupported));
-      await openToolbarMore(tester);
-      expect(find.text(_menuEntry), findsNothing);
-    });
-
-    testWidgets('the entry opens the list, marks the current one and can be cancelled', (
-      tester,
-    ) async {
+  group('switching later, from the display menu', () {
+    testWidgets('the section lists the sessions, the one that is on ticked', (tester) async {
       await _pump(tester, _on(_console, [_console, _rdp]));
-      await chooseFromToolbarMore(tester, _menuEntry);
-      await _settle(tester);
-      expect(_picker, findsOneWidget);
-      expect(find.text('Switch Windows session'), findsOneWidget);
-      expect(find.textContaining('Choose another Windows session on Office PC'), findsOneWidget);
-      expect(
-        find.descendant(of: _tile(1), matching: find.text('Current')),
-        findsOneWidget,
-      );
-      await tester.tap(find.byKey(const ValueKey('windows-session-cancel')));
-      await _settle(tester);
-      expect(_picker, findsNothing);
+      await _openDisplayMenu(tester);
+      expect(_section, findsOneWidget);
+      expect(find.text('Windows session'), findsOneWidget);
+      expect(find.text(r'Console · EXAMPLE\alex'), findsOneWidget);
+      expect(find.text('Remote Desktop · rdptest'), findsOneWidget);
+      expect(find.descendant(of: _item(1), matching: find.byIcon(Icons.check_rounded)), findsOneWidget);
+      expect(find.descendant(of: _item(2), matching: find.byIcon(Icons.check_rounded)), findsNothing);
+      expect(tester.widget<MenuItemButton>(_item(2)).onPressed, isNotNull);
     });
 
-    testWidgets('choosing another one switches and closes the list', (tester) async {
+    testWidgets('it follows the session that is on', (tester) async {
+      await _pump(tester, _on(_rdp, [_console, _rdp]));
+      await _openDisplayMenu(tester);
+      expect(find.descendant(of: _item(1), matching: find.byIcon(Icons.check_rounded)), findsNothing);
+      expect(find.descendant(of: _item(2), matching: find.byIcon(Icons.check_rounded)), findsOneWidget);
+    });
+
+    testWidgets('it comes before the displays, which get a title of their own', (tester) async {
+      await _pump(tester, _on(_console, [_console, _rdp]), displays: _twoDisplays);
+      await _openDisplayMenu(tester);
+      expect(find.text('Displays'), findsOneWidget);
+      expect(find.byKey(const ValueKey('display-item-1')), findsOneWidget);
+      final section = tester.getTopLeft(_section).dy;
+      final displays = tester.getTopLeft(find.text('Displays')).dy;
+      expect(section, lessThan(tester.getTopLeft(_item(1)).dy));
+      expect(tester.getTopLeft(_item(2)).dy, lessThan(displays));
+      expect(displays, lessThan(tester.getTopLeft(find.byKey(const ValueKey('display-item-1'))).dy));
+    });
+
+    testWidgets('a lone display is not listed next to the sessions', (tester) async {
+      await _pump(tester, _on(_console, [_console, _rdp]));
+      await _openDisplayMenu(tester);
+      expect(find.byKey(const ValueKey('display-item-1')), findsNothing);
+      expect(find.text('Displays'), findsNothing);
+    });
+
+    testWidgets('choosing another one switches to it and closes the menu', (tester) async {
       final session = await _pump(tester, _on(_console, [_console, _rdp]));
-      await chooseFromToolbarMore(tester, _menuEntry);
-      await _settle(tester);
-      await tester.tap(_tile(2));
+      await _openDisplayMenu(tester);
+      await tester.tap(_item(2));
       await _settle(tester);
       expect(session.selected.single.key, 'k2');
+      expect(_item(2), findsNothing);
       expect(_picker, findsNothing);
-      expect(find.text('Remote Desktop · rdptest'), findsOneWidget);
+      expect(
+        find.descendant(of: _chip, matching: find.text('Remote Desktop · rdptest')),
+        findsOneWidget,
+      );
     });
 
-    testWidgets('choosing the one that is on only closes the list', (tester) async {
+    testWidgets('choosing the one that is on only closes the menu', (tester) async {
       final session = await _pump(tester, _on(_console, [_console, _rdp]));
-      await chooseFromToolbarMore(tester, _menuEntry);
-      await _settle(tester);
-      await tester.tap(_tile(1));
+      await _openDisplayMenu(tester);
+      await tester.tap(_item(1));
       await _settle(tester);
       expect(session.selected, isEmpty);
-      expect(_picker, findsNothing);
+      expect(_item(1), findsNothing);
     });
 
-    testWidgets('a session that disconnects while the list is up turns grey in it', (tester) async {
-      final session = await _pump(tester, _on(_console, [_console, _rdp]));
-      await chooseFromToolbarMore(tester, _menuEntry);
+    testWidgets('a disconnected session is greyed out, says why, and cannot be chosen', (
+      tester,
+    ) async {
+      final session = await _pump(tester, _on(_console, [_console, _rdpGone]));
+      await _openDisplayMenu(tester);
+      expect(find.text('Remote Desktop · olduser'), findsOneWidget);
+      expect(find.byKey(const ValueKey('windows-session-why-3')), findsOneWidget);
+      expect(find.text('Disconnected. You can pick it again after they reconnect.'), findsOneWidget);
+      expect(tester.widget<MenuItemButton>(_item(3)).onPressed, isNull);
+      await tester.tap(_item(3), warnIfMissed: false);
       await _settle(tester);
-      expect(tester.widget<InkWell>(_tile(2)).onTap, isNotNull);
+      expect(session.selected, isEmpty);
+      expect(_item(3), findsOneWidget);
+    });
+
+    testWidgets('a session that disconnects while the menu is open turns grey in it', (
+      tester,
+    ) async {
+      final session = await _pump(tester, _on(_console, [_console, _rdp]));
+      await _openDisplayMenu(tester);
+      expect(tester.widget<MenuItemButton>(_item(2)).onPressed, isNotNull);
+      expect(find.byKey(const ValueKey('windows-session-why-2')), findsNothing);
       session.emit(_on(_console, [_console, _rdp.copyDisconnected()]));
       await _settle(tester);
-      expect(tester.widget<InkWell>(_tile(2)).onTap, isNull);
+      expect(tester.widget<MenuItemButton>(_item(2)).onPressed, isNull);
       expect(find.byKey(const ValueKey('windows-session-why-2')), findsOneWidget);
-      await tester.tap(_tile(2));
+    });
+
+    testWidgets('the console at the login screen is listed as that', (tester) async {
+      await _pump(tester, _on(_loginScreen, [_loginScreen, _rdp]));
+      await _openDisplayMenu(tester);
+      expect(find.text('Console (login screen)'), findsOneWidget);
+      expect(tester.widget<MenuItemButton>(_item(4)).onPressed, isNotNull);
+    });
+
+    testWidgets('a choice that did not work is said in words, and nothing changes', (
+      tester,
+    ) async {
+      final session = await _pump(tester, _on(_console, [_console, _rdp]));
+      session.selectError = const KdError('rejected');
+      await _openDisplayMenu(tester);
+      await tester.tap(_item(2));
       await _settle(tester);
-      expect(session.selected, isEmpty);
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text('The other side did not allow switching to that session.'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('rejected'), findsNothing);
+      // The list of the first choice does not come up for it.
+      expect(_picker, findsNothing);
+      expect(_chip, findsNothing);
+      // And the next one is tried afresh.
+      await _openDisplayMenu(tester);
+      await tester.tap(_item(2));
+      await _settle(tester);
+      expect(session.selected.map((c) => c.key), ['k2', 'k2']);
+      expect(_chip, findsOneWidget);
+    });
+
+    testWidgets('while a choice is on its way the row shows it and takes no other', (tester) async {
+      final session = await _pump(tester, _on(_console, [_console, _rdp]));
+      session.selectGate = Completer<void>();
+      await _openDisplayMenu(tester);
+      await tester.tap(_item(2));
+      await tester.pump();
+      await _openDisplayMenu(tester);
+      expect(
+        find.descendant(of: _item(2), matching: find.byType(CircularProgressIndicator)),
+        findsOneWidget,
+      );
+      expect(tester.widget<MenuItemButton>(_item(1)).onPressed, isNull);
+      session.selectGate!.complete();
+      await _settle(tester);
+    });
+
+    testWidgets('with only one session there is no section, and no menu to open', (tester) async {
+      await _pump(tester, _on(_console, [_console]));
+      expect(
+        find.descendant(
+          of: find.byType(SessionToolbar),
+          matching: find.byIcon(Icons.desktop_windows_outlined),
+        ),
+        findsNothing,
+      );
+      expect(_chip, findsNothing);
+    });
+
+    testWidgets('with only one session the display menu stays as it was', (tester) async {
+      await _pump(tester, _on(_console, [_console]), displays: _twoDisplays);
+      await _openDisplayMenu(tester);
+      expect(_section, findsNothing);
+      expect(find.text('Displays'), findsNothing);
+      expect(find.byKey(const ValueKey('display-item-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('display-item-2')), findsOneWidget);
+    });
+
+    testWidgets('where the other side has no Windows sessions there is no section', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        const WindowsSessionsState(WindowsSessionPhase.unsupported),
+        displays: _twoDisplays,
+      );
+      await _openDisplayMenu(tester);
+      expect(_section, findsNothing);
+      expect(find.byKey(const ValueKey('display-item-2')), findsOneWidget);
+    });
+
+    testWidgets('the "more" menu has no entry for it any more', (tester) async {
+      await _pump(tester, _on(_console, [_console, _rdp]));
+      await openToolbarMore(tester);
+      expect(find.text('Switch Windows session'), findsNothing);
+    });
+
+    testWidgets('the menu reads in Chinese', (tester) async {
+      await _pump(tester, _on(_console, [_console, _rdpGone]), locale: const Locale('zh'));
+      await _openDisplayMenu(tester);
+      expect(find.text('Windows 会话'), findsOneWidget);
+      expect(find.text(r'控制台 · EXAMPLE\alex'), findsOneWidget);
+      expect(find.text('远程桌面 · olduser'), findsOneWidget);
+      expect(find.text('已断开，对方重新连接后可以再选。'), findsOneWidget);
     });
   });
 
   group('which session is on', () {
-    testWidgets('the badge says the kind and the user', (tester) async {
+    testWidgets('the toolbar names a remote desktop by kind and user', (tester) async {
       await _pump(tester, _on(_rdp, [_console, _rdp]));
       expect(
-        find.descendant(of: _badge, matching: find.text('Remote Desktop · rdptest')),
+        find.descendant(of: _chip, matching: find.text('Remote Desktop · rdptest')),
         findsOneWidget,
       );
+      // It is in the toolbar, not in the corner of the picture.
+      expect(find.ancestor(of: _chip, matching: find.byType(SessionToolbar)), findsOneWidget);
     });
 
-    testWidgets('the badge says "login screen" for the console nobody signed in on', (
+    testWidgets('a domain in front of the user is left out of the label, not of the menu', (
       tester,
     ) async {
-      await _pump(tester, _on(_loginScreen, [_loginScreen, _rdp]));
+      final domainRdp = WindowsSessionCandidate(
+        id: 5,
+        key: 'k5',
+        kind: WindowsSessionKind.rdp,
+        connection: WindowsSessionConnection.active,
+        username: r'EXAMPLE\bob',
+        logonTime: _logon.toUtc(),
+      );
+      await _pump(tester, _on(domainRdp, [_console, domainRdp]));
       expect(
-        find.descendant(of: _badge, matching: find.text('Console (login screen)')),
+        find.descendant(of: _chip, matching: find.text('Remote Desktop · bob')),
         findsOneWidget,
+      );
+      await _openDisplayMenu(tester);
+      expect(find.text(r'Remote Desktop · EXAMPLE\bob'), findsOneWidget);
+    });
+
+    testWidgets('on the console there is nothing to say', (tester) async {
+      await _pump(tester, _on(_console, [_console, _rdp]));
+      expect(_chip, findsNothing);
+    });
+
+    testWidgets('on the console at the login screen there is none either', (tester) async {
+      await _pump(tester, _on(_loginScreen, [_loginScreen, _rdp]));
+      expect(_chip, findsNothing);
+    });
+
+    testWidgets('it comes and goes with the session that is on', (tester) async {
+      final session = await _pump(tester, _on(_console, [_console, _rdp]));
+      expect(_chip, findsNothing);
+      session.emit(_on(_rdp, [_console, _rdp]));
+      await _settle(tester);
+      expect(_chip, findsOneWidget);
+      session.emit(_on(_console, [_console, _rdp]));
+      await _settle(tester);
+      expect(_chip, findsNothing);
+    });
+
+    testWidgets('pressing it opens the display menu with the sessions', (tester) async {
+      await _pump(tester, _on(_rdp, [_console, _rdp]));
+      expect(_section, findsNothing);
+      await tester.tap(_chip);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(_section, findsOneWidget);
+      expect(_picker, findsNothing);
+      expect(find.descendant(of: _item(2), matching: find.byIcon(Icons.check_rounded)), findsOneWidget);
+    });
+
+    testWidgets('it is a button where there is another session to switch to', (tester) async {
+      await _pump(tester, _on(_rdp, [_console, _rdp]));
+      final semantics = tester.getSemantics(_chip);
+      expect(semantics.flagsCollection.isButton, isTrue);
+      expect(semantics.label, 'Remote Desktop · rdptest');
+      expect(find.byIcon(Icons.unfold_more_rounded), findsOneWidget);
+    });
+
+    testWidgets('with nothing to switch to it only tells', (tester) async {
+      await _pump(tester, _on(_rdp, [_rdp]));
+      expect(_chip, findsOneWidget);
+      expect(find.byIcon(Icons.unfold_more_rounded), findsNothing);
+      await tester.tap(_chip);
+      await _settle(tester);
+      expect(_section, findsNothing);
+      expect(_picker, findsNothing);
+      expect(
+        tester.getSemantics(_chip).flagsCollection.isButton,
+        isFalse,
       );
     });
 
-    testWidgets('pressing the badge opens the list when there is another session', (
-      tester,
-    ) async {
-      await _pump(tester, _on(_console, [_console, _rdp]));
-      await tester.tap(_badge);
-      await _settle(tester);
-      expect(_picker, findsOneWidget);
-    });
-
-    testWidgets('with only one session the badge just tells', (tester) async {
-      await _pump(tester, _on(_console, [_console]));
-      expect(_badge, findsOneWidget);
-      await tester.tap(_badge);
-      await _settle(tester);
-      expect(_picker, findsNothing);
-    });
-
-    testWidgets('there is no badge before one is chosen', (tester) async {
+    testWidgets('there is none before one is chosen', (tester) async {
       await _pump(tester, _choosing([_console, _rdp]));
-      expect(_badge, findsNothing);
+      expect(_chip, findsNothing);
+    });
+
+    testWidgets('there is none in the corner of the picture any more', (tester) async {
+      await _pump(tester, _on(_rdp, [_console, _rdp]));
+      expect(find.byKey(const ValueKey('windows-session-badge')), findsNothing);
+      final chip = tester.getRect(_chip);
+      // The toolbar is over the top edge of the window, not at the corner pills.
+      expect(chip.top, lessThan(60));
     });
 
     testWidgets('reads in Chinese', (tester) async {
       await _pump(tester, _on(_rdp, [_console, _rdp]), locale: const Locale('zh'));
       expect(
-        find.descendant(of: _badge, matching: find.text('远程桌面 · rdptest')),
+        find.descendant(of: _chip, matching: find.text('远程桌面 · rdptest')),
         findsOneWidget,
       );
     });
@@ -390,10 +588,9 @@ void main() {
       await _settle(tester);
       expect(find.text(paused), findsOneWidget);
       expect(find.text('It carries on by itself when they reconnect.'), findsOneWidget);
-      expect(
-        find.descendant(of: _badge, matching: find.text('Remote Desktop · rdptest · disconnected')),
-        findsOneWidget,
-      );
+      expect(find.descendant(of: _chip, matching: find.text('Remote Desktop · rdptest')), findsOneWidget);
+      expect(find.byIcon(Icons.pause_circle_outline_rounded), findsWidgets);
+      expect(tester.getSemantics(_chip).label, 'Remote Desktop · rdptest · disconnected');
       // Nothing to press: it is not asking for anything.
       expect(find.byKey(const ValueKey('session-windows-notice-disconnected')), findsOneWidget);
       expect(
@@ -419,10 +616,7 @@ void main() {
       session.emit(_on(_rdp, [_console, _rdp]));
       await _settle(tester);
       expect(find.text(paused), findsNothing);
-      expect(
-        find.descendant(of: _badge, matching: find.text('Remote Desktop · rdptest')),
-        findsOneWidget,
-      );
+      expect(tester.getSemantics(_chip).label, 'Remote Desktop · rdptest');
     });
 
     testWidgets('a desktop that is being made ready says so', (tester) async {
@@ -550,7 +744,7 @@ void main() {
         (Brightness.light, const Locale('en')),
         (Brightness.dark, const Locale('zh')),
       ]) {
-        testWidgets('the list, the badge and the notices fit in $name, ${brightness.name}', (
+        testWidgets('the list, the chip, the menu and the notices fit in $name, ${brightness.name}', (
           tester,
         ) async {
           final session = await _pump(
@@ -562,6 +756,9 @@ void main() {
           );
           expect(_picker, findsOneWidget);
           session.emit(_on(_rdp, all));
+          await _settle(tester);
+          await _openDisplayMenu(tester);
+          await tester.tapAt(const Offset(2, 2));
           await _settle(tester);
           session.emit(_on(_rdp.copyDisconnected(), all, phase: WindowsSessionPhase.disconnected));
           await _settle(tester);

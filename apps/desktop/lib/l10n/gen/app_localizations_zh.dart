@@ -4996,16 +4996,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get winSessionPickerTitle => '选择 Windows 会话';
 
   @override
-  String get winSessionPickerSwitchTitle => '切换 Windows 会话';
-
-  @override
   String winSessionPickerIntro(String name) {
     return '$name 上有不止一个 Windows 会话，选择你要查看和控制的那一个。';
-  }
-
-  @override
-  String winSessionPickerSwitchIntro(String name) {
-    return '选择 $name 上的另一个 Windows 会话。画面、键盘、文件和剪贴板都会改为那个会话的。';
   }
 
   @override
@@ -5047,13 +5039,22 @@ class AppLocalizationsZh extends AppLocalizations {
   String get winSessionErrUnavailable => '暂时无法使用这个会话。';
 
   @override
+  String get winSessionSection => 'Windows 会话';
+
+  @override
+  String get sessionDisplaysSection => '显示器';
+
+  @override
+  String get sessionToolbarDisplaysAndSessions => '切换显示器或 Windows 会话';
+
+  @override
+  String get winSessionSwitchTip => '切换 Windows 会话';
+
+  @override
+  String get winSessionMenuWhy => '已断开，对方重新连接后可以再选。';
+
+  @override
   String get winSessionErrOther => '没能切换。';
-
-  @override
-  String get winSessionMenuEntry => '切换 Windows 会话';
-
-  @override
-  String get winSessionMenuEntryHint => '选择对方电脑上的另一个登录会话。';
 
   @override
   String get winSessionNoticeDisconnected => '对方的远程桌面已断开，画面暂停。';
@@ -6060,6 +6061,33 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get tabMoveToNewWindow => '移到新窗口';
+
+  @override
+  String get tabCloseRight => '关闭右侧标签页';
+
+  @override
+  String get tabOpenAnother => '再开一个连接';
+
+  @override
+  String get tabCopyDeviceId => '复制设备 ID';
+
+  @override
+  String get tabPin => '固定标签页';
+
+  @override
+  String get tabUnpin => '取消固定';
+
+  @override
+  String get tabPinned => '已固定';
+
+  @override
+  String get tabWhyConnecting => '连接建立后才能用。';
+
+  @override
+  String get tabWhyBusy => '正在建立另一个连接，完成后再试。';
+
+  @override
+  String get tabWhyEnded => '连接已经结束。';
 
   @override
   String get tabShowToolbar => '显示工具栏';

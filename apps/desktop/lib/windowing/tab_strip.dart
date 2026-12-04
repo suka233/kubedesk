@@ -12,6 +12,7 @@ import '../features/chat/chat_feed.dart';
 import '../features/session/session_view_state.dart';
 import '../l10n/l10n.dart';
 import 'drag_controller.dart';
+import 'tab_menu.dart';
 import 'window_chrome.dart';
 import 'workspace.dart';
 
@@ -123,10 +124,7 @@ class _TabStripState extends State<TabStrip> implements StripGeometry {
         Widget body(double available) {
           _slots = vertical
               ? _Slots.vertical(tabs.length)
-              : _Slots.horizontal(
-                  tabs.map((x) => x.pinned).toList(),
-                  available,
-                );
+              : _Slots.horizontal(tabs, available);
           final extent = _slots.extent;
           final contentChildren = <Widget>[
             for (var i = 0; i < tabs.length; i++)
@@ -226,6 +224,11 @@ class _TabStripState extends State<TabStrip> implements StripGeometry {
 class _Slots {
   const _Slots(this.offsets, this.sizes);
 
+  static const homeWidth = 108.0;
+
+  /// A pinned tab is a little narrower than the others usually are.
+  static const pinnedWidth = 132.0;
+
   factory _Slots.vertical(int count) {
     const h = 38.0;
     return _Slots([
@@ -233,18 +236,20 @@ class _Slots {
     ], List.filled(count, h));
   }
 
-  factory _Slots.horizontal(List<bool> pinned, double available) {
-    const homeWidth = 108.0;
+  factory _Slots.horizontal(List<TabState> tabs, double available) {
+    // The home tab and the pinned ones keep one width; the others share the rest.
+    double fixed(TabState tab) => tab.isHome ? homeWidth : pinnedWidth;
     const gap = TabStrip._itemGap;
-    final flexible = pinned.where((p) => !p).length;
-    final pinnedCount = pinned.length - flexible;
-    final room = available - pinnedCount * (homeWidth + gap) - flexible * gap;
+    final kept = tabs.where((t) => t.isHome || t.pinned).toList();
+    final flexible = tabs.length - kept.length;
+    final room =
+        available - kept.fold(0.0, (sum, t) => sum + fixed(t) + gap) - flexible * gap;
     final w = flexible == 0 ? 0.0 : (room / flexible).clamp(112.0, 220.0);
     final offsets = <double>[];
     final sizes = <double>[];
     var x = 4.0;
-    for (final p in pinned) {
-      final size = p ? homeWidth : w;
+    for (final tab in tabs) {
+      final size = tab.isHome || tab.pinned ? fixed(tab) : w;
       offsets.add(x);
       sizes.add(size);
       x += size + gap;
@@ -322,8 +327,6 @@ class _DropMarker extends StatelessWidget {
   }
 }
 
-enum _TabAction { rename, close, closeOthers, newWindow, showToolbar }
-
 class _TabItem extends StatefulWidget {
   const _TabItem({
     required this.workspace,
@@ -376,7 +379,7 @@ class _TabItemState extends State<_TabItem> {
   }
 
   void _startRename() {
-    if (_tab.pinned) return;
+    if (_tab.isHome) return;
     setState(() {
       _editing = true;
       _controller.text = _tab.title;
@@ -425,7 +428,7 @@ class _TabItemState extends State<_TabItem> {
 
   void _onMove(PointerMoveEvent e) {
     final down = _downAt;
-    if (down == null || _editing || _tab.pinned || _middle) return;
+    if (down == null || _editing || _tab.isHome || _middle) return;
     if (e.buttons != kPrimaryButton) return;
     if (!_dragging) {
       if ((e.position - down).distance < _dragSlop) return;
@@ -446,7 +449,8 @@ class _TabItemState extends State<_TabItem> {
     _secondary = false;
     if (wasDragging) {
       unawaited(_ws.drag.end());
-    } else if (wasMiddle && !_tab.pinned) {
+    } else if (wasMiddle && !_tab.isHome && !_tab.pinned) {
+      // A pinned tab does not close by a stray click.
       unawaited(_ws.closeTab(_tab.id));
     } else if (wasSecondary) {
       unawaited(_showMenu(e.position));
@@ -461,68 +465,14 @@ class _TabItemState extends State<_TabItem> {
     _secondary = false;
   }
 
-  Future<void> _showMenu(Offset at) async {
-    if (_tab.pinned) return;
-    final l10n = context.l10n;
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-    final local = overlay.globalToLocal(at);
-    // A session whose toolbar was put away can be given it back from here.
-    final session = _tab.session;
-    final toolbarHidden = session != null && SessionViewState.of(session).toolbarHidden;
-    final action = await showMenu<_TabAction>(
-      context: context,
-      position: RelativeRect.fromRect(
-        local & const Size(1, 1),
-        Offset.zero & overlay.size,
-      ),
-      items: [
-        PopupMenuItem(
-          value: _TabAction.rename,
-          height: 36,
-          child: Text(l10n.actionRename),
-        ),
-        PopupMenuItem(
-          value: _TabAction.close,
-          height: 36,
-          child: Text(l10n.actionClose),
-        ),
-        if (toolbarHidden)
-          PopupMenuItem(
-            value: _TabAction.showToolbar,
-            height: 36,
-            child: Text(l10n.tabShowToolbar),
-          ),
-        if (widget.window.tabs.where((t) => !t.pinned).length > 1)
-          PopupMenuItem(
-            value: _TabAction.closeOthers,
-            height: 36,
-            child: Text(l10n.tabCloseOthers),
-          ),
-        if (_ws.canCreateWindows)
-          PopupMenuItem(
-            value: _TabAction.newWindow,
-            height: 36,
-            child: Text(l10n.tabMoveToNewWindow),
-          ),
-      ],
-    );
-    if (!mounted || action == null) return;
-    switch (action) {
-      case _TabAction.rename:
-        _startRename();
-      case _TabAction.close:
-        unawaited(_ws.closeTab(_tab.id));
-      case _TabAction.closeOthers:
-        unawaited(_ws.closeOtherTabs(_tab.id));
-      case _TabAction.showToolbar:
-        if (session != null) SessionViewState.of(session).toolbarHidden = false;
-      case _TabAction.newWindow:
-        final snap = await _ws.host.snapshot();
-        final here = snap.byViewId(widget.window.viewId);
-        final topLeft = here == null ? null : here.content.topLeft + const Offset(48, 48);
-        await _ws.detachTab(_tab.id, topLeft: topLeft);
-    }
-  }
+  Future<void> _showMenu(Offset at) => showTabMenu(
+    context,
+    workspace: _ws,
+    window: widget.window,
+    tab: _tab,
+    at: at,
+    onRename: _startRename,
+  );
 
   // Build ------------------------------------------------------------------------
 
@@ -537,7 +487,7 @@ class _TabItemState extends State<_TabItem> {
       listenable: Listenable.merge([_tab, drag]),
       builder: (context, _) {
         final lifted = drag.active && drag.tab == _tab;
-        final showClose = !_tab.pinned && (_hovered || selected) && !_editing;
+        final showClose = !_tab.isHome && !_tab.pinned && (_hovered || selected) && !_editing;
         final title = _tab.kind == TabKind.home ? context.l10n.tabHome : _tab.title;
         final bg = selected
             ? t.surface
@@ -558,6 +508,7 @@ class _TabItemState extends State<_TabItem> {
                 button: true,
                 selected: selected,
                 label: title,
+                value: _tab.pinned ? context.l10n.tabPinned : null,
                 child: AnimatedContainer(
                   duration: KdTokens.fast,
                   padding: EdgeInsets.only(
@@ -579,7 +530,19 @@ class _TabItemState extends State<_TabItem> {
                                 style: TabVisual.titleStyle(theme, t, selected),
                               ),
                       ),
-                      if (showClose)
+                      if (_tab.pinned)
+                        // Where the close button would be: a pin that says the
+                        // tab is kept, and lets it go on a click.
+                        KdIconButton(
+                          key: const ValueKey('tab-unpin'),
+                          icon: Icons.push_pin_rounded,
+                          tooltip: context.l10n.tabUnpin,
+                          size: 22,
+                          iconSize: 14,
+                          selected: selected,
+                          onPressed: () => _ws.setPinned(_tab.id, false),
+                        )
+                      else if (showClose)
                         KdIconButton(
                           icon: Icons.close_rounded,
                           tooltip: context.l10n.actionClose,

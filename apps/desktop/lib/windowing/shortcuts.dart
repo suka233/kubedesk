@@ -66,7 +66,7 @@ class TabShortcuts {
       if (key == LogicalKeyboardKey.keyW && (!mac || !shift)) {
         return (ws, w) {
           final t = w.activeTab;
-          if (t != null && !t.pinned) ws.closeTab(t.id);
+          if (t != null && !t.isHome) ws.closeTab(t.id);
         };
       }
       final n = _digits.indexOf(key);

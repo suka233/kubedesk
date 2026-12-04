@@ -10,12 +10,10 @@ import 'session_health.dart';
 import 'session_input_hint.dart';
 import 'session_streams.dart';
 import 'session_voice.dart';
-import 'session_windows.dart';
 
 /// Status pills in the corner of the picture: view only, what the other side
 /// allows, whether its computer can apply input, privacy mode, recording and
-/// administrator mode, a voice call while one is on, and which Windows session
-/// of the other computer is shown.
+/// administrator mode and a voice call while one is on.
 class SessionBadges extends StatelessWidget {
   const SessionBadges({
     super.key,
@@ -25,8 +23,6 @@ class SessionBadges extends StatelessWidget {
     this.elevation,
     this.voice,
     this.voiceInToolbar = false,
-    this.windows,
-    this.onSwitchWindowsSession,
   });
 
   final SessionLive live;
@@ -39,12 +35,6 @@ class SessionBadges extends StatelessWidget {
   /// the corner does not say it a second time.
   final bool voiceInToolbar;
 
-  /// The Windows sessions of the other computer; null where there is no choice.
-  final WindowsSessionsLive? windows;
-
-  /// Opens the list of Windows sessions, for the badge that names the current one.
-  final VoidCallback? onSwitchWindowsSession;
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
@@ -55,7 +45,6 @@ class SessionBadges extends StatelessWidget {
       health?.hostInput,
       elevation,
       voice,
-      windows,
     ]),
     builder: (context, _) {
       if (!live.connected) return const SizedBox.shrink();
@@ -64,9 +53,6 @@ class SessionBadges extends StatelessWidget {
       final canInput = assistAllows(assist, SessionPermission.input);
       final inputIssue = health?.hostInput.value;
       final badges = <Widget>[
-        // Which Windows session is on comes first: it says whose desktop this is.
-        if (windows != null && windows!.supported && windows!.current != null)
-          WindowsSessionBadge(live: windows!, onSwitch: onSwitchWindowsSession),
         if (!canInput)
           Tooltip(
             message: l.sessionHostViewOnlyBadgeTip,

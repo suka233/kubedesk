@@ -70,7 +70,7 @@ class DragController extends ChangeNotifier {
 
   /// Starts dragging [tab] out of the window [viewId].
   Future<void> begin(TabState tab, int viewId) async {
-    if (active || tab.pinned) return;
+    if (active || tab.isHome) return;
     _tab = tab;
     _sourceViewId = viewId;
     _originalIndex = workspace.windowByView(viewId)?.indexOf(tab.id) ?? 0;
