@@ -8,6 +8,7 @@
 
 #include "flutter_window.h"
 #include "utils.h"
+#include "window_manager.h"
 
 bool IsGuestLink(std::string_view link) {
   constexpr std::string_view prefix = "kubedesk://guest";
@@ -97,21 +98,31 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   project.set_dart_entrypoint_arguments(std::move(arguments));
 
-  FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1100, 720);
-  if (!window.Create(L"" KD_PRODUCT_NAME, origin, size)) {
-    return EXIT_FAILURE;
-  }
-  window.SetQuitOnClose(true);
+  int exit_code = EXIT_FAILURE;
+  {
+    FlutterWindow window(project);
+    Win32Window::Point origin(10, 10);
+    Win32Window::Size size(1100, 720);
+    if (window.Create(L"" KD_PRODUCT_NAME, origin, size)) {
+      window.SetQuitOnClose(true);
 
-  ::MSG msg;
-  while (::GetMessage(&msg, nullptr, 0, 0)) {
-    ::TranslateMessage(&msg);
-    ::DispatchMessage(&msg);
+      const auto& window_manager = WindowManager::Instance();
+      ::MSG msg;
+      BOOL status = 0;
+      while (window.GetHandle() && !window_manager.QuitRequested()) {
+        status = ::GetMessage(&msg, nullptr, 0, 0);
+        // GetMessage can deliver sent messages before returning a queued one.
+        if (status <= 0 || !window.GetHandle() ||
+            window_manager.QuitRequested()) {
+          break;
+        }
+        ::TranslateMessage(&msg);
+        ::DispatchMessage(&msg);
+      }
+      if (status != -1) exit_code = EXIT_SUCCESS;
+    }
   }
-
   ::CoUninitialize();
   ::ReleaseMutex(mutex.get());
-  return EXIT_SUCCESS;
+  return exit_code;
 }

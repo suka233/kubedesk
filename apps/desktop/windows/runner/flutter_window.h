@@ -36,7 +36,8 @@ class FlutterWindow : public Win32Window {
   // Command line arguments passed to the Dart entrypoint.
   std::vector<std::string> dart_arguments_;
 
-  // Owns the engine; the engine itself is reachable through |engine_|.
+  // Owns the engine until the outer message loop exits. |engine_| is cleared
+  // when the native window stops forwarding messages to Flutter.
   FlutterDesktopViewControllerRef controller_ = nullptr;
   FlutterDesktopEngineRef engine_ = nullptr;
 };

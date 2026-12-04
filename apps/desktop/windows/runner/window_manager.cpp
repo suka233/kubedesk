@@ -365,9 +365,7 @@ void WindowManager::ReceiveGuestLink(std::string link) {
 
 void WindowManager::AttachMain(FlutterDesktopViewControllerRef controller,
                                HWND hwnd) {
-  main_controller_ = controller;
   main_view_id_ = FlutterDesktopViewControllerGetViewId(controller);
-  main_hwnd_ = hwnd;
   Entry entry;
   entry.view_id = main_view_id_;
   entry.hwnd = hwnd;
@@ -437,6 +435,14 @@ void WindowManager::Send(const char* method, Map args) {
 
 bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
                                   LPARAM lparam, LRESULT* result) {
+  if (message == WM_ENDSESSION && wparam) {
+    RequestQuit();
+    // A sent WM_ENDSESSION can arrive while GetMessage is waiting.
+    ::PostMessageW(hwnd, WM_NULL, 0, 0);
+    *result = 0;
+    return true;
+  }
+
   Entry* entry = FindByHwnd(hwnd);
   if (!entry) return false;
   switch (message) {
@@ -481,7 +487,9 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
     }
     case WM_DESTROY:
       SetImeSuppression(*entry, std::nullopt);
-      if (entry->kind != WindowKind::kMain) {
+      if (entry->kind == WindowKind::kMain) {
+        entries_.erase(entry->view_id);
+      } else {
         const int64_t id = entry->view_id;
         if (entry->window) zombies_.push_back(std::move(entry->window));
         entries_.erase(id);
@@ -512,7 +520,7 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
       SetImeSuppression(*entry, std::nullopt);
       entry->window->Destroy();
     } else if (entry && entry->kind == WindowKind::kMain) {
-      DestroyWindow(entry->hwnd);
+      RequestQuit();
     }
     result->Success();
   } else if (method == "focusWindow") {
@@ -618,11 +626,8 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
     }
     result->Success();
   } else if (method == "quit") {
+    RequestQuit();
     result->Success();
-    // Secondary windows first, then the main window, which ends the message
-    // loop (it was created with quit-on-close).
-    DestroyAll();
-    if (main_hwnd_) DestroyWindow(main_hwnd_);
   } else {
     result->NotImplemented();
   }
