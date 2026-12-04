@@ -70,6 +70,9 @@ class WindowManager {
   // Fullscreen and placement restoration use explicit physical bounds.
   bool KeepsBoundsOnDpiChange(HWND hwnd);
 
+  // Checked by the outer message loop after Flutter finishes dispatching.
+  bool QuitRequested() const { return quit_requested_; }
+
   // Destroys all secondary windows. Called before the engine goes away.
   void DestroyAll();
 
@@ -95,6 +98,7 @@ class WindowManager {
   void Handle(const flutter::MethodCall<Value>& call,
               std::unique_ptr<Result> result);
   void CreateWindowFromArgs(const Map& args, std::unique_ptr<Result> result);
+  void RequestQuit() { quit_requested_ = true; }
   Value Snapshot();
   Value Capabilities();
   bool SetImeSuppression(Entry& entry, std::optional<int64_t> owner);
@@ -106,9 +110,8 @@ class WindowManager {
   Entry* FindByHwnd(HWND hwnd);
 
   FlutterDesktopEngineRef engine_ = nullptr;
-  FlutterDesktopViewControllerRef main_controller_ = nullptr;
   int64_t main_view_id_ = 0;
-  HWND main_hwnd_ = nullptr;
+  bool quit_requested_ = false;
   HWND ghost_hwnd_ = nullptr;
   std::unique_ptr<flutter::PluginRegistrarWindows> registrar_;
   std::unique_ptr<flutter::MethodChannel<Value>> channel_;

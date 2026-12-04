@@ -2,6 +2,7 @@
 
 #include <flutter/plugin_registry.h>
 
+#include <cstdio>
 #include <optional>
 #include <utility>
 
@@ -31,7 +32,17 @@ class EngineRegistry : public flutter::PluginRegistry {
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : dart_arguments_(project.dart_entrypoint_arguments()) {}
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() {
+  // Extra views must go before the controller that owns their engine.
+  engine_ = nullptr;
+  WindowManager::Instance().DestroyAll();
+  if (controller_) {
+    std::fflush(nullptr);
+    // Engine shutdown calls the texture plugin's native SDK cleanup.
+    FlutterDesktopViewControllerDestroy(std::exchange(controller_, nullptr));
+  }
+  Destroy();
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -101,15 +112,9 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
-  // Extra windows hold views of the engine and must go first.
-  WindowManager::Instance().DestroyAll();
-  // Clear the member first; see ViewWindow::DestroyController.
-  if (FlutterDesktopViewControllerRef controller =
-          std::exchange(controller_, nullptr)) {
-    engine_ = nullptr;
-    FlutterDesktopViewControllerDestroy(controller);
-  }
-
+  // WM_DESTROY can arrive while Flutter is still dispatching a batch of tasks.
+  // Stop forwarding window messages and keep the controller alive until exit.
+  engine_ = nullptr;
   Win32Window::OnDestroy();
 }
 
@@ -143,10 +148,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
-  if (controller_) {
+  if (engine_) {
     LRESULT result = 0;
+    // The base handler must clear the HWND even if a plugin handles WM_DESTROY.
     if (FlutterDesktopViewControllerHandleTopLevelWindowProc(
-            controller_, hwnd, message, wparam, lparam, &result)) {
+            controller_, hwnd, message, wparam, lparam, &result) &&
+        message != WM_DESTROY) {
       return result;
     }
   }
