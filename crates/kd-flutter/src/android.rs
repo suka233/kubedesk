@@ -18,6 +18,11 @@ pub unsafe extern "C" fn kd_flutter_android_initialize<'local>(
 ) -> bool {
     match env
         .with_env(|env| {
+            let debuggable = app_debuggable(env, &context).unwrap_or_else(|_| {
+                env.exception_clear();
+                false
+            });
+            crate::logging::set_android_debuggable(debuggable);
             if let Err(error) = voice::initialize(env, &context) {
                 // Optional audio support must not prevent other features from loading.
                 env.exception_clear();
@@ -34,6 +39,27 @@ pub unsafe extern "C" fn kd_flutter_android_initialize<'local>(
         }
         jni::Outcome::Panic(_) => false,
     }
+}
+
+fn app_debuggable(
+    env: &mut jni::Env<'_>,
+    context: &jni::objects::JObject<'_>,
+) -> jni::errors::Result<bool> {
+    use jni::{jni_sig, jni_str};
+
+    const FLAG_DEBUGGABLE: i32 = 1 << 1;
+    let info = env
+        .call_method(
+            context,
+            jni_str!("getApplicationInfo"),
+            jni_sig!("()Landroid/content/pm/ApplicationInfo;"),
+            &[],
+        )?
+        .l()?;
+    let flags = env
+        .get_field(&info, jni_str!("flags"), jni_sig!("I"))?
+        .i()?;
+    Ok(flags & FLAG_DEBUGGABLE != 0)
 }
 
 /// Local endpoint port for simulator diagnostics; does not alter the bind address.

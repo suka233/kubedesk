@@ -62,7 +62,6 @@ class SessionToolbar extends StatefulWidget {
     this.camera,
     this.onViewCamera,
     this.windows,
-    this.onSwitchWindowsSession,
     this.annotation,
     this.collaboration,
     this.secondary = false,
@@ -111,11 +110,8 @@ class SessionToolbar extends StatefulWidget {
   final VoidCallback? onViewCamera;
 
   /// The Windows sessions of the other computer; null where the session has no
-  /// such choice. The entry to switch is there only while there is more than one.
+  /// such choice. The display menu lists them only while there is more than one.
   final WindowsSessionsLive? windows;
-
-  /// Opens the list of Windows sessions.
-  final VoidCallback? onSwitchWindowsSession;
 
   /// The whiteboard of the session; null where there is none. The button is
   /// there only while the other side takes annotations and this session may use
@@ -295,11 +291,12 @@ class _SessionToolbarState extends State<SessionToolbar> {
                       ),
                       if (collaboration.multi) _divider(t),
                     ],
-                    if (!widget.secondary &&
-                        (displays.length > 1 ||
-                            widget.live.canAddVirtualDisplay.value ||
-                            (_match?.state.supported ?? false)))
-                      _displayMenu(l, displays),
+                    if (!widget.secondary && widget.windows != null)
+                      WindowsSessionChip(
+                        live: widget.windows!,
+                        onPressed: _offersDisplayMenu(displays) ? _displaysController.open : null,
+                      ),
+                    if (_offersDisplayMenu(displays)) _displayMenu(l, displays),
                     _scaleMenu(l),
                     _qualityMenu(l),
                     _divider(t),
@@ -420,6 +417,18 @@ class _SessionToolbarState extends State<SessionToolbar> {
     );
   }
 
+  /// The Windows sessions to choose from, when the other computer has several.
+  bool get _hasWindowSessions => widget.windows?.multiple ?? false;
+
+  /// The display menu is there for displays, a virtual display or the screen
+  /// that matches the window, and for the Windows sessions of the other computer.
+  bool _offersDisplayMenu(List<RemoteDisplay> displays) =>
+      !widget.secondary &&
+      (displays.length > 1 ||
+          widget.live.canAddVirtualDisplay.value ||
+          (_match?.state.supported ?? false) ||
+          _hasWindowSessions);
+
   Widget _divider(KdTokens t) => Container(
     width: 1,
     height: 18,
@@ -461,14 +470,32 @@ class _SessionToolbarState extends State<SessionToolbar> {
     // is up.
     final onlyMatch = match?.showsOnlyScreen ?? false;
     final entries = displayEntries(l, displays, matchedId: match?.state.display?.id);
+    // The sessions come first: they say whose desktop the displays are of. A
+    // lone display of the only choice is not worth a row.
+    final sessions = widget.windows;
+    final withSessions = _hasWindowSessions;
+    final withDisplays = displays.length > 1 || canAdd || offersMatch;
     return ToolbarMenuButton(
       controller: _displaysController,
       icon: Icons.desktop_windows_outlined,
-      tooltip: l.sessionToolbarDisplays,
+      tooltip: withSessions
+          ? (withDisplays ? l.sessionToolbarDisplaysAndSessions : l.winSessionSwitchTip)
+          : l.sessionToolbarDisplays,
       active: tiled,
       onOpenChanged: _menuOpenChanged,
       children: [
-        for (final entry in entries)
+        if (withSessions) ...[
+          ...windowsSessionMenuEntries(
+            context,
+            sessions!,
+            onChoose: (c) => unawaited(_selectWindowsSession(c)),
+          ),
+          if (withDisplays) ...[
+            const Divider(height: 8),
+            _menuHeader(l.sessionDisplaysSection),
+          ],
+        ],
+        for (final entry in (withSessions && !withDisplays ? const <DisplayEntry>[] : entries))
           _displayEntry(
             l,
             entry,
@@ -487,6 +514,33 @@ class _SessionToolbarState extends State<SessionToolbar> {
         if (offersMatch) ..._matchEntries(l, match, sharedWhy: _sharedWhy(l)),
       ],
     );
+  }
+
+  /// A small title over a part of the display menu that has a part before it.
+  Widget _menuHeader(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+    child: Text(
+      title,
+      style: Theme.of(
+        context,
+      ).textTheme.labelMedium!.copyWith(color: context.kd.textTertiary, fontWeight: FontWeight.w600),
+    ),
+  );
+
+  /// Switches to another Windows session of the other computer. How the
+  /// picture follows is told by the notice under the toolbar; a choice that did
+  /// not work is told here.
+  Future<void> _selectWindowsSession(WindowsSessionCandidate candidate) async {
+    final windows = widget.windows;
+    if (windows == null) return;
+    final l = context.l10n;
+    await windows.select(candidate);
+    final error = windows.error;
+    if (error != null) {
+      windows.clearError();
+      if (mounted) showKdToast(context, windowsSessionErrorText(l, error), tone: KdTone.danger);
+    }
+    widget.onActionDone();
   }
 
   /// "All displays side by side". Greyed while the host shows nothing but the
@@ -1231,11 +1285,6 @@ class _SessionToolbarState extends State<SessionToolbar> {
                 blockedWhy: sharedWhy ?? widget.windows?.swapBlockedReason(l),
                 note: sharedWhy,
                 onRequest: () => widget.onRequestControlSwitch?.call(),
-              ),
-            if (widget.windows case final windows?)
-              WindowsSessionMenuEntry(
-                live: windows,
-                onPressed: () => widget.onSwitchWindowsSession?.call(),
               ),
             if (widget.camera case final camera?)
               CameraMenuEntry(live: camera, onPressed: () => widget.onViewCamera?.call()),

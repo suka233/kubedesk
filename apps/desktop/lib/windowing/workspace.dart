@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/widgets.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
+import '../shell/tab_pin_memory.dart';
 import '../util/labels.dart' show nameOrId;
 import 'drag_controller.dart';
 import 'window_controls.dart';
@@ -52,8 +54,22 @@ class TabState extends ChangeNotifier {
   String get title => _customTitle ?? _defaultTitle;
   bool get isRenamed => _customTitle != null;
 
-  /// The home tab cannot be closed or dragged.
-  bool get pinned => kind == TabKind.home;
+  /// The home tab: always first, and it cannot be closed, renamed, dragged or
+  /// moved to another window.
+  bool get isHome => kind == TabKind.home;
+
+  bool _pinned = false;
+
+  /// The user pinned this tab: it is kept in front of the others, and does not
+  /// close by a stray click. The home tab is not pinned in this sense, it is
+  /// [isHome].
+  bool get pinned => _pinned;
+
+  void _pin(bool value) {
+    if (_pinned == value) return;
+    _pinned = value;
+    notifyListeners();
+  }
 
   set defaultTitle(String v) {
     _defaultTitle = v;
@@ -253,13 +269,19 @@ class Workspace extends ChangeNotifier {
   TabState openSession(RemoteSession session, {int? viewId, String? title}) {
     final window = (viewId != null ? windowByView(viewId) : null) ?? mainWindow;
     final tab = TabState(
-      id: 'tab-${session.sessionId}',
+      id: sessionTabId(session),
       kind: TabKind.session,
       session: session,
       // A name that only repeats the ID says nothing more than the ID.
       title: title ?? nameOrId(session.peerName, session.peerId),
     );
-    window.tabs.add(tab);
+    // A device whose tab was pinned gets a pinned tab again. A second connection
+    // to a device that is open already is an extra one, not the pinned one.
+    if ((TabPinMemory.instance?.isPinned(session.peerId) ?? false) &&
+        !_hasLiveSessionTab(session.peerId)) {
+      tab._pin(true);
+    }
+    window.tabs.insert(tab.pinned ? _pinnedEnd(window) : window.tabs.length, tab);
     window.activeTabId = tab.id;
     window.touch();
     notifyListeners();
@@ -283,7 +305,7 @@ class Workspace extends ChangeNotifier {
       if (window != null) unawaited(host.focusWindow(window.viewId));
       return open;
     }
-    final sessionTab = 'tab-${session.sessionId}';
+    final sessionTab = sessionTabId(session);
     final window = windowOfTab(sessionTab) ?? mainWindow;
     final tab = TabState(
       id: id,
@@ -293,13 +315,18 @@ class Workspace extends ChangeNotifier {
       onClose: onClose,
     );
     final after = window.indexOf(sessionTab);
-    window.tabs.insert(after < 0 ? window.tabs.length : after + 1, tab);
+    // Not among the pinned tabs, if the session's own tab is one of them.
+    final at = after < 0 ? window.tabs.length : math.max(after + 1, _pinnedEnd(window));
+    window.tabs.insert(at, tab);
     window.activeTabId = tab.id;
     window.touch();
     notifyListeners();
     unawaited(host.focusWindow(window.viewId));
     return tab;
   }
+
+  /// Identifier of the tab of [session].
+  static String sessionTabId(RemoteSession session) => 'tab-${session.sessionId}';
 
   /// Identifier of the tab that shows [displayId] of [session].
   static String displayTabId(RemoteSession session, int displayId) =>
@@ -367,13 +394,40 @@ class Workspace extends ChangeNotifier {
   /// Smallest index a tab may take in [w]; the home tab stays first.
   int _minIndex(WindowState w) => w.isMain ? 1 : 0;
 
+  /// How many tabs at the start of [w] are the home tab or pinned: the others
+  /// come after them.
+  int _pinnedEnd(WindowState w) {
+    var n = 0;
+    while (n < w.tabs.length && (w.tabs[n].isHome || w.tabs[n].pinned)) {
+      n++;
+    }
+    return n;
+  }
+
+  /// Whether a tab of the device [peerId] is open and its session not over.
+  bool _hasLiveSessionTab(String peerId) {
+    final id = peerId.trim().toLowerCase();
+    return windows.any(
+      (w) => w.tabs.any(
+        (t) =>
+            t.kind == TabKind.session &&
+            t.session!.peerId.trim().toLowerCase() == id &&
+            !t.session!.currentState.isClosed,
+      ),
+    );
+  }
+
   void reorderTab(String tabId, int index) {
     final w = windowOfTab(tabId);
     if (w == null) return;
     final from = w.indexOf(tabId);
     final tab = w.tabs[from];
-    if (tab.pinned) return;
-    final to = index.clamp(_minIndex(w), w.tabs.length - 1);
+    if (tab.isHome) return;
+    // Pinned tabs keep to the front, the others to what comes after them.
+    final end = _pinnedEnd(w);
+    final to = tab.pinned
+        ? index.clamp(_minIndex(w), end - 1)
+        : index.clamp(end, w.tabs.length - 1);
     if (to == from) return;
     w.tabs
       ..removeAt(from)
@@ -392,12 +446,12 @@ class Workspace extends ChangeNotifier {
       return;
     }
     final tab = src.tabs.firstWhere((t) => t.id == tabId);
-    if (tab.pinned) return;
+    if (tab.isHome) return;
     _removeFromWindow(src, tab);
-    final at = (index ?? dst.tabs.length).clamp(
-      _minIndex(dst),
-      dst.tabs.length,
-    );
+    final end = _pinnedEnd(dst);
+    final at = tab.pinned
+        ? (index ?? end).clamp(_minIndex(dst), end)
+        : (index ?? dst.tabs.length).clamp(end, dst.tabs.length);
     dst.tabs.insert(at, tab);
     dst.activeTabId = tab.id;
     dst.touch();
@@ -413,7 +467,7 @@ class Workspace extends ChangeNotifier {
     final src = windowOfTab(tabId);
     if (src == null) return null;
     final tab = src.tabs.firstWhere((t) => t.id == tabId);
-    if (tab.pinned) return null;
+    if (tab.isHome) return null;
     if (src.tabs.length == 1 && !src.isMain) {
       if (topLeft != null) await host.moveWindow(src.viewId, topLeft);
       await host.focusWindow(src.viewId);
@@ -449,7 +503,7 @@ class Workspace extends ChangeNotifier {
     final w = windowOfTab(tabId);
     if (w == null) return;
     final tab = w.tabs.firstWhere((t) => t.id == tabId);
-    if (tab.pinned) return;
+    if (tab.isHome) return;
     _removeFromWindow(w, tab);
     final ended = _endTab(tab, {tab});
     notifyListeners();
@@ -470,12 +524,74 @@ class Workspace extends ChangeNotifier {
     }
   }
 
+  /// The tabs of the window of [tabId] that "close other tabs" would close: not
+  /// the home tab and not the pinned ones, which stay.
+  List<TabState> otherClosableTabs(String tabId) {
+    final w = windowOfTab(tabId);
+    if (w == null) return const [];
+    return [
+      for (final t in w.tabs)
+        if (t.id != tabId && !t.isHome && !t.pinned) t,
+    ];
+  }
+
+  /// The tabs after [tabId] in its window that "close tabs to the right" would
+  /// close: not the pinned ones, which stay.
+  List<TabState> closableTabsToRight(String tabId) {
+    final w = windowOfTab(tabId);
+    if (w == null) return const [];
+    return [
+      for (final t in w.tabs.skip(w.indexOf(tabId) + 1))
+        if (!t.isHome && !t.pinned) t,
+    ];
+  }
+
   Future<void> closeOtherTabs(String tabId) async {
+    for (final t in otherClosableTabs(tabId)) {
+      await closeTab(t.id);
+    }
+  }
+
+  Future<void> closeTabsToRight(String tabId) async {
+    for (final t in closableTabsToRight(tabId)) {
+      await closeTab(t.id);
+    }
+  }
+
+  /// Pins the tab of a session to the front of its window, or lets it go back
+  /// among the others. The device is remembered, so that its next connection
+  /// opens pinned too. Only session tabs can be pinned.
+  void setPinned(String tabId, bool pinned) {
     final w = windowOfTab(tabId);
     if (w == null) return;
-    for (final t in [...w.tabs]) {
-      if (t.id != tabId && !t.pinned) await closeTab(t.id);
+    final tab = w.tabs.firstWhere((t) => t.id == tabId);
+    if (tab.kind != TabKind.session || tab.pinned == pinned) return;
+    w.tabs.remove(tab);
+    tab._pin(pinned);
+    // At the end of the pinned tabs, or at the front of the others.
+    w.tabs.insert(_pinnedEnd(w), tab);
+    TabPinMemory.instance?.remember(tab.session!.peerId, pinned: pinned);
+    w.touch();
+    notifyListeners();
+  }
+
+  /// Lets the tab [replacementId], which opened for the same device, take the
+  /// place of [tabId]: its spot, its pin and its name. Then [tabId] is closed.
+  Future<void> replaceTab(String tabId, String replacementId) async {
+    final w = windowOfTab(tabId);
+    final old = tabById(tabId);
+    final next = tabById(replacementId);
+    if (w == null || old == null || next == null || old == next) return;
+    if (windowOfTab(replacementId) == w) {
+      next._pin(old.pinned);
+      if (old.isRenamed) next.rename(old.title);
+      w.tabs.remove(next);
+      w.tabs.insert(w.indexOf(tabId), next);
+      w.activeTabId = next.id;
+      w.touch();
+      notifyListeners();
     }
+    await closeTab(tabId);
   }
 
   void _removeFromWindow(WindowState w, TabState tab) {
@@ -589,12 +705,12 @@ class Workspace extends ChangeNotifier {
     if (w == null) return;
     if (w.isMain) {
       _endTabs([
-        for (final other in windows) ...other.tabs.where((t) => !t.pinned),
+        for (final other in windows) ...other.tabs.where((t) => !t.isHome),
       ]);
       await host.quit();
       return;
     }
-    final gone = [...w.tabs.where((t) => !t.pinned)];
+    final gone = [...w.tabs.where((t) => !t.isHome)];
     final ended = _endTabs(gone);
     w.tabs.clear();
     await _destroyWindow(w);
@@ -666,7 +782,7 @@ class Workspace extends ChangeNotifier {
         final w = windowByView(viewId);
         if (w != null) {
           // Closed without going through us: end what it held.
-          final gone = [...w.tabs.where((t) => !t.pinned)];
+          final gone = [...w.tabs.where((t) => !t.isHome)];
           final ended = _endTabs(gone);
           w.tabs.clear();
           windows.remove(w);

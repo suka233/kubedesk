@@ -32,7 +32,6 @@ class WindowsSessionsLive extends ChangeNotifier {
   final SessionWindowsAccess access;
   late final StreamSubscription<WindowsSessionsState> _sub;
   WindowsSessionsState _state;
-  bool _pickerOpened = false;
   WindowsSessionCandidate? _selecting;
   String? _error;
   bool _disposed = false;
@@ -48,8 +47,13 @@ class WindowsSessionsLive extends ChangeNotifier {
   /// The session whose desktop is shown (also while it is disconnected).
   WindowsSessionCandidate? get current => _state.current;
 
-  /// There is more than one to choose from: the toolbar offers switching.
+  /// There is more than one to choose from: the display menu lists them.
   bool get multiple => supported && candidates.length > 1;
+
+  /// The selected session is a remote desktop, not the console: the toolbar
+  /// says so, because the picture is somebody else's desktop than the one in
+  /// front of the other computer.
+  bool get onRemoteDesktop => supported && current?.kind == WindowsSessionKind.rdp;
 
   /// The connection is authenticated and waits for a choice.
   bool get choosing => phase == WindowsSessionPhase.choosing;
@@ -61,8 +65,8 @@ class WindowsSessionsLive extends ChangeNotifier {
   /// The desktop of the selected session is being made ready (or reconnected).
   bool get preparing => phase == WindowsSessionPhase.unavailable;
 
-  /// The list is up: for the first choice, or because the person asked to switch.
-  bool get pickerShown => supported && (choosing || _pickerOpened);
+  /// The list is up: the connection is authenticated and waits for the first choice.
+  bool get pickerShown => supported && choosing;
 
   /// The one that is being switched to; null while none is.
   WindowsSessionCandidate? get selecting => _selecting;
@@ -73,37 +77,16 @@ class WindowsSessionsLive extends ChangeNotifier {
   /// A notice about the selected session is up.
   bool get noticeShown => supported && (disconnected || preparing);
 
-  /// Opens the list to switch to another session.
-  void openPicker() {
-    if (!multiple || _pickerOpened) return;
-    _pickerOpened = true;
-    _error = null;
-    _notify();
-  }
-
-  /// Closes the list that was opened to switch; the first choice cannot be
-  /// closed, only the connection can.
-  void closePicker() {
-    if (!_pickerOpened) return;
-    _pickerOpened = false;
-    _error = null;
-    _notify();
-  }
-
   /// Switches to [candidate]. How the desktop follows shows in [phase]; an error
-  /// stays in [error] and the list stays up.
+  /// stays in [error] until the next choice or [clearError].
   Future<void> select(WindowsSessionCandidate candidate) async {
     if (_selecting != null) return;
-    if (current?.key == candidate.key && phase == WindowsSessionPhase.active) {
-      closePicker();
-      return;
-    }
+    if (current?.key == candidate.key && phase == WindowsSessionPhase.active) return;
     _selecting = candidate;
     _error = null;
     _notify();
     try {
       await access.selectWindowsSession(candidate);
-      _pickerOpened = false;
     } on KdError catch (e) {
       _error = e.code;
     } on Object {
@@ -112,6 +95,13 @@ class WindowsSessionsLive extends ChangeNotifier {
       _selecting = null;
       _notify();
     }
+  }
+
+  /// Forgets the error of the latest choice once it was told to the person.
+  void clearError() {
+    if (_error == null) return;
+    _error = null;
+    _notify();
   }
 
   void _onState(WindowsSessionsState next) {
@@ -172,94 +162,203 @@ String windowsSessionErrorText(AppLocalizations l, String code) => switch (code)
   _ => l.winSessionErrOther,
 };
 
-/// The entry of the "more" menu that switches to another Windows session. It is
-/// there only while there is more than one to choose from.
-class WindowsSessionMenuEntry extends StatelessWidget {
-  const WindowsSessionMenuEntry({super.key, required this.live, required this.onPressed});
+/// A session by its kind and user only, the way the toolbar says it: "Remote
+/// Desktop · rdptest". A domain in front of the user name is left out.
+String windowsSessionShortLabel(AppLocalizations l, WindowsSessionCandidate c) {
+  final user = c.username?.split(r'\').last;
+  if (c.kind == WindowsSessionKind.console && c.username == null) return l.winSessionConsoleLogin;
+  final kind = c.kind == WindowsSessionKind.console ? l.winSessionConsole : l.winSessionRdp;
+  return user == null || user.isEmpty ? kind : l.winSessionLabel(kind, user);
+}
+
+/// The small label of the toolbar that says which Windows session is on. It is
+/// there only while that is a remote desktop, not the console; nothing says so
+/// about the usual case. Where another session can be chosen it is a button,
+/// which opens the display menu that lists them.
+class WindowsSessionChip extends StatelessWidget {
+  const WindowsSessionChip({super.key, required this.live, this.onPressed});
 
   final WindowsSessionsLive live;
-  final VoidCallback onPressed;
+
+  /// What pressing it does; null where there is nothing to switch to.
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: live,
     builder: (context, _) {
-      if (!live.multiple) return const SizedBox.shrink();
+      final current = live.current;
+      if (current == null || !live.onRemoteDesktop) return const SizedBox.shrink();
       final l = context.l10n;
-      return Tooltip(
-        message: l.winSessionMenuEntryHint,
-        child: MenuItemButton(
-          leadingIcon: const Icon(Icons.switch_account_outlined),
-          onPressed: live.selecting == null ? onPressed : null,
-          child: Text(l.winSessionMenuEntry),
+      final t = context.kd;
+      final paused = live.disconnected;
+      final tone = paused ? KdTone.warning : KdTone.accent;
+      final fg = tone.foreground(t);
+      final canSwitch = live.multiple && onPressed != null;
+      final spoken = [
+        windowsSessionLabel(l, current),
+        if (paused) l.winSessionDisconnectedShort,
+      ].join(' · ');
+      return Padding(
+        padding: const EdgeInsetsDirectional.only(end: 4),
+        child: Tooltip(
+          message: '$spoken\n${canSwitch ? l.winSessionBadgeTipSwitch : l.winSessionBadgeTip}',
+          child: Semantics(
+            button: canSwitch,
+            label: spoken,
+            excludeSemantics: true,
+            onTap: canSwitch ? onPressed : null,
+            child: Material(
+              key: const ValueKey('windows-session-chip'),
+              color: tone.background(t),
+              shape: const StadiumBorder(),
+              child: InkWell(
+                customBorder: const StadiumBorder(),
+                onTap: canSwitch ? onPressed : null,
+                mouseCursor: canSwitch ? SystemMouseCursors.click : SystemMouseCursors.basic,
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.fromSTEB(9, 0, 8, 0),
+                  child: SizedBox(
+                    height: 26,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(paused ? Icons.pause_circle_outline_rounded : _icon(current), size: 14, color: fg),
+                        const SizedBox(width: 6),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 190),
+                          child: Text(
+                            windowsSessionShortLabel(l, current),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium!.copyWith(color: fg),
+                          ),
+                        ),
+                        if (canSwitch) ...[
+                          const SizedBox(width: 2),
+                          Icon(Icons.unfold_more_rounded, size: 14, color: fg),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       );
     },
   );
 }
 
-/// The pill in the corner of the picture that says which Windows session is on.
-/// It is a button where another session can be switched to.
-class WindowsSessionBadge extends StatelessWidget {
-  const WindowsSessionBadge({super.key, required this.live, this.onSwitch});
+/// The "Windows session" section at the top of the display menu: the console
+/// and the remote desktops of the other computer, the one that is on ticked.
+/// One that has disconnected is greyed out and says why. It is there only while
+/// there is more than one to choose from.
+///
+/// [onChoose] is called with the session that was picked; the menu closes.
+List<Widget> windowsSessionMenuEntries(
+  BuildContext context,
+  WindowsSessionsLive live, {
+  required ValueChanged<WindowsSessionCandidate> onChoose,
+}) {
+  if (!live.multiple) return const [];
+  final l = context.l10n;
+  final t = context.kd;
+  final text = Theme.of(context).textTheme;
+  final locked = live.selecting != null;
+  return [
+    Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+      child: Text(
+        l.winSessionSection,
+        key: const ValueKey('windows-session-section'),
+        style: text.labelMedium!.copyWith(color: t.textTertiary, fontWeight: FontWeight.w600),
+      ),
+    ),
+    for (final c in live.candidates)
+      _SessionMenuRow(
+        candidate: c,
+        current: c.key == live.current?.key,
+        switching: c.key == live.selecting?.key,
+        locked: locked,
+        onChoose: onChoose,
+      ),
+  ];
+}
 
-  final WindowsSessionsLive live;
-  final VoidCallback? onSwitch;
+class _SessionMenuRow extends StatelessWidget {
+  const _SessionMenuRow({
+    required this.candidate,
+    required this.current,
+    required this.switching,
+    required this.locked,
+    required this.onChoose,
+  });
+
+  final WindowsSessionCandidate candidate;
+  final bool current;
+  final bool switching;
+
+  /// A choice is on its way; no other can be made meanwhile.
+  final bool locked;
+  final ValueChanged<WindowsSessionCandidate> onChoose;
 
   @override
   Widget build(BuildContext context) {
-    final current = live.current;
-    if (current == null) return const SizedBox.shrink();
     final l = context.l10n;
     final t = context.kd;
-    final paused = live.disconnected;
-    final tone = paused ? KdTone.warning : KdTone.accent;
-    final label = [
-      windowsSessionLabel(l, current),
-      if (paused) l.winSessionDisconnectedShort,
-    ].join(' · ');
-    final canSwitch = live.multiple && onSwitch != null;
-    final pill = Container(
-      padding: const EdgeInsetsDirectional.fromSTEB(10, 5, 10, 5),
-      decoration: BoxDecoration(color: tone.background(t), borderRadius: BorderRadius.circular(99)),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(_icon(current), size: 14, color: tone.foreground(t)),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelMedium!.copyWith(color: tone.foreground(t)),
+    final text = Theme.of(context).textTheme;
+    final selectable = candidate.selectable;
+    final enabled = selectable && !locked;
+    final item = MenuItemButton(
+      key: ValueKey('windows-session-item-${candidate.id}'),
+      leadingIcon: switching
+          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+          : SizedBox(width: 18, child: current ? const Icon(Icons.check_rounded, size: 18) : null),
+      onPressed: enabled ? () => onChoose(candidate) : null,
+      style: selectable
+          ? null
+          : ButtonStyle(
+              foregroundColor: WidgetStatePropertyAll(t.textTertiary),
+              iconColor: WidgetStatePropertyAll(t.textTertiary),
             ),
-          ),
-          if (canSwitch) ...[
-            const SizedBox(width: 2),
-            Icon(Icons.unfold_more_rounded, size: 14, color: tone.foreground(t)),
-          ],
-        ],
-      ),
-    );
-    return Tooltip(
-      message: canSwitch ? l.winSessionBadgeTipSwitch : l.winSessionBadgeTip,
-      child: Semantics(
-        key: const ValueKey('windows-session-badge'),
-        button: canSwitch,
-        label: label,
-        child: canSwitch
-            ? MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onSwitch,
-                  child: pill,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 300),
+        child: Padding(
+          padding: EdgeInsets.symmetric(vertical: selectable ? 0 : 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Level with the first line, also where there is a second.
+              Padding(padding: const EdgeInsets.only(top: 3), child: Icon(_icon(candidate), size: 16)),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      windowsSessionLabel(l, candidate),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (!selectable)
+                      Text(
+                        l.winSessionMenuWhy,
+                        key: ValueKey('windows-session-why-${candidate.id}'),
+                        style: text.bodySmall!.copyWith(color: t.textTertiary),
+                      ),
+                  ],
                 ),
-              )
-            : pill,
+              ),
+            ],
+          ),
+        ),
       ),
     );
+    return Semantics(selected: current, child: item);
   }
 }
 
@@ -355,12 +454,11 @@ class _NoticeCard extends StatelessWidget {
   }
 }
 
-/// The list of Windows sessions over the picture: the first choice, which
-/// has no picture behind it yet, or switching to another session later. The
-/// ones that are disconnected are listed, greyed out, with the reason.
+/// The list of Windows sessions over the picture, for the first choice, which
+/// has no picture behind it yet. The ones that are disconnected are listed,
+/// greyed out, with the reason. Switching later is done from the display menu.
 ///
-/// [onCancel] is what the person does to leave without choosing: for the first
-/// choice that is to disconnect, for a switch it is to put the list away.
+/// [onCancel] is what the person does to leave without choosing: to disconnect.
 class WindowsSessionPicker extends StatelessWidget {
   const WindowsSessionPicker({
     super.key,
@@ -380,7 +478,6 @@ class WindowsSessionPicker extends StatelessWidget {
       final l = context.l10n;
       final t = context.kd;
       final text = Theme.of(context).textTheme;
-      final first = live.choosing && live.current == null;
       final error = live.error;
       return Stack(
         fit: StackFit.expand,
@@ -393,7 +490,7 @@ class WindowsSessionPicker extends StatelessWidget {
               explicitChildNodes: true,
               scopesRoute: true,
               namesRoute: true,
-              label: first ? l.winSessionPickerTitle : l.winSessionPickerSwitchTitle,
+              label: l.winSessionPickerTitle,
               child: Container(
                 key: const ValueKey('windows-session-picker'),
                 constraints: const BoxConstraints(maxWidth: 460, maxHeight: 560),
@@ -435,7 +532,7 @@ class WindowsSessionPicker extends StatelessWidget {
                           const SizedBox(width: KdTokens.s12),
                           Expanded(
                             child: Text(
-                              first ? l.winSessionPickerTitle : l.winSessionPickerSwitchTitle,
+                              l.winSessionPickerTitle,
                               key: const ValueKey('windows-session-picker-title'),
                               style: text.titleLarge,
                               maxLines: 2,
@@ -453,9 +550,7 @@ class WindowsSessionPicker extends StatelessWidget {
                         KdTokens.s12,
                       ),
                       child: Text(
-                        first
-                            ? l.winSessionPickerIntro(peerName)
-                            : l.winSessionPickerSwitchIntro(peerName),
+                        l.winSessionPickerIntro(peerName),
                         style: text.bodyMedium!.copyWith(color: t.textSecondary),
                       ),
                     ),
@@ -501,21 +596,15 @@ class WindowsSessionPicker extends StatelessWidget {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
-                          first
-                              ? OutlinedButton(
-                                  key: const ValueKey('windows-session-disconnect'),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: t.danger,
-                                    side: BorderSide(color: t.danger.withValues(alpha: 0.55)),
-                                  ),
-                                  onPressed: onCancel,
-                                  child: Text(l.actionDisconnect),
-                                )
-                              : TextButton(
-                                  key: const ValueKey('windows-session-cancel'),
-                                  onPressed: live.selecting == null ? onCancel : null,
-                                  child: Text(l.actionCancel),
-                                ),
+                          OutlinedButton(
+                            key: const ValueKey('windows-session-disconnect'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: t.danger,
+                              side: BorderSide(color: t.danger.withValues(alpha: 0.55)),
+                            ),
+                            onPressed: onCancel,
+                            child: Text(l.actionDisconnect),
+                          ),
                         ],
                       ),
                     ),

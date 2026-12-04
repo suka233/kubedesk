@@ -1,12 +1,7 @@
 cmake_minimum_required(VERSION 3.14)
 project(runner LANGUAGES CXX)
 
-# Define the application target. To change its name, change BINARY_NAME in the
-# top-level CMakeLists.txt, not the value here, or `flutter run` will no longer
-# work.
-#
-# Any new source files that you add to the application should be added here.
-add_executable(${BINARY_NAME} WIN32
+set(RUNNER_SOURCES
   "accessibility_gate.cpp"
   "accessibility_gate.h"
   "flutter_window.cpp"
@@ -15,36 +10,44 @@ add_executable(${BINARY_NAME} WIN32
   "win32_window.cpp"
   "window_manager.cpp"
   "windows_install.cpp"
+)
+
+function(configure_runner TARGET_NAME INSTANCE_NAME)
+  apply_standard_settings(${TARGET_NAME})
+  target_compile_definitions(${TARGET_NAME} PRIVATE
+    "FLUTTER_VERSION=\"${FLUTTER_VERSION}\""
+    "FLUTTER_VERSION_MAJOR=${FLUTTER_VERSION_MAJOR}"
+    "FLUTTER_VERSION_MINOR=${FLUTTER_VERSION_MINOR}"
+    "FLUTTER_VERSION_PATCH=${FLUTTER_VERSION_PATCH}"
+    "FLUTTER_VERSION_BUILD=${FLUTTER_VERSION_BUILD}"
+    "KD_PRODUCT_NAME=\"${KD_PRODUCT_NAME}\""
+    "KD_COMPANY_NAME=\"${KD_COMPANY_NAME}\""
+    "KD_BINARY_NAME=\"${INSTANCE_NAME}\""
+    "NOMINMAX"
+  )
+  target_link_libraries(${TARGET_NAME} PRIVATE
+    flutter flutter_wrapper_app flutter_wrapper_plugin
+    "comctl32.lib" "dwmapi.lib" "imm32.lib"
+    "advapi32.lib" "ole32.lib" "shell32.lib" "version.lib"
+  )
+  target_include_directories(${TARGET_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+  add_dependencies(${TARGET_NAME} flutter_assemble)
+endfunction()
+
+# Keep BINARY_NAME in the top-level CMakeLists.txt in sync with flutter run.
+add_executable(${BINARY_NAME} WIN32
+  ${RUNNER_SOURCES}
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
   "runner.exe.manifest"
 )
+configure_runner(${BINARY_NAME} "${KD_BINARY_NAME}")
 
-# Apply the standard set of build settings. This can be removed for applications
-# that need different build settings.
-apply_standard_settings(${BINARY_NAME})
-
-# Add preprocessor definitions for the build version.
-target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION=\"${FLUTTER_VERSION}\"")
-target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MAJOR=${FLUTTER_VERSION_MAJOR}")
-target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MINOR=${FLUTTER_VERSION_MINOR}")
-target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_PATCH=${FLUTTER_VERSION_PATCH}")
-target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTTER_VERSION_BUILD}")
-
-# Product identity from windows/brand.cmake.
-target_compile_definitions(${BINARY_NAME} PRIVATE "KD_PRODUCT_NAME=\"${KD_PRODUCT_NAME}\"")
-target_compile_definitions(${BINARY_NAME} PRIVATE "KD_COMPANY_NAME=\"${KD_COMPANY_NAME}\"")
-target_compile_definitions(${BINARY_NAME} PRIVATE "KD_BINARY_NAME=\"${KD_BINARY_NAME}\"")
-
-# Disable Windows macros that collide with C++ standard library functions.
-target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
-
-# Add dependency libraries and include directories. Add any application-specific
-# dependencies here.
-target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app flutter_wrapper_plugin)
-target_link_libraries(${BINARY_NAME} PRIVATE "comctl32.lib" "dwmapi.lib" "imm32.lib")
-target_link_libraries(${BINARY_NAME} PRIVATE "advapi32.lib" "ole32.lib" "shell32.lib" "version.lib")
-target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
-
-# Run the Flutter tool portions of the build. This must not be removed.
-add_dependencies(${BINARY_NAME} flutter_assemble)
+# The test provides its own plugin registrant and runs next to the application
+# to use its Flutter engine and assets.
+add_executable(window_shutdown_test EXCLUDE_FROM_ALL
+  ${RUNNER_SOURCES}
+  "tests/window_shutdown_test.cpp"
+)
+set_target_properties(window_shutdown_test PROPERTIES WIN32_EXECUTABLE FALSE)
+configure_runner(window_shutdown_test "window_shutdown_test")

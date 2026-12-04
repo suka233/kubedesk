@@ -3493,17 +3493,8 @@
   "winSessionBadgeTipSwitch": "The Windows session you are looking at. Press to switch to another one.",
   "winSessionDisconnectedShort": "disconnected",
   "winSessionPickerTitle": "Choose a Windows session",
-  "winSessionPickerSwitchTitle": "Switch Windows session",
   "winSessionPickerIntro": "{name} has more than one Windows session. Choose the one you want to see and control.",
   "@winSessionPickerIntro": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "winSessionPickerSwitchIntro": "Choose another Windows session on {name}. The picture, keyboard, files and clipboard then belong to that session.",
-  "@winSessionPickerSwitchIntro": {
     "placeholders": {
       "name": {
         "type": "String"
@@ -3529,9 +3520,12 @@
   "winSessionErrRejected": "The other side did not allow switching to that session.",
   "winSessionErrBusy": "A switch is already in progress. Try again in a moment.",
   "winSessionErrUnavailable": "That session cannot be used right now.",
+  "winSessionSection": "Windows session",
+  "sessionDisplaysSection": "Displays",
+  "sessionToolbarDisplaysAndSessions": "Switch display or Windows session",
+  "winSessionSwitchTip": "Switch Windows session",
+  "winSessionMenuWhy": "Disconnected. You can pick it again after they reconnect.",
   "winSessionErrOther": "Switching did not work.",
-  "winSessionMenuEntry": "Switch Windows session",
-  "winSessionMenuEntryHint": "Choose another sign-in on the other computer.",
   "winSessionNoticeDisconnected": "The other side's remote desktop disconnected. The picture is paused.",
   "winSessionNoticeDisconnectedHint": "It carries on by itself when they reconnect.",
   "winSessionNoticePreparing": "Getting that session's desktop ready…",
@@ -4022,6 +4016,15 @@
   "tabHome": "Home",
   "tabCloseOthers": "Close other tabs",
   "tabMoveToNewWindow": "Move to new window",
+  "tabCloseRight": "Close tabs to the right",
+  "tabOpenAnother": "Open another connection",
+  "tabCopyDeviceId": "Copy device ID",
+  "tabPin": "Pin tab",
+  "tabUnpin": "Unpin tab",
+  "tabPinned": "Pinned",
+  "tabWhyConnecting": "Available once the connection is made.",
+  "tabWhyBusy": "Another connection is being made. Try again when it is done.",
+  "tabWhyEnded": "The connection has ended.",
   "tabShowToolbar": "Show toolbar",
   "tabRenameHint": "Tab name",
   "tabStateConnecting": "Connecting",

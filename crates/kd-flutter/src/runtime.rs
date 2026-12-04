@@ -6,7 +6,7 @@ use std::{
     mem::ManuallyDrop,
     net::IpAddr,
     rc::Rc,
-    sync::{Mutex, Once, OnceLock},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -30,7 +30,7 @@ use crate::{
     api::*,
     assistance, control_switch, display_controls,
     frb_generated::StreamSink,
-    texture,
+    logging, texture,
 };
 
 #[cfg(test)]
@@ -66,80 +66,6 @@ struct ViewerCommands {
 }
 
 static COMMANDS: OnceLock<Mutex<Option<mpsc::Sender<Command>>>> = OnceLock::new();
-static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
-static PANIC_HOOK: Once = Once::new();
-
-/// Diagnostic log: standard error, plus `<data dir>/logs/kubedesk.log` once known.
-#[derive(Default)]
-struct LogWriter {
-    #[cfg(target_os = "android")]
-    log_codec: bool,
-}
-
-#[cfg(target_os = "android")]
-#[link(name = "log")]
-unsafe extern "C" {
-    fn __android_log_write(
-        priority: std::ffi::c_int,
-        tag: *const std::ffi::c_char,
-        text: *const std::ffi::c_char,
-    ) -> std::ffi::c_int;
-}
-
-impl std::io::Write for LogWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        #[cfg(target_os = "android")]
-        if self.log_codec
-            && let Ok(line) = std::ffi::CString::new(buf.strip_suffix(b"\n").unwrap_or(buf))
-        {
-            // SAFETY: both C strings are valid for the duration of the Android log call.
-            unsafe { __android_log_write(4, c"KdCodec".as_ptr(), line.as_ptr()) };
-        }
-        if let Some(file) = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            let _ = file.write_all(buf);
-        }
-        std::io::stderr().write(buf)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        std::io::stderr().flush()
-    }
-}
-
-struct LogWriters;
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogWriters {
-    type Writer = LogWriter;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        LogWriter::default()
-    }
-
-    #[cfg(target_os = "android")]
-    fn make_writer_for(&'a self, metadata: &tracing::Metadata<'_>) -> Self::Writer {
-        LogWriter {
-            log_codec: metadata.target() == "kd_codec",
-        }
-    }
-}
-
-/// Starts writing the diagnostic log under the data directory, retaining one
-/// previous file once it exceeds 8 MiB.
-fn open_log(directory: &str) {
-    let dir = std::path::Path::new(directory).join("logs");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let path = dir.join("kubedesk.log");
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 8 * 1024 * 1024) {
-        let _ = std::fs::rename(&path, dir.join("kubedesk.log.1"));
-    }
-    if let Ok(file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        *LOG_FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
-    }
-}
 static SINK: OnceLock<Mutex<Option<StreamSink<NativeEvent>>>> = OnceLock::new();
 type FeatureRegistry = Rc<RefCell<HashMap<String, Rc<crate::features::Features>>>>;
 
@@ -168,21 +94,7 @@ pub(crate) fn initialize() -> bool {
         if owner.borrow().is_some() {
             return true;
         }
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(
-                tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| "info,quinn=warn,quinn_udp=warn".into()),
-            )
-            .with_ansi(false)
-            .with_writer(LogWriters)
-            .try_init();
-        PANIC_HOOK.call_once(|| {
-            let previous = std::panic::take_hook();
-            std::panic::set_hook(Box::new(move |info| {
-                tracing::error!(panic = %info, "native core panicked");
-                previous(info);
-            }));
-        });
+        logging::initialize();
         let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -262,6 +174,7 @@ pub(crate) fn shutdown() {
             let _ = stop.send(());
         }
     });
+    logging::flush_on_shutdown();
 }
 
 pub(crate) fn set_sink(sink: StreamSink<NativeEvent>) {
@@ -2600,7 +2513,7 @@ impl Root {
         self.host_permissions = grants;
         self.agent_enabled = agent_enabled;
         self.lan_discovery = lan_discovery;
-        open_log(&directory);
+        logging::set_directory(&directory);
         #[cfg(windows)]
         let windows_access = kd_agent::windows::control::desktop_access();
         #[cfg(windows)]

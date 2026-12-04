@@ -2,6 +2,21 @@
   "tabHome": {"en": "Home", "zh": "主页"},
   "tabCloseOthers": {"en": "Close other tabs", "zh": "关闭其他标签"},
   "tabMoveToNewWindow": {"en": "Move to new window", "zh": "移到新窗口"},
+  "tabCloseRight": {"en": "Close tabs to the right", "zh": "关闭右侧标签页"},
+  "tabOpenAnother": {"en": "Open another connection", "zh": "再开一个连接"},
+  "tabCopyDeviceId": {"en": "Copy device ID", "zh": "复制设备 ID"},
+  "tabPin": {"en": "Pin tab", "zh": "固定标签页"},
+  "tabUnpin": {"en": "Unpin tab", "zh": "取消固定"},
+  "tabPinned": {"en": "Pinned", "zh": "已固定"},
+  "tabWhyConnecting": {
+    "en": "Available once the connection is made.",
+    "zh": "连接建立后才能用。"
+  },
+  "tabWhyBusy": {
+    "en": "Another connection is being made. Try again when it is done.",
+    "zh": "正在建立另一个连接，完成后再试。"
+  },
+  "tabWhyEnded": {"en": "The connection has ended.", "zh": "连接已经结束。"},
   "tabShowToolbar": {"en": "Show toolbar", "zh": "显示工具栏"},
   "tabRenameHint": {"en": "Tab name", "zh": "标签名称"},
   "tabStateConnecting": {"en": "Connecting", "zh": "连接中"},

@@ -9069,23 +9069,11 @@ abstract class AppLocalizations {
   /// **'Choose a Windows session'**
   String get winSessionPickerTitle;
 
-  /// No description provided for @winSessionPickerSwitchTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Switch Windows session'**
-  String get winSessionPickerSwitchTitle;
-
   /// No description provided for @winSessionPickerIntro.
   ///
   /// In en, this message translates to:
   /// **'{name} has more than one Windows session. Choose the one you want to see and control.'**
   String winSessionPickerIntro(String name);
-
-  /// No description provided for @winSessionPickerSwitchIntro.
-  ///
-  /// In en, this message translates to:
-  /// **'Choose another Windows session on {name}. The picture, keyboard, files and clipboard then belong to that session.'**
-  String winSessionPickerSwitchIntro(String name);
 
   /// No description provided for @winSessionStatusActive.
   ///
@@ -9159,23 +9147,41 @@ abstract class AppLocalizations {
   /// **'That session cannot be used right now.'**
   String get winSessionErrUnavailable;
 
+  /// No description provided for @winSessionSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Windows session'**
+  String get winSessionSection;
+
+  /// No description provided for @sessionDisplaysSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Displays'**
+  String get sessionDisplaysSection;
+
+  /// No description provided for @sessionToolbarDisplaysAndSessions.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch display or Windows session'**
+  String get sessionToolbarDisplaysAndSessions;
+
+  /// No description provided for @winSessionSwitchTip.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch Windows session'**
+  String get winSessionSwitchTip;
+
+  /// No description provided for @winSessionMenuWhy.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnected. You can pick it again after they reconnect.'**
+  String get winSessionMenuWhy;
+
   /// No description provided for @winSessionErrOther.
   ///
   /// In en, this message translates to:
   /// **'Switching did not work.'**
   String get winSessionErrOther;
-
-  /// No description provided for @winSessionMenuEntry.
-  ///
-  /// In en, this message translates to:
-  /// **'Switch Windows session'**
-  String get winSessionMenuEntry;
-
-  /// No description provided for @winSessionMenuEntryHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Choose another sign-in on the other computer.'**
-  String get winSessionMenuEntryHint;
 
   /// No description provided for @winSessionNoticeDisconnected.
   ///
@@ -11090,6 +11096,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Move to new window'**
   String get tabMoveToNewWindow;
+
+  /// No description provided for @tabCloseRight.
+  ///
+  /// In en, this message translates to:
+  /// **'Close tabs to the right'**
+  String get tabCloseRight;
+
+  /// No description provided for @tabOpenAnother.
+  ///
+  /// In en, this message translates to:
+  /// **'Open another connection'**
+  String get tabOpenAnother;
+
+  /// No description provided for @tabCopyDeviceId.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy device ID'**
+  String get tabCopyDeviceId;
+
+  /// No description provided for @tabPin.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin tab'**
+  String get tabPin;
+
+  /// No description provided for @tabUnpin.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpin tab'**
+  String get tabUnpin;
+
+  /// No description provided for @tabPinned.
+  ///
+  /// In en, this message translates to:
+  /// **'Pinned'**
+  String get tabPinned;
+
+  /// No description provided for @tabWhyConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Available once the connection is made.'**
+  String get tabWhyConnecting;
+
+  /// No description provided for @tabWhyBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'Another connection is being made. Try again when it is done.'**
+  String get tabWhyBusy;
+
+  /// No description provided for @tabWhyEnded.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection has ended.'**
+  String get tabWhyEnded;
 
   /// No description provided for @tabShowToolbar.
   ///
