@@ -74,11 +74,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     }
   }
 
-  // Attach to console when present (e.g., 'flutter run') or create a
-  // new console when running with a debugger.
+  // Pass the runner's build mode to the optimized native library.
+#ifdef _DEBUG
+  ::SetEnvironmentVariableW(L"KD_FLUTTER_DEBUG_STDERR", L"1");
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
   }
+#else
+  ::SetEnvironmentVariableW(L"KD_FLUTTER_DEBUG_STDERR", L"0");
+#endif
 
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.

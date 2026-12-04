@@ -14,6 +14,7 @@ mod display_controls;
 mod features;
 mod frb_generated;
 mod host_security;
+mod logging;
 mod runtime;
 mod service_host;
 mod texture;
