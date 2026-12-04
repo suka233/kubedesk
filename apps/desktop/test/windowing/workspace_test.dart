@@ -31,7 +31,7 @@ void main() {
     expect(ws.mainWindow.isMain, isTrue);
     expect(ids(ws.mainWindow), ['home']);
     expect(ws.mainWindow.activeTab!.kind, TabKind.home);
-    expect(ws.mainWindow.tabs.first.pinned, isTrue);
+    expect(ws.mainWindow.tabs.first.isHome, isTrue);
   });
 
   test('a tab is titled with the name of the peer, or its ID when the name adds nothing', () {

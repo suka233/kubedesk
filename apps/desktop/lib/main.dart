@@ -16,6 +16,7 @@ import 'shell/codec_memory.dart';
 import 'shell/match_window_memory.dart';
 import 'shell/settings_controller.dart';
 import 'shell/startup_gate.dart';
+import 'shell/tab_pin_memory.dart';
 import 'shell/toolbar_memory.dart';
 import 'windowing/e2e_driver.dart';
 import 'windowing/multi_view_app.dart';
@@ -73,6 +74,7 @@ Future<void> launchDesktop({
       MatchWindowMemory.instance = await MatchWindowMemory.open(dataDir);
       ClipboardMemory.instance = await ClipboardMemory.open(dataDir);
       CodecMemory.instance = await CodecMemory.open(dataDir);
+      TabPinMemory.instance = await TabPinMemory.open(dataDir);
       final maintenance = client.desktopMaintenance;
       if (maintenance != null && maintenance.productName.isNotEmpty) {
         Brand.productName = maintenance.productName;

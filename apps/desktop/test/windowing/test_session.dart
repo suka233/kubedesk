@@ -6,8 +6,12 @@ import 'package:kd_bridge/kd_bridge.dart';
 /// Minimal [RemoteSession] for window and tab tests. Everything but identity
 /// and state is unsupported.
 class TestSession implements RemoteSession {
-  TestSession(this.sessionId, {this.peerName = 'Peer', SessionState? state})
-    : _state = state ?? const SessionState(SessionStateKind.connected);
+  TestSession(
+    this.sessionId, {
+    this.peerName = 'Peer',
+    SessionState? state,
+    this._peerId,
+  }) : _state = state ?? const SessionState(SessionStateKind.connected);
 
   @override
   final String sessionId;
@@ -17,8 +21,10 @@ class TestSession implements RemoteSession {
   bool closed = false;
   final _stateController = StreamController<SessionState>.broadcast();
 
+  final String? _peerId;
+
   @override
-  String get peerId => 'peer-$sessionId';
+  String get peerId => _peerId ?? 'peer-$sessionId';
   @override
   String get sas => 'ABC-123';
   @override

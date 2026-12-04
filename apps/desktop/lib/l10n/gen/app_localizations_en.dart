@@ -5357,16 +5357,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get winSessionPickerTitle => 'Choose a Windows session';
 
   @override
-  String get winSessionPickerSwitchTitle => 'Switch Windows session';
-
-  @override
   String winSessionPickerIntro(String name) {
     return '$name has more than one Windows session. Choose the one you want to see and control.';
-  }
-
-  @override
-  String winSessionPickerSwitchIntro(String name) {
-    return 'Choose another Windows session on $name. The picture, keyboard, files and clipboard then belong to that session.';
   }
 
   @override
@@ -5409,13 +5401,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get winSessionErrUnavailable => 'That session cannot be used right now.';
 
   @override
+  String get winSessionSection => 'Windows session';
+
+  @override
+  String get sessionDisplaysSection => 'Displays';
+
+  @override
+  String get sessionToolbarDisplaysAndSessions => 'Switch display or Windows session';
+
+  @override
+  String get winSessionSwitchTip => 'Switch Windows session';
+
+  @override
+  String get winSessionMenuWhy => 'Disconnected. You can pick it again after they reconnect.';
+
+  @override
   String get winSessionErrOther => 'Switching did not work.';
-
-  @override
-  String get winSessionMenuEntry => 'Switch Windows session';
-
-  @override
-  String get winSessionMenuEntryHint => 'Choose another sign-in on the other computer.';
 
   @override
   String get winSessionNoticeDisconnected =>
@@ -6508,6 +6509,33 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tabMoveToNewWindow => 'Move to new window';
+
+  @override
+  String get tabCloseRight => 'Close tabs to the right';
+
+  @override
+  String get tabOpenAnother => 'Open another connection';
+
+  @override
+  String get tabCopyDeviceId => 'Copy device ID';
+
+  @override
+  String get tabPin => 'Pin tab';
+
+  @override
+  String get tabUnpin => 'Unpin tab';
+
+  @override
+  String get tabPinned => 'Pinned';
+
+  @override
+  String get tabWhyConnecting => 'Available once the connection is made.';
+
+  @override
+  String get tabWhyBusy => 'Another connection is being made. Try again when it is done.';
+
+  @override
+  String get tabWhyEnded => 'The connection has ended.';
 
   @override
   String get tabShowToolbar => 'Show toolbar';
