@@ -125,6 +125,27 @@ void main() {
       expect(panel.hostServiceConnection.access, HostServiceAccess.unavailable);
     });
 
+    test('simulates a read-only panel when a vacant console requires an administrator', () async {
+      final client = newClient();
+      addTearDown(client.dispose);
+      client.setHostServiceConnection(HostServiceConnection.readOnly);
+      expect(
+        client.hostServiceStatus?.readOnlyReason,
+        HostServiceReadOnlyReason.differentConsoleUser,
+      );
+
+      final changed = client.hostServiceStatusChanges.first;
+      client.setHostServiceConnection(
+        HostServiceConnection.readOnly,
+        readOnlyReason: HostServiceReadOnlyReason.vacantConsoleNeedsAdministrator,
+      );
+      expect(
+        (await changed)?.readOnlyReason,
+        HostServiceReadOnlyReason.vacantConsoleNeedsAdministrator,
+      );
+      expect(client.hostServiceConnection.access, HostServiceAccess.readOnly);
+    });
+
     test('host sessions carry the controller platform, path and approval', () async {
       final c = newClient();
       final shown = c.simulateHostSession(

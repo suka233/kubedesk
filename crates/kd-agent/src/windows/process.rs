@@ -127,6 +127,17 @@ impl Token {
         } != 0)
     }
     pub(super) fn is_interactive(&self) -> io::Result<bool> {
+        self.has_well_known_group(WinInteractiveSid, true)
+    }
+    /// Includes the deny-only Administrators SID present in UAC-filtered tokens.
+    pub(super) fn is_administrator(&self) -> io::Result<bool> {
+        self.has_well_known_group(WinBuiltinAdministratorsSid, false)
+    }
+    fn has_well_known_group(
+        &self,
+        sid_type: WELL_KNOWN_SID_TYPE,
+        require_enabled: bool,
+    ) -> io::Result<bool> {
         let mut length = 0;
         // SAFETY: the first query obtains the required size only.
         unsafe { GetTokenInformation(self.raw(), TokenGroups, ptr::null_mut(), 0, &mut length) };
@@ -150,9 +161,9 @@ impl Token {
             )
         };
         Ok(groups.iter().any(|group| {
-            group.Attributes & SE_GROUP_ENABLED as u32 != 0
+            (!require_enabled || group.Attributes & SE_GROUP_ENABLED as u32 != 0)
                 // SAFETY: SIDs stay valid within the token information buffer.
-                && unsafe { IsWellKnownSid(group.Sid, WinInteractiveSid) != 0 }
+                && unsafe { IsWellKnownSid(group.Sid, sid_type) != 0 }
         }))
     }
     pub(super) fn raw(&self) -> HANDLE {

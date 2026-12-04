@@ -419,7 +419,7 @@ fn windows_read_only_service_keeps_public_host_status_separate_from_controller_s
             server_status: "online".into(),
             sessions: Some(Vec::new()),
             current_session_id: 5,
-            panel_access: WindowsPanelAccess::DifferentConsoleUser,
+            panel_access: WindowsPanelAccess::VacantConsoleNeedsAdministrator,
         };
         root.publish_windows_host_status(Some(status.clone()));
         root.publish_windows_host_status(Some(status));
@@ -449,6 +449,10 @@ fn windows_read_only_service_keeps_public_host_status_separate_from_controller_s
             assert_eq!(statuses[0]["read_only"], true);
             assert_eq!(statuses[0]["host"]["device_id"], "example-host");
             assert_eq!(statuses[0]["host"]["current_session_id"], 5);
+            assert_eq!(
+                statuses[0]["host"]["panel_access"],
+                "vacant_console_needs_administrator"
+            );
             assert!(statuses[1].is_null());
             let reasons: Vec<Value> = events
                 .iter()

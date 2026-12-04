@@ -45,6 +45,7 @@ pub enum WindowsPanelAccess {
     Full,
     DifferentConsoleUser,
     ConsoleUnknown,
+    VacantConsoleNeedsAdministrator,
 }
 
 #[cfg(any(windows, test))]
@@ -57,9 +58,14 @@ pub(crate) enum ConsoleAccount<'a> {
 #[cfg(any(windows, test))]
 impl WindowsPanelAccess {
     /// Classifies a verified peer in an interactive session using verified console metadata.
-    pub(crate) fn for_peer(peer_sid: &str, console: ConsoleAccount<'_>) -> Self {
+    pub(crate) fn for_peer(
+        peer_sid: &str,
+        peer_is_administrator: bool,
+        console: ConsoleAccount<'_>,
+    ) -> Self {
         match console {
-            ConsoleAccount::Vacant => Self::Full,
+            ConsoleAccount::Vacant if peer_is_administrator => Self::Full,
+            ConsoleAccount::Vacant => Self::VacantConsoleNeedsAdministrator,
             ConsoleAccount::SignedIn(sid) if sid == peer_sid => Self::Full,
             ConsoleAccount::SignedIn(_) => Self::DifferentConsoleUser,
             ConsoleAccount::Unknown => Self::ConsoleUnknown,
@@ -565,23 +571,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn panel_access_follows_the_peer_sid_and_current_console_login() {
+    fn vacant_console_requires_an_administrator_for_full_panel_access() {
+        let peer = "S-1-5-21-123-456-789-1001";
+        assert_eq!(
+            WindowsPanelAccess::for_peer(peer, true, ConsoleAccount::Vacant),
+            WindowsPanelAccess::Full
+        );
+        assert_eq!(
+            WindowsPanelAccess::for_peer(peer, false, ConsoleAccount::Vacant),
+            WindowsPanelAccess::VacantConsoleNeedsAdministrator
+        );
+    }
+
+    #[test]
+    fn signed_in_console_panel_access_follows_the_sid_for_every_peer() {
         use ConsoleAccount::*;
         use WindowsPanelAccess::*;
 
         let peer = "S-1-5-21-123-456-789-1001";
-        let next_user = "S-1-5-21-123-456-789-1002";
-        assert_eq!(WindowsPanelAccess::for_peer(peer, SignedIn(peer)), Full);
-        assert_eq!(WindowsPanelAccess::for_peer(peer, Vacant), Full);
-        assert_eq!(WindowsPanelAccess::for_peer(peer, Unknown), ConsoleUnknown);
-        assert_eq!(
-            WindowsPanelAccess::for_peer(peer, SignedIn(next_user)),
-            DifferentConsoleUser
-        );
-        assert_eq!(
-            WindowsPanelAccess::for_peer(next_user, SignedIn(next_user)),
-            Full
-        );
+        let other = "S-1-5-21-123-456-789-1002";
+        for is_administrator in [false, true] {
+            assert_eq!(
+                WindowsPanelAccess::for_peer(peer, is_administrator, SignedIn(peer)),
+                Full
+            );
+            assert_eq!(
+                WindowsPanelAccess::for_peer(peer, is_administrator, SignedIn(other)),
+                DifferentConsoleUser
+            );
+            assert_eq!(
+                WindowsPanelAccess::for_peer(peer, is_administrator, Unknown),
+                ConsoleUnknown
+            );
+        }
     }
 
     #[test]

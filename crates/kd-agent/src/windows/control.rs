@@ -106,6 +106,7 @@ fn create(name: &str, sid: &str, read_only: bool, first: bool) -> io::Result<Nam
 struct Peer {
     process: OwnedHandle,
     sid: String,
+    is_administrator: bool,
     session: u32,
 }
 
@@ -126,6 +127,7 @@ impl Peer {
         Ok(Self {
             process,
             sid: token.sid()?,
+            is_administrator: token.is_administrator()?,
             session,
         })
     }
@@ -138,7 +140,7 @@ impl Peer {
             Some(_) => ConsoleAccount::Vacant,
             None => ConsoleAccount::Unknown,
         };
-        WindowsPanelAccess::for_peer(&self.sid, account)
+        WindowsPanelAccess::for_peer(&self.sid, self.is_administrator, account)
     }
 
     fn alive(&self) -> bool {

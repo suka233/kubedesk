@@ -157,14 +157,21 @@ void main() {
       expect(client.localDevice.id, isNull);
 
       host['server_status'] = 'connecting';
+      host['panel_access'] = 'vacant_console_needs_administrator';
       host['sessions'] = [
         {'id': 3, 'kind': 'rdp', 'username': 'Example User', 'selectable': false},
       ];
       final updated = (await emitStatus())!;
       expect(updated.serverStatus, ServerStatusKind.connecting);
       expect(updated.online, isFalse);
+      expect(updated.readOnlyReason, HostServiceReadOnlyReason.vacantConsoleNeedsAdministrator);
       expect(updated.currentWindowsSessionSelectable, isFalse);
       expect(client.currentServerStatus, const ServerStatus.online('controller-id'));
+
+      host.remove('panel_access');
+      expect((await emitStatus())?.readOnlyReason, HostServiceReadOnlyReason.fullPanelUnavailable);
+      host['panel_access'] = 'unknown_reason';
+      expect((await emitStatus())?.readOnlyReason, HostServiceReadOnlyReason.fullPanelUnavailable);
 
       final reattached = client.hostServiceConnectionChanges.first;
       api.emit('service_mode', '{"enabled":true,"app_fingerprint":"controller-key"}');

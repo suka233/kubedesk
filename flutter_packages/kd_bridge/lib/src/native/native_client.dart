@@ -628,11 +628,13 @@ class NativeKubeDeskClient
         deviceId: host['device_id'] as String?,
         deviceName: host['device_name'] as String,
         serverStatus: ServerStatusKind.values.byName(host['server_status'] as String),
-        readOnlyReason: value['read_only'] != true
-            ? null
-            : host['panel_access'] == 'different_console_user'
-            ? HostServiceReadOnlyReason.differentConsoleUser
-            : HostServiceReadOnlyReason.fullPanelUnavailable,
+        readOnlyReason: switch ((value['read_only'], host['panel_access'])) {
+          (true, 'different_console_user') => HostServiceReadOnlyReason.differentConsoleUser,
+          (true, 'vacant_console_needs_administrator') =>
+            HostServiceReadOnlyReason.vacantConsoleNeedsAdministrator,
+          (true, _) => HostServiceReadOnlyReason.fullPanelUnavailable,
+          _ => null,
+        },
         currentWindowsSessionId: host['current_session_id'] as int,
         windowsSessions: sessions == null
             ? null

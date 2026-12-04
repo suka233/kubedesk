@@ -482,6 +482,9 @@ enum HostServiceAccess { full, readOnly, unavailable }
 enum HostServiceReadOnlyReason {
   differentConsoleUser,
   fullPanelUnavailable,
+
+  /// Only local administrators can open the full panel while the console is vacant.
+  vacantConsoleNeedsAdministrator,
 }
 
 /// Public information about one Windows session offered to remote controllers.

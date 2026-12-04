@@ -937,22 +937,27 @@ class MockKubeDeskClient extends KubeDeskClient
   );
 
   /// Simulates the App moving between Windows logins or attaching to its service.
-  void setHostServiceConnection(HostServiceConnection connection, {WindowsHostStatus? status}) {
+  /// When [status] is omitted, [readOnlyReason] configures the generated read-only status.
+  void setHostServiceConnection(
+    HostServiceConnection connection, {
+    WindowsHostStatus? status,
+    HostServiceReadOnlyReason? readOnlyReason,
+  }) {
     final changed = _hostServiceConnection != connection;
-    if (!changed && status == null) return;
+    final readOnly = connection == HostServiceConnection.readOnly;
+    if (!changed && status == null && (!readOnly || readOnlyReason == null)) return;
     final previousBackend = _hostBackend;
     _hostServiceConnection = connection;
     if (connection.access == HostServiceAccess.unavailable) {
       status = null;
-    } else if (status == null &&
-        (options.platform == DevicePlatform.windows ||
-            connection == HostServiceConnection.readOnly)) {
-      final readOnly = connection == HostServiceConnection.readOnly;
+    } else if (status == null && (options.platform == DevicePlatform.windows || readOnly)) {
       status = WindowsHostStatus(
         deviceId: _registeredId ?? _deviceId,
         deviceName: localDevice.name,
         serverStatus: _status.kind,
-        readOnlyReason: readOnly ? HostServiceReadOnlyReason.differentConsoleUser : null,
+        readOnlyReason: readOnly
+            ? readOnlyReason ?? HostServiceReadOnlyReason.differentConsoleUser
+            : null,
         currentWindowsSessionId: 2,
         windowsSessions: [
           HostWindowsSession(
