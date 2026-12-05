@@ -109,6 +109,7 @@ impl Lab {
         let host = HostUi::default();
         let viewer = ViewerUi::default();
         let mut host_caps = host_hello(&RegistryEncoderFactory);
+        host_caps.platform = wire::Platform::Macos as i32;
         advertise_multi_display(&mut host_caps);
         advertise_virtual_display(&mut host_caps);
         advertise_match_window(&mut host_caps);

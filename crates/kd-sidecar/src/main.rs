@@ -189,7 +189,8 @@ async fn socket(path: PathBuf, pattern: bool) -> Result<()> {
         metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
         "socket parent must be a private directory (mode 0700)"
     );
-    let listener = tokio::net::UnixListener::bind(&path).context("bind local socket")?;
+    let socket = tokio::net::UnixSocket::new_stream().context("create local socket")?;
+    socket.bind(&path).context("bind local socket")?;
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -197,7 +198,9 @@ async fn socket(path: PathBuf, pattern: bool) -> Result<()> {
         }
     }
     let _cleanup = Cleanup(path.clone());
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        .context("set local socket permissions")?;
+    let listener = socket.listen(u32::MAX).context("listen on local socket")?;
     let (stream, _) = listener.accept().await?;
     let (read, write) = stream.into_split();
     connection(read, write, pattern).await

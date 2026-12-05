@@ -457,7 +457,7 @@ async fn sdk_video_and_rpc_input_use_session_drivers() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unix_socket_is_private_and_removed_after_shutdown() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{io::ErrorKind, os::unix::fs::PermissionsExt};
     let directory = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = directory.path().join("rpc.sock");
@@ -478,7 +478,12 @@ async fn unix_socket_is_private_and_removed_after_shutdown() {
             );
             match tokio::net::UnixStream::connect(&path).await {
                 Ok(stream) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                    ) =>
+                {
                     tokio::time::sleep(Duration::from_millis(10)).await
                 }
                 Err(error) => panic!("{error}"),
