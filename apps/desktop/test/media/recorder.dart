@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -274,8 +275,8 @@ class MediaRecorder {
   }
 
   /// Runs [update] once per frame with the progress of [duration], for
-  /// content the script animates itself.
-  Future<void> animate(Duration duration, void Function(double progress) update) =>
+  /// content the script animates itself. [update] may move the pointer.
+  Future<void> animate(Duration duration, FutureOr<void> Function(double progress) update) =>
       _advance(duration, (t) async => update(t));
 
   /// Records a period with no scripted user input; app timers keep running.

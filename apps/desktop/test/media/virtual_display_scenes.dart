@@ -1,8 +1,6 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
@@ -22,21 +20,20 @@ void registerVirtualDisplayScenes() {
       size: kLaptopWindow,
       pixelRatio: 8 / 7,
       fps: 15,
-      duration: Duration(milliseconds: 12500),
-      posterAt: Duration(milliseconds: 7300),
+      duration: Duration(milliseconds: 8000),
+      posterAt: Duration(milliseconds: 6800),
     ),
     _virtualDisplay,
   );
 }
 
-/// The soft wallpaper behind the application window, and the window itself,
-/// whose size the script changes like somebody dragging its corner.
+/// The soft wallpaper behind the application window, and the window itself.
 class _Desk extends StatelessWidget {
   const _Desk({required this.size, required this.child});
 
   static const origin = Offset(36, 22);
 
-  final ValueListenable<Size> size;
+  final Size size;
   final Widget child;
 
   @override
@@ -45,27 +42,24 @@ class _Desk extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         const CustomPaint(painter: _WallpaperPainter()),
-        ValueListenableBuilder<Size>(
-          valueListenable: size,
-          builder: (context, window, _) => Positioned(
-            left: origin.dx,
-            top: origin.dy,
-            width: window.width,
-            height: window.height,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x55101828), blurRadius: 40, offset: Offset(0, 18)),
-                  BoxShadow(color: Color(0x22101828), blurRadius: 4),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: MediaQuery(
-                  data: MediaQuery.of(context).copyWith(size: window),
-                  child: child,
-                ),
+        Positioned(
+          left: origin.dx,
+          top: origin.dy,
+          width: size.width,
+          height: size.height,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: const [
+                BoxShadow(color: Color(0x55101828), blurRadius: 40, offset: Offset(0, 18)),
+                BoxShadow(color: Color(0x22101828), blurRadius: 4),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: MediaQuery(
+                data: MediaQuery.of(context).copyWith(size: size),
+                child: child,
               ),
             ),
           ),
@@ -127,8 +121,7 @@ Finder _toolbarIcon(IconData icon) =>
     find.descendant(of: find.byType(SessionToolbar), matching: find.byIcon(icon));
 
 Future<void> _virtualDisplay(MediaRecorder run) async {
-  // The Mac's screen is what the window is matched to; the screen this window
-  // sits on limits how large the matched screen may be.
+  // The screen this window sits on is what a new display is offered a size of.
   run.tester.view.display.size = const Size(2560, 1600);
   final client = await startHeldClient(
     run,
@@ -137,8 +130,7 @@ Future<void> _virtualDisplay(MediaRecorder run) async {
     // One display at a time: a new display then replaces the picture of the tab.
     multiDisplay: false,
   );
-  final window = ValueNotifier<Size>(const Size(1048, 656));
-  addTearDown(window.dispose);
+  const window = Size(1048, 656);
   final shell = await desktopShell(client, kLaptopWindow, platform: 'windows');
   await _mount(run, _Desk(size: window, child: shell));
 
@@ -166,49 +158,13 @@ Future<void> _virtualDisplay(MediaRecorder run) async {
   );
   await run.wait(const Duration(milliseconds: 700));
 
-  // Back to the Mac's own screen, and the window matched.
+  // Switch to the new display: the picture of the tab is its desktop.
   await run.clickOn(displays, travel: quick, settle: settle);
   await run.wait(opens);
-  await run.clickOn(find.byKey(const ValueKey('display-item-1')), travel: quick, settle: settle);
-  await run.wait(const Duration(milliseconds: 200));
-  await run.clickOn(displays, travel: quick, settle: settle);
-  await run.wait(opens);
-  await run.clickOn(
-    find.byKey(const ValueKey('match-window-switch')),
-    travel: quick,
-    settle: settle,
-  );
-  await run.wait(const Duration(milliseconds: 800));
-  await run.tester.sendKeyEvent(LogicalKeyboardKey.escape);
-  await run.wait(const Duration(milliseconds: 150));
-
-  // Drag the corner of the window: the Mac's screen follows its size.
-  var corner = _Desk.origin + Offset(window.value.width - 5, window.value.height - 5);
-  Future<void> drag(Offset to, {bool approach = false}) async {
-    final from = corner;
-    final start = window.value;
-    const frames = 12;
-    if (approach) {
-      await run.moveToPoint(from, duration: quick);
-      await run.wait(const Duration(milliseconds: 80));
-    }
-    for (var i = 1; i <= frames; i++) {
-      final e = Curves.easeInOut.transform(i / frames);
-      window.value = Size(
-        start.width + (to.dx - from.dx) * e,
-        start.height + (to.dy - from.dy) * e,
-      );
-      await run.moveToPoint(
-        Offset.lerp(from, to, e)!,
-        duration: const Duration(microseconds: 66666),
-        bend: 0,
-      );
-    }
-    corner = to;
-  }
-
-  await drag(const Offset(790, 507), approach: true);
-  await run.wait(const Duration(milliseconds: 800));
-  await drag(const Offset(1076, 672));
-  await run.wait(const Duration(milliseconds: 1000));
+  final entries = find.byWidgetPredicate((widget) {
+    final key = widget.key;
+    return key is ValueKey<String> && key.value.startsWith('display-item-');
+  });
+  await run.clickOn(entries.last, travel: quick, settle: settle);
+  await run.wait(const Duration(milliseconds: 1600));
 }

@@ -18,7 +18,7 @@ When you control a Mac, you no longer have to look at black bars: turn on "Match
 
 The controlled Mac gets a virtual screen as large as your window. The windows on its own screen move onto it first, and are put back when it ends or you disconnect. It works only for a controlled Mac (macOS 14 or later) and is experimental: the controlled Mac has to allow it first, under Settings › Host security (off by default), and grant the Accessibility permission. While it is in use, that Mac shows a notice all the time, and it can be ended at any moment.
 
-<!-- Clip: the demo of window matching is not here yet. Add it as docs/media/match-window.en.gif when it is ready. -->
+![With window matching turned on, the black bars around the remote picture disappear; a close-up of the window corner shows the remote screen meeting the window edge exactly.](docs/media/match-window-short.en.webp)
 
 ### Off-network admin access needs your phone
 
@@ -26,13 +26,13 @@ When you open a server's admin console from outside the network, the page shows 
 
 "Outside the network" means outside the server's allowed list, which by default is the server itself and the usual private networks. The approving phone has to be signed in as an administrator, either on your private network or with two-step verification. The server program does this by itself, so a server you host yourself works the same way; see "Administrator sign-in" in the self-hosting guide.
 
-<!-- Clip: the demo of the QR approval is not here yet. Add it as docs/media/admin-qr.en.gif when it is ready. -->
+![Opened from outside the network, the admin console shows only a QR code; the phone app scans it, shows the requesting IP and browser, and the browser gets in only after approval.](docs/media/admin-qr-short.en.webp)
 
 ### Several people, one computer
 
 Several people can connect to the same computer at once. Everyone has an avatar and a pointer in their own colour. Only one person drives at a time, and control can be handed over at any moment. Annotations, group chat and voice calls are shared.
 
-![A second person joins a remote desktop session, asks for control and draws an annotation. Each person has a pointer in their own colour.](docs/media/collaboration.en.gif)
+![A second person joins a remote desktop session, asks for control and draws an annotation. Each person has a pointer in their own colour.](docs/media/collaboration-short.en.webp)
 
 ### End-to-end encrypted
 

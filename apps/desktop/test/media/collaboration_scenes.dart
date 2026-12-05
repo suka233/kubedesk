@@ -16,67 +16,34 @@ import 'package:kubedesk_desktop/windowing/workspace.dart';
 
 import 'recorder.dart';
 import 'scene_support.dart';
+import 'signature_stage.dart';
 
-/// Scenes for the website slot `collaboration`.
+/// Scenes for the website slot `collaboration` and the README clip.
 void registerCollaborationScenes() {
   mediaScene(
     'collaboration',
-    const MediaSpec(
-      size: kLaptopWindow,
-      pixelRatio: 8 / 7,
-      fps: 15,
-      duration: Duration(seconds: 14),
-      posterAt: Duration(milliseconds: 13000),
-    ),
-    (run) async => _collaboration(run),
+    stageSpec(const Duration(milliseconds: 14200), const Duration(milliseconds: 13500)),
+    _collaboration,
   );
   mediaScene(
-    'collaboration-camera',
-    const MediaSpec(
-      size: kLaptopWindow,
-      pixelRatio: 8 / 7,
-      fps: 30,
-      duration: Duration(milliseconds: 7500),
-      posterAt: Duration(milliseconds: 1450),
-      fixedPointerSize: true,
-    ),
-    _collaborationCamera,
+    'collaboration-short',
+    stageSpec(const Duration(milliseconds: 8000), const Duration(milliseconds: 7400)),
+    _collaborationShort,
   );
 }
+
+const _window = Size(1008, 616);
+const _origin = Offset(56, 42);
+const _screen = Size(1920, 1080);
 
 /// A point on the first display, as fractions of its width and height.
 CollaborationPoint _at(double x, double y) => CollaborationPoint(displayId: 1, x: x, y: y);
 
-/// Where the second person's pointer is [seconds] into the scene, moving between
-/// the places they look at; null before they have a pointer.
-CollaborationPoint? _pointerAt(double seconds) {
-  const path = <(double, double, double)>[
-    (1.5, 0.78, 0.18),
-    (2.3, 0.36, 0.36),
-    (3.0, 0.30, 0.44),
-    (3.7, 0.43, 0.38),
-    (4.4, 0.47, 0.34),
-  ];
-  if (seconds < path.first.$1 || seconds > path.last.$1) return null;
-  for (var i = 1; i < path.length; i++) {
-    if (seconds <= path[i].$1) {
-      final a = path[i - 1];
-      final b = path[i];
-      final t = Curves.easeInOut.transform((seconds - a.$1) / (b.$1 - a.$1));
-      return _at(a.$2 + (b.$2 - a.$2) * t, a.$3 + (b.$3 - a.$3) * t);
-    }
-  }
-  return null;
-}
+/// Waypoints in seconds and display fractions, and where a walker along them is
+/// at a time. Before the first and after the last it is nowhere.
+typedef _Path = List<(double, double, double)>;
 
-/// Where the operator's cursor is [seconds] into the scene.
-CollaborationPoint? _operatorAt(double seconds) {
-  const path = <(double, double, double)>[
-    (6.6, 0.36, 0.40),
-    (7.4, 0.22, 0.42),
-    (8.3, 0.30, 0.50),
-    (12.0, 0.30, 0.50),
-  ];
+CollaborationPoint? _along(_Path path, double seconds, {bool stayAtEnd = false}) {
   if (seconds < path.first.$1) return null;
   for (var i = 1; i < path.length; i++) {
     if (seconds <= path[i].$1) {
@@ -86,7 +53,7 @@ CollaborationPoint? _operatorAt(double seconds) {
       return _at(a.$2 + (b.$2 - a.$2) * t, a.$3 + (b.$3 - a.$3) * t);
     }
   }
-  return _at(path.last.$2, path.last.$3);
+  return stayAtEnd ? _at(path.last.$2, path.last.$3) : null;
 }
 
 List<AnnotationPoint> _ellipse(double cx, double cy, double rx, double ry, {int steps = 36}) => [
@@ -97,17 +64,62 @@ List<AnnotationPoint> _ellipse(double cx, double cy, double rx, double ry, {int 
     ),
 ];
 
-Future<MockRemoteSession> _openCollaboration(
-  MediaRecorder run, {
-  bool stage = false,
-  int rasterScale = 1,
-}) async {
-  final client = await run.startClient(DevicePlatform.macos, rasterScale: rasterScale);
-  final size = stage ? _CollaborationStage.windowSize : kLaptopWindow;
-  final home = await desktopShell(client, size);
-  await mountDesktop(run, stage ? _CollaborationStage(child: home) : home);
+/// A frame around a row of cards (fractions of the display), along its sides.
+List<Offset> _frame(Rect rect, {int perSide = 2}) {
+  final corners = [rect.topLeft, rect.topRight, rect.bottomRight, rect.bottomLeft, rect.topLeft];
+  return [
+    for (var side = 0; side < 4; side++)
+      for (var step = side == 0 ? 0 : 1; step <= perSide; step++)
+        Offset.lerp(corners[side], corners[side + 1], step / perSide)!,
+  ];
+}
 
-  // The session is already open when the recording starts.
+/// A pen stroke of somebody else that is drawn as the clock of the recording
+/// passes [start] and [start] plus [length] seconds.
+class _GuestStroke {
+  _GuestStroke(this.ink, this.person, this.points, this.start, this.length);
+
+  final MockSharedAnnotations ink;
+  final int person;
+  final List<AnnotationPoint> points;
+  final double start;
+  final double length;
+  int? _stroke;
+  var _drawn = 1;
+
+  void update(double seconds, AnnotationStyle style) {
+    if (seconds < start || _drawn >= points.length && _stroke == null) return;
+    final id = _stroke ??= ink.simulateStart(
+      person,
+      displayId: 1,
+      style: style,
+      point: points.first,
+    );
+    final to = (points.length * ((seconds - start) / length).clamp(0.0, 1.0))
+        .ceil()
+        .clamp(1, points.length);
+    if (to > _drawn) {
+      ink.simulatePoints(person, id, points.sublist(_drawn, to));
+      _drawn = to;
+    }
+    if (_drawn == points.length && !_ended) {
+      ink.simulateEnd(person, id);
+      _ended = true;
+    }
+  }
+
+  bool _ended = false;
+}
+
+/// Opens the session of the controller with the front desk computer on the
+/// stage, the way it is when the recording starts.
+Future<MockRemoteSession> _openCollaboration(MediaRecorder run) async {
+  final client = await run.startClient(DevicePlatform.macos, rasterScale: 2);
+  final home = await desktopShell(client, _window);
+  final window = ValueNotifier<Size>(_window);
+  addTearDown(window.dispose);
+  await mountDesktop(run, SignatureStage(window: window, origin: _origin, child: home));
+
   final peer = client.currentRecentConnections.firstWhere(
     (device) => device.platform == DevicePlatform.windows,
   );
@@ -126,222 +138,228 @@ Future<MockRemoteSession> _openCollaboration(
   return session;
 }
 
-Future<void> _collaboration(MediaRecorder run) async {
-  final chinese = run.locale.languageCode == 'zh';
-  final session = await _openCollaboration(run);
-  final room = session.mockCollaboration;
-  final ink = session.mockSharedAnnotations;
-  final me = room.state.selfId!;
-  room.simulateHolder(me);
-
-  // The second person's pointer and, once they operate, the real cursor are
-  // moved by the clock of the recording.
-  int? leo;
-  var leoOperates = false;
-  run.beforeFrame = () {
-    session.debugRenderFrame();
-    final seconds = run.elapsed.inMilliseconds / 1000;
-    if (leo case final person?) {
-      if (!leoOperates) {
-        room.simulatePointer(person, _pointerAt(seconds));
-      } else if (_operatorAt(seconds) case final point?) {
-        room.simulateHolderPosition(point);
-        session.simulateRemoteCursorMove(Offset(point.x * 1920, point.y * 1080));
-      }
-    }
-  };
-  Future<void> until(double seconds) async {
-    final left = Duration(milliseconds: (seconds * 1000).round()) - run.elapsed;
-    if (left > Duration.zero) await run.wait(left);
-  }
-
-  final desktop = DemoLayout(const Size(1920, 1080), DevicePlatform.windows, 0);
-  Offset onScreen(Offset remote) => remotePoint(run.tester, remote);
-  Offset onDisplay(double x, double y) => onScreen(Offset(x * 1920, y * 1080));
-  await run.place(onScreen(const Offset(960, 540)));
-  await until(0.6);
-
-  // The second person comes in: a notice, and their avatar in the toolbar.
-  leo = room.simulateJoin(
-    chinese ? MockDemo.leo.zh : MockDemo.leo.en,
-    platform: CollaborationPlatform.web,
-  );
-  await until(2.3);
-  expect(room.state.participants.length, 3);
-
-  // The viewer is operating and picks a file while the other looks on.
-  await run.clickAtPoint(
-    onScreen(desktop.fileTile(1).center),
-    travel: const Duration(milliseconds: 800),
-  );
-  await until(4.5);
-
-  // The second person asks for control; the viewer allows it.
-  room.simulateControlRequest(leo);
-  await until(5.4);
-  await run.clickOn(find.byKey(ValueKey('collab-request-allow-$leo')));
-  await until(6.6);
-  expect(room.state.holderId, leo);
-  leoOperates = true;
-  await until(8.3);
-
-  // The operator marks the picture; everybody sees it with their name.
-  final style = AnnotationStyle(
-    tool: AnnotationTool.pen,
-    rgba: participantInkRgba(room.state.byId(leo)!.colorIndex),
-    widthPx: 7,
-  );
-  final circle = _ellipse(0.35, 0.425, 0.19, 0.15);
-  final stroke = ink.simulateStart(leo, displayId: 1, style: style, point: circle.first);
-  var drawn = 1;
-  await run.animate(const Duration(milliseconds: 1400), (t) {
-    final to = (circle.length * t).ceil().clamp(1, circle.length);
-    if (to > drawn) {
-      ink.simulatePoints(leo!, stroke, circle.sublist(drawn, to));
-      drawn = to;
-    }
-  });
-  ink.simulateEnd(leo, stroke);
-  await until(10.0);
-
-  // The viewer adds a mark of their own with the annotation tool.
-  await run.clickOn(find.byKey(const ValueKey('annotate-toolbar-button')));
-  await run.wait(const Duration(milliseconds: 500));
-  final mine = AnnotationLive.of(session)!;
-  // A frame around the row of cards, drawn in short steps along its sides.
-  const corners = [
-    Offset(0.19, 0.585),
-    Offset(0.52, 0.585),
-    Offset(0.52, 0.775),
-    Offset(0.19, 0.775),
-    Offset(0.19, 0.585),
-  ];
-  final outline = [
-    for (var side = 0; side < corners.length - 1; side++)
-      for (var step = (side == 0 ? 0 : 1); step <= 2; step++)
-        Offset.lerp(corners[side], corners[side + 1], step / 2)!,
-  ];
-  await run.moveToPoint(onDisplay(outline.first.dx, outline.first.dy));
-  mine.beginStroke(outline.first);
-  for (final point in outline.skip(1)) {
-    await run.moveToPoint(
-      onDisplay(point.dx, point.dy),
-      duration: const Duration(milliseconds: 110),
-      bend: 0,
-    );
-    mine.extendStroke(point);
-  }
-  mine.endStroke();
-  await until(14.0);
-}
-
-Future<void> _collaborationCamera(MediaRecorder run) async {
-  final session = await _openCollaboration(run, stage: true, rasterScale: 2);
-  final room = session.mockCollaboration;
-  final ink = session.mockSharedAnnotations;
-  room.simulateHolder(room.state.selfId!);
-  int? guest;
-  run.beforeFrame = () {
-    session.debugRenderFrame();
-    if (guest case final id?) {
-      room.simulatePointer(id, _pointerAt(run.elapsed.inMicroseconds / 1000000 - 0.65));
-    }
-  };
-
-  await run.place(remotePoint(run.tester, const Offset(960, 540)));
-  await run.wait(const Duration(milliseconds: 550));
-  final person = guest = room.simulateJoin(
-    run.locale.languageCode == 'zh' ? MockDemo.leo.zh : MockDemo.leo.en,
-    platform: CollaborationPlatform.web,
-  );
-  final notice = find.byType(CollaborationToasts);
-  final avatars = find.byType(CollaborationButton);
+/// The camera cue that frames the notice of somebody joining and the avatars
+/// in the toolbar, once the notice is there.
+VoidCallback _joinShot(MediaRecorder run, {double zoom = 2.45}) => () {
+  final notice = run.tester.getRect(find.byType(CollaborationToasts));
+  final avatars = run.tester.getRect(find.byType(CollaborationButton));
+  final area = notice.expandToInclude(avatars);
   run.camera.focusRect(
-    () => run.tester.getRect(notice).expandToInclude(run.tester.getRect(avatars)),
-    zoom: 2.45,
+    () => area.inflate(6),
+    zoom: zoom,
     duration: const Duration(milliseconds: 850),
     dim: 0.32,
     vignette: 0.11,
-    blur: 2,
+    blur: 1.6,
   );
-  await run.wait(const Duration(milliseconds: 1500));
-  expect(room.state.participants.length, 3);
+};
 
-  final pointer = find.byKey(ValueKey('collab-pointer-$person'));
+/// The camera cue that follows the pointer of a person, with its name, a little
+/// behind it.
+VoidCallback _pointerShot(MediaRecorder run, int Function() person, {double zoom = 2.35}) => () {
+  final pointer = find.byKey(ValueKey('collab-pointer-${person()}'));
   final flag = find.descendant(of: pointer, matching: find.byType(NameFlag));
   run.camera.focusRect(
-    () {
+    lagging(() {
       if (pointer.evaluate().isEmpty) return null;
       final arrow = run.tester.getTopLeft(pointer) & const Size(15, 22);
       return flag.evaluate().isEmpty ? arrow : arrow.expandToInclude(run.tester.getRect(flag));
-    },
-    zoom: 2.45,
-    duration: const Duration(milliseconds: 550),
-    dim: 0.22,
-    vignette: 0.08,
-    blur: 1.5,
+    }),
+    zoom: zoom,
+    duration: const Duration(milliseconds: 850),
+    dim: 0.24,
+    vignette: 0.09,
+    blur: 1.4,
   );
-  const screen = Size(1920, 1080);
-  final desktop = DemoLayout(screen, DevicePlatform.windows, 0);
-  await run.wait(const Duration(milliseconds: 1050));
-  await run.clickAtPoint(
-    remotePoint(run.tester, desktop.fileTile(1).center),
-    travel: const Duration(milliseconds: 650),
-  );
-  await run.wait(const Duration(milliseconds: 750));
-  run.camera.reset(duration: const Duration(milliseconds: 900));
+};
 
-  final style = AnnotationStyle(
-    tool: AnnotationTool.pen,
-    rgba: participantInkRgba(room.state.byId(person)!.colorIndex),
-    widthPx: 7,
+/// The viewer's own mark: the annotation tool from the toolbar, and a frame
+/// drawn with the pointer along the sides of [outline] (fractions of the
+/// display).
+Future<void> _drawOwn(
+  MediaRecorder run,
+  MockRemoteSession session,
+  List<Offset> outline, {
+  Duration travel = const Duration(milliseconds: 800),
+  Duration side = const Duration(milliseconds: 120),
+}) async {
+  Offset onDisplay(Offset p) => remotePoint(run.tester, Offset(p.dx * _screen.width, p.dy * _screen.height));
+  await run.clickOn(
+    find.byKey(const ValueKey('annotate-toolbar-button')),
+    travel: travel,
+    settle: const Duration(milliseconds: 150),
   );
-  final circle = _ellipse(0.35, 0.425, 0.19, 0.15);
-  final stroke = ink.simulateStart(person, displayId: 1, style: style, point: circle.first);
-  var drawn = 1;
-  await run.animate(const Duration(milliseconds: 1150), (progress) {
-    final to = (circle.length * progress).ceil().clamp(1, circle.length);
-    if (to > drawn) {
-      ink.simulatePoints(person, stroke, circle.sublist(drawn, to));
-      drawn = to;
-    }
-  });
-  ink.simulateEnd(person, stroke);
+  await run.wait(const Duration(milliseconds: 350));
+  final mine = AnnotationLive.of(session)!;
+  await run.moveToPoint(onDisplay(outline.first), duration: const Duration(milliseconds: 450));
+  mine.beginStroke(outline.first);
+  for (final point in outline.skip(1)) {
+    await run.moveToPoint(onDisplay(point), duration: side, bend: 0);
+    mine.extendStroke(point);
+  }
+  mine.endStroke();
 }
 
-class _CollaborationStage extends StatelessWidget {
-  const _CollaborationStage({required this.child});
+AnnotationStyle _penOf(MockRemoteSession session, int person) => AnnotationStyle(
+  tool: AnnotationTool.pen,
+  rgba: participantInkRgba(session.mockCollaboration.state.byId(person)!.colorIndex),
+  widthPx: 7,
+);
 
-  static const _margin = EdgeInsets.symmetric(horizontal: 32, vertical: 28);
-  static final windowSize = _margin.deflateSize(kLaptopWindow);
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: Theme.of(context).brightness == Brightness.dark
-            ? const [Color(0xFF243250), Color(0xFF131829)]
-            : const [Color(0xFFDBE5FA), Color(0xFFBDC9EC)],
-      ),
-    ),
-    child: Padding(
-      padding: _margin,
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          borderRadius: BorderRadius.all(Radius.circular(12)),
-          boxShadow: [BoxShadow(color: Color(0x55101828), blurRadius: 32, offset: Offset(0, 12))],
-        ),
-        child: ClipRRect(
-          borderRadius: const BorderRadius.all(Radius.circular(12)),
-          child: MediaQuery(
-            data: MediaQuery.of(context).copyWith(size: windowSize),
-            child: child,
-          ),
-        ),
-      ),
-    ),
+/// The camera cue on the toolbar entry of the people, with the line that says
+/// who is operating, which moves as that line comes.
+VoidCallback _operatingShot(MediaRecorder run, {double zoom = 2.4}) => () {
+  final button = find.byType(CollaborationButton);
+  run.camera.focusRect(
+    lagging(() => button.evaluate().isEmpty ? null : run.tester.getRect(button).inflate(14)),
+    zoom: zoom,
+    duration: const Duration(milliseconds: 800),
+    dim: 0.3,
+    vignette: 0.1,
+    blur: 1.5,
   );
+};
+
+Future<void> _collaboration(MediaRecorder run) async {
+  final session = await _openCollaboration(run);
+  final room = session.mockCollaboration;
+  final me = room.state.selfId!;
+  room.simulateHolder(me);
+
+  const guestPath = <(double, double, double)>[
+    (2.3, 0.82, 0.30),
+    (3.4, 0.58, 0.36),
+    (4.2, 0.43, 0.41),
+    (5.1, 0.47, 0.35),
+  ];
+  const operatorPath = <(double, double, double)>[
+    (7.5, 0.47, 0.35),
+    (8.2, 0.24, 0.45),
+    (8.9, 0.34, 0.42),
+  ];
+  int? leo;
+  var leoOperates = false;
+  _GuestStroke? circle;
+  final camera = CameraCues(run);
+  run.beforeFrame = () {
+    session.debugRenderFrame();
+    final seconds = run.elapsed.inMicroseconds / 1000000;
+    if (leo case final person?) {
+      if (!leoOperates) {
+        room.simulatePointer(person, _along(guestPath, seconds, stayAtEnd: true));
+      } else if (_along(operatorPath, seconds, stayAtEnd: true) case final point?) {
+        room.simulateHolderPosition(point);
+        session.simulateRemoteCursorMove(Offset(point.x * _screen.width, point.y * _screen.height));
+      }
+      circle?.update(seconds, _penOf(session, person));
+    }
+    camera.fire();
+  };
+  Offset onScreen(Offset remote) => remotePoint(run.tester, remote);
+
+  // The notice and the avatars, the pointer with its name, the request with its
+  // Allow button, who is operating; then the whole stage again.
+  camera.at(1.1, _joinShot(run));
+  camera.at(2.85, _pointerShot(run, () => leo!));
+  camera.at(5.55, () {
+    final card = run.tester.getRect(find.byKey(ValueKey('collab-request-$leo')));
+    final avatars = run.tester.getRect(find.byType(CollaborationButton));
+    final area = card.expandToInclude(avatars).inflate(8);
+    run.camera.focusRect(
+      () => area,
+      zoom: 2.1,
+      duration: const Duration(milliseconds: 900),
+      dim: 0.3,
+      vignette: 0.1,
+      blur: 1.5,
+    );
+  });
+  camera.at(7.45, _operatingShot(run));
+  camera.at(9.0, () => run.camera.reset(duration: const Duration(milliseconds: 950)));
+
+  await run.place(onScreen(const Offset(960, 540)));
+  await run.until(1.0);
+
+  // The second person comes in: a notice, and their avatar in the toolbar.
+  leo = room.simulateJoin(
+    run.locale.languageCode == 'zh' ? MockDemo.leo.zh : MockDemo.leo.en,
+    platform: CollaborationPlatform.web,
+  );
+  circle = _GuestStroke(
+    session.mockSharedAnnotations,
+    leo,
+    _ellipse(0.35, 0.425, 0.19, 0.15),
+    9.2,
+    1.3,
+  );
+  await run.until(5.2);
+  expect(room.state.participants.length, 3);
+
+  // They ask for control; the viewer allows it.
+  room.simulateControlRequest(leo);
+  await run.until(5.9);
+  await run.clickOn(
+    find.byKey(ValueKey('collab-request-allow-$leo')),
+    travel: const Duration(milliseconds: 1050),
+    settle: const Duration(milliseconds: 250),
+  );
+  await run.until(7.3);
+  expect(room.state.holderId, leo);
+  leoOperates = true;
+
+  // The operator marks the picture, and then the viewer does, in their own colour.
+  await run.until(9.5);
+  await _drawOwn(run, session, _frame(const Rect.fromLTRB(0.19, 0.585, 0.52, 0.775)));
+  await run.until(14.0);
+}
+
+Future<void> _collaborationShort(MediaRecorder run) async {
+  final session = await _openCollaboration(run);
+  final room = session.mockCollaboration;
+  room.simulateHolder(room.state.selfId!);
+
+  const guestPath = <(double, double, double)>[
+    (1.5, 0.82, 0.30),
+    (2.4, 0.58, 0.36),
+    (3.2, 0.43, 0.41),
+    (4.0, 0.47, 0.35),
+  ];
+  int? leo;
+  _GuestStroke? circle;
+  final camera = CameraCues(run);
+  run.beforeFrame = () {
+    session.debugRenderFrame();
+    final seconds = run.elapsed.inMicroseconds / 1000000;
+    if (leo case final person?) {
+      room.simulatePointer(person, _along(guestPath, seconds, stayAtEnd: true));
+      circle?.update(seconds, _penOf(session, person));
+    }
+    camera.fire();
+  };
+  camera.at(0.6, _joinShot(run));
+  camera.at(2.55, _pointerShot(run, () => leo!));
+  camera.at(4.4, () => run.camera.reset(duration: const Duration(milliseconds: 950)));
+
+  await run.place(remotePoint(run.tester, const Offset(960, 540)));
+  await run.until(0.5);
+  leo = room.simulateJoin(
+    run.locale.languageCode == 'zh' ? MockDemo.leo.zh : MockDemo.leo.en,
+    platform: CollaborationPlatform.web,
+  );
+  circle = _GuestStroke(
+    session.mockSharedAnnotations,
+    leo,
+    _ellipse(0.35, 0.425, 0.19, 0.15),
+    4.6,
+    1.1,
+  );
+  await run.until(4.5);
+  await _drawOwn(
+    run,
+    session,
+    _frame(const Rect.fromLTRB(0.19, 0.585, 0.52, 0.775)),
+    travel: const Duration(milliseconds: 600),
+    side: const Duration(milliseconds: 100),
+  );
+  await run.until(7.9);
 }

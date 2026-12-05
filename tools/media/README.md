@@ -35,9 +35,14 @@ python3 tools/media/build.py --only web-connect
 | `connect-paths` | `connect-paths` | 16:10 video: LAN, hole-punched and relayed paths, then automatic selection |
 | `scam-warning` | `scam-warning` | 4:3 video: the first-contact warning, countdown, and Allow |
 | `remote-desktop` | `remote-desktop` | 16:10 video: tiled displays, tabs, clipboard, file transfer |
-| `collaboration` | `collaboration` | 16:10 video: a second person joins, pointers, control hand-over, shared annotation |
-| `collaboration-camera` | — | 16:10 sample at 30 fps with a stage, a join close-up, a tracked pointer, and shared annotation |
-| `macos-virtual-display` | `macos-virtual-display` | 16:10 video: a virtual display and window matching |
+| `match-window` | `match-window` | 16:10 video at 30 fps on a stage: the controlled screen has bars, the display menu switch, the bars go, the corner of the window is dragged and the screen follows |
+| `match-window-short` | `match-window-short` | The same in 8 seconds, as a README WebP |
+| `collaboration` | `collaboration` | 16:10 video at 30 fps on a stage: a second person joins, a named pointer, the request for control and Allow, who is operating, annotations in two colours |
+| `collaboration-short` | `collaboration-short` | The same in 8 seconds, as a README WebP |
+| `admin-qr` | `admin-qr` | 16:10 video at 30 fps on a stage: the console opened from outside the network shows only a code, the phone scans it, asks twice, and the browser enters |
+| `admin-qr-short` | `admin-qr-short` | The same in 8 seconds, as a README WebP |
+| `admin-login` | — | Browser captures of the sign-in views that `admin-qr` reads |
+| `macos-virtual-display` | `macos-virtual-display` | 16:10 video: a virtual display is added and switched to |
 | `mobile-touch` | `mobile-touch` | 4:3 video: touchpad and direct touch on a phone, workspace |
 | `admin-console` | `admin-console` | PNG: the device list in a browser frame |
 | `agent-interface` | `agent-interface` | 4:3 video: agent access on the host, paused by local input |
@@ -123,7 +128,9 @@ run.camera.reset();
 
 Pass `rasterScale: 2` or `3` to `run.startClient` or `MockOptions.demo` for sharper mock desktop and workspace bitmaps in a close-up. The option defaults to 1 and preserves remote display dimensions and pointer coordinates. The recorder's arrow, touch marks, and click ripple normally scale with the crop. Set `fixedPointerSize: true` in `MediaSpec` to draw these after cropping at their original size. App-rendered cursors and participant names follow the crop.
 
-Record camera scenes with `MediaSpec(fps: 30, ...)`. Their raw `frames.json` includes a `camera` list from the first command onward. Each entry records the frame index, center `[x, y]`, zoom, effect strengths, and the target `[x, y, width, height]` while focused. See [the collaboration sample](../../apps/desktop/test/media/collaboration_scenes.dart) and build it with `python3 tools/media/build.py --only collaboration-camera --locale zh`.
+Record camera scenes with `MediaSpec(fps: 30, ...)`. Their raw `frames.json` includes a `camera` list from the first command onward. Each entry records the frame index, center `[x, y]`, zoom, effect strengths, and the target `[x, y, width, height]` while focused.
+
+The signature scenes stand the app on a stage instead of a device frame. [signature_stage.dart](../../apps/desktop/test/media/signature_stage.dart) draws the backdrop, a window with a shadow whose size a script can change, and `stageSpec` (1120 x 700 at 10/7, which is 1600 x 1000 pixels, at 30 fps). `CameraCues` starts camera moves at fixed times of the scene whatever the pointer is doing, and `lagging` makes the camera follow a moving target a little behind it. Each scene has a long version for the website and a short one of 8 seconds with one or two moves for the README. See [the window matching scene](../../apps/desktop/test/media/match_window_scenes.dart), [the collaboration scene](../../apps/desktop/test/media/collaboration_scenes.dart) and [the administrator sign-in scene](../../apps/mobile/test/media/admin_qr_scene.dart), which reads the `admin-login` captures through `browser_dependencies` and holds the phone in front of the browser.
 
 ## Declare and export a scene
 
