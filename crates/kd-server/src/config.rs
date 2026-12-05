@@ -1,5 +1,6 @@
 use std::{
     net::SocketAddr,
+    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
@@ -42,6 +43,8 @@ pub struct Config {
     pub guest_download_url: Option<String>,
     /// File containing the bearer token for the platform API.
     pub platform_token_file: Option<PathBuf>,
+    /// Days to keep historical records and offline device addresses.
+    pub retention_days: Option<NonZeroU32>,
     pub trusted_issuers: Vec<TrustedIssuer>,
     /// Networks allowed to use the administration API without QR sign-in.
     pub admin_allowlist: Vec<IpNet>,
@@ -63,6 +66,7 @@ impl Default for Config {
             web_root: None,
             guest_download_url: None,
             platform_token_file: None,
+            retention_days: None,
             trusted_issuers: Vec::new(),
             admin_allowlist: [
                 "127.0.0.0/8",
@@ -173,6 +177,9 @@ struct Overrides {
     /// File containing the bearer token for the platform API.
     #[arg(long, global = true)]
     platform_token_file: Option<PathBuf>,
+    /// Days to keep historical records and offline device addresses. Also set by KD_RETENTION_DAYS.
+    #[arg(long, global = true, value_name = "DAYS")]
+    retention_days: Option<NonZeroU32>,
     /// Comma-separated CIDRs allowed to administer the server without QR sign-in.
     #[arg(long, global = true, value_delimiter = ',')]
     admin_allowlist: Vec<IpNet>,
@@ -218,7 +225,7 @@ pub enum KeyCommand {
 }
 
 impl Cli {
-    /// Merges optional TOML and explicit command-line settings.
+    /// Merges optional TOML, environment, and explicit command-line settings.
     pub fn configuration(&self) -> Result<Config> {
         let mut config = self
             .config
@@ -259,6 +266,16 @@ impl Cli {
         }
         if let Some(value) = &values.platform_token_file {
             config.platform_token_file = Some(value.clone());
+        }
+        if let Some(value) = values.retention_days {
+            config.retention_days = Some(value);
+        } else if let Some(value) = std::env::var_os("KD_RETENTION_DAYS") {
+            config.retention_days = Some(
+                value
+                    .to_str()
+                    .and_then(|value| value.parse().ok())
+                    .context("KD_RETENTION_DAYS must be a positive integer")?,
+            );
         }
         if !values.admin_allowlist.is_empty() {
             config.admin_allowlist.clone_from(&values.admin_allowlist);
@@ -363,6 +380,32 @@ mod tests {
             cli.configuration().unwrap().platform_token_file,
             Some("platform.txt".into())
         );
+    }
+
+    #[test]
+    fn retention_accepts_positive_days_and_cli_overrides_toml() {
+        assert_eq!(Config::default().retention_days, None);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "retention_days = 90\n").unwrap();
+        assert_eq!(
+            Config::from_file(&file).unwrap().retention_days,
+            NonZeroU32::new(90)
+        );
+        let cli = Cli::try_parse_from([
+            "kubedesk-server",
+            "--config",
+            file.to_str().unwrap(),
+            "--retention-days",
+            "30",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.configuration().unwrap().retention_days,
+            NonZeroU32::new(30)
+        );
+        assert!(Cli::try_parse_from(["kubedesk-server", "--retention-days", "0"]).is_err());
+        assert!(toml::from_str::<Config>("retention_days = 0").is_err());
     }
 
     #[test]

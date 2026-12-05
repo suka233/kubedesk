@@ -38,6 +38,8 @@ services:
     stop_grace_period: 10s
     environment:
       KD_BOOTSTRAP_ADMIN: ${KD_BOOTSTRAP_ADMIN:-}
+      # Optional retention in days for ended sessions, audits, login logs, inactive bans, and stale device IPs.
+      # KD_RETENTION_DAYS: "90"
 volumes:
   data:
     name: ${DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-kubedesk}-server-data}

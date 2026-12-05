@@ -10,6 +10,7 @@ use std::{
     path::Path,
     pin::Pin,
     sync::{Arc, atomic::AtomicU64},
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -34,6 +35,7 @@ mod db;
 mod events;
 mod platform;
 mod relay;
+mod retention;
 mod routes;
 mod wire;
 
@@ -391,9 +393,12 @@ async fn accept_quic(state: Arc<State>, endpoint: QuicEndpoint) -> Result<()> {
 }
 
 async fn maintain(state: Arc<State>) -> Result<()> {
+    const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
+
     let mut shutdown = state.shutdown.subscribe();
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
-    let mut prune_at = tokio::time::Instant::now();
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    let mut traffic_prune_at = tokio::time::Instant::now();
+    let mut history_prune_at = traffic_prune_at;
     loop {
         tokio::select! {
             _ = shutdown.changed() => return Ok(()),
@@ -405,14 +410,23 @@ async fn maintain(state: Arc<State>) -> Result<()> {
                 sqlx::query("DELETE FROM connection_codes WHERE expires_at <= ?").bind(api::now()).execute(&state.store.pool).await?;
                 sqlx::query("DELETE FROM qr_logins WHERE expires_at <= ?").bind(api::now()).execute(&state.store.pool).await?;
                 api::auth::expire_login_state(&state.store.pool).await?;
-                if now >= prune_at {
-                    prune_at = now + std::time::Duration::from_secs(60);
+                if now >= traffic_prune_at {
+                    traffic_prune_at = now + PRUNE_INTERVAL;
                     if let Some(runtime) = &state.platform {
                         runtime.traffic().prune();
                     }
-                    if let Err(error) = platform::prune(&state.store.pool).await {
+                }
+                if now >= history_prune_at {
+                    let at = api::now();
+                    let platform_more = platform::prune(&state.store.pool, at).await.unwrap_or_else(|error| {
                         tracing::error!(%error, "platform event retention cleanup failed");
-                    }
+                        false
+                    });
+                    let records_more = retention::prune(&state.store.pool, state.config.retention_days, at).await.unwrap_or_else(|error| {
+                        tracing::error!(%error, "record retention cleanup failed");
+                        false
+                    });
+                    history_prune_at = if platform_more || records_more { now } else { now + PRUNE_INTERVAL };
                 }
             },
         }

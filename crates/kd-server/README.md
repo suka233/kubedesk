@@ -227,6 +227,40 @@ The default tenant's administrators manage the shared public URL, relay bandwidt
 and trusted issuers. Updated bandwidth applies to new relay pairs. Discovery
 reports public URL changes immediately.
 
+## Record retention
+
+Set `--retention-days 90`, `KD_RETENTION_DAYS=90`, or `retention_days = 90` in
+the TOML configuration to turn on automatic cleanup. The value must be a
+positive integer. The flag takes precedence over the environment variable,
+which takes precedence over the file. Leaving all three unset keeps the
+records covered by this option indefinitely until they are otherwise removed.
+
+With a retention period of N days, the server cleans up the following data
+from its live database in batches:
+
+- Ended sessions, including both peers' recorded IP addresses, more than N
+  days after the session ends. Open sessions remain available.
+- Audit and login events, including their recorded IP addresses, more than N
+  days after the event.
+- A device's last IP address after more than N days without an update to its
+  last-seen time. Its ID, key, and other registry data stay available.
+- Platform ban history more than N days after the ban first expires or is
+  revoked. Active bans remain in effect according to their own settings.
+
+The server checks for expired records on startup and about once per minute
+during normal operation. When a batch fills up, cleanup continues on the next
+maintenance tick. Each day is 24 hours. The session, audit, and login lists and
+the available exports show the records still present in the database.
+
+Platform events have their own seven-day retention period. The webhook queue
+holds requests awaiting delivery or retry and removes their payloads as soon
+as delivery succeeds or retries are exhausted. Account records, address
+books, policies, integration settings, and latest account and token activity
+timestamps remain available for their existing uses. Credentials, QR requests,
+and login protection state follow their own lifecycles. Login failure counts
+for a username and IP pair can persist until the operator clears them or the
+pair signs in successfully.
+
 ## Hosting the console
 
 Build the frontend with `pnpm --filter @kubedesk/web-admin build`. Place its output

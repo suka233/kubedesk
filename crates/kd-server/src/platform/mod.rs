@@ -22,6 +22,7 @@ use crate::{
     api::{self, now, stamp},
     db::Registration,
     relay::RateLimiter,
+    retention::BATCH_SIZE,
 };
 
 mod bans;
@@ -246,19 +247,20 @@ pub(crate) async fn record(state: &State, kind: &str, detail: Value) {
     }
 }
 
-pub(crate) async fn prune(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    let cutoff = now() - RETENTION_MS;
+pub(crate) async fn prune(pool: &SqlitePool, at: i64) -> Result<bool, sqlx::Error> {
+    let cutoff = at - RETENTION_MS;
     let mut tx = pool.begin().await?;
-    let last: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(seq) FROM platform_events WHERE at <= ?")
-            .bind(cutoff)
-            .fetch_one(&mut *tx)
-            .await?;
-    if let Some(last) = last {
-        sqlx::query("DELETE FROM platform_events WHERE at <= ?")
-            .bind(cutoff)
-            .execute(&mut *tx)
-            .await?;
+    let deleted: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM platform_events WHERE seq IN (
+            SELECT seq FROM platform_events WHERE at <= ? ORDER BY at, seq LIMIT ?
+        ) RETURNING seq",
+    )
+    .bind(cutoff)
+    .bind(BATCH_SIZE)
+    .fetch_all(&mut *tx)
+    .await?;
+    let more = deleted.len() == BATCH_SIZE as usize;
+    if let Some(last) = deleted.into_iter().max() {
         sqlx::query(
             "INSERT INTO settings (id, tenant_id, value) VALUES ('platform_event_pruned', NULL, ?)
              ON CONFLICT (id) DO UPDATE SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
@@ -267,7 +269,8 @@ pub(crate) async fn prune(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .execute(&mut *tx)
         .await?;
     }
-    tx.commit().await
+    tx.commit().await?;
+    Ok(more)
 }
 
 pub(crate) fn event_value(seq: i64, at: i64, kind: &str, detail: &str) -> Value {

@@ -11,6 +11,8 @@ public_url = "http://example.com:8080"
 # Aggregate payload bytes/s across both directions, streams, and datagrams.
 # Zero disables the limit. Burst capacity is max(rate, 1200) bytes.
 relay_bytes_per_second = 0
+# Optional retention in days for ended sessions, audits, login logs, inactive bans, and stale device IPs.
+# retention_days = 90
 # Directory containing admin/index.html and optionally web/index.html.
 # web_root = "build/web"
 # External JWTs require an exact issuer and audience and a configured JWKS URL.

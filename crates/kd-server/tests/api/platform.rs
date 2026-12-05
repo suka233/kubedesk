@@ -1011,9 +1011,21 @@ async fn platform_retention_keeps_sequence_and_reports_a_gap_after_every_event_i
     value["connects_per_minute_per_ip"] = json!(3);
     set_limits(&server, value.clone()).await;
     let (_, ban) = ban(&server, "device", "persisted-ban", None).await;
+    let mut conn = db(&config).await;
+    // Force more than one batch without the events expiring before restart.
+    sqlx::query(
+        "WITH RECURSIVE ids(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM ids WHERE n < 300)
+         INSERT INTO platform_events (at, type, detail)
+         SELECT (SELECT MAX(at) FROM platform_events), 'test', '{}' FROM ids",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
     let cursor = get(&server, "/events").await["next_after"]
         .as_i64()
         .unwrap();
+    assert!(cursor > 300);
     server.shutdown().await.unwrap();
 
     let mut conn = db(&config).await;
@@ -1029,7 +1041,7 @@ async fn platform_retention_keeps_sequence_and_reports_a_gap_after_every_event_i
     .await
     .unwrap();
     let mut conn = db(&config).await;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM platform_events")
                 .fetch_one(&mut conn)
@@ -1062,6 +1074,116 @@ async fn platform_retention_keeps_sequence_and_reports_a_gap_after_every_event_i
     assert_eq!(values["items"][0]["seq"], cursor + 1);
     assert_eq!(values["oldest"], cursor + 1);
     revoke(&server, &ban["id"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn record_retention_keeps_list_cursors_and_active_statistics_valid() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = enabled(&dir);
+    kd_server::create_admin(&config, "admin".into(), "admin-test-password".into())
+        .await
+        .unwrap();
+    let mut conn = db(&config).await;
+    sqlx::raw_sql(
+        "INSERT INTO devices (id, pubkey, name, platform, created_at, last_seen_at, last_ip)
+            VALUES ('device_01', x'01', 'Device', 1, 1, 1, '192.0.2.1');
+         INSERT INTO sessions (id, controller_device_id, device_id, device_key,
+             controller_connection, device_connection, path, started_at, ended_at, confirmed) VALUES
+            ('active', 'controller', 'device_01', x'01', 1, 2, 'direct', 1, NULL, 1),
+            ('expired', 'controller', 'device_01', x'01', 1, 2, 'direct', 2, 3, 1),
+            ('recent', 'controller', 'device_01', x'01', 1, 2, 'direct', unixepoch() * 1000, unixepoch() * 1000, 1);
+         INSERT INTO audit_events (id, at, type, actor, detail) VALUES
+            ('expired', 1, 'session_end', '{}', '{}'),
+            ('recent', unixepoch() * 1000, 'session_end', '{}', '{}');
+         INSERT INTO platform_events (at, type, detail) VALUES
+            ((unixepoch() - 2 * 86400) * 1000, 'test', '{}');",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let server = kd_server::start(config.clone()).await.unwrap();
+    let router = server.router();
+    let (status, login, _) = call(
+        &router,
+        "POST",
+        "/auth/login",
+        None,
+        Some(json!({"username":"admin","password":"admin-test-password"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{login}");
+    let admin = login["access_token"].as_str().unwrap();
+    let lists = [
+        ("/sessions?order=asc&limit=2", 1),
+        ("/audit?type=session_end&order=asc&limit=1", 0),
+    ];
+    let mut admin_cursors = Vec::new();
+    for (path, index) in lists {
+        let (status, page, _) = call(&router, "GET", path, Some(admin), None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["items"][index]["id"], "expired");
+        admin_cursors.push(page["next_cursor"].as_str().unwrap().to_owned());
+    }
+    let platform_page = get(&server, "/sessions?limit=2").await;
+    assert_eq!(platform_page["items"][1]["id"], "expired");
+    let platform_cursor = platform_page["next_cursor"].as_str().unwrap();
+    server.shutdown().await.unwrap();
+
+    config.retention_days = std::num::NonZeroU32::new(1);
+    let server = kd_server::start(config).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let remaining: i64 = sqlx::query_scalar(
+                "SELECT (SELECT COUNT(*) FROM audit_events WHERE id = 'expired') +
+                        (SELECT COUNT(last_ip) FROM devices)",
+            )
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+            if remaining == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for ((path, _), cursor) in lists.into_iter().zip(admin_cursors) {
+        let (status, page, _) = call(
+            &server.router(),
+            "GET",
+            &format!("{path}&cursor={cursor}"),
+            Some(admin),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["id"], "recent");
+        assert!(page["next_cursor"].is_null());
+    }
+    let page = get(
+        &server,
+        &format!("/sessions?limit=2&cursor={platform_cursor}"),
+    )
+    .await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["id"], "active");
+    assert!(page["next_cursor"].is_null());
+    let (_, stats, _) = call(&server.router(), "GET", "/stats", Some(admin), None).await;
+    assert_eq!(stats["devices_total"], 1);
+    assert_eq!(stats["sessions_active"], 1);
+    let overview = get(&server, "/overview").await;
+    assert_eq!(overview["sessions"]["direct"], 1);
+    let device = get(&server, "/devices/device_01").await;
+    assert!(device["ip"].is_null());
+    assert_eq!(device["recent_sessions"].as_array().unwrap().len(), 2);
+    let events = get(&server, "/events").await;
+    assert_eq!(events["items"][0]["type"], "test");
+    assert_eq!(events["oldest"], 1);
+    assert_eq!(events["gap"], false);
+    conn.close().await.unwrap();
     server.shutdown().await.unwrap();
 }
 

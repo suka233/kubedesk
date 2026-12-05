@@ -43,6 +43,28 @@ fn config(dir: &tempfile::TempDir) -> Config {
         ..Config::default()
     }
 }
+
+#[test]
+fn retention_days_accepts_environment_and_command_line_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    kd_server::load_identity(dir.path()).unwrap();
+    let run = |days: &str, flags: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_kubedesk-server"))
+            .arg("--data-dir")
+            .arg(dir.path())
+            .args(flags)
+            .args(["key", "show"])
+            .env("KD_RETENTION_DAYS", days)
+            .output()
+            .unwrap()
+    };
+    assert!(run("90", &[]).status.success());
+    let invalid = run("0", &[]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("KD_RETENTION_DAYS"));
+    assert!(run("0", &["--retention-days", "30"]).status.success());
+}
+
 struct TestServer {
     server: RunningServer,
     router: Router,
