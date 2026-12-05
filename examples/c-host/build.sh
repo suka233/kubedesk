@@ -4,7 +4,8 @@ cd "$(dirname "$0")/../.."
 target_dir=${CARGO_TARGET_DIR:-target/c-host}
 mkdir -p "$target_dir/debug"
 native_log="$target_dir/debug/c-host-native-libs.log"
-CARGO_TARGET_DIR="$target_dir" cargo rustc -p kd-sdk --lib -- --print=native-static-libs 2>"$native_log" || {
+# Colored output would leave escape codes in the printed linker flags.
+CARGO_TERM_COLOR=never CARGO_TARGET_DIR="$target_dir" cargo rustc -p kd-sdk --lib -- --print=native-static-libs 2>"$native_log" || {
     cat "$native_log" >&2
     exit 1
 }
