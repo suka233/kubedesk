@@ -7,6 +7,9 @@ import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/annotation/annotation_live.dart';
 import 'package:kubedesk_desktop/features/annotation/shared_ink.dart';
 import 'package:kubedesk_desktop/features/collaboration/collaboration_live.dart';
+import 'package:kubedesk_desktop/features/collaboration/collaboration_notices.dart';
+import 'package:kubedesk_desktop/features/collaboration/collaboration_overlay.dart';
+import 'package:kubedesk_desktop/features/collaboration/collaboration_panel.dart';
 import 'package:kubedesk_desktop/features/collaboration/participant_style.dart';
 import 'package:kubedesk_desktop/features/session/session_view_state.dart';
 import 'package:kubedesk_desktop/windowing/workspace.dart';
@@ -26,6 +29,18 @@ void registerCollaborationScenes() {
       posterAt: Duration(milliseconds: 13000),
     ),
     (run) async => _collaboration(run),
+  );
+  mediaScene(
+    'collaboration-camera',
+    const MediaSpec(
+      size: kLaptopWindow,
+      pixelRatio: 8 / 7,
+      fps: 30,
+      duration: Duration(milliseconds: 7500),
+      posterAt: Duration(milliseconds: 1450),
+      fixedPointerSize: true,
+    ),
+    _collaborationCamera,
   );
 }
 
@@ -82,11 +97,15 @@ List<AnnotationPoint> _ellipse(double cx, double cy, double rx, double ry, {int 
     ),
 ];
 
-Future<void> _collaboration(MediaRecorder run) async {
-  final client = await run.startClient(DevicePlatform.macos);
-  final chinese = run.locale.languageCode == 'zh';
-  final home = await desktopShell(client, kLaptopWindow);
-  await mountDesktop(run, home);
+Future<MockRemoteSession> _openCollaboration(
+  MediaRecorder run, {
+  bool stage = false,
+  int rasterScale = 1,
+}) async {
+  final client = await run.startClient(DevicePlatform.macos, rasterScale: rasterScale);
+  final size = stage ? _CollaborationStage.windowSize : kLaptopWindow;
+  final home = await desktopShell(client, size);
+  await mountDesktop(run, stage ? _CollaborationStage(child: home) : home);
 
   // The session is already open when the recording starts.
   final peer = client.currentRecentConnections.firstWhere(
@@ -104,7 +123,12 @@ Future<void> _collaboration(MediaRecorder run) async {
   Workspace.instance.openSession(session);
   await run.tester.pump();
   await run.tester.pump(const Duration(milliseconds: 400));
+  return session;
+}
 
+Future<void> _collaboration(MediaRecorder run) async {
+  final chinese = run.locale.languageCode == 'zh';
+  final session = await _openCollaboration(run);
   final room = session.mockCollaboration;
   final ink = session.mockSharedAnnotations;
   final me = room.state.selfId!;
@@ -209,4 +233,115 @@ Future<void> _collaboration(MediaRecorder run) async {
   }
   mine.endStroke();
   await until(14.0);
+}
+
+Future<void> _collaborationCamera(MediaRecorder run) async {
+  final session = await _openCollaboration(run, stage: true, rasterScale: 2);
+  final room = session.mockCollaboration;
+  final ink = session.mockSharedAnnotations;
+  room.simulateHolder(room.state.selfId!);
+  int? guest;
+  run.beforeFrame = () {
+    session.debugRenderFrame();
+    if (guest case final id?) {
+      room.simulatePointer(id, _pointerAt(run.elapsed.inMicroseconds / 1000000 - 0.65));
+    }
+  };
+
+  await run.place(remotePoint(run.tester, const Offset(960, 540)));
+  await run.wait(const Duration(milliseconds: 550));
+  final person = guest = room.simulateJoin(
+    run.locale.languageCode == 'zh' ? MockDemo.leo.zh : MockDemo.leo.en,
+    platform: CollaborationPlatform.web,
+  );
+  final notice = find.byType(CollaborationToasts);
+  final avatars = find.byType(CollaborationButton);
+  run.camera.focusRect(
+    () => run.tester.getRect(notice).expandToInclude(run.tester.getRect(avatars)),
+    zoom: 2.45,
+    duration: const Duration(milliseconds: 850),
+    dim: 0.32,
+    vignette: 0.11,
+    blur: 2,
+  );
+  await run.wait(const Duration(milliseconds: 1500));
+  expect(room.state.participants.length, 3);
+
+  final pointer = find.byKey(ValueKey('collab-pointer-$person'));
+  final flag = find.descendant(of: pointer, matching: find.byType(NameFlag));
+  run.camera.focusRect(
+    () {
+      if (pointer.evaluate().isEmpty) return null;
+      final arrow = run.tester.getTopLeft(pointer) & const Size(15, 22);
+      return flag.evaluate().isEmpty ? arrow : arrow.expandToInclude(run.tester.getRect(flag));
+    },
+    zoom: 2.45,
+    duration: const Duration(milliseconds: 550),
+    dim: 0.22,
+    vignette: 0.08,
+    blur: 1.5,
+  );
+  const screen = Size(1920, 1080);
+  final desktop = DemoLayout(screen, DevicePlatform.windows, 0);
+  await run.wait(const Duration(milliseconds: 1050));
+  await run.clickAtPoint(
+    remotePoint(run.tester, desktop.fileTile(1).center),
+    travel: const Duration(milliseconds: 650),
+  );
+  await run.wait(const Duration(milliseconds: 750));
+  run.camera.reset(duration: const Duration(milliseconds: 900));
+
+  final style = AnnotationStyle(
+    tool: AnnotationTool.pen,
+    rgba: participantInkRgba(room.state.byId(person)!.colorIndex),
+    widthPx: 7,
+  );
+  final circle = _ellipse(0.35, 0.425, 0.19, 0.15);
+  final stroke = ink.simulateStart(person, displayId: 1, style: style, point: circle.first);
+  var drawn = 1;
+  await run.animate(const Duration(milliseconds: 1150), (progress) {
+    final to = (circle.length * progress).ceil().clamp(1, circle.length);
+    if (to > drawn) {
+      ink.simulatePoints(person, stroke, circle.sublist(drawn, to));
+      drawn = to;
+    }
+  });
+  ink.simulateEnd(person, stroke);
+}
+
+class _CollaborationStage extends StatelessWidget {
+  const _CollaborationStage({required this.child});
+
+  static const _margin = EdgeInsets.symmetric(horizontal: 32, vertical: 28);
+  static final windowSize = _margin.deflateSize(kLaptopWindow);
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: Theme.of(context).brightness == Brightness.dark
+            ? const [Color(0xFF243250), Color(0xFF131829)]
+            : const [Color(0xFFDBE5FA), Color(0xFFBDC9EC)],
+      ),
+    ),
+    child: Padding(
+      padding: _margin,
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          borderRadius: BorderRadius.all(Radius.circular(12)),
+          boxShadow: [BoxShadow(color: Color(0x55101828), blurRadius: 32, offset: Offset(0, 12))],
+        ),
+        child: ClipRRect(
+          borderRadius: const BorderRadius.all(Radius.circular(12)),
+          child: MediaQuery(
+            data: MediaQuery.of(context).copyWith(size: windowSize),
+            child: child,
+          ),
+        ),
+      ),
+    ),
+  );
 }

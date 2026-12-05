@@ -101,6 +101,8 @@ class MockOptions {
 
   /// Uses the shared fictional devices and accounts. The capture clock is
   /// supplied by the caller, or stays at the demo epoch if omitted.
+  /// [rasterScale] increases frame image resolution in each axis while remote
+  /// display sizes and input coordinates stay in their original pixels.
   MockOptions.demo({
     bool chinese = false,
     bool dark = false,
@@ -112,12 +114,18 @@ class MockOptions {
     bool remoteVirtualDisplays = false,
     bool multiDisplay = true,
     bool matchWindowMultiDisplay = true,
+    int rasterScale = 1,
   }) : this(
          holdTransfers: holdTransfers,
          remoteVirtualDisplays: remoteVirtualDisplays,
          multiDisplay: multiDisplay,
          matchWindowMultiDisplay: matchWindowMultiDisplay,
-         demoData: MockDemo(chinese: chinese, elapsed: elapsed, fontFamily: fontFamily),
+         demoData: MockDemo(
+           chinese: chinese,
+           elapsed: elapsed,
+           fontFamily: fontFamily,
+           rasterScale: rasterScale,
+         ),
          initialSettings: AppSettings(
            serverAddress: 'https://${MockDemo.serverHost}',
            language: chinese ? LanguageSetting.zh : LanguageSetting.en,

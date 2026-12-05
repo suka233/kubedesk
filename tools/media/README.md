@@ -35,6 +35,7 @@ python3 tools/media/build.py --only web-connect
 | `scam-warning` | `scam-warning` | 4:3 video: the first-contact warning, countdown, and Allow |
 | `remote-desktop` | `remote-desktop` | 16:10 video: tiled displays, tabs, clipboard, file transfer |
 | `collaboration` | `collaboration` | 16:10 video: a second person joins, pointers, control hand-over, shared annotation |
+| `collaboration-camera` | — | 16:10 sample at 30 fps with a stage, a join close-up, a tracked pointer, and shared annotation |
 | `macos-virtual-display` | `macos-virtual-display` | 16:10 video: a virtual display and window matching |
 | `mobile-touch` | `mobile-touch` | 4:3 video: touchpad and direct touch on a phone, workspace |
 | `admin-console` | `admin-console` | PNG: the device list in a browser frame |
@@ -91,6 +92,38 @@ flutter test --dart-define=KD_PRODUCT_NAME=KubeDesk test/media/scenes_test.dart
 
 The scene directory contains `frame-000000.png` onward and `frames.json` with `fps`, the frame count in `frames`, and the zero-based `poster` index. Frame zero is at simulated time zero. Match the Flutter SDK, font file, and scene parameters to reproduce frame bytes.
 
+## Move the camera
+
+Use `run.camera.focus(finder)` to center on a widget or `run.camera.focusRect(rectGetter)` to frame an area. The getter runs after layout on each captured frame and returns a rectangle in logical pixels relative to the recording's top-left corner. Return `null` while a target is missing to hold its last position. A new target starts the move when it first appears.
+
+Both focus calls accept `zoom` (default 2, minimum 1), `duration` (default 700 ms), `dim` and `vignette` (opacities from 0 to 1), and `blur` (Gaussian sigma in logical output pixels). The dim and blur feather around the target. All three effects default to zero and fade with the move. Call `run.camera.reset(duration: …)` to return to the full frame.
+
+Camera commands return immediately. Pointer actions and waits advance the same clock as the camera, and a zero duration cuts immediately. The camera uses easeInOutCubic and logarithmic zoom, stays within the recording, and renders at the original output size.
+
+```dart
+run.camera.focus(
+  find.byType(CollaborationToasts),
+  zoom: 2.4,
+  dim: 0.3,
+  duration: const Duration(milliseconds: 850),
+);
+await run.moveToPoint(const Offset(560, 330));
+final flag = find.descendant(
+  of: find.byKey(ValueKey('collab-pointer-$guestId')),
+  matching: find.byType(NameFlag),
+);
+run.camera.focusRect(
+  () => flag.evaluate().isEmpty ? null : run.tester.getRect(flag),
+  zoom: 2.4,
+);
+await run.wait(const Duration(seconds: 2));
+run.camera.reset();
+```
+
+Pass `rasterScale: 2` or `3` to `run.startClient` or `MockOptions.demo` for sharper mock desktop and workspace bitmaps in a close-up. The option defaults to 1 and preserves remote display dimensions and pointer coordinates. The recorder's arrow, touch marks, and click ripple normally scale with the crop. Set `fixedPointerSize: true` in `MediaSpec` to draw these after cropping at their original size. App-rendered cursors and participant names follow the crop.
+
+Record camera scenes with `MediaSpec(fps: 30, ...)`. Their raw `frames.json` includes a `camera` list from the first command onward. Each entry records the frame index, center `[x, y]`, zoom, effect strengths, and the target `[x, y, width, height]` while focused. See [the collaboration sample](../../apps/desktop/test/media/collaboration_scenes.dart) and build it with `python3 tools/media/build.py --only collaboration-camera --locale zh`.
+
 ## Declare and export a scene
 
 Add one file to `tools/media/scenes/` named `<scene>.json`. The filename stem is the value for `--only` and the default Flutter scene name. Here is a Flutter scene declaration.
@@ -116,6 +149,7 @@ Add one file to `tools/media/scenes/` named `<scene>.json`. The filename stem is
 - Use `source` to reuse a named recording in the same Flutter app, and `template` for a frame template path relative to the repository root. Use `still` to name a PNG other than `poster.png`.
 - For an independent recorder, replace `app` with `command`, an array such as `["python3", "tools/media/capture/record.py"]`. It runs from the repository root for each selected language and theme after the selected Flutter and browser captures. It receives `KD_MEDIA_DIR`, `KD_MEDIA_SCENE`, `KD_MEDIA_LOCALE`, `KD_MEDIA_THEME`, and `KD_MEDIA_FONT`. Write the PNG sequence and `frames.json` under `$KD_MEDIA_DIR/$KD_MEDIA_SCENE`. For a still image, write one frame and set its poster index to zero. Composition scripts can read this run's captures from `KD_MEDIA_ASSETS`, using the same paths as in `target/media/`. When running only the composition scene, build its inputs first and read them from `target/media/`.
 - Set `website.source_only` to `true` for a component of a larger asset. It keeps its native resolution and is available under `target/media/` for composition. The framed desktop sample, phone home, and web client connection page supply components for `platforms`. For an example of a browser declaration, see [admin.json](scenes/admin.json).
+- Set `gif` to override a scene's `min_fps`, `max_width`, or `max_bytes`. Defaults are 1 fps, 960 pixels, and 3,000,000 bytes. Set the minimum to the recording's fps to keep every frame and let the encoder reduce width to meet the byte limit. The camera sample keeps 30 fps and targets 2,500,000 bytes.
 
 Build the desired scenes, then give export both repository roots.
 

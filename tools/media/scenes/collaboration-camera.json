@@ -1,0 +1,14 @@
+{
+  "app": "desktop",
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["mp4", "png", "gif"],
+  "gif": {"min_fps": 30, "max_width": 296, "max_bytes": 2500000},
+  "website": {
+    "slot": "collaboration-camera",
+    "ratio": "16:10",
+    "width": 1280,
+    "height": 800,
+    "fit": "crop",
+    "source_only": true
+  }
+}

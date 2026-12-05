@@ -18,6 +18,21 @@ FRAME_PATTERN = "frame-%06d.png"
 FORMATS = ("gif", "mp4", "webm", "png")
 
 
+@dataclass(frozen=True)
+class GifSettings:
+    """Scene limits for frame-rate and size adjustments."""
+
+    min_fps: int = 1
+    max_width: int = GIF_MAX_WIDTH
+    max_bytes: int = GIF_LIMIT
+
+    def __post_init__(self):
+        if any(type(value) is not int or value < 1 for value in (
+            self.min_fps, self.max_width, self.max_bytes,
+        )):
+            raise ValueError("GIF min_fps, max_width and max_bytes must be positive integers.")
+
+
 @contextmanager
 def new_output(destination):
     """Publish a new output directory once all its files are ready."""
@@ -160,26 +175,32 @@ def gif_args(frames, output, fps, width, height, canvas=None):
     return [*frames.input_args(), "-filter_complex", filters, "-an", "-loop", "0", str(output)]
 
 
-def gif_variants(fps, width, height, *, exact_ratio=False):
+def gif_variants(fps, width, height, *, exact_ratio=False, max_width=GIF_MAX_WIDTH, min_fps=1):
+    if min_fps > fps:
+        raise ValueError(f"GIF minimum of {min_fps} fps exceeds the recording's {fps} fps.")
     divisor = math.gcd(width, height)
     step_width, step_height = (width // divisor, height // divisor) if exact_ratio else (1, 1)
     columns, rows = width // step_width, height // step_height
-    capped = min(columns, GIF_MAX_WIDTH // step_width)
+    capped = min(columns, max_width // step_width)
     if capped == 0:
         raise ValueError("The GIF ratio cannot fit within the width limit.")
     columns, rows = capped, max(1, rows * capped // columns)
     yield fps, columns * step_width, rows * step_height
-    while fps > 1:
-        fps = max(1, fps * 2 // 3)
+    while fps > min_fps:
+        fps = max(min_fps, fps * 2 // 3)
         yield fps, columns * step_width, rows * step_height
     while columns > 1 or rows > 1:
         columns, rows = max(1, columns * 3 // 4), max(1, rows * 3 // 4)
         yield fps, columns * step_width, rows * step_height
 
 
-def encode_gif(frames, output, limit=GIF_LIMIT, canvas=None):
+def encode_gif(frames, output, limit=GIF_LIMIT, canvas=None, *, max_width=GIF_MAX_WIDTH, min_fps=1):
     width, height = (canvas.width, canvas.height) if canvas else probe(frames.frame(0))[:2]
-    for fps, gif_width, gif_height in gif_variants(frames.fps, width, height, exact_ratio=canvas is not None):
+    variants = gif_variants(
+        frames.fps, width, height, exact_ratio=canvas is not None,
+        max_width=max_width, min_fps=min_fps,
+    )
+    for fps, gif_width, gif_height in variants:
         ffmpeg(*gif_args(frames, output, fps, gif_width, gif_height, canvas))
         if output.stat().st_size <= limit:
             if (fps, gif_width, gif_height) == (frames.fps, width, height):
@@ -203,7 +224,10 @@ def encode_still(source, output, canvas=None):
         shutil.copyfile(source, output)
 
 
-def encode_media(frames, directory, root, name, formats=FORMATS, *, still="poster.png", canvas=None):
+def encode_media(
+    frames, directory, root, name, formats=FORMATS, *, still="poster.png", canvas=None,
+    gif=GifSettings(),
+):
     directory.mkdir(parents=True, exist_ok=True)
     for extension in formats:
         output = directory / (still if extension == "png" else f"{name}.{extension}")
@@ -211,7 +235,10 @@ def encode_media(frames, directory, root, name, formats=FORMATS, *, still="poste
         if extension == "png":
             encode_still(frames.frame(frames.poster), output, canvas)
         elif extension == "gif":
-            adjustment = encode_gif(frames, output, canvas=canvas)
+            adjustment = encode_gif(
+                frames, output, limit=gif.max_bytes, canvas=canvas,
+                max_width=gif.max_width, min_fps=gif.min_fps,
+            )
         else:
             ffmpeg(*video_args(frames, output, canvas))
         entry = file_entry(output, root)

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 
+import 'camera_math.dart';
+
+part 'recorder_camera.dart';
+
 /// Recording dimensions and timing, in logical pixels and simulated time.
 class MediaSpec {
   const MediaSpec({
@@ -19,6 +24,7 @@ class MediaSpec {
     required this.duration,
     this.posterAt = Duration.zero,
     this.touch = false,
+    this.fixedPointerSize = false,
   });
 
   final Size size;
@@ -27,6 +33,9 @@ class MediaSpec {
   final Duration duration;
   final Duration posterAt;
   final bool touch;
+
+  /// Draws the recorder's pointer, touch marks and click ripple at scene scale.
+  final bool fixedPointerSize;
 
   int frameAt(Duration time) =>
       (time.inMicroseconds * fps + Duration.microsecondsPerSecond - 1) ~/
@@ -91,6 +100,7 @@ class MediaRecorder {
     arrow: true,
   ));
 
+  MediaCamera? _camera;
   MockKubeDeskClient? _client;
   TestGesture? _mouse;
   Offset? _position;
@@ -103,6 +113,9 @@ class MediaRecorder {
 
   /// Simulated time at the current frame.
   Duration get elapsed => _elapsed;
+
+  /// Controls the crop of the recording without moving the widgets.
+  MediaCamera get camera => _camera ??= MediaCamera._(this);
 
   /// Called before a frame is painted to refresh content driven by this clock.
   VoidCallback? beforeFrame;
@@ -137,18 +150,27 @@ class MediaRecorder {
   }
 
   /// Options of a demo client of this recording's language and clock.
-  MockOptions demoOptions(DevicePlatform platform, {Duration? stepDelay}) => MockOptions.demo(
+  MockOptions demoOptions(
+    DevicePlatform platform, {
+    Duration? stepDelay,
+    int rasterScale = 1,
+  }) => MockOptions.demo(
     platform: platform,
     chinese: locale.languageCode == 'zh',
     dark: dark,
     elapsed: () => elapsed,
     fontFamily: _fontFamily,
     stepDelay: stepDelay ?? const Duration(milliseconds: 160),
+    rasterScale: rasterScale,
   );
 
   /// Seeds and starts the public demo client before the recording begins.
-  Future<MockKubeDeskClient> startClient(DevicePlatform platform, {Duration? stepDelay}) async {
-    final options = demoOptions(platform, stepDelay: stepDelay);
+  Future<MockKubeDeskClient> startClient(
+    DevicePlatform platform, {
+    Duration? stepDelay,
+    int rasterScale = 1,
+  }) async {
+    final options = demoOptions(platform, stepDelay: stepDelay, rasterScale: rasterScale);
     final client = _client = MockKubeDeskClient(options: options);
     KubeDeskClient.instance = client;
     final starting = client.start(dataDir: '.');
@@ -206,9 +228,10 @@ class MediaRecorder {
                   home: Material(type: MaterialType.transparency, child: overlay),
                 ),
               ),
-            IgnorePointer(
-              child: CustomPaint(painter: _PointerPainter(_overlay, touch: spec.touch)),
-            ),
+            if (!spec.fixedPointerSize)
+              IgnorePointer(
+                child: CustomPaint(painter: _PointerPainter(_overlay, touch: spec.touch)),
+              ),
           ],
         ),
       ),
@@ -474,9 +497,12 @@ class MediaRecorder {
     );
     await tester.pump();
     final boundary = _boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final cameraFrame = _camera?._captureFrame();
     final path = '${_output.path}/frame-${_frame.toString().padLeft(6, '0')}.png';
     await tester.runAsync(() async {
-      final image = await boundary.toImage(pixelRatio: spec.pixelRatio);
+      final image = cameraFrame == null && !spec.fixedPointerSize
+          ? await boundary.toImage(pixelRatio: spec.pixelRatio)
+          : await _captureWithCamera(boundary, cameraFrame);
       try {
         final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
         await File(
@@ -490,8 +516,14 @@ class MediaRecorder {
 
   Future<void> _finish() async {
     await wait(spec.duration - _scriptTime);
+    final keyframes = _camera?._keyframes;
     File('${_output.path}/frames.json').writeAsStringSync(
-      jsonEncode({'fps': spec.fps, 'frames': _frame, 'poster': spec.frameAt(spec.posterAt)}),
+      jsonEncode({
+        'fps': spec.fps,
+        'frames': _frame,
+        'poster': spec.frameAt(spec.posterAt),
+        if (keyframes != null && keyframes.isNotEmpty) 'camera': keyframes,
+      }),
     );
   }
 
@@ -520,8 +552,10 @@ class _PointerPainter extends CustomPainter {
   final bool touch;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final (:position, :click, :wave, :fingers, :arrow) = frame.value;
+  void paint(Canvas canvas, Size size) => draw(canvas, frame.value, touch: touch);
+
+  static void draw(Canvas canvas, _PointerFrame frame, {required bool touch}) {
+    final (:position, :click, :wave, :fingers, :arrow) = frame;
     if (click != null && wave < 1) {
       canvas.drawCircle(
         click,

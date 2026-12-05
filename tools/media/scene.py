@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from encode import FORMATS, Canvas
+from encode import FORMATS, Canvas, GifSettings
 
 
 LOCALES = ("zh", "en")
@@ -33,6 +33,7 @@ class Scene:
     template: Path | None
     command: tuple[str, ...]
     captures: tuple[str, ...]
+    gif: GifSettings
 
     @property
     def canvas(self):
@@ -92,6 +93,9 @@ def read_scene(path, root):
         raise ValueError("List distinct language and theme pairs in variants.")
     if not formats or len(set(formats)) != len(formats) or any(fmt not in FORMATS for fmt in formats):
         raise ValueError("List distinct supported output formats.")
+    gif = GifSettings(**data.get("gif", {}))
+    if "gif" in data and "gif" not in formats:
+        raise ValueError("GIF settings require gif in formats.")
     if not re.fullmatch(r"[a-z0-9-]+\.png", still):
         raise ValueError("The still filename must be a PNG basename.")
     if captures and (
@@ -106,7 +110,7 @@ def read_scene(path, root):
         raise ValueError("A source-only scene supplies frames for another scene's export.")
     if not website.source_only and not {"mp4", "webm", "png"}.intersection(formats):
         raise ValueError("Website exports require an MP4, WebM, or PNG.")
-    return Scene(name, variants, formats, website, readme, still, app, source, template, tuple(command), captures)
+    return Scene(name, variants, formats, website, readme, still, app, source, template, tuple(command), captures, gif)
 
 
 def discover_scenes(directory, root):

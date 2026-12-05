@@ -20,6 +20,59 @@ MockRemoteSession newSession({
 );
 
 void main() {
+  test('demo raster scale applies to desktop tiles without changing display sizes', () async {
+    for (final scale in [1, 2]) {
+      final session = newSession(options: MockOptions.demo(rasterScale: scale));
+      addTearDown(session.close);
+      final displays = session.currentDisplays;
+      final desktop = session.latestFrame!;
+      expect(desktop.width, displays.first.width * scale);
+      expect(desktop.height, displays.first.height * scale);
+
+      await session.subscribeDisplays(displays.map((display) => display.id).toList());
+      expect(displays.length, greaterThan(1));
+      for (final display in displays) {
+        final tile = session.latestFrameForDisplay(display.id)!;
+        expect(tile.width, display.width * scale);
+        expect(tile.height, display.height * scale);
+      }
+      expect(session.currentDisplays, displays);
+    }
+  });
+
+  test('a supersampled phone demo preserves the workspace and screenshot sizes', () async {
+    final session = newSession(
+      options: MockOptions.demo(platform: DevicePlatform.android, rasterScale: 2),
+    );
+    addTearDown(session.close);
+    final display = session.currentDisplays.first;
+    expect(session.latestFrame!.width, display.width * 2);
+    expect(session.latestFrame!.height, display.height * 2);
+
+    final workspace = session.workspace!;
+    await workspace.reportScreen(
+      const WorkspaceScreen(
+        width: 660,
+        height: 1430,
+        scale: 2,
+        orientation: WorkspaceOrientation.portrait,
+      ),
+    );
+    expect((await workspace.selectWindow(10)).succeeded, isTrue);
+    final target = workspace.currentTarget!;
+    session.debugRenderFrame();
+    expect(session.latestFrame!.width, target.width * 2);
+    expect(session.latestFrame!.height, target.height * 2);
+
+    final still = await workspace.screenshot();
+    final codec = await ui.instantiateImageCodec(still.png!);
+    addTearDown(codec.dispose);
+    final image = (await codec.getNextFrame()).image;
+    addTearDown(image.dispose);
+    expect((image.width, image.height), (target.width, target.height));
+    expect(workspace.currentTarget, target);
+  });
+
   group('state', () {
     test('reports the platform supplied for the mock peer', () async {
       final RemoteSession s = newSession(peerPlatform: DevicePlatform.macos);

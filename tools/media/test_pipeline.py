@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from build import record_frames
+from build import record_frames, render_scene
 from compose import Screen, frame_filters, open_template
 from encode import (
-    GIF_LIMIT, Canvas, Frames, encode_gif, ffmpeg, file_entry, gif_args, gif_variants,
+    GIF_LIMIT, Canvas, Frames, GifSettings, encode_gif, ffmpeg, file_entry, gif_args, gif_variants,
     new_output, video_args, write_manifest,
 )
 from export import export_media, export_plan
@@ -73,6 +73,31 @@ class EncodingTest(unittest.TestCase):
         self.assertEqual(result["to"], {"fps": 1, "width": 480, "height": 360})
         self.assertEqual(result["limit_bytes"], 100)
         self.assertLessEqual(output.stat().st_size, 100)
+
+    @patch("encode.ffmpeg")
+    def test_gif_resizes_at_the_scene_fps_floor(self, command):
+        output = self.directory / "demo.gif"
+        frames = Frames(self.directory, fps=30, count=225)
+
+        def simulated_encode(*args):
+            graph = args[args.index("-filter_complex") + 1]
+            self.assertIn("fps=30:", graph)
+            output.write_bytes(b"X" * (80 if "scale=480:300" in graph else 101))
+
+        command.side_effect = simulated_encode
+        adjustment = encode_gif(
+            frames, output, limit=100, canvas=Canvas(1280, 800, "crop", None),
+            max_width=640, min_fps=30,
+        )
+        self.assertEqual(command.call_count, 2)
+        first = command.call_args_list[0].args
+        self.assertIn("scale=640:400", first[first.index("-filter_complex") + 1])
+        self.assertEqual(adjustment["to"], {"fps": 30, "width": 480, "height": 300})
+        self.assertLessEqual(output.stat().st_size, 100)
+
+    def test_gif_cannot_set_a_floor_above_the_recording_rate(self):
+        with self.assertRaisesRegex(ValueError, "exceeds the recording"):
+            list(gif_variants(15, 640, 480, min_fps=30))
 
     @patch("encode.probe", return_value=(1, 1, None))
     @patch("encode.ffmpeg")
@@ -201,6 +226,20 @@ class SceneTest(unittest.TestCase):
     def test_reports_the_declaration_with_invalid_dimensions(self):
         self.declare("bad", website={"slot": "hero", "ratio": "16:9", "width": 1920, "height": 960, "fit": "crop"})
         with self.assertRaisesRegex(ValueError, r"bad\.json: .*matching the declared ratio"):
+            discover_scenes(self.scenes, self.root)
+
+    @patch("build.encode_media", return_value=())
+    @patch("build.record_frames")
+    def test_scene_gif_settings_reach_the_encoder(self, record, encode):
+        self.declare("demo", gif={"min_fps": 30, "max_width": 320, "max_bytes": 2_500_000})
+        scene = discover_scenes(self.scenes, self.root)["demo"]
+        list(render_scene(scene, [("zh", "light")], self.root / "font.ttf", self.root, self.source))
+        self.assertEqual(encode.call_args.kwargs["gif"], GifSettings(30, 320, 2_500_000))
+        self.assertEqual(encode.call_args.args[0], record.return_value)
+
+    def test_reports_invalid_gif_settings(self):
+        self.declare("bad", gif={"min_fps": False})
+        with self.assertRaisesRegex(ValueError, r"bad.json: .*positive integers"):
             discover_scenes(self.scenes, self.root)
 
     @patch("export.probe")

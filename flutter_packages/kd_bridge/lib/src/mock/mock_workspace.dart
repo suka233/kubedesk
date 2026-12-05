@@ -362,19 +362,21 @@ class MockWorkspace implements SessionWorkspace, WorkspaceZoom {
     }
   }
 
-  /// Draws the picture of a target: the demonstration window, or the plain
-  /// placeholder.
-  ui.Image renderTarget(WorkspaceTarget target) {
+  /// Draws the target at [rasterScale] bitmap pixels per remote pixel for a
+  /// demonstration window, or draws the plain placeholder.
+  ui.Image renderTarget(WorkspaceTarget target, {int rasterScale = 1}) {
     final paint = paintDemoWindow;
     if (paint == null) return render(target);
     final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    if (rasterScale != 1) canvas.scale(rasterScale.toDouble());
     paint(
-      ui.Canvas(recorder),
+      canvas,
       ui.Size(target.width.toDouble(), target.height.toDouble()),
       target.window.appId,
     );
     final picture = recorder.endRecording();
-    final image = picture.toImageSync(target.width, target.height);
+    final image = picture.toImageSync(target.width * rasterScale, target.height * rasterScale);
     picture.dispose();
     return image;
   }

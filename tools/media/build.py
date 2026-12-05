@@ -92,6 +92,7 @@ def render_scene(scene, variants, font, staging, assets):
             frames = frame_clip(frames, scene.template, staging / "composites" / scene.name / variant)
         yield from encode_media(
             frames, directory, assets, scene.name, scene.formats, still=scene.still, canvas=scene.canvas,
+            gif=scene.gif,
         )
 
 

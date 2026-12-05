@@ -1150,7 +1150,9 @@ class MockRemoteSession
     if (_closed || !_windowsDesktopReady) return;
     final target = _workspace?.currentTarget;
     if (_subscribed.isEmpty && target == null) return;
-    final image = target == null ? _renderDesktop() : _workspace!.renderTarget(target);
+    final image = target == null
+        ? _renderDesktop()
+        : _workspace!.renderTarget(target, rasterScale: _rasterScale);
     _previous?.dispose();
     _previous = _latest;
     _latest = image;
@@ -1159,6 +1161,8 @@ class MockRemoteSession
   }
 
   ui.Image _renderDesktop() => _renderScene(_display, _scene, _activeIndex);
+
+  int get _rasterScale => options.demoData?.rasterScale ?? 1;
 
   void _paintDemoWindow(ui.Canvas canvas, ui.Size size, int appId) {
     _scene
@@ -1185,9 +1189,12 @@ class MockRemoteSession
       ..now = options.now()
       ..t = _elapsed.inMilliseconds / 1000.0;
     final recorder = ui.PictureRecorder();
-    _painter.paint(ui.Canvas(recorder), scene);
+    final canvas = ui.Canvas(recorder);
+    final scale = _rasterScale;
+    if (scale != 1) canvas.scale(scale.toDouble());
+    _painter.paint(canvas, scene);
     final picture = recorder.endRecording();
-    final image = picture.toImageSync(display.width, display.height);
+    final image = picture.toImageSync(display.width * scale, display.height * scale);
     picture.dispose();
     return image;
   }

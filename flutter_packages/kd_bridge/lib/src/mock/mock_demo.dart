@@ -13,11 +13,15 @@ typedef MockDemoPerson = ({String username, String en, String zh});
 
 /// Shared fictional data for the apps and the admin media generator.
 class MockDemo {
-  const MockDemo({required this.chinese, this.elapsed, this.fontFamily});
+  const MockDemo({required this.chinese, this.elapsed, this.fontFamily, this.rasterScale = 1})
+    : assert(rasterScale >= 1);
 
   final bool chinese;
   final Duration Function()? elapsed;
   final String? fontFamily;
+
+  /// Number of bitmap pixels drawn per remote pixel along each axis.
+  final int rasterScale;
 
   static const serverHost = 'server.desk.usekube.com';
   static const oneTimePassword = 'm3k8p7';
