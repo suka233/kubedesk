@@ -117,4 +117,4 @@ jobs:
             "KD_DAV1D_LIB_DIR=$lib"
             'KD_DAV1D_STATIC=1'
           ) >> $env:GITHUB_ENV
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast

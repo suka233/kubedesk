@@ -2910,15 +2910,11 @@ mod tests {
         let now = SystemTime::UNIX_EPOCH + day * 2;
         assert!(!fixed_password_is_recent(None, now));
         assert!(fixed_password_is_recent(Some(now), now));
-        assert!(fixed_password_is_recent(
-            Some(now - day + Duration::from_nanos(1)),
-            now
-        ));
+        // Windows keeps SystemTime in 100 ns steps, so use a step every platform keeps.
+        let step = Duration::from_millis(1);
+        assert!(fixed_password_is_recent(Some(now - day + step), now));
         assert!(!fixed_password_is_recent(Some(now - day), now));
-        assert!(!fixed_password_is_recent(
-            Some(now - day - Duration::from_nanos(1)),
-            now
-        ));
+        assert!(!fixed_password_is_recent(Some(now - day - step), now));
         assert!(fixed_password_is_recent(
             Some(now + Duration::from_secs(1)),
             now
