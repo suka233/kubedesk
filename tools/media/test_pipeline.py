@@ -7,11 +7,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from build import record_frames, render_scene
+from build import build, record_frames, render_scene
 from compose import Screen, frame_filters, open_template
 from encode import (
-    GIF_LIMIT, Canvas, Frames, GifSettings, encode_gif, ffmpeg, file_entry, gif_args, gif_variants,
-    new_output, video_args, write_manifest,
+    DEFAULT_FORMATS, GIF_LIMIT, WEBP_LIMIT, Canvas, Frames, GifSettings, WebpSettings, encode_gif,
+    encode_media, encode_webp, ffmpeg, file_entry, gif_args, gif_variants, new_output, video_args,
+    webp_frame_args, webp_variants, write_manifest,
 )
 from export import export_media, export_plan
 from scene import discover_scenes
@@ -108,6 +109,47 @@ class EncodingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot meet"):
             encode_gif(Frames(self.directory, fps=1, count=1), output, limit=1)
         self.assertFalse(output.exists())
+
+    def test_webp_lowers_quality_then_rate_then_width(self):
+        variants = list(webp_variants(60, 1280, 800, 62, exact_ratio=True))
+        self.assertEqual(variants[:6], [
+            (30, 960, 600, 62), (30, 960, 600, 52), (30, 960, 600, 45),
+            (20, 960, 600, 45), (15, 960, 600, 45), (15, 720, 450, 45),
+        ])
+        self.assertEqual(variants[-1], (15, 8, 5, 45))
+
+    def test_webp_spreads_frame_delays_across_the_original_duration(self):
+        frames = Frames(self.directory, fps=30, count=225)
+        args = list(webp_frame_args(frames, 30))
+        delays = list(map(int, args[1::3]))
+        self.assertEqual(delays, [33, 34, 33] * 75)
+        self.assertEqual(args[2::3], [frames.frame(i).name for i in range(225)])
+        args = list(webp_frame_args(frames, 15))
+        self.assertEqual((len(args[1::3]), sum(map(int, args[1::3]))), (113, 7500))
+
+    @patch("encode.WEBP_LIMIT", 1)
+    @patch("encode.probe", return_value=(1, 1, None))
+    @patch("encode.subprocess.run")
+    def test_webp_does_not_return_an_oversized_file(self, command, _probe):
+        output = self.directory / "demo.webp"
+        command.side_effect = lambda *args, **kwargs: output.write_bytes(b"large")
+        with self.assertRaisesRegex(ValueError, "cannot meet"):
+            encode_webp(Frames(self.directory, fps=1, count=1), output, WebpSettings(45))
+        self.assertFalse(output.exists())
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe", "img2webp", "webpmux")),
+        "FFmpeg and libwebp tools are needed to encode the animation",
+    )
+    def test_webp_encodes_lossy_png_sequence_and_measures_the_result(self):
+        frames = Frames(self.directory, fps=30, count=3)
+        for index, color in enumerate(("red", "green", "blue")):
+            ffmpeg("-f", "lavfi", "-i", f"color={color}:s=32x16", "-frames:v", "1", str(frames.frame(index)))
+        entry, = encode_media(frames, self.directory / "out", self.directory, "demo", ("webp",))
+        self.assertEqual((entry["width"], entry["height"], entry["duration_seconds"]), (32, 16, 0.1))
+        self.assertLessEqual(entry["bytes"], WEBP_LIMIT)
+        self.assertEqual(entry["webp_encoding"], {"fps": 30, "quality": 82, "limit_bytes": WEBP_LIMIT})
+        self.assertIn(b"VP8 ", (self.directory / entry["file"]).read_bytes())
 
     @patch("encode.probe", return_value=(640, 480, 3.0))
     def test_manifest_describes_actual_file_bytes(self, _probe):
@@ -242,6 +284,78 @@ class SceneTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"bad.json: .*positive integers"):
             discover_scenes(self.scenes, self.root)
 
+    @patch("build.encode_media", return_value=())
+    @patch("build.record_frames")
+    def test_scene_webp_settings_reach_the_encoder_and_defaults_stay_opt_in(self, record, encode):
+        self.declare("legacy", formats=DEFAULT_FORMATS)
+        self.declare("demo", formats=["png", "webp"], readme=["webp"], webp={"quality": 70})
+        data = self.scenes / "legacy.json"
+        legacy = json.loads(data.read_text())
+        del legacy["formats"]
+        data.write_text(json.dumps(legacy))
+        catalog = discover_scenes(self.scenes, self.root)
+        self.assertEqual(catalog["legacy"].formats, DEFAULT_FORMATS)
+        self.assertEqual(catalog["demo"].readme, ("webp",))
+        list(render_scene(catalog["demo"], [("zh", "light")], self.root / "font.ttf", self.root, self.source))
+        self.assertEqual(encode.call_args.args[0], record.return_value)
+        self.assertEqual(encode.call_args.kwargs["webp"], WebpSettings(70))
+
+    def test_reports_invalid_webp_settings(self):
+        self.declare("bad", formats=["png", "webp"], readme=["webp"], webp={"quality": 101})
+        with self.assertRaisesRegex(ValueError, r"bad.json: .*quality.*0 to 100"):
+            discover_scenes(self.scenes, self.root)
+
+    @patch("build.file_entry", side_effect=lambda path, root: {"file": path.relative_to(root).as_posix()})
+    @patch("build.encode_media", return_value=())
+    @patch("build.subprocess.run")
+    @patch("build.capture_browser")
+    @patch("build.font_path")
+    def test_only_flutter_scene_builds_its_browser_dependencies_first(self, font, capture, run, encode, _file_entry):
+        self.declare("clip", variants=[["en", "dark"]], browser_dependencies=["admin-login"])
+        self.declare(
+            "admin-login", app=None, captures=["login-qr"], still="login-qr.png", readme=[],
+            variants=[["zh", "light"]], formats=["png"], website={
+                "slot": "admin-login", "ratio": "16:10", "width": 4320, "height": 2700,
+                "fit": "crop", "source_only": True,
+            },
+        )
+        relative = Path("admin-login/en-dark/login-qr.png")
+
+        def capture_qr(output, schedule, _font):
+            self.assertEqual(schedule, {"en": {"dark": {"admin-login": ("login-qr",)}}})
+            image = output / relative
+            image.parent.mkdir(parents=True)
+            image.write_bytes(b"browser capture")
+
+        def run_flutter(command, **options):
+            if command[:2] == ["flutter", "test"]:
+                env = options["env"]
+                self.assertEqual((Path(env["KD_MEDIA_ASSETS"]) / relative).read_bytes(), b"browser capture")
+                frames = Frames(Path(env["KD_MEDIA_DIR"]) / env["KD_MEDIA_SCENE"], fps=30, count=1)
+                frames.directory.mkdir(parents=True)
+                frames.frame(0).touch()
+                frames.write()
+
+        capture.side_effect = capture_qr
+        run.side_effect = run_flutter
+        font.return_value = self.root / "font.ttf"
+        catalog = discover_scenes(self.scenes, self.root)
+        with patch.multiple("build", TARGET=self.root, OUTPUT=self.source, LOCK=self.root / ".lock", ROOT=self.root):
+            build(catalog, None, None, only="clip")
+        capture.assert_called_once()
+        encode.assert_called_once()
+        self.assertEqual((self.source / relative).read_bytes(), b"browser capture")
+
+    def test_dependencies_must_reference_browser_scenes(self):
+        self.declare("clip", browser_dependencies=["input"])
+        for input_exists in (False, True):
+            if input_exists:
+                self.declare("input")
+            with self.subTest(input_exists=input_exists), self.assertRaisesRegex(
+                ValueError, r"clip.json: 'input' must name a browser capture scene",
+            ):
+                discover_scenes(self.scenes, self.root)
+
     @patch("export.probe")
     def test_export_names_and_chooses_one_declared_theme_per_language(self, measure):
         self.declare("sample")
@@ -268,6 +382,23 @@ class SceneTest(unittest.TestCase):
         )
         self.assertEqual((self.site / "public/media/hero.en.png").read_text(), "en-light")
         self.assertEqual((self.repo / "docs/media/hero.gif").read_text(), "zh-light")
+
+    @patch("export.probe", side_effect=lambda path: (960, 540, 7.5) if path.suffix == ".webp" else (1920, 1080, 0))
+    def test_exports_webp_only_for_readme_and_enforces_the_byte_limit(self, _probe):
+        self.declare("sample", formats=["png", "webp"], readme=["webp"], variants=[["en", "light"]])
+        scenes = discover_scenes(self.scenes, self.root).values()
+        folder = self.source / "sample" / "en-light"
+        folder.mkdir(parents=True)
+        (folder / "poster.png").touch()
+        animation = folder / "sample.webp"
+        animation.write_bytes(b"animated")
+        files = export_media(scenes, self.source, self.site, self.repo)
+        self.assertEqual(set(files), {self.site / "public/media/hero.en.png", self.repo / "docs/media/hero.en.webp"})
+        with animation.open("wb") as stream:
+            stream.truncate(WEBP_LIMIT + 1)
+        with self.assertRaisesRegex(ValueError, "README WebP limits"):
+            export_media(scenes, self.source, self.site, self.repo)
+        self.assertEqual((self.repo / "docs/media/hero.en.webp").read_bytes(), b"animated")
 
     def test_duplicate_exports_fail_before_copying(self):
         self.declare("one")

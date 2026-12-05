@@ -5,7 +5,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from encode import GIF_LIMIT, GIF_MAX_WIDTH, probe
+from encode import GIF_LIMIT, GIF_MAX_WIDTH, WEBP_LIMIT, WEBP_MAX_WIDTH, probe
 from scene import LOCALES
 
 
@@ -28,7 +28,7 @@ def export_plan(scenes, source, site, repo):
                 name = f"{scene.website.slot}{suffix}.{extension}"
                 path = source / scene.name / f"{locale}-{theme}" / scene.filename(extension)
                 destinations = []
-                if extension != "gif":
+                if extension in ("mp4", "webm", "png"):
                     destinations.append(site / "public" / "media" / name)
                 if extension in scene.readme:
                     destinations.append(repo / "docs" / "media" / name)
@@ -48,9 +48,13 @@ def export_media(scenes, source, site, repo):
         if not path.is_file():
             raise ValueError(f"Build {path.relative_to(source)} before exporting.")
         width, height, _ = probe(path)
-        if path.suffix == ".gif":
-            if width > GIF_MAX_WIDTH or path.stat().st_size > GIF_LIMIT:
-                raise ValueError(f"Rebuild {path.relative_to(source)} to meet the README GIF limits.")
+        if path.suffix in (".gif", ".webp"):
+            max_width, max_bytes, label = (
+                (GIF_MAX_WIDTH, GIF_LIMIT, "GIF") if path.suffix == ".gif"
+                else (WEBP_MAX_WIDTH, WEBP_LIMIT, "WebP")
+            )
+            if width > max_width or path.stat().st_size > max_bytes:
+                raise ValueError(f"Rebuild {path.relative_to(source)} to meet the README {label} limits.")
             valid_size = width * canvas.height == height * canvas.width
         else:
             valid_size = (width, height) == (canvas.width, canvas.height)

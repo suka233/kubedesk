@@ -92,7 +92,7 @@ def render_scene(scene, variants, font, staging, assets):
             frames = frame_clip(frames, scene.template, staging / "composites" / scene.name / variant)
         yield from encode_media(
             frames, directory, assets, scene.name, scene.formats, still=scene.still, canvas=scene.canvas,
-            gif=scene.gif,
+            gif=scene.gif, webp=scene.webp,
         )
 
 
@@ -140,7 +140,13 @@ def font_path():
     return Path(value).resolve()
 
 
-def build(scenes, locale, theme):
+def build(catalog, locale, theme, *, only=None):
+    scenes = [catalog[only]] if only else catalog.values()
+    jobs = [(scene, variants_for(scene.variants, locale, theme)) for scene in scenes]
+    browser = {scene.name: dict.fromkeys(variants) for scene, variants in jobs if scene.captures}
+    for scene, variants in jobs:
+        for dependency in scene.browser_dependencies:
+            browser.setdefault(dependency, {}).update(dict.fromkeys(variants))
     font = font_path() if os.environ.get("KD_MEDIA_FONT") or any(
         scene.app or scene.captures for scene in scenes
     ) else ""
@@ -150,15 +156,14 @@ def build(scenes, locale, theme):
         assets = staging / "assets"
         assets.mkdir()
         entries = []
+        if browser:
+            screenshots = [(catalog[name], tuple(variants)) for name, variants in browser.items()]
+            entries.extend(render_browser(screenshots, font, staging, assets))
         if any(scene.app for scene in scenes):
             subprocess.run(["flutter", "pub", "get", "--enforce-lockfile"], cwd=ROOT, check=True)
-        jobs = [(scene, variants_for(scene.variants, locale, theme)) for scene in scenes]
         for scene, variants in jobs:
             if scene.app:
                 entries.extend(render_scene(scene, variants, font, staging, assets))
-        browser = [(scene, variants) for scene, variants in jobs if scene.captures]
-        if browser:
-            entries.extend(render_browser(browser, font, staging, assets))
         for scene, variants in jobs:
             if scene.command:
                 entries.extend(render_scene(scene, variants, font, staging, assets))
@@ -194,8 +199,7 @@ def main():
             parser.add_argument("--locale", choices=[*LOCALES, "all"], help="Override the scene language.")
             parser.add_argument("--theme", choices=[*THEMES, "all"], help="Override the scene theme.")
             args = parser.parse_args(arguments)
-            selected = [scenes[args.only]] if args.only else scenes.values()
-            build(selected, args.locale, args.theme)
+            build(scenes, args.locale, args.theme, only=args.only)
     except (ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Media {operation} failed: {error}\n")
 
