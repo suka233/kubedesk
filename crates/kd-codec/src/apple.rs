@@ -130,16 +130,32 @@ pub(crate) fn decoders() -> Vec<CodecInfo> {
     [CodecKind::H264, CodecKind::H265, CodecKind::Av1]
         .into_iter()
         .filter_map(|kind| {
-            // AV1 format descriptions use dav1d's validated sequence header parser.
-            if kind == CodecKind::Av1 && !cfg!(kd_dav1d) {
-                return None;
+            let info = decoder_info(kind)?;
+            #[cfg(kd_dav1d)]
+            if kind == CodecKind::Av1 {
+                // The codec query can succeed even when VideoToolbox cannot open
+                // a session. Probe with a 64x64 Main profile, 8-bit 4:2:0 header.
+                let sequence = vec![
+                    0x0a, 0x0d, 0x00, 0x00, 0x00, 0x02, 0xaf, 0xff, 0x89, 0x5f, 0x22, 0x02, 0x02,
+                    0x02, 0x08,
+                ];
+                Decoder::new(info).ok()?.configure(vec![sequence]).ok()?;
             }
-            // SAFETY: queries an operating-system codec identifier, without a session.
-            let hardware = unsafe { VTIsHardwareDecodeSupported(codec_type(kind)) };
-            (hardware || cfg!(target_os = "ios") && kind == CodecKind::H264)
-                .then_some(CodecInfo { kind, hardware })
+            Some(info)
         })
         .collect()
+}
+
+fn decoder_info(kind: CodecKind) -> Option<CodecInfo> {
+    let codec = codec_type(kind);
+    // AV1 format descriptions use dav1d's validated sequence header parser.
+    if codec == 0 || kind == CodecKind::Av1 && !cfg!(kd_dav1d) {
+        return None;
+    }
+    // SAFETY: queries an operating-system codec identifier, without a session.
+    let hardware = unsafe { VTIsHardwareDecodeSupported(codec) };
+    (hardware || cfg!(target_os = "ios") && kind == CodecKind::H264)
+        .then_some(CodecInfo { kind, hardware })
 }
 
 struct EncodeOutput {
@@ -602,7 +618,7 @@ unsafe impl Send for Decoder {}
 
 impl Decoder {
     pub(crate) fn new(info: CodecInfo) -> Result<Self> {
-        if !decoders().contains(&info) {
+        if decoder_info(info.kind) != Some(info) {
             return Err(Error::UnsupportedCodec(info.kind));
         }
         Ok(Self {

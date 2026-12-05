@@ -573,7 +573,8 @@ async fn password_video_input_cursor_and_clean_close() {
                 Action::Key(HidUsage::keyboard(4), false)
             ]
         );
-        assert!(handle.stats().decoded_frames >= 20);
+        // Frame delivery can precede publication of the next stats snapshot.
+        wait_for(|| handle.stats().decoded_frames >= 20).await;
         handle.close(CloseReason::Normal).await.unwrap();
     };
     let (host, viewer, _) = tokio::time::timeout(Duration::from_secs(20), async {

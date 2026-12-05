@@ -1,3 +1,4 @@
+use anyhow::Context;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -36,6 +37,9 @@ async fn api(router: &Router, method: &str, path: &str, token: &str, body: Optio
     .unwrap()
 }
 async fn host(binary: &str, root: &Path, address: &str, id: &str, permissions: &str) -> Child {
+    use std::io::{Read, Seek};
+
+    let mut stderr = tempfile::tempfile().unwrap();
     let mut child = Command::new(binary)
         .arg("--data-dir")
         .arg(root.join(id))
@@ -56,26 +60,32 @@ async fn host(binary: &str, root: &Path, address: &str, id: &str, permissions: &
         ])
         .arg(root.join("remote"))
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(stderr.try_clone().unwrap())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if output
-                .next_line()
-                .await
-                .unwrap()
-                .expect("host startup")
-                .starts_with("Hosting ID=")
-            {
-                break;
+    let startup = tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(line) = output.next_line().await? {
+            if line.starts_with("Hosting ID=") {
+                return Ok(());
             }
         }
+        anyhow::bail!("exited with {}", child.wait().await?);
     })
     .await
-    .unwrap();
+    .context("timed out waiting for Hosting ID=")
+    .and_then(|result| result);
+    if let Err(error) = startup {
+        let _ = child.kill().await;
+        stderr.rewind().unwrap();
+        let mut captured = Vec::new();
+        stderr.read_to_end(&mut captured).unwrap();
+        panic!(
+            "host {id} startup failed: {error:#}\nstderr:\n{}",
+            String::from_utf8_lossy(&captured)
+        );
+    }
     // Keep draining lifecycle output so the child never blocks on a full pipe.
     tokio::spawn(async move { while output.next_line().await.ok().flatten().is_some() {} });
     child
@@ -101,6 +111,20 @@ fn succeeded(output: &std::process::Output) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+#[tokio::test]
+#[should_panic(expected = "unexpected argument '--invalid-permission'")]
+async fn failed_host_startup_reports_stderr() {
+    let root = tempfile::tempdir().unwrap();
+    host(
+        env!("CARGO_BIN_EXE_kubedesk"),
+        root.path(),
+        "http://127.0.0.1:0",
+        "device-startup-failure",
+        "--invalid-permission",
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
