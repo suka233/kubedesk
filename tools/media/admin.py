@@ -18,6 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SERVER_IMAGE = "kubedesk-server:media"
 PLATFORMS = {"windows": 1, "macos": 2, "linux": 3, "android": 4}
+QR_CAPTURES = {"login-qr", "login-qr-approved", "login-qr-devices"}
 
 
 def docker(*args, env=None):
@@ -152,9 +153,26 @@ def capture_browser(output, schedule, font):
         ) from None
 
     demo = json.loads(subprocess.check_output(["dart", str(HERE / "demo_data.dart")], text=True))
+    schedules = {False: {}, True: {}}
+    for locale, themes in schedule.items():
+        for theme, scenes in themes.items():
+            for scene, pages in scenes.items():
+                for page in pages:
+                    selection = schedules[page in QR_CAPTURES]
+                    selection.setdefault(locale, {}).setdefault(theme, {}).setdefault(scene, []).append(page)
+    if schedules[True] and demo["server"] not in {"server.desk.usekube.com", "example.com"}:
+        raise ValueError("QR captures require a demonstration server address.")
+    for qr_mode, selection in schedules.items():
+        if selection:
+            capture_server(output, selection, font, demo, image, qr_mode=qr_mode)
+
+
+def capture_server(output, schedule, font, demo, image, *, qr_mode):
     name = f"media-console-{secrets.token_hex(6)}"
     password = secrets.token_urlsafe(24)
     totp_key = secrets.token_bytes(20)
+    # Published traffic arrives from the Docker network, outside the QR server's allowed networks.
+    allowlist = "127.0.0.1/32,::1/128" if qr_mode else "0.0.0.0/0,::/0"
     with tempfile.TemporaryDirectory(prefix="media-console-", dir=output.parent) as temp:
         try:
             docker(
@@ -165,7 +183,7 @@ def capture_browser(output, schedule, font):
                 "--env", "KD_BOOTSTRAP_ADMIN", image,
                 "--data-dir", "/data", "--http-listen", "0.0.0.0:8080", "--web-root", "/opt/web",
                 "--public-url", f"https://{demo['server']}",
-                "--admin-allowlist", "0.0.0.0/0,::/0",
+                "--admin-allowlist", allowlist,
                 env={**os.environ, "KD_BOOTSTRAP_ADMIN": f"{demo['people'][0]['username']}:{password}"},
             )
             wait_for_server(name)
@@ -180,6 +198,8 @@ def capture_browser(output, schedule, font):
                         "origin": origin,
                         "locale": locale,
                         "captures": captures,
+                        "qrMode": qr_mode,
+                        "server": demo["server"],
                         "username": demo["people"][0][locale],
                         "password": password,
                         "totpKey": totp_key.hex(),
