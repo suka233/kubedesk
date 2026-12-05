@@ -27,6 +27,7 @@ use crate::{
 };
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
+const SOFTWARE_H264_BURST_US: i64 = 1_000_000;
 
 fn error(operation: &'static str, value: impl std::fmt::Display) -> Error {
     Error::Codec {
@@ -295,7 +296,28 @@ fn worker_reply<T>(receiver: mpsc::Receiver<Result<T>>, operation: &'static str)
 pub(crate) struct Encoder {
     worker: Worker,
     state: EncoderState,
+    bitrate_budget: Option<BitrateBudget>,
 }
+
+#[derive(Clone, Copy)]
+struct BitrateBudget {
+    pts: i64,
+    credit_millibits: i64,
+}
+
+impl BitrateBudget {
+    fn replenish(&mut self, pts: i64, bitrate_kbps: u32) {
+        let rate = i64::from(bitrate_kbps);
+        let elapsed = pts - self.pts;
+        // Microseconds times kilobits per second gives thousandths of a bit.
+        self.credit_millibits = self
+            .credit_millibits
+            .saturating_add(elapsed.saturating_mul(rate))
+            .min(SOFTWARE_H264_BURST_US * rate);
+        self.pts = pts;
+    }
+}
+
 impl Encoder {
     pub(crate) fn new(info: CodecInfo, config: EncoderConfig) -> Result<Self> {
         if !matches!(
@@ -307,18 +329,48 @@ impl Encoder {
         }
         let state = EncoderState::new(config)?;
         let worker = Worker::new(info, Some(state.config.clone()))?;
-        Ok(Self { worker, state })
+        let bitrate_budget =
+            (!info.hardware && info.kind == CodecKind::H264).then_some(BitrateBudget {
+                pts: 0,
+                credit_millibits: SOFTWARE_H264_BURST_US * i64::from(state.config.bitrate_kbps),
+            });
+        Ok(Self {
+            worker,
+            state,
+            bitrate_budget,
+        })
     }
 }
 impl VideoEncoder for Encoder {
     fn encode(&mut self, frame: &RawFrame<'_>, force_keyframe: bool) -> Result<Vec<EncodedPacket>> {
         let (relative, force) = self.state.prepare(frame, force_keyframe)?;
-        let bytes = native::nv12(frame)?;
-        let Response::Packets(mut packets) =
-            self.worker.call(Command::Encode(bytes, relative, force))?
-        else {
-            unreachable!("encoder response")
+        let mut budget = self.bitrate_budget;
+        // CBR can exceed its target at the H.264 QP limit. Skip input when
+        // previous packets spent the budget, while allowing requested keyframes.
+        let mut packets = if budget.as_mut().is_none_or(|budget| {
+            budget.replenish(relative, self.state.config.bitrate_kbps);
+            budget.credit_millibits >= 0 || force
+        }) {
+            let bytes = native::nv12(frame)?;
+            let Response::Packets(packets) =
+                self.worker.call(Command::Encode(bytes, relative, force))?
+            else {
+                unreachable!("encoder response")
+            };
+            packets
+        } else {
+            Vec::new()
         };
+        if let Some(budget) = &mut budget {
+            let bytes = packets
+                .iter()
+                .map(|packet| packet.data.len() as i64)
+                .sum::<i64>();
+            budget.credit_millibits = budget
+                .credit_millibits
+                .saturating_sub(bytes.saturating_mul(8_000));
+        }
+        self.bitrate_budget = budget;
         self.state.submitted(frame.pts, force);
         if packets.is_empty() && force {
             self.state.requested = true;

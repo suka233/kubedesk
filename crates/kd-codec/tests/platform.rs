@@ -219,19 +219,22 @@ fn native_bitrate_changes_affect_output() -> kd_codec::Result<()> {
             CodecKind::H264 | CodecKind::H265 | CodecKind::Av1
         )
     }) {
-        let mut encoder = create_encoder_with_info(
-            info,
-            EncoderConfig {
-                width: 640,
-                height: 360,
-                bitrate_kbps: 150,
-                keyframe_interval: 1000,
-                ..EncoderConfig::default()
-            },
-        )?;
+        let initial_kbps = 150;
+        let config = EncoderConfig {
+            width: 640,
+            height: 360,
+            bitrate_kbps: initial_kbps,
+            keyframe_interval: 1000,
+            ..EncoderConfig::default()
+        };
+        let initial_bytes_per_frame =
+            f64::from(initial_kbps) * 1000.0 / (f64::from(config.framerate) * 8.0);
+        let mut encoder = create_encoder_with_info(info, config)?;
         let mut averages = Vec::new();
-        for (phase, bitrate) in [150, 2400, 150].into_iter().enumerate() {
-            encoder.set_bitrate(bitrate)?;
+        for (phase, bitrate) in [initial_kbps, 2400, initial_kbps].into_iter().enumerate() {
+            if phase != 0 {
+                encoder.set_bitrate(bitrate)?;
+            }
             let mut bytes = 0;
             let mut dropped = 0;
             for step in 0..120 {
@@ -253,6 +256,13 @@ fn native_bitrate_changes_affect_output() -> kd_codec::Result<()> {
         println!("{info:?}: 150 -> 2400 -> 150 kbps: {averages:?} bytes/frame");
         assert!(averages[1] > averages[0] * 1.5, "{info:?}: {averages:?}");
         assert!(averages[2] < averages[1] * 0.7, "{info:?}: {averages:?}");
+        if cfg!(target_os = "windows") && info.kind == CodecKind::H264 && !info.hardware {
+            // The two-second estimate can include one extra large packet.
+            assert!(
+                averages[0].max(averages[2]) <= initial_bytes_per_frame * 1.5,
+                "{info:?}: {initial_kbps} kbps target, {averages:?} bytes/frame"
+            );
+        }
     }
     Ok(())
 }
