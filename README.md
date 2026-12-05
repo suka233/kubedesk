@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-KubeDesk is an open-source remote desktop with end-to-end encryption. Control other computers, let others control yours, and run the server yourself.
+KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-end encryption. Control other computers, let others control yours, and run the server yourself.
 
 <!-- Badges: add the CI, release and license badges here once the repository is public. -->
 
@@ -11,6 +11,28 @@ KubeDesk is an open-source remote desktop with end-to-end encryption. Control ot
 [Website and downloads](https://desk.usekube.com/en/) · [Documentation](https://desk.usekube.com/en/docs/) · [Self-hosting guide](https://desk.usekube.com/en/docs/self-hosting/)
 
 ## Highlights
+
+### Match window size (controlled Mac, experimental)
+
+When you control a Mac, you no longer have to look at black bars: turn on "Match window size" in the display menu of the session toolbar, drag the window to a new size, and once you stop, the remote screen follows to the same size.
+
+The controlled Mac gets a virtual screen as large as your window. The windows on its own screen move onto it first, and are put back when it ends or you disconnect. It works only for a controlled Mac (macOS 14 or later) and is experimental: the controlled Mac has to allow it first, under Settings › Host security (off by default), and grant the Accessibility permission. While it is in use, that Mac shows a notice all the time, and it can be ended at any moment.
+
+<!-- Clip: the demo of window matching is not here yet. Add it as docs/media/match-window.en.gif when it is ready. -->
+
+### Off-network admin access needs your phone
+
+When you open a server's admin console from outside the network, the page shows only a QR code, with no password sign-in. Scan it with the KubeDesk phone app, signed in as an administrator. The phone shows the IP address and browser that asked, and warns that if you approve, this browser can manage the whole server for 30 minutes. You confirm twice, and then the browser enters the console. The code is valid for two minutes and works once, and after 30 minutes a new scan is needed.
+
+"Outside the network" means outside the server's allowed list, which by default is the server itself and the usual private networks. The approving phone has to be signed in as an administrator, either on your private network or with two-step verification. The server program does this by itself, so a server you host yourself works the same way; see "Administrator sign-in" in the self-hosting guide.
+
+<!-- Clip: the demo of the QR approval is not here yet. Add it as docs/media/admin-qr.en.gif when it is ready. -->
+
+### Several people, one computer
+
+Several people can connect to the same computer at once. Everyone has an avatar and a pointer in their own colour. Only one person drives at a time, and control can be handed over at any moment. Annotations, group chat and voice calls are shared.
+
+![A second person joins a remote desktop session, asks for control and draws an annotation. Each person has a pointer in their own colour.](docs/media/collaboration.en.gif)
 
 ### End-to-end encrypted
 
@@ -23,12 +45,6 @@ The server and relays only forward encrypted data and cannot see what is on the 
 When a device that has never connected before asks for control, the controlled computer shows a scam warning first, and "Allow" stays locked for 5 seconds. Control also needs a one-time password, a fixed password, or confirmation on the computer, and each permission can be switched on or off, or limited to "view only".
 
 ![The scam warning dialog: the Allow button counts down from 5 seconds before it can be clicked.](docs/media/scam-warning.en.gif)
-
-### Several people, one computer
-
-Several people can connect to the same computer at once. Everyone has an avatar and a pointer in their own colour. Only one person drives at a time, and control can be handed over at any moment. Annotations, group chat and voice calls are shared.
-
-![A second person joins a remote desktop session, asks for control and draws an annotation. Each person has a pointer in their own colour.](docs/media/collaboration.en.gif)
 
 ### Control from your phone
 
@@ -52,7 +68,7 @@ This is a real recording, not an interface mock-up. On the left is the web contr
 
 - **Connection:** picks a LAN connection, a hole-punched direct connection or a relay automatically. LAN discovery finds computers on your local network. QUIC is the default, with WebSocket as the fallback.
 - **Remote desktop:** multiple monitors, tiled in one window or one window per monitor. Tabs and windows. Clipboard sync for text, images and files, and file transfer. Remote audio. Privacy mode on Windows, which blacks out the local screen of the controlled computer. Session recording, from the session toolbar or the [command line](crates/kd-cli/README.md#assistance-commands), saves files an ordinary player can open: WebM for VP8, VP9 and AV1, fragmented MP4 for H.264 and H.265, with the video and any remote audio kept in their original compression. Automatic reconnect after lock, sign-out and restart. Remote terminal, port forwarding and remote wake.
-- **Controlling a Mac (experimental):** create a virtual display, and let the remote screen follow the size of the controller's window with no black bars.
+- **Controlling a Mac (experimental):** add a virtual display on the controlled Mac and switch to it. The controlled Mac has to allow it first; see "Match window size" above.
 - **Agent interface (optional):** a computer can choose to let AI agents operate it, over the MCP protocol. The agent pauses automatically when a person takes over.
 
 ## Platform support
