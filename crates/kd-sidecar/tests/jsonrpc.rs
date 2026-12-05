@@ -1,4 +1,10 @@
-use std::{collections::VecDeque, process::Stdio, time::Duration};
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io::{Read, Seek},
+    process::Stdio,
+    time::Duration,
+};
 
 use kd_sdk::{ConnectOptions, KubeDesk, Permission};
 use serde_json::{Value, json};
@@ -12,17 +18,19 @@ struct Rpc {
     child: Child,
     input: ChildStdin,
     output: Lines<BufReader<ChildStdout>>,
+    stderr: File,
     pending: VecDeque<Value>,
     transcript: Vec<Value>,
     next: u64,
 }
 impl Rpc {
     fn spawn() -> Self {
+        let stderr = tempfile::tempfile().unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_kubedesk-sidecar"))
             .arg("--pattern")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::from(stderr.try_clone().unwrap()))
             .kill_on_drop(true)
             .spawn()
             .unwrap();
@@ -30,6 +38,7 @@ impl Rpc {
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()).lines(),
             child,
+            stderr,
             pending: VecDeque::new(),
             transcript: Vec::new(),
             next: 1,
@@ -47,16 +56,39 @@ impl Rpc {
         id
     }
     async fn raw(&mut self, bytes: &[u8]) {
-        self.input.write_all(bytes).await.unwrap();
-        self.input.write_all(b"\n").await.unwrap();
-        self.input.flush().await.unwrap();
+        let result = async {
+            self.input.write_all(bytes).await?;
+            self.input.write_all(b"\n").await?;
+            self.input.flush().await
+        }
+        .await;
+        if let Err(error) = result {
+            self.fail(&format!("could not write to stdin: {error}"))
+                .await;
+        }
+    }
+    async fn fail(&mut self, reason: &str) -> ! {
+        let status = match tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await {
+            Ok(Ok(status)) => status.to_string(),
+            Ok(Err(error)) => format!("could not get exit status: {error}"),
+            Err(_) => "still running".into(),
+        };
+        self.stderr.rewind().unwrap();
+        let mut stderr = Vec::new();
+        self.stderr.read_to_end(&mut stderr).unwrap();
+        panic!(
+            "RPC {reason}\nProcess status: {status}\nStderr:\n{}",
+            String::from_utf8_lossy(&stderr)
+        );
     }
     async fn read(&mut self) -> Value {
-        let line = tokio::time::timeout(Duration::from_secs(30), self.output.next_line())
-            .await
-            .expect("RPC output deadline")
-            .unwrap()
-            .expect("RPC process ended unexpectedly");
+        let line =
+            match tokio::time::timeout(Duration::from_secs(30), self.output.next_line()).await {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) => self.fail("process ended before replying").await,
+                Ok(Err(error)) => self.fail(&format!("could not read stdout: {error}")).await,
+                Err(_) => self.fail("output deadline expired").await,
+            };
         let value: Value = serde_json::from_str(&line).expect("stdout must contain only JSON");
         assert_eq!(value["jsonrpc"], "2.0");
         self.transcript.push(value.clone());
@@ -436,7 +468,10 @@ async fn sdk_video_and_rpc_input_use_session_drivers() {
         let init = host.initialize(&address, &directory.path().join("host")).await;
         host.call("host.start", json!({"approval":"auto", "permissions":["view","input","chat"]})).await;
         let viewer = KubeDesk::builder().server(&address).data_dir(directory.path().join("native-viewer")).build().unwrap();
-        let mut session = viewer.connect(init["device_id"].as_str().unwrap(), ConnectOptions::default()).await.unwrap();
+        let mut session = match viewer.connect(init["device_id"].as_str().unwrap(), ConnectOptions::default()).await {
+            Ok(session) => session,
+            Err(error) => host.fail(&format!("SDK viewer could not connect: {error}")).await,
+        };
         let frame = tokio::time::timeout(Duration::from_secs(10), session.next_frame()).await.unwrap().unwrap();
         assert_eq!((frame.width, frame.height), (320, 180));
         session.close().await.unwrap();

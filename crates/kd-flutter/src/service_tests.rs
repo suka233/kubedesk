@@ -992,6 +992,18 @@ fn service_commands_preserve_the_controller_and_restore_local_hosting() {
         .unwrap();
         let own_key = root.desk.as_ref().unwrap().public_key();
         let own_fingerprint = root.desk.as_ref().unwrap().fingerprint();
+        if cfg!(windows) {
+            root.wait_for_windows_service(WindowsServiceAccess::Starting)
+                .await
+                .unwrap();
+            let controller = root.desk.as_ref().unwrap();
+            assert_eq!(
+                controller.data_dir(),
+                root.service_directory.join("controller")
+            );
+            assert_ne!(controller.public_key(), own_key);
+        }
+        let controller_key = root.desk.as_ref().unwrap().public_key();
         let peer = KubeDesk::builder()
             .data_dir(directory.path().join("peer"))
             .server("")
@@ -1062,7 +1074,7 @@ fn service_commands_preserve_the_controller_and_restore_local_hosting() {
             root.info.as_ref().unwrap().one_time_password,
             "service-once"
         );
-        assert_eq!(root.desk.as_ref().unwrap().public_key(), own_key);
+        assert_eq!(root.desk.as_ref().unwrap().public_key(), controller_key);
         assert!(outgoing.next_frame().await.is_some());
         let (request, confirmation) = TEST_EVENTS.with(|events| {
             let events = events.borrow();
@@ -1284,6 +1296,8 @@ fn failed_fallback_registration_cannot_leave_a_service_identity_online() {
         let fingerprint = desk.fingerprint();
         let mut root = Root {
             desk: Some(desk),
+            app_directory: directory.path().to_path_buf(),
+            service_directory: directory.path().join("service"),
             app_server: address,
             otp_length: 6,
             host_permissions: vec![kd_sdk::Permission::View],

@@ -2671,6 +2671,7 @@ dependencies = [
  "image",
  "kd-sdk",
  "kd-server",
+ "kd-testkit",
  "nix 0.28.0",
  "portable-pty",
  "serde_json",

@@ -8,6 +8,7 @@ use clipboard::{BytesProvider, FakeClipboard};
 use kd_clipboard::{Clipboard, ClipboardContent as Content, FileDescriptor};
 use kd_proto::v1::{self as wire, Permission as P, session_message::Payload};
 use kd_session::{HostSession, ViewerSession, core::ChannelKind, runtime::*};
+use kd_testkit::terminal::terminal_lines;
 use std::{
     io::Read,
     sync::{Arc, Mutex, atomic::Ordering},
@@ -882,14 +883,20 @@ async fn terminal_echo_resize_and_exit() {
                 loop {
                     if let TerminalEvent::Data(bytes) = terminal.read().await.unwrap() {
                         output.extend(bytes);
-                        if output.windows(7).any(|w| w == b"\nhello\r") {
+                        let lines = terminal_lines(&String::from_utf8_lossy(&output));
+                        if lines.split_inclusive('\n').any(|line| line == "hello\n") {
                             break;
                         }
                     }
                 }
             })
             .await
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!(
+                    "terminal did not echo hello: {:?}",
+                    String::from_utf8_lossy(&output)
+                )
+            });
             if cfg!(unix) {
                 assert!(output.windows(6).any(|w| w == b"37 111"));
             }

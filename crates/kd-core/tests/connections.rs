@@ -68,18 +68,18 @@ async fn direct_sessions_survive_server_restart() {
                 .await
                 .unwrap();
             let connect = || {
-                viewer.connect(
+                // Keep the connection state off the test thread's stack.
+                Box::pin(viewer.connect(
                     "device-restart",
                     ConnectConfig {
                         path: ConnectionPath::DirectOnly,
                         permissions: vec![Permission::Chat],
                         ..Default::default()
                     },
-                )
+                ))
             };
             let mut established = {
-                let connect = connect();
-                tokio::pin!(connect);
+                let mut connect = connect();
                 let request = tokio::select! {
                     request = next_approval(&mut host) => request,
                     result = &mut connect => panic!("unexpected connection result: {}", result.is_ok()),
@@ -90,8 +90,7 @@ async fn direct_sessions_survive_server_restart() {
             echo(&mut established, "before restart").await;
 
             let mut opening = {
-                let connect = connect();
-                tokio::pin!(connect);
+                let mut connect = connect();
                 let request = tokio::select! {
                     request = next_approval(&mut host) => request,
                     result = &mut connect => panic!("unexpected connection result: {}", result.is_ok()),

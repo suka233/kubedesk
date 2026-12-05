@@ -104,47 +104,6 @@ async fn run(binary: &str, root: &Path, address: &str, args: &[&str]) -> std::pr
     .unwrap()
     .unwrap()
 }
-/// Terminal output as plain lines. Control sequences become line breaks, since
-/// newer Windows consoles move the cursor to the next line instead of printing
-/// CR LF after a command's output.
-fn terminal_lines(output: &str) -> String {
-    let mut text = String::new();
-    let mut chars = output.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => {
-                match chars.next() {
-                    // CSI: parameters end with a byte in @..=~.
-                    Some('[') => {
-                        for c in chars.by_ref() {
-                            if ('@'..='~').contains(&c) {
-                                break;
-                            }
-                        }
-                    }
-                    // OSC: ends with BEL or ESC \.
-                    Some(']') => {
-                        while let Some(c) = chars.next() {
-                            if c == '\u{7}' {
-                                break;
-                            }
-                            if c == '\u{1b}' {
-                                chars.next();
-                                break;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                text.push('\n');
-            }
-            '\r' => text.push('\n'),
-            c => text.push(c),
-        }
-    }
-    text
-}
-
 fn succeeded(output: &std::process::Output) -> String {
     assert!(
         output.status.success(),
@@ -294,7 +253,7 @@ async fn file_chat_terminal_forward_commands_and_clip_permission_error() {
     .await;
     let term = succeeded(&output);
     println!("term:\n{}", term.trim());
-    let lines = terminal_lines(&term);
+    let lines = kd_testkit::terminal::terminal_lines(&term);
     assert!(
         lines.lines().any(|line| line.trim() == "hello"),
         "{lines:?}"
@@ -450,16 +409,4 @@ async fn file_chat_terminal_forward_commands_and_clip_permission_error() {
     limited_host.kill().await.unwrap();
     server_host.kill().await.unwrap();
     server.shutdown().await.unwrap();
-}
-
-#[test]
-fn terminal_lines_handles_cursor_moves_from_newer_windows_consoles() {
-    let output = "\u{1b}[?9001h\u{1b}[m\u{1b}]0;C:\\Windows\\system32\\cmd.exe\u{7}\u{1b}[?25l\
-                  Microsoft Windows\r\n\u{1b}[4;1HC:\\>echo hello\r\nhello\u{1b}[7;1HC:\\>exit\r\n";
-    let lines = terminal_lines(output);
-    assert!(
-        lines.lines().any(|line| line.trim() == "hello"),
-        "{lines:?}"
-    );
-    assert!(!lines.lines().any(|line| line.contains('\u{1b}')));
 }

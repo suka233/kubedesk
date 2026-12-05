@@ -11,6 +11,7 @@ use kd_core::{
     Approval, ApprovalMode, ConnectConfig, ConnectionPath, HostConfig, HostEvent, HostPolicy, Node,
     NodeConfig, Permission as P,
 };
+use kd_testkit::terminal::terminal_lines;
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, atomic::Ordering},
@@ -718,7 +719,9 @@ async fn actual_session_file_terminal_tunnel_and_local_policy_intersection() {
     std::fs::create_dir(local.join("out")).unwrap(); let job = files.download(vec!["data.bin".into()], "out".into(), kd_core::ConflictPolicy::Overwrite).unwrap();
     tokio::time::timeout(CHANNEL_DEADLINE, async { loop { match events.recv().await.unwrap() { kd_core::TransferEvent::Completed { task_id, .. } if task_id == job.id => break, kd_core::TransferEvent::Failed { message, .. } => panic!("{message}"), _ => {} } } }).await.unwrap(); assert_eq!(std::fs::read(local.join("out/data.bin")).unwrap(), bytes);
     let mut terminal = session.features().open_terminal(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }, 24, 80).await.unwrap(); terminal.write(b"echo hello\rexit\r").await.unwrap();
-    let mut output = Vec::new(); tokio::time::timeout(CHANNEL_DEADLINE, async { loop { match terminal.read().await.unwrap() { kd_core::TerminalEvent::Data(bytes) => output.extend(bytes), kd_core::TerminalEvent::Exit(code) => { assert_eq!(code, 0); break; } } } }).await.unwrap(); assert!(output.windows(7).any(|w| w == b"\nhello\r"));
+    let mut output = Vec::new(); tokio::time::timeout(CHANNEL_DEADLINE, async { loop { match terminal.read().await.unwrap() { kd_core::TerminalEvent::Data(bytes) => output.extend(bytes), kd_core::TerminalEvent::Exit(code) => { assert_eq!(code, 0); break; } } } }).await.unwrap();
+    let raw_output = String::from_utf8_lossy(&output);
+    assert!(terminal_lines(&raw_output).split_inclusive('\n').any(|line| line == "hello\n"), "{raw_output:?}");
     let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = echo.local_addr().unwrap().port();
     let echo_task = tokio::spawn(async move { let (stream, _) = echo.accept().await.unwrap(); let (mut read, mut write) = stream.into_split(); tokio::io::copy(&mut read, &mut write).await.unwrap(); });
     let forward = session.features().open_port_forward(0, "localhost", port).await.unwrap(); let mut stream = tokio::net::TcpStream::connect(forward.local_addr()).await.unwrap(); stream.write_all(b"tunnel echo").await.unwrap(); stream.shutdown().await.unwrap(); let mut output = Vec::new(); stream.read_to_end(&mut output).await.unwrap(); assert_eq!(output, b"tunnel echo"); forward.close(); echo_task.await.unwrap();

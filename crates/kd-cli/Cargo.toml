@@ -37,6 +37,7 @@ nix.workspace = true
 
 [dev-dependencies]
 kd-server = { path = "../kd-server" }
+kd-testkit.workspace = true
 axum.workspace = true
 tower.workspace = true
 portable-pty.workspace = true
