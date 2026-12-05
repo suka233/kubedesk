@@ -32,7 +32,7 @@ lint: check-native-availability
 # Run Rust unit and documentation tests.
 test:
     cargo test --workspace --lib --bins --tests --examples
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/doc-tests" cargo test --workspace --doc
+    cargo test --workspace --doc
 
 # Check dependency advisories, licenses, and sources.
 deny: license-boundary

@@ -7,6 +7,14 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_DEV_STRIP: symbols
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_TEST_STRIP: symbols
+  RUST_TEST_THREADS: "2"
+
 jobs:
   checks:
     name: Checks (${{ matrix.os }})
@@ -16,27 +24,96 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
+      FLUTTER_SUPPRESS_ANALYTICS: "true"
       TURBO_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libasound2-dev libdav1d-dev libvpx-dev
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install cmake pkgconf libvpx dav1d opus
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
           package-manager-cache: false
       - uses: pnpm/action-setup@v6
+        with:
+          cache: true
       - uses: dtolnay/rust-toolchain@1.94.1
         with:
           components: rustfmt, clippy
           targets: x86_64-pc-windows-msvc, wasm32-unknown-unknown
+      - name: Cache Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+      - name: Read wasm-bindgen version
+        id: wasm-bindgen
+        run: |
+          version=$(awk -F '"' '$1 == "name = " && $2 == "wasm-bindgen" { getline; print $2; exit }' Cargo.lock)
+          test -n "$version"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@v2
         with:
-          tool: just@1.59.0,cargo-deny@0.20.2
-      - run: just ci
+          tool: just@1.59.0,cargo-deny@0.20.2,wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: "3.44.9"
+          cache: true
+          pub-cache: true
+      - name: Run workspace checks
+        # Terminal integration tests assert command output with an empty prompt.
+        run: env PS1= WASM_BINDGEN=wasm-bindgen just ci
 
   windows:
     name: Rust tests (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.94.1
+        with:
+          targets: x86_64-pc-windows-msvc, wasm32-unknown-unknown
+      - name: Cache Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install Windows codecs
+        shell: pwsh
+        run: |
+          $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
+          $triplet = 'x64-windows-static-md'
+          & $vcpkg install --classic --triplet $triplet --overlay-triplets=.github/vcpkg-triplets libvpx dav1d
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $installed = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed/$triplet"
+          $include = Join-Path $installed 'include'
+          $lib = Join-Path $installed 'lib'
+          @(
+            "KD_VPX_INCLUDE_DIR=$include"
+            "KD_VPX_LIB_DIR=$lib"
+            'KD_VPX_STATIC=1'
+            "KD_DAV1D_INCLUDE_DIR=$include"
+            "KD_DAV1D_LIB_DIR=$lib"
+            'KD_DAV1D_STATIC=1'
+          ) >> $env:GITHUB_ENV
       - run: cargo test --workspace
