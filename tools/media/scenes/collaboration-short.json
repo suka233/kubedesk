@@ -1,0 +1,13 @@
+{
+  "app": "desktop",
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["webp", "png"],
+  "website": {
+    "slot": "collaboration-short",
+    "ratio": "16:10",
+    "width": 1600,
+    "height": 1000,
+    "fit": "crop"
+  },
+  "readme": ["webp"]
+}

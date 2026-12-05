@@ -1,15 +1,12 @@
 {
   "app": "desktop",
-  "template": "tools/media/templates/laptop.json",
   "variants": [["zh", "light"], ["en", "light"]],
-  "formats": ["mp4", "webm", "png", "gif"],
+  "formats": ["mp4", "webm", "png"],
   "website": {
     "slot": "collaboration",
     "ratio": "16:10",
     "width": 1600,
     "height": 1000,
-    "fit": "pad",
-    "pad_color": "#e8ecf6"
-  },
-  "readme": ["gif"]
+    "fit": "crop"
+  }
 }

@@ -1,0 +1,13 @@
+{
+  "captures": ["login-qr", "login-qr-approved", "login-password", "login-qr-devices"],
+  "variants": [["zh", "light"], ["en", "light"]],
+  "still": "login-qr-devices.png",
+  "website": {
+    "slot": "admin-login",
+    "ratio": "16:10",
+    "width": 4320,
+    "height": 2700,
+    "fit": "crop",
+    "source_only": true
+  }
+}

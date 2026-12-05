@@ -10,10 +10,12 @@ import 'package:kubedesk_mobile/shell/mobile_theme.dart';
 import 'package:kubedesk_mobile/shell/settings_controller.dart';
 
 import '../../../desktop/test/media/recorder.dart';
+import 'admin_qr_scene.dart';
 import 'mobile_touch_scene.dart';
 
 void main() {
   registerMobileTouchScene();
+  registerAdminQrScenes();
   mediaScene(
     'mobile-home',
     const MediaSpec(

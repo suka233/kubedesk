@@ -1,0 +1,14 @@
+{
+  "app": "mobile",
+  "browser_dependencies": ["admin-login"],
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["webp", "png"],
+  "website": {
+    "slot": "admin-qr-short",
+    "ratio": "16:10",
+    "width": 1600,
+    "height": 1000,
+    "fit": "crop"
+  },
+  "readme": ["webp"]
+}
