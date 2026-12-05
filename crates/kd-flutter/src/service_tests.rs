@@ -228,6 +228,7 @@ fn installed_host_reports_the_retry_reason_after_an_online_ban() {
         let server = kd_server::start(kd_server::Config {
             data_dir: directory.path().join("server"),
             http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(),
             platform_token_file: Some(token_file),
             ..Default::default()
@@ -298,6 +299,7 @@ fn device_claim_uses_the_attached_service_registration_and_negotiates_support() 
         let config = kd_server::Config {
             data_dir: directory.path().join("server"),
             http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(),
             ..Default::default()
         };
@@ -475,6 +477,7 @@ fn windows_service_in_another_session_leaves_an_online_controller_without_hostin
         let config = kd_server::Config {
             data_dir: directory.path().join("server"),
             http_listen,
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(),
             ..Default::default()
         };
@@ -1190,7 +1193,7 @@ fn service_agent_consent_and_dynamic_opt_in_use_the_real_core() {
     kd_sdk::run(async {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let directory = tempfile::tempdir().unwrap();
-        let config = kd_server::Config { data_dir: directory.path().join("server"), http_listen: "127.0.0.1:0".parse().unwrap(), public_url: "http://127.0.0.1:0".into(), ..Default::default() };
+        let config = kd_server::Config { data_dir: directory.path().join("server"), http_listen: "127.0.0.1:0".parse().unwrap(), quic_listen: Some("127.0.0.1:0".parse().unwrap()), public_url: "http://127.0.0.1:0".into(), ..Default::default() };
         kd_server::create_admin(&config, "admin".into(), "example administrator password".into()).await.unwrap();
         let server = kd_server::start(config).await.unwrap();
         let address = format!("http://{}", server.http_addr);

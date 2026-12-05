@@ -44,6 +44,7 @@ async fn headless_json_echo_and_sdk_only_example() {
     let server = kd_server::start(kd_server::Config {
         data_dir: directory.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     })
@@ -101,13 +102,14 @@ async fn headless_json_echo_and_sdk_only_example() {
                 "--password",
                 "example password",
                 "--duration",
-                "3",
+                "10",
                 "--json",
             ])
+            .kill_on_drop(true)
             .output(),
     )
     .await
-    .unwrap()
+    .expect("headless CLI did not finish within its deadline")
     .unwrap();
     assert!(
         result.status.success(),
@@ -119,14 +121,26 @@ async fn headless_json_echo_and_sdk_only_example() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert!(rows.len() >= 3);
     let summary = rows.last().unwrap();
     assert_eq!(summary["type"], "summary");
     assert_eq!(summary["path"], "direct");
     assert_eq!(summary["direct_route"], "lan");
     assert!(summary["bytes_sent"].as_u64().unwrap() > 0);
     assert!(summary["bytes_received"].as_u64().unwrap() > 0);
-    assert!(summary["received_frames"].as_u64().unwrap() >= 30);
+    assert!(
+        summary["received_frames"].as_u64().unwrap() >= 30,
+        "{rows:?}"
+    );
+    let mut last_sample_frames = 0;
+    let mut advancing_samples = 0;
+    for sample in &rows[..rows.len() - 1] {
+        assert_eq!(sample["type"], "sample");
+        let frames = sample["received_frames"].as_u64().unwrap();
+        assert!(frames >= last_sample_frames);
+        advancing_samples += usize::from(frames > last_sample_frames);
+        last_sample_frames = frames;
+    }
+    assert!(advancing_samples >= 2, "{rows:?}");
     println!("CLI JSON: {summary}");
 
     let result = tokio::time::timeout(

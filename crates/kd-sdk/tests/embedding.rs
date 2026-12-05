@@ -106,7 +106,7 @@ impl Rpc {
 #[tokio::test]
 async fn embedded_clipboard_switch_and_events_use_public_sdk_resources() {
     tokio::task::LocalSet::new().run_until(async {
-        let root=tempfile::tempdir().unwrap();let server=kd_server::start(kd_server::Config {data_dir:root.path().join("server"),http_listen:"127.0.0.1:0".parse().unwrap(),public_url:"http://127.0.0.1:0".into(),..Default::default()}).await.unwrap();let address=format!("http://{}",server.http_addr);
+        let root=tempfile::tempdir().unwrap();let server=kd_server::start(kd_server::Config {data_dir:root.path().join("server"),http_listen:"127.0.0.1:0".parse().unwrap(), quic_listen: Some("127.0.0.1:0".parse().unwrap()),public_url:"http://127.0.0.1:0".into(),..Default::default()}).await.unwrap();let address=format!("http://{}",server.http_addr);
         let host_clip=Arc::new(TestClipboard::default());let viewer_clip=Arc::new(TestClipboard::default());
         let host=kd_sdk::KubeDesk::builder().server(&address).data_dir(root.path().join("host")).build().unwrap();let mut host=host.host(kd_sdk::HostOptions {id:Some("device-clipboard".into()),approval:kd_sdk::Approval::Auto,pattern:true,clipboard:Some(host_clip.clone()),..Default::default()}).await.unwrap();
         let (send,requests)=async_mpsc::channel(32);let (events,recv)=async_mpsc::channel(128);

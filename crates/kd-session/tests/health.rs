@@ -95,16 +95,26 @@ async fn input_obstacles_and_repeated_failures_report_changes_and_recover() {
     let mut events = handle.subscribe();
     let exercise = async {
         wait_health(|| handle.host_input_status() == HostInputIssue::AccessibilityMissing).await;
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                if matches!(
+                    events.recv().await.unwrap(),
+                    SessionEvent::HostInputStatus(HostInputIssue::AccessibilityMissing)
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("initial input status was not published");
         let deadline = tokio::time::sleep(Duration::from_millis(1100));
         tokio::pin!(deadline);
-        let mut initial = 0;
         loop {
             tokio::select! {
                 _ = &mut deadline => break,
-                event = events.recv() => if matches!(event.unwrap(), SessionEvent::HostInputStatus(HostInputIssue::AccessibilityMissing)) { initial += 1; },
+                event = events.recv() => assert!(!matches!(event.unwrap(), SessionEvent::HostInputStatus(HostInputIssue::AccessibilityMissing)), "unchanged input status was published again"),
             }
         }
-        assert_eq!(initial, 1);
         for (code, expected) in [
             (2, HostInputIssue::SecureDesktop),
             (3, HostInputIssue::ElevatedWindow),

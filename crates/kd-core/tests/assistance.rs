@@ -243,6 +243,7 @@ async fn recording_survives_password_fallback_for_direct_and_registered_connecti
             let server = kd_server::start(kd_server::Config {
                 data_dir: root.path().join("server"),
                 http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
                 public_url: "http://127.0.0.1:0".into(),
                 ..Default::default()
             })

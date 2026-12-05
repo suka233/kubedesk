@@ -135,6 +135,7 @@ async fn file_chat_terminal_forward_commands_and_clip_permission_error() {
     let config = kd_server::Config {
         data_dir: root.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     };
@@ -362,29 +363,29 @@ async fn file_chat_terminal_forward_commands_and_clip_permission_error() {
             "--password",
             "example password",
             "--duration",
-            "2",
+            "10",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let mut output = BufReader::new(forward.stdout.take().unwrap()).lines();
-    let line = tokio::time::timeout(Duration::from_secs(15), output.next_line())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    println!("forward: {line}");
-    let address = line.split_whitespace().nth(1).unwrap();
-    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-    stream.write_all(b"forward bytes").await.unwrap();
-    stream.shutdown().await.unwrap();
-    let mut echoed = Vec::new();
-    stream.read_to_end(&mut echoed).await.unwrap();
-    assert_eq!(echoed, b"forward bytes");
-    echo_task.await.unwrap();
-    assert!(forward.wait().await.unwrap().success());
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let mut output = BufReader::new(forward.stdout.take().unwrap()).lines();
+        let line = output.next_line().await.unwrap().expect("forward listener");
+        println!("forward: {line}");
+        let address = line.split_whitespace().nth(1).unwrap();
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream.write_all(b"forward bytes").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut echoed = Vec::new();
+        stream.read_to_end(&mut echoed).await.unwrap();
+        assert_eq!(echoed, b"forward bytes");
+        echo_task.await.unwrap();
+        assert!(forward.wait().await.unwrap().success());
+    })
+    .await
+    .expect("forward did not echo and exit before the deadline");
     let address = format!("http://{}", server.http_addr);
     let mut limited_host = host(binary, root.path(), &address, "device-no-clip", "chat").await;
     let clip = run(

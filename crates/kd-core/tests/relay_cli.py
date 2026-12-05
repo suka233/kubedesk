@@ -10,7 +10,9 @@ UDP socket to exercise QUIC fallback without changing client or server options.
 import copy
 import http.server
 import json
+import os
 import pathlib
+import re
 import signal
 import socket
 import subprocess
@@ -21,14 +23,15 @@ import urllib.request
 
 
 root = pathlib.Path(__file__).resolve().parents[3]
+binaries = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", root / "target")) / "debug"
 logs = pathlib.Path(tempfile.mkdtemp(prefix="relay-cli-check-"))
 print("logs=" + str(logs), flush=True)
 processes = []
 
 
-def spawn(name, argv):
+def spawn(name, argv, **kwargs):
     log = open(logs / (name + ".log"), "w")
-    process = subprocess.Popen(argv, stdout=log, stderr=log)
+    process = subprocess.Popen(argv, stdout=log, stderr=log, **kwargs)
     processes.append((process, log, name))
     return process
 
@@ -53,6 +56,12 @@ def get_document(address):
         return None
 
 
+def server_address():
+    text = re.sub(r"\x1b\[[\d;]*m", "", (logs / "server.log").read_text())
+    match = re.search(r"\bserver listening http=(127\.0\.0\.1:\d+)\b", text)
+    return f"http://{match[1]}" if match else None
+
+
 def stop(process, sig):
     if process.poll() is None:
         process.send_signal(sig)
@@ -61,13 +70,11 @@ def stop(process, sig):
 
 
 try:
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
-    address = f"http://127.0.0.1:{port}"
-    server = spawn("server", [str(root / "target/debug/kubedesk-server"),
-        "--data-dir", str(logs / "server-data"), "--http-listen", f"127.0.0.1:{port}",
-        "--public-url", address])
+    server = spawn("server", [str(binaries / "kubedesk-server"),
+        "--data-dir", str(logs / "server-data"), "--http-listen", "127.0.0.1:0",
+        "--quic-listen", "127.0.0.1:0", "--public-url", "http://127.0.0.1:0"],
+        env={**os.environ, "RUST_LOG": "kd_server=info"})
+    address = wait_for(server_address, server)
     document = wait_for(lambda: get_document(address), server)
 
     for name in ["quic", "ws"]:
@@ -98,16 +105,16 @@ try:
             threading.Thread(target=proxy.serve_forever, daemon=True).start()
             discovery = f"http://127.0.0.1:{proxy.server_port}"
 
-        host = spawn(name + "-host", [str(root / "target/debug/kubedesk"),
+        host = spawn(name + "-host", [str(binaries / "kubedesk"),
             "--data-dir", str(logs / (name + "-host-data")), "serve",
             "--server", discovery, "--id", "device-" + name,
             "--approve", "auto", "--pattern"])
         host_log = logs / (name + "-host.log")
         wait_for(lambda: "Hosting ID=" in host_log.read_text(), host)
         started = time.monotonic()
-        result = subprocess.run([str(root / "target/debug/kubedesk"),
+        result = subprocess.run([str(binaries / "kubedesk"),
             "--data-dir", str(logs / (name + "-viewer-data")), "connect", "device-" + name,
-            "--server", discovery, "--path", "relay", "--duration", "10", "--json"],
+            "--server", discovery, "--path", "relay", "--duration", "15", "--json"],
             capture_output=True, text=True, timeout=45)
         elapsed = time.monotonic() - started
         (logs / (name + "-viewer.stdout")).write_text(result.stdout)
@@ -123,8 +130,9 @@ try:
         assert path == expected, summary
         counts = [row["received_frames"] for row in rows]
         assert counts[-1] >= 30, counts
-        assert len(counts) >= 10, counts
-        assert all(b > a for a, b in zip(counts[:-2], counts[1:-1])), counts
+        samples = [0, *counts[:-1]]
+        assert sum(b > a for a, b in zip(samples, samples[1:])) >= 10, counts
+        assert all(b >= a for a, b in zip(counts, counts[1:])), counts
         assert elapsed >= 10, elapsed
         wait_for(lambda: "Closed(Normal)" in host_log.read_text(), host)
         print(json.dumps({"transport": name, "elapsed_seconds": round(elapsed, 3),

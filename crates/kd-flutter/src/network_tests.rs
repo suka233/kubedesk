@@ -120,6 +120,7 @@ fn registration_refusals_reach_client_info_until_registration_succeeds() {
         let config = kd_server::Config {
             data_dir: directory.path().join("server"),
             http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(),
             platform_token_file: Some(token_file),
             ..Default::default()
@@ -229,6 +230,7 @@ fn startup_recovers_registration_without_restarting_direct_hosting() {
         let config = kd_server::Config {
             data_dir: directory.path().join("server"),
             http_listen,
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(),
             ..Default::default()
         };
@@ -335,6 +337,7 @@ fn permanent_startup_failure_waits_for_a_manual_retry() {
         let config = kd_server::Config {
             data_dir: directory.path().join("server"),
             http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(),
             ..Default::default()
         };
@@ -487,6 +490,7 @@ fn cold_start_publishes_registration_and_reuses_the_local_id() {
         let server = kd_server::start(kd_server::Config {
             data_dir: directory.path().join("server"),
             http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(),
             ..Default::default()
         })

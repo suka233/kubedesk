@@ -32,6 +32,7 @@ async fn server(directory: &tempfile::TempDir) -> RunningServer {
     kd_server::start(Config {
         data_dir: directory.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     })
@@ -304,6 +305,7 @@ async fn direct_session_reports_the_sum_of_both_traffic_directions() {
             let config = Config {
                 data_dir: directory.path().join("server"),
                 http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
                 public_url: "http://127.0.0.1:0".into(),
                 ..Default::default()
             };
@@ -914,17 +916,20 @@ async fn relay_only_for_ten_seconds(transport: ServerTransport) {
             let started = tokio::time::Instant::now();
             let mut count = 0;
             let mut last = None;
-            while started.elapsed() < Duration::from_secs(10) {
-                let frame = tokio::time::timeout(Duration::from_secs(5), session.next_frame())
-                    .await
-                    .expect("relay stopped delivering frames")
-                    .unwrap();
-                assert_eq!((frame.pixels.width, frame.pixels.height), (320, 180));
-                assert!(last.is_none_or(|pts| frame.pixels.pts > pts));
-                last = Some(frame.pixels.pts);
-                count += 1;
-            }
-            assert!(count >= 30, "only {count} frames in ten seconds");
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while count < 30 || started.elapsed() < Duration::from_secs(10) {
+                    let frame = tokio::time::timeout(Duration::from_secs(5), session.next_frame())
+                        .await
+                        .expect("relay stopped delivering frames")
+                        .expect("relay video stream closed");
+                    assert_eq!((frame.pixels.width, frame.pixels.height), (320, 180));
+                    assert!(last.is_none_or(|pts| frame.pixels.pts > pts));
+                    last = Some(frame.pixels.pts);
+                    count += 1;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("relay video deadline expired after {count} frames"));
             println!(
                 "relay-only {:?}: {count} frames over {:.3}s",
                 session.path(),

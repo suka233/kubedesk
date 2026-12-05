@@ -18,6 +18,7 @@ async fn qr_sign_in_and_claim_device() {
     let config = kd_server::Config {
         data_dir: root.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     };
@@ -270,6 +271,7 @@ async fn account_api_uses_both_proxy_protocols() {
     let config = kd_server::Config {
         data_dir: directory.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     };
@@ -314,6 +316,7 @@ async fn sdk_carries_captcha_cooldown_and_login_history() {
     let config = kd_server::Config {
         data_dir: root.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     };
@@ -384,6 +387,7 @@ async fn administrator_qr_details_and_decisions_follow_the_account_session() {
         let mut config = kd_server::Config {
             data_dir: root.path().join("server"),
             http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(),
             ..Default::default()
         };
@@ -584,6 +588,7 @@ async fn public_account_manages_totp_without_upgrading_its_session() {
     let config = kd_server::Config {
         data_dir: root.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         admin_allowlist: Vec::new(),
         ..Default::default()
@@ -671,7 +676,7 @@ async fn real_server_account_lifecycle_ownership_and_address_books() {
     tokio::task::LocalSet::new().run_until(async {
         let root = tempfile::tempdir().unwrap();
         let config = kd_server::Config {
-            data_dir: root.path().join("server"), http_listen: "127.0.0.1:0".parse().unwrap(),
+            data_dir: root.path().join("server"), http_listen: "127.0.0.1:0".parse().unwrap(), quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(), ..Default::default()
         };
         kd_server::create_admin(&config, "admin".into(), "account-test-password".into()).await.unwrap();

@@ -236,6 +236,7 @@ async fn changing_device_id_is_atomic_on_conflict_and_survives_rehosting() {
             let server = kd_server::start(kd_server::Config {
                 data_dir: root.path().join("server"),
                 http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
                 ..Default::default()
             })
             .await

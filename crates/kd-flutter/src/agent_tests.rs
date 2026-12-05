@@ -89,6 +89,7 @@ fn agent_defaults_to_denied_and_local_confirmations_are_single_use() {
             let config = kd_server::Config {
                 data_dir: root.path().join("server"),
                 http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
                 public_url: "http://127.0.0.1:0".into(),
                 ..Default::default()
             };

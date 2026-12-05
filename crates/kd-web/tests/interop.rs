@@ -113,6 +113,7 @@ async fn native_host_interoperates_with_browser_bytes_and_rejects_wrong_password
             let server = kd_server::start(Config {
                 data_dir: directory.path().join("server"),
                 http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
                 public_url: "http://127.0.0.1:0".into(),
                 ..Default::default()
             })

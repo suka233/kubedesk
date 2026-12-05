@@ -392,6 +392,7 @@ async fn registered_reverse_session_can_be_handed_off_without_the_service_privat
         let server = kd_server::start(kd_server::Config {
             data_dir: data.path().join("server"),
             http_listen: ([127, 0, 0, 1], 0).into(),
+            quic_listen: Some(([127, 0, 0, 1], 0).into()),
             public_url: "http://127.0.0.1:0".into(),
             ..Default::default()
         })

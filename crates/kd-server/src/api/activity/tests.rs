@@ -185,6 +185,7 @@ fn platform_config(directory: &tempfile::TempDir) -> Config {
     Config {
         data_dir: directory.path().into(),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         platform_token_file: Some(token),
         ..Config::default()

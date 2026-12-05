@@ -24,6 +24,7 @@ async fn socks5_and_http_connect_register_and_relay_without_udp() {
                 let server = kd_server::start(kd_server::Config {
                     data_dir: directory.path().join("server"),
                     http_listen: "127.0.0.1:0".parse().unwrap(),
+                    quic_listen: Some("127.0.0.1:0".parse().unwrap()),
                     public_url: "http://127.0.0.1:0".into(),
                     public_quic_address: Some(trap.to_string()),
                     ..Default::default()
@@ -164,6 +165,7 @@ async fn authentication_failure_and_unreachable_proxy_never_try_direct() {
     let server = kd_server::start(kd_server::Config {
         data_dir: directory.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     })

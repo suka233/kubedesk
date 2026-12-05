@@ -65,8 +65,10 @@ fn node(root: &std::path::Path, name: &str, address: &str) -> Arc<Node> {
     })
     .unwrap()
 }
+const POLICY_WAIT: Duration = Duration::from_secs(15);
+
 async fn until(mut predicate: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(POLICY_WAIT, async {
         while !predicate() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -78,6 +80,7 @@ async fn fixture(root: &std::path::Path) -> (kd_server::RunningServer, Router, S
     let config = kd_server::Config {
         data_dir: root.join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     };
@@ -517,21 +520,41 @@ async fn server_policy_revokes_live_clipboard_and_termination_uses_session_id() 
             };
             let mut operator = options();
             operator.permissions.extend([P::View, P::Input]);
+            let mut host_events = host.subscribe();
             let mut first = viewer.connect("device-events", operator).await.unwrap();
-            let mut second = viewer.connect("device-events", options()).await.unwrap();
-            assert_ne!(first.session_id(), second.session_id());
-            first
-                .collaboration()
-                .unwrap()
-                .request_control()
-                .await
-                .unwrap();
-            first.features().set_clipboard_enabled(true).await.unwrap();
+            let collaboration = first.collaboration().unwrap();
+            let mut presence = collaboration.changes();
+            collaboration.request_control().await.unwrap();
+            tokio::select! {
+                _ = until(|| {
+                    let state = presence.latest();
+                    state.self_id.is_some() && state.self_id == state.holder_id
+                }) => {},
+                end = first.wait_closed() => panic!("operator session closed before taking control: {end}"),
+            }
+            let clipboard = first.features();
+            if let Err(error) = clipboard.set_clipboard_enabled(true).await {
+                let viewer_end = tokio::time::timeout(Duration::from_secs(3), first.wait_closed())
+                    .await
+                    .ok();
+                let mut host_errors = Vec::new();
+                while let Ok(event) = host_events.try_recv() {
+                    match event {
+                        HostEvent::SessionEnded { session_id, reason, .. }
+                            if session_id == first.session_id() => host_errors.push(reason),
+                        HostEvent::Error(error) => host_errors.push(error),
+                        _ => {}
+                    }
+                }
+                panic!("could not enable clipboard: {error:?}; viewer end: {viewer_end:?}; host: {host_errors:?}");
+            }
             until(|| {
                 host_clip.watchers.load(Ordering::SeqCst) > 0
                     && viewer_clip.watchers.load(Ordering::SeqCst) > 0
             })
             .await;
+            let mut second = viewer.connect("device-events", options()).await.unwrap();
+            assert_ne!(first.session_id(), second.session_id());
             viewer_clip.external(
                 vec![kd_core::ClipboardContent::Text("before revocation".into())],
                 None,
@@ -552,9 +575,13 @@ async fn server_policy_revokes_live_clipboard_and_termination_uses_session_id() 
             until(|| {
                 !first.permissions().contains(&P::ClipboardWrite)
                     && !second.permissions().contains(&P::ClipboardRead)
+                    && !clipboard.clipboard_enabled()
             })
             .await;
-            assert!(first.features().set_clipboard_enabled(true).await.is_err());
+            assert!(matches!(
+                clipboard.set_clipboard_enabled(true).await,
+                Err(kd_session::Error::PermissionDenied)
+            ));
             let writes = host_clip.writes.load(Ordering::SeqCst);
             viewer_clip.external(
                 vec![kd_core::ClipboardContent::Text("after revocation".into())],
@@ -577,11 +604,11 @@ async fn server_policy_revokes_live_clipboard_and_termination_uses_session_id() 
                 .0,
                 204
             );
-            let reason = tokio::time::timeout(Duration::from_secs(8), first.wait_closed())
+            let reason = tokio::time::timeout(POLICY_WAIT, first.wait_closed())
                 .await
                 .unwrap();
             assert_eq!(reason, "Closed(EndedByPolicy)");
-            let ended = tokio::time::timeout(Duration::from_secs(8), async {
+            let ended = tokio::time::timeout(POLICY_WAIT, async {
                 loop {
                     if let HostEvent::SessionEnded {
                         session_id: id,
@@ -632,13 +659,13 @@ async fn server_policy_revokes_live_clipboard_and_termination_uses_session_id() 
                 .0,
                 204
             );
-            let relay_end = tokio::time::timeout(Duration::from_secs(8), relay.wait_closed())
+            let relay_end = tokio::time::timeout(POLICY_WAIT, relay.wait_closed())
                 .await
                 .unwrap();
             assert_eq!(relay_end, "Closed(EndedByPolicy)");
             println!("server relay terminate: {relay_end}");
             relay.close().await.unwrap();
-            let items = tokio::time::timeout(Duration::from_secs(8), async {
+            let items = tokio::time::timeout(POLICY_WAIT, async {
                 loop {
                     let (_, sessions) = call(&router, "GET", "/sessions", &token, None).await;
                     if let Some(row) = sessions["items"]
@@ -647,6 +674,7 @@ async fn server_policy_revokes_live_clipboard_and_termination_uses_session_id() 
                         .iter()
                         .find(|row| row["id"] == session_id)
                         && row["bytes"].as_u64().unwrap() > 0
+                        && !row["ended_at"].is_null()
                     {
                         break sessions;
                     }

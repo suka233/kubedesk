@@ -162,6 +162,7 @@ async fn server_replaces_host_control_without_ending_the_direct_session() {
             let server = kd_server::start(kd_server::Config {
                 data_dir: directory.path().join("server"),
                 http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
                 public_url: "http://127.0.0.1:0".into(),
                 platform_token_file: Some(token),
                 ..Default::default()
@@ -321,6 +322,7 @@ async fn publishing_a_claim_code_reuses_the_registered_control_connection() {
     let server = kd_server::start(kd_server::Config {
         data_dir: directory.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     })
@@ -357,6 +359,7 @@ async fn embedded_pin_is_saved_after_connection_and_survives_channel_change() {
     let server = kd_server::start(kd_server::Config {
         data_dir: directory.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     })
@@ -507,6 +510,7 @@ async fn embedded_pin_is_persisted_when_retrying_after_a_save_error() {
     let server = kd_server::start(kd_server::Config {
         data_dir: directory.path().join("server"),
         http_listen: "127.0.0.1:0".parse().unwrap(),
+        quic_listen: Some("127.0.0.1:0".parse().unwrap()),
         public_url: "http://127.0.0.1:0".into(),
         ..Default::default()
     })
@@ -545,6 +549,7 @@ async fn quic_recovery_clears_preferences_and_keeps_the_active_relay() {
         let server = kd_server::start(kd_server::Config {
             data_dir: directory.path().join("server"),
             http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
             public_url: "http://127.0.0.1:0".into(),
             ..Default::default()
         })

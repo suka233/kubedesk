@@ -24,7 +24,7 @@ async fn exercise_recovery(administrative_close: bool) {
     tokio::time::timeout(Duration::from_secs(45), LocalSet::new().run_until(async {
         let directory = tempfile::tempdir().unwrap();
         let config = kd_server::Config {
-            data_dir: directory.path().join("server"), http_listen: "127.0.0.1:0".parse().unwrap(), public_url: "http://127.0.0.1:0".into(), ..Default::default()
+            data_dir: directory.path().join("server"), http_listen: "127.0.0.1:0".parse().unwrap(), quic_listen: Some("127.0.0.1:0".parse().unwrap()), public_url: "http://127.0.0.1:0".into(), ..Default::default()
         };
         if administrative_close { kd_server::create_admin(&config, "admin".into(), "admin-test-password".into()).await.unwrap(); }
         let server = kd_server::start(config).await.unwrap();
