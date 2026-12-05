@@ -5,6 +5,7 @@ Generate app screenshots, recordings, and browser screenshots from the repositor
 ## Setup
 
 - Install Flutter, Python 3.11 or newer, and `ffmpeg` with `ffprobe`, `libx264`, and `libvpx-vp9`. MP4 uses single-threaded x264 encoding with fixed settings, yuv420p, and faststart. Use the same encoder build and input frames to reproduce file hashes.
+- For animated WebP, install libwebp's `img2webp` and `webpmux` tools.
 - Download Noto Sans SC and set `KD_MEDIA_FONT` to its local TTF path. Keep the font outside tracked sources. [Noto Sans SC variable font](https://github.com/google/fonts/blob/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf), [SIL Open Font License 1.1](https://github.com/google/fonts/blob/main/ofl/notosanssc/OFL.txt)
 - Install Node.js 18 or newer and the Chromium headless shell for browser capture and SVG frames. [Playwright browser setup](https://playwright.dev/docs/browsers#chromium-headless-shell)
 - For browser capture, use a local Docker engine. Build the server image from the same checkout, or set `KD_MEDIA_SERVER_IMAGE` to a matching image already present locally.
@@ -44,7 +45,7 @@ python3 tools/media/build.py --only web-connect
 
 All video and image scenes are in Chinese and English, light theme. `--locale` and `--theme` override that.
 
-`--locale` accepts `zh`, `en`, or `all`. `--theme` accepts `light`, `dark`, or `all`. Specify both to generate an individual variant. The manifest in `target/media/manifest.json` records each file's dimensions, duration, size in bytes, and SHA-256, plus any GIF adjustments. Each run updates its generated files and adds their entries to the manifest.
+`--locale` accepts `zh`, `en`, or `all`. `--theme` accepts `light`, `dark`, or `all`. Specify both to generate an individual variant. The manifest in `target/media/manifest.json` records each file's dimensions, duration, size in bytes, and SHA-256, plus GIF adjustments and the selected WebP quality and frame rate. Each run updates its generated files and adds their entries to the manifest.
 
 The server applies its migrations in a temporary data directory. The script seeds SQLite while the container is stopped, then signs in using the demo administrator's password and a server-verified TOTP code. Playwright sets the demo devices' `online` flags on local device reads and appends one demo item to the first page of active sessions. The history, pending device, policy, and audit records come from the server. The audit capture filters to the date of the seeded events. The approval screenshot shows the action before the script exercises it on the local server. The web client connection page shows the demo device ID entered in the form.
 
@@ -147,9 +148,11 @@ Add one file to `tools/media/scenes/` named `<scene>.json`. The filename stem is
 
 - Declare the website slot and exact pixel dimensions. `crop` fits and center-crops the source, while `pad` centers it on the `#RRGGBB` background specified by `pad_color`. Both preserve source proportions. Website video declarations include `png` for the poster and use even dimensions.
 - Use `source` to reuse a named recording in the same Flutter app, and `template` for a frame template path relative to the repository root. Use `still` to name a PNG other than `poster.png`.
+- Use `browser_dependencies` in a Flutter scene to list the browser scene names it reads. The browser captures run first for the language and theme being recorded, including when you select only the Flutter scene. Read the resulting PNGs from `KD_MEDIA_ASSETS`.
 - For an independent recorder, replace `app` with `command`, an array such as `["python3", "tools/media/capture/record.py"]`. It runs from the repository root for each selected language and theme after the selected Flutter and browser captures. It receives `KD_MEDIA_DIR`, `KD_MEDIA_SCENE`, `KD_MEDIA_LOCALE`, `KD_MEDIA_THEME`, and `KD_MEDIA_FONT`. Write the PNG sequence and `frames.json` under `$KD_MEDIA_DIR/$KD_MEDIA_SCENE`. For a still image, write one frame and set its poster index to zero. Composition scripts can read this run's captures from `KD_MEDIA_ASSETS`, using the same paths as in `target/media/`. When running only the composition scene, build its inputs first and read them from `target/media/`.
 - Set `website.source_only` to `true` for a component of a larger asset. It keeps its native resolution and is available under `target/media/` for composition. The framed desktop sample, phone home, and web client connection page supply components for `platforms`. For an example of a browser declaration, see [admin.json](scenes/admin.json).
 - Set `gif` to override a scene's `min_fps`, `max_width`, or `max_bytes`. Defaults are 1 fps, 960 pixels, and 3,000,000 bytes. Set the minimum to the recording's fps to keep every frame and let the encoder reduce width to meet the byte limit. The camera sample keeps 30 fps and targets 2,500,000 bytes.
+- Add `webp` to `formats` and use `"readme": ["webp"]` to publish an animated WebP. Record 6–8 seconds at 30 fps for a README animation. The encoder starts at up to 960 pixels wide and 30 fps. It preserves the recording's duration and reduces quality first, then frame rate down to 15 fps, then width, as needed to meet the 2,500,000-byte limit. Set `"webp": {"quality": 82}` to choose a starting lossy quality from 0 to 100. The default is 82, and quality retries stop at 45 or the starting quality, whichever is lower.
 
 Build the desired scenes, then give export both repository roots.
 
@@ -158,9 +161,33 @@ just media
 python3 tools/media/build.py export --site-root ../website --repo-root .
 ```
 
-Website media goes to `public/media/` as `<slot>.mp4`, `<slot>.webm`, and `<slot>.png` for the formats present. English variants add `.en` before the extension. Export uses one declared theme per language, preferring light when available. `readme` selects the GIF and PNG files to copy to `docs/media/`, using the same names. GIF encoding limits width to 960 pixels and file size to 3,000,000 bytes, reducing frame rate and then size as needed.
+Website media goes to `public/media/` as `<slot>.mp4`, `<slot>.webm`, and `<slot>.png` for the formats present. English variants add `.en` before the extension. Export uses one declared theme per language, preferring light when available. `readme` selects the GIF, WebP and PNG files to copy to `docs/media/`, using the same names. Link an exported animation from a repository README with `![Demo](docs/media/<slot>.webp)`.
 
 To export one scene, use `export --only <scene>` and build its declared variants first. If two scenes target the same output name, select the scene you want to export or update the declarations to choose one publisher for that slot.
+
+## Capture the administrator sign-in
+
+Use a source-only declaration named `admin-login.json` for the four sign-in views. The browser viewport is 1440 × 900 and the PNGs are 4320 × 2700.
+
+```json
+{
+  "captures": ["login-qr", "login-qr-approved", "login-password", "login-qr-devices"],
+  "variants": [["zh", "light"], ["en", "light"]],
+  "still": "login-qr-devices.png",
+  "website": {
+    "slot": "admin-login",
+    "ratio": "16:10",
+    "width": 4320,
+    "height": 2700,
+    "fit": "crop",
+    "source_only": true
+  }
+}
+```
+
+The QR server allows only container loopback for password sign-in, so traffic from the Docker network gets the QR page. The browser displays a real challenge for the demonstration server. The recorder signs a separate administrator in with TOTP and submits the approval to the server. It captures the approved view and then lets the browser open the device list using the scan session. The password capture uses a separate container configuration that allows the browser's network.
+
+Select `--only admin-login` to capture the source images on their own. Add `"browser_dependencies": ["admin-login"]` to a Flutter scene to capture them as part of its build. For `zh-light`, read `$KD_MEDIA_ASSETS/admin-login/zh-light/login-qr.png` during the recording. A standalone composition can read the corresponding `target/media/admin-login/zh-light/login-qr.png` after a build. The other views use the names above with `.png`; the corresponding English folder is `en-light`.
 
 ## Compose clips
 
@@ -181,6 +208,6 @@ python3 tools/media/compose.py side-by-side left.mp4 right.webm \
 python3 tools/media/encode.py target/paired-frames --output target/paired-media
 ```
 
-The side-by-side command accepts video files or recorded frame directories in either position. It fits both clips to the specified height, starts both at time zero, and ends at the shorter clip. Both composition commands write a PNG sequence and `frames.json` to an empty directory. The encoder reads that sequence and writes GIF, MP4, WebM, and a poster to a separate empty directory. Use `--formats webm png` to select formats.
+The side-by-side command accepts video files or recorded frame directories in either position. It fits both clips to the specified height, starts both at time zero, and ends at the shorter clip. Both composition commands write a PNG sequence and `frames.json` to an empty directory. The encoder reads that sequence and writes GIF, MP4, WebM, and a poster to a separate empty directory. Use `--formats webm png` to select formats or `--formats webp --webp-quality 82` for a WebP animation.
 
 Run the script tests with `python3 -m unittest discover -s tools/media`.

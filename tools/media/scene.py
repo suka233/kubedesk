@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from encode import FORMATS, Canvas, GifSettings
+from encode import DEFAULT_FORMATS, FORMATS, Canvas, GifSettings, WebpSettings
 
 
 LOCALES = ("zh", "en")
@@ -33,7 +33,9 @@ class Scene:
     template: Path | None
     command: tuple[str, ...]
     captures: tuple[str, ...]
+    browser_dependencies: tuple[str, ...]
     gif: GifSettings
+    webp: WebpSettings
 
     @property
     def canvas(self):
@@ -74,8 +76,9 @@ def read_scene(path, root):
     template = root / data["template"] if "template" in data else None
     command = data.get("command", [])
     captures = tuple(data.get("captures", []))
+    browser_dependencies = data.get("browser_dependencies", [])
     variants = tuple(tuple(pair) for pair in data["variants"])
-    formats = tuple(data.get("formats", ["png"] if captures else FORMATS))
+    formats = tuple(data.get("formats", ["png"] if captures else DEFAULT_FORMATS))
     still = data.get("still", "poster.png")
     readme = tuple(data.get("readme", []))
 
@@ -87,6 +90,10 @@ def read_scene(path, root):
         raise ValueError("A source must name a Flutter recording in the same app.")
     if not isinstance(command, list) or any(not isinstance(token, str) or not token for token in command):
         raise ValueError("List the recorder command and its arguments as strings.")
+    if (not isinstance(browser_dependencies, list) or (browser_dependencies and not app)
+            or any(not identifier(name) for name in browser_dependencies)
+            or len(set(browser_dependencies)) != len(browser_dependencies)):
+        raise ValueError("List distinct browser scene names in a Flutter scene's browser_dependencies.")
     if not variants or len(set(variants)) != len(variants) or any(
         len(pair) != 2 or pair[0] not in LOCALES or pair[1] not in THEMES for pair in variants
     ):
@@ -96,6 +103,9 @@ def read_scene(path, root):
     gif = GifSettings(**data.get("gif", {}))
     if "gif" in data and "gif" not in formats:
         raise ValueError("GIF settings require gif in formats.")
+    webp = WebpSettings(**data.get("webp", {}))
+    if "webp" in data and "webp" not in formats:
+        raise ValueError("WebP settings require webp in formats.")
     if not re.fullmatch(r"[a-z0-9-]+\.png", still):
         raise ValueError("The still filename must be a PNG basename.")
     if captures and (
@@ -103,14 +113,17 @@ def read_scene(path, root):
         or any(not identifier(page) for page in captures) or len(set(captures)) != len(captures)
     ):
         raise ValueError("Browser scenes must name their PNG captures and select one as still.")
-    if any(fmt not in ("gif", "png") or fmt not in formats for fmt in readme) or len(set(readme)) != len(readme):
-        raise ValueError("README formats must be a subset of the scene's GIF and PNG outputs.")
+    if any(fmt not in ("gif", "png", "webp") or fmt not in formats for fmt in readme) or len(set(readme)) != len(readme):
+        raise ValueError("README formats must be a subset of the scene's GIF, PNG and WebP outputs.")
     website = website_settings(data["website"], formats)
     if website.source_only and readme:
         raise ValueError("A source-only scene supplies frames for another scene's export.")
     if not website.source_only and not {"mp4", "webm", "png"}.intersection(formats):
         raise ValueError("Website exports require an MP4, WebM, or PNG.")
-    return Scene(name, variants, formats, website, readme, still, app, source, template, tuple(command), captures, gif)
+    return Scene(
+        name, variants, formats, website, readme, still, app, source, template, tuple(command),
+        captures, tuple(browser_dependencies), gif, webp,
+    )
 
 
 def discover_scenes(directory, root):
@@ -121,4 +134,8 @@ def discover_scenes(directory, root):
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"{path.name}: {error}") from error
         scenes[scene.name] = scene
+    for scene in scenes.values():
+        for dependency in scene.browser_dependencies:
+            if dependency not in scenes or not scenes[dependency].captures:
+                raise ValueError(f"{scene.name}.json: {dependency!r} must name a browser capture scene.")
     return scenes

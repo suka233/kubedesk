@@ -1,9 +1,10 @@
-"""Encode offscreen frames with FFmpeg and describe the outputs."""
+"""Encode offscreen frames and describe the outputs."""
 
 import argparse
 import hashlib
 import json
 import math
+import re
 import shutil
 import subprocess
 import tempfile
@@ -14,8 +15,14 @@ from pathlib import Path
 
 GIF_LIMIT = 3_000_000
 GIF_MAX_WIDTH = 960
+WEBP_LIMIT = 2_500_000
+WEBP_MAX_WIDTH = 960
+WEBP_MAX_FPS = 30
+WEBP_MIN_FPS = 15
+WEBP_QUALITY_FLOOR = 45
 FRAME_PATTERN = "frame-%06d.png"
-FORMATS = ("gif", "mp4", "webm", "png")
+DEFAULT_FORMATS = ("gif", "mp4", "webm", "png")
+FORMATS = (*DEFAULT_FORMATS, "webp")
 
 
 @dataclass(frozen=True)
@@ -31,6 +38,17 @@ class GifSettings:
             self.min_fps, self.max_width, self.max_bytes,
         )):
             raise ValueError("GIF min_fps, max_width and max_bytes must be positive integers.")
+
+
+@dataclass(frozen=True)
+class WebpSettings:
+    """Starting quality for a lossy README animation."""
+
+    quality: int = 82
+
+    def __post_init__(self):
+        if type(self.quality) is not int or not 0 <= self.quality <= 100:
+            raise ValueError("WebP quality must be an integer from 0 to 100.")
 
 
 @contextmanager
@@ -113,6 +131,8 @@ def ffmpeg(*args):
 
 
 def probe(path):
+    if path.suffix == ".webp":
+        return probe_webp(path)
     result = subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "v:0",
         "-show_entries", "stream=width,height:format=duration", "-of", "json", str(path),
@@ -121,6 +141,16 @@ def probe(path):
     stream = metadata["streams"][0]
     duration = metadata["format"].get("duration", "N/A")
     return stream["width"], stream["height"], None if duration == "N/A" else float(duration)
+
+
+def probe_webp(path):
+    info = subprocess.check_output(["webpmux", "-info", str(path)], text=True)
+    canvas = re.search(r"^Canvas size: (\d+) x (\d+)$", info, re.MULTILINE)
+    if not canvas:
+        raise ValueError(f"Cannot read the WebP canvas: {path}")
+    # Each animation row starts with its index, dimensions, alpha, offsets and duration in ms.
+    delays = re.findall(r"^\s*\d+:\s+\d+\s+\d+\s+\w+\s+\d+\s+\d+\s+(\d+)", info, re.MULTILINE)
+    return int(canvas[1]), int(canvas[2]), sum(map(int, delays)) / 1000
 
 
 def file_entry(path, root):
@@ -175,15 +205,15 @@ def gif_args(frames, output, fps, width, height, canvas=None):
     return [*frames.input_args(), "-filter_complex", filters, "-an", "-loop", "0", str(output)]
 
 
-def gif_variants(fps, width, height, *, exact_ratio=False, max_width=GIF_MAX_WIDTH, min_fps=1):
+def animation_variants(fps, width, height, *, exact_ratio, max_width, min_fps, label):
     if min_fps > fps:
-        raise ValueError(f"GIF minimum of {min_fps} fps exceeds the recording's {fps} fps.")
+        raise ValueError(f"{label} minimum of {min_fps} fps exceeds the recording's {fps} fps.")
     divisor = math.gcd(width, height)
     step_width, step_height = (width // divisor, height // divisor) if exact_ratio else (1, 1)
     columns, rows = width // step_width, height // step_height
     capped = min(columns, max_width // step_width)
     if capped == 0:
-        raise ValueError("The GIF ratio cannot fit within the width limit.")
+        raise ValueError(f"The {label} ratio cannot fit within the width limit.")
     columns, rows = capped, max(1, rows * capped // columns)
     yield fps, columns * step_width, rows * step_height
     while fps > min_fps:
@@ -192,6 +222,12 @@ def gif_variants(fps, width, height, *, exact_ratio=False, max_width=GIF_MAX_WID
     while columns > 1 or rows > 1:
         columns, rows = max(1, columns * 3 // 4), max(1, rows * 3 // 4)
         yield fps, columns * step_width, rows * step_height
+
+
+def gif_variants(fps, width, height, *, exact_ratio=False, max_width=GIF_MAX_WIDTH, min_fps=1):
+    return animation_variants(
+        fps, width, height, exact_ratio=exact_ratio, max_width=max_width, min_fps=min_fps, label="GIF",
+    )
 
 
 def encode_gif(frames, output, limit=GIF_LIMIT, canvas=None, *, max_width=GIF_MAX_WIDTH, min_fps=1):
@@ -217,6 +253,58 @@ def encode_gif(frames, output, limit=GIF_LIMIT, canvas=None, *, max_width=GIF_MA
     raise ValueError(f"{output.name} cannot meet the {limit}-byte GIF limit.")
 
 
+def webp_variants(fps, width, height, quality, *, exact_ratio=False):
+    fps = min(fps, WEBP_MAX_FPS)
+    floor = min(quality, WEBP_QUALITY_FLOOR)
+    shapes = animation_variants(
+        fps, width, height, exact_ratio=exact_ratio, max_width=WEBP_MAX_WIDTH,
+        min_fps=min(fps, WEBP_MIN_FPS), label="WebP",
+    )
+    fps, width, height = next(shapes)
+    for candidate in range(quality, floor, -10):
+        yield fps, width, height, candidate
+    yield fps, width, height, floor
+    for fps, width, height in shapes:
+        yield fps, width, height, floor
+
+
+def webp_frame_args(frames, fps):
+    count = max(1, (frames.count * fps + frames.fps // 2) // frames.fps)
+    duration_ms = round(frames.count * 1000 / frames.fps)
+    previous = 0
+    for index in range(count):
+        # Rounded timestamps distribute fractional milliseconds without changing the clip length.
+        end = round((index + 1) * duration_ms / count)
+        yield from ("-d", str(end - previous), frames.frame(index * frames.count // count).name)
+        previous = end
+
+
+def encode_webp(frames, output, settings, canvas=None):
+    width, height = (canvas.width, canvas.height) if canvas else probe(frames.frame(0))[:2]
+    variants = webp_variants(frames.fps, width, height, settings.quality, exact_ratio=canvas is not None)
+    with tempfile.TemporaryDirectory(prefix="media-webp-", dir=output.parent) as temp:
+        resized = Frames(Path(temp), frames.fps, frames.count, frames.poster)
+        prepared = frames
+        size = (width, height) if canvas is None else None
+        for fps, candidate_width, candidate_height, quality in variants:
+            if size != (candidate_width, candidate_height):
+                fit = f"{canvas.filters()}," if canvas else ""
+                ffmpeg(
+                    *frames.input_args(), "-vf", f"{fit}scale={candidate_width}:{candidate_height}:flags=lanczos",
+                    "-frames:v", str(frames.count), "-start_number", "0", str(resized.directory / FRAME_PATTERN),
+                )
+                prepared = resized
+                size = candidate_width, candidate_height
+            subprocess.run([
+                "img2webp", "-loop", "0", "-min_size", "-sharp_yuv", "-o", str(output.resolve()),
+                "-lossy", "-q", str(quality), *webp_frame_args(prepared, fps),
+            ], cwd=prepared.directory, check=True)
+            if output.stat().st_size <= WEBP_LIMIT:
+                return {"fps": fps, "quality": quality, "limit_bytes": WEBP_LIMIT}
+    output.unlink()
+    raise ValueError(f"{output.name} cannot meet the {WEBP_LIMIT}-byte WebP limit.")
+
+
 def encode_still(source, output, canvas=None):
     if canvas:
         ffmpeg("-i", str(source), "-vf", canvas.filters(), "-frames:v", "1", str(output))
@@ -225,13 +313,13 @@ def encode_still(source, output, canvas=None):
 
 
 def encode_media(
-    frames, directory, root, name, formats=FORMATS, *, still="poster.png", canvas=None,
-    gif=GifSettings(),
+    frames, directory, root, name, formats=DEFAULT_FORMATS, *, still="poster.png", canvas=None,
+    gif=GifSettings(), webp=WebpSettings(),
 ):
     directory.mkdir(parents=True, exist_ok=True)
     for extension in formats:
         output = directory / (still if extension == "png" else f"{name}.{extension}")
-        adjustment = None
+        details = {}
         if extension == "png":
             encode_still(frames.frame(frames.poster), output, canvas)
         elif extension == "gif":
@@ -239,24 +327,29 @@ def encode_media(
                 frames, output, limit=gif.max_bytes, canvas=canvas,
                 max_width=gif.max_width, min_fps=gif.min_fps,
             )
+            if adjustment:
+                details["gif_adjustment"] = adjustment
+        elif extension == "webp":
+            details["webp_encoding"] = encode_webp(frames, output, webp, canvas)
         else:
             ffmpeg(*video_args(frames, output, canvas))
-        entry = file_entry(output, root)
-        if adjustment:
-            entry["gif_adjustment"] = adjustment
-        yield entry
+        yield file_entry(output, root) | details
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("frames", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--formats", nargs="+", choices=FORMATS, default=FORMATS)
+    parser.add_argument("--formats", nargs="+", choices=FORMATS, default=DEFAULT_FORMATS)
+    parser.add_argument("--webp-quality", type=int, default=WebpSettings().quality)
     args = parser.parse_args()
     try:
         frames = Frames.read(args.frames)
         with new_output(args.output) as output:
-            entries = encode_media(frames, output, output, args.frames.resolve().name, args.formats)
+            entries = encode_media(
+                frames, output, output, args.frames.resolve().name, args.formats,
+                webp=WebpSettings(args.webp_quality),
+            )
             write_manifest(output / "manifest.json", entries)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
