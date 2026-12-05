@@ -101,6 +101,13 @@ cd apps/mobile
 KD_BRAND_FILE=/path/to/channel.toml flutter build apk
 ```
 
+To sign a release APK, export `KD_ANDROID_KEYSTORE` (path to a PKCS12 keystore),
+`KD_ANDROID_KEY_ALIAS`, and `KD_ANDROID_KEYSTORE_PASSWORD` (the shared store and
+key password), then run `flutter build apk --release`. Keep the keystore and
+password outside the repository. With all three variables unset, release builds
+use the debug key so `flutter run --release` works. If any variable is set, all
+three must have nonempty values.
+
 The iOS project uses the development identity from `ios/Flutter/Brand.xcconfig`.
 
 ## Localisation

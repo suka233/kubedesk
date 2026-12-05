@@ -56,11 +56,31 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
+    val releaseSigningInputs = listOf(
+        "KD_ANDROID_KEYSTORE",
+        "KD_ANDROID_KEY_ALIAS",
+        "KD_ANDROID_KEYSTORE_PASSWORD",
+    ).associateWith { providers.environmentVariable(it) }
+    val releaseSigningConfig = if (releaseSigningInputs.values.any { it.isPresent }) {
+        val missing = releaseSigningInputs.filterValues { it.orNull.isNullOrEmpty() }.keys
+        require(missing.isEmpty()) {
+            "Missing Android release signing environment variables: ${missing.joinToString()}"
+        }
+        signingConfigs.create("release") {
+            storeType = "PKCS12"
+            storeFile = file(releaseSigningInputs.getValue("KD_ANDROID_KEYSTORE").get())
+            keyAlias = releaseSigningInputs.getValue("KD_ANDROID_KEY_ALIAS").get()
+            storePassword = releaseSigningInputs.getValue("KD_ANDROID_KEYSTORE_PASSWORD").get()
+            keyPassword = storePassword
+        }
+    } else {
+        // Keep `flutter run --release` usable when all signing variables are unset.
+        signingConfigs.getByName("debug")
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = releaseSigningConfig
         }
     }
 }
