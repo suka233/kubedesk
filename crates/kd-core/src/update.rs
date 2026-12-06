@@ -15,6 +15,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const MANIFEST_LIMIT: usize = 256 * 1024;
 const ARTIFACT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+const ARTIFACT_REDIRECT_LIMIT: usize = 5;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// An update-channel or artifact validation failure.
 #[derive(Debug, thiserror::Error)]
@@ -204,7 +206,7 @@ impl Updater {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30 * 60))
+            .timeout(REQUEST_TIMEOUT)
             .build()?;
         Ok(Self {
             client,
@@ -256,7 +258,7 @@ impl Updater {
                 Ok(proxy
                     .send_http(
                         request.build()?,
-                        Duration::from_secs(30 * 60),
+                        REQUEST_TIMEOUT,
                         Duration::from_secs(15),
                         &[],
                     )
@@ -294,6 +296,54 @@ impl Updater {
         Ok(bytes)
     }
 
+    async fn installer_response(
+        &self,
+        mut url: Url,
+        proxy: Option<&crate::ProxyConfig>,
+    ) -> Result<reqwest::Response> {
+        use reqwest::{StatusCode, header::LOCATION};
+
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        let mut redirects = 0;
+        loop {
+            let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let response = self
+                .send(self.client.get(url.clone()).timeout(timeout), proxy)
+                .await?
+                .error_for_status()?;
+            match response.status() {
+                status if status.is_success() => return Ok(response),
+                StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT => {}
+                _ => {
+                    return Err(Error::Invalid(
+                        "unexpected installer response status".into(),
+                    ));
+                }
+            }
+            if redirects == ARTIFACT_REDIRECT_LIMIT {
+                return Err(Error::Invalid("too many installer redirects".into()));
+            }
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| Error::Invalid("invalid installer redirect Location".into()))?;
+            let next = url
+                .join(location)
+                .map_err(|error| Error::Invalid(error.to_string()))?;
+            let next = validate_url(next.as_str())?;
+            if url.scheme() == "https" && next.scheme() == "http" {
+                return Err(Error::Invalid("installer redirect requires HTTPS".into()));
+            }
+            url = next;
+            redirects += 1;
+        }
+    }
+
     /// Streams an installer to a private file and rejects size/hash mismatches.
     pub async fn download(
         &self,
@@ -312,14 +362,8 @@ impl Updater {
     ) -> Result<DownloadedUpdate> {
         let artifact = update.artifact();
         let mut response = self
-            .send(self.client.get(validate_url(&artifact.url)?), proxy)
-            .await?
-            .error_for_status()?;
-        if !response.status().is_success() {
-            return Err(Error::Invalid(
-                "installer redirects are not permitted".into(),
-            ));
-        }
+            .installer_response(validate_url(&artifact.url)?, proxy)
+            .await?;
         if response
             .content_length()
             .is_some_and(|size| size != artifact.size)
@@ -396,3 +440,6 @@ pub fn platform() -> Result<&'static str> {
         )),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -115,6 +115,8 @@ pub fn install(download: DownloadedUpdate, active_sessions: usize) -> crate::Res
             .arg(install_directory)
             .arg("-Application")
             .arg(&executable)
+            .arg("-ApplicationId")
+            .arg(crate::build_config().application_id)
             .arg("-ParentProcess")
             .arg(std::process::id().to_string())
             .creation_flags(0x08000000 | 0x00000200)

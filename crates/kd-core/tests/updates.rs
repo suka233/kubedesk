@@ -96,7 +96,7 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
     let settings = proxy.url(None).parse().unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let key = SigningKey::from_bytes(&[41; 32]);
-    let channel = manifest(format!("{base}/update.dmg"), b"installer");
+    let channel = manifest(format!("{base}/download"), b"installer");
     let files = Files {
         signature: key.sign(&channel).to_bytes().to_vec(),
         channel,
@@ -112,8 +112,20 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
             get(|State(files): State<Files>| async move { Bytes::from(files.channel) }),
         )
         .route(
+            "/redirect-signature.json",
+            get(|State(files): State<Files>| async move { Bytes::from(files.channel) }),
+        )
+        .route(
+            "/redirect-signature.json.sig",
+            get(|| async { axum::response::Redirect::temporary("/channel.json.sig") }),
+        )
+        .route(
             "/channel.json.sig",
             get(|State(files): State<Files>| async move { Bytes::from(files.signature) }),
+        )
+        .route(
+            "/download",
+            get(|| async { axum::response::Redirect::temporary("/update.dmg") }),
         )
         .route(
             "/update.dmg",
@@ -150,6 +162,7 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
         [
             "GET /channel.json HTTP/1.1",
             "GET /channel.json.sig HTTP/1.1",
+            "GET /download HTTP/1.1",
             "GET /update.dmg HTTP/1.1"
         ]
     );
@@ -171,14 +184,20 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
     )
     .unwrap();
     assert!(installed.check().await.unwrap().is_none());
-    let redirect = Updater::new(
-        &format!("{base}/redirect.json"),
-        key.verifying_key().to_bytes(),
-        "0.1.0",
-        "macos-aarch64",
-    )
-    .unwrap();
-    assert!(matches!(redirect.check().await, Err(Error::Invalid(_))));
+    for route in ["/redirect.json", "/redirect-signature.json"] {
+        let redirect = Updater::new(
+            &format!("{base}{route}"),
+            key.verifying_key().to_bytes(),
+            "0.1.0",
+            "macos-aarch64",
+        )
+        .unwrap();
+        assert!(matches!(redirect.check().await, Err(Error::Invalid(_))));
+        assert!(matches!(
+            redirect.check_with_proxy(Some(&settings)).await,
+            Err(Error::Invalid(_))
+        ));
+    }
     let wrong = Updater::new(
         &format!("{base}/channel.json"),
         SigningKey::from_bytes(&[42; 32]).verifying_key().to_bytes(),

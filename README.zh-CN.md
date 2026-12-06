@@ -92,6 +92,8 @@
 
 在官网的[下载页](https://desk.usekube.com/download/)获取 Windows、macOS 和 Android 的安装包。安装前请核对页面上公布的 SHA-256。
 
+桌面版 0.1.0 需要手动安装 0.1.1，之后客户端会自动检查更新。
+
 <!-- GitHub Releases：首个版本发布后，在这里放发布页链接。 -->
 
 ## 自建服务器

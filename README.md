@@ -92,6 +92,8 @@ This is a real recording, not an interface mock-up. On the left is the web contr
 
 Get the installers for Windows, macOS and Android from the [download page](https://desk.usekube.com/en/download/) on the website. Check the SHA-256 value shown there before you install.
 
+If you use desktop version 0.1.0, install 0.1.1 manually to enable automatic update checks.
+
 <!-- GitHub Releases: link the release page here once the first release is published. -->
 
 ## Self-host a server

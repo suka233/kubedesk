@@ -11,6 +11,6 @@ abstract final class Brand {
   );
   static String version = const String.fromEnvironment(
     'KD_VERSION',
-    defaultValue: '0.1.0',
+    defaultValue: '0.1.1',
   );
 }

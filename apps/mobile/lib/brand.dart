@@ -9,5 +9,5 @@ abstract final class Brand {
     'KD_APPLICATION_ID',
     defaultValue: 'com.usekube.kubedesk.dev',
   );
-  static const version = String.fromEnvironment('KD_VERSION', defaultValue: '0.1.0');
+  static const version = String.fromEnvironment('KD_VERSION', defaultValue: '0.1.1');
 }

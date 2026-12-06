@@ -13,7 +13,7 @@ output="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/KdCore.framework"
 mkdir -p "$output"
 cp "${CARGO_TARGET_DIR:-target}/$target/debug/libkd_flutter.dylib" "$output/KdCore"
 install_name_tool -id '@rpath/KdCore.framework/KdCore' "$output/KdCore"
-cat > "$output/Info.plist" <<'PLIST'
+cat > "$output/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -21,8 +21,8 @@ cat > "$output/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>KdCore</string>
 <key>CFBundleExecutable</key><string>KdCore</string>
 <key>CFBundlePackageType</key><string>FMWK</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>${FLUTTER_BUILD_NAME:-0.1.1}</string>
+<key>CFBundleVersion</key><string>${FLUTTER_BUILD_NUMBER:-2}</string>
 <key>MinimumOSVersion</key><string>13.0</string>
 </dict></plist>
 PLIST

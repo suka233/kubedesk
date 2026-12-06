@@ -14,7 +14,7 @@ app = output.parent.parent
 contents = app / 'Contents'
 identifier = os.environ['PRODUCT_BUNDLE_IDENTIFIER']
 product = os.environ['PRODUCT_NAME']
-version = os.environ.get('FLUTTER_BUILD_NAME', '0.1.0')
+version = os.environ.get('FLUTTER_BUILD_NAME', '0.1.1')
 
 def embed(name, destination):
     inputs = [target / {'arm64': 'aarch64-apple-darwin', 'x86_64': 'x86_64-apple-darwin'}[arch]
@@ -41,7 +41,7 @@ with (helper / 'Contents/Info.plist').open('wb') as file:
         'CFBundleExecutable': 'kubedesk-agent',
         'CFBundlePackageType': 'APPL',
         'CFBundleShortVersionString': version,
-        'CFBundleVersion': os.environ.get('FLUTTER_BUILD_NUMBER', '1'),
+        'CFBundleVersion': os.environ.get('FLUTTER_BUILD_NUMBER', '2'),
         'LSMinimumSystemVersion': '13.0',
         'LSUIElement': True,
         'NSMicrophoneUsageDescription': 'The microphone is used during voice calls you start or answer.',

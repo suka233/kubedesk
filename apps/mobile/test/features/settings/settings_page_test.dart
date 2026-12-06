@@ -384,7 +384,7 @@ void main() {
       final device = client.localDevice;
       expect(device.id, isNotNull);
       expect(find.text('KubeDesk Dev'), findsOneWidget);
-      expect(find.text('0.1.0'), findsOneWidget);
+      expect(find.text('0.1.1'), findsOneWidget);
       expect(find.text(device.name), findsOneWidget);
       expect(find.text(device.id!), findsOneWidget);
       expect(find.text('Android'), findsOneWidget);

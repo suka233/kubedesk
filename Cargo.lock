@@ -2550,7 +2550,7 @@ dependencies = [
 
 [[package]]
 name = "kd-a11y"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "atspi",
@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "kd-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "kd-assist"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "block2 0.6.2",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "kd-capture"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "kd-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "kd-clipboard"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "image",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "kd-codec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "cc",
@@ -2724,10 +2724,11 @@ dependencies = [
 
 [[package]]
 name = "kd-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "axum",
+ "axum-server",
  "base64 0.22.1",
  "bytes",
  "core-foundation 0.10.1",
@@ -2754,6 +2755,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "prost",
+ "rcgen",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
@@ -2777,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "kd-crypto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -2797,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "kd-flutter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2826,7 +2828,7 @@ dependencies = [
 
 [[package]]
 name = "kd-fs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "cap-fs-ext",
@@ -2841,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "kd-input"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "core-foundation 0.10.1",
@@ -2858,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "kd-overlay"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "if-addrs",
  "serde",
@@ -2867,7 +2869,7 @@ dependencies = [
 
 [[package]]
 name = "kd-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "prost",
@@ -2879,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "kd-rendezvous"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2905,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "kd-sdk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "core-foundation 0.10.1",
  "kd-assist",
@@ -2929,7 +2931,7 @@ dependencies = [
 
 [[package]]
 name = "kd-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2972,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "kd-session"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "blake3",
@@ -3013,7 +3015,7 @@ dependencies = [
 
 [[package]]
 name = "kd-sidecar"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -3034,7 +3036,7 @@ dependencies = [
 
 [[package]]
 name = "kd-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "bytes",
@@ -3049,7 +3051,7 @@ dependencies = [
 
 [[package]]
 name = "kd-transport"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -3078,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "kd-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4704,7 +4706,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remote-probe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "kd-sdk",
@@ -4972,7 +4974,7 @@ checksum = "8028ded836a0d9fabdfa4d713389b76a2098b5153f50a135c8faed7e3a3d5ae2"
 
 [[package]]
 name = "sdk-echo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kd-sdk",
 ]
@@ -5186,7 +5188,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sign-channel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
