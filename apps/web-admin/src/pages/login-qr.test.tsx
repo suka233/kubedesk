@@ -206,8 +206,12 @@ describe("a session that came from a scan", () => {
   });
 
   test("ends when the server hides the management API, and returns to the code", async () => {
-    renderApp("/users", { signedInAs: DEMO_ACCOUNT.username, scanSessionSeconds: 600 });
-    await screen.findByRole("heading", { name: "Users" });
+    const { history } = renderApp("/users", {
+      signedInAs: DEMO_ACCOUNT.username,
+      scanSessionSeconds: 600,
+    });
+    // Let the initial Users request finish so the settings request triggers the redirect.
+    await screen.findByRole("table", { name: "Users", busy: false });
     // The server stops accepting the session, so management calls now answer 404.
     db.accessTokens.clear();
 
@@ -215,6 +219,7 @@ describe("a session that came from a scan", () => {
 
     expect(await screen.findByRole("img", CODE)).toBeInTheDocument();
     expect(screen.getByText(/Your admin session has ended/)).toBeInTheDocument();
+    expect(new URLSearchParams(history.location.search).get("redirect")).toBe("/settings");
   });
 
   test("survives a 404 that only means something is missing", async () => {

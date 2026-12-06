@@ -180,6 +180,8 @@ describe("device details", () => {
     expect(submit).toBeEnabled();
     await user.click(submit);
 
-    await waitFor(() => expect(db.devices.some((d) => d.id === "a52660817")).toBe(false));
+    expect(await screen.findByText("Device unbound")).toBeInTheDocument();
+    await waitFor(() => expect(drawer).not.toBeInTheDocument());
+    expect(db.devices.some((d) => d.id === "a52660817")).toBe(false);
   });
 });
