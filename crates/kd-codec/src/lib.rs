@@ -201,6 +201,7 @@ pub struct CodecInfo {
 }
 
 /// Probe encoders on this machine; unavailable native backends are omitted.
+/// macOS caches the VideoToolbox result for the lifetime of the process.
 pub fn available_encoders() -> Vec<CodecInfo> {
     #[allow(unused_mut)]
     let mut codecs = vpx_codecs(cfg!(all(kd_vpx, not(target_os = "ios"))));
@@ -215,6 +216,7 @@ pub fn available_encoders() -> Vec<CodecInfo> {
 }
 
 /// Probe decoders, including dav1d only when linked and successfully opened.
+/// macOS caches the VideoToolbox result for the lifetime of the process.
 pub fn available_decoders() -> Vec<CodecInfo> {
     #[allow(unused_mut)]
     let mut codecs = vpx_codecs(cfg!(kd_vpx));

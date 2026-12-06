@@ -24,6 +24,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 75 || 360 }}
     env:
       FLUTTER_SUPPRESS_ANALYTICS: "true"
       TURBO_TELEMETRY_DISABLED: "1"
@@ -78,7 +79,12 @@ jobs:
           pub-cache: true
       - name: Run workspace checks
         # Terminal integration tests assert command output with an empty prompt.
-        run: env PS1= WASM_BINDGEN=wasm-bindgen just ci
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            # Sample every thread before stopping a connection test that hangs.
+            export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="python3 $GITHUB_WORKSPACE/scripts/macos-test-watchdog.py"
+          fi
+          env PS1= WASM_BINDGEN=wasm-bindgen just ci
 
   windows:
     name: Rust tests (Windows)

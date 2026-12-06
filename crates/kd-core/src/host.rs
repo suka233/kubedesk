@@ -2308,7 +2308,9 @@ async fn run_host(
     } else {
         Some(resource_factory()?)
     };
-    if cfg!(all(windows, feature = "screen")) {
+    if cfg!(all(windows, feature = "screen"))
+        || (cfg!(all(target_os = "macos", feature = "screen")) && prepared.is_none())
+    {
         // Fill the registry cache before any local factory advertises its codecs.
         tokio::task::spawn_blocking(|| {
             use kd_session::runtime::{EncoderFactory, RegistryEncoderFactory};

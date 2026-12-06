@@ -614,7 +614,7 @@ impl Node {
         };
         let peer: PeerInfo = candidate.session.info().into();
         #[allow(unused_mut)]
-        let mut hello = if cfg!(windows) {
+        let mut hello = if cfg!(windows) || cfg!(all(target_os = "macos", feature = "screen")) {
             let permissions = config.permissions.clone();
             tokio::task::spawn_blocking(move || kd_session::runtime::viewer_hello(&permissions))
                 .await

@@ -6,6 +6,12 @@ use std::{
     slice,
     sync::Mutex,
 };
+#[cfg(target_os = "macos")]
+use std::{
+    sync::{OnceLock, mpsc},
+    thread,
+    time::Duration,
+};
 
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -112,6 +118,80 @@ fn set_bitrate(session: &VTCompressionSession, bitrate: u32) -> Result<()> {
 }
 
 pub(crate) fn encoders() -> Vec<CodecInfo> {
+    #[cfg(target_os = "macos")]
+    {
+        static ENCODERS: OnceLock<Vec<CodecInfo>> = OnceLock::new();
+        ENCODERS
+            .get_or_init(|| probe_on_worker("encoders", PROBE_TIMEOUT, probe_encoders))
+            .clone()
+    }
+    #[cfg(target_os = "ios")]
+    probe_encoders()
+}
+
+pub(crate) fn decoders() -> Vec<CodecInfo> {
+    #[cfg(target_os = "macos")]
+    {
+        static DECODERS: OnceLock<Vec<CodecInfo>> = OnceLock::new();
+        DECODERS
+            .get_or_init(|| probe_on_worker("decoders", PROBE_TIMEOUT, probe_decoders))
+            .clone()
+    }
+    #[cfg(target_os = "ios")]
+    probe_decoders()
+}
+
+#[cfg(target_os = "macos")]
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[cfg(target_os = "macos")]
+fn probe_on_worker(
+    direction: &'static str,
+    timeout: Duration,
+    probe: impl FnOnce() -> Vec<CodecInfo> + Send + 'static,
+) -> Vec<CodecInfo> {
+    // Initializing either side can open a VideoToolbox session. Keep these
+    // probes serialized and leave any stalled native call on its own thread.
+    static PROBE: Mutex<()> = Mutex::new(());
+    let (send, result) = mpsc::channel();
+    if let Err(error) = thread::Builder::new()
+        .name(format!("videotoolbox-{direction}-probe"))
+        .spawn(move || {
+            let _probe = PROBE.lock().expect("VideoToolbox probe lock poisoned");
+            let _ = send.send(probe());
+        })
+    {
+        tracing::warn!(direction, %error, "could not start VideoToolbox capability probe");
+        return Vec::new();
+    }
+    match result.recv_timeout(timeout) {
+        Ok(codecs) => codecs,
+        Err(error) => {
+            tracing::warn!(direction, %error, "VideoToolbox capability probe failed");
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn stalled_probe_returns_before_the_worker() {
+    let (release, blocked) = mpsc::channel();
+    let (finished, completion) = mpsc::channel();
+    let codecs = probe_on_worker("test", Duration::from_millis(20), move || {
+        blocked.recv().unwrap();
+        finished.send(()).unwrap();
+        vec![CodecInfo {
+            kind: CodecKind::H264,
+            hardware: true,
+        }]
+    });
+    assert!(codecs.is_empty());
+    release.send(()).unwrap();
+    completion.recv_timeout(PROBE_TIMEOUT).unwrap();
+}
+
+fn probe_encoders() -> Vec<CodecInfo> {
     [CodecKind::H264, CodecKind::H265, CodecKind::Av1]
         .into_iter()
         .filter_map(|kind| {
@@ -126,7 +206,7 @@ pub(crate) fn encoders() -> Vec<CodecInfo> {
         .collect()
 }
 
-pub(crate) fn decoders() -> Vec<CodecInfo> {
+fn probe_decoders() -> Vec<CodecInfo> {
     [CodecKind::H264, CodecKind::H265, CodecKind::Av1]
         .into_iter()
         .filter_map(|kind| {
