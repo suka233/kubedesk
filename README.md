@@ -54,6 +54,10 @@ The phone app controls your computers with a trackpad mode or a direct-touch mod
 
 ![The phone app controlling a computer: trackpad mode, direct touch and the workspace view.](docs/media/mobile-touch.en.gif)
 
+**A scroll bar made for thumbs.** In trackpad mode, dragging one finger across the picture only moves the cursor, so the page stays put. Scrolling starts only on the bar along the right edge: flick it and the page glides on, in the window under the cursor. The arrows at each end nudge it a little with a tap, and keep it scrolling, faster and faster, while held.
+
+![A phone held sideways controlling a computer: dragging one finger over the picture only moves the cursor; a flick on the scroll bar at the right edge sends a long document gliding through several screens; tapping the down arrow nudges it a little, and holding it keeps it scrolling.](docs/media/mobile-scrollbar-short.en.webp)
+
 ### Host it yourself
 
 The server is one program, or one Docker image. It includes connection, relay, API, the admin console and the web controller, and clients only need one address. The admin console manages and approves devices, shows and ends sessions, sets policies, keeps an audit log and configures webhooks.
