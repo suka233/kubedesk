@@ -1,0 +1,13 @@
+{
+  "app": "mobile",
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["webp", "png"],
+  "website": {
+    "slot": "mobile-scrollbar-short",
+    "ratio": "16:10",
+    "width": 1600,
+    "height": 1000,
+    "fit": "crop"
+  },
+  "readme": ["webp"]
+}

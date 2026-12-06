@@ -12,10 +12,12 @@ import 'package:kubedesk_mobile/shell/settings_controller.dart';
 import '../../../desktop/test/media/recorder.dart';
 import 'admin_qr_scene.dart';
 import 'mobile_touch_scene.dart';
+import 'scroll_bar_scene.dart';
 
 void main() {
   registerMobileTouchScene();
   registerAdminQrScenes();
+  registerMobileScrollBarScenes();
   mediaScene(
     'mobile-home',
     const MediaSpec(
