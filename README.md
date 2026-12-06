@@ -8,6 +8,8 @@ KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-
 
 ![KubeDesk connecting to a computer: an ID is entered, the other side allows the request, and the remote desktop opens.](docs/media/hero-short.en.gif)
 
+[![The KubeDesk promo film, a one-minute video (1:04, with music). Select the cover to watch it on the website.](docs/media/promo-poster.en.webp)](https://desk.usekube.com/en/#promo)
+
 [Website and downloads](https://desk.usekube.com/en/) · [Documentation](https://desk.usekube.com/en/docs/) · [Self-hosting guide](https://desk.usekube.com/en/docs/self-hosting/)
 
 ## Highlights

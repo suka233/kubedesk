@@ -8,6 +8,8 @@
 
 ![KubeDesk 连接一台电脑：输入 ID，对方允许，远程桌面打开。](docs/media/hero-short.gif)
 
+[![积木远程 KubeDesk 的一分钟宣传片（1:04，有配乐）。点击封面，到官网播放。](docs/media/promo-poster.webp)](https://desk.usekube.com/#promo)
+
 [官网和下载](https://desk.usekube.com/) · [文档](https://desk.usekube.com/docs/) · [自建服务器指南](https://desk.usekube.com/docs/self-hosting/)
 
 ## 亮点
