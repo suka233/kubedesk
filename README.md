@@ -96,38 +96,91 @@ Get the installers for Windows, macOS and Android from the [download page](https
 
 ## Self-host a server
 
-You need a Linux server with Docker, a domain name that points to it with a TLS certificate (`fullchain.pem` and `private-key.pem`), and ports 443/tcp and 443/udp open. From the root of this repository, build the image, then start it:
+You need a Linux server with Docker and Buildx, Git, OpenSSL, and a client-facing address with a matching TLS certificate. Run the commands in one Bash session. Open `443/tcp` for HTTPS and WebSocket and, if using QUIC, `443/udp`.
 
-```sh
-docker build --platform linux/amd64 -f deploy/docker/Dockerfile -t kubedesk-server:latest .
+**Build the image.** Use a new `SOURCE_DIR` to build from source. Set `PLATFORM` to `linux/arm64` if the Docker engine runs on ARM64.
+
+```bash
+SOURCE_REPO=https://github.com/suka233/kubedesk.git
+SOURCE_DIR=kubedesk-source
+SOURCE_REF=origin/main
+PLATFORM=linux/amd64
+
+git clone --no-checkout "$SOURCE_REPO" "$SOURCE_DIR"
+git -C "$SOURCE_DIR" checkout --detach "$SOURCE_REF"
+SOURCE_COMMIT=$(git -C "$SOURCE_DIR" rev-parse --short=12 HEAD)
+IMAGE="kubedesk-server:$SOURCE_COMMIT"
+(
+  cd "$SOURCE_DIR" && docker build --platform "$PLATFORM" -f deploy/docker/Dockerfile -t "$IMAGE" .
+)
+docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$IMAGE"
 ```
 
-```sh
-docker run -d --name kubedesk-server --restart unless-stopped \
+**Create the administrator.** Set your address and email in `SERVER_HOST` and `ADMIN_EMAIL`. Leave `UDP_PORT` empty for TCP only. Check that the volume name is unused with `docker volume inspect "$DATA_VOLUME"`, then initialize the new volume in a private terminal.
+
+```bash
+SERVER_HOST=example.com
+TCP_PORT=443
+UDP_PORT=443
+PUBLISH_IP=
+ADMIN_EMAIL=admin@example.com
+ADMIN_CIDRS=
+CONTAINER=kubedesk-server
+DATA_VOLUME=kubedesk-data
+DATA_MOUNT="type=volume,source=$DATA_VOLUME,target=/data"
+
+BIND_PREFIX=${PUBLISH_IP:+$PUBLISH_IP:}
+PUBLIC_URL="https://$SERVER_HOST"
+if [ "$TCP_PORT" != 443 ]; then PUBLIC_URL="$PUBLIC_URL:$TCP_PORT"; fi
+PUBLIC_QUIC="$SERVER_HOST:${UDP_PORT:-$TCP_PORT}"
+QUIC_PUBLISH=()
+if [ -n "$UDP_PORT" ]; then QUIC_PUBLISH=(--publish "${BIND_PREFIX}${UDP_PORT}:8080/udp"); fi
+ADMIN_ALLOWLIST=()
+if [ -n "$ADMIN_CIDRS" ]; then ADMIN_ALLOWLIST=(--admin-allowlist "$ADMIN_CIDRS"); fi
+```
+
+```bash
+docker volume create "$DATA_VOLUME"
+set +x
+set +a
+unset ADMIN_PASSWORD
+ADMIN_PASSWORD=$(openssl rand -hex 32)
+printf '%s\n' "$ADMIN_PASSWORD" | docker run --rm -i --pull never --network none \
+  --mount "$DATA_MOUNT" "$IMAGE" \
+  --data-dir /data admin create --username "$ADMIN_EMAIL"
+```
+
+When you see `Administrator created`, run `printf 'Save this administrator password: %s\n' "$ADMIN_PASSWORD" >/dev/tty` in the private terminal, save the password, and run `unset ADMIN_PASSWORD`.
+
+**Start with your certificate.** Set `CERT_DIR` to the absolute directory with `fullchain.pem` and `private-key.pem`. The container's UID and GID `65532` must be able to read both. Start the server after the read check passes.
+
+```bash
+CERT_DIR=/path/to/certs
+```
+
+```bash
+docker run --rm --pull never --network none \
+  --mount "type=bind,source=$CERT_DIR,target=/certs,readonly" \
+  --entrypoint sh "$IMAGE" -ec \
+  'test -r /certs/fullchain.pem && test -r /certs/private-key.pem && echo "TLS files readable"'
+```
+
+```bash
+docker run -d --pull never --name "$CONTAINER" --restart unless-stopped \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -p 443:8080/tcp -p 443:8080/udp \
-  -v kubedesk-data:/data -v /path/to/certs:/certs:ro \
-  -e KD_BOOTSTRAP_ADMIN='admin:replace-with-a-long-password' \
-  kubedesk-server:latest \
-  --data-dir /data --http-listen 0.0.0.0:8080 --web-root /opt/web \
-  --public-url https://example.com --public-quic-address example.com:443 \
-  --tls-cert /certs/fullchain.pem --tls-key /certs/private-key.pem
+  --publish "${BIND_PREFIX}${TCP_PORT}:8080/tcp" "${QUIC_PUBLISH[@]}" \
+  --mount "$DATA_MOUNT" \
+  --mount "type=bind,source=$CERT_DIR,target=/certs,readonly" \
+  "$IMAGE" --data-dir /data --http-listen 0.0.0.0:8080 --web-root /opt/web \
+  --public-url "$PUBLIC_URL" --public-quic-address "$PUBLIC_QUIC" \
+  --tls-cert /certs/fullchain.pem --tls-key /certs/private-key.pem "${ADMIN_ALLOWLIST[@]}"
 ```
 
-Replace `example.com` with your domain, `/path/to/certs` with the folder that holds your certificate, and the administrator password with a long one. `KD_BOOTSTRAP_ADMIN` creates the administrator only when the default tenant has no users yet; to remove the variable later, recreate the container without that line (the data volume keeps your accounts).
+To delegate deployment, copy this instruction to your agent.
 
-If the certificate is self-signed, every client has to trust it first, or it is refused before the server's fingerprint can be shown. Check with `curl --cacert`, then import the same certificate into the client computer's system trust store (the guide shows the steps for Debian-based Linux):
+> Deploy and verify KubeDesk on my server by following [https://raw.githubusercontent.com/suka233/kubedesk/main/docs/deploy-with-an-agent.md](https://raw.githubusercontent.com/suka233/kubedesk/main/docs/deploy-with-an-agent.md) and ask me for the required deployment details before making changes.
 
-```sh
-curl -fsS --cacert /path/to/certs/fullchain.pem https://example.com/healthz
-curl -fsS --cacert /path/to/certs/fullchain.pem https://example.com/.well-known/kubedesk
-```
-
-Then enter `example.com` as the server address in the app, compare the fingerprint it shows with the one printed by `docker exec kubedesk-server kubedesk-server --data-dir /data key show`, and continue.
-
-`deploy/docker/compose.example.yaml` is a Compose example for trying the server out. It serves plain HTTP and creates no administrator unless you set `KD_BOOTSTRAP_ADMIN`; for HTTPS, use the command above or the guide.
-
-The [self-hosting guide](https://desk.usekube.com/en/docs/self-hosting/) covers running behind a reverse proxy, the admin console and its sign-in options, backups and upgrading from a local image. The server's own options are documented in [`crates/kd-server`](crates/kd-server/README.md).
+The [self-hosting guide](https://desk.usekube.com/en/docs/self-hosting/) covers reverse proxies, self-signed certificates, client setup, backups and upgrades. See the [server README](crates/kd-server/README.md) for server options. The [Compose example](deploy/docker/compose.example.yaml) is for trying the server over plain HTTP.
 
 ## Build from source
 

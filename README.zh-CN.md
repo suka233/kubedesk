@@ -96,38 +96,91 @@
 
 ## 自建服务器
 
-需要一台装了 Docker 的 Linux 服务器，一个解析到它的域名和这个域名的 TLS 证书（`fullchain.pem` 和 `private-key.pem`），并放行 443/tcp 和 443/udp。在本仓库根目录构建镜像，然后启动：
+需要装有 Docker 和 Buildx 的 Linux 服务器、Git、OpenSSL，以及客户端可访问的地址和匹配的 TLS 证书。以下命令在同一个 Bash 会话中运行。为 HTTPS 和 WebSocket 放行 `443/tcp`，需要 QUIC 时再放行 `443/udp`。
 
-```sh
-docker build --platform linux/amd64 -f deploy/docker/Dockerfile -t kubedesk-server:latest .
+**构建镜像。** 用新的 `SOURCE_DIR` 从源码构建。Docker 引擎为 ARM64 时，把 `PLATFORM` 改为 `linux/arm64`。
+
+```bash
+SOURCE_REPO=https://github.com/suka233/kubedesk.git
+SOURCE_DIR=kubedesk-source
+SOURCE_REF=origin/main
+PLATFORM=linux/amd64
+
+git clone --no-checkout "$SOURCE_REPO" "$SOURCE_DIR"
+git -C "$SOURCE_DIR" checkout --detach "$SOURCE_REF"
+SOURCE_COMMIT=$(git -C "$SOURCE_DIR" rev-parse --short=12 HEAD)
+IMAGE="kubedesk-server:$SOURCE_COMMIT"
+(
+  cd "$SOURCE_DIR" && docker build --platform "$PLATFORM" -f deploy/docker/Dockerfile -t "$IMAGE" .
+)
+docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$IMAGE"
 ```
 
-```sh
-docker run -d --name kubedesk-server --restart unless-stopped \
+**创建管理员。** 把 `SERVER_HOST` 和 `ADMIN_EMAIL` 改成实际地址和邮箱。如果只开放 TCP，把 `UDP_PORT` 留空。用 `docker volume inspect "$DATA_VOLUME"` 确认卷名未被占用，在私密终端初始化新卷。
+
+```bash
+SERVER_HOST=example.com
+TCP_PORT=443
+UDP_PORT=443
+PUBLISH_IP=
+ADMIN_EMAIL=admin@example.com
+ADMIN_CIDRS=
+CONTAINER=kubedesk-server
+DATA_VOLUME=kubedesk-data
+DATA_MOUNT="type=volume,source=$DATA_VOLUME,target=/data"
+
+BIND_PREFIX=${PUBLISH_IP:+$PUBLISH_IP:}
+PUBLIC_URL="https://$SERVER_HOST"
+if [ "$TCP_PORT" != 443 ]; then PUBLIC_URL="$PUBLIC_URL:$TCP_PORT"; fi
+PUBLIC_QUIC="$SERVER_HOST:${UDP_PORT:-$TCP_PORT}"
+QUIC_PUBLISH=()
+if [ -n "$UDP_PORT" ]; then QUIC_PUBLISH=(--publish "${BIND_PREFIX}${UDP_PORT}:8080/udp"); fi
+ADMIN_ALLOWLIST=()
+if [ -n "$ADMIN_CIDRS" ]; then ADMIN_ALLOWLIST=(--admin-allowlist "$ADMIN_CIDRS"); fi
+```
+
+```bash
+docker volume create "$DATA_VOLUME"
+set +x
+set +a
+unset ADMIN_PASSWORD
+ADMIN_PASSWORD=$(openssl rand -hex 32)
+printf '%s\n' "$ADMIN_PASSWORD" | docker run --rm -i --pull never --network none \
+  --mount "$DATA_MOUNT" "$IMAGE" \
+  --data-dir /data admin create --username "$ADMIN_EMAIL"
+```
+
+看到 `Administrator created` 后，在私密终端运行 `printf 'Save this administrator password: %s\n' "$ADMIN_PASSWORD" >/dev/tty`，保存密码，再运行 `unset ADMIN_PASSWORD`。
+
+**用证书启动。** 将 `CERT_DIR` 改成含 `fullchain.pem` 和 `private-key.pem` 的绝对路径，确保容器的 UID 和 GID `65532` 能读取这两个文件。读取检查通过后再执行启动命令。
+
+```bash
+CERT_DIR=/path/to/certs
+```
+
+```bash
+docker run --rm --pull never --network none \
+  --mount "type=bind,source=$CERT_DIR,target=/certs,readonly" \
+  --entrypoint sh "$IMAGE" -ec \
+  'test -r /certs/fullchain.pem && test -r /certs/private-key.pem && echo "TLS files readable"'
+```
+
+```bash
+docker run -d --pull never --name "$CONTAINER" --restart unless-stopped \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -p 443:8080/tcp -p 443:8080/udp \
-  -v kubedesk-data:/data -v /path/to/certs:/certs:ro \
-  -e KD_BOOTSTRAP_ADMIN='admin:replace-with-a-long-password' \
-  kubedesk-server:latest \
-  --data-dir /data --http-listen 0.0.0.0:8080 --web-root /opt/web \
-  --public-url https://example.com --public-quic-address example.com:443 \
-  --tls-cert /certs/fullchain.pem --tls-key /certs/private-key.pem
+  --publish "${BIND_PREFIX}${TCP_PORT}:8080/tcp" "${QUIC_PUBLISH[@]}" \
+  --mount "$DATA_MOUNT" \
+  --mount "type=bind,source=$CERT_DIR,target=/certs,readonly" \
+  "$IMAGE" --data-dir /data --http-listen 0.0.0.0:8080 --web-root /opt/web \
+  --public-url "$PUBLIC_URL" --public-quic-address "$PUBLIC_QUIC" \
+  --tls-cert /certs/fullchain.pem --tls-key /certs/private-key.pem "${ADMIN_ALLOWLIST[@]}"
 ```
 
-把 `example.com` 换成你的域名，`/path/to/certs` 换成放证书的目录，管理员密码换成一个很长的密码。`KD_BOOTSTRAP_ADMIN` 只在默认租户还没有任何用户时才会创建管理员；之后要去掉这个变量，就重建容器，启动命令里不再写那一行（数据卷会保留你的账号）。
+想交给代理部署，可以复制这句话。
 
-如果证书是自签的，每个客户端都要先信任它，否则在显示服务器指纹之前就会被拒绝。先用 `curl --cacert` 检查，再把同一份证书导入客户端电脑的系统信任库（指南里写了基于 Debian 的 Linux 的做法）：
+> 请按 [https://raw.githubusercontent.com/suka233/kubedesk/main/docs/deploy-with-an-agent.md](https://raw.githubusercontent.com/suka233/kubedesk/main/docs/deploy-with-an-agent.md) 在我的服务器上部署并验证 KubeDesk，修改前先向我确认部署信息。
 
-```sh
-curl -fsS --cacert /path/to/certs/fullchain.pem https://example.com/healthz
-curl -fsS --cacert /path/to/certs/fullchain.pem https://example.com/.well-known/kubedesk
-```
-
-然后在 App 里把服务器地址填成 `example.com`，核对 App 显示的指纹和 `docker exec kubedesk-server kubedesk-server --data-dir /data key show` 输出的是否一致，再继续。
-
-`deploy/docker/compose.example.yaml` 是一份用来试用服务器的 Compose 示例。它用明文 HTTP，除非设了 `KD_BOOTSTRAP_ADMIN`，否则不会创建管理员；要用 HTTPS，请用上面的命令或指南。
-
-[自建服务器指南](https://desk.usekube.com/docs/self-hosting/)还讲了放在反向代理后面、管理后台和它的登录方式、备份，以及用本地镜像升级。服务器自己的参数见 [`crates/kd-server`](crates/kd-server/README.md)。
+[自建服务器指南](https://desk.usekube.com/docs/self-hosting/)涵盖反向代理、自签证书信任、客户端连接、备份和升级。服务器参数见[服务器 README](crates/kd-server/README.md)。[Compose 示例](deploy/docker/compose.example.yaml)用于通过明文 HTTP 试用。
 
 ## 从源码构建
 
