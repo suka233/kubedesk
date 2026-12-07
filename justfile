@@ -90,7 +90,7 @@ build-windows *args:
 
 # Package the Windows desktop release as one portable executable with optional installation.
 windows-installer:
-    python3 deploy/windows/build-installer.py
+    {{ if os() == "windows" { "python" } else { "python3" } }} deploy/windows/build-installer.py
 
 # Build the browser core as WebAssembly.
 wasm:
