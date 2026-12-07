@@ -3435,6 +3435,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get installNoteFirewall => '安装后会自动添加防火墙规则，不再弹防火墙提示。';
 
   @override
+  String get installNotePrivacy => '安装后会继续使用你现在选的服务器，自动检查更新可以在设置中关闭。';
+
+  @override
   String get installButton => '安装';
 
   @override
@@ -3641,7 +3644,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get updateDisabled => '此构建未配置签名更新通道。';
 
   @override
-  String get updateCurrent => '当前已是最新版本。启动时及每 6 小时检查一次。';
+  String get updateCurrent => '当前已是最新版本。';
+
+  @override
+  String get updateAutoCheckTitle => '自动检查更新';
+
+  @override
+  String get updateAutoCheckHint => '启动时和每 6 小时从官网下载一个签名的更新清单。关掉后仍可手动检查。';
+
+  @override
+  String get updateAutoCheckSaveFailed => '没能保存这项设置，下次启动时可能恢复原样。';
 
   @override
   String get updateChecking => '正在检查签名通道…';
@@ -3835,6 +3847,21 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get permissionGuideDialogTitle => '系统权限';
+
+  @override
+  String get serverSetupPrivacy =>
+      '使用默认服务器时，连接所需的元数据（设备 ID、IP 地址等）会经过项目运营的公共服务器，你也可以填写自己的服务器。自动检查更新可以在设置中关闭。';
+
+  @override
+  String get privacyLinkLabel => '隐私说明';
+
+  @override
+  String get privacyPageUrl => 'https://desk.usekube.com/privacy/';
+
+  @override
+  String privacyLinkFailed(String url) {
+    return '没能打开浏览器。隐私说明在 $url';
+  }
 
   @override
   String get powerCountChanged => '连接的人数有变化，请再确认一次';

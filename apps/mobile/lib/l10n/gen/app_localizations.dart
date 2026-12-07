@@ -4311,6 +4311,24 @@ abstract class AppLocalizations {
   /// **'Use another address'**
   String get serverSetupBack;
 
+  /// Privacy line under the server address field.
+  ///
+  /// In en, this message translates to:
+  /// **'With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. You can enter your own server instead.'**
+  String get serverSetupPrivacy;
+
+  /// Where to read the privacy notice; the address is shown as text that can be copied.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy notice: {url}'**
+  String privacyNoticeAt(String url);
+
+  /// Address of the privacy page in the language of the app.
+  ///
+  /// In en, this message translates to:
+  /// **'https://desk.usekube.com/en/privacy/'**
+  String get privacyPageUrl;
+
   /// No description provided for @powerCountChanged.
   ///
   /// In en, this message translates to:

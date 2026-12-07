@@ -36,8 +36,20 @@
     "zh": "此构建未配置签名更新通道。"
   },
   "updateCurrent": {
-    "en": "You are up to date. Checks run at startup and every six hours.",
-    "zh": "当前已是最新版本。启动时及每 6 小时检查一次。"
+    "en": "You are up to date.",
+    "zh": "当前已是最新版本。"
+  },
+  "updateAutoCheckTitle": {
+    "en": "Check for updates automatically",
+    "zh": "自动检查更新"
+  },
+  "updateAutoCheckHint": {
+    "en": "At startup and every 6 hours, downloads a small signed update manifest from the project website. You can still check manually when it’s off.",
+    "zh": "启动时和每 6 小时从官网下载一个签名的更新清单。关掉后仍可手动检查。"
+  },
+  "updateAutoCheckSaveFailed": {
+    "en": "Could not save this setting. It may revert the next time the app starts.",
+    "zh": "没能保存这项设置，下次启动时可能恢复原样。"
   },
   "updateChecking": {
     "en": "Checking the signed channel…",

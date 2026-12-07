@@ -6219,6 +6219,12 @@ abstract class AppLocalizations {
   /// **'Installing adds the firewall rule, so Windows stops asking about the firewall.'**
   String get installNoteFirewall;
 
+  /// Privacy line at the end of the install options, before the link to the privacy page.
+  ///
+  /// In en, this message translates to:
+  /// **'After installing, the app keeps using the server you chose now. Automatic update checks can be turned off in Settings.'**
+  String get installNotePrivacy;
+
   /// No description provided for @installButton.
   ///
   /// In en, this message translates to:
@@ -6612,8 +6618,26 @@ abstract class AppLocalizations {
   /// No description provided for @updateCurrent.
   ///
   /// In en, this message translates to:
-  /// **'You are up to date. Checks run at startup and every six hours.'**
+  /// **'You are up to date.'**
   String get updateCurrent;
+
+  /// No description provided for @updateAutoCheckTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for updates automatically'**
+  String get updateAutoCheckTitle;
+
+  /// No description provided for @updateAutoCheckHint.
+  ///
+  /// In en, this message translates to:
+  /// **'At startup and every 6 hours, downloads a small signed update manifest from the project website. You can still check manually when it’s off.'**
+  String get updateAutoCheckHint;
+
+  /// No description provided for @updateAutoCheckSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save this setting. It may revert the next time the app starts.'**
+  String get updateAutoCheckSaveFailed;
 
   /// No description provided for @updateChecking.
   ///
@@ -6956,6 +6980,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'System permissions'**
   String get permissionGuideDialogTitle;
+
+  /// Privacy line under the server address field, before the link to the privacy page.
+  ///
+  /// In en, this message translates to:
+  /// **'With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. You can enter your own server instead. Automatic update checks can be turned off in Settings.'**
+  String get serverSetupPrivacy;
+
+  /// Text of the link to the privacy page.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy notice'**
+  String get privacyLinkLabel;
+
+  /// Address of the privacy page in the language of the app.
+  ///
+  /// In en, this message translates to:
+  /// **'https://desk.usekube.com/en/privacy/'**
+  String get privacyPageUrl;
+
+  /// No description provided for @privacyLinkFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the browser. The privacy notice is at {url}'**
+  String privacyLinkFailed(String url);
 
   /// No description provided for @powerCountChanged.
   ///

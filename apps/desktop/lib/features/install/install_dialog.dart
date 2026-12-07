@@ -5,6 +5,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import '../onboarding/privacy_note.dart';
 import '../settings/settings_lock.dart';
 import 'install_widgets.dart';
 import 'windows_install.dart';
@@ -368,6 +369,7 @@ class _Options extends StatelessWidget {
           icon: Icons.local_fire_department_outlined,
           text: l.installNoteFirewall,
         ),
+        PrivacyNote(key: const ValueKey('install-note-privacy'), text: l.installNotePrivacy),
       ],
     );
   }

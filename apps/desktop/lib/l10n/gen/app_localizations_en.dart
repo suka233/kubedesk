@@ -3694,6 +3694,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Installing adds the firewall rule, so Windows stops asking about the firewall.';
 
   @override
+  String get installNotePrivacy =>
+      'After installing, the app keeps using the server you chose now. Automatic update checks can be turned off in Settings.';
+
+  @override
   String get installButton => 'Install';
 
   @override
@@ -3916,7 +3920,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get updateDisabled => 'No signed update channel is configured for this build.';
 
   @override
-  String get updateCurrent => 'You are up to date. Checks run at startup and every six hours.';
+  String get updateCurrent => 'You are up to date.';
+
+  @override
+  String get updateAutoCheckTitle => 'Check for updates automatically';
+
+  @override
+  String get updateAutoCheckHint =>
+      'At startup and every 6 hours, downloads a small signed update manifest from the project website. You can still check manually when it’s off.';
+
+  @override
+  String get updateAutoCheckSaveFailed =>
+      'Could not save this setting. It may revert the next time the app starts.';
 
   @override
   String get updateChecking => 'Checking the signed channel…';
@@ -4117,6 +4132,21 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get permissionGuideDialogTitle => 'System permissions';
+
+  @override
+  String get serverSetupPrivacy =>
+      'With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. You can enter your own server instead. Automatic update checks can be turned off in Settings.';
+
+  @override
+  String get privacyLinkLabel => 'Privacy notice';
+
+  @override
+  String get privacyPageUrl => 'https://desk.usekube.com/en/privacy/';
+
+  @override
+  String privacyLinkFailed(String url) {
+    return 'Could not open the browser. The privacy notice is at $url';
+  }
 
   @override
   String get powerCountChanged => 'The number of people connected changed. Please confirm again';

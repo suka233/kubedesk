@@ -129,5 +129,23 @@
   "serverSetupBack": {
     "en": "Use another address",
     "zh": "换一个地址"
+  },
+  "serverSetupPrivacy": {
+    "en": "With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. You can enter your own server instead.",
+    "zh": "使用默认服务器时，连接所需的元数据（设备 ID、IP 地址等）会经过项目运营的公共服务器，你也可以填写自己的服务器。",
+    "desc": "Privacy line under the server address field."
+  },
+  "privacyNoticeAt": {
+    "en": "Privacy notice: {url}",
+    "zh": "隐私说明：{url}",
+    "desc": "Where to read the privacy notice; the address is shown as text that can be copied.",
+    "placeholders": {
+      "url": "String"
+    }
+  },
+  "privacyPageUrl": {
+    "en": "https://desk.usekube.com/en/privacy/",
+    "zh": "https://desk.usekube.com/privacy/",
+    "desc": "Address of the privacy page in the language of the app."
   }
 }

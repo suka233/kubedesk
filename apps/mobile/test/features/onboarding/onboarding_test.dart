@@ -101,6 +101,29 @@ void main() {
       expect(find.text('Set up later'), findsOneWidget);
     });
 
+    testWidgets('the address step says what the default server sees and where to read more', (
+      tester,
+    ) async {
+      await pumpMobileApp(tester, const HomeGate(), settings: _noServer);
+      expect(find.byKey(const ValueKey('server-privacy-note')), findsOneWidget);
+      expect(
+        find.textContaining('passes through the public server run by the project'),
+        findsOneWidget,
+      );
+      // The address is text that can be selected and copied.
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('server-privacy-note')),
+          matching: find.byType(SelectableText),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Privacy notice: https://desk.usekube.com/en/privacy/'), findsOneWidget);
+      // The note belongs to the address step.
+      await _enterAddress(tester, 'rd.example.com');
+      expect(find.byKey(const ValueKey('server-privacy-note')), findsNothing);
+    });
+
     testWidgets('Chinese texts are used with the Chinese language setting', (tester) async {
       await pumpMobileApp(
         tester,
@@ -110,6 +133,7 @@ void main() {
       expect(find.text('欢迎使用 KubeDesk Dev'), findsOneWidget);
       expect(find.text('检查服务器'), findsOneWidget);
       expect(find.text('稍后设置'), findsOneWidget);
+      expect(find.text('隐私说明：https://desk.usekube.com/privacy/'), findsOneWidget);
     });
   });
 

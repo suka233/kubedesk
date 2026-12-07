@@ -206,5 +206,27 @@
   "permissionGuideDialogTitle": {
     "en": "System permissions",
     "zh": "系统权限"
+  },
+  "serverSetupPrivacy": {
+    "en": "With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. You can enter your own server instead. Automatic update checks can be turned off in Settings.",
+    "zh": "使用默认服务器时，连接所需的元数据（设备 ID、IP 地址等）会经过项目运营的公共服务器，你也可以填写自己的服务器。自动检查更新可以在设置中关闭。",
+    "desc": "Privacy line under the server address field, before the link to the privacy page."
+  },
+  "privacyLinkLabel": {
+    "en": "Privacy notice",
+    "zh": "隐私说明",
+    "desc": "Text of the link to the privacy page."
+  },
+  "privacyPageUrl": {
+    "en": "https://desk.usekube.com/en/privacy/",
+    "zh": "https://desk.usekube.com/privacy/",
+    "desc": "Address of the privacy page in the language of the app."
+  },
+  "privacyLinkFailed": {
+    "en": "Could not open the browser. The privacy notice is at {url}",
+    "zh": "没能打开浏览器。隐私说明在 {url}",
+    "placeholders": {
+      "url": "String"
+    }
   }
 }

@@ -178,6 +178,8 @@ class _ServerSetupPanelState extends State<ServerSetupPanel> {
             busyLabel: l.serverSetupChecking,
           ),
         ),
+        const SizedBox(height: KdTokens.s16),
+        const _PrivacyNote(key: ValueKey('server-privacy-note')),
       ],
     );
   }
@@ -256,6 +258,39 @@ class _ServerSetupPanelState extends State<ServerSetupPanel> {
           onPressed: _busy ? null : _back,
           icon: const Icon(Icons.arrow_back_rounded, size: 18),
           label: Text(l.serverSetupBack),
+        ),
+      ],
+    );
+  }
+}
+
+/// What the default server sees, and where to read more. The address can be
+/// selected and copied (there is no link to a browser on the phone yet).
+class _PrivacyNote extends StatelessWidget {
+  const _PrivacyNote({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final style = Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textSecondary);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(Icons.privacy_tip_outlined, size: 14, color: t.textTertiary),
+        ),
+        const SizedBox(width: KdTokens.s8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(l.serverSetupPrivacy, style: style),
+              const SizedBox(height: KdTokens.s4),
+              SelectableText(l.privacyNoticeAt(l.privacyPageUrl), style: style),
+            ],
+          ),
         ),
       ],
     );

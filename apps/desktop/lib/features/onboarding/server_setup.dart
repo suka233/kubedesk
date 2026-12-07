@@ -7,6 +7,7 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../shell/settings_controller.dart';
 import 'fingerprint_block.dart';
+import 'privacy_note.dart';
 
 /// Which view a [ServerSetupPanel] is showing.
 enum ServerSetupPhase { address, verify }
@@ -168,6 +169,8 @@ class _ServerSetupPanelState extends State<ServerSetupPanel> {
             prefixIcon: Icon(Icons.dns_outlined, size: 18, color: t.textTertiary),
           ),
         ),
+        const SizedBox(height: KdTokens.s8),
+        PrivacyNote(key: const ValueKey('server-privacy-note'), text: l.serverSetupPrivacy),
         if (_error != null) ...[
           const SizedBox(height: KdTokens.s16),
           _ServerErrorBanner(error: _error!, onRetry: canCheck ? () => unawaited(_check()) : null),
