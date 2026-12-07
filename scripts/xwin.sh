@@ -1,8 +1,13 @@
 #!/bin/sh
-# Run cargo-xwin with an LLVM toolchain that provides llvm-lib (needed by C build scripts).
+# Use native MSVC on Windows and cargo-xwin with llvm-lib on other hosts.
 # Usage: scripts/xwin.sh build -p kd-cli --release
 # Native libraries for Windows (libvpx) are located through KD_VPX_LIB_DIR / KD_VPX_INCLUDE_DIR.
 set -eu
+sub=$1
+shift
+if [ "${OS:-}" = Windows_NT ]; then
+  exec cargo "$sub" --locked --target x86_64-pc-windows-msvc "$@"
+fi
 if ! command -v cargo-xwin >/dev/null 2>&1; then
   echo "cargo-xwin is required. Install it with: cargo install cargo-xwin --locked" >&2
   exit 1
@@ -17,6 +22,4 @@ if ! command -v llvm-lib >/dev/null 2>&1 && command -v brew >/dev/null 2>&1; the
     fi
   done
 fi
-sub=$1
-shift
 exec cargo xwin "$sub" --target x86_64-pc-windows-msvc "$@"

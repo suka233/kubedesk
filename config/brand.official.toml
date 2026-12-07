@@ -1,0 +1,7 @@
+# Public brand configuration for official releases.
+product_name = "KubeDesk"
+application_id = "com.usekube.kubedesk"
+default_server = "https://server.desk.usekube.com"
+server_public_key = "MyGbcUCqc0ysw18YVuf75hG351p8NPG1onJqHqr/GK8="
+update_channel_url = "https://desk.usekube.com/update/channel.json"
+update_public_key = "omH7f+k9p5hTmpWUyX6FEIS+vLNItlqVXp3zPto/P88="

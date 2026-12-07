@@ -1,0 +1,156 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build (for example, v1.2.3)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: target
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      KD_BRAND_FILE: ${{ github.workspace }}/config/brand.official.toml
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@1.94.1
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.59.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: '3.44.9'
+          cache: true
+          pub-cache: true
+      - name: Read release build settings
+        run: |
+          @'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          with Path("Cargo.toml").open("rb") as manifest:
+              version = tomllib.load(manifest)["workspace"]["package"]["version"]
+          with Path(os.environ["KD_BRAND_FILE"]).open("rb") as config:
+              brand = tomllib.load(config)
+          product = brand["product_name"]
+          filename = f"{product}-{version}-windows.exe"
+          output = Path(os.environ["CARGO_TARGET_DIR"]) / "windows-installer" / filename
+          print(f"KD_VERSION={version}")
+          print(f"KD_PRODUCT_NAME={product}")
+          print(f"KD_APPLICATION_ID={brand['application_id']}")
+          print(f"KD_INSTALLER={output.as_posix()}")
+          '@ | python - >> $env:GITHUB_ENV
+      - name: Install Windows codecs
+        run: |
+          $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
+          $triplet = 'x64-windows-static-md'
+          & $vcpkg install --classic --triplet $triplet --overlay-triplets=.github/vcpkg-triplets libvpx dav1d opus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $installed = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed/$triplet"
+          $include = Join-Path $installed 'include'
+          $lib = Join-Path $installed 'lib'
+          @(
+            "KD_VPX_INCLUDE_DIR=$include"
+            "KD_VPX_LIB_DIR=$lib"
+            'KD_VPX_STATIC=1'
+            "KD_DAV1D_INCLUDE_DIR=$include"
+            "KD_DAV1D_LIB_DIR=$lib"
+            'KD_DAV1D_STATIC=1'
+            "KD_OPUS_LIB_DIR=$lib"
+          ) >> $env:GITHUB_ENV
+      - name: Install NSIS
+        run: |
+          choco install nsis --version=3.13.0 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          "MAKENSIS=$((Resolve-Path -LiteralPath $makensis).Path)" >> $env:GITHUB_ENV
+      - name: Build Rust DLLs
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p kd-flutter -p kd-sdk
+      - name: Resolve Flutter dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Build Flutter desktop
+        working-directory: apps/desktop
+        run: |
+          $rustRelease = Join-Path $env:GITHUB_WORKSPACE "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release"
+          $env:KD_FLUTTER_DLL = Join-Path $rustRelease 'kd_flutter.dll'
+          $env:KD_UPDATER_DLL = Join-Path $rustRelease 'kd_sdk.dll'
+          flutter build windows --release --no-pub "--build-name=$env:KD_VERSION" `
+            "--dart-define=KD_VERSION=$env:KD_VERSION" `
+            "--dart-define=KD_PRODUCT_NAME=$env:KD_PRODUCT_NAME" `
+            "--dart-define=KD_APPLICATION_ID=$env:KD_APPLICATION_ID"
+      - name: Build and verify Windows installer
+        run: |
+          $env:KD_DESKTOP_APP_DIR = (Resolve-Path 'apps/desktop/build/windows/x64/runner/Release').Path
+          just windows-installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $desktopExe = Join-Path $env:KD_DESKTOP_APP_DIR 'KubeDesk.exe'
+          foreach ($path in @($desktopExe, $env:KD_INSTALLER)) {
+            $versionInfo = (Get-Item -LiteralPath $path).VersionInfo
+            if ($versionInfo.ProductName -cne $env:KD_PRODUCT_NAME -or
+                $versionInfo.ProductVersion -cne $env:KD_VERSION -or
+                $versionInfo.FileVersion -cne $env:KD_VERSION) {
+              $actual = "$($versionInfo.ProductName) $($versionInfo.ProductVersion), file version $($versionInfo.FileVersion)"
+              throw "Expected $env:KD_PRODUCT_NAME $env:KD_VERSION in $path, found $actual"
+            }
+          }
+      - name: Upload unsigned installer artifact
+        id: unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer-unsigned
+          path: ${{ env.KD_INSTALLER }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+      # Insert signpath/github-action-submit-signing-request here when signing is configured.
+      # Pass steps.unsigned.outputs.artifact-id as github-artifact-id and attach the signed installer below.
+      - name: Attach installer to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          gh release view --repo $env:GITHUB_REPOSITORY --json tagName -- $env:RELEASE_TAG 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create --repo $env:GITHUB_REPOSITORY --draft --verify-tag `
+              "--title=$env:RELEASE_TAG" --notes= -- $env:RELEASE_TAG
+            if ($LASTEXITCODE -ne 0) {
+              # A concurrent release workflow may have created the draft.
+              gh release view --repo $env:GITHUB_REPOSITORY --json tagName -- $env:RELEASE_TAG | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "Could not find or create Release for $env:RELEASE_TAG" }
+            }
+          }
+          gh release upload --repo $env:GITHUB_REPOSITORY -- $env:RELEASE_TAG $env:KD_INSTALLER

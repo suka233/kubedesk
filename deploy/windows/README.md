@@ -1,14 +1,23 @@
 # Windows desktop launcher and service
 
-Run `just windows-installer` on a machine with cargo-xwin, the target libvpx
-libraries, Python 3.11 or newer, and NSIS. Set `KD_VPX_LIB_DIR`,
-`KD_VPX_INCLUDE_DIR` and `KD_VPX_STATIC` for the Windows library build.
+Run `just windows-installer` with the target libvpx libraries, Python 3.11 or
+newer, and NSIS. On Windows, install the x64 MSVC toolchain and put `python` and
+Git for Windows' `sh` on `PATH`. On macOS, install cargo-xwin and use `python3`.
+Put `makensis` on `PATH` or set `MAKENSIS` to the compiler executable. Set
+`KD_VPX_LIB_DIR`, `KD_VPX_INCLUDE_DIR` and `KD_VPX_STATIC=1` for the Windows
+library build.
 Set `KD_BRAND_FILE` to the channel's brand TOML when packaging for distribution.
 Without it, `config/brand.example.toml` supplies the development identity
 (`KubeDesk Dev`, `com.usekube.kubedesk.dev`) and leaves the server unset. Set
 `KD_DESKTOP_APP_DIR` to the Windows Flutter release directory containing
 `KubeDesk.exe`, the DLLs and `data`. Set `KD_DESKTOP_APP_EXE` if the Flutter
 executable has a different filename.
+
+The Windows release workflow builds on `v*` tags and can also be run manually
+with an existing tag that includes the release configuration. It builds with
+`config/brand.official.toml` and the Cargo workspace version. The unsigned
+installer is available as the `windows-installer-unsigned` workflow artifact
+and as an asset on the matching GitHub Release. A new Release starts as a draft.
 
 The target Windows machine needs the Microsoft Visual C++ x64 runtime
 (`VCRUNTIME140.dll`). The installation checks for it before copying files.
