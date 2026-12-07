@@ -94,9 +94,13 @@ Installation ReadInstallation(const std::wstring& app_id) {
 
 fs::path PortableLauncher() {
   const auto path = ExecutablePath().parent_path().parent_path();
-  const auto launcher = path / L"setup.exe";
-  if (path.parent_path().filename() != L"run" ||
-      !IsFile(path / L"payload.sha256") || !IsFile(launcher)) return {};
+  const auto run_root = path.parent_path();
+  if (run_root.filename() != L"run" || !IsFile(path / L"payload.sha256")) return {};
+
+  // The installer names the parent of "run" with the package's brand.
+  const auto product = run_root.parent_path().filename();
+  const auto launcher = path / (product.wstring() + L" Setup.exe");
+  if (!IsFile(launcher)) return {};
 
   // A cached launcher must understand the runner's gated install request.
   DWORD unused = 0;
