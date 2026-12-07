@@ -2657,6 +2657,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get homeSettingsTooltip => 'Settings';
 
   @override
+  String get privacyNoticeTitle => 'Default server and privacy';
+
+  @override
+  String get privacyNoticeBody =>
+      'With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. In Settings you can switch to your own server and turn off automatic update checks.';
+
+  @override
+  String get privacyNoticeDismiss => 'Got it';
+
+  @override
   String get homeLanTitle => 'Devices on this network';
 
   @override

@@ -19,6 +19,7 @@ import 'connect_card.dart';
 import 'device_card.dart';
 import 'home_navigation.dart';
 import 'lan_card.dart';
+import 'privacy_notice.dart';
 import 'recent_list.dart';
 
 /// Content of the pinned home tab: first-run setup, the home view, and the
@@ -149,6 +150,19 @@ class _HomeViewState extends State<HomeView> {
             _fill(id);
             _connect(peerId: id);
           },
+        ),
+        // Outside the scrolling content, so that a narrow window scrolled to the connect field
+        // still shows it.
+        LayoutBuilder(
+          builder: (context, constraints) => Padding(
+            padding: EdgeInsets.symmetric(horizontal: constraints.maxWidth >= 860 ? 28 : 16),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1120),
+                child: const PrivacyNotice(gap: KdTokens.s8),
+              ),
+            ),
+          ),
         ),
         Expanded(
           child: LayoutBuilder(

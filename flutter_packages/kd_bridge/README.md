@@ -118,6 +118,13 @@ Turning it back on starts a check and restores the six-hour schedule. Builds
 with an update channel support manual checks with either preference value.
 Builds without a channel still save the preference.
 
+`client.usingDefaultServer` is true while the build ships a default server
+(`default_server` in the brand file) and the saved server address is that
+server, after address normalisation. Clients that do not know a default server
+report false. The mock reads it from `MockOptions.defaultServer`, empty by
+default. `AppSettings.privacyNoticeDismissed` remembers that the person closed
+the first-run privacy notice, so the interface can show it once.
+
 On macOS, `helperPermissions` and `openHelperSettings` run permission APIs in
 the independently signed helper. The existing `systemPermissions` client stream
 continues to describe the foreground desktop process. The service permission

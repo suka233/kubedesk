@@ -110,6 +110,7 @@ Map<String, Object?> encodeSettings(AppSettings settings) => {
   'launchAtLogin': settings.launchAtLogin,
   'toolbarPinned': settings.toolbarPinned,
   'toolbarPosition': settings.toolbarPosition,
+  'privacyNoticeDismissed': settings.privacyNoticeDismissed,
 };
 
 T _enum<T extends Enum>(List<T> values, Object? name, T fallback) =>
@@ -178,4 +179,5 @@ AppSettings decodeSettings(Map<String, dynamic> json) => AppSettings(
   launchAtLogin: json['launchAtLogin'] as bool? ?? false,
   toolbarPinned: json['toolbarPinned'] as bool? ?? false,
   toolbarPosition: ((json['toolbarPosition'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+  privacyNoticeDismissed: json['privacyNoticeDismissed'] as bool? ?? false,
 );

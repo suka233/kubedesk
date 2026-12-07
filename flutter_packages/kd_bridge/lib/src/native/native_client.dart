@@ -35,6 +35,7 @@ class NativeKubeDeskClient
     implements
         KubeDeskClient,
         DesktopMaintenanceClient,
+        DefaultServerClient,
         PhoneHostClient,
         ClientAssistance,
         HostAgentAccess,
@@ -1431,6 +1432,14 @@ class NativeKubeDeskClient
       host: uri.host,
       port: uri.hasPort ? uri.port : null,
     );
+  }
+
+  @override
+  bool get usesDefaultServer {
+    final embedded = rust.defaultServer();
+    final current = _store.settings.serverAddress;
+    // The saved address was parsed when the client started or the setting was saved.
+    return embedded.isNotEmpty && current.isNotEmpty && _normalize(current) == _normalize(embedded);
   }
 
   @override

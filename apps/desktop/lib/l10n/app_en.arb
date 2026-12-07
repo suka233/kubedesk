@@ -1610,6 +1610,12 @@
     }
   },
   "homeSettingsTooltip": "Settings",
+  "privacyNoticeTitle": "Default server and privacy",
+  "@privacyNoticeTitle": {
+    "description": "Title of the one-time notice on the home page of builds that ship a default server."
+  },
+  "privacyNoticeBody": "With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. In Settings you can switch to your own server and turn off automatic update checks.",
+  "privacyNoticeDismiss": "Got it",
   "homeLanTitle": "Devices on this network",
   "homeLanScan": "Scan",
   "homeLanScanAgain": "Scan again",

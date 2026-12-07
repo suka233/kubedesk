@@ -6,6 +6,15 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../util/open_link.dart';
 
+/// Opens the privacy page (in the app's language) in the browser, and says
+/// where it is when the browser cannot be started.
+Future<void> openPrivacyPage(BuildContext context) async {
+  final l = context.l10n;
+  final url = l.privacyPageUrl;
+  final opened = await openLink(Uri.parse(url));
+  if (!opened && context.mounted) showKdToast(context, l.privacyLinkFailed(url));
+}
+
 /// A quiet line with a small icon: what the app sends to servers the user may
 /// not have chosen, ending in a link to the privacy page (in the app's language).
 class PrivacyNote extends StatelessWidget {
@@ -13,13 +22,6 @@ class PrivacyNote extends StatelessWidget {
 
   /// The sentence before the link.
   final String text;
-
-  Future<void> _open(BuildContext context) async {
-    final l = context.l10n;
-    final url = l.privacyPageUrl;
-    final opened = await openLink(Uri.parse(url));
-    if (!opened && context.mounted) showKdToast(context, l.privacyLinkFailed(url));
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -52,7 +54,7 @@ class PrivacyNote extends StatelessWidget {
                         child: InkWell(
                           key: const ValueKey('privacy-link'),
                           borderRadius: BorderRadius.circular(3),
-                          onTap: () => unawaited(_open(context)),
+                          onTap: () => unawaited(openPrivacyPage(context)),
                           child: Text(
                             l.privacyLinkLabel,
                             style: style.copyWith(

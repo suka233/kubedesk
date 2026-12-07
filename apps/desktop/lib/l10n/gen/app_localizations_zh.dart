@@ -2481,6 +2481,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get homeSettingsTooltip => '设置';
 
   @override
+  String get privacyNoticeTitle => '默认服务器与隐私';
+
+  @override
+  String get privacyNoticeBody =>
+      '使用默认服务器时，连接所需的元数据（设备 ID、IP 地址等）会经过项目运营的公共服务器。你可以在设置中换成自己的服务器，也可以关闭自动检查更新。';
+
+  @override
+  String get privacyNoticeDismiss => '知道了';
+
+  @override
   String get homeLanTitle => '本地网络中的设备';
 
   @override

@@ -4569,6 +4569,24 @@ abstract class AppLocalizations {
   /// **'Settings'**
   String get homeSettingsTooltip;
 
+  /// Title of the one-time notice on the home page of builds that ship a default server.
+  ///
+  /// In en, this message translates to:
+  /// **'Default server and privacy'**
+  String get privacyNoticeTitle;
+
+  /// No description provided for @privacyNoticeBody.
+  ///
+  /// In en, this message translates to:
+  /// **'With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. In Settings you can switch to your own server and turn off automatic update checks.'**
+  String get privacyNoticeBody;
+
+  /// No description provided for @privacyNoticeDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Got it'**
+  String get privacyNoticeDismiss;
+
   /// No description provided for @homeLanTitle.
   ///
   /// In en, this message translates to:

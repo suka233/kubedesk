@@ -56,6 +56,7 @@ class MockOptions {
     this.cursorFollow = false,
     this.remoteCursorMoves = false,
     this.directRoute = DirectRoute.lan,
+    this.defaultServer = '',
     this.demoData,
   });
 
@@ -93,6 +94,7 @@ class MockOptions {
     this.windowsInstallFailureReason = InstallFailureReason.filesInUse,
     this.cursorFollow = false,
     this.directRoute = DirectRoute.lan,
+    this.defaultServer = '',
   }) : stepDelay = Duration.zero,
        frameRate = 30,
        animate = false,
@@ -157,6 +159,11 @@ class MockOptions {
 
   /// Address class of the default direct demo sessions.
   final DirectRoute directRoute;
+
+  /// The server address the simulated build ships with; empty for a build
+  /// without one. The mock client reports it as the default server while the
+  /// saved server address is the same.
+  final String defaultServer;
 
   /// Simulates a session with negotiated cursor echo suppression.
   final bool cursorFollow;

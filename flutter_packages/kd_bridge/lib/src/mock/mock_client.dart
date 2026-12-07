@@ -139,6 +139,7 @@ class MockKubeDeskClient extends KubeDeskClient
         HostMatchWindowAccess,
         ConnectTargets,
         DesktopMaintenanceClient,
+        DefaultServerClient,
         WindowsInstallAccess,
         VoiceClient,
         CameraClient,
@@ -1849,6 +1850,12 @@ class MockKubeDeskClient extends KubeDeskClient
 
   @override
   String get mockServerAddress => _settings.serverAddress;
+
+  @override
+  bool get usesDefaultServer =>
+      options.defaultServer.isNotEmpty &&
+      _settings.serverAddress.isNotEmpty &&
+      _normalize(_settings.serverAddress) == _normalize(options.defaultServer);
 
   @override
   Future<AppSettings> loadSettings() async => _settings;
