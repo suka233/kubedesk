@@ -1,5 +1,5 @@
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     num::NonZeroU32,
     path::{Path, PathBuf},
 };
@@ -35,6 +35,14 @@ pub struct Config {
     pub public_quic_address: Option<String>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
+    /// Generate and persist a self-signed certificate for the public URL host.
+    pub tls_self_signed: bool,
+    /// DNS name to validate with ACME TLS-ALPN-01.
+    pub acme_domain: Option<String>,
+    /// ACME account contact email.
+    pub acme_email: Option<String>,
+    /// ACME directory URL, defaulting to Let's Encrypt production.
+    pub acme_directory: Option<String>,
     /// Aggregate relayed payload bytes/second; zero disables the limit.
     pub relay_bytes_per_second: u64,
     /// Contains admin/ and optionally web/ SPA build directories.
@@ -62,6 +70,10 @@ impl Default for Config {
             public_quic_address: None,
             tls_cert: None,
             tls_key: None,
+            tls_self_signed: false,
+            acme_domain: None,
+            acme_email: None,
+            acme_directory: None,
             relay_bytes_per_second: 0,
             web_root: None,
             guest_download_url: None,
@@ -88,12 +100,48 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Checks user-provided URLs and paired TLS files.
+    /// Validates the selected TLS mode and user-provided URLs.
     pub fn validate(&self) -> Result<()> {
+        let manual_tls = self.tls_cert.is_some() || self.tls_key.is_some();
+        let acme = self.acme_domain.is_some()
+            || self.acme_email.is_some()
+            || self.acme_directory.is_some();
+        ensure!(
+            u8::from(manual_tls) + u8::from(self.tls_self_signed) + u8::from(acme) <= 1,
+            "TLS modes are mutually exclusive: use --tls-cert/--tls-key, --acme-domain/--acme-email, or --tls-self-signed"
+        );
         ensure!(
             self.tls_cert.is_some() == self.tls_key.is_some(),
-            "provide both TLS certificate and private key"
+            "provide both --tls-cert and --tls-key"
         );
+        if acme {
+            let domain = self
+                .acme_domain
+                .as_deref()
+                .context("ACME requires --acme-domain")?;
+            ensure!(
+                domain.parse::<IpAddr>().is_err()
+                    && rustls::pki_types::DnsName::try_from(domain).is_ok(),
+                "--acme-domain must be a DNS name"
+            );
+            let email = self
+                .acme_email
+                .as_deref()
+                .context("ACME requires --acme-email")?;
+            ensure!(
+                email.split_once('@').is_some_and(|(name, host)| {
+                    !name.is_empty() && !host.is_empty() && !host.contains('@')
+                }) && !email.chars().any(|c| c.is_whitespace() || c.is_control()),
+                "--acme-email must be an email address"
+            );
+            if let Some(directory) = &self.acme_directory {
+                validate_http_url(directory).context("invalid --acme-directory")?;
+                ensure!(
+                    directory.starts_with("https://"),
+                    "--acme-directory must use HTTPS"
+                );
+            }
+        }
         let uri: axum::http::Uri = self.public_url.parse().context("invalid public URL")?;
         ensure!(
             matches!(uri.scheme_str(), Some("http" | "https"))
@@ -168,6 +216,18 @@ struct Overrides {
     tls_cert: Option<PathBuf>,
     #[arg(long, global = true)]
     tls_key: Option<PathBuf>,
+    /// Generate and reuse a self-signed certificate for the public URL host.
+    #[arg(long, global = true)]
+    tls_self_signed: bool,
+    /// Request and renew a certificate for this domain with ACME TLS-ALPN-01.
+    #[arg(long, global = true, value_name = "DOMAIN")]
+    acme_domain: Option<String>,
+    /// Contact email for the ACME account.
+    #[arg(long, global = true, value_name = "EMAIL")]
+    acme_email: Option<String>,
+    /// ACME directory URL. Defaults to Let's Encrypt production.
+    #[arg(long, global = true, value_name = "URL")]
+    acme_directory: Option<String>,
     #[arg(long, global = true)]
     relay_bytes_per_second: Option<u64>,
     #[arg(long, global = true)]
@@ -188,7 +248,7 @@ struct Overrides {
     trusted_proxies: Vec<IpNet>,
 }
 
-/// Offline server commands.
+/// Local server commands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     Key {
@@ -213,6 +273,11 @@ pub enum AdminCommand {
     },
     /// Allow a default-tenant administrator to start two-step verification setup for 30 minutes.
     AllowTwoStepSetup {
+        #[arg(long)]
+        username: String,
+    },
+    /// Print a one-time sign-in link for an active default-tenant administrator.
+    LoginLink {
         #[arg(long)]
         username: String,
     },
@@ -254,6 +319,16 @@ impl Cli {
         }
         if let Some(value) = &values.tls_key {
             config.tls_key = Some(value.clone());
+        }
+        config.tls_self_signed |= values.tls_self_signed;
+        if let Some(value) = &values.acme_domain {
+            config.acme_domain = Some(value.clone());
+        }
+        if let Some(value) = &values.acme_email {
+            config.acme_email = Some(value.clone());
+        }
+        if let Some(value) = &values.acme_directory {
+            config.acme_directory = Some(value.clone());
         }
         if let Some(value) = values.relay_bytes_per_second {
             config.relay_bytes_per_second = value;
@@ -357,6 +432,85 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn tls_modes_are_exclusive_after_merging_cli_and_toml() {
+        let manual = "tls_cert = 'cert.pem'\ntls_key = 'key.pem'";
+        let self_signed = "tls_self_signed = true";
+        let acme = "acme_domain = 'example.com'\nacme_email = 'admin@example.com'";
+        for settings in ["", manual, self_signed, acme] {
+            toml::from_str::<Config>(settings)
+                .unwrap()
+                .validate()
+                .unwrap();
+        }
+        for settings in [
+            [manual, self_signed].join("\n"),
+            [acme, manual].join("\n"),
+            [self_signed, acme].join("\n"),
+            [manual, self_signed, acme].join("\n"),
+        ] {
+            let error = toml::from_str::<Config>(&settings)
+                .unwrap()
+                .validate()
+                .unwrap_err();
+            assert!(error.to_string().contains("mutually exclusive"));
+        }
+        for settings in [
+            "tls_cert = 'cert.pem'",
+            "acme_domain = 'example.com'",
+            "acme_email = 'admin@example.com'",
+            "acme_directory = 'https://example.com/directory'",
+            "acme_domain = '*.example.com'\nacme_email = 'admin@example.com'",
+            "acme_domain = '192.0.2.1'\nacme_email = 'admin@example.com'",
+        ] {
+            assert!(
+                toml::from_str::<Config>(settings)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.toml");
+        std::fs::write(
+            &path,
+            format!("{acme}\nacme_directory = 'https://example.com/directory'\n"),
+        )
+        .unwrap();
+        let cli = Cli::try_parse_from([
+            "kubedesk-server",
+            "--config",
+            path.to_str().unwrap(),
+            "--acme-domain",
+            "login.example.com",
+            "--acme-email",
+            "ops@example.com",
+            "--acme-directory",
+            "https://example.com/dir",
+        ])
+        .unwrap();
+        let config = cli.configuration().unwrap();
+        assert_eq!(config.acme_domain.as_deref(), Some("login.example.com"));
+        assert_eq!(config.acme_email.as_deref(), Some("ops@example.com"));
+        assert_eq!(
+            config.acme_directory.as_deref(),
+            Some("https://example.com/dir")
+        );
+        let cli = Cli::try_parse_from([
+            "kubedesk-server",
+            "--config",
+            path.to_str().unwrap(),
+            "--tls-self-signed",
+        ])
+        .unwrap();
+        assert!(
+            cli.configuration()
+                .unwrap_err()
+                .to_string()
+                .contains("mutually exclusive")
+        );
     }
 
     #[test]

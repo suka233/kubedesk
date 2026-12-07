@@ -21,6 +21,7 @@ export interface AppOptions {
   storage?: Storage | null;
   baseUrl?: string;
   fetch?: typeof fetch;
+  loginLink?: string | null;
 }
 
 /** Wires the API client, the auth store and the query cache together. */
@@ -53,6 +54,7 @@ export function createApp(options: AppOptions = {}): AppServices {
   const qr = createQrApi({ baseUrl, fetch: rawFetch });
   const access = createAccessApi({ baseUrl, fetch: rawFetch, tokens, refresh: api.auth.refresh });
   auth = new AuthStore(api, tokens, qr, access);
+  if (options.loginLink != null) auth.redeemLoginLink(options.loginLink);
 
   const connectedApi = {
     ...api,

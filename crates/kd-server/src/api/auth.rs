@@ -26,10 +26,13 @@ use crate::{State, client_address::ClientAddress, config::TrustedIssuer, db::DEF
 
 mod captcha;
 mod login;
+mod login_link;
 mod login_log;
 mod qr;
 pub(crate) use captcha::get_captcha;
-pub(crate) use login::{expire_login_state, local_admin_gate, login, unlock_login};
+pub(crate) use login::{expire_login_state, login, unlock_login};
+pub use login_link::create_admin_login_link;
+pub(crate) use login_link::login_link;
 use login_log::{LoginLog, LoginSource};
 pub(crate) use login_log::{login_history, login_logs, login_logs_export};
 pub(crate) use qr::{qr_approve, qr_poll, qr_start};
@@ -358,8 +361,7 @@ impl Principal {
         }
     }
     pub fn admin(&self) -> Result<()> {
-        if !self.client.admin_network
-            && !self.session.is_some_and(|s| s.kind == SessionKind::AdminQr)
+        if !self.client.admin_network && !self.session.is_some_and(|s| s.kind.allows_public_admin())
         {
             return Err(Error::route_not_found());
         }
@@ -437,12 +439,32 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Result<&str> {
 pub(crate) async fn admin_gate(
     AxumState(state): AxumState<Arc<State>>,
     Extension(client): Extension<ClientAddress>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
+    gate(&state, client, request, next, false).await
+}
+
+pub(crate) async fn login_unlock_gate(
+    AxumState(state): AxumState<Arc<State>>,
+    Extension(client): Extension<ClientAddress>,
+    request: Request,
+    next: Next,
+) -> Response {
+    gate(&state, client, request, next, true).await
+}
+
+async fn gate(
+    state: &State,
+    client: ClientAddress,
+    mut request: Request,
+    next: Next,
+    link_only: bool,
+) -> Response {
     if !client.admin_network {
-        let Ok(principal) = public_admin(&state, request.headers(), client).await else {
-            return Error::route_not_found().into_response();
+        let principal = match public_admin(state, request.headers(), client, link_only).await {
+            Ok(principal) => principal,
+            Err(error) => return error.into_response(),
         };
         request.extensions_mut().insert(principal);
     }
@@ -453,14 +475,28 @@ async fn public_admin(
     state: &State,
     headers: &HeaderMap,
     client: ClientAddress,
+    link_only: bool,
 ) -> Result<Principal> {
-    let jwt = Jwt::decode(bearer(headers)?)?;
-    if jwt.claims.session_kind()? != SessionKind::AdminQr {
-        return Err(Error::forbidden());
+    let hidden = |_| Error::route_not_found();
+    let jwt = bearer(headers).and_then(Jwt::parse).map_err(hidden)?;
+    let kind = jwt.claims.session_kind().map_err(hidden)?;
+    if !kind.allows_public_admin() || (link_only && kind != SessionKind::AdminLink) {
+        return Err(Error::route_not_found());
     }
-    let principal = authenticate_local(state, jwt, client).await?;
-    principal.admin()?;
-    Ok(principal)
+    verify_local_jwt(state, &jwt).map_err(hidden)?;
+    let result = async {
+        jwt.validate()?;
+        let principal = local_principal(state, jwt.claims, kind, client).await?;
+        principal.admin()?;
+        Ok(principal)
+    }
+    .await;
+    // A signed link session reports expiry as 401 so its client can refresh and retry.
+    if kind == SessionKind::AdminQr {
+        result.map_err(hidden)
+    } else {
+        result
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -472,6 +508,13 @@ enum SessionKind {
     Account,
     UserOnly,
     AdminQr,
+    AdminLink,
+}
+
+impl SessionKind {
+    fn allows_public_admin(self) -> bool {
+        matches!(self, Self::AdminQr | Self::AdminLink)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -482,7 +525,7 @@ struct AccountSession {
 
 impl AccountSession {
     fn admin_trusted(self) -> bool {
-        self.kind == SessionKind::Account
+        matches!(self.kind, SessionKind::Account | SessionKind::AdminLink)
     }
 }
 
@@ -606,21 +649,32 @@ async fn authenticate_local(
     jwt: Jwt<'_>,
     client: ClientAddress,
 ) -> Result<Principal> {
-    let Jwt {
-        header,
-        claims,
-        message,
-        signature,
-    } = jwt;
-    if claims.iss != issuer(state) || header["alg"] != "EdDSA" || !audience(&claims.aud, AUDIENCE) {
+    verify_local_jwt(state, &jwt)?;
+    let kind = jwt.claims.session_kind()?;
+    local_principal(state, jwt.claims, kind, client).await
+}
+
+fn verify_local_jwt(state: &State, jwt: &Jwt<'_>) -> Result<()> {
+    if jwt.claims.iss != issuer(state)
+        || jwt.header["alg"] != "EdDSA"
+        || !audience(&jwt.claims.aud, AUDIENCE)
+    {
         return Err(Error::unauthorized());
     }
     signature::UnparsedPublicKey::new(
         &signature::ED25519,
         state.identity.public_identity().as_bytes(),
     )
-    .verify(message.as_bytes(), &signature)
-    .map_err(|_| Error::unauthorized())?;
+    .verify(jwt.message.as_bytes(), &jwt.signature)
+    .map_err(|_| Error::unauthorized())
+}
+
+async fn local_principal(
+    state: &State,
+    claims: Claims,
+    kind: SessionKind,
+    client: ClientAddress,
+) -> Result<Principal> {
     let tenant_id = match &claims.tenant_id {
         Some(tenant) => tenant.as_str().ok_or_else(Error::unauthorized)?,
         None => DEFAULT_TENANT,
@@ -631,9 +685,8 @@ async fn authenticate_local(
     if row.get::<i64, _>("disabled") != 0 || row.get::<i64, _>("auth_version") != claims.ver {
         return Err(Error::unauthorized());
     }
-    let kind = claims.session_kind()?;
     let role: &str = row.get("role");
-    if kind == SessionKind::AdminQr && role != "admin" {
+    if kind.allows_public_admin() && role != "admin" {
         return Err(Error::unauthorized());
     }
     Ok(Principal {
@@ -935,27 +988,23 @@ async fn issue(
     state: &State,
     conn: &mut SqliteConnection,
     row: &SqliteRow,
-    user_only: bool,
+    kind: SessionKind,
 ) -> Result<Value> {
     let refresh = random(32)?;
     let timestamp = now();
     sqlx::query(
-        "INSERT INTO refresh_tokens (token_hash, user_id, expires_at, created_at, tenant_id, user_only)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO refresh_tokens (token_hash, user_id, expires_at, created_at, tenant_id, user_only, admin_link)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(hash(&refresh))
     .bind(row.get::<&str, _>("id"))
     .bind(timestamp + 30 * 24 * 3600 * 1000)
     .bind(timestamp)
     .bind(row.get::<&str, _>("tenant_id"))
-    .bind(user_only)
+    .bind(kind == SessionKind::UserOnly)
+    .bind(kind == SessionKind::AdminLink)
     .execute(conn)
     .await?;
-    let kind = if user_only {
-        SessionKind::UserOnly
-    } else {
-        SessionKind::Account
-    };
     let access = sign(state, row, kind, timestamp / 1000 + ACCOUNT_ACCESS_SECONDS);
     Ok(json!({"access_token":access,"refresh_token":refresh,"expires_in":ACCOUNT_ACCESS_SECONDS}))
 }
@@ -974,9 +1023,10 @@ pub(crate) async fn refresh(
     let source = LoginSource::new(client, &headers);
     let mut tx = state.store.pool.begin_with("BEGIN IMMEDIATE").await?;
     let row = sqlx::query(
-        "SELECT u.*, r.user_only FROM refresh_tokens r
+        "SELECT u.*, r.user_only, r.admin_link FROM refresh_tokens r
          JOIN users u ON u.id = r.user_id AND u.tenant_id = r.tenant_id
-         WHERE r.token_hash = ? AND r.expires_at > ? AND u.disabled = 0",
+         WHERE r.token_hash = ? AND r.expires_at > ? AND u.disabled = 0
+           AND (r.admin_link = 0 OR u.role = 'admin')",
     )
     .bind(&token_hash)
     .bind(now())
@@ -999,8 +1049,14 @@ pub(crate) async fn refresh(
         .bind(row.get::<&str, _>("tenant_id"))
         .execute(&mut *tx)
         .await?;
-    let user_only = row.get::<bool, _>("user_only");
-    let response = issue(&state, &mut tx, &row, user_only).await?;
+    let kind = if row.get::<bool, _>("user_only") {
+        SessionKind::UserOnly
+    } else if row.get::<bool, _>("admin_link") {
+        SessionKind::AdminLink
+    } else {
+        SessionKind::Account
+    };
+    let response = issue(&state, &mut tx, &row, kind).await?;
     let log = LoginLog {
         tenant_id: row.get("tenant_id"),
         username: Some(row.get("username")),
@@ -1030,6 +1086,12 @@ pub(crate) async fn logout(
 pub(crate) async fn me(mut principal: Principal) -> Json<Value> {
     let admin_trusted = principal.session.is_some_and(AccountSession::admin_trusted);
     principal.user["admin_trusted"] = json!(admin_trusted);
+    if principal
+        .session
+        .is_some_and(|s| s.kind == SessionKind::AdminLink)
+    {
+        principal.user["admin_login_link"] = json!(true);
+    }
     Json(principal.user)
 }
 pub(crate) async fn admin_login_mode(Extension(client): Extension<ClientAddress>) -> Json<Value> {

@@ -6,10 +6,8 @@ use std::{
 
 use axum::{
     Extension, Json,
-    extract::{Request, State as AxumState},
+    extract::State as AxumState,
     http::{HeaderMap, StatusCode},
-    middleware::Next,
-    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,7 +16,7 @@ use tokio::sync::{Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
 use super::{
-    Principal, captcha, invalid_credentials, issue,
+    Principal, SessionKind, captcha, invalid_credentials, issue,
     login_log::{LoginLog, LoginSource},
     requested_tenant, totp_step, user_value, verify_password,
 };
@@ -358,13 +356,12 @@ pub(crate) async fn login(
         tx.commit().await?;
         return Err(error);
     };
-    let mut response = issue(
-        &state,
-        &mut tx,
-        &updated,
-        !client.admin_network && step.is_none(),
-    )
-    .await?;
+    let kind = if !client.admin_network && step.is_none() {
+        SessionKind::UserOnly
+    } else {
+        SessionKind::Account
+    };
+    let mut response = issue(&state, &mut tx, &updated, kind).await?;
     response["user"] = user_value(&updated);
     sqlx::query("DELETE FROM login_failures WHERE scope = 'pair' AND tenant_id = ? AND username = ? AND ip = ?")
         .bind(tenant_id)
@@ -396,18 +393,6 @@ pub(crate) async fn login(
 pub(crate) struct Unlock {
     username: Option<String>,
     ip: Option<IpAddr>,
-}
-
-pub(crate) async fn local_admin_gate(
-    Extension(client): Extension<ClientAddress>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if client.admin_network {
-        next.run(request).await
-    } else {
-        Error::route_not_found().into_response()
-    }
 }
 
 pub(crate) async fn unlock_login(

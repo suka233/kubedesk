@@ -5,9 +5,16 @@ http_listen = "0.0.0.0:8080"
 public_url = "http://example.com:8080"
 # Set this when external UDP and bound UDP addresses differ.
 # public_quic_address = "example.com:443"
-# Provide both files to enable HTTPS directly.
+# For direct HTTPS, set public_url to an https:// origin and enable one TLS mode.
+# Use your own certificate and private key:
 # tls_cert = "certs/fullchain.pem"
 # tls_key = "certs/private-key.pem"
+# Or use ACME. Public TCP port 443 must reach the server's TLS listener directly.
+# acme_domain = "example.com"
+# acme_email = "admin@example.com"
+# acme_directory = "https://acme-v02.api.letsencrypt.org/directory"
+# Or generate a persistent self-signed certificate for the public_url host:
+# tls_self_signed = true
 # Aggregate payload bytes/s across both directions, streams, and datagrams.
 # Zero disables the limit. Burst capacity is max(rate, 1200) bytes.
 relay_bytes_per_second = 0

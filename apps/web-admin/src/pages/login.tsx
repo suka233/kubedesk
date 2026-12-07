@@ -64,7 +64,7 @@ export function LoginPage() {
     retry: false,
     staleTime: 0,
   });
-  const { notice } = useAuthState();
+  const { notice, loginLinkError } = useAuthState();
 
   const [step, setStep] = useState<"credentials" | "totp">("credentials");
   const [username, setUsername] = useState("");
@@ -238,6 +238,7 @@ export function LoginPage() {
             <span className="text-lg font-semibold tracking-tight">{BRAND_NAME}</span>
           </div>
 
+          <FormError message={loginLinkError === null ? null : describe(loginLinkError)} />
           {setup.isPending || mode.isPending ? (
             <output className="flex flex-col gap-4" aria-live="polite">
               <span className="sr-only">{t("common.loading")}</span>

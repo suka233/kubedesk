@@ -42,6 +42,10 @@ export interface User {
   role: Role;
   disabled: boolean;
   totp_enabled: boolean;
+  /** Present on the current session's account when the server reports its trust. */
+  admin_trusted?: boolean;
+  /** True for the current session issued via a one-time administrator sign-in link. */
+  admin_login_link?: boolean;
   created_at: string;
   last_login_at: string | null;
 }

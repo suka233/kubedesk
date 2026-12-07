@@ -37,6 +37,14 @@ async fn main() -> Result<()> {
             kd_server::allow_two_step_setup(&config, &username).await?;
             println!("Two-step verification setup allowed for 30 minutes");
         }
+        Some(Command::Admin {
+            command: AdminCommand::LoginLink { username },
+        }) => {
+            println!(
+                "{}",
+                kd_server::create_admin_login_link(&config, &username).await?
+            );
+        }
         Some(Command::Key {
             command: KeyCommand::Show,
         }) => {

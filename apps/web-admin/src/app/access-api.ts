@@ -7,7 +7,7 @@ import {
 } from "@kubedesk/api-client";
 
 /** How a sign-in attempt was made. */
-export type LoginMethod = "password" | "totp" | "qr" | "refresh" | "external";
+export type LoginMethod = "password" | "totp" | "qr" | "refresh" | "external" | "login_link";
 
 export const LOGIN_METHODS: readonly LoginMethod[] = [
   "password",
@@ -15,6 +15,7 @@ export const LOGIN_METHODS: readonly LoginMethod[] = [
   "qr",
   "refresh",
   "external",
+  "login_link",
 ];
 
 /** What came of a sign-in attempt. */
@@ -102,6 +103,8 @@ export class LoginError extends ApiError {
 export interface AccessApi {
   /** Signs in and keeps the token pair. Unlike the shared client, it reports captcha and cooldown. */
   login(credentials: LoginCredentials): Promise<LoginResponse>;
+  /** Exchanges an administrator sign-in link and keeps the token pair. */
+  loginWithLink(token: string): Promise<LoginResponse>;
   /** A fresh verification image; anyone may ask. */
   captcha(): Promise<LoginCaptcha>;
   loginLogs: {
@@ -200,18 +203,21 @@ export function createAccessApi({
     return response;
   }
 
+  async function signIn(path: string, body: object): Promise<LoginResponse> {
+    const response = await send("POST", path, { body });
+    if (!response.ok) throw await failure(response);
+    const result = (await response.json()) as LoginResponse;
+    tokens.set({
+      access_token: result.access_token,
+      refresh_token: result.refresh_token,
+      expires_in: result.expires_in,
+    });
+    return result;
+  }
+
   return {
-    async login(credentials) {
-      const response = await send("POST", "/auth/login", { body: credentials });
-      if (!response.ok) throw await failure(response);
-      const result = (await response.json()) as LoginResponse;
-      tokens.set({
-        access_token: result.access_token,
-        refresh_token: result.refresh_token,
-        expires_in: result.expires_in,
-      });
-      return result;
-    },
+    login: (credentials) => signIn("/auth/login", credentials),
+    loginWithLink: (token) => signIn("/auth/login-link", { token }),
 
     async captcha() {
       const response = await send("GET", "/auth/captcha");

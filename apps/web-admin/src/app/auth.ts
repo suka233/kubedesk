@@ -12,6 +12,17 @@ import type { QrApi, ScanGrant } from "./qr-api";
 /** Where the token pair is persisted between page loads. */
 export const TOKEN_KEY = "kd.admin.tokens";
 
+/** Removes a sign-in link from the current history entry before sending any requests. */
+export function takeLoginLink(): string | null {
+  const url = new URL(window.location.href);
+  const token = new URLSearchParams(url.hash.slice(1)).get("login");
+  if (token !== null) {
+    url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+  }
+  return token;
+}
+
 /** Keeps the token pair in memory and mirrors it into `storage` so a reload stays signed in. */
 export function persistentTokenStore(storage: Storage | null): TokenStore {
   let current: Tokens | null = null;
@@ -49,6 +60,7 @@ export interface AuthSnapshot {
   /** Set while the session came from a scan. */
   scan: ScanSession | null;
   notice: SignInNotice | null;
+  loginLinkError: unknown;
 }
 
 /** What is persisted for a scan session; the extra field marks it and carries its end. */
@@ -58,7 +70,7 @@ interface StoredTokens extends Tokens {
 
 /** Holds who is signed in. React reads it through `useAuth`; the router guard reads it directly. */
 export class AuthStore {
-  private snapshot: AuthSnapshot = { user: null, scan: null, notice: null };
+  private snapshot: AuthSnapshot = { user: null, scan: null, notice: null, loginLinkError: null };
   private readonly listeners = new Set<() => void>();
   private loading: Promise<User | null> | null = null;
   private checking: Promise<void> | null = null;
@@ -68,7 +80,7 @@ export class AuthStore {
     private readonly api: ApiClient,
     private readonly tokens: TokenStore,
     private readonly qr: Pick<QrApi, "adminLoginMode">,
-    private readonly access: Pick<AccessApi, "login">,
+    private readonly access: Pick<AccessApi, "login" | "loginWithLink">,
   ) {}
 
   subscribe = (listener: () => void) => {
@@ -95,12 +107,27 @@ export class AuthStore {
 
   /** Resolves the signed-in user, restoring it from stored tokens on first use. */
   ensureUser(): Promise<User | null> {
+    if (this.loading) return this.loading;
     if (this.snapshot.user) return Promise.resolve(this.snapshot.user);
-    if (!this.hasTokens()) return Promise.resolve(null);
-    this.loading ??= this.restore().finally(() => {
+    if (this.snapshot.loginLinkError !== null || !this.hasTokens()) return Promise.resolve(null);
+    this.loading = this.restore().finally(() => {
       this.loading = null;
     });
     return this.loading;
+  }
+
+  /** Resolves the one-time link before the router decides whether to show the console. */
+  redeemLoginLink(token: string): void {
+    this.loading = this.access
+      .loginWithLink(token)
+      .then(({ user }) => this.signInWithAccount(user))
+      .catch((error: unknown) => {
+        this.update({ loginLinkError: error });
+        return null;
+      })
+      .finally(() => {
+        this.loading = null;
+      });
   }
 
   private async restore(): Promise<User | null> {
@@ -114,7 +141,7 @@ export class AuthStore {
       const user = await this.api.auth.me();
       if (user.role !== "admin")
         throw new ApiError("not_admin", "Administrator role required", 403);
-      if (scanEnd === null && (await this.passwordSessionIsOutside())) {
+      if (scanEnd === null && (await this.passwordSessionIsOutside(user))) {
         await this.api.auth.logout().catch(() => undefined);
         this.dropSession("scanRequired");
         return null;
@@ -139,13 +166,19 @@ export class AuthStore {
   }
 
   async login(credentials: LoginCredentials): Promise<User> {
-    const result = await this.access.login(credentials);
-    if (result.user.role !== "admin") {
+    this.update({ loginLinkError: null });
+    const { user } = await this.access.login(credentials);
+    return this.signInWithAccount(user);
+  }
+
+  private async signInWithAccount(user: User): Promise<User> {
+    if (user.role !== "admin") {
       await this.api.auth.logout().catch(() => undefined);
       throw new ApiError("not_admin", "Administrator role required", 403);
     }
-    this.update({ user: result.user, scan: null, notice: null });
-    return result.user;
+    clearTimeout(this.scanTimer);
+    this.update({ user, scan: null, notice: null, loginLinkError: null });
+    return user;
   }
 
   /** Asks the server for the signed-in user again, for example after two-step verification was turned on. */
@@ -166,7 +199,7 @@ export class AuthStore {
       scan_expires_at: new Date(expiresAt).toISOString(),
     };
     this.tokens.set(stored);
-    this.update({ user: grant.user, scan: { expiresAt }, notice: null });
+    this.update({ user: grant.user, scan: { expiresAt }, notice: null, loginLinkError: null });
     this.armScanTimer(expiresAt);
     return grant.user;
   }
@@ -202,7 +235,7 @@ export class AuthStore {
             () => false,
             (error: unknown) => isApiError(error) && error.status !== 0,
           )
-        : this.passwordSessionIsOutside()
+        : this.passwordSessionIsOutside(user)
     )
       .then(async (lost) => {
         if (!lost) return;
@@ -216,7 +249,8 @@ export class AuthStore {
   }
 
   /** A password session cannot manage the server from a network that requires scanning. */
-  private passwordSessionIsOutside(): Promise<boolean> {
+  private passwordSessionIsOutside(user: User): Promise<boolean> {
+    if (user.admin_login_link) return Promise.resolve(false);
     return this.qr.adminLoginMode().then(
       (mode) => mode === "qr",
       () => false,

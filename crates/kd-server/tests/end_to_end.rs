@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use bytes::Bytes;
 use kd_crypto::{ChannelType, DeviceIdentity, ServerHandshake, SessionHandshake, StreamPreamble};
 use kd_proto::v1::{AddressCandidate, ConnectErrorCode, PeerRole, Platform, RegisterStatus};
@@ -12,6 +13,7 @@ use kd_transport::{
     Link, TransportKind,
     quic::{QuicEndpoint, QuicOptions},
 };
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn config(dir: &tempfile::TempDir) -> Config {
@@ -593,6 +595,7 @@ async fn https_serves_configured_certificates_and_system_discovery_rejects_untru
     assert!(response.status().is_success());
     let document: serde_json::Value =
         serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert!(document.get("tls_binding").is_none());
     assert!(document["ws"].as_str().unwrap().starts_with("wss://"));
     assert!(document["api"].as_str().unwrap().starts_with("https://"));
     let mut info: ServerInfo = serde_json::from_value(document).unwrap();
@@ -607,4 +610,75 @@ async fn https_serves_configured_certificates_and_system_discovery_rejects_untru
             .is_err()
     );
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discovery_binds_only_the_server_generated_tls_leaf() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = kd_server::start(config(&dir)).await.unwrap();
+    let path = "/.well-known/kubedesk";
+    assert!(plain.discovery_document().get("tls_binding").is_none());
+    tokio::time::timeout(Duration::from_secs(5), plain.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let config = Config {
+        public_url: "https://127.0.0.1:0".into(),
+        tls_self_signed: true,
+        ..config(&dir)
+    };
+    let server = kd_server::start(config.clone()).await.unwrap();
+    let saved = CertificateDer::from_pem_file(dir.path().join("tls-self-signed.pem")).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(saved.clone()).unwrap();
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .tls_info(true)
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("https://{}{path}", server.http_addr))
+        .send()
+        .await
+        .unwrap();
+    let leaf = response
+        .extensions()
+        .get::<reqwest::tls::TlsInfo>()
+        .unwrap()
+        .peer_certificate()
+        .unwrap();
+    assert_eq!(leaf, saved.as_ref());
+    let (_, cert) = x509_parser::parse_x509_certificate(leaf).unwrap();
+    let spki = ring::digest::digest(&ring::digest::SHA256, cert.public_key().raw);
+    let document: serde_json::Value =
+        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    let binding = &document["tls_binding"];
+    let decode =
+        |value: &serde_json::Value| BASE64_STANDARD.decode(value.as_str().unwrap()).unwrap();
+    assert_eq!(decode(&binding["spki_sha256"]), spki.as_ref());
+    let mut message = b"kubedesk-tls-binding-v1\0".to_vec();
+    message.extend_from_slice(spki.as_ref());
+    ring::signature::UnparsedPublicKey::new(
+        &ring::signature::ED25519,
+        decode(&document["server_key"]),
+    )
+    .verify(&message, &decode(&binding["signature"]))
+    .unwrap();
+    server.shutdown().await.unwrap();
+
+    let restarted = kd_server::start(config).await.unwrap();
+    assert_eq!(restarted.discovery_document()["tls_binding"], *binding);
+    tokio::time::timeout(Duration::from_secs(5), restarted.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
 }

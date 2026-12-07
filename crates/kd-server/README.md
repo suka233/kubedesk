@@ -22,9 +22,23 @@ ACL to the service account and administrators.
 values override the file. UDP defaults to the HTTP listener's port number.
 `--quic-listen` sets an independent UDP bind address; `--public-quic-address`
 sets the advertised UDP host and port when container or network port mapping
-differs. `public_url` is the externally reachable HTTP(S) origin. Supply both
-`--tls-cert` and `--tls-key` for direct HTTPS using PEM files, or terminate HTTPS
-at a reverse proxy that forwards `/kd/ws` upgrades. Forward UDP separately.
+differs. `public_url` is the externally reachable HTTP(S) origin.
+
+For direct HTTPS, set `public_url` to an HTTPS origin and choose one certificate mode.
+
+- `--tls-cert` and `--tls-key` load existing PEM files.
+- `--acme-domain example.com --acme-email admin@example.com` obtains and renews a
+  certificate with TLS-ALPN-01. Public TCP port 443 must reach the HTTPS listener
+  directly. `--acme-directory` defaults to Let's Encrypt production. If a test
+  directory uses a private CA, the server's system trust store must trust that CA.
+  The certificate and account keys are cached in the `acme` subdirectory of `data_dir`.
+- `--tls-self-signed` creates an ECDSA P-256 certificate for the host in `public_url`.
+  The server reuses `data/tls-self-signed.pem` on restart and warns if the hostname
+  changes. This file also contains the private key. Browsers show a certificate
+  warning until they trust the certificate.
+
+Without a certificate mode the listener serves plain HTTP. A reverse proxy can
+terminate HTTPS and forward `/kd/ws` upgrades. Forward UDP separately.
 
 The `admin_allowlist` TOML array defaults to loopback, private and shared IPv4
 space, and IPv6 unique-local and link-local ranges. `trusted_proxies` defaults to
@@ -37,8 +51,8 @@ right to left and uses the first address outside the trusted proxies. Configure
 a single edge proxy to set the header to its actual client address. Check that
 the server sees the proxy's source address and that `GET /api/v1/auth/admin-login-mode`
 returns `qr` from outside the allowlist and `password` from inside. Also check
-that a public request to `/api/v1/users` without a management QR session returns
-404. A missing forwarding header leaves the TCP peer as the client address.
+that unauthenticated public requests to `/api/v1/users` return 404. A missing
+forwarding header leaves the TCP peer as the client address.
 
 Routes:
 
@@ -58,6 +72,11 @@ An example discovery document has this shape:
   "relay": {"quic": "example.com:443", "ws": "wss://example.com/kd/ws"}
 }
 ```
+
+In self-signed mode the document includes `tls_binding`. Its `spki_sha256` is the
+base64 SHA-256 digest of the HTTPS leaf's DER-encoded SubjectPublicKeyInfo. The
+base64 `signature` uses the server's Ed25519 identity key to sign
+`b"kubedesk-tls-binding-v1\0"` followed by the raw 32-byte digest.
 
 Device IDs are case-insensitive and returned in lowercase. An omitted ID reuses
 the public key's existing binding or allocates a lowercase letter and eight
@@ -98,6 +117,19 @@ any users.
 The data directory contains password verifiers, TOTP and webhook secrets; restrict
 it to the service account. Newly created directories use mode 0700 on Unix.
 
+To open the admin console with a one-time link for an active administrator, use
+the same data directory and public URL configuration as the server.
+
+```sh
+kubedesk-server --config server.toml --data-dir data admin login-link --username admin@example.com
+```
+
+The server can stay running. Open the printed URL in the browser within 15 minutes.
+The console exchanges `{"token":"..."}` at `POST /api/v1/auth/login-link` for the
+same token pair and user object as password sign-in. The resulting session can
+access the public console, set up two-step verification, and approve a QR sign-in.
+The sign-in log records the method as `login_link`.
+
 The JSON API uses `/api/v1`. Authenticate with `POST /auth/login` using
 `{"username":"admin","password":"...","totp":"123456"}`. Omit `totp` when
 disabled. Use the optional `tenant_id` field to select a tenant. It defaults
@@ -132,9 +164,9 @@ to give a default-tenant administrator a 30-minute setup grant that is consumed
 when they enable two-step verification.
 
 Successful polling returns `status: approved` once. Its `tokens` include an
-access token valid for 30 minutes and an `expires_at` timestamp. Public access
-to administration API routes requires this QR session. Start a fresh QR
-sign-in when the session expires.
+access token valid for 30 minutes and an `expires_at` timestamp. Outside the
+management allowlist, administration requires a QR session or a session issued
+through a one-time sign-in link. Start a fresh QR sign-in when a QR session expires.
 
 API resources include `/users`, `/devices`, `/groups`, `/tags`, `/address-books`
 and their `/entries`, `/policies/global`, `/policies/groups/{id}`, `/sessions`,
