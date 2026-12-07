@@ -1,4 +1,5 @@
 !include "${KD_PAYLOAD_CHECK}"
+!define KD_PORTABLE_LAUNCHER "${KD_PRODUCT_NAME} Setup.exe"
 
 Var RunRoot
 Var PayloadDir
@@ -65,7 +66,7 @@ Function CheckPayload
   FileRead $0 $1
   FileClose $0
   StrCmp $1 "${KD_PAYLOAD_HASH}" 0 invalid_payload
-  IfFileExists "$PayloadDir\setup.exe" 0 invalid_payload
+  IfFileExists "$PayloadDir\${KD_PORTABLE_LAUNCHER}" 0 invalid_payload
   !insertmacro CheckPayloadSizes
   StrCmp $VerifyHashes 1 0 payload_checked
   !insertmacro CheckPayloadHashes
@@ -103,7 +104,8 @@ Function RunPortable
     RMDir /r "$PayloadDir"
     Call ExtractPayload
     IfErrors launch_error
-    System::Call 'kernel32::CopyFileW(w "$EXEPATH", w "$PayloadDir\setup.exe", i 1) i.r0'
+    StrCpy $0 "$PayloadDir\${KD_PORTABLE_LAUNCHER}"
+    System::Call 'kernel32::CopyFileW(w "$EXEPATH", w r0, i 1) i.r0'
     ${If} $0 == 0
       Goto launch_error
     ${EndIf}

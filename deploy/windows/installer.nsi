@@ -27,7 +27,7 @@ CRCCheck force
 # Shown in file properties, and in the UAC prompt once the file is signed.
 VIProductVersion "${KD_FILE_VERSION}"
 VIAddVersionKey /LANG=1033 "ProductName" "${KD_PRODUCT_NAME}"
-VIAddVersionKey /LANG=1033 "FileDescription" "${KD_PRODUCT_NAME}"
+VIAddVersionKey /LANG=1033 "FileDescription" "${KD_PRODUCT_NAME} Setup"
 VIAddVersionKey /LANG=1033 "CompanyName" "${KD_PRODUCT_NAME}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "${KD_PRODUCT_NAME}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${KD_VERSION}"

@@ -81,9 +81,14 @@ pub fn portable_launcher() -> Option<PortableLauncher> {
     })?;
     let image = std::env::current_exe().ok()?;
     let root = image.parent()?.parent()?;
-    let path = root.join("setup.exe");
-    (root.parent()?.file_name()? == "run" && path.is_file())
-        .then_some(PortableLauncher { path, digest })
+    let path = portable_launcher_path(root)?;
+    Some(PortableLauncher { path, digest })
+}
+
+fn portable_launcher_path(root: &Path) -> Option<PathBuf> {
+    let product = kd_core::build_config().product_name;
+    let path = root.join(format!("{product} Setup.exe"));
+    (root.parent()?.file_name()? == "run" && path.is_file()).then_some(path)
 }
 
 fn digest(mut file: &fs::File) -> io::Result<String> {
@@ -764,11 +769,14 @@ mod tests {
     #[test]
     fn launcher_verifies_original_bytes_and_prevents_writes_during_uac() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("setup.exe");
+        let product = kd_core::build_config().product_name;
+        let root = directory.path().join(product).join("run").join("1.2.3");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join(format!("{product} Setup.exe"));
         fs::write(&path, b"original package").unwrap();
         let signature = digest(&fs::File::open(&path).unwrap()).unwrap();
         let launcher = PortableLauncher {
-            path: path.clone(),
+            path: portable_launcher_path(&root).unwrap(),
             digest: signature,
         };
         let lock = launcher.lock_image().unwrap();

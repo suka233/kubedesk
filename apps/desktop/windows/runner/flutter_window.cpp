@@ -29,8 +29,10 @@ class EngineRegistry : public flutter::PluginRegistry {
 
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : dart_arguments_(project.dart_entrypoint_arguments()) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             bool activate_on_show)
+    : dart_arguments_(project.dart_entrypoint_arguments()),
+      activate_on_show_(activate_on_show) {}
 
 FlutterWindow::~FlutterWindow() {
   // Extra views must go before the controller that owns their engine.
@@ -101,7 +103,14 @@ bool FlutterWindow::OnCreate() {
 
   FlutterDesktopEngineSetNextFrameCallback(
       engine_,
-      [](void* window) { static_cast<FlutterWindow*>(window)->Show(); }, this);
+      [](void* data) {
+        auto* window = static_cast<FlutterWindow*>(data);
+        window->Show();
+        if (window->activate_on_show_) {
+          ::SetForegroundWindow(window->GetHandle());
+        }
+      },
+      this);
 
   // Flutter can complete the first frame before the "show window" callback is
   // registered. The following call ensures a frame is pending to ensure the

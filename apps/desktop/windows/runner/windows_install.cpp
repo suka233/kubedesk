@@ -6,6 +6,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 #include <vector>
 
@@ -93,9 +94,13 @@ Installation ReadInstallation(const std::wstring& app_id) {
 
 fs::path PortableLauncher() {
   const auto path = ExecutablePath().parent_path().parent_path();
-  const auto launcher = path / L"setup.exe";
-  if (path.parent_path().filename() != L"run" ||
-      !IsFile(path / L"payload.sha256") || !IsFile(launcher)) return {};
+  const auto run_root = path.parent_path();
+  if (run_root.filename() != L"run" || !IsFile(path / L"payload.sha256")) return {};
+
+  // The installer names the parent of "run" with the package's brand.
+  const auto product = run_root.parent_path().filename();
+  const auto launcher = path / (product.wstring() + L" Setup.exe");
+  if (!IsFile(launcher)) return {};
 
   // A cached launcher must understand the runner's gated install request.
   DWORD unused = 0;
@@ -142,16 +147,26 @@ void RemoveLegacyProtocol(const fs::path& desktop) {
   }
 }
 
-bool Run(const fs::path& path, const std::wstring& arguments) {
+bool Run(const fs::path& path, const std::wstring& arguments,
+         bool grant_foreground = false) {
   std::wstring command = L"\"" + path.wstring() + L"\" " + arguments;
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   PROCESS_INFORMATION process{};
+  const DWORD flags = grant_foreground ? CREATE_SUSPENDED : 0;
   if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE,
-                      0, nullptr, path.parent_path().c_str(), &startup,
+                      flags, nullptr, path.parent_path().c_str(), &startup,
                       &process)) return false;
-  CloseHandle(process.hProcess);
-  CloseHandle(process.hThread);
+  const Handle child(process.hProcess, &::CloseHandle);
+  const Handle thread(process.hThread, &::CloseHandle);
+  if (grant_foreground) {
+    // Grant foreground access before the child starts creating its window.
+    ::AllowSetForegroundWindow(process.dwProcessId ? process.dwProcessId : ASFW_ANY);
+    if (::ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
+      ::TerminateProcess(child.get(), EXIT_FAILURE);
+      return false;
+    }
+  }
   return true;
 }
 
@@ -295,7 +310,8 @@ void WindowsInstall::HandleCall(
     return;
   }
   if (method == "relaunch") {
-    if (!installed.installed || !Run(installed.desktop, L"--wait-for-instance")) {
+    if (!installed.installed ||
+        !Run(installed.desktop, L"--wait-for-instance", /*grant_foreground=*/true)) {
       result->Error("relaunch_failed", "Unable to launch the installed app");
     } else {
       result->Success();

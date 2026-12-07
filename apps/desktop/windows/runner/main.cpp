@@ -52,10 +52,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       ::CreateMutexW(nullptr, TRUE, kInstanceMutex), &::CloseHandle);
   const bool already_running = ::GetLastError() == ERROR_ALREADY_EXISTS;
   if (!mutex) return EXIT_FAILURE;
-  const auto handoff = std::find(arguments.begin(), arguments.end(),
-                                 "--wait-for-instance");
-  if (handoff != arguments.end()) {
-    arguments.erase(handoff);
+  const auto handoff_arg = std::find(arguments.begin(), arguments.end(),
+                                     "--wait-for-instance");
+  const bool handoff = handoff_arg != arguments.end();
+  if (handoff) {
+    arguments.erase(handoff_arg);
     if (already_running) {
       const DWORD state = ::WaitForSingleObject(mutex.get(), 60000);
       if (state != WAIT_OBJECT_0 && state != WAIT_ABANDONED) return EXIT_FAILURE;
@@ -100,7 +101,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   int exit_code = EXIT_FAILURE;
   {
-    FlutterWindow window(project);
+    FlutterWindow window(project, /*activate_on_show=*/handoff);
     Win32Window::Point origin(10, 10);
     Win32Window::Size size(1100, 720);
     if (window.Create(L"" KD_PRODUCT_NAME, origin, size)) {
