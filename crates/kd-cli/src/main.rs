@@ -413,7 +413,8 @@ fn main() -> Result<()> {
         arguments.insert(1, "mcp".into());
     }
     let cli = Cli::parse_from(arguments);
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,rustls_platform_verifier=off"));
     if let Some(path) = &cli.log_file {
         let file = OpenOptions::new()
             .create(true)

@@ -98,24 +98,40 @@
 
 ## 自建服务器
 
-需要装有 Docker 和 Buildx 的 Linux 服务器、Git、OpenSSL，以及客户端可访问的地址和匹配的 TLS 证书。以下命令在同一个 Bash 会话中运行。为 HTTPS 和 WebSocket 放行 `443/tcp`，需要 QUIC 时再放行 `443/udp`。
+### 快速部署
 
-**构建镜像。** 用新的 `SOURCE_DIR` 从源码构建。Docker 引擎为 ARM64 时，把 `PLATFORM` 改为 `linux/arm64`。
+准备一台装有 Docker 和 Docker Compose 的 Linux 服务器。放行 `443/tcp` 和 `443/udp`。在空目录下载两个文件。
 
 ```bash
-SOURCE_REPO=https://github.com/suka233/kubedesk.git
-SOURCE_DIR=kubedesk-source
-SOURCE_REF=origin/main
-PLATFORM=linux/amd64
+curl -fLO https://raw.githubusercontent.com/suka233/kubedesk/main/deploy/docker/compose.yaml
+curl -fL https://raw.githubusercontent.com/suka233/kubedesk/main/deploy/docker/.env.example -o .env
+```
 
-git clone --no-checkout "$SOURCE_REPO" "$SOURCE_DIR"
-git -C "$SOURCE_DIR" checkout --detach "$SOURCE_REF"
-SOURCE_COMMIT=$(git -C "$SOURCE_DIR" rev-parse --short=12 HEAD)
-IMAGE="kubedesk-server:$SOURCE_COMMIT"
-(
-  cd "$SOURCE_DIR" && docker build --platform "$PLATFORM" -f deploy/docker/Dockerfile -t "$IMAGE" .
-)
-docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$IMAGE"
+用 `vi .env` 打开配置。把 `KUBEDESK_PUBLIC_URL` 和 `KUBEDESK_ADMIN_EMAIL` 改成你的 HTTPS 地址和管理员邮箱。邮箱最长 64 字节。
+
+- 有域名时，填类似 `https://example.com` 的地址。将域名解析到这台服务器，把 `KUBEDESK_TLS_MODE` 改为 `acme`。公网的 TCP 443 要直接到 KubeDesk，证书会自动申请和续期。
+- 只有 IP 时，填类似 `https://192.0.2.10` 的地址，保留 `self-signed`。服务器会生成和续期自签证书。
+
+在私密终端执行下面两条命令。Compose 会从 GHCR 拉取对应架构的镜像。
+
+```bash
+docker compose up -d
+docker compose exec -T server sh -ec 'kubedesk-server --data-dir /data --public-url "$KUBEDESK_PUBLIC_URL" admin create --username "$KUBEDESK_ADMIN_EMAIL" --generate-password'
+```
+
+保存输出中的管理员邮箱和密码。打开一次性登录链接进入后台。链接 15 分钟内可用一次。域名模式要等证书签出后再打开。只有 IP 时，浏览器会提示证书不受信任，确认地址是你自己的服务器后点继续。
+
+0.1.2 及以后的 App 和命令行通过服务器身份确认自签证书，无需导入证书。首次连接时，用 `docker compose exec -T server kubedesk-server --data-dir /data key show` 查看服务器指纹，与客户端提示核对后再信任。
+
+可以在 `.env` 中把 `KUBEDESK_VERSION` 设为具体版本，例如 `0.1.2`。
+
+### 使用已有证书
+
+先拉取镜像。从源码构建的步骤见下方自建服务器指南。
+
+```bash
+IMAGE=ghcr.io/suka233/kubedesk-server:latest
+docker pull "$IMAGE"
 ```
 
 **创建管理员。** 把 `SERVER_HOST` 和 `ADMIN_EMAIL` 改成实际地址和邮箱。如果只开放 TCP，把 `UDP_PORT` 留空。用 `docker volume inspect "$DATA_VOLUME"` 确认卷名未被占用，在私密终端初始化新卷。
@@ -176,6 +192,13 @@ docker run -d --pull never --name "$CONTAINER" --restart unless-stopped \
   "$IMAGE" --data-dir /data --http-listen 0.0.0.0:8080 --web-root /opt/web \
   --public-url "$PUBLIC_URL" --public-quic-address "$PUBLIC_QUIC" \
   --tls-cert /certs/fullchain.pem --tls-key /certs/private-key.pem "${ADMIN_ALLOWLIST[@]}"
+```
+
+在私密终端生成一次性登录链接，再用浏览器打开。
+
+```bash
+docker exec "$CONTAINER" kubedesk-server --data-dir /data --public-url "$PUBLIC_URL" \
+  admin login-link --username "$ADMIN_EMAIL"
 ```
 
 想交给代理部署，可以复制这句话。

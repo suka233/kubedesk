@@ -14,6 +14,68 @@ fn token_hash(token: &str) -> String {
         .encode(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
 }
 
+#[tokio::test]
+async fn create_admin_with_generated_password_prints_usable_credentials_once() {
+    let fixture = TestServer::new().await;
+    let run_create = |flags: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_kubedesk-server"))
+            .arg("--data-dir")
+            .arg(fixture._dir.path())
+            .args([
+                "--public-url",
+                "https://192.0.2.10",
+                "admin",
+                "create",
+                "--username",
+                "admin@example.com",
+                "--generate-password",
+            ])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        !run_create(&["--password", "explicit-password"])
+            .status
+            .success()
+    );
+    let output = run_create(&[]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines = stdout.lines();
+    assert_eq!(
+        lines.next(),
+        Some("Administrator created: admin@example.com")
+    );
+    let password = lines.next().unwrap().strip_prefix("Password: ").unwrap();
+    assert_eq!(BASE64_URL_SAFE_NO_PAD.decode(password).unwrap().len(), 32);
+    let link = lines
+        .next()
+        .unwrap()
+        .strip_prefix("Sign-in link: https://192.0.2.10/admin/#login=")
+        .unwrap();
+    assert!(lines.next().is_none());
+    assert_eq!(stdout.matches(password).count(), 1);
+
+    let (status, response, _) = redeem(&fixture.router, link).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["user"]["username"], "admin@example.com");
+    assert_eq!(response["user"]["admin_trusted"], true);
+    let (status, _, _) = call(
+        &fixture.router,
+        "POST",
+        "/auth/login",
+        None,
+        Some(json!({"username":"admin@example.com", "password":password})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let duplicate = run_create(&[]);
+    assert!(!duplicate.status.success());
+    assert!(duplicate.stdout.is_empty());
+}
+
 async fn pool(fixture: &TestServer) -> SqlitePool {
     SqlitePoolOptions::new()
         .max_connections(1)

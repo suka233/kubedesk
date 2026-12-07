@@ -1,4 +1,5 @@
 use std::{
+    fs::{File, OpenOptions},
     net::{IpAddr, SocketAddr},
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -182,6 +183,19 @@ impl Config {
         let text = std::fs::read_to_string(path).context("read configuration")?;
         toml::from_str(&text).context("parse configuration")
     }
+
+    /// Serializes startup and initial administrator creation in one data directory.
+    pub fn lock_initialization(&self) -> Result<File> {
+        crate::create_data_dir(&self.data_dir)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.data_dir.join(".initialize.lock"))
+            .context("open initialization lock")?;
+        lock.lock().context("lock server initialization")?;
+        Ok(lock)
+    }
 }
 
 /// Server command-line interface.
@@ -270,6 +284,9 @@ pub enum AdminCommand {
         username: String,
         #[arg(long)]
         password: Option<String>,
+        /// Generate a password and print it with a one-time sign-in link.
+        #[arg(long, conflicts_with = "password")]
+        generate_password: bool,
     },
     /// Allow a default-tenant administrator to start two-step verification setup for 30 minutes.
     AllowTwoStepSetup {
