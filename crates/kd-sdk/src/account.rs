@@ -243,7 +243,19 @@ impl AccountClient {
         data_dir: impl AsRef<Path>,
         proxy: Option<&crate::ProxyConfig>,
     ) -> Result<Self> {
-        let api = Api::new(server, proxy)?;
+        Self::open(Api::new(server, proxy)?, data_dir)
+    }
+
+    /// Opens this server's credentials using the client's proxy and existing server pin.
+    pub fn for_desk(
+        server: &str,
+        data_dir: impl AsRef<Path>,
+        desk: &crate::KubeDesk,
+    ) -> Result<Self> {
+        Self::open(Api::for_desk(server, desk)?, data_dir)
+    }
+
+    fn open(api: Api, data_dir: impl AsRef<Path>) -> Result<Self> {
         let store = TokenStore::new(data_dir.as_ref());
         let (refresh, pending_claim) = match store.read(api.endpoint.as_str())? {
             Some(Credentials {

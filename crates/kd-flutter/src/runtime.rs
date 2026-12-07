@@ -1286,14 +1286,14 @@ impl Root {
                 .as_ref()
                 .ok_or_else(|| BridgeError::new("offline", "Start the client first"))
                 .and_then(|desk| {
-                    kd_sdk::account::AccountClient::with_proxy(
+                    kd_sdk::account::AccountClient::for_desk(
                         &request.server,
                         if cfg!(windows) {
                             self.app_directory.clone()
                         } else {
                             desk.data_dir()
                         },
-                        desk.proxy(),
+                        desk,
                     )
                     .map_err(Into::into)
                 });
@@ -2476,6 +2476,7 @@ impl Root {
         let previous_proxy = self.desk.as_ref().and_then(KubeDesk::proxy);
         let applying_proxy = proxy.is_some() || previous_proxy.is_some();
         let proxy_changed = proxy.as_ref() != previous_proxy;
+        let account_server_changed = self.app_server != server || self.app_pin != pin;
         self.cancel_startup().await;
         self.controller.shutdown().await;
         if let Some(mut host) = self.host.take() {
@@ -2524,7 +2525,7 @@ impl Root {
         if let Some(authorization) = settings_authorization {
             desk.resume_settings_authorization(authorization)?;
         }
-        if proxy_changed {
+        if proxy_changed || account_server_changed {
             self.account = None;
             self.account_events = None;
             self.claim_retry_context = None;

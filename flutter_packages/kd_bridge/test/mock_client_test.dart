@@ -201,12 +201,27 @@ void main() {
       final https = await c.probeServer('  Example.com/ ');
       expect(https.address, 'https://example.com');
       expect(https.isHttp, isFalse);
+      expect(https.isSelfSigned, isFalse);
       expect(https.isFirstUse, isTrue);
       expect(https.fingerprint.split(' '), hasLength(8));
       final http = await c.probeServer('http://127.0.0.1:8080');
       expect(http.isHttp, isTrue);
+      expect(http.isSelfSigned, isFalse);
       // Same address, same fingerprint.
       expect((await c.probeServer('https://example.com')).fingerprint, https.fingerprint);
+      await c.dispose();
+    });
+
+    test('probing a self-signed server reports it before and after trust', () async {
+      final c = MockKubeDeskClient(options: const MockOptions.test(selfSignedTls: true));
+      final first = await c.probeServer('https://127.0.0.1');
+      expect(first.isSelfSigned, isTrue);
+      expect(first.isFirstUse, isTrue);
+      await c.trustServer(first.address, first.fingerprint);
+      final trusted = await c.probeServer(first.address);
+      expect(trusted.isSelfSigned, isTrue);
+      expect(trusted.isFirstUse, isFalse);
+      expect((await c.probeServer('http://127.0.0.1')).isSelfSigned, isFalse);
       await c.dispose();
     });
 

@@ -13,7 +13,7 @@ use kd_proto::v1::{
     RegistrationSessions, RelayBind, SessionReport, TerminateSession, rendezvous_message::Payload,
 };
 use kd_transport::{
-    Connector, Link, Target, TransportKind,
+    Link, TransportKind,
     proxy::ProxyConfig,
     quic::{QuicEndpoint, QuicOptions},
     websocket::WebSocketConnector,
@@ -557,15 +557,9 @@ async fn establish(
     let websocket = async {
         let started = Instant::now();
         let attempt = async {
-            let link = if let Some(proxy) = proxy {
-                WebSocketConnector
-                    .connect_via_proxy(ws_address, proxy)
-                    .await?
-            } else {
-                WebSocketConnector
-                    .connect(&Target::WebSocket(ws_address.clone()))
-                    .await?
-            };
+            let link = WebSocketConnector
+                .connect_with_server_tls(ws_address, proxy, info.bound_tls_spki())
+                .await?;
             Channel::connect(link, identity, pin).await
         };
         let result = tokio::time::timeout(transports.websocket_timeout, attempt)

@@ -1461,6 +1461,7 @@ class NativeKubeDeskClient
         fingerprint: fingerprint,
         isHttp: uri.scheme == 'http',
         isFirstUse: trusted == null,
+        isSelfSigned: discovery.selfSignedTls,
       );
     }();
     return NativeAttempt(result, () async => probe.cancel());

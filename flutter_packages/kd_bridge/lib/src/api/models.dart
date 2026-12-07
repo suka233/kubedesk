@@ -106,6 +106,7 @@ class ServerProbe {
     required this.fingerprint,
     required this.isHttp,
     required this.isFirstUse,
+    required this.isSelfSigned,
     this.serverName,
   });
 
@@ -120,6 +121,9 @@ class ServerProbe {
   /// True when this server has not been trusted before and the user has to
   /// confirm the fingerprint.
   final bool isFirstUse;
+
+  /// True when discovery verified a TLS certificate binding to the server key.
+  final bool isSelfSigned;
   final String? serverName;
 }
 

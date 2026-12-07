@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 default = ["runtime"]
-runtime = ["dep:async-trait", "dep:futures", "dep:tokio", "dep:tracing", "dep:quinn", "dep:rustls", "dep:rcgen", "dep:zeroize", "dep:rustls-platform-verifier", "dep:x509-parser", "dep:tokio-util", "dep:tokio-tungstenite", "dep:socket2", "dep:base64", "dep:hyper", "dep:hyper-util", "dep:percent-encoding", "dep:reqwest", "dep:tokio-rustls", "dep:tower"]
+runtime = ["dep:async-trait", "dep:futures", "dep:tokio", "dep:tracing", "dep:quinn", "dep:rustls", "dep:rcgen", "dep:zeroize", "dep:rustls-platform-verifier", "dep:x509-parser", "dep:sha2", "dep:tokio-util", "dep:tokio-tungstenite", "dep:socket2", "dep:base64", "dep:hyper", "dep:hyper-util", "dep:percent-encoding", "dep:reqwest", "dep:tokio-rustls", "dep:tower"]
 axum = ["runtime", "dep:axum"]
 
 [dependencies]
@@ -25,6 +25,7 @@ zeroize = { workspace = true, optional = true }
 socket2 = { workspace = true, optional = true }
 rustls-platform-verifier = { version = "0.7.1", optional = true }
 x509-parser = { version = "0.18.1", optional = true }
+sha2 = { workspace = true, optional = true }
 tokio-util = { version = "0.7.18", features = ["codec", "rt"], optional = true }
 tokio-tungstenite = { workspace = true, features = ["__rustls-tls"], optional = true }
 axum = { workspace = true, features = ["ws"], optional = true }
