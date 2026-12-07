@@ -5,13 +5,19 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      build_only:
+        description: Build and upload an artifact without publishing a Release
+        type: boolean
+        default: false
+      ref:
+        description: Branch or commit for a build-only run (defaults to the selected ref)
+        type: string
       tag:
-        description: Existing tag to build (for example, v1.2.3)
-        required: true
+        description: Existing tag for a Release run (for example, v1.2.3)
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows-installer:
@@ -26,9 +32,12 @@ jobs:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       KD_BRAND_FILE: ${{ github.workspace }}/config/brand.official.toml
     steps:
+      - name: Require a tag for manual releases
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.build_only && inputs.tag == '' }}
+        run: throw 'Enter an existing release tag or select build-only mode.'
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.build_only && (inputs.ref || github.sha) || format('refs/tags/{0}', inputs.tag)) || '' }}
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -136,12 +145,27 @@ jobs:
           compression-level: 0
           overwrite: true
       # Insert signpath/github-action-submit-signing-request here when signing is configured.
-      # Pass steps.unsigned.outputs.artifact-id as github-artifact-id and attach the signed installer below.
+      # Pass steps.unsigned.outputs.artifact-id as github-artifact-id.
+
+  release:
+    if: ${{ github.event_name == 'push' || !inputs.build_only }}
+    needs: windows-installer
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-installer-unsigned
+          path: dist
       - name: Attach installer to Release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          $installer = @(Get-ChildItem -LiteralPath dist -Filter '*.exe' -File)
+          if ($installer.Count -ne 1) { throw 'Expected one Windows installer artifact.' }
           $PSNativeCommandUseErrorActionPreference = $false
           gh release view --repo $env:GITHUB_REPOSITORY --json tagName -- $env:RELEASE_TAG 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
@@ -153,4 +177,4 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "Could not find or create Release for $env:RELEASE_TAG" }
             }
           }
-          gh release upload --repo $env:GITHUB_REPOSITORY -- $env:RELEASE_TAG $env:KD_INSTALLER
+          gh release upload --repo $env:GITHUB_REPOSITORY -- $env:RELEASE_TAG $installer[0].FullName

@@ -156,6 +156,11 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
         .download_with_proxy(&available, directory.path(), Some(&settings))
         .await
         .unwrap();
+    let expected_name = format!("{}.dmg", kd_core::build_config().product_name);
+    assert_eq!(
+        installer.path().file_name().unwrap(),
+        expected_name.as_str()
+    );
     installer.verify().unwrap();
     assert_eq!(
         proxy.requests(),

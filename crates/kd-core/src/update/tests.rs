@@ -77,9 +77,33 @@ async fn installer_download_follows_https_redirect_and_rejects_http() {
         platform: platform.into(),
     };
     let directory = tempfile::tempdir().unwrap();
-    let download = updater.download(&update, directory.path()).await.unwrap();
-    assert_eq!(std::fs::read(download.path()).unwrap(), payload);
-    download.verify().unwrap();
+    let (download, other) = tokio::try_join!(
+        updater.download(&update, directory.path()),
+        updater.download(&update, directory.path()),
+    )
+    .unwrap();
+    let expected_name = format!("{} Setup.exe", crate::build_config().product_name);
+    let download_directory = download.path().parent().unwrap().to_owned();
+    for artifact in [&download, &other] {
+        assert_eq!(artifact.path().file_name().unwrap(), expected_name.as_str());
+        assert_eq!(artifact.path().ancestors().nth(2), Some(directory.path()));
+        assert_eq!(std::fs::read(artifact.path()).unwrap(), payload);
+        artifact.verify().unwrap();
+    }
+    assert_ne!(download.path(), other.path());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            download_directory.metadata().unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+    drop(download);
+    assert!(!download_directory.exists());
+    let path = other.path().to_owned();
+    assert_eq!(other.persist().unwrap(), path);
+    assert_eq!(std::fs::read(path).unwrap(), payload);
 
     for route in ["insecure", "loopback"] {
         let url = Url::parse(&format!("{base}/{route}")).unwrap();
