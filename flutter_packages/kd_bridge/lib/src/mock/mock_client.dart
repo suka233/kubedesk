@@ -1705,11 +1705,13 @@ class MockKubeDeskClient extends KubeDeskClient
       throw const KdError(KdErrorCode.serverKeyMismatch, 'server key differs from the pinned one');
     }
     final normalized = _normalize(address);
+    final isHttp = normalized.startsWith('http://');
     return ServerProbe(
       address: normalized,
       fingerprint: _fingerprintFor(normalized),
-      isHttp: normalized.startsWith('http://'),
+      isHttp: isHttp,
       isFirstUse: !_trusted.contains(normalized),
+      isSelfSigned: !isHttp && options.selfSignedTls,
       serverName: Uri.tryParse(normalized)?.host,
     );
   }

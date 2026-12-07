@@ -347,6 +347,7 @@ pub fn prepare_settings_directory(path: String) -> Result<(), BridgeError> {
 pub struct DiscoveryInfo {
     pub address: String,
     pub server_key: String,
+    pub self_signed_tls: bool,
 }
 
 /// Cancellable discovery request.
@@ -373,7 +374,11 @@ impl DiscoveryProbe {
             _ = cancelled.wait_for(|value| *value) => Err(BridgeError::new("cancelled", "Server probe cancelled")),
             result = kd_sdk::unstable_internal::internal::kd_rendezvous::discover_with_proxy(&address, proxy.as_ref()) => {
                 let (info, address) = result.map_err(|error| BridgeError::new("network", error.to_string()))?;
-                Ok(DiscoveryInfo { address: address.into(), server_key: info.server_key })
+                Ok(DiscoveryInfo {
+                    address: address.into(),
+                    self_signed_tls: info.self_signed_tls(),
+                    server_key: info.server_key,
+                })
             },
         }
     }

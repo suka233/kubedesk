@@ -439,6 +439,7 @@ async fn embedded_pin_is_saved_after_connection_and_survives_channel_change() {
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].address, address);
         assert_eq!(notices[0].fingerprint, server.public_key().fingerprint());
+        assert!(!notices[0].self_signed_tls);
     }
     drop(device);
     server.shutdown().await.unwrap();

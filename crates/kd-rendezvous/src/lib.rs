@@ -13,8 +13,8 @@ pub use control::{
     Transports, clear_websocket_preferences, relay_bind,
 };
 pub use discovery::{
-    PinStatus, RelayInfo, ServerInfo, ServerPin, discover, discover_for_control, discover_with_pin,
-    discover_with_proxy,
+    PinStatus, RelayInfo, ServerInfo, ServerPin, discover, discover_bound_api,
+    discover_for_control, discover_with_pin, discover_with_proxy,
 };
 
 use kd_proto::v1::{ConnectErrorCode, RegisterStatus};
@@ -50,6 +50,8 @@ pub enum Error {
     Transport(#[from] kd_transport::Error),
     #[error(transparent)]
     Http(#[from] reqwest::Error),
+    #[error("TLS certificate verification failed: {0}")]
+    Certificate(#[source] rustls::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]

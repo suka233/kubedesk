@@ -13,10 +13,11 @@ use hyper_util::{
 };
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
-use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::{net::TcpStream, time::Instant};
 use tokio_tungstenite::MaybeTlsStream;
 use tower::Service;
+
+use crate::tls;
 
 /// Invalid proxy settings or a failed operation through a configured proxy.
 #[derive(Debug, thiserror::Error)]
@@ -29,9 +30,15 @@ pub enum Error {
     ConnectTimeout,
     #[error("request through proxy failed: {0}")]
     Request(String),
+    #[error("request through proxy failed: {0}")]
+    TlsHandshake(#[source] std::io::Error),
     #[error("request through proxy timed out")]
     RequestTimeout,
 }
+
+/// Leaf SPKI digest attached to an HTTPS response from a proxy tunnel.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerSpki(pub [u8; 32]);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
@@ -173,6 +180,20 @@ impl ProxyConfig {
         connect_timeout: Duration,
         addresses: &[IpAddr],
     ) -> Result<reqwest::Response, Error> {
+        self.send_http_with_tls(request, timeout, connect_timeout, addresses, None)
+            .await
+    }
+
+    /// Executes a tunneled request using the supplied origin TLS configuration.
+    /// `None` uses system trust. A TLS response carries its [`PeerSpki`].
+    pub async fn send_http_with_tls(
+        &self,
+        request: reqwest::Request,
+        timeout: Duration,
+        connect_timeout: Duration,
+        addresses: &[IpAddr],
+        config: Option<&rustls::ClientConfig>,
+    ) -> Result<reqwest::Response, Error> {
         let deadline = Instant::now() + request.timeout().copied().unwrap_or(timeout);
         let url = request.url();
         let host = url
@@ -203,11 +224,14 @@ impl ProxyConfig {
                     host.trim_matches(['[', ']']).to_owned(),
                 )
                 .map_err(|_| Error::Request("invalid TLS server name".into()))?;
-                let tls = platform_tls().map_err(request_error)?;
+                let tls = match config {
+                    Some(config) => config.clone(),
+                    None => tls::client_config(None).map_err(request_error)?,
+                };
                 let stream = tokio_rustls::TlsConnector::from(Arc::new(tls))
                     .connect(name, stream)
                     .await
-                    .map_err(request_error)?;
+                    .map_err(Error::TlsHandshake)?;
                 Ok(MaybeTlsStream::Rustls(stream))
             } else {
                 Ok(MaybeTlsStream::Plain(stream))
@@ -217,6 +241,15 @@ impl ProxyConfig {
             tokio::time::timeout_at(deadline.min(Instant::now() + connect_timeout), connect)
                 .await
                 .map_err(|_| Error::ConnectTimeout)??;
+        let peer_spki = match &stream {
+            MaybeTlsStream::Rustls(stream) => stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|chain| chain.first())
+                .and_then(|certificate| tls::spki_sha256(certificate.as_ref())),
+            _ => None,
+        };
 
         let mut request =
             hyper::Request::<reqwest::Body>::try_from(request).map_err(request_error)?;
@@ -242,7 +275,10 @@ impl ProxyConfig {
             tokio::spawn(async move {
                 let _ = tokio::time::timeout_at(deadline, connection).await;
             });
-            let response = sender.send_request(request).await.map_err(request_error)?;
+            let mut response = sender.send_request(request).await.map_err(request_error)?;
+            if let Some(spki) = peer_spki {
+                response.extensions_mut().insert(PeerSpki(spki));
+            }
             Ok(response.map(reqwest::Body::wrap).into())
         })
         .await
@@ -256,17 +292,6 @@ fn connect_error(error: impl fmt::Display) -> Error {
 
 fn request_error(error: impl fmt::Display) -> Error {
     Error::Request(error.to_string())
-}
-
-pub(crate) fn platform_tls() -> crate::Result<rustls::ClientConfig> {
-    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|error| crate::Error::Tls(error.to_string()))?
-    .with_platform_verifier()
-    .map_err(|error| crate::Error::Tls(error.to_string()))?
-    .with_no_client_auth())
 }
 
 #[cfg(test)]
