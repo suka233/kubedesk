@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/onboarding/server_setup.dart';
 
 import '_harness.dart';
@@ -30,6 +31,17 @@ Future<void> _pumpPanel(
   );
   await tester.pumpAndSettle();
 }
+
+/// A mock whose https discovery verifies a self-signed certificate.
+Future<TestEnv> _selfSignedEnv() => TestEnv.create(
+  createClient: (o) => MockKubeDeskClient(
+    options: MockOptions.test(
+      platform: o.platform,
+      initialSettings: o.initialSettings,
+      selfSignedTls: true,
+    ),
+  ),
+);
 
 Future<void> _check(WidgetTester tester, String address) async {
   await tester.enterText(find.byType(TextField), address);
@@ -186,5 +198,81 @@ void main() {
     expect(find.text('此地址使用的是明文 http'), findsOneWidget);
     expect(find.text('信任并继续'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  group('self-signed certificate', () {
+    const notice = ValueKey('self-signed-notice');
+    const trustedLabel = ValueKey('self-signed-trusted');
+
+    testWidgets('the first use asks the user to compare the fingerprint', (tester) async {
+      final env = await _selfSignedEnv();
+      final trusted = <String>[];
+      await _pumpPanel(tester, env, trusted: trusted);
+      await _check(tester, '192.0.2.10');
+
+      expect(find.byKey(notice), findsOneWidget);
+      expect(find.text('This server uses a self-signed certificate'), findsOneWidget);
+      expect(find.textContaining('vouched for by the fingerprint above'), findsOneWidget);
+      // The notice replaces the generic hint instead of repeating it.
+      expect(find.textContaining('Compare this fingerprint'), findsNothing);
+      expect(find.byKey(trustedLabel), findsNothing);
+      // The trust button is the same as for any other first use: no extra step, no extra weight.
+      expect(find.byKey(const ValueKey('http-confirm')), findsNothing);
+      FilledButton trustButton() =>
+          tester.widget(find.widgetWithText(FilledButton, 'Trust and continue'));
+      expect(trustButton().onPressed, isNotNull);
+
+      await tester.tap(find.text('Trust and continue'));
+      await tester.pumpAndSettle();
+      expect(trusted, ['https://192.0.2.10']);
+    });
+
+    testWidgets('a server with a normal certificate shows no notice', (tester) async {
+      final env = await TestEnv.create();
+      await _pumpPanel(tester, env);
+      await _check(tester, 'example.com');
+
+      expect(find.byKey(notice), findsNothing);
+      expect(find.byKey(trustedLabel), findsNothing);
+      expect(find.textContaining('self-signed'), findsNothing);
+      expect(find.textContaining('Compare this fingerprint'), findsOneWidget);
+    });
+
+    testWidgets('a plain http address never claims a self-signed certificate', (tester) async {
+      final env = await _selfSignedEnv();
+      await _pumpPanel(tester, env);
+      await _check(tester, 'http://192.0.2.10');
+
+      expect(find.byKey(notice), findsNothing);
+      expect(find.text('This address uses plain http'), findsOneWidget);
+    });
+
+    testWidgets('a trusted server only carries a small label', (tester) async {
+      final env = await _selfSignedEnv();
+      final probe = await env.client.probeServer('192.0.2.10');
+      await env.client.trustServer(probe.address, probe.fingerprint);
+      await _pumpPanel(tester, env);
+      await _check(tester, '192.0.2.10');
+
+      expect(find.byKey(notice), findsNothing);
+      expect(find.byKey(trustedLabel), findsOneWidget);
+      expect(find.text('Self-signed · fingerprint confirmed'), findsOneWidget);
+      expect(find.textContaining('already trusted'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Continue'), findsOneWidget);
+    });
+
+    testWidgets('the notice reads in Chinese and in dark mode without overflow', (tester) async {
+      final env = await _selfSignedEnv();
+      await _pumpPanel(tester, env, brightness: Brightness.dark, locale: const Locale('zh'));
+      await tester.enterText(find.byType(TextField), '192.0.2.10');
+      await tester.pump();
+      await tester.tap(find.text('检查服务器'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('这台服务器使用自签名证书'), findsOneWidget);
+      expect(find.textContaining('它的身份由上面的指纹担保'), findsOneWidget);
+      expect(find.text('信任并继续'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

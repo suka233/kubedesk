@@ -1,6 +1,6 @@
 # Deploy KubeDesk with an agent
 
-Use this runbook on the operator's Linux server. Build the server image from source and verify the deployment from a separate client. Run the blocks in Bash. Use `set -e -o pipefail` for noninteractive blocks and stop on unexpected results. Keep the deployment variables in the same shell or set them again when starting a new shell.
+Use this runbook on the operator's Linux server. Pull the server image and verify the deployment from a separate client. Run the blocks in Bash. Use `set -e -o pipefail` for noninteractive blocks and stop on unexpected results. Keep the deployment variables in the same shell or set them again when starting a new shell.
 
 ## 1. Inspect the target
 
@@ -9,16 +9,15 @@ uname -srm
 docker context show
 docker version
 docker info --format '{{.OSType}}/{{.Architecture}}'
-docker buildx version
 df -h .
-command -v git openssl curl jq ss
+command -v openssl curl jq ss
 ss -H -ltn 'sport = :443 or sport = :18080'
 ss -H -lun 'sport = :443'
 docker ps -a --format '{{.Names}}  {{.Image}}  {{.Ports}}  {{.Label "com.docker.compose.project"}}'
 docker volume ls --format '{{.Name}}'
 ```
 
-Expect Linux, a working Docker server and Buildx, and enough free space for the Rust and web builds. The Docker engine architecture determines the build platform: `linux/amd64` for `x86_64` and `linux/arm64` for `aarch64`. Confirm the Docker context targets the intended server. Check both `ss` and Docker's port mappings for the approved ports once you know them. An existing HTTPS proxy is expected to own the public TCP port in the proxy setup.
+Expect Linux, a working Docker engine and enough disk space for the image and data. The published image supports AMD64 and ARM64. Confirm the Docker context targets the intended server. Check both `ss` and Docker's port mappings for the approved ports once you know them. An existing HTTPS proxy is expected to own the public TCP port in the proxy setup.
 
 Identify any existing KubeDesk container, including one that is stopped, and any previous `/data` volume or bind mount. If a container or data directory might belong to an existing deployment, use [step 7](#7-work-on-an-existing-installation). Check the full container and volume names before creating anything.
 
@@ -28,10 +27,10 @@ Wait for the operator's answers before changing the server, DNS, firewall or pro
 
 - **Address.** Will clients use a domain or an IP address? Get the exact name or IP and the networks that should be able to reach it. Verify the domain resolves to the intended endpoint from a client network.
 - **TLS.** Will KubeDesk terminate HTTPS with a certificate, or will the existing reverse proxy terminate it? Get the certificate and key paths for the chosen endpoint, and the public CA or certificate file clients should trust if needed. Ask before issuing a self-signed certificate. Its subject alternative name must match the domain or IP that clients enter. For an existing proxy, identify the process or container that will forward traffic.
-- **Administrator.** Get the administrator's email for a fresh deployment. KubeDesk uses it as the login username, which has a 64-byte limit. Get the approved network for the first password sign-in and agree on a private way to deliver the password once. For an existing deployment, confirm the account to use for verification.
+- **Administrator.** Get the administrator's email for a fresh deployment. KubeDesk uses it as the login username, which has a 64-byte limit. Agree on a private way to deliver the password and the first sign-in link. Get the approved networks for regular password sign-in. For an existing deployment, confirm the account to use for verification.
 - **TCP.** Confirm the public interface, port and allowed client networks for HTTPS, the API and WebSocket. The usual port is `443/tcp`. With a host proxy, also confirm the loopback backend port, usually `18080/tcp`.
 - **UDP.** Confirm separately whether to expose QUIC and on which interface, port and networks. The usual port is `443/udp`. QUIC reaches KubeDesk directly in both layouts. Ask the operator to approve any host or upstream firewall changes before making them.
-- **Existing deployment.** Confirm whether the operator wants an upgrade, configuration changes, or verification only. Agree on the source revision, a private backup location and a maintenance window before a change. If the service is stopped, confirm when it may be started for validation.
+- **Existing deployment.** Confirm whether the operator wants an upgrade, configuration changes, or verification only. Agree on the target release or source revision, a private backup location and a maintenance window before a change. If the service is stopped, confirm when it may be started for validation.
 
 Use Docker's published addresses and the firewall or upstream rules for the approved scope. The following are example values. Set `PUBLISH_IP` to an approved IPv4 interface, or leave it empty if all interfaces are approved. Leave `UDP_PORT` empty if the operator approves TCP only. KubeDesk still advertises a QUIC address in discovery in that layout, and clients fall back to WebSocket.
 
@@ -76,9 +75,17 @@ mkdir -m 0700 "$CERT_DIR"
 openssl x509 -in "$CERT_DIR/fullchain.pem" -noout -dates -ext subjectAltName
 ```
 
-## 3. Build the image
+## 3. Pull the image or build from source
 
-There is no published server image yet. Use a new checkout directory and the intended Git tag or commit. The example uses `origin/main` from the new clone. Save the resolved commit and use it to tag the local image.
+Pull the approved release from GHCR. Replace `latest` with an exact version when the operator specifies one. Record the image ID and source revision.
+
+```bash
+IMAGE=ghcr.io/suka233/kubedesk-server:latest
+docker pull "$IMAGE"
+docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE"
+```
+
+If the operator requests a source build, check that Git and Buildx are available. Use a new checkout directory and the approved Git tag or commit. Save the resolved commit and use it to tag the local image.
 
 ```bash
 SOURCE_REPO=https://github.com/suka233/kubedesk.git
@@ -96,7 +103,7 @@ IMAGE="kubedesk-server:$SOURCE_COMMIT"
 docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$IMAGE"
 ```
 
-Set `PLATFORM` from step 1. Expect the requested platform and a local image ID. The image includes the admin console and browser client. Use a separate checkout for a different revision so the previous source and image can still be identified.
+Set `PLATFORM` to `linux/amd64` for `x86_64` or `linux/arm64` for `aarch64` as reported in step 1. Expect the requested platform and a local image ID. The image includes the admin console and browser client. Use a separate checkout for a different revision so the previous source and image can still be identified.
 
 ## 4. Initialize a fresh installation
 
@@ -242,15 +249,24 @@ Expect `ok`, discovery `version: 1` with the recorded `server_key`, `quic` match
 
 ### Administrator sign-in
 
-From the intended administrator workstation, check the sign-in mode.
+For a fresh installation, generate a one-time link in a private terminal after HTTPS is ready.
+
+```bash
+docker exec "$CONTAINER" kubedesk-server --data-dir /data --public-url "$PUBLIC_URL" \
+  admin login-link --username "$ADMIN_EMAIL"
+```
+
+Deliver the link privately to the operator. It is valid for one use within 15 minutes. Have the operator open it on the intended administrator workstation and confirm the admin console can manage devices. Keep the link out of logs and the deployment summary.
+
+To check regular sign-in, use the intended administrator workstation.
 
 ```bash
 curl -fsS "${CURL_TLS[@]}" "$PUBLIC_URL/api/v1/auth/admin-login-mode" | jq .
 ```
 
-Expect `{"mode":"password"}` on the approved password sign-in network. Outside the configured allowlist, expect `{"mode":"qr"}`. That flow needs approval from an already signed-in, trusted administrator app. For the first sign-in use an approved allowlisted network. The default includes loopback and private networks. If `--admin-allowlist` is needed, it replaces the defaults. Supply only the operator-approved CIDRs and test from both sides of the list.
+Expect `{"mode":"password"}` on the approved password sign-in network. Outside the configured allowlist, expect `{"mode":"qr"}`. That flow needs approval from an already signed-in, trusted administrator app. The default includes loopback and private networks. If `--admin-allowlist` is needed, it replaces the defaults. Supply only the operator-approved CIDRs and test from both sides of the list.
 
-Open `$PUBLIC_URL/admin/` and sign in. Expect the admin console to open and show the Devices page with an account that can manage devices. For a password login without two-step verification, this equivalent check uses a private prompt and prints only the account ID and role fields. Use the console for QR sign-in or two-step verification.
+For a regular password login without two-step verification, this check uses a private prompt and prints the account ID and role. Use the console for QR sign-in or two-step verification.
 
 ```bash
 (
@@ -276,7 +292,7 @@ Open `$PUBLIC_URL/admin/` and sign in. Expect the admin console to open and show
 
 In the app, open Settings, enter `PUBLIC_URL` in **Server address**, and select **Check server**. Compare the displayed KubeDesk fingerprint with `key show`, then select **Trust and continue** when it matches. Expect the app to register and show a device ID. Connect two approved test devices through this address to verify a usable session.
 
-For private TLS, add the same public certificate or signing CA to the system trust store on each test client before running the app or CLI. For Debian-based Linux, run as administrator, with `TRUST_CERT` set to the local PEM file:
+If the server uses `--tls-self-signed`, KubeDesk apps and CLI versions 0.1.2 and later establish trust with the server fingerprint. A browser shows a certificate warning. Verify the address and the expected certificate before the operator continues. For a manually configured self-signed certificate or private CA, add the public certificate or signing CA to the system trust store on each test client. On Debian-based Linux, run as administrator with `TRUST_CERT` set to the local PEM file.
 
 ```bash
 install -m 0644 "$TRUST_CERT" /usr/local/share/ca-certificates/kubedesk-selfhost.crt
@@ -321,7 +337,7 @@ fi
 
 - **Verification only.** Run the applicable checks in step 6 with the existing settings. Use existing approved test devices for a connection check, since new synthetic clients would register new devices. If the service is stopped, report its state and the offline fingerprint.
 - **Configuration change.** Reuse the current image ID. Record the approved changes and carry forward the other settings. Take the offline backup and use a copy of the data as shown below.
-- **Upgrade.** Build the approved Git revision with step 3 before scheduling downtime. Keep both image IDs and reproduce the existing settings with the new image. Verify that the new local image ID resolves before stopping the old container.
+- **Upgrade.** Pull or build the approved version with step 3 before scheduling downtime. Keep both image IDs and reproduce the existing settings with the new image. Verify that the new local image ID resolves before stopping the old container.
 
 For either change, record the current fingerprint, a successful administrator sign-in and one or more registered device IDs. For a stopped service, use records from the operator or get approval to start it for the baseline. Report any baseline you could not establish. Plan downtime and hold normal client traffic while checking the replacement. Confirm there is space for both an archive and a second data volume. Set `BACKUP_ROOT` to the approved private directory. Ensure the old server is stopped before copying all of `/data`, including SQLite sidecar files and `identity.key`.
 
@@ -380,6 +396,7 @@ For an existing Compose project, keep its project and service names. Use the sam
 | Symptom | Check and correction |
 | --- | --- |
 | A port is in use | Check `ss` and `docker ps` for the specific TCP or UDP binding. Keep any existing service running. Get approval for a free alternative and update the matching publish argument, proxy listener or upstream, and advertised address. |
+| The image cannot be pulled | Check the approved tag, platform, disk space and GHCR access. |
 | The image build fails | Check the selected commit, platform, free space, Docker Buildx and access to the base images and build dependency registries. Reuse the pinned source revision on retry. |
 | The container exits or loops | Read `docker logs --tail 50 "$CONTAINER"`. Check `/data` ownership, the certificate mount and permissions, and the bound ports. Verify the TLS certificate and key belong to the same pair. |
 | TLS verification fails | Confirm the endpoint, SAN, certificate dates and chain. With private TLS, try `curl --cacert` with the correct public certificate or CA, and install it in the app or CLI client's trust store. Keep hostname and certificate verification enabled. |

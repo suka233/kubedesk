@@ -1,7 +1,7 @@
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{net::IpAddr, time::Duration};
 
+use kd_core::internal::{kd_rendezvous::discover_bound_api, kd_transport::tls};
 use reqwest::{Client, Method, Url};
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde_json::Value;
 
 use crate::{Error, ProxyConfig, Result};
@@ -11,6 +11,8 @@ const TRANSPORT_FAILED: &str = "API transport failed";
 /// Shared credential transport. HTTP DNS answers are checked and pinned per request.
 pub(crate) struct Api {
     pub endpoint: Url,
+    server: Url,
+    server_key: Option<[u8; 32]>,
     tls: rustls::ClientConfig,
     proxy: Option<ProxyConfig>,
 }
@@ -33,23 +35,36 @@ impl Api {
         {
             return Err(Error::InsecureTransport);
         }
+        let server = endpoint.clone();
         endpoint.set_path(&format!(
             "{}/api/v1/",
             endpoint.path().trim_end_matches('/')
         ));
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| network())?
-        .with_platform_verifier()
-        .map_err(|_| network())?
-        .with_no_client_auth();
+        let tls = tls::client_config(None).map_err(|_| network())?;
         Ok(Self {
             endpoint,
+            server,
+            server_key: None,
             tls,
             proxy: proxy.cloned(),
         })
+    }
+
+    pub fn for_desk(server: &str, desk: &crate::KubeDesk) -> Result<Self> {
+        let mut api = Self::new(server, desk.proxy())?;
+        if api.server.scheme() == "https"
+            && desk
+                .node
+                .server_address()
+                .and_then(|address| Url::parse(address).ok())
+                .is_some_and(|address| {
+                    address.as_str().trim_end_matches('/')
+                        == api.server.as_str().trim_end_matches('/')
+                })
+        {
+            api.server_key = desk.server_public_key()?;
+        }
+        Ok(api)
     }
 
     pub async fn send(
@@ -59,13 +74,23 @@ impl Api {
         token: Option<&str>,
         body: Option<&Value>,
     ) -> Result<Value> {
-        let url = self.endpoint.join(path).map_err(|_| invalid())?;
+        let (endpoint, tls) = if let Some(key) = self.server_key
+            && let Some((mut api, spki)) =
+                discover_bound_api(self.server.as_str(), self.proxy.as_ref(), key)
+                    .await
+                    .map_err(kd_core::Error::from)?
+        {
+            api.set_path(&format!("{}/v1/", api.path().trim_end_matches('/')));
+            (api, tls::client_config(Some(spki)).map_err(|_| network())?)
+        } else {
+            (self.endpoint.clone(), self.tls.clone())
+        };
+        let url = endpoint.join(path).map_err(|_| invalid())?;
         // Paths are built internally, with every untrusted segment encoded separately.
-        if url.origin() != self.endpoint.origin() || !url.path().starts_with(self.endpoint.path()) {
+        if url.origin() != endpoint.origin() || !url.path().starts_with(endpoint.path()) {
             return Err(invalid());
         }
         let timeout = Duration::from_secs(if path == "auth/login" { 60 } else { 10 });
-        let tls = self.tls.clone();
         let proxy = self.proxy.clone();
         let token = token.map(|token| zeroize::Zeroizing::new(token.to_owned()));
         let body = body
@@ -77,7 +102,7 @@ impl Api {
         let mut task = tokio::task::JoinSet::new();
         task.spawn(async move {
             let mut builder = Client::builder()
-                .use_preconfigured_tls(tls)
+                .use_preconfigured_tls(tls.clone())
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(timeout);
@@ -115,11 +140,12 @@ impl Api {
             }
             let mut response = if let Some(proxy) = proxy {
                 proxy
-                    .send_http(
+                    .send_http_with_tls(
                         request.build().map_err(|_| network())?,
                         timeout,
                         Duration::from_secs(10),
                         &validated_ips,
+                        Some(&tls),
                     )
                     .await?
             } else {

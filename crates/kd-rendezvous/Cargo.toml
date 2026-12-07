@@ -18,7 +18,6 @@ if-addrs.workspace = true
 prost.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
-rustls-platform-verifier.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
@@ -27,6 +26,9 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+ring.workspace = true
+rustls-platform-verifier.workspace = true
+time.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "zeroize"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

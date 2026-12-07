@@ -1,0 +1,218 @@
+name: Server image and Linux CLI release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (vX.Y.Z)
+        type: string
+        required: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  OCI_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+  OCI_LICENSES: AGPL-3.0-only AND Apache-2.0
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      minor: ${{ steps.version.outputs.minor }}
+      image: ${{ steps.version.outputs.image }}
+      revision: ${{ steps.revision.outputs.sha }}
+    steps:
+      - name: Validate tag
+        id: version
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Expected a tag in the form vX.Y.Z.' >&2
+            exit 1
+          fi
+          version=${TAG#v}
+          {
+            printf 'tag=%s\n' "$TAG"
+            printf 'version=%s\n' "$version"
+            printf 'minor=%s\n' "${version%.*}"
+            printf 'image=ghcr.io/%s/kubedesk-server\n' "${OWNER,,}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.version.outputs.tag }}
+          persist-credentials: false
+      - name: Resolve the tagged revision
+        id: revision
+        run: printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Server image (${{ matrix.arch }})
+    needs: metadata
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.metadata.outputs.revision }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        id: build
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=${{ env.OCI_SOURCE }}
+            org.opencontainers.image.version=${{ needs.metadata.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.metadata.outputs.revision }}
+            org.opencontainers.image.licenses=${{ env.OCI_LICENSES }}
+          outputs: type=image,name=${{ needs.metadata.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+      - name: Record the published digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digest-$ARCH"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
+  manifest:
+    name: Publish the multi-architecture image
+    needs: [metadata, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: server-digest-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish image tags
+        env:
+          IMAGE: ${{ needs.metadata.outputs.image }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+          MINOR: ${{ needs.metadata.outputs.minor }}
+          REVISION: ${{ needs.metadata.outputs.revision }}
+        run: |
+          amd64=$(<digests/digest-amd64)
+          arm64=$(<digests/digest-arm64)
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=$OCI_SOURCE" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.revision=$REVISION" \
+            --annotation "index:org.opencontainers.image.licenses=$OCI_LICENSES" \
+            --tag "$IMAGE:$VERSION" --tag "$IMAGE:$MINOR" --tag "$IMAGE:latest" \
+            "$IMAGE@$amd64" "$IMAGE@$arm64"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+
+  cli:
+    name: Linux CLI (${{ matrix.arch }})
+    needs: metadata
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.metadata.outputs.revision }}
+          persist-credentials: false
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libasound2-dev libdav1d-dev libvpx-dev
+      - name: Build the native CLI
+        run: cargo build --locked --release -p kd-cli --bin kubedesk
+      - name: Package the binary and checksum
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p dist
+          cp target/release/kubedesk LICENSE dist/
+          cd dist
+          archive="kubedesk-$VERSION-linux-$ARCH.tar.gz"
+          tar -czf "$archive" kubedesk LICENSE
+          sha256sum "$archive" > "$archive.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-cli-${{ matrix.arch }}
+          path: dist/kubedesk-*.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Attach Linux assets to the GitHub Release
+    needs: [metadata, cli]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: linux-cli-*
+          path: dist
+          merge-multiple: true
+      - name: Upload the Linux assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.metadata.outputs.tag }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          cd dist
+          x86="kubedesk-$VERSION-linux-x86_64.tar.gz"
+          arm="kubedesk-$VERSION-linux-aarch64.tar.gz"
+          sha256sum --check "$x86.sha256" "$arm.sha256"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            # Another platform workflow may create the draft first.
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" || \
+              gh release view "$TAG" >/dev/null
+          fi
+          gh release upload "$TAG" --clobber "$x86" "$x86.sha256" "$arm" "$arm.sha256"

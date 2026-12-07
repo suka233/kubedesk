@@ -49,12 +49,14 @@ pub(super) fn router(state: &Arc<State>) -> Router<Arc<State>> {
             .route("/setup/status", get(b::setup_status))
             .route("/server/info", get(a::info))
             .route("/auth/login", post(b::login))
+            .route("/auth/login-link", post(b::login_link))
             .route("/auth/captcha", get(b::get_captcha))
             .route("/auth/login-history", get(b::login_history))
             .route(
                 "/auth/login/unlock",
-                any_service(post(b::unlock_login).with_state(state.clone()))
-                    .layer(middleware::from_fn(b::local_admin_gate)),
+                any_service(post(b::unlock_login).with_state(state.clone())).layer(
+                    middleware::from_fn_with_state(state.clone(), b::login_unlock_gate),
+                ),
             )
             .route("/auth/refresh", post(b::refresh))
             .route("/auth/logout", post(b::logout))

@@ -44,7 +44,13 @@ void main() {
           }
         },
     probe: (uri) async =>
-        ServerProbe(address: uri, fingerprint: 'test-fingerprint', isHttp: true, isFirstUse: false),
+        ServerProbe(
+          address: uri,
+          fingerprint: 'test-fingerprint',
+          isHttp: true,
+          isFirstUse: false,
+          isSelfSigned: false,
+        ),
   );
   String payload(
     String kind, {

@@ -27,7 +27,6 @@ workspace = ["kd-session/workspace", "screen", "dep:kd-a11y", "dep:image"]
 kd-assist = { workspace = true, default-features = false }
 reqwest = { workspace = true, features = ["json"] }
 rustls.workspace = true
-rustls-platform-verifier.workspace = true
 kd-session = { workspace = true, features = ["runtime"] }
 kd-crypto.workspace = true
 kd-proto.workspace = true

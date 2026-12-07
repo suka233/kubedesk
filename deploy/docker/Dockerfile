@@ -8,6 +8,8 @@ COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 ENV WASM_BINDGEN=/usr/local/cargo/bin/wasm-bindgen
 RUN rustup target add wasm32-unknown-unknown \
     && cargo install wasm-bindgen-cli --version 0.2.130 --locked
+# The image already supplies the toolchain and WASM target for this build.
+ENV RUSTUP_TOOLCHAIN=1.94.1
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 COPY examples ./examples

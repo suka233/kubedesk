@@ -12,7 +12,8 @@ use tokio_tungstenite::{
 use crate::{
     Connector, Error, Link, LinkMetrics, Result, Target, TransportKind,
     framed::{self, Frame, Role},
-    proxy::{ProxyConfig, platform_tls},
+    proxy::ProxyConfig,
+    tls,
 };
 
 /// Wraps any tungstenite-compatible message stream and sink.
@@ -87,25 +88,33 @@ impl Connector for WebSocketConnector {
         let Target::WebSocket(url) = target else {
             return Err(Error::UnsupportedTarget);
         };
-        connect(url, None).await
+        self.connect_with_server_tls(url, None, None).await
     }
 }
 
 impl WebSocketConnector {
     /// Connects through a proxy tunnel, validating TLS against the origin for wss.
     pub async fn connect_via_proxy(&self, url: &str, proxy: &ProxyConfig) -> Result<Box<dyn Link>> {
-        connect(url, Some(proxy)).await
+        self.connect_with_server_tls(url, Some(proxy), None).await
     }
-}
 
-async fn connect(url: &str, proxy: Option<&ProxyConfig>) -> Result<Box<dyn Link>> {
-    let (url, secure) = connector_url(url)?;
-    let tls = if secure {
-        Some(TlsConnector::Rustls(Arc::new(platform_tls()?)))
-    } else {
-        None
-    };
-    connect_socket(url, tls, proxy.cloned()).await
+    /// Connects to an advertised server URL using system trust or its bound SPKI.
+    pub async fn connect_with_server_tls(
+        &self,
+        url: &str,
+        proxy: Option<&ProxyConfig>,
+        bound_spki: Option<[u8; 32]>,
+    ) -> Result<Box<dyn Link>> {
+        let (url, secure) = connector_url(url)?;
+        let tls = if secure {
+            Some(TlsConnector::Rustls(Arc::new(tls::client_config(
+                bound_spki,
+            )?)))
+        } else {
+            None
+        };
+        connect_socket(url, tls, proxy.cloned()).await
+    }
 }
 
 async fn connect_socket(

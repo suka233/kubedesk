@@ -4003,6 +4003,16 @@ class AppLocalizationsEn extends AppLocalizations {
       'This server is already trusted. Its fingerprint matches the one you confirmed before.';
 
   @override
+  String get serverSetupSelfSignedTitle => 'This server uses a self-signed certificate';
+
+  @override
+  String get serverSetupSelfSignedBody =>
+      'Its identity is vouched for by the fingerprint above. Ask the server\'s administrator to confirm that fingerprint first. If it matches, choose Trust and continue.';
+
+  @override
+  String get serverSetupSelfSignedTrusted => 'Self-signed · fingerprint confirmed';
+
+  @override
   String get serverSetupTrust => 'Trust and continue';
 
   @override

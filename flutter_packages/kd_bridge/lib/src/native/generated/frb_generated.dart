@@ -1634,11 +1634,12 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   DiscoveryInfo dco_decode_discovery_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return DiscoveryInfo(
       address: dco_decode_String(arr[0]),
       serverKey: dco_decode_String(arr[1]),
+      selfSignedTls: dco_decode_bool(arr[2]),
     );
   }
 
@@ -2248,7 +2249,12 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_address = sse_decode_String(deserializer);
     var var_serverKey = sse_decode_String(deserializer);
-    return DiscoveryInfo(address: var_address, serverKey: var_serverKey);
+    var var_selfSignedTls = sse_decode_bool(deserializer);
+    return DiscoveryInfo(
+      address: var_address,
+      serverKey: var_serverKey,
+      selfSignedTls: var_selfSignedTls,
+    );
   }
 
   @protected
@@ -3041,6 +3047,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.address, serializer);
     sse_encode_String(self.serverKey, serializer);
+    sse_encode_bool(self.selfSignedTls, serializer);
   }
 
   @protected

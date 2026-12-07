@@ -1,5 +1,5 @@
 use curve25519_dalek::edwards::CompressedEdwardsY;
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -47,6 +47,17 @@ impl PublicIdentity {
         &self.0
     }
 
+    /// Verifies this identity's signature over a TLS leaf key digest.
+    pub fn verify_tls_binding(&self, spki_sha256: &[u8; 32], signature: &[u8; 64]) -> bool {
+        VerifyingKey::from_bytes(self.as_bytes()).is_ok_and(|key| {
+            key.verify_strict(
+                &tls_binding_message(spki_sha256),
+                &Signature::from_bytes(signature),
+            )
+            .is_ok()
+        })
+    }
+
     /// Converts the validated Ed25519 point to its X25519 Montgomery coordinate.
     pub fn to_montgomery(self) -> [u8; 32] {
         // Construction already checked that decompression succeeds.
@@ -77,6 +88,15 @@ impl PublicIdentity {
         }
         out
     }
+}
+
+const TLS_BINDING_PREFIX: &[u8] = b"kubedesk-tls-binding-v1\0";
+
+fn tls_binding_message(spki_sha256: &[u8; 32]) -> [u8; TLS_BINDING_PREFIX.len() + 32] {
+    let mut message = [0; TLS_BINDING_PREFIX.len() + 32];
+    message[..TLS_BINDING_PREFIX.len()].copy_from_slice(TLS_BINDING_PREFIX);
+    message[TLS_BINDING_PREFIX.len()..].copy_from_slice(spki_sha256);
+    message
 }
 
 /// A device's Ed25519 signing key and deterministically derived Noise identity.

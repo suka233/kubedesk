@@ -37,9 +37,10 @@ mod platform;
 mod relay;
 mod retention;
 mod routes;
+mod tls;
 mod wire;
 
-pub use api::auth::{allow_two_step_setup, create_admin};
+pub use api::auth::{allow_two_step_setup, create_admin, create_admin_login_link};
 pub use config::Config;
 
 struct SessionLinks {
@@ -78,6 +79,7 @@ struct State {
     online: Mutex<HashMap<String, OnlineDevice>>,
     relays: Mutex<relay::Relays>,
     discovery: Discovery,
+    self_signed_tls: Option<Arc<tls::self_signed::SelfSigned>>,
     http_addr: SocketAddr,
     quic_addr: SocketAddr,
     shutdown: watch::Sender<bool>,
@@ -114,6 +116,8 @@ struct Discovery {
     api: String,
     relay: RelayAddresses,
     controller_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls_binding: Option<tls::TlsBinding>,
 }
 
 #[derive(Clone, Serialize)]
@@ -140,9 +144,11 @@ impl RunningServer {
         self.state.identity.public_identity()
     }
 
-    /// Returns the startup discovery document.
+    /// Returns the discovery document with startup addresses and the current TLS binding.
     pub fn discovery_document(&self) -> serde_json::Value {
-        serde_json::to_value(&self.state.discovery).expect("serializable discovery fields")
+        let mut document = self.state.discovery.clone();
+        document.tls_binding = self.state.tls_binding();
+        serde_json::to_value(document).expect("serializable discovery fields")
     }
 
     /// Closes accepted links, stops listeners, and closes SQLite.
@@ -195,6 +201,10 @@ pub(crate) fn create_data_dir(data_dir: &Path) -> Result<()> {
 }
 
 impl State {
+    fn tls_binding(&self) -> Option<tls::TlsBinding> {
+        self.self_signed_tls.as_ref().map(|tls| tls.binding())
+    }
+
     async fn current_discovery(&self) -> Result<Discovery> {
         let url = self.server_settings.read().await.public_url.clone();
         let mut document = discovery(
@@ -203,6 +213,7 @@ impl State {
             self.quic_addr,
             self.identity.public_identity(),
         )?;
+        document.tls_binding = self.tls_binding();
         if let Some(address) = &self.config.public_quic_address {
             document.quic.clone_from(address);
             document.relay.quic.clone_from(address);
@@ -219,6 +230,7 @@ pub async fn start(config: Config) -> Result<RunningServer> {
     if created {
         tracing::info!(fingerprint = %identity.public_identity().fingerprint(), "created server identity");
     }
+    let (http_tls, self_signed_tls) = tls::prepare(&config, &identity)?;
     // QUIC defaults to the HTTP port number. With an ephemeral HTTP port the UDP
     // port of the same number can already be taken, so pick another pair.
     let ephemeral = config.http_listen.port() == 0 && config.quic_listen.is_none();
@@ -270,6 +282,7 @@ pub async fn start(config: Config) -> Result<RunningServer> {
         online: Mutex::new(HashMap::new()),
         relays: Mutex::new(relay::Relays::default()),
         discovery,
+        self_signed_tls,
         http_addr,
         quic_addr,
         shutdown,
@@ -282,31 +295,31 @@ pub async fn start(config: Config) -> Result<RunningServer> {
     });
     let router = routes::router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let http_handle = axum_server::Handle::new();
-    let server: Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>> =
-        if let (Some(cert), Some(key)) = (&state.config.tls_cert, &state.config.tls_key) {
-            use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-            let certs =
-                CertificateDer::pem_file_iter(cert)?.collect::<std::result::Result<Vec<_>, _>>()?;
-            let key = PrivateKeyDer::from_pem_file(key)?;
-            let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(certs, key)?;
-            let tls = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls));
-            Box::pin(
-                axum_server::from_tcp_rustls(listener, tls)?
-                    .handle(http_handle.clone())
-                    .serve(router),
-            )
-        } else {
-            Box::pin(
-                axum_server::from_tcp(listener)?
-                    .handle(http_handle.clone())
-                    .serve(router),
-            )
-        };
+    let mut tasks = Vec::new();
+    let server: Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>> = match http_tls {
+        tls::HttpTls::Plain => Box::pin(
+            axum_server::from_tcp(listener)?
+                .handle(http_handle.clone())
+                .serve(router),
+        ),
+        tls::HttpTls::Rustls(config) => {
+            let tls = axum_server::tls_rustls::RustlsConfig::from_config(config);
+            let server = axum_server::from_tcp_rustls(listener, tls)?;
+            if let Some(certificate) = &state.self_signed_tls {
+                tasks.push(tokio::spawn(certificate.clone().renew(state.clone())));
+            }
+            Box::pin(server.handle(http_handle.clone()).serve(router))
+        }
+        tls::HttpTls::Acme(acme) => {
+            let acceptor = tls::acme::AcmeAcceptor::new(&acme);
+            let server = axum_server::from_tcp(listener)?.acceptor(acceptor);
+            tasks.push(tokio::spawn(tls::acme::renew(
+                *acme,
+                state.shutdown.subscribe(),
+            )));
+            Box::pin(server.handle(http_handle.clone()).serve(router))
+        }
+    };
     let mut stopped = state.shutdown.subscribe();
     let http_task = tokio::spawn(async move {
         tokio::pin!(server);
@@ -316,9 +329,12 @@ pub async fn start(config: Config) -> Result<RunningServer> {
         }
         Ok(())
     });
-    let quic_task = tokio::spawn(accept_quic(state.clone(), endpoint));
-    let maintenance_task = tokio::spawn(maintain(state.clone()));
-    let webhook_task = tokio::spawn(events::deliver(state.clone()));
+    tasks.extend([
+        http_task,
+        tokio::spawn(accept_quic(state.clone(), endpoint)),
+        tokio::spawn(maintain(state.clone())),
+        tokio::spawn(events::deliver(state.clone())),
+    ]);
     tracing::info!(
         http = %http_addr,
         quic = %quic_addr,
@@ -330,7 +346,7 @@ pub async fn start(config: Config) -> Result<RunningServer> {
         http_addr,
         quic_addr,
         state,
-        tasks: vec![http_task, quic_task, maintenance_task, webhook_task],
+        tasks,
     })
 }
 
@@ -358,6 +374,7 @@ fn discovery(
             quic: quic_address,
             ws,
         },
+        tls_binding: None,
     })
 }
 
@@ -372,6 +389,9 @@ fn public_authority(uri: &axum::http::Uri, http: SocketAddr) -> Result<String> {
 
 async fn accept_quic(state: Arc<State>, endpoint: QuicEndpoint) -> Result<()> {
     let mut shutdown = state.shutdown.subscribe();
+    if *shutdown.borrow() {
+        return Ok(());
+    }
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -396,6 +416,9 @@ async fn maintain(state: Arc<State>) -> Result<()> {
     const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 
     let mut shutdown = state.shutdown.subscribe();
+    if *shutdown.borrow() {
+        return Ok(());
+    }
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     let mut traffic_prune_at = tokio::time::Instant::now();
     let mut history_prune_at = traffic_prune_at;

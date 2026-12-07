@@ -40,10 +40,12 @@ pub(super) fn initialize() {
         )
         .ok();
         let _ = tracing_subscriber::fmt()
-            .with_env_filter(
-                tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| "info,quinn=warn,quinn_udp=warn".into()),
-            )
+            .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env()
+                    // Self-signed servers fall back to the identity binding after the
+                    // platform verifier rejects them; its error is expected there.
+                    .unwrap_or_else(|_| {
+                        "info,quinn=warn,quinn_udp=warn,rustls_platform_verifier=off".into()
+                    }))
             .with_ansi(false)
             .log_internal_errors(false)
             .with_writer(LogWriters(queue.clone()))

@@ -1,12 +1,22 @@
 use std::{
+    io,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use kd_crypto::PublicIdentity;
-use kd_transport::proxy::ProxyConfig;
-use rustls_platform_verifier::BuilderVerifierExt;
+use kd_transport::{
+    Error as TransportError,
+    proxy::{Error as ProxyError, PeerSpki, ProxyConfig},
+    tls,
+};
+use rustls::{
+    DigitallySignedStruct, SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 
@@ -39,10 +49,20 @@ pub struct ServerInfo {
     /// The server can register an outgoing-only identity without publishing it.
     #[serde(default)]
     pub controller_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tls_binding: Option<serde_json::Value>,
+    #[serde(skip)]
+    self_signed_spki: Option<[u8; 32]>,
     #[serde(skip)]
     pinned_key: Option<PublicIdentity>,
     #[serde(skip)]
     discovery_urls: Vec<reqwest::Url>,
+}
+
+#[derive(Deserialize)]
+struct TlsBinding {
+    spki_sha256: String,
+    signature: String,
 }
 
 impl ServerInfo {
@@ -63,6 +83,35 @@ impl ServerInfo {
             return Err(Error::ServerKeyMismatch);
         }
         Ok(pin)
+    }
+
+    /// Whether discovery used an identity-signed binding instead of system trust.
+    pub fn self_signed_tls(&self) -> bool {
+        self.self_signed_spki.is_some()
+    }
+
+    /// Leaf SPKI to accept at the advertised endpoints after verifying the server pin.
+    pub fn bound_tls_spki(&self) -> Option<[u8; 32]> {
+        self.pinned_key().ok()?;
+        self.self_signed_spki
+    }
+
+    fn verify_tls_binding(&mut self, observed_spki: [u8; 32]) -> Option<()> {
+        let binding: TlsBinding = serde_json::from_value(self.tls_binding.take()?).ok()?;
+        let spki = BASE64_STANDARD.decode(binding.spki_sha256).ok()?;
+        if spki.as_slice() != observed_spki {
+            return None;
+        }
+        let signature = BASE64_STANDARD.decode(binding.signature).ok()?;
+        if !self
+            .public_key()
+            .ok()?
+            .verify_tls_binding(&observed_spki, &signature.try_into().ok()?)
+        {
+            return None;
+        }
+        self.self_signed_spki = Some(observed_spki);
+        Some(())
     }
 
     fn validate(&self) -> Result<()> {
@@ -214,31 +263,126 @@ async fn fetch_discovery(
     urls: &[reqwest::Url],
     proxy: Option<&ProxyConfig>,
 ) -> Result<(ServerInfo, reqwest::Url)> {
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|_| Error::Discovery("TLS configuration failed".into()))?
-    .with_platform_verifier()
-    .map_err(|_| Error::Discovery("system trust unavailable".into()))?
-    .with_no_client_auth();
-    let client = reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
-        .timeout(Duration::from_secs(3))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let tls = tls::discovery_config()?;
+    let client = discovery_client(tls.clone())?;
     let mut last_error = Error::Discovery("no discovery address".into());
     for url in urls {
-        match fetch(&client, url.clone(), proxy).await {
+        match fetch_with_certificate_fallback(&client, &tls, url, proxy).await {
             Ok(mut info) => {
                 info.discovery_urls = urls.to_vec();
                 return Ok((info, url.clone()));
             }
-            Err(error) if !error.can_retry() => return Err(error),
-            Err(error) => last_error = error,
+            Err(error) => {
+                let retry = error.can_retry();
+                if tls::certificate_error(&last_error).is_none() {
+                    last_error = error;
+                }
+                if !retry {
+                    break;
+                }
+            }
         }
     }
-    Err(last_error)
+    Err(original_discovery_error(last_error))
+}
+
+fn discovery_client(tls: rustls::ClientConfig) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_info(true)
+        .build()?)
+}
+
+async fn fetch_with_certificate_fallback(
+    client: &reqwest::Client,
+    config: &rustls::ClientConfig,
+    url: &reqwest::Url,
+    proxy: Option<&ProxyConfig>,
+) -> Result<ServerInfo> {
+    let error = match fetch(client, config, url.clone(), proxy).await {
+        Ok((info, _)) => return Ok(info),
+        Err(error) => error,
+    };
+    if url.scheme() == "https"
+        && tls::certificate_error(&error).is_some()
+        && let Some(info) = fetch_bound_discovery(url.clone(), proxy).await
+    {
+        return Ok(info);
+    }
+    Err(error)
+}
+
+fn original_discovery_error(error: Error) -> Error {
+    let Some(certificate) = tls::certificate_error(&error).cloned() else {
+        return error;
+    };
+    match error {
+        Error::Transport(TransportError::Proxy(ProxyError::TlsHandshake(error))) => {
+            let error = ProxyError::TlsHandshake(io::Error::new(error.kind(), certificate));
+            TransportError::from(error).into()
+        }
+        _ => Error::Certificate(certificate),
+    }
+}
+
+async fn fetch_bound_discovery(
+    url: reqwest::Url,
+    proxy: Option<&ProxyConfig>,
+) -> Option<ServerInfo> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = DiscoveryVerifier(provider.signature_verification_algorithms);
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    let client = discovery_client(config.clone()).ok()?;
+    let (mut info, spki) = fetch(&client, &config, url, proxy).await.ok()?;
+    info.verify_tls_binding(spki?)?;
+    Some(info)
+}
+
+// Only used to get a credential-free discovery document. TLS still proves
+// possession of the leaf key, and discovery checks that key against the binding.
+#[derive(Debug)]
+struct DiscoveryVerifier(WebPkiSupportedAlgorithms);
+
+impl ServerCertVerifier for DiscoveryVerifier {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(message, certificate, signature, &self.0)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, certificate, signature, &self.0)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_schemes()
+    }
 }
 
 /// Discovers and verifies a server in one operation.
@@ -249,6 +393,27 @@ pub async fn discover_with_pin(
     let mut info = discover(address).await?;
     let status = pin.verify(&mut info)?;
     Ok((info, status))
+}
+
+/// Refreshes the advertised HTTPS API and leaf SPKI using an existing server pin.
+/// A missing binding leaves callers on their system-verified API route.
+pub async fn discover_bound_api(
+    address: &str,
+    proxy: Option<&ProxyConfig>,
+    key: [u8; 32],
+) -> Result<Option<(reqwest::Url, [u8; 32])>> {
+    let Ok((mut info, _)) = discover_with_proxy(address, proxy).await else {
+        return Ok(None);
+    };
+    if !info.self_signed_tls() {
+        return Ok(None);
+    }
+    ServerPin::Manual(PublicIdentity::from_bytes(key)?).verify(&mut info)?;
+    let api = reqwest::Url::parse(&info.api).expect("validated discovery API URL");
+    Ok(info
+        .bound_tls_spki()
+        .filter(|_| api.scheme() == "https")
+        .map(|spki| (api, spki)))
 }
 
 fn discovery_urls(address: &str) -> Result<Vec<reqwest::Url>> {
@@ -278,10 +443,12 @@ fn discovery_urls(address: &str) -> Result<Vec<reqwest::Url>> {
 
 async fn fetch(
     client: &reqwest::Client,
+    tls_config: &rustls::ClientConfig,
     url: reqwest::Url,
     proxy: Option<&ProxyConfig>,
-) -> Result<ServerInfo> {
+) -> Result<(ServerInfo, Option<[u8; 32]>)> {
     let client = client.clone();
+    let tls_config = tls_config.clone();
     let proxy = proxy.cloned();
     // TLS verification may perform blocking platform I/O. Never poll it on a
     // caller's LocalSet; dropping the request must also cancel the worker.
@@ -291,13 +458,20 @@ async fn fetch(
         let response = if let Some(proxy) = proxy {
             let timeout = Duration::from_secs(3);
             proxy
-                .send_http(request.build()?, timeout, timeout, &[])
+                .send_http_with_tls(request.build()?, timeout, timeout, &[], Some(&tls_config))
                 .await
                 .map_err(kd_transport::Error::from)?
         } else {
             request.send().await?
         };
         let mut response = response.error_for_status()?;
+        let extensions = response.extensions();
+        let spki = extensions.get::<PeerSpki>().map(|spki| spki.0).or_else(|| {
+            let certificate = extensions
+                .get::<reqwest::tls::TlsInfo>()?
+                .peer_certificate()?;
+            tls::spki_sha256(certificate)
+        });
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             if chunk.len() > 65536 - bytes.len() {
@@ -307,7 +481,7 @@ async fn fetch(
         }
         let info: ServerInfo = serde_json::from_slice(&bytes)?;
         info.validate()?;
-        Ok(info)
+        Ok((info, spki))
     });
     task.join_next()
         .await
@@ -320,6 +494,9 @@ async fn fetch(
 mod tls_worker;
 
 #[cfg(test)]
+mod tls_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use kd_crypto::DeviceIdentity;
@@ -329,14 +506,14 @@ mod tests {
         tls_worker::assert_verification_on_worker(|address, tls| async move {
             let client = reqwest::Client::builder()
                 .no_proxy()
-                .use_preconfigured_tls(tls)
+                .use_preconfigured_tls(tls.clone())
                 .build()
                 .unwrap();
             let url = format!("https://{address}/.well-known/kubedesk")
                 .parse()
                 .unwrap();
             assert!(matches!(
-                fetch(&client, url, None).await,
+                fetch(&client, &tls, url, None).await,
                 Err(Error::Http(_))
             ));
         });

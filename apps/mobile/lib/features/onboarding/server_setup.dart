@@ -189,6 +189,10 @@ class _ServerSetupPanelState extends State<ServerSetupPanel> {
     final probe = _probe!;
     final needsConfirm = probe.isHttp && probe.isFirstUse;
     final canTrust = !_busy && (!needsConfirm || _httpConfirmed);
+    // A self-signed certificate is vouched for by the fingerprint alone, so the first time the
+    // user has to be told to compare it.
+    final selfSignedFirstUse = probe.isSelfSigned && probe.isFirstUse;
+    final selfSignedTrusted = probe.isSelfSigned && !probe.isFirstUse;
     final keyMismatch = _error?.code == KdErrorCode.serverKeyMismatch;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -198,7 +202,25 @@ class _ServerSetupPanelState extends State<ServerSetupPanel> {
         const SizedBox(height: KdTokens.s8),
         _InfoRow(label: l.serverSetupAddress, value: probe.address),
         const SizedBox(height: KdTokens.s16),
-        Text(l.serverSetupFingerprint, style: text.labelMedium!.copyWith(color: t.textTertiary)),
+        // The label wraps below the caption when the line is too narrow for both.
+        Wrap(
+          spacing: KdTokens.s12,
+          runSpacing: KdTokens.s4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              l.serverSetupFingerprint,
+              style: text.labelMedium!.copyWith(color: t.textTertiary),
+            ),
+            if (selfSignedTrusted)
+              KdStatusPill(
+                key: const ValueKey('self-signed-trusted'),
+                label: l.serverSetupSelfSignedTrusted,
+                dot: false,
+                icon: Icons.fingerprint,
+              ),
+          ],
+        ),
         const SizedBox(height: KdTokens.s8),
         FingerprintBlock(
           fingerprint: probe.fingerprint,
@@ -209,7 +231,16 @@ class _ServerSetupPanelState extends State<ServerSetupPanel> {
           ),
         ),
         const SizedBox(height: KdTokens.s8),
-        Text(l.serverSetupVerifyBody, style: text.bodySmall!.copyWith(color: t.textSecondary)),
+        if (selfSignedFirstUse)
+          KdBanner(
+            key: const ValueKey('self-signed-notice'),
+            tone: KdTone.accent,
+            icon: Icons.fingerprint,
+            title: l.serverSetupSelfSignedTitle,
+            message: l.serverSetupSelfSignedBody,
+          )
+        else
+          Text(l.serverSetupVerifyBody, style: text.bodySmall!.copyWith(color: t.textSecondary)),
         if (probe.isHttp) ...[
           const SizedBox(height: KdTokens.s16),
           KdBanner(

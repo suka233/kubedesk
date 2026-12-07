@@ -1,0 +1,46 @@
+services:
+  server:
+    image: ghcr.io/suka233/kubedesk-server:${KUBEDESK_VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      - "443:8080/tcp"
+      - "443:8080/udp"
+    volumes:
+      - data:/data
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      KUBEDESK_PUBLIC_URL: ${KUBEDESK_PUBLIC_URL:?Set KUBEDESK_PUBLIC_URL in .env}
+      KUBEDESK_ADMIN_EMAIL: ${KUBEDESK_ADMIN_EMAIL:?Set KUBEDESK_ADMIN_EMAIL in .env}
+      KUBEDESK_TLS_MODE: ${KUBEDESK_TLS_MODE:-self-signed}
+      KUBEDESK_ACME_DIRECTORY: ${KUBEDESK_ACME_DIRECTORY:-}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        case "$$KUBEDESK_PUBLIC_URL" in
+          https://*) ;;
+          *) echo 'KUBEDESK_PUBLIC_URL must start with https://' >&2; exit 1 ;;
+        esac
+        authority=$${KUBEDESK_PUBLIC_URL#https://}
+        authority=$${authority%/}
+        case "$$authority" in
+          \[*\]) quic="$$authority:443" ;;
+          *:*) quic="$$authority" ;;
+          *) quic="$$authority:443" ;;
+        esac
+        set -- --data-dir /data --http-listen 0.0.0.0:8080 --web-root /opt/web \
+          --public-url "$$KUBEDESK_PUBLIC_URL" --public-quic-address "$$quic"
+        case "$$KUBEDESK_TLS_MODE" in
+          acme)
+            set -- "$$@" --acme-domain "$${authority%%:*}" --acme-email "$$KUBEDESK_ADMIN_EMAIL"
+            if [ -n "$$KUBEDESK_ACME_DIRECTORY" ]; then
+              set -- "$$@" --acme-directory "$$KUBEDESK_ACME_DIRECTORY"
+            fi
+            ;;
+          self-signed) set -- "$$@" --tls-self-signed ;;
+          *) echo 'KUBEDESK_TLS_MODE must be acme or self-signed' >&2; exit 1 ;;
+        esac
+        exec kubedesk-server "$$@"
+
+volumes:
+  data:

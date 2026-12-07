@@ -13,7 +13,11 @@ class FakeDiscoveryProbe implements rust.DiscoveryProbe {
   @override
   Future<rust.DiscoveryInfo> fetch({required String address, String? proxy}) async {
     api.probes.add((address: address, proxy: proxy));
-    return rust.DiscoveryInfo(address: address, serverKey: api.presentedKey ?? api.embeddedKey);
+    return rust.DiscoveryInfo(
+      address: address,
+      serverKey: api.presentedKey ?? api.embeddedKey,
+      selfSignedTls: api.presentedSelfSignedTls,
+    );
   }
 
   @override
@@ -27,6 +31,7 @@ class FakeSettingsApi implements KdRustApi {
   String embeddedServer = 'https://example.com';
   String embeddedKey = base64Encode(List.filled(32, 1));
   String? presentedKey;
+  bool presentedSelfSignedTls = false;
   bool settingsLocked = false;
   String? switchUnavailable;
   rust.BridgeError? startError;

@@ -749,11 +749,12 @@ impl Node {
             let notice = ServerTrust {
                 address: address.clone(),
                 fingerprint: status.fingerprint,
+                self_signed_tls: info.self_signed_tls(),
             };
             if let Some(callback) = &self.config.on_server_trust {
                 callback(notice);
             } else {
-                tracing::warn!(server = %notice.address, fingerprint = %notice.fingerprint, "First-use server key: verify this fingerprint through a trusted channel; intercepted discovery can substitute it");
+                tracing::warn!(server = %notice.address, fingerprint = %notice.fingerprint, self_signed_tls = notice.self_signed_tls, "First-use server key: verify this fingerprint through a trusted channel; intercepted discovery can substitute it");
             }
             let mut state = self.state.lock().expect("state poisoned");
             state

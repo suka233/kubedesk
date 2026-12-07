@@ -63,6 +63,9 @@ pub(crate) fn signature(secret: &str, payload: &str) -> String {
 
 pub(crate) async fn deliver(state: Arc<State>) -> Result<()> {
     let mut shutdown = state.shutdown.subscribe();
+    if *shutdown.borrow() {
+        return Ok(());
+    }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     loop {
         tokio::select! {

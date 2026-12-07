@@ -334,14 +334,17 @@ class ClipboardContentInfo {
 class DiscoveryInfo {
   final String address;
   final String serverKey;
+  final bool selfSignedTls;
 
   const DiscoveryInfo({
     required this.address,
     required this.serverKey,
+    required this.selfSignedTls,
   });
 
   @override
-  int get hashCode => address.hashCode ^ serverKey.hashCode;
+  int get hashCode =>
+      address.hashCode ^ serverKey.hashCode ^ selfSignedTls.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -349,7 +352,8 @@ class DiscoveryInfo {
       other is DiscoveryInfo &&
           runtimeType == other.runtimeType &&
           address == other.address &&
-          serverKey == other.serverKey;
+          serverKey == other.serverKey &&
+          selfSignedTls == other.selfSignedTls;
 }
 
 /// Display inventory without video pixels.

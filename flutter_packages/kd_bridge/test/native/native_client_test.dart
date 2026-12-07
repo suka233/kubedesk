@@ -1077,8 +1077,13 @@ void main() {
       await client.start(dataDir: directory.path);
       final probe = await client.probeServer(api.embeddedServer);
       expect(probe.isFirstUse, isFalse);
+      expect(probe.isSelfSigned, isFalse);
       expect(probe.fingerprint, 'server-fingerprint');
 
+      api.presentedSelfSignedTls = true;
+      final boundProbe = await client.probeServer(api.embeddedServer);
+      expect(boundProbe.isSelfSigned, isTrue);
+      expect(boundProbe.isFirstUse, isFalse);
       api.presentedKey = base64Encode(List.filled(32, 2));
       await expectLater(
         client.probeServer(api.embeddedServer),

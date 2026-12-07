@@ -779,7 +779,7 @@ impl KubeDesk {
             .node
             .server_address()
             .ok_or_else(|| Error::Connection("Guest links need a configured server".into()))?;
-        let api = http_api::Api::new(server, self.proxy())?;
+        let api = http_api::Api::for_desk(server, self)?;
         let value = api
             .send(
                 reqwest::Method::POST,
@@ -814,8 +814,8 @@ impl KubeDesk {
                 server,
                 connect_code,
             } => {
-                let api = http_api::Api::new(&server, self.proxy())?;
                 self.node.verify_guest_server().await?;
+                let api = http_api::Api::for_desk(&server, self)?;
                 let value = api
                     .send(
                         reqwest::Method::GET,

@@ -297,7 +297,7 @@ pub(crate) async fn qr_poll(
         let access = sign(&state, &user, SessionKind::AdminQr, expires);
         json!({"access_token":access,"expires_in":ADMIN_QR_ACCESS_SECONDS,"expires_at":stamp(expires * 1000)})
     } else {
-        issue(&state, &mut tx, &user, true).await?
+        issue(&state, &mut tx, &user, SessionKind::UserOnly).await?
     };
     tokens["user"] = user_value(&user);
     let log = LoginLog {

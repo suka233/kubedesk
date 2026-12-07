@@ -72,6 +72,9 @@ export const auth = defineMessages({
     "shell.scan.rescan": "Scan again now",
     "error.code.not_admin": "This account is not an administrator.",
     "error.code.rate_limited": "Too many attempts. Wait a moment and try again.",
+    "error.code.login_link_expired": "This sign-in link has expired.",
+    "error.code.login_link_used": "This sign-in link has already been used.",
+    "error.code.login_link_invalid": "This sign-in link is invalid.",
   },
   zh: {
     "auth.title": "登录 {brand}",
@@ -138,5 +141,8 @@ export const auth = defineMessages({
     "shell.scan.rescan": "现在重新扫码",
     "error.code.not_admin": "此账号不是管理员。",
     "error.code.rate_limited": "尝试次数过多，请稍等片刻再试。",
+    "error.code.login_link_expired": "此登录链接已过期。",
+    "error.code.login_link_used": "此登录链接已使用。",
+    "error.code.login_link_invalid": "此登录链接无效。",
   },
 });

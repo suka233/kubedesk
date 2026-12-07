@@ -11,13 +11,13 @@ pub struct AgentClient {
     token: Zeroizing<String>,
 }
 impl AgentClient {
-    /// Uses system-trusted HTTPS or HTTP whose resolved addresses are all local.
+    /// Uses HTTPS with system or server identity trust, or HTTP with all-local addresses.
     pub fn new(desk: KubeDesk, server: &str, token: String) -> Result<Self> {
         if token.is_empty() {
             return Err(Error::Connection("Empty agent token".into()));
         }
         Ok(Self {
-            api: crate::http_api::Api::new(server, desk.proxy())?,
+            api: crate::http_api::Api::for_desk(server, &desk)?,
             desk,
             token: Zeroizing::new(token),
         })

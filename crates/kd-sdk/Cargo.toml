@@ -37,14 +37,18 @@ tempfile.workspace = true
 zeroize.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 rustls.workspace = true
-rustls-platform-verifier.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+axum-server.workspace = true
+base64.workspace = true
+rustls-platform-verifier.workspace = true
 kd-assist = { workspace = true, features = ["assist"] }
 kd-testkit.workspace = true
 tempfile.workspace = true
 kd-server = { path = "../kd-server" }
 ring.workspace = true
+time.workspace = true
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "zeroize"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 

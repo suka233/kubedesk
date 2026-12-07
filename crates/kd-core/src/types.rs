@@ -155,6 +155,8 @@ pub struct ServerTrust {
     pub address: String,
     /// Fingerprint of the server pin.
     pub fingerprint: String,
+    /// Discovery used a TLS certificate bound to this server identity.
+    pub self_signed_tls: bool,
 }
 
 /// A proven remote identity and the SAS for this individual connection.

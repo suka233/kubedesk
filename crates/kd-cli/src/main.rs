@@ -387,6 +387,9 @@ struct ClientConfig {
 fn builder(config: ClientConfig, server: Option<String>) -> kd_sdk::Builder {
     let mut builder = KubeDesk::builder().on_server_trust(|notice| {
         eprintln!("FIRST SERVER CONNECTION: {}\nServer fingerprint: {}\nVerify this fingerprint through a trusted channel. Intercepted discovery can substitute a server key; the accepted key will be pinned locally.", notice.address, notice.fingerprint);
+        if notice.self_signed_tls {
+            eprintln!("The server uses a self-signed TLS certificate backed by its identity fingerprint.");
+        }
     });
     if let Some(directory) = config.data_dir {
         builder = builder.data_dir(directory);
@@ -410,7 +413,8 @@ fn main() -> Result<()> {
         arguments.insert(1, "mcp".into());
     }
     let cli = Cli::parse_from(arguments);
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,rustls_platform_verifier=off"));
     if let Some(path) = &cli.log_file {
         let file = OpenOptions::new()
             .create(true)

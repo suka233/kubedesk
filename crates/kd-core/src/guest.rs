@@ -1,8 +1,8 @@
 use crate::{Error, Node, Result};
+use kd_transport::tls;
 use reqwest::Url;
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 /// A one-use scoped link. Treat the URL/code as a credential until expiry.
 #[derive(Clone, Serialize, Deserialize)]
@@ -162,21 +162,34 @@ impl Node {
             .server
             .as_ref()
             .ok_or_else(|| Error::Configuration("guest links need a configured server".into()))?;
-        let url = format!(
-            "{}/api/v1/integrations/sessions",
-            server.trim_end_matches('/')
-        );
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| Error::Connection("TLS configuration failed".into()))?
-        .with_platform_verifier()
-        .map_err(|_| Error::Connection("system trust unavailable".into()))?
-        .with_no_client_auth();
+        let proxy = self.proxy().cloned();
+        let bound_api = if Url::parse(server).is_ok_and(|url| url.scheme() == "https")
+            && let Some(key) = self.server_public_key()?
+        {
+            kd_rendezvous::discover_bound_api(server, proxy.as_ref(), key).await?
+        } else {
+            None
+        };
+        let (url, spki) = match bound_api {
+            Some((mut api, spki)) => {
+                api.set_path(&format!(
+                    "{}/v1/integrations/sessions",
+                    api.path().trim_end_matches('/')
+                ));
+                (api.to_string(), Some(spki))
+            }
+            None => (
+                format!(
+                    "{}/api/v1/integrations/sessions",
+                    server.trim_end_matches('/')
+                ),
+                None,
+            ),
+        };
+        let tls = tls::client_config(spki)?;
         let timeout = Duration::from_secs(10);
         let request = reqwest::Client::builder()
-            .use_preconfigured_tls(tls)
+            .use_preconfigured_tls(tls.clone())
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -188,14 +201,15 @@ impl Node {
                 "scopes": scopes,
                 "ttl_seconds": ttl_seconds
             }));
-        let proxy = self.proxy().cloned();
         let mut task = tokio::task::JoinSet::new();
         task.spawn(async move {
             let response = if let Some(proxy) = proxy {
                 let request = request
                     .build()
                     .map_err(|_| Error::Connection("invalid guest link request".into()))?;
-                proxy.send_http(request, timeout, timeout, &[]).await?
+                proxy
+                    .send_http_with_tls(request, timeout, timeout, &[], Some(&tls))
+                    .await?
             } else {
                 request
                     .send()

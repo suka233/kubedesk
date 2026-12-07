@@ -98,24 +98,40 @@ If you use desktop version 0.1.0, install 0.1.1 manually to enable automatic upd
 
 ## Self-host a server
 
-You need a Linux server with Docker and Buildx, Git, OpenSSL, and a client-facing address with a matching TLS certificate. Run the commands in one Bash session. Open `443/tcp` for HTTPS and WebSocket and, if using QUIC, `443/udp`.
+### Quick deployment
 
-**Build the image.** Use a new `SOURCE_DIR` to build from source. Set `PLATFORM` to `linux/arm64` if the Docker engine runs on ARM64.
+Use a Linux server with Docker and Docker Compose. Open `443/tcp` and `443/udp`. Download the two files into an empty directory.
 
 ```bash
-SOURCE_REPO=https://github.com/suka233/kubedesk.git
-SOURCE_DIR=kubedesk-source
-SOURCE_REF=origin/main
-PLATFORM=linux/amd64
+curl -fLO https://raw.githubusercontent.com/suka233/kubedesk/main/deploy/docker/compose.yaml
+curl -fL https://raw.githubusercontent.com/suka233/kubedesk/main/deploy/docker/.env.example -o .env
+```
 
-git clone --no-checkout "$SOURCE_REPO" "$SOURCE_DIR"
-git -C "$SOURCE_DIR" checkout --detach "$SOURCE_REF"
-SOURCE_COMMIT=$(git -C "$SOURCE_DIR" rev-parse --short=12 HEAD)
-IMAGE="kubedesk-server:$SOURCE_COMMIT"
-(
-  cd "$SOURCE_DIR" && docker build --platform "$PLATFORM" -f deploy/docker/Dockerfile -t "$IMAGE" .
-)
-docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$IMAGE"
+Open the configuration with `vi .env`. Set `KUBEDESK_PUBLIC_URL` to your HTTPS address and `KUBEDESK_ADMIN_EMAIL` to your administrator email. The email can be up to 64 bytes.
+
+- **Domain.** Use an address such as `https://example.com`. Point the domain at your server and set `KUBEDESK_TLS_MODE=acme`. Public TCP 443 must reach KubeDesk directly so it can obtain and renew the certificate.
+- **IP only.** Use an address such as `https://192.0.2.10` and keep `self-signed`. The server generates and renews its certificate.
+
+Run these commands in a private terminal. Compose pulls the appropriate image for your architecture from GHCR.
+
+```bash
+docker compose up -d
+docker compose exec -T server sh -ec 'kubedesk-server --data-dir /data --public-url "$KUBEDESK_PUBLIC_URL" admin create --username "$KUBEDESK_ADMIN_EMAIL" --generate-password'
+```
+
+Save the administrator email and password shown in the output. Open the one-time link to sign in to the admin console. The link is valid for one use within 15 minutes. With a domain, wait for the certificate to be issued before opening it. With a self-signed certificate, the browser shows a warning. Check that the address belongs to your server, then choose to continue.
+
+KubeDesk apps and CLI versions 0.1.2 and later use the server identity to trust its self-signed certificate without a certificate import. On the first connection, get the server fingerprint with `docker compose exec -T server kubedesk-server --data-dir /data key show` and compare it with the client's prompt before accepting.
+
+To select a specific image release, set `KUBEDESK_VERSION` in `.env`, for example to `0.1.2`.
+
+### Use an existing certificate
+
+Pull the image first. For a source build, see the full self-hosting guide linked below.
+
+```bash
+IMAGE=ghcr.io/suka233/kubedesk-server:latest
+docker pull "$IMAGE"
 ```
 
 **Create the administrator.** Set your address and email in `SERVER_HOST` and `ADMIN_EMAIL`. Leave `UDP_PORT` empty for TCP only. Check that the volume name is unused with `docker volume inspect "$DATA_VOLUME"`, then initialize the new volume in a private terminal.
@@ -176,6 +192,13 @@ docker run -d --pull never --name "$CONTAINER" --restart unless-stopped \
   "$IMAGE" --data-dir /data --http-listen 0.0.0.0:8080 --web-root /opt/web \
   --public-url "$PUBLIC_URL" --public-quic-address "$PUBLIC_QUIC" \
   --tls-cert /certs/fullchain.pem --tls-key /certs/private-key.pem "${ADMIN_ALLOWLIST[@]}"
+```
+
+Generate a one-time sign-in link in the private terminal and open it in your browser.
+
+```bash
+docker exec "$CONTAINER" kubedesk-server --data-dir /data --public-url "$PUBLIC_URL" \
+  admin login-link --username "$ADMIN_EMAIL"
 ```
 
 To delegate deployment, copy this instruction to your agent.

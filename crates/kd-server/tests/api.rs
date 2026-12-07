@@ -27,6 +27,8 @@ use tower::ServiceExt;
 mod admin_access;
 #[path = "api/device_approval.rs"]
 mod device_approval;
+#[path = "api/login_links.rs"]
+mod login_links;
 #[path = "api/login_protection.rs"]
 mod login_protection;
 #[path = "api/platform.rs"]

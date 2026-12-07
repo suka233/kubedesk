@@ -19,6 +19,8 @@ pub mod quic;
 #[cfg(feature = "runtime")]
 pub mod tcp;
 #[cfg(feature = "runtime")]
+pub mod tls;
+#[cfg(feature = "runtime")]
 mod udp;
 #[cfg(feature = "runtime")]
 pub mod websocket;

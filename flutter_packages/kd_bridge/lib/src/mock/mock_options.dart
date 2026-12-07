@@ -30,6 +30,7 @@ class MockOptions {
     this.animate = true,
     this.platform = DevicePlatform.macos,
     this.initialSettings = const AppSettings(),
+    this.selfSignedTls = false,
     this.holdTransfers = false,
     this.autoApproveGuests = true,
     this.initialAccount = 'alex',
@@ -68,6 +69,7 @@ class MockOptions {
   const MockOptions.test({
     this.platform = DevicePlatform.macos,
     this.initialSettings = const AppSettings(),
+    this.selfSignedTls = false,
     this.holdTransfers = false,
     this.autoApproveGuests = false,
     this.initialAccount = 'alex',
@@ -170,6 +172,9 @@ class MockOptions {
   /// Settings returned by `loadSettings` before anything was saved. The
   /// default has no server address, which makes the first-run flow show.
   final AppSettings initialSettings;
+
+  /// Whether mock HTTPS discovery uses a certificate bound to the server key.
+  final bool selfSignedTls;
 
   /// See [MockOptions.test].
   final bool holdTransfers;

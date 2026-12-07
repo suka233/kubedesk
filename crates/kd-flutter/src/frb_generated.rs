@@ -1535,9 +1535,11 @@ impl SseDecode for crate::api::DiscoveryInfo {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_address = <String>::sse_decode(deserializer);
         let mut var_serverKey = <String>::sse_decode(deserializer);
+        let mut var_selfSignedTls = <bool>::sse_decode(deserializer);
         return crate::api::DiscoveryInfo {
             address: var_address,
             server_key: var_serverKey,
+            self_signed_tls: var_selfSignedTls,
         };
     }
 }
@@ -2221,6 +2223,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::DiscoveryInfo {
         [
             self.address.into_into_dart().into_dart(),
             self.server_key.into_into_dart().into_dart(),
+            self.self_signed_tls.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2553,6 +2556,7 @@ impl SseEncode for crate::api::DiscoveryInfo {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.address, serializer);
         <String>::sse_encode(self.server_key, serializer);
+        <bool>::sse_encode(self.self_signed_tls, serializer);
     }
 }
 
