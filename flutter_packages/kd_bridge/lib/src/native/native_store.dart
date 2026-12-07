@@ -15,6 +15,7 @@ class NativeStore {
   bool hasFixedPassword = false;
   bool agentEnabled = false;
   bool lanDiscovery = false;
+  bool autoCheckForUpdates = true;
   Future<void> _writes = Future.value();
 
   Future<void> load() async {
@@ -33,6 +34,7 @@ class NativeStore {
     hasFixedPassword = value['hasFixedPassword'] as bool? ?? false;
     agentEnabled = value['agentEnabled'] as bool? ?? false;
     lanDiscovery = value['lanDiscovery'] as bool? ?? false;
+    autoCheckForUpdates = value['autoCheckForUpdates'] as bool? ?? true;
     for (final item in (value['recent'] as List<dynamic>?) ?? <dynamic>[]) {
       final entry = item as Map<String, dynamic>;
       final id = entry['id'] as String;
@@ -59,6 +61,7 @@ class NativeStore {
       'hasFixedPassword': hasFixedPassword,
       'agentEnabled': agentEnabled,
       'lanDiscovery': lanDiscovery,
+      'autoCheckForUpdates': autoCheckForUpdates,
       'recent': recent
           .map(
             (entry) => {

@@ -111,6 +111,13 @@ verification. Downloads run outside the UI isolate. No scheduled check installs
 an update. Installation refuses active viewer, authentication and host sessions;
 it pauses the independent host before handing off, then exits for replacement.
 
+`maintenance.automaticUpdateSettings` exposes `autoCheckForUpdates`,
+`setAutoCheckForUpdates`, and the broadcast `autoCheckForUpdatesChanges` stream.
+The preference defaults to on. Turning it off cancels scheduled checks.
+Turning it back on starts a check and restores the six-hour schedule. Builds
+with an update channel support manual checks with either preference value.
+Builds without a channel still save the preference.
+
 On macOS, `helperPermissions` and `openHelperSettings` run permission APIs in
 the independently signed helper. The existing `systemPermissions` client stream
 continues to describe the foreground desktop process. The service permission

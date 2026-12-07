@@ -5,12 +5,15 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../../kd_bridge.dart';
+import '../update_check_schedule.dart';
+import 'native_store.dart';
 import 'native_updater.dart';
 
 /// Owns the signed update workflow and the host handoff to the login item.
-class NativeDesktopMaintenance implements DesktopMaintenance {
+class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSettings {
   NativeDesktopMaintenance({
     required this.dataDir,
+    required this._store,
     required this.activeSessions,
     required this.server,
     required this.proxy,
@@ -22,6 +25,7 @@ class NativeDesktopMaintenance implements DesktopMaintenance {
     required this.prepareToExit,
   });
   final String dataDir;
+  final NativeStore _store;
   final int Function() activeSessions;
   final ({String address, String pin}) Function() server;
   final String? Function() proxy;
@@ -33,17 +37,21 @@ class NativeDesktopMaintenance implements DesktopMaintenance {
   final Future<void> Function() prepareToExit;
   static const _channel = MethodChannel('kubedesk/maintenance');
   final _updates = StreamController<UpdateStatus>.broadcast();
+  final _autoCheckChanges = StreamController<bool>.broadcast();
+  late final _autoChecks = UpdateCheckSchedule(checkForUpdates);
   NativeUpdater? _updater;
-  Timer? _timer;
+  Future<void>? _updaterSetup;
   Future<void>? _helperSetup;
   Future<void>? _helperStart;
   bool _disposed = false;
+  bool _updatesEnabled = false;
   bool _checking = false;
+  bool _checkAfterOperation = false;
   Map<String, dynamic> _brand = {};
   String _version = '';
   UpdateStatus _current = const UpdateStatus(phase: UpdatePhase.disabled);
 
-  Future<void> start() async {
+  Future<void> start() {
     if (Platform.isMacOS) {
       unawaited(
         _helperSetup = _restoreConfiguredHelper().whenComplete(() {
@@ -51,19 +59,21 @@ class NativeDesktopMaintenance implements DesktopMaintenance {
         }),
       );
     }
+    return _updaterSetup = _startUpdater();
+  }
+
+  Future<void> _startUpdater() async {
     try {
       final updater = NativeUpdater();
       _updater = updater;
       final config = await updater.initialize();
       _brand = config['brand'] as Map<String, dynamic>;
       _version = config['version'] as String;
+      _updatesEnabled = config['enabled'] == true;
       _publish(
-        UpdateStatus(phase: config['enabled'] == true ? UpdatePhase.idle : UpdatePhase.disabled),
+        UpdateStatus(phase: _updatesEnabled ? UpdatePhase.idle : UpdatePhase.disabled),
       );
-      if (_current.phase != UpdatePhase.disabled) {
-        unawaited(checkForUpdates());
-        _timer = Timer.periodic(const Duration(hours: 6), (_) => unawaited(checkForUpdates()));
-      }
+      _refreshAutoChecks();
     } catch (error) {
       _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
     }
@@ -96,14 +106,48 @@ class NativeDesktopMaintenance implements DesktopMaintenance {
   @override
   Stream<UpdateStatus> get updates => _updates.stream;
 
+  @override
+  bool get autoCheckForUpdates => _store.autoCheckForUpdates;
+
+  @override
+  Stream<bool> get autoCheckForUpdatesChanges => _autoCheckChanges.stream;
+
+  @override
+  Future<void> setAutoCheckForUpdates(bool enabled) async {
+    if (_disposed) throw StateError('Desktop maintenance is disposed');
+    if (enabled != autoCheckForUpdates) {
+      _store.autoCheckForUpdates = enabled;
+      _refreshAutoChecks();
+      _autoCheckChanges.add(enabled);
+    }
+    // A repeated value can retry a failed write without changing the schedule.
+    await _store.save();
+  }
+
+  void _refreshAutoChecks() {
+    if (_disposed || !_updatesEnabled || !autoCheckForUpdates) {
+      _autoChecks.stop();
+      _checkAfterOperation = false;
+      return;
+    }
+    // A check in progress already covers this request. Let downloads and installs finish first.
+    _checkAfterOperation = _current.busy && _current.phase != UpdatePhase.checking;
+    _autoChecks.start();
+  }
+
   void _publish(UpdateStatus value) {
     _current = value;
-    if (!_disposed) _updates.add(value);
+    if (_disposed) return;
+    _updates.add(value);
+    if (_checkAfterOperation && !value.busy) {
+      _checkAfterOperation = false;
+      unawaited(checkForUpdates());
+    }
   }
 
   @override
   Future<void> checkForUpdates() async {
-    if (_disposed || _checking || _current.busy || _current.phase == UpdatePhase.disabled) {
+    if (_disposed || !_updatesEnabled || _checking || _current.busy) {
       return;
     }
     _checking = true;
@@ -354,13 +398,14 @@ class NativeDesktopMaintenance implements DesktopMaintenance {
 
   Future<void> dispose() async {
     _disposed = true;
-    _timer?.cancel();
+    _autoChecks.stop();
     await _helperSetup;
+    await _updaterSetup;
     // An in-flight request owns the native pointer until it returns.
     while (_current.busy) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     await _updater?.dispose();
-    await _updates.close();
+    await Future.wait([_updates.close(), _autoCheckChanges.close()]);
   }
 }

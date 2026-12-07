@@ -475,6 +475,7 @@ class NativeKubeDeskClient
     if (Platform.isMacOS || Platform.isWindows) {
       _maintenance = NativeDesktopMaintenance(
         dataDir: dataDir,
+        store: _store,
         activeSessions: () => _sessions.length + _activeHosts.length + _stages.length,
         server: () {
           final address = _store.settings.serverAddress.isEmpty

@@ -55,7 +55,28 @@ abstract interface class DesktopMaintenance {
   Future<void> openHelperSettings(SystemPermission permission);
 }
 
-/// Implemented by native desktop clients; mobile and mock clients remain compatible.
+/// Local preference for automatic update checks on desktop.
+abstract interface class AutomaticUpdateSettings {
+  /// Defaults to true. Read after the client has started.
+  bool get autoCheckForUpdates;
+
+  /// Applies the preference immediately and completes when it is saved.
+  Future<void> setAutoCheckForUpdates(bool enabled);
+
+  /// Broadcasts changes. Read [autoCheckForUpdates] for the initial value.
+  Stream<bool> get autoCheckForUpdatesChanges;
+}
+
+/// Exposes automatic update preferences on maintenance implementations that support them.
+extension DesktopMaintenanceSettings on DesktopMaintenance {
+  /// Available on native desktop builds even when the build has no update channel.
+  AutomaticUpdateSettings? get automaticUpdateSettings {
+    final maintenance = this;
+    return maintenance is AutomaticUpdateSettings ? maintenance as AutomaticUpdateSettings : null;
+  }
+}
+
+/// Implemented by clients that provide desktop maintenance.
 abstract interface class DesktopMaintenanceClient {
   DesktopMaintenance? get maintenance;
 }

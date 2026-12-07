@@ -14,6 +14,7 @@ import '../api/display.dart';
 import '../api/errors.dart';
 import '../api/group_chat.dart';
 import '../api/host_security.dart';
+import '../api/maintenance.dart';
 import '../api/models.dart';
 import '../api/proxy.dart';
 import '../api/qr.dart';
@@ -33,6 +34,7 @@ import 'mock_elevation.dart';
 import 'mock_files.dart';
 import 'mock_group_chat.dart';
 import 'mock_host_security.dart';
+import 'mock_maintenance.dart';
 import 'mock_options.dart';
 import 'mock_qr.dart';
 import 'mock_session.dart';
@@ -136,6 +138,7 @@ class MockKubeDeskClient extends KubeDeskClient
         HostVirtualDisplayAccess,
         HostMatchWindowAccess,
         ConnectTargets,
+        DesktopMaintenanceClient,
         WindowsInstallAccess,
         VoiceClient,
         CameraClient,
@@ -157,13 +160,17 @@ class MockKubeDeskClient extends KubeDeskClient
   @override
   GroupChatAccess get hostGroupChatAccess => mockGroupChat;
 
-  MockKubeDeskClient({this.options = const MockOptions(), math.Random? random})
-    : _random = random ?? (options.demoData == null ? math.Random() : math.Random(0)),
-      _settings = options.initialSettings,
-      _permissions = SystemPermissionStatus(
-        applicable:
-            options.platform == DevicePlatform.macos || options.platform == DevicePlatform.android,
-      ) {
+  /// Providing a maintenance mock enables simulated desktop update checks.
+  MockKubeDeskClient({
+    this.options = const MockOptions(),
+    math.Random? random,
+    this._maintenance,
+  }) : _random = random ?? (options.demoData == null ? math.Random() : math.Random(0)),
+       _settings = options.initialSettings,
+       _permissions = SystemPermissionStatus(
+         applicable:
+             options.platform == DevicePlatform.macos || options.platform == DevicePlatform.android,
+       ) {
     if (options.autoApproveGuests) guestApproval = (_) async => true;
     _localFs = switch (options.demoData) {
       final demo? => MockFileSystem.demo(
@@ -189,6 +196,10 @@ class MockKubeDeskClient extends KubeDeskClient
         ),
     ];
   }
+
+  final MockDesktopMaintenance? _maintenance;
+  @override
+  DesktopMaintenance? get maintenance => _maintenance;
 
   @override
   final MockOptions options;
@@ -512,6 +523,7 @@ class MockKubeDeskClient extends KubeDeskClient
   @override
   Future<void> start({required String dataDir}) async {
     _dataDir = dataDir;
+    _maintenance?.start();
     if (_settings.serverAddress.isNotEmpty) {
       final f = _goOnline();
       if (!options.animate) await f;
@@ -1932,6 +1944,7 @@ class MockKubeDeskClient extends KubeDeskClient
 
   Future<void> dispose() async {
     _disposed = true;
+    await _maintenance?.dispose();
     await mockGroupChat.dispose();
     _serverRetry?.cancel();
     _hostTrafficTimer?.cancel();
