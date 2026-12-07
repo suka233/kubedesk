@@ -11,7 +11,7 @@ Var LauncherDigest
 Function ExtractPayload
   ClearErrors
   SetOutPath "$PayloadDir"
-  File /r "${KD_STAGE_DIR}/*"
+  File /r "${KD_STAGE_DIR}\*"
 FunctionEnd
 
 # Hash an exact-sized file by mapping it read-only and hashing it with CNG.

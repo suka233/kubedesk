@@ -155,7 +155,7 @@ temporary_runtime_ready:
   ClearErrors
   SetOutPath "${TEMP_HOST_DIR}"
   IfErrors temporary_rollback
-  File /oname=supervisor.exe "${KD_STAGE_DIR}/kubedesk-agent.exe"
+  File /oname=supervisor.exe "${KD_STAGE_DIR}\kubedesk-agent.exe"
   IfErrors temporary_rollback
   !insertmacro TemporaryStep "verify temporary supervisor image"
   System::Call 'bcrypt::BCryptOpenAlgorithmProvider(*p .r0, w "SHA256", p 0, i 0) i.r1'

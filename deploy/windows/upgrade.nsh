@@ -69,7 +69,7 @@ Function StageInstallPayload
   ClearErrors
   InitPluginsDir
   # Keep the running helper separate from the files we move and delete.
-  File /oname=$PLUGINSDIR\kubedesk-agent.exe "${KD_STAGE_DIR}/kubedesk-agent.exe"
+  File /oname=$PLUGINSDIR\kubedesk-agent.exe "${KD_STAGE_DIR}\kubedesk-agent.exe"
   IfErrors 0 +2
   Abort
   nsExec::Exec '${KD_UPGRADE_AGENT} cleanup-staging "$INSTDIR\desktop"'
