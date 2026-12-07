@@ -117,12 +117,40 @@ fn set_bitrate(session: &VTCompressionSession, bitrate: u32) -> Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn is_virtual_machine() -> bool {
+    static IS_VIRTUAL_MACHINE: OnceLock<bool> = OnceLock::new();
+    *IS_VIRTUAL_MACHINE.get_or_init(|| {
+        let mut value: libc::c_int = 0;
+        let value_size = std::mem::size_of_val(&value);
+        let mut size = value_size;
+        // SAFETY: the key is NUL-terminated, the output buffer is sized for
+        // c_int, and the null input pointer makes this a read-only query.
+        let result = unsafe {
+            libc::sysctlbyname(
+                c"kern.hv_vmm_present".as_ptr(),
+                ptr::from_mut(&mut value).cast(),
+                &mut size,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        result == 0 && size == value_size && value == 1
+    })
+}
+
 pub(crate) fn encoders() -> Vec<CodecInfo> {
     #[cfg(target_os = "macos")]
     {
         static ENCODERS: OnceLock<Vec<CodecInfo>> = OnceLock::new();
         ENCODERS
-            .get_or_init(|| probe_on_worker("encoders", PROBE_TIMEOUT, probe_encoders))
+            .get_or_init(|| {
+                if is_virtual_machine() {
+                    tracing::info!("VideoToolbox encoders are disabled in a virtual machine");
+                    return Vec::new();
+                }
+                probe_on_worker("encoders", PROBE_TIMEOUT, probe_encoders)
+            })
             .clone()
     }
     #[cfg(target_os = "ios")]
@@ -134,7 +162,13 @@ pub(crate) fn decoders() -> Vec<CodecInfo> {
     {
         static DECODERS: OnceLock<Vec<CodecInfo>> = OnceLock::new();
         DECODERS
-            .get_or_init(|| probe_on_worker("decoders", PROBE_TIMEOUT, probe_decoders))
+            .get_or_init(|| {
+                if is_virtual_machine() {
+                    tracing::info!("VideoToolbox decoders are disabled in a virtual machine");
+                    return Vec::new();
+                }
+                probe_on_worker("decoders", PROBE_TIMEOUT, probe_decoders)
+            })
             .clone()
     }
     #[cfg(target_os = "ios")]
@@ -255,6 +289,10 @@ unsafe impl Send for Encoder {}
 
 impl Encoder {
     pub(crate) fn new(info: CodecInfo, config: EncoderConfig) -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        if is_virtual_machine() {
+            return Err(Error::UnsupportedCodec(info.kind));
+        }
         if !info.hardware || codec_type(info.kind) == 0 {
             return Err(Error::UnsupportedCodec(info.kind));
         }
@@ -698,6 +736,10 @@ unsafe impl Send for Decoder {}
 
 impl Decoder {
     pub(crate) fn new(info: CodecInfo) -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        if is_virtual_machine() {
+            return Err(Error::UnsupportedCodec(info.kind));
+        }
         if decoder_info(info.kind) != Some(info) {
             return Err(Error::UnsupportedCodec(info.kind));
         }
