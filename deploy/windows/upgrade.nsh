@@ -25,7 +25,7 @@ Function OfferInteractiveUpgrade
   StrCmp $1 "" offer_done
   IfFileExists "$1\uninstall.exe" 0 offer_done
   # The desktop single-instance mutex is shared with the portable app.
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Install this version of ${KD_PRODUCT_NAME}? Setup closes the installed app in all sessions.$\r$\n$\r$\nChoose No to open ${KD_PRODUCT_NAME}." /SD IDNO IDNO offer_done
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(OfferUpgrade)" /SD IDNO IDNO offer_done
   StrCpy $INSTDIR $1
   StrCpy $Install 1
   StrCpy $InteractiveUpgrade 1
@@ -37,16 +37,18 @@ offer_done:
 FunctionEnd
 
 Function FinishInteractiveUpgrade
-  SetSilent normal
   ${If} $3 == 0
     SetOutPath "$INSTDIR\desktop"
     ClearErrors
     Exec '"${KD_APP_EXE}" --wait-for-instance'
     ${If} ${Errors}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Installation finished. Open ${KD_PRODUCT_NAME} from the Start menu." /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(OpenAfterUpgrade)" /SD IDOK
     ${EndIf}
-  ${ElseIf} $3 != 1223
-    MessageBox MB_OK|MB_ICONSTOP "Unable to install ${KD_PRODUCT_NAME}.$\r$\nSetup status: $WINDIR\Temp\${KD_APP_ID}-$StatusTag.status" /SD IDOK
+  ${ElseIf} $ElevationError == 0
+    StrCpy $0 "$(UpgradeFailed)"
+    IfFileExists "$WINDIR\Temp\${KD_APP_ID}-$StatusTag.status" 0 +2
+    StrCpy $0 "$0$\r$\n$(UpgradeStatusFile)"
+    MessageBox MB_OK|MB_ICONSTOP "$0" /SD IDOK
   ${EndIf}
 FunctionEnd
 

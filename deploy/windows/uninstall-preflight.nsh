@@ -44,7 +44,7 @@ retry:
     Sleep 250
   ${Loop}
 
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Please close ${KD_PRODUCT_NAME}, then retry." /SD IDCANCEL IDRETRY retry
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(RemovalFilesInUse)" /SD IDCANCEL IDRETRY retry
   Push "reason:files_in_use"
   Call un.WriteStatus
   Push "error:Please close ${KD_PRODUCT_NAME}, then retry."
@@ -54,7 +54,7 @@ retry:
   Quit
 
 process_check_failed:
-  MessageBox MB_OK|MB_ICONSTOP "Unable to check for running ${KD_PRODUCT_NAME} programs." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "$(RemovalProcessCheckFailed)" /SD IDOK
   !insertmacro Fail "un." "process_check" "Unable to inspect running processes."
 FunctionEnd
 
