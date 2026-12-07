@@ -501,8 +501,101 @@ async fn failed_discovery_or_control_does_not_replace_a_stored_pin() {
             Some(key(2).to_bytes())
         );
     }
+
+    let data_dir = directory.path().join("first-use");
+    let mut config = node_config(data_dir.clone(), Some(&address));
+    config.server_transport = ServerTransport::WebSocket;
+    let notified = Arc::new(AtomicBool::new(false));
+    let observed = notified.clone();
+    config.on_server_trust = Some(Arc::new(move |_| observed.store(true, Ordering::Relaxed)));
+    let device = Node::new(config).unwrap();
+    assert!(device.server_control().await.is_err());
+    assert_eq!(
+        (
+            device.server_public_key().unwrap(),
+            notified.load(Ordering::Relaxed)
+        ),
+        (None, false),
+        "a failed connection must leave first-use trust untouched"
+    );
+    drop(device);
+    let restored = Node::new(node_config(data_dir, Some(&address))).unwrap();
+    assert_eq!(restored.server_public_key().unwrap(), None);
     task.abort();
     let _ = task.await;
+}
+
+// Immediate TCP rebinding relies on SO_REUSEADDR on Unix.
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_discovery_recovers_after_server_replacement() {
+    let directory = tempfile::tempdir().unwrap();
+    let loopback = "127.0.0.1:0".parse().unwrap();
+    let start_server = |name: &str, http_listen, quic_listen| {
+        kd_server::start(kd_server::Config {
+            data_dir: directory.path().join(name),
+            http_listen,
+            quic_listen: Some(quic_listen),
+            public_url: "http://127.0.0.1:0".into(),
+            ..Default::default()
+        })
+    };
+    let server = start_server("first-server", loopback, loopback)
+        .await
+        .unwrap();
+    let http_addr = server.http_addr;
+    let address = format!("http://{http_addr}");
+    let first_key = server.public_key();
+    let first_quic = server.quic_addr;
+    let first = Node::new(node_config(
+        directory.path().join("first-device"),
+        Some(&address),
+    ))
+    .unwrap();
+    first.initialize().await.unwrap();
+    // Reserve the second QUIC port while the server still holds the first.
+    let reserved_quic = std::net::UdpSocket::bind(loopback).unwrap();
+    let second_quic = reserved_quic.local_addr().unwrap();
+    first.disconnect_server().await;
+    drop(first);
+    server.shutdown().await.unwrap();
+
+    drop(reserved_quic);
+    let server = start_server("second-server", http_addr, second_quic)
+        .await
+        .unwrap();
+    let second_key = server.public_key();
+    assert_ne!(server.quic_addr, first_quic);
+    assert_ne!(second_key, first_key);
+    let cached = discover_for_control(&address, None).await.unwrap();
+    assert_eq!(cached.public_key().unwrap(), first_key);
+
+    let data_dir = directory.path().join("second-device");
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let observed = notices.clone();
+    let mut config = node_config(data_dir.clone(), Some(&address));
+    config.on_server_trust = Some(Arc::new(move |notice| {
+        observed.lock().unwrap().push(notice.fingerprint);
+    }));
+    let second = Node::new(config).unwrap();
+    let registered = second
+        .initialize()
+        .await
+        .expect("registration must recover from the old discovery document");
+    assert!(registered.server_first_use);
+    assert_eq!(
+        second.server_public_key().unwrap(),
+        Some(second_key.to_bytes())
+    );
+    assert_eq!(*notices.lock().unwrap(), [second_key.fingerprint()]);
+    drop(second);
+
+    let restored = Node::new(node_config(data_dir, None)).unwrap();
+    assert_eq!(
+        restored.server_public_key().unwrap(),
+        Some(second_key.to_bytes())
+    );
+    server.shutdown().await.unwrap();
 }
 
 #[tokio::test]

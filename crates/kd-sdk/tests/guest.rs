@@ -70,7 +70,7 @@ fn guest_links_use_the_configured_server_and_require_host_approval() {
             untrusted_viewer.connect_guest(&short.guest_link, ConnectOptions::default()).await,
             Err(Error::ServerKeyMismatch)
         ));
-        assert_eq!(proxy.requests(), ["GET /.well-known/kubedesk HTTP/1.1"]);
+        assert_eq!(proxy.requests(), ["GET /.well-known/kubedesk HTTP/1.1"; 2]);
 
         let old = account.create_guest_link(device_id, vec!["view".into()], 60).await.unwrap();
         let mut old_url = reqwest::Url::parse("kubedesk://guest").unwrap();

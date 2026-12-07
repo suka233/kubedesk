@@ -62,7 +62,8 @@ pub struct NodeConfig {
     pub server_transport: ServerTransport,
     /// Uses WebSocket relays and tunnels HTTP(S) through this proxy. Disables UDP.
     pub proxy: Option<ProxyConfig>,
-    /// Called before persisting and using a newly discovered server pin.
+    /// Called once a server has authenticated with a newly discovered key,
+    /// before that pin is persisted or used for registration.
     pub on_server_trust: Option<Arc<dyn Fn(ServerTrust) + Send + Sync>>,
 }
 

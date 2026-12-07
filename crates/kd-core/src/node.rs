@@ -718,7 +718,7 @@ impl Node {
     async fn connect_server(
         &self,
         embedded: &BuildConfig,
-        fresh_discovery: bool,
+        mut fresh_discovery: bool,
     ) -> Result<Arc<ControlConnection>> {
         let mut cached = self.control.lock().await;
         if let Some(control) = cached.as_ref() {
@@ -728,51 +728,42 @@ impl Node {
             .server
             .as_ref()
             .ok_or_else(|| Error::Configuration("a server address is required".into()))?;
-        let mut pin = self.server_pin(embedded)?;
-        let discovery_started = Instant::now();
-        let mut info = if fresh_discovery {
-            discover_with_proxy(address, self.proxy()).await?.0
-        } else {
-            discover_for_control(address, self.proxy()).await?
-        };
-        let status = pin.verify(&mut info)?;
-        tracing::info!(
-            stage = "server_discovery",
-            elapsed_ms = discovery_started.elapsed().as_millis() as u64,
-            "server discovery ready"
-        );
-        let embedded_key = match pin {
-            ServerPin::Manual(key) if self.config.server_key.is_none() => Some(key.to_bytes()),
-            _ => None,
-        };
-        if status.first_use {
-            let notice = ServerTrust {
-                address: address.clone(),
-                fingerprint: status.fingerprint,
-                self_signed_tls: info.self_signed_tls(),
-            };
-            if let Some(callback) = &self.config.on_server_trust {
-                callback(notice);
+        let (control, pin, status, self_signed_tls) = loop {
+            let mut pin = self.server_pin(embedded)?;
+            let discovery_started = Instant::now();
+            let mut info = if fresh_discovery {
+                discover_with_proxy(address, self.proxy()).await?.0
             } else {
-                tracing::warn!(server = %notice.address, fingerprint = %notice.fingerprint, self_signed_tls = notice.self_signed_tls, "First-use server key: verify this fingerprint through a trusted channel; intercepted discovery can substitute it");
+                discover_for_control(address, self.proxy()).await?
+            };
+            let status = match pin.verify(&mut info) {
+                Err(kd_rendezvous::Error::ServerKeyMismatch) if !fresh_discovery => {
+                    fresh_discovery = true;
+                    continue;
+                }
+                result => result?,
+            };
+            tracing::info!(
+                stage = "server_discovery",
+                elapsed_ms = discovery_started.elapsed().as_millis() as u64,
+                "server discovery ready"
+            );
+            let self_signed_tls = info.self_signed_tls();
+            let connection = if let Some(proxy) = self.proxy() {
+                ControlConnection::connect_with_proxy(info, self.identity.clone(), proxy.clone())
+                    .await
+            } else {
+                let mut transports = Transports::websocket_only();
+                if matches!(self.config.server_transport, ServerTransport::Auto) {
+                    transports.quic = self.endpoint.clone();
+                }
+                ControlConnection::connect(info, self.identity.clone(), transports).await
+            };
+            match connection {
+                Err(error) if !fresh_discovery && error.can_retry() => fresh_discovery = true,
+                result => break (Arc::new(result?), pin, status, self_signed_tls),
             }
-            let mut state = self.state.lock().expect("state poisoned");
-            state
-                .settings
-                .server_pins
-                .insert(address.clone(), info.public_key()?.to_bytes());
-            state.save()?;
-        }
-        let control = Arc::new(if let Some(proxy) = self.proxy() {
-            ControlConnection::connect_with_proxy(info, self.identity.clone(), proxy.clone())
-                .await?
-        } else {
-            let mut transports = Transports::websocket_only();
-            if matches!(self.config.server_transport, ServerTransport::Auto) {
-                transports.quic = self.endpoint.clone();
-            }
-            ControlConnection::connect(info, self.identity.clone(), transports).await?
-        });
+        };
         let hosted_session_ids = self.hosted_session_ids.clone();
         control.set_active_session_ids_source(move || {
             hosted_session_ids
@@ -782,11 +773,37 @@ impl Node {
                 .filter_map(|id| id.lock().expect("server session ID poisoned").clone())
                 .collect()
         });
-        // Save deployment trust only after the authenticated connection succeeds.
-        if let Some(key) = embedded_key {
+        // Report and save trust only after the control connection authenticates the server.
+        if status.first_use {
+            let notice = ServerTrust {
+                address: address.clone(),
+                fingerprint: status.fingerprint,
+                self_signed_tls,
+            };
+            if let Some(callback) = &self.config.on_server_trust {
+                callback(notice);
+            } else {
+                tracing::warn!(server = %notice.address, fingerprint = %notice.fingerprint, self_signed_tls = notice.self_signed_tls, "First-use server key: verify this fingerprint through a trusted channel; intercepted discovery can substitute it");
+            }
+        }
+        let key = match pin {
+            ServerPin::Manual(key) if self.config.server_key.is_none() => Some(key),
+            ServerPin::Tofu(key) if status.first_use => key,
+            _ => None,
+        };
+        if let Some(key) = key {
             let mut state = self.state.lock().expect("state poisoned");
-            state.settings.server_pins.insert(address.clone(), key);
-            state.save()?;
+            let previous = state
+                .settings
+                .server_pins
+                .insert(address.clone(), key.to_bytes());
+            if let Err(error) = state.save() {
+                match previous {
+                    Some(key) => state.settings.server_pins.insert(address.clone(), key),
+                    None => state.settings.server_pins.remove(address),
+                };
+                return Err(error);
+            }
         }
         *cached = Some(control.clone());
         Ok(control)

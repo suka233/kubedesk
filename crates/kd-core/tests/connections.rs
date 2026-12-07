@@ -521,6 +521,7 @@ async fn simultaneous_nodes_share_discovery_and_verify_their_own_pins() {
         host_registration.unwrap().device_id,
         controller_registration.unwrap().device_id
     );
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
     let wrong_pin = DeviceIdentity::from_seed([33; 32])
         .public_identity()
         .to_bytes();
@@ -530,7 +531,7 @@ async fn simultaneous_nodes_share_discovery_and_verify_their_own_pins() {
             kd_rendezvous::Error::ServerKeyMismatch
         ))
     ));
-    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    assert_eq!(requests.load(Ordering::Relaxed), 2);
     discovery.abort();
     drop((host, controller));
     server.shutdown().await.unwrap();

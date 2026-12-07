@@ -344,13 +344,13 @@ fn permanent_startup_failure_waits_for_a_manual_retry() {
         let server = kd_server::start(config).await.unwrap();
         let pin = server.public_key().to_bytes();
         let mut document = server.discovery_document();
-        let correct_key = document["server_key"].clone();
+        let correct_document = document.to_string();
         use kd_sdk::unstable_internal::internal::kd_crypto::DeviceIdentity;
         let wrong_key = DeviceIdentity::from_seed([42; 32]).public_identity().to_bytes();
         use base64::Engine;
         document["server_key"] = base64::prelude::BASE64_STANDARD.encode(wrong_key).into();
+        let (discovery_document, advertised_document) = watch::channel(document.to_string());
         let discovery = tokio::spawn(async move {
-            let mut document = document;
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut stream = BufReader::new(stream);
@@ -361,9 +361,8 @@ fn permanent_startup_failure_waits_for_a_manual_retry() {
                         break;
                     }
                 }
-                let body = document.to_string();
+                let body = advertised_document.borrow().clone();
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-                document["server_key"] = correct_key.clone();
             }
         });
         let mut root = Root::default();
@@ -375,6 +374,7 @@ fn permanent_startup_failure_waits_for_a_manual_retry() {
         assert_eq!(info.start_error.as_ref().unwrap().code, "server_key_mismatch");
         assert!(info.retry_at_ms.is_none());
 
+        discovery_document.send_replace(correct_document);
         root.desk.as_ref().unwrap().core_node().network_changed();
         assert!(tokio::time::timeout(Duration::from_millis(1300), root.server_status.as_mut().unwrap().changed()).await.is_err());
         let (reply, received) = oneshot::channel();
