@@ -1,6 +1,12 @@
 //! Authenticated update channels. Only verified metadata can authorize a download.
 
-use std::{collections::BTreeMap, io::Write, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs::OpenOptions,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -8,7 +14,7 @@ use reqwest::{Client, Url};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// Startup is checked immediately; subsequent checks use this interval.
@@ -93,14 +99,15 @@ impl AvailableUpdate {
 
 /// Private temporary installer, automatically removed when dropped.
 pub struct DownloadedUpdate {
-    file: NamedTempFile,
+    directory: TempDir,
+    path: PathBuf,
     update: AvailableUpdate,
 }
 
 impl DownloadedUpdate {
     /// Path to the authenticated installer.
     pub fn path(&self) -> &Path {
-        self.file.path()
+        &self.path
     }
     /// Verified metadata associated with these bytes.
     pub fn update(&self) -> &AvailableUpdate {
@@ -127,11 +134,9 @@ impl DownloadedUpdate {
         check_digest(self.update.artifact(), size, &digest.finalize())
     }
     /// Keeps the verified file alive for the detached installer process.
-    pub fn persist(self) -> Result<std::path::PathBuf> {
-        self.file
-            .keep()
-            .map(|(_, path)| path)
-            .map_err(|error| Error::Io(error.error))
+    pub fn persist(mut self) -> Result<PathBuf> {
+        self.directory.disable_cleanup(true);
+        Ok(self.path)
     }
 }
 
@@ -344,7 +349,7 @@ impl Updater {
         }
     }
 
-    /// Streams an installer to a private file and rejects size/hash mismatches.
+    /// Streams an installer to a private temporary directory and checks size and hash.
     pub async fn download(
         &self,
         update: &AvailableUpdate,
@@ -373,12 +378,25 @@ impl Updater {
         let suffix = if update.platform.starts_with("macos-") {
             ".dmg"
         } else {
-            ".exe"
+            " Setup.exe"
         };
-        let mut file = tempfile::Builder::new()
-            .prefix("update-")
-            .suffix(suffix)
-            .tempfile_in(directory)?;
+        let mut temporary = tempfile::Builder::new();
+        temporary.prefix("update-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temporary.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let directory = temporary.tempdir_in(directory)?;
+        #[cfg(windows)]
+        crate::state::private_directory(directory.path(), false).map_err(std::io::Error::other)?;
+        let path = directory
+            .path()
+            .join(format!("{}{suffix}", crate::build_config().product_name));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
         let mut digest = Sha256::new();
         let mut size = 0u64;
         while let Some(chunk) = response.chunk().await? {
@@ -390,9 +408,10 @@ impl Updater {
             file.write_all(&chunk)?;
         }
         check_digest(artifact, size, &digest.finalize())?;
-        file.as_file().sync_all()?;
+        file.sync_all()?;
         Ok(DownloadedUpdate {
-            file,
+            directory,
+            path,
             update: update.clone(),
         })
     }

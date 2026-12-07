@@ -46,6 +46,7 @@ VIAddVersionKey /LANG=1033 "ProductVersion" "${KD_VERSION}"
 Var ServiceArgs
 Var ServiceData
 !include "upgrade.nsh"
+!include "uninstall-preflight.nsh"
 
 Function .onInit
   Call ParseArguments
@@ -360,6 +361,7 @@ Section "Uninstall"
       !insertmacro Fail "un." "app_exit" "The app did not exit in time."
     ${EndIf}
   ${EndIf}
+  Call un.PreflightRemoval
   SetShellVarContext all
   SetOutPath "$WINDIR"
   IfFileExists "$INSTDIR\kubedesk-agent.exe" 0 cleanup
