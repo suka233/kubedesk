@@ -137,6 +137,7 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
               ],
             ),
           ),
+        if (maintenance.hostServiceSupported) Divider(color: context.kd.outline),
         StreamBuilder<UpdateStatus>(
           stream: maintenance.updates,
           initialData: maintenance.currentUpdate,
@@ -189,6 +190,10 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
             );
           },
         ),
+        if (maintenance.automaticUpdateSettings case final settings?) ...[
+          Divider(color: context.kd.outline),
+          _AutoCheckTile(settings: settings),
+        ],
         if (_busy) const LinearProgressIndicator(),
         if (_error != null)
           Padding(
@@ -196,6 +201,45 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
             child: Text(_error!, style: TextStyle(color: context.kd.danger)),
           ),
       ],
+    );
+  }
+}
+
+/// The switch for the scheduled update checks. It follows the preference, so a
+/// change made elsewhere shows up here too.
+class _AutoCheckTile extends StatelessWidget {
+  const _AutoCheckTile({required this.settings});
+
+  final AutomaticUpdateSettings settings;
+
+  Future<void> _set(BuildContext context, bool enabled) async {
+    final l = context.l10n;
+    try {
+      await settings.setAutoCheckForUpdates(enabled);
+    } on Object {
+      if (context.mounted) {
+        showKdToast(context, l.updateAutoCheckSaveFailed, tone: KdTone.danger);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    return StreamBuilder<bool>(
+      stream: settings.autoCheckForUpdatesChanges,
+      initialData: settings.autoCheckForUpdates,
+      builder: (context, snapshot) => MergeSemantics(
+        child: SettingTile(
+          title: l.updateAutoCheckTitle,
+          hint: l.updateAutoCheckHint,
+          child: Switch(
+            key: const ValueKey('settings-auto-update-check'),
+            value: snapshot.data ?? settings.autoCheckForUpdates,
+            onChanged: (value) => unawaited(_set(context, value)),
+          ),
+        ),
+      ),
     );
   }
 }

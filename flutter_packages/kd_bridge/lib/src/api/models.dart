@@ -1097,6 +1097,7 @@ class AppSettings {
     this.launchAtLogin = false,
     this.toolbarPinned = false,
     this.toolbarPosition = 0.5,
+    this.privacyNoticeDismissed = false,
   });
 
   final String serverAddress;
@@ -1132,6 +1133,10 @@ class AppSettings {
   /// (at the left) to 1 (at the right).
   final double toolbarPosition;
 
+  /// The person closed the first-run privacy notice that builds with a default
+  /// server show on the home page.
+  final bool privacyNoticeDismissed;
+
   AppSettings copyWith({
     String? serverAddress,
     ProxySettings? proxy,
@@ -1150,6 +1155,7 @@ class AppSettings {
     bool? launchAtLogin,
     bool? toolbarPinned,
     double? toolbarPosition,
+    bool? privacyNoticeDismissed,
   }) => AppSettings(
     serverAddress: serverAddress ?? this.serverAddress,
     proxy: proxy ?? this.proxy,
@@ -1168,6 +1174,7 @@ class AppSettings {
     launchAtLogin: launchAtLogin ?? this.launchAtLogin,
     toolbarPinned: toolbarPinned ?? this.toolbarPinned,
     toolbarPosition: toolbarPosition ?? this.toolbarPosition,
+    privacyNoticeDismissed: privacyNoticeDismissed ?? this.privacyNoticeDismissed,
   );
 }
 

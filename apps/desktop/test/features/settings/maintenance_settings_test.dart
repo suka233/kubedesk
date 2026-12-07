@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
@@ -72,6 +73,26 @@ class MaintenanceFake implements DesktopMaintenance {
   @override
   Future<void> openHelperSettings(SystemPermission permission) async {
     openedHelperPermission = permission;
+  }
+}
+
+/// A maintenance object that also keeps the automatic-check preference, and can be told to fail.
+class AutoCheckFake extends MaintenanceFake implements AutomaticUpdateSettings {
+  final changes = StreamController<bool>.broadcast();
+  final calls = <bool>[];
+  bool value = true;
+  Object? failWith;
+  @override
+  bool get autoCheckForUpdates => value;
+  @override
+  Stream<bool> get autoCheckForUpdatesChanges => changes.stream;
+  @override
+  Future<void> setAutoCheckForUpdates(bool enabled) async {
+    calls.add(enabled);
+    if (failWith != null) throw failWith!;
+    if (enabled == value) return;
+    value = enabled;
+    changes.add(enabled);
   }
 }
 
@@ -198,5 +219,154 @@ void main() {
     await step();
     await step();
     expect(maintenance.uninstalls, 1);
+  });
+  group('automatic update checks', () {
+    const switchKey = ValueKey('settings-auto-update-check');
+    bool switchValue(WidgetTester tester) => tester.widget<Switch>(find.byKey(switchKey)).value;
+
+    Future<MockDesktopMaintenance> pumpMock(
+      WidgetTester tester, {
+      bool value = true,
+      Size size = const Size(940, 900),
+      Brightness brightness = Brightness.light,
+      Locale locale = const Locale('en'),
+    }) async {
+      final mock = MockDesktopMaintenance(autoCheckForUpdates: value);
+      addTearDown(mock.dispose);
+      setTestSize(tester, size);
+      await tester.pumpWidget(
+        harness(
+          SingleChildScrollView(child: MaintenanceSettings(maintenance: mock)),
+          brightness: brightness,
+          locale: locale,
+        ),
+      );
+      await tester.pumpAndSettle();
+      return mock;
+    }
+
+    testWidgets('there is no row when the build cannot keep the preference', (tester) async {
+      setTestSize(tester, const Size(940, 900));
+      await tester.pumpWidget(
+        harness(SingleChildScrollView(child: MaintenanceSettings(maintenance: maintenance))),
+      );
+      await tester.pumpAndSettle();
+      expect(maintenance.automaticUpdateSettings, isNull);
+      expect(find.byKey(switchKey), findsNothing);
+      expect(find.text('Check for updates automatically'), findsNothing);
+      // The manual actions are still there.
+      expect(find.text('Download update'), findsOneWidget);
+    });
+
+    testWidgets('the row explains what is downloaded and shows the saved value', (tester) async {
+      await pumpMock(tester);
+      expect(find.text('Check for updates automatically'), findsOneWidget);
+      expect(
+        find.text(
+          'At startup and every 6 hours, downloads a small signed update manifest from the '
+          'project website. You can still check manually when it’s off.',
+        ),
+        findsOneWidget,
+      );
+      expect(switchValue(tester), isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      await pumpMock(tester, value: false);
+      expect(switchValue(tester), isFalse);
+    });
+
+    testWidgets('it is in Chinese with the Chinese language', (tester) async {
+      await pumpMock(tester, locale: const Locale('zh'));
+      expect(find.text('自动检查更新'), findsOneWidget);
+      expect(find.text('启动时和每 6 小时从官网下载一个签名的更新清单。关掉后仍可手动检查。'), findsOneWidget);
+    });
+
+    testWidgets('the status line no longer promises a schedule the switch may have turned off', (
+      tester,
+    ) async {
+      final mock = await pumpMock(tester);
+      mock.start();
+      // Stream events arrive between frames.
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('You are up to date.'), findsOneWidget);
+      await mock.setAutoCheckForUpdates(false);
+      await tester.pump();
+      expect(find.textContaining('Checks run at startup'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('turning the switch calls the setter with the new value', (tester) async {
+      final fake = AutoCheckFake();
+      addTearDown(fake.changes.close);
+      setTestSize(tester, const Size(940, 900));
+      await tester.pumpWidget(
+        harness(SingleChildScrollView(child: MaintenanceSettings(maintenance: fake))),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(switchKey));
+      await tester.pumpAndSettle();
+      expect(fake.calls, [false]);
+      expect(switchValue(tester), isFalse);
+      await tester.tap(find.byKey(switchKey));
+      await tester.pumpAndSettle();
+      expect(fake.calls, [false, true]);
+      expect(switchValue(tester), isTrue);
+    });
+
+    testWidgets('a change made elsewhere shows in the switch', (tester) async {
+      final mock = await pumpMock(tester);
+      expect(switchValue(tester), isTrue);
+      await mock.setAutoCheckForUpdates(false);
+      await tester.pump();
+      expect(switchValue(tester), isFalse);
+      await mock.setAutoCheckForUpdates(true);
+      await tester.pump();
+      expect(switchValue(tester), isTrue);
+    });
+
+    testWidgets('the switch works from the keyboard', (tester) async {
+      final mock = await pumpMock(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(mock.autoCheckForUpdates, isFalse);
+      expect(switchValue(tester), isFalse);
+    });
+
+    testWidgets('a save that fails is said so, without hiding the other actions', (tester) async {
+      final fake = AutoCheckFake()..failWith = StateError('disk full');
+      addTearDown(fake.changes.close);
+      setTestSize(tester, const Size(940, 900));
+      await tester.pumpWidget(
+        harness(SingleChildScrollView(child: MaintenanceSettings(maintenance: fake))),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(switchKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.text('Could not save this setting. It may revert the next time the app starts.'),
+        findsOneWidget,
+      );
+      expect(find.text('Download update'), findsOneWidget);
+      await tester.pumpAndSettle(const Duration(seconds: 4));
+    });
+
+    testWidgets('reads well on a narrow dark layout', (tester) async {
+      await pumpMock(
+        tester,
+        size: const Size(375, 900),
+        brightness: Brightness.dark,
+        locale: const Locale('zh'),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(switchKey), findsOneWidget);
+      expect(
+        tester.getRect(find.byKey(switchKey)).right,
+        lessThanOrEqualTo(375),
+      );
+    });
   });
 }

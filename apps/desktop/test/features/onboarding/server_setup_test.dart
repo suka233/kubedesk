@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/onboarding/server_setup.dart';
+import 'package:kubedesk_desktop/util/open_link.dart';
 
 import '_harness.dart';
 
@@ -50,7 +52,100 @@ Future<void> _check(WidgetTester tester, String address) async {
   await tester.pumpAndSettle();
 }
 
+/// Replaces the browser with a list of the addresses it was asked to open.
+List<Uri> _captureLinks({bool opens = true}) {
+  final opened = <Uri>[];
+  final old = linkOpener;
+  linkOpener = (url) async {
+    opened.add(url);
+    return opens;
+  };
+  addTearDown(() => linkOpener = old);
+  return opened;
+}
+
 void main() {
+  group('privacy line', () {
+    testWidgets('says what the default server sees and that update checks can be turned off', (
+      tester,
+    ) async {
+      final env = await TestEnv.create();
+      await _pumpPanel(tester, env);
+      expect(
+        find.textContaining(
+          'With the default server, the metadata a connection needs (device ID, IP address and '
+          'so on) passes through the public server run by the project.',
+          findRichText: true,
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'Automatic update checks can be turned off in Settings.',
+          findRichText: true,
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Privacy notice', findRichText: true), findsOneWidget);
+    });
+
+    testWidgets('the link opens the privacy page in the language of the app', (tester) async {
+      final opened = _captureLinks();
+      final env = await TestEnv.create();
+      await _pumpPanel(tester, env);
+      await tester.tap(find.byKey(const ValueKey('privacy-link')));
+      await tester.pump();
+      expect(opened, [Uri.parse('https://desk.usekube.com/en/privacy/')]);
+
+      await _pumpPanel(tester, env, locale: const Locale('zh'));
+      expect(find.text('隐私说明', findRichText: true), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('privacy-link')));
+      await tester.pump();
+      expect(opened.last, Uri.parse('https://desk.usekube.com/privacy/'));
+    });
+
+    testWidgets('the link can be reached and used from the keyboard', (tester) async {
+      final opened = _captureLinks();
+      final env = await TestEnv.create();
+      await _pumpPanel(tester, env);
+      // The address field has the focus; the link is the next stop.
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(opened, [Uri.parse('https://desk.usekube.com/en/privacy/')]);
+    });
+
+    testWidgets('a browser that cannot be started leaves the address to type', (tester) async {
+      _captureLinks(opens: false);
+      final env = await TestEnv.create();
+      await _pumpPanel(tester, env);
+      await tester.tap(find.byKey(const ValueKey('privacy-link')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.text(
+          'Could not open the browser. The privacy notice is at '
+          'https://desk.usekube.com/en/privacy/',
+        ),
+        findsOneWidget,
+      );
+      await tester.pumpAndSettle(const Duration(seconds: 4));
+    });
+
+    testWidgets('reads well on a narrow dark layout in Chinese', (tester) async {
+      final env = await TestEnv.create();
+      await _pumpPanel(tester, env, brightness: Brightness.dark, locale: const Locale('zh'));
+      setTestSize(tester, const Size(320, 700));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.textContaining('自动检查更新可以在设置中关闭。', findRichText: true),
+        findsOneWidget,
+      );
+    });
+  });
+
   testWidgets('the check button is disabled until an address is typed', (tester) async {
     final env = await TestEnv.create();
     await _pumpPanel(tester, env);

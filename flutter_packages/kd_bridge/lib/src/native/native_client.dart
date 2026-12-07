@@ -35,6 +35,7 @@ class NativeKubeDeskClient
     implements
         KubeDeskClient,
         DesktopMaintenanceClient,
+        DefaultServerClient,
         PhoneHostClient,
         ClientAssistance,
         HostAgentAccess,
@@ -475,6 +476,7 @@ class NativeKubeDeskClient
     if (Platform.isMacOS || Platform.isWindows) {
       _maintenance = NativeDesktopMaintenance(
         dataDir: dataDir,
+        store: _store,
         activeSessions: () => _sessions.length + _activeHosts.length + _stages.length,
         server: () {
           final address = _store.settings.serverAddress.isEmpty
@@ -1430,6 +1432,14 @@ class NativeKubeDeskClient
       host: uri.host,
       port: uri.hasPort ? uri.port : null,
     );
+  }
+
+  @override
+  bool get usesDefaultServer {
+    final embedded = rust.defaultServer();
+    final current = _store.settings.serverAddress;
+    // The saved address was parsed when the client started or the setting was saved.
+    return embedded.isNotEmpty && current.isNotEmpty && _normalize(current) == _normalize(embedded);
   }
 
   @override

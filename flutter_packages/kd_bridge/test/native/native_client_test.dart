@@ -989,6 +989,45 @@ void main() {
     },
   );
 
+  group('default server', () {
+    test('a first launch uses it', () async {
+      await client.start(dataDir: directory.path);
+      expect(client.usesDefaultServer, isTrue);
+      expect(client.usingDefaultServer, isTrue);
+    });
+
+    test('a saved address that only differs in spelling still counts', () async {
+      final store = NativeStore(directory);
+      store.settings = const AppSettings(serverAddress: 'https://EXAMPLE.com/');
+      await store.save();
+      await client.start(dataDir: directory.path);
+      expect(client.usesDefaultServer, isTrue);
+    });
+
+    test('an own server does not', () async {
+      final store = NativeStore(directory);
+      store.settings = const AppSettings(serverAddress: 'https://example.com:8443');
+      store.pins['https://example.com:8443'] = base64Encode(List.filled(32, 2));
+      await store.save();
+      await client.start(dataDir: directory.path);
+      expect(client.usesDefaultServer, isFalse);
+      expect(client.usingDefaultServer, isFalse);
+    });
+
+    test('a build without one never does', () async {
+      api.embeddedServer = '';
+      api.embeddedKey = '';
+      await client.start(dataDir: directory.path);
+      expect(client.usesDefaultServer, isFalse);
+
+      final store = NativeStore(directory);
+      store.settings = const AppSettings(serverAddress: 'https://example.com');
+      await store.save();
+      await client.loadSettings();
+      expect(client.usesDefaultServer, isFalse);
+    });
+  });
+
   test(
     'a custom server without a saved pin still requires verification',
     () async {

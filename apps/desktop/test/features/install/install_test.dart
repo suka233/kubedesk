@@ -8,6 +8,7 @@ import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/home/device_card.dart';
 import 'package:kubedesk_desktop/features/settings/settings_page.dart';
 import 'package:kubedesk_desktop/shell/settings_controller.dart';
+import 'package:kubedesk_desktop/util/open_link.dart';
 
 import '../onboarding/_harness.dart';
 
@@ -385,6 +386,38 @@ void main() {
         find.text('Installing adds the firewall rule, so Windows stops asking about the firewall.'),
         findsOneWidget,
       );
+    });
+
+    testWidgets('ends with the privacy line, whose link opens the privacy notice', (tester) async {
+      final opened = <Uri>[];
+      final old = linkOpener;
+      linkOpener = (url) async {
+        opened.add(url);
+        return true;
+      };
+      addTearDown(() => linkOpener = old);
+      await _env(tester);
+      await _pumpCard(tester);
+      await _openInstallFromHome(tester);
+
+      final note = _key('install-note-privacy');
+      expect(note, findsOneWidget);
+      expect(
+        find.descendant(
+          of: note,
+          matching: find.textContaining(
+            'keeps using the server you chose now. Automatic update checks can be turned off in '
+            'Settings.',
+            findRichText: true,
+          ),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.descendant(of: note, matching: _key('privacy-link')));
+      await tester.pump();
+      expect(opened, [Uri.parse('https://desk.usekube.com/en/privacy/')]);
+      // The dialog stays where it was.
+      expect(_key('install-dialog'), findsOneWidget);
     });
 
     testWidgets('without the service, the benefits that need it are marked', (tester) async {

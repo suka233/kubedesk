@@ -404,4 +404,40 @@ void main() {
       await win.dispose();
     });
   });
+
+  group('default server', () {
+    Future<MockKubeDeskClient> started(String defaultServer, String serverAddress) async {
+      final c = MockKubeDeskClient(
+        options: MockOptions.test(
+          defaultServer: defaultServer,
+          initialSettings: AppSettings(serverAddress: serverAddress),
+        ),
+      );
+      addTearDown(c.dispose);
+      await c.start(dataDir: 'mock');
+      return c;
+    }
+
+    test('is reported while the saved server is the built-in one', () async {
+      final c = await started('https://example.com', 'https://EXAMPLE.com/');
+      expect(c.usesDefaultServer, isTrue);
+      expect(c.usingDefaultServer, isTrue);
+    });
+
+    test('is not reported for an own server, or a build without one', () async {
+      expect(
+        (await started('https://example.com', 'https://example.org')).usesDefaultServer,
+        isFalse,
+      );
+      expect((await started('', 'https://example.com')).usesDefaultServer, isFalse);
+      expect((await started('https://example.com', '')).usesDefaultServer, isFalse);
+    });
+
+    test('follows a change of the server', () async {
+      final c = await started('https://example.com', 'https://example.com');
+      expect(c.usingDefaultServer, isTrue);
+      await c.saveSettings((await c.loadSettings()).copyWith(serverAddress: 'https://example.org'));
+      expect(c.usingDefaultServer, isFalse);
+    });
+  });
 }

@@ -2415,6 +2415,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String get serverSetupBack => '换一个地址';
 
   @override
+  String get serverSetupPrivacy => '使用默认服务器时，连接所需的元数据（设备 ID、IP 地址等）会经过项目运营的公共服务器，你也可以填写自己的服务器。';
+
+  @override
+  String privacyNoticeAt(String url) {
+    return '隐私说明：$url';
+  }
+
+  @override
+  String get privacyPageUrl => 'https://desk.usekube.com/privacy/';
+
+  @override
   String get powerCountChanged => '连接的人数有变化，请再确认一次';
 
   @override

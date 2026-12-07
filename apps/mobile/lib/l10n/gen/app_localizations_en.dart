@@ -2548,6 +2548,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get serverSetupBack => 'Use another address';
 
   @override
+  String get serverSetupPrivacy =>
+      'With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. You can enter your own server instead.';
+
+  @override
+  String privacyNoticeAt(String url) {
+    return 'Privacy notice: $url';
+  }
+
+  @override
+  String get privacyPageUrl => 'https://desk.usekube.com/en/privacy/';
+
+  @override
   String get powerCountChanged => 'The number of people connected changed. Please confirm again';
 
   @override

@@ -1758,6 +1758,23 @@
   },
   "onboardingLater": "Set up later",
   "serverSetupBack": "Use another address",
+  "serverSetupPrivacy": "With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. You can enter your own server instead.",
+  "@serverSetupPrivacy": {
+    "description": "Privacy line under the server address field."
+  },
+  "privacyNoticeAt": "Privacy notice: {url}",
+  "@privacyNoticeAt": {
+    "description": "Where to read the privacy notice; the address is shown as text that can be copied.",
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "privacyPageUrl": "https://desk.usekube.com/en/privacy/",
+  "@privacyPageUrl": {
+    "description": "Address of the privacy page in the language of the app."
+  },
   "powerCountChanged": "The number of people connected changed. Please confirm again",
   "scanTitleAny": "Scan QR code",
   "@scanTitleAny": {

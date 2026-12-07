@@ -11,6 +11,20 @@ abstract interface class PhoneHostClient {
   Future<void> setScreenSharing(bool enabled);
 }
 
+/// Optional: clients that know whether the build ships a default server.
+abstract interface class DefaultServerClient {
+  /// True when this build ships a default server and the configured server is that one.
+  bool get usesDefaultServer;
+}
+
+extension KubeDeskDefaultServer on KubeDeskClient {
+  /// False for clients that do not know a default server.
+  bool get usingDefaultServer {
+    final client = this;
+    return client is DefaultServerClient && (client as DefaultServerClient).usesDefaultServer;
+  }
+}
+
 /// The single entry point from the user interface into the core.
 ///
 /// [instance] is injected at start-up with either the mock or the native

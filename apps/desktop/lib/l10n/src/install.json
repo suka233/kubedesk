@@ -83,6 +83,11 @@
     "en": "Installing adds the firewall rule, so Windows stops asking about the firewall.",
     "zh": "安装后会自动添加防火墙规则，不再弹防火墙提示。"
   },
+  "installNotePrivacy": {
+    "en": "After installing, the app keeps using the server you chose now. Automatic update checks can be turned off in Settings.",
+    "zh": "安装后会继续使用你现在选的服务器，自动检查更新可以在设置中关闭。",
+    "desc": "Privacy line at the end of the install options, before the link to the privacy page."
+  },
   "installButton": {
     "en": "Install",
     "zh": "安装"

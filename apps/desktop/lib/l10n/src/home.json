@@ -91,5 +91,18 @@
     "zh": "{count} 天前",
     "placeholders": {"count": "int"}
   },
-  "homeSettingsTooltip": {"en": "Settings", "zh": "设置"}
+  "homeSettingsTooltip": {"en": "Settings", "zh": "设置"},
+  "privacyNoticeTitle": {
+    "en": "Default server and privacy",
+    "zh": "默认服务器与隐私",
+    "desc": "Title of the one-time notice on the home page of builds that ship a default server."
+  },
+  "privacyNoticeBody": {
+    "en": "With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. In Settings you can switch to your own server and turn off automatic update checks.",
+    "zh": "使用默认服务器时，连接所需的元数据（设备 ID、IP 地址等）会经过项目运营的公共服务器。你可以在设置中换成自己的服务器，也可以关闭自动检查更新。"
+  },
+  "privacyNoticeDismiss": {
+    "en": "Got it",
+    "zh": "知道了"
+  }
 }

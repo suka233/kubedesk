@@ -47,6 +47,23 @@ void main() {
     expect(find.text('Permissions'), findsNothing);
   });
 
+  testWidgets('the first step says what the default server sees, and links to the notice', (
+    tester,
+  ) async {
+    await TestEnv.create(platform: DevicePlatform.windows);
+    await _pumpWizard(tester);
+    final note = find.byKey(const ValueKey('server-privacy-note'));
+    expect(note, findsOneWidget);
+    expect(find.byKey(const ValueKey('privacy-link')), findsOneWidget);
+    expect(find.text('Privacy notice', findRichText: true), findsOneWidget);
+    // It belongs to the address step only.
+    await tester.enterText(find.byType(TextField), 'example.com');
+    await tester.pump();
+    await tester.tap(find.text('Check server'));
+    await tester.pumpAndSettle();
+    expect(note, findsNothing);
+  });
+
   testWidgets('on a system without manual permissions finishing happens right after trust', (
     tester,
   ) async {
