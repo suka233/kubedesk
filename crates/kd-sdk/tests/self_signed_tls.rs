@@ -14,7 +14,7 @@ use kd_sdk::{
     Approval, ConnectOptions, ConnectionPath, Error, HostEvent, HostOptions, KubeDesk, ProxyConfig,
     SessionPath, account::AccountClient,
 };
-use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair, PublicKeyData};
+use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, PublicKeyData};
 use ring::{digest, signature::Ed25519KeyPair};
 use serde_json::{Value, json};
 use tokio::{
@@ -32,11 +32,12 @@ fn local_listener() -> TcpListener {
 }
 
 fn certificate(identity: &Ed25519KeyPair) -> (Arc<rustls::ServerConfig>, Value) {
-    // The certificate deliberately has a DNS name, while all clients use an IP.
-    let mut params = CertificateParams::new(vec!["example.com".into()]).unwrap();
+    // Exercise identity binding with a lifetime beyond Apple's server certificate limit.
+    let mut params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
     let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::days(1);
-    params.not_after = now + time::Duration::days(1);
+    params.not_after = now + time::Duration::days(900);
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let key = KeyPair::generate().unwrap();
     let cert = params.self_signed(&key).unwrap();

@@ -1,4 +1,5 @@
 use std::{
+    io,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -6,7 +7,8 @@ use std::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use kd_crypto::PublicIdentity;
 use kd_transport::{
-    proxy::{PeerSpki, ProxyConfig},
+    Error as TransportError,
+    proxy::{Error as ProxyError, PeerSpki, ProxyConfig},
     tls,
 };
 use rustls::{
@@ -270,11 +272,18 @@ async fn fetch_discovery(
                 info.discovery_urls = urls.to_vec();
                 return Ok((info, url.clone()));
             }
-            Err(error) if !error.can_retry() => return Err(error),
-            Err(error) => last_error = error,
+            Err(error) => {
+                let retry = error.can_retry();
+                if tls::certificate_error(&last_error).is_none() {
+                    last_error = error;
+                }
+                if !retry {
+                    break;
+                }
+            }
         }
     }
-    Err(last_error)
+    Err(original_discovery_error(last_error))
 }
 
 fn discovery_client(tls: rustls::ClientConfig) -> Result<reqwest::Client> {
@@ -296,18 +305,25 @@ async fn fetch_with_certificate_fallback(
         Ok((info, _)) => return Ok(info),
         Err(error) => error,
     };
-    let Some(certificate) = tls::certificate_error(&error) else {
-        return Err(error);
-    };
     if url.scheme() == "https"
-        && tls::is_untrusted_certificate(certificate)
+        && tls::certificate_error(&error).is_some()
         && let Some(info) = fetch_bound_discovery(url.clone(), proxy).await
     {
         return Ok(info);
     }
+    Err(error)
+}
+
+fn original_discovery_error(error: Error) -> Error {
+    let Some(certificate) = tls::certificate_error(&error).cloned() else {
+        return error;
+    };
     match error {
-        Error::Http(_) => Err(Error::Certificate(certificate.clone())),
-        error => Err(error),
+        Error::Transport(TransportError::Proxy(ProxyError::TlsHandshake(error))) => {
+            let error = ProxyError::TlsHandshake(io::Error::new(error.kind(), certificate));
+            TransportError::from(error).into()
+        }
+        _ => Error::Certificate(certificate),
     }
 }
 

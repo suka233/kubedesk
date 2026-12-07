@@ -3,7 +3,7 @@
 use std::{error::Error as StdError, io, sync::Arc};
 
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme,
+    CertificateError, ClientConfig, DigitallySignedStruct, OtherError, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
@@ -17,8 +17,7 @@ pub fn client_config(bound_spki: Option<[u8; 32]>) -> crate::Result<ClientConfig
     build_config(bound_spki.map_or(Verification::Platform, Verification::Bound))
 }
 
-/// Uses system trust for the first discovery attempt. Report an invalid leaf
-/// lifetime even if the platform reports an untrusted issuer or name first.
+/// Uses system trust for discovery and marks errors from certificate verification.
 pub fn discovery_config() -> crate::Result<ClientConfig> {
     build_config(Verification::Discovery)
 }
@@ -55,13 +54,15 @@ pub fn spki_sha256(certificate: &[u8]) -> Option<[u8; 32]> {
     Some(Sha256::digest(leaf.public_key().raw).into())
 }
 
-/// Finds the original rustls certificate verification error in a request failure.
+/// Finds the original certificate verification error from [`discovery_config`].
 pub fn certificate_error<'a>(mut error: &'a (dyn StdError + 'static)) -> Option<&'a rustls::Error> {
     loop {
-        if let Some(error @ rustls::Error::InvalidCertificate(_)) =
+        if let Some(rustls::Error::InvalidCertificate(CertificateError::Other(other))) =
             error.downcast_ref::<rustls::Error>()
+            && let Some(DiscoveryCertificateError(original)) =
+                other.0.downcast_ref::<DiscoveryCertificateError>()
         {
-            return Some(error);
+            return Some(original);
         }
         error = error
             .downcast_ref::<io::Error>()
@@ -71,28 +72,9 @@ pub fn certificate_error<'a>(mut error: &'a (dyn StdError + 'static)) -> Option<
     }
 }
 
-/// Classifies trust errors that can be retried with an identity binding.
-pub fn is_untrusted_certificate(error: &rustls::Error) -> bool {
-    use rustls::Error::InvalidCertificate;
-
-    match error {
-        InvalidCertificate(
-            CertificateError::UnknownIssuer
-            | CertificateError::NotValidForName
-            | CertificateError::NotValidForNameContext { .. },
-        ) => true,
-        // The platform verifier appends the OS code when it has no rustls mapping.
-        #[cfg(target_vendor = "apple")]
-        InvalidCertificate(CertificateError::Other(error)) => {
-            error.0.to_string().ends_with(": -67843") // errSecNotTrusted
-        }
-        #[cfg(windows)]
-        InvalidCertificate(CertificateError::Other(error)) => {
-            error.0.to_string().ends_with(" (os error -2146762486)") // CERT_E_CHAINING
-        }
-        _ => false,
-    }
-}
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct DiscoveryCertificateError(rustls::Error);
 
 #[derive(Debug)]
 struct ServerVerifier {
@@ -111,19 +93,19 @@ impl ServerCertVerifier for ServerVerifier {
     ) -> Result<ServerCertVerified, rustls::Error> {
         self.platform
             .verify_server_cert(certificate, intermediates, name, ocsp, now)
-            .or_else(|error| {
-                match self.verification {
-                    Verification::Bound(spki)
-                        if spki_sha256(certificate.as_ref()) == Some(spki) =>
-                    {
-                        return Ok(ServerCertVerified::assertion());
-                    }
-                    Verification::Discovery if is_untrusted_certificate(&error) => {
-                        verify_leaf_lifetime(certificate.as_ref(), now)?;
-                    }
-                    _ => {}
+            .or_else(|error| match self.verification {
+                Verification::Bound(spki) if spki_sha256(certificate.as_ref()) == Some(spki) => {
+                    Ok(ServerCertVerified::assertion())
                 }
-                Err(error)
+                Verification::Discovery
+                    if !matches!(error, rustls::Error::FailedToGetCurrentTime) =>
+                {
+                    // Only this hook verifies the certificate itself. Rustls may also use
+                    // InvalidCertificate for failures while verifying the handshake signature.
+                    let original = DiscoveryCertificateError(error);
+                    Err(CertificateError::Other(OtherError(Arc::new(original))).into())
+                }
+                _ => Err(error),
             })
     }
 
@@ -152,22 +134,33 @@ impl ServerCertVerifier for ServerVerifier {
     }
 }
 
-fn verify_leaf_lifetime(certificate: &[u8], now: UnixTime) -> Result<(), rustls::Error> {
-    let leaf = parse_leaf(certificate)?;
-    let now = i64::try_from(now.as_secs()).map_err(|_| rustls::Error::FailedToGetCurrentTime)?;
-    let validity = leaf.validity();
-    if now < validity.not_before.timestamp() {
-        Err(CertificateError::NotValidYet.into())
-    } else if now > validity.not_after.timestamp() {
-        Err(CertificateError::Expired.into())
-    } else {
-        Ok(())
-    }
-}
-
 fn parse_leaf(certificate: &[u8]) -> Result<X509Certificate<'_>, CertificateError> {
     match x509_parser::parse_x509_certificate(certificate) {
         Ok(([], leaf)) => Ok(leaf),
         _ => Err(CertificateError::BadEncoding),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_the_original_platform_certificate_error() {
+        let original = rustls::Error::Other(OtherError(Arc::new(io::Error::other(
+            "platform certificate validation failed",
+        ))));
+        let marked = rustls::Error::InvalidCertificate(CertificateError::Other(OtherError(
+            Arc::new(DiscoveryCertificateError(original.clone())),
+        )));
+        let request = io::Error::new(io::ErrorKind::InvalidData, marked);
+        assert_eq!(
+            certificate_error(&request).unwrap().to_string(),
+            original.to_string()
+        );
+        assert!(certificate_error(&original).is_none());
+        // The handshake-signature verifier can produce this error outside the certificate hook.
+        let handshake = rustls::Error::InvalidCertificate(CertificateError::BadSignature);
+        assert!(certificate_error(&handshake).is_none());
     }
 }

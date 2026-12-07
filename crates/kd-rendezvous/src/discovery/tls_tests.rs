@@ -5,7 +5,7 @@ use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     task::JoinHandle,
 };
@@ -163,7 +163,7 @@ async fn self_signed_discovery_requires_a_binding_for_the_presented_leaf_and_ide
 }
 
 #[tokio::test]
-async fn expired_certificate_does_not_trigger_a_discovery_retry() {
+async fn expired_certificate_can_use_a_valid_binding() {
     let now = time::OffsetDateTime::now_utc();
     let key = KeyPair::generate().unwrap();
     let mut params = leaf_params("127.0.0.1");
@@ -174,14 +174,51 @@ async fn expired_certificate_does_not_trigger_a_discovery_retry() {
     let mut document = document(&identity);
     document["tls_binding"] = binding(spki_digest(&key).as_ref(), &identity);
     let server = HttpsServer::start(&cert, &key, &document).await;
-    let result = discover(&server.address).await;
-    assert!(matches!(result, Err(Error::Certificate(_))), "{result:?}");
-    assert_eq!(server.handshakes.load(Ordering::Relaxed), 1);
+    assert!(discover(&server.address).await.unwrap().self_signed_tls());
+    assert_eq!(server.handshakes.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn original_certificate_error_survives_a_failed_http_fallback() {
+    let key = KeyPair::generate().unwrap();
+    let cert = leaf_params("127.0.0.1").self_signed(&key).unwrap();
+    let identity = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
+    let server = HttpsServer::start(&cert, &key, &document(&identity)).await;
+    let original = discover(&server.address).await.unwrap_err();
+    let bare_address = server.address.strip_prefix("https://").unwrap();
+    let error = discover(bare_address).await.unwrap_err();
+    assert!(matches!(error, Error::Certificate(_)));
+    assert_eq!(error.to_string(), original.to_string());
+    assert_eq!(server.handshakes.load(Ordering::Relaxed), 5);
+}
+
+#[tokio::test]
+async fn tls_protocol_failure_does_not_trigger_a_discovery_retry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("https://{}", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = connections.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            count.fetch_add(1, Ordering::Relaxed);
+            stream.read_u8().await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                .await
+                .unwrap();
+            stream.shutdown().await.unwrap();
+        }
+    });
+    let result = discover(&address).await;
+    task.abort();
+    assert!(matches!(result, Err(Error::Http(_))), "{result:?}");
+    assert_eq!(connections.load(Ordering::Relaxed), 1);
 }
 
 #[cfg(not(target_os = "android"))]
 #[tokio::test]
-async fn system_trust_ignores_bindings_and_a_name_mismatch_can_use_a_binding() {
+async fn system_trust_ignores_bindings() {
     let mut ca = CertificateParams::default();
     ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     ca.distinguished_name
@@ -203,23 +240,14 @@ async fn system_trust_ignores_bindings_and_a_name_mismatch_can_use_a_binding() {
     let identity = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
     let key = KeyPair::generate().unwrap();
 
-    for (name, bound) in [("127.0.0.1", false), ("example.com", true)] {
-        let cert = leaf_params(name).signed_by(&key, &ca).unwrap();
-        let mut document = document(&identity);
-        document["tls_binding"] = if bound {
-            binding(spki_digest(&key).as_ref(), &identity)
-        } else {
-            json!(true)
-        };
-        let server = HttpsServer::start(&cert, &key, &document).await;
-        let url = discovery_urls(&server.address).unwrap().remove(0);
-        let info = fetch_with_certificate_fallback(&client, &config, &url, None)
-            .await
-            .unwrap();
-        assert_eq!(info.self_signed_tls(), bound);
-        assert_eq!(
-            server.handshakes.load(Ordering::Relaxed),
-            if bound { 2 } else { 1 }
-        );
-    }
+    let cert = leaf_params("127.0.0.1").signed_by(&key, &ca).unwrap();
+    let mut document = document(&identity);
+    document["tls_binding"] = json!(true);
+    let server = HttpsServer::start(&cert, &key, &document).await;
+    let url = discovery_urls(&server.address).unwrap().remove(0);
+    let info = fetch_with_certificate_fallback(&client, &config, &url, None)
+        .await
+        .unwrap();
+    assert!(!info.self_signed_tls());
+    assert_eq!(server.handshakes.load(Ordering::Relaxed), 1);
 }

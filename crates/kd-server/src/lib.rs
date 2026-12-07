@@ -79,6 +79,7 @@ struct State {
     online: Mutex<HashMap<String, OnlineDevice>>,
     relays: Mutex<relay::Relays>,
     discovery: Discovery,
+    self_signed_tls: Option<Arc<tls::self_signed::SelfSigned>>,
     http_addr: SocketAddr,
     quic_addr: SocketAddr,
     shutdown: watch::Sender<bool>,
@@ -143,9 +144,11 @@ impl RunningServer {
         self.state.identity.public_identity()
     }
 
-    /// Returns the startup discovery document.
+    /// Returns the discovery document with startup addresses and the current TLS binding.
     pub fn discovery_document(&self) -> serde_json::Value {
-        serde_json::to_value(&self.state.discovery).expect("serializable discovery fields")
+        let mut document = self.state.discovery.clone();
+        document.tls_binding = self.state.tls_binding();
+        serde_json::to_value(document).expect("serializable discovery fields")
     }
 
     /// Closes accepted links, stops listeners, and closes SQLite.
@@ -198,6 +201,10 @@ pub(crate) fn create_data_dir(data_dir: &Path) -> Result<()> {
 }
 
 impl State {
+    fn tls_binding(&self) -> Option<tls::TlsBinding> {
+        self.self_signed_tls.as_ref().map(|tls| tls.binding())
+    }
+
     async fn current_discovery(&self) -> Result<Discovery> {
         let url = self.server_settings.read().await.public_url.clone();
         let mut document = discovery(
@@ -206,7 +213,7 @@ impl State {
             self.quic_addr,
             self.identity.public_identity(),
         )?;
-        document.tls_binding = self.discovery.tls_binding.clone();
+        document.tls_binding = self.tls_binding();
         if let Some(address) = &self.config.public_quic_address {
             document.quic.clone_from(address);
             document.relay.quic.clone_from(address);
@@ -223,7 +230,7 @@ pub async fn start(config: Config) -> Result<RunningServer> {
     if created {
         tracing::info!(fingerprint = %identity.public_identity().fingerprint(), "created server identity");
     }
-    let (http_tls, tls_binding) = tls::prepare(&config, &identity)?;
+    let (http_tls, self_signed_tls) = tls::prepare(&config, &identity)?;
     // QUIC defaults to the HTTP port number. With an ephemeral HTTP port the UDP
     // port of the same number can already be taken, so pick another pair.
     let ephemeral = config.http_listen.port() == 0 && config.quic_listen.is_none();
@@ -252,7 +259,6 @@ pub async fn start(config: Config) -> Result<RunningServer> {
         quic_addr,
         identity.public_identity(),
     )?;
-    discovery.tls_binding = tls_binding;
     if let Some(address) = &config.public_quic_address {
         discovery.quic.clone_from(address);
         discovery.relay.quic.clone_from(address);
@@ -276,6 +282,7 @@ pub async fn start(config: Config) -> Result<RunningServer> {
         online: Mutex::new(HashMap::new()),
         relays: Mutex::new(relay::Relays::default()),
         discovery,
+        self_signed_tls,
         http_addr,
         quic_addr,
         shutdown,
@@ -295,13 +302,13 @@ pub async fn start(config: Config) -> Result<RunningServer> {
                 .handle(http_handle.clone())
                 .serve(router),
         ),
-        tls::HttpTls::Static(config) => {
+        tls::HttpTls::Rustls(config) => {
             let tls = axum_server::tls_rustls::RustlsConfig::from_config(config);
-            Box::pin(
-                axum_server::from_tcp_rustls(listener, tls)?
-                    .handle(http_handle.clone())
-                    .serve(router),
-            )
+            let server = axum_server::from_tcp_rustls(listener, tls)?;
+            if let Some(certificate) = &state.self_signed_tls {
+                tasks.push(tokio::spawn(certificate.clone().renew(state.clone())));
+            }
+            Box::pin(server.handle(http_handle.clone()).serve(router))
         }
         tls::HttpTls::Acme(acme) => {
             let acceptor = tls::acme::AcmeAcceptor::new(&acme);
