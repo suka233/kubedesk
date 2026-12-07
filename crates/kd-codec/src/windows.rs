@@ -17,7 +17,7 @@ use windows::{
             Variant::VARIANT,
         },
     },
-    core::{GUID, IUnknown, Interface, Ref, implement},
+    core::{GUID, HRESULT, IUnknown, Interface, Ref, implement},
 };
 
 use crate::{
@@ -458,6 +458,23 @@ struct Transform {
     parameters: Vec<Vec<u8>>,
 }
 
+enum TransformOutput {
+    Produced(Option<IMFSample>),
+    NeedInput,
+}
+
+#[derive(Default)]
+struct OutputDiagnostics {
+    first: Option<OutputStatus>,
+    renegotiated: bool,
+}
+
+struct OutputStatus {
+    hresult: HRESULT,
+    status: u32,
+    buffer_status: u32,
+}
+
 struct MtaResult(IMFAsyncResult);
 
 // SAFETY: MF invokes this callback on a multithreaded work queue. Its result
@@ -750,7 +767,10 @@ impl Transform {
         Ok(())
     }
 
-    fn output_sample(&mut self) -> Result<Option<IMFSample>> {
+    fn process_output(
+        &mut self,
+        mut diagnostics: Option<&mut OutputDiagnostics>,
+    ) -> Result<TransformOutput> {
         self.wait(false)?;
         loop {
             // SAFETY: the transform returns its required output buffer layout.
@@ -783,11 +803,18 @@ impl Transform {
                 pSample: ManuallyDrop::new(sample),
                 ..Default::default()
             };
-            let mut flags = 0;
-            // SAFETY: output has exactly one initialized slot and writable flags.
-            let result = unsafe {
-                self.transform
-                    .ProcessOutput(0, slice::from_mut(&mut output), &mut flags)
+            let mut status = 0;
+            // Keep the raw HRESULT for diagnostics before converting it to a Result.
+            // SAFETY: the transform is on its owner MTA, with one live output slot
+            // and writable status storage for ProcessOutput.
+            let hresult = unsafe {
+                (self.transform.vtable().ProcessOutput)(
+                    self.transform.as_raw(),
+                    0,
+                    1,
+                    &mut output,
+                    &mut status,
+                )
             };
             // SAFETY: ProcessOutput initializes the optional owning COM results.
             let sample = unsafe { ManuallyDrop::take(&mut output.pSample) };
@@ -795,18 +822,36 @@ impl Transform {
             unsafe {
                 ManuallyDrop::drop(&mut output.pEvents);
             }
-            match result {
-                Ok(()) => {
+            if let Some(diagnostics) = diagnostics.as_deref_mut() {
+                diagnostics.first.get_or_insert(OutputStatus {
+                    hresult,
+                    status,
+                    buffer_status: output.dwStatus,
+                });
+            }
+            match hresult {
+                value if value.is_ok() => {
                     self.have_output = self.have_output.saturating_sub(1);
-                    return Ok(sample);
+                    // If we supplied the sample, the MFT can leave it untouched.
+                    return Ok(TransformOutput::Produced(sample.filter(|_| {
+                        output.dwStatus != MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32
+                    })));
                 }
-                Err(value) if value.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
-                Err(value)
-                    if value.code() == MF_E_TRANSFORM_STREAM_CHANGE && self.config.is_none() =>
-                {
+                MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                    return Ok(TransformOutput::NeedInput);
+                }
+                MF_E_TRANSFORM_STREAM_CHANGE if self.config.is_none() => {
                     self.output_type()?;
+                    if let Some(diagnostics) = diagnostics.as_deref_mut() {
+                        diagnostics.renegotiated = true;
+                    }
                 }
-                Err(value) => return Err(error("codec output", value)),
+                value => {
+                    return Err(error(
+                        "codec output",
+                        windows::core::Error::from_hresult(value),
+                    ));
+                }
             }
         }
     }
@@ -824,7 +869,7 @@ impl Transform {
         }
         let sample = input_sample(bytes, pts * 10, 10_000_000 / i64::from(config.framerate))?;
         self.submit(&sample)?;
-        let Some(sample) = self.output_sample()? else {
+        let TransformOutput::Produced(Some(sample)) = self.process_output(None)? else {
             return Ok(Vec::new());
         };
         let mut data = sample_bytes(&sample)?;
@@ -945,17 +990,20 @@ impl Transform {
     }
 
     fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
-        if self.info.kind != CodecKind::Av1 {
-            native::annex_b(&packet.data)?;
-        }
-        let base = *self.base_pts.get_or_insert(packet.pts);
+        let nals = if self.info.kind == CodecKind::Av1 {
+            Vec::new()
+        } else {
+            native::annex_b(&packet.data)?
+        };
+        let first_keyframe = self.base_pts.is_none() && packet.keyframe;
+        let base = self.base_pts.unwrap_or(packet.pts);
         let time = packet
             .pts
             .checked_sub(base)
             .and_then(|time| time.checked_mul(10))
             .ok_or(Error::InvalidPacket("timestamp span exceeds codec clock"))?;
         let sample = input_sample(&packet.data, time, 0)?;
-        // SAFETY: clean point is a typed sample attribute and data is owned.
+        // SAFETY: clean point is a typed attribute of this owning COM sample.
         unsafe {
             mf(
                 "keyframe attribute",
@@ -963,9 +1011,47 @@ impl Transform {
             )?;
         }
         self.submit(&sample)?;
-        let Some(sample) = self.output_sample()? else {
-            return Ok(None);
-        };
+        self.base_pts = Some(base);
+
+        let mut diagnostics = OutputDiagnostics::default();
+        let mut frame = None;
+        while let TransformOutput::Produced(sample) =
+            self.process_output(first_keyframe.then_some(&mut diagnostics))?
+        {
+            if let Some(sample) = sample {
+                frame = Some(self.decoded_frame(&sample, base)?);
+            }
+            // An asynchronous MFT permits one call per HaveOutput event.
+            // Synchronous MFTs can be pulled until they report NeedMoreInput.
+            if self.events.is_some() {
+                break;
+            }
+        }
+        if frame.is_none()
+            && let Some(first) = diagnostics.first
+        {
+            let nal_types: Vec<_> = nals
+                .iter()
+                .take(32)
+                .map(|nal| native::nal_type(self.info.kind, nal))
+                .collect();
+            tracing::warn!(
+                codec = ?self.info.kind,
+                hardware = self.info.hardware,
+                first_hresult = %first.hresult,
+                first_output_status = %format_args!("{:#010x}", first.status),
+                first_buffer_status = %format_args!("{:#010x}", first.buffer_status),
+                renegotiated = diagnostics.renegotiated,
+                packet_bytes = packet.data.len(),
+                nal_count = nals.len(),
+                ?nal_types,
+                "Media Foundation decoder returned no frame for its first keyframe"
+            );
+        }
+        Ok(frame)
+    }
+
+    fn decoded_frame(&self, sample: &IMFSample, base: i64) -> Result<DecodedFrame> {
         // SAFETY: the selected output is NV12. All reported geometry is checked
         // before indexing the copied buffer, including padded row strides.
         unsafe {
@@ -983,12 +1069,12 @@ impl Transform {
                     "decoder returned unsupported NV12 stride or dimensions",
                 ));
             }
-            let bytes = sample_bytes(&sample)?;
+            let bytes = sample_bytes(sample)?;
             let pts = (mf("decoded timestamp", sample.GetSampleTime())? / 10)
                 .checked_add(base)
                 .ok_or(Error::InvalidPacket("decoded timestamp overflow"))?;
             let rect = display_aperture(&media, width, height)?;
-            native::visible_nv12(&bytes, (width, height), stride as usize, rect, pts).map(Some)
+            native::visible_nv12(&bytes, (width, height), stride as usize, rect, pts)
         }
     }
 }

@@ -95,6 +95,8 @@ fn capabilities_and_unavailable_backends() -> kd_codec::Result<()> {
 
 #[test]
 fn native_roundtrips_keyframes_and_framerate() -> kd_codec::Result<()> {
+    #[cfg(all(target_os = "windows", feature = "platform"))]
+    windows_warnings::init();
     let decoders = available_decoders();
     let encoders = available_encoders();
     for kind in [CodecKind::H264, CodecKind::H265, CodecKind::Av1] {
@@ -191,6 +193,92 @@ fn native_roundtrips_keyframes_and_framerate() -> kd_codec::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(target_os = "windows", feature = "platform"))]
+#[test]
+fn windows_software_h264_decodes_fresh_keyframe_and_delta() -> kd_codec::Result<()> {
+    windows_warnings::init();
+    let info = CodecInfo {
+        kind: CodecKind::H264,
+        hardware: false,
+    };
+    let mut encoder = create_encoder_with_info(
+        info,
+        EncoderConfig {
+            width: 640,
+            height: 360,
+            keyframe_interval: 30,
+            ..EncoderConfig::default()
+        },
+    )?;
+    for index in 0..3 {
+        encoder.encode(&support::Screen::new(640, 360, index).as_raw(), false)?;
+    }
+
+    let mut decoder = create_decoder_with_info(info)?;
+    for (index, keyframe) in [(3, true), (4, false)] {
+        let screen = support::Screen::new(640, 360, index);
+        let packets = encoder.encode(&screen.as_raw(), keyframe)?;
+        assert_eq!(packets.len(), 1, "frame {index}");
+        let packet = &packets[0];
+        assert_eq!(packet.keyframe, keyframe, "frame {index}");
+        let frame = decoder
+            .decode(packet)?
+            .unwrap_or_else(|| panic!("frame {index} must be visible on its first decode"));
+        assert_eq!(frame.pts, screen.pts, "frame {index}");
+        let quality = psnr(&to_i420(&screen.as_raw())?, &frame);
+        assert!(quality > 30.0, "frame {index}: {quality:.2} dB");
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "windows", feature = "platform"))]
+mod windows_warnings {
+    use std::{
+        fmt::{Debug, Write},
+        sync::Once,
+    };
+    use tracing::{
+        Event, Level, Metadata, Subscriber,
+        field::Field,
+        span::{Attributes, Id, Record},
+    };
+
+    pub(super) fn init() {
+        static INIT: Once = Once::new();
+        // Decode warnings originate on the Media Foundation worker thread.
+        INIT.call_once(|| {
+            let _ = tracing::subscriber::set_global_default(Warnings);
+        });
+    }
+
+    struct Warnings;
+
+    impl Subscriber for Warnings {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.is_event()
+                && *metadata.level() == Level::WARN
+                && metadata.target() == "kd_codec::windows"
+        }
+
+        fn event(&self, event: &Event<'_>) {
+            let mut line = format!("WARN {}", event.metadata().target());
+            event.record(&mut |field: &Field, value: &dyn Debug| {
+                let _ = write!(line, " {}={value:?}", field.name());
+            });
+            eprintln!("{line}");
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
 }
 
 fn texture(index: u32) -> kd_codec::Result<DecodedFrame> {
