@@ -6,7 +6,7 @@
 
 <!-- 徽章：仓库公开后，在这里加上 CI、发布版本和许可证的徽章。 -->
 
-![KubeDesk 连接一台电脑：输入 ID，对方允许，远程桌面打开。](docs/media/hero-short.gif)
+![画面匹配窗口：在会话的显示器菜单里打开它，然后拖动你的窗口；停手后，对方 Mac 的屏幕就跟着变成同样大小，没有黑边。](docs/media/match-window-compare.webp)
 
 [![积木远程 KubeDesk 的一分钟宣传片（1:04，有配乐）。点击封面，到官网播放。](docs/media/promo-poster.webp)](https://desk.usekube.com/#promo)
 

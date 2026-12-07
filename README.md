@@ -6,7 +6,7 @@ KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-
 
 <!-- Badges: add the CI, release and license badges here once the repository is public. -->
 
-![KubeDesk connecting to a computer: an ID is entered, the other side allows the request, and the remote desktop opens.](docs/media/hero-short.en.gif)
+![Match window size: turn it on in the session's display menu, then resize your window; once you stop, the controlled Mac's screen follows to the same size, with no black bars.](docs/media/match-window-compare.en.webp)
 
 [![The KubeDesk promo film, a one-minute video (1:04, with music). Select the cover to watch it on the website.](docs/media/promo-poster.en.webp)](https://desk.usekube.com/en/#promo)
 
