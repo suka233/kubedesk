@@ -29,6 +29,10 @@ use crate::{
 const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
 const SOFTWARE_H264_BURST_US: i64 = 1_000_000;
 
+// A synchronous MFT can ask for input while a frame is still being decoded.
+const DECODE_OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const DECODE_OUTPUT_WAIT_LIMIT: Duration = Duration::from_millis(100);
+
 fn error(operation: &'static str, value: impl std::fmt::Display) -> Error {
     Error::Codec {
         operation,
@@ -1027,6 +1031,19 @@ impl Transform {
                 break;
             }
         }
+
+        let started = Instant::now();
+        while frame.is_none()
+            && self.events.is_none()
+            && started.elapsed() < DECODE_OUTPUT_WAIT_LIMIT
+        {
+            thread::sleep(DECODE_OUTPUT_POLL_INTERVAL);
+            if let TransformOutput::Produced(Some(sample)) = self.process_output(None)? {
+                frame = Some(self.decoded_frame(&sample, base)?);
+            }
+        }
+        let waited = started.elapsed();
+
         if frame.is_none()
             && let Some(first) = diagnostics.first
         {
@@ -1042,6 +1059,7 @@ impl Transform {
                 first_output_status = %format_args!("{:#010x}", first.status),
                 first_buffer_status = %format_args!("{:#010x}", first.buffer_status),
                 renegotiated = diagnostics.renegotiated,
+                waited_ms = waited.as_millis(),
                 packet_bytes = packet.data.len(),
                 nal_count = nals.len(),
                 ?nal_types,

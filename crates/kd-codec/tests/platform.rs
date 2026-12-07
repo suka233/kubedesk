@@ -198,6 +198,23 @@ fn native_roundtrips_keyframes_and_framerate() -> kd_codec::Result<()> {
 #[cfg(all(target_os = "windows", feature = "platform"))]
 #[test]
 fn windows_software_h264_decodes_fresh_keyframe_and_delta() -> kd_codec::Result<()> {
+    use std::{
+        hint::spin_loop,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread,
+    };
+
+    struct StopLoad<'a>(&'a AtomicBool);
+
+    impl Drop for StopLoad<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     windows_warnings::init();
     let info = CodecInfo {
         kind: CodecKind::H264,
@@ -227,8 +244,46 @@ fn windows_software_h264_decodes_fresh_keyframe_and_delta() -> kd_codec::Result<
             .decode(packet)?
             .unwrap_or_else(|| panic!("frame {index} must be visible on its first decode"));
         assert_eq!(frame.pts, screen.pts, "frame {index}");
-        let quality = psnr(&to_i420(&screen.as_raw())?, &frame);
+        let expected = to_i420(&screen.as_raw())?;
+        let quality = psnr(&expected, &frame);
         assert!(quality > 30.0, "frame {index}: {quality:.2} dB");
+
+        if keyframe {
+            let workers = thread::available_parallelism()
+                .expect("available parallelism")
+                .get();
+            let stop = AtomicBool::new(false);
+            thread::scope(|scope| -> kd_codec::Result<()> {
+                let _stop_load = StopLoad(&stop);
+                let (ready, started) = mpsc::channel();
+                for _ in 0..workers {
+                    let ready = ready.clone();
+                    let stop = &stop;
+                    scope.spawn(move || {
+                        let _ = ready.send(());
+                        while !stop.load(Ordering::Relaxed) {
+                            spin_loop();
+                        }
+                    });
+                }
+                drop(ready);
+                for _ in 0..workers {
+                    started.recv().expect("CPU load thread started");
+                }
+
+                for attempt in 1..=20 {
+                    let mut fresh = create_decoder_with_info(info)?;
+                    let frame = fresh.decode(packet)?.unwrap_or_else(|| {
+                        panic!("attempt {attempt}: keyframe must be visible on its first decode")
+                    });
+                    assert_eq!((frame.width, frame.height), (640, 360), "attempt {attempt}");
+                    assert_eq!(frame.pts, screen.pts, "attempt {attempt}");
+                    let quality = psnr(&expected, &frame);
+                    assert!(quality > 30.0, "attempt {attempt}: {quality:.2} dB");
+                }
+                Ok(())
+            })?;
+        }
     }
     Ok(())
 }
@@ -257,9 +312,10 @@ mod windows_warnings {
 
     impl Subscriber for Warnings {
         fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            // The Windows backend is compiled as `kd_codec::platform`.
             metadata.is_event()
-                && *metadata.level() == Level::WARN
-                && metadata.target() == "kd_codec::windows"
+                && *metadata.level() <= Level::WARN
+                && metadata.target().starts_with("kd_codec")
         }
 
         fn event(&self, event: &Event<'_>) {
