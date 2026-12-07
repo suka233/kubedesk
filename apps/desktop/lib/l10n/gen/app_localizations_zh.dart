@@ -3724,6 +3724,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get serverSetupAlreadyTrusted => '此服务器已被信任，指纹与你之前确认的一致。';
 
   @override
+  String get serverSetupSelfSignedTitle => '这台服务器使用自签名证书';
+
+  @override
+  String get serverSetupSelfSignedBody => '它的身份由上面的指纹担保。请先找服务器管理员核对指纹，一致后再点「信任并继续」。';
+
+  @override
+  String get serverSetupSelfSignedTrusted => '自签证书 · 已核对指纹';
+
+  @override
   String get serverSetupTrust => '信任并继续';
 
   @override

@@ -4215,6 +4215,24 @@ abstract class AppLocalizations {
   /// **'This server is already trusted. Its fingerprint matches the one you confirmed before.'**
   String get serverSetupAlreadyTrusted;
 
+  /// No description provided for @serverSetupSelfSignedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This server uses a self-signed certificate'**
+  String get serverSetupSelfSignedTitle;
+
+  /// No description provided for @serverSetupSelfSignedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Its identity is vouched for by the fingerprint above. Ask the server\'s administrator to confirm that fingerprint first. If it matches, choose Trust and continue.'**
+  String get serverSetupSelfSignedBody;
+
+  /// No description provided for @serverSetupSelfSignedTrusted.
+  ///
+  /// In en, this message translates to:
+  /// **'Self-signed · fingerprint confirmed'**
+  String get serverSetupSelfSignedTrusted;
+
   /// No description provided for @serverSetupTrust.
   ///
   /// In en, this message translates to:

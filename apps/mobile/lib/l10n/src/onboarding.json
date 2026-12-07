@@ -55,6 +55,18 @@
     "en": "This server is already trusted. Its fingerprint matches the one you confirmed before.",
     "zh": "此服务器已被信任，指纹与你之前确认的一致。"
   },
+  "serverSetupSelfSignedTitle": {
+    "en": "This server uses a self-signed certificate",
+    "zh": "这台服务器使用自签名证书"
+  },
+  "serverSetupSelfSignedBody": {
+    "en": "Its identity is vouched for by the fingerprint above. Ask the server's administrator to confirm that fingerprint first. If it matches, choose Trust and continue.",
+    "zh": "它的身份由上面的指纹担保。请先找服务器管理员核对指纹，一致后再点「信任并继续」。"
+  },
+  "serverSetupSelfSignedTrusted": {
+    "en": "Self-signed · fingerprint confirmed",
+    "zh": "自签证书 · 已核对指纹"
+  },
   "serverSetupTrust": {
     "en": "Trust and continue",
     "zh": "信任并继续"
