@@ -36,8 +36,10 @@ VIAddVersionKey /LANG=1033 "ProductVersion" "${KD_VERSION}"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "SimpChinese"
 
 !include "setup.nsh"
+!include /CHARSET=UTF8 "messages.nsh"
 !include "portable.nsh"
 !include "temporary.nsh"
 !insertmacro SetupFunctions ""
@@ -82,7 +84,9 @@ Function .onInit
     ${EndIf}
   ${EndIf}
 
-  SetSilent silent
+  ${If} $InteractiveUpgrade != 1
+    SetSilent silent
+  ${EndIf}
   Call StatusToken
   SetShellVarContext current
   ${If} $MigrationDir == ""

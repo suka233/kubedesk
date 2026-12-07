@@ -16,6 +16,7 @@ Var StatusTag
 Var StatusFile
 Var ElevatedExe
 Var ElevatedArgs
+Var ElevationError
 
 # Both processes use the same restricted status filename. Tokens are GUIDs,
 # never paths supplied to an elevated process.
@@ -95,6 +96,7 @@ Function ${PREFIX}StatusToken
   ${EndIf}
   System::Free $0
   ${If} $1 != 39
+    MessageBox MB_OK|MB_ICONSTOP "$(SetupRequestFailed)" /SD IDOK
     SetErrorLevel 1
     Quit
   ${EndIf}
@@ -151,21 +153,43 @@ FunctionEnd
 Function ${PREFIX}RunElevated
   # This installer uses the 32-bit Unicode NSIS stub. SHELLEXECUTEINFOW is
   # 60 bytes in that ABI. Keep the process handle to return its exit code.
-  System::Call '*(i 60, i 0x540, p 0, w "runas", w "$ElevatedExe", w "$ElevatedArgs", w "$WINDIR\System32", i 0, p 0, p 0, p 0, p 0, i 0, p 0, p 0) p.r0'
+  # Register inputs keep command-line quotes out of System's call syntax.
+  StrCpy $4 $ElevatedExe
+  StrCpy $5 $ElevatedArgs
+  StrCpy $6 $WINDIR
+  System::Call '*(i 60, i 0x540, p 0, w "runas", w r4, w r5, w r6, i 1, p 0, p 0, p 0, p 0, i 0, p 0, p 0) p.r0'
   System::Call 'shell32::ShellExecuteExW(p r0) i.r1 ?e'
   Pop $2
-  StrCpy $3 1
-  ${If} $1 != 0
-    System::Call '*$0(i, i, p, p, p, p, p, i, p, p, p, p, i, p, p .r1)'
-    ${If} $1 != 0
-      System::Call 'kernel32::WaitForSingleObject(p r1, i -1)'
-      System::Call 'kernel32::GetExitCodeProcess(p r1, *i .r3)'
-      System::Call 'kernel32::CloseHandle(p r1)'
-    ${EndIf}
-  ${ElseIf} $2 == 1223
-    StrCpy $3 1223
-  ${EndIf}
+  # System leaves the string buffers allocated when writing struct fields.
+  System::Call '*$0(i, i, p, p .r4, p .r5, p .r6, p .r7, i, p, p, p, p, i, p, p .r8)'
+  System::Free $4
+  System::Free $5
+  System::Free $6
+  System::Free $7
   System::Free $0
+  StrCpy $3 1
+  StrCpy $ElevationError 31 # ERROR_GEN_FAILURE
+  ${If} $1 == 0
+    ${If} $2 != 0
+      StrCpy $ElevationError $2
+    ${EndIf}
+  ${ElseIf} $8 != 0
+    System::Call 'kernel32::WaitForSingleObject(p r8, i -1) i.r1'
+    ${If} $1 == 0 # WAIT_OBJECT_0
+      System::Call 'kernel32::GetExitCodeProcess(p r8, *i .r4) i.r1'
+      ${If} $1 != 0
+        StrCpy $3 $4
+        StrCpy $ElevationError 0
+      ${EndIf}
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r8)'
+  ${EndIf}
+  ${If} $ElevationError == 1223 # ERROR_CANCELLED
+    StrCpy $3 1223
+    MessageBox MB_OK|MB_ICONINFORMATION "$(ElevationCancelled)" /SD IDOK
+  ${ElseIf} $ElevationError != 0
+    MessageBox MB_OK|MB_ICONSTOP "$(ElevationFailed)" /SD IDOK
+  ${EndIf}
 FunctionEnd
 !macroend
 
