@@ -257,6 +257,10 @@ App 在各自目录里运行，例如 `cd apps/desktop && flutter run -d macos`�
 
 模块职责见[架构文档](docs/architecture.md)，贡献流程见 [Contributing](CONTRIBUTING.md)（英文）。
 
+## 致谢
+
+感谢 [LINUX DO](https://linux.do/) 社区。
+
 ## 许可证
 
 KubeDesk 使用两种许可证：

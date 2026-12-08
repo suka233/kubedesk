@@ -255,6 +255,10 @@ The screenshots and recordings above are generated from the apps by the tools in
 
 See [Architecture](docs/architecture.md) for module responsibilities and [Contributing](CONTRIBUTING.md) for the contribution workflow.
 
+## Acknowledgements
+
+Thanks to the [LINUX DO](https://linux.do/) community.
+
 ## License
 
 KubeDesk uses two licenses:
