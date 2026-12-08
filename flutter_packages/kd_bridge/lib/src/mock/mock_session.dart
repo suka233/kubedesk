@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import '../api/app_view.dart';
 import '../api/assistance.dart';
 import '../api/collaboration.dart';
 import '../api/display.dart';
@@ -47,7 +48,8 @@ class MockRemoteSession
         SessionElevationAccess,
         SessionWindowsAccess,
         SessionDisplayAccess,
-        MatchWindowAccess {
+        MatchWindowAccess,
+        AppViewAccess {
   final MockSessionCollaboration? _customCollaboration;
   late final mockCollaboration =
       _customCollaboration ??
@@ -151,6 +153,15 @@ class MockRemoteSession
         mockCollaboration.simulateHolder(mockCollaboration.state.selfId);
       }
       simulateMatchWindowOccupancy(occupant);
+    }
+    if (_appViewSupported && options.appView.occupantName != null) {
+      final occupant = mockCollaboration.simulateJoin(options.appView.occupantName!);
+      if (options.appView.occupantHoldsControl) {
+        mockCollaboration.simulateHolder(occupant);
+      } else if (grantedPermissions.contains(SessionPermission.input)) {
+        mockCollaboration.simulateHolder(mockCollaboration.state.selfId);
+      }
+      simulateAppViewOccupancy(occupant);
     }
     if (options.animate) {
       _statsTimer = Timer.periodic(
@@ -1062,6 +1073,312 @@ class MockRemoteSession
     _matchWindowEvents.add(matchWindowState);
   }
 
+  // One application on a screen of its own --------------------------------------
+
+  final _appViewEvents = StreamController<AppViewState>.broadcast();
+  AppViewDisplay? _appViewDisplay;
+  MatchWindowSize? _appViewMode;
+  String? _appViewFailure;
+  int? _appViewOccupant;
+  int? _appViewTakenOverBy;
+  AppViewEndReason? _appViewEndReason;
+  AppViewNotice? _appViewNotice;
+  int _appViewNoticeSeq = 0;
+  bool _appViewKeyMappingOn = true;
+  bool _appViewKeyMappingTouched = false;
+  int? _appViewFocus;
+
+  /// The display the viewer last said it is at (`null` where no window of the
+  /// session is in front); what a host would send its keys by.
+  int? get appViewFocusedDisplay => _appViewFocus;
+
+  bool get _appViewSupported => _virtualDisplaySupported && options.appView.supported;
+
+  List<WorkspaceApp> get _appViewApps =>
+      options.appView.apps ??
+      const [
+        WorkspaceApp(
+          id: 1,
+          name: 'Safari',
+          running: true,
+          launchable: true,
+          identifier: 'com.apple.Safari',
+        ),
+        WorkspaceApp(
+          id: 2,
+          name: 'Google Chrome',
+          running: true,
+          launchable: true,
+          identifier: 'com.google.Chrome',
+        ),
+        WorkspaceApp(
+          id: 3,
+          name: 'Notes',
+          running: false,
+          launchable: true,
+          identifier: 'com.apple.Notes',
+        ),
+        WorkspaceApp(
+          id: 4,
+          name: 'Terminal',
+          running: false,
+          launchable: true,
+          identifier: 'com.apple.Terminal',
+        ),
+      ];
+
+  String? get _appViewUnavailable {
+    if (!_appViewSupported) return 'app_view_unsupported';
+    if (!grantedPermissions.contains(SessionPermission.view)) return 'app_view_view_denied';
+    if (!grantedPermissions.contains(SessionPermission.input)) return 'app_view_input_denied';
+    if (!options.remoteVirtualDisplays) return 'app_view_disabled';
+    return switch (options.appView.failureCode) {
+      final code?
+          when {
+            'app_view_screen_recording_denied',
+            'app_view_accessibility_denied',
+            'app_view_occupied',
+          }.contains(code) =>
+        code,
+      _ => _appViewOccupant == null ? null : 'app_view_occupied',
+    };
+  }
+
+  AppViewKeyMapping? get _appViewKeyMapping => _appViewDisplay == null
+      ? null
+      : AppViewKeyMapping(
+          applies: options.appView.keyMappingApplies,
+          enabled: _appViewKeyMappingTouched
+              ? _appViewKeyMappingOn
+              : options.appView.keyMappingDefault,
+          defaultEnabled: options.appView.keyMappingDefault,
+        );
+
+  @override
+  AppViewState get appViewState {
+    final unavailable = _appViewUnavailable;
+    return AppViewState(
+      supported: _appViewSupported && !_closed,
+      available: !_closed && unavailable == null,
+      display: _appViewDisplay,
+      unavailableCode: unavailable,
+      failureCode: _appViewFailure,
+      occupantParticipantId: unavailable == 'app_view_occupied' ? _appViewOccupant : null,
+      takenOverByParticipantId: _appViewTakenOverBy,
+      endReason: _appViewEndReason,
+      keyMapping: _appViewKeyMapping,
+      notice: _appViewNotice,
+    );
+  }
+
+  @override
+  Stream<AppViewState> get appViewChanges => _appViewEvents.stream;
+
+  void _emitAppView() {
+    if (!_appViewEvents.isClosed) _appViewEvents.add(appViewState);
+  }
+
+  Never _failAppView(String code) {
+    _appViewFailure = code;
+    _emitAppView();
+    throw KdError(code, 'Application request failed');
+  }
+
+  @override
+  Future<List<WorkspaceApp>> listAppViewApps() async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (_appViewUnavailable case final code? when code != 'app_view_occupied') {
+      throw KdError(code, 'Applications are unavailable');
+    }
+    return _appViewApps;
+  }
+
+  @override
+  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size) async =>
+      _startAppView(appId, size);
+
+  @override
+  Future<AppViewDisplay> takeOverAppView(int appId, MatchWindowSize size) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    try {
+      mockCollaboration.requireSharedAction();
+    } on KdError catch (error) {
+      _failAppView(error.code);
+    }
+    return _startAppView(appId, size, takeOver: true);
+  }
+
+  AppViewDisplay _startAppView(int appId, MatchWindowSize size, {bool takeOver = false}) {
+    final replacing = takeOver && _appViewOccupant != null;
+    _checkAppView(size, replacing: replacing);
+    final app = _appViewApps.where((app) => app.id == appId).firstOrNull;
+    if (app == null) _failAppView('app_view_app_not_found');
+    if (_appViewDisplay != null) _failAppView('app_view_window_busy');
+    if (replacing) _setAppViewOccupant(null);
+    _appViewKeyMappingTouched = false;
+    _appViewEndReason = null;
+    _appViewTakenOverBy = null;
+    _appViewNotice = null;
+    _appViewMode = size;
+    return _setAppViewDisplay(size, app.name, _nextVirtualDisplayId++);
+  }
+
+  @override
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size) async {
+    _checkAppView(size);
+    final current = _appViewDisplay;
+    if (current == null) _failAppView('app_view_not_active');
+    final mode = _appViewMode!;
+    final rebuild =
+        mode.hiDpi != size.hiDpi || size.width > mode.maxWidth || size.height > mode.maxHeight;
+    if (rebuild) _appViewMode = size;
+    return _setAppViewDisplay(
+      size,
+      current.appName,
+      rebuild ? _nextVirtualDisplayId++ : current.id,
+    );
+  }
+
+  void _checkAppView(MatchWindowSize size, {bool replacing = false}) {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (_appViewUnavailable case final code? when !replacing || code != 'app_view_occupied') {
+      _failAppView(code);
+    }
+    if (size.width < 320 ||
+        size.height < 180 ||
+        size.width.isOdd ||
+        size.height.isOdd ||
+        size.width > size.maxWidth ||
+        size.height > size.maxHeight ||
+        size.maxWidth > 16383 ||
+        size.maxHeight > 16383 ||
+        size.maxWidth * size.maxHeight > 33554432) {
+      _failAppView('app_view_invalid_size');
+    }
+    if (options.appView.failureCode case final code?) _failAppView(code);
+  }
+
+  AppViewDisplay _setAppViewDisplay(MatchWindowSize size, String appName, int id) {
+    final oldId = _appViewDisplay?.id;
+    _displayList.removeWhere((display) => display.id == oldId);
+    final shown = AppViewDisplay(
+      id: id,
+      width: size.width,
+      height: size.height,
+      hiDpi: size.hiDpi,
+      appName: appName,
+    );
+    _appViewDisplay = shown;
+    _appViewFailure = null;
+    final right = _displayList.isEmpty ? null : _displayList.last;
+    _displayList.add(
+      RemoteDisplay(
+        id: id,
+        name: appName,
+        width: size.width,
+        height: size.height,
+        scale: size.hiDpi ? 2 : 1,
+        x: right == null ? 0 : right.x + right.width,
+        isVirtual: true,
+        kind: RemoteDisplayKind.appView,
+      ),
+    );
+    _displaysController.add(currentDisplays);
+    final selected = [for (final id0 in _subscribed) id0 == oldId ? id : id0];
+    if (!supportsMultipleDisplays) {
+      _setSubscriptions([id]);
+    } else {
+      if (oldId == null && !selected.contains(id)) {
+        if (selected.length == 4) selected.removeLast();
+        selected.add(id);
+      }
+      _setSubscriptions(selected);
+    }
+    _displayFrames[id]?.render();
+    _emitAppView();
+    return shown;
+  }
+
+  @override
+  Future<void> endAppView() async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (_appViewDisplay == null) _failAppView('app_view_not_active');
+    _endAppView(AppViewEndReason.requested);
+  }
+
+  /// Simulates the end of the application screen: the application quit
+  /// ([AppViewEndReason.appExited]), the person at the host ended it
+  /// ([AppViewEndReason.hostEnded]), and so on.
+  void simulateAppViewEnd(AppViewEndReason reason, {int? takenOverBy}) =>
+      _endAppView(reason, takenOverBy: takenOverBy);
+
+  /// Simulates another participant taking over this session's application
+  /// screen.
+  void simulateAppViewTakenOver(int participantId) =>
+      _endAppView(AppViewEndReason.takenOver, takenOverBy: participantId);
+
+  /// Changes or clears the application screen held by another participant.
+  void simulateAppViewOccupancy(int? participantId) {
+    if (_closed || _appViewDisplay != null || _appViewOccupant == participantId) return;
+    _setAppViewOccupant(participantId);
+    _emitAppView();
+  }
+
+  /// Simulates a reminder from the host: the next one has a greater `seq`.
+  void simulateAppViewNotice(AppViewNoticeKind kind, {String? appName, String? owner, int? seq}) {
+    if (_closed || _appViewDisplay == null) return;
+    _appViewNotice = AppViewNotice(
+      kind: kind,
+      seq: seq ?? ++_appViewNoticeSeq,
+      appName: appName,
+      owner: owner,
+    );
+    _emitAppView();
+  }
+
+  void _setAppViewOccupant(int? participantId) => _appViewOccupant = participantId;
+
+  void _endAppView(AppViewEndReason reason, {int? takenOverBy}) {
+    final shown = _appViewDisplay;
+    if (shown == null) return;
+    _appViewDisplay = null;
+    _appViewMode = null;
+    _appViewNotice = null;
+    _appViewEndReason = reason;
+    _displayList.removeWhere((display) => display.id == shown.id);
+    final retained = _subscribed.where((id) => id != shown.id).toList();
+    if (retained.isEmpty && _subscribed.isNotEmpty) retained.add(_displayList.first.id);
+    if (takenOverBy != null) {
+      _appViewTakenOverBy = takenOverBy;
+      _appViewOccupant = takenOverBy;
+    }
+    _displaysController.add(currentDisplays);
+    _setSubscriptions(retained);
+    _emitAppView();
+  }
+
+  @override
+  Future<void> focusAppViewDisplay(int? displayId) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (!options.appView.focusSupported) {
+      throw const KdError('invalid_argument', 'Unknown request');
+    }
+    _appViewFocus = displayId;
+  }
+
+  @override
+  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (!options.appView.focusSupported) {
+      throw const KdError('invalid_argument', 'Unknown request');
+    }
+    if (_appViewDisplay == null) throw const KdError('app_view_not_active', 'No application');
+    _appViewKeyMappingOn = enabled;
+    _appViewKeyMappingTouched = true;
+    _emitAppView();
+    return _appViewKeyMapping;
+  }
+
   @override
   Stream<List<RemoteDisplay>> get displays => _displaysController.stream;
   @override
@@ -1184,7 +1501,7 @@ class MockRemoteSession
   ui.Image _renderScene(RemoteDisplay display, DesktopScene scene, int index) {
     scene
       ..size = ui.Size(display.width.toDouble(), display.height.toDouble())
-      ..matched = display.name == 'Window Match'
+      ..matched = display.name == 'Window Match' || display.kind == RemoteDisplayKind.appView
       ..displayIndex = index
       ..now = options.now()
       ..t = _elapsed.inMilliseconds / 1000.0;
@@ -1792,6 +2109,7 @@ class MockRemoteSession
   void _finish(String reason) {
     if (_closed) return;
     simulateMatchWindowEnd();
+    simulateAppViewEnd(AppViewEndReason.disconnected);
     _setState(SessionState(SessionStateKind.closed, closeReason: reason));
     _closed = true;
     _syncInputSource();
@@ -1824,6 +2142,7 @@ class MockRemoteSession
       _displayFailures,
       _displayRecoveries,
       _matchWindowEvents,
+      _appViewEvents,
       _frames,
       _cursorController,
       _viewOnlyController,

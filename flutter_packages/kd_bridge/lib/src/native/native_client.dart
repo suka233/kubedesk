@@ -45,6 +45,7 @@ class NativeKubeDeskClient
         HostGroupChatProvider,
         HostVirtualDisplayAccess,
         HostMatchWindowAccess,
+        HostAppViewAccess,
         AccountService,
         HostSecurityAccess,
         VoiceClient,
@@ -809,6 +810,14 @@ class NativeKubeDeskClient
           );
           _hosts.add(currentHostSessions);
         }
+      case 'host_app_view':
+        final index = _activeHosts.indexWhere((session) => session.sessionId == event.sessionId);
+        if (index >= 0) {
+          _activeHosts[index] = _activeHosts[index].withAppView(
+            nativeAppViewDisplay(jsonDecode(event.text)),
+          );
+          _hosts.add(currentHostSessions);
+        }
       case 'client':
         _clientEventCount++;
         _updateClient(event.client!);
@@ -878,6 +887,7 @@ class NativeKubeDeskClient
           'display_failed' ||
           'display_recovered' ||
           'match_window' ||
+          'app_view' ||
           'jobs' ||
           'clipboard' ||
           'cursor' ||
@@ -1259,6 +1269,15 @@ class NativeKubeDeskClient
     await nativeCall(
       () => rust.clientAssistance(
         payload: jsonEncode({'kind': 'host_match_window_end', 'session_id': sessionId}),
+      ),
+    );
+  }
+
+  @override
+  Future<void> endHostAppView(String sessionId) async {
+    await nativeCall(
+      () => rust.clientAssistance(
+        payload: jsonEncode({'kind': 'host_app_view_end', 'session_id': sessionId}),
       ),
     );
   }

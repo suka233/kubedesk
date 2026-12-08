@@ -10,6 +10,7 @@ import '../group_chat_store.dart';
 import '../shared_annotation_store.dart';
 import 'generated/api.dart' as rust;
 import 'native_annotation.dart';
+import 'native_app_view.dart';
 import 'native_assistance.dart' show nativeMatchedDisplay;
 import 'native_chat.dart';
 import 'native_collaboration.dart';
@@ -60,7 +61,8 @@ class NativeRemoteSession
         SessionInputMethodAccess,
         SessionVideoCodecAccess,
         SessionDisplayAccess,
-        MatchWindowAccess {
+        MatchWindowAccess,
+        AppViewAccess {
   NativeRemoteSession(
     this.info, {
     required bool viewOnly,
@@ -329,6 +331,28 @@ class NativeRemoteSession
     _matchWindowEvents.add(value);
   }
 
+  late final NativeAppView _appView = NativeAppView(_feature);
+  @override
+  AppViewState get appViewState => _appView.state;
+  @override
+  Stream<AppViewState> get appViewChanges => _appView.changes;
+  @override
+  Future<List<WorkspaceApp>> listAppViewApps() => _appView.listApps();
+  @override
+  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size) =>
+      _appView.start('start_app_view', appId, size);
+  @override
+  Future<AppViewDisplay> takeOverAppView(int appId, MatchWindowSize size) =>
+      _appView.start('take_over_app_view', appId, size);
+  @override
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size) => _appView.resize(size);
+  @override
+  Future<void> endAppView() => _appView.end();
+  @override
+  Future<void> focusAppViewDisplay(int? displayId) => _appView.focus(displayId);
+  @override
+  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled) => _appView.setKeyMapping(enabled);
+
   void _setVirtualDisplayAvailable(bool value) {
     if (_canAddVirtualDisplay == value) return;
     _canAddVirtualDisplay = value;
@@ -547,6 +571,7 @@ class NativeRemoteSession
       2 => RemoteDisplayKind.windowMatch,
       3 => RemoteDisplayKind.remoteVirtual,
       4 => RemoteDisplayKind.workspace,
+      5 => RemoteDisplayKind.appView,
       _ => null,
     },
     virtualOrdinal: display.virtualOrdinal,
@@ -729,6 +754,7 @@ class NativeRemoteSession
         _setDisplayTextures(const {});
         _setVirtualDisplayAvailable(info.canAddVirtualDisplay ?? false);
         _setMatchWindowState(const MatchWindowState());
+        _appView.reset();
         _resetCursor();
         if (!_requestingElevation && _elevation.state.portable) {
           unawaited(refreshElevation());
@@ -805,6 +831,8 @@ class NativeRemoteSession
             takenOverByParticipantId: state['taken_over_by_participant_id'] as int?,
           ),
         );
+      case 'app_view':
+        _appView.receive(event.text);
       case 'chat':
         _chat.receive(event.text);
       case 'jobs':
@@ -996,6 +1024,7 @@ class NativeRemoteSession
     _assistanceEvents.add(_assistanceState);
     _setRemoteInputSource(null);
     if (_matchWindowState.supported) _setMatchWindowState(const MatchWindowState());
+    _appView.reset();
     _state = SessionState(SessionStateKind.closed, closeReason: reason);
     _states.add(_state);
   }
@@ -1324,6 +1353,7 @@ class NativeRemoteSession
       _displayRecoveries.close(),
       _virtualDisplayAvailability.close(),
       _matchWindowEvents.close(),
+      _appView.dispose(),
       _activeEvents.close(),
       _viewOnlyEvents.close(),
       _assistanceEvents.close(),

@@ -1,5 +1,6 @@
 import '../api/models.dart';
 import '../api/windows_install.dart';
+import '../api/workspace.dart';
 import 'mock_demo.dart';
 
 /// Result simulated when the app requests Windows elevation and installation.
@@ -20,6 +21,46 @@ enum MockElevationOutcome {
   uacTimeout,
   failed,
   alreadyAdministrator,
+}
+
+/// How the simulated host answers requests to show one application.
+class MockAppViewOptions {
+  const MockAppViewOptions({
+    this.supported = true,
+    this.apps,
+    this.occupantName,
+    this.occupantHoldsControl = false,
+    this.failureCode,
+    this.focusSupported = true,
+    this.keyMappingApplies = true,
+    this.keyMappingDefault = true,
+  });
+
+  /// Omits the capability, as an older host does.
+  final bool supported;
+
+  /// The application catalog; a few well-known applications where null.
+  final List<WorkspaceApp>? apps;
+
+  /// Adds a named collaborator who already has the application screen.
+  final String? occupantName;
+
+  /// Gives the named occupant control instead of the viewer.
+  final bool occupantHoldsControl;
+
+  /// Stable `app_view_*` error code that makes every request fail, or that
+  /// the host reports as the reason it cannot start (where it is a permission).
+  final String? failureCode;
+
+  /// Whether the host takes the focus report and the key mapping switch (a
+  /// host without them answers that the request is not valid).
+  final bool focusSupported;
+
+  /// Whether Ctrl is sent as Command on the host for this controller.
+  final bool keyMappingApplies;
+
+  /// What the host picks for the key mapping on its own.
+  final bool keyMappingDefault;
 }
 
 /// Tuning knobs of the mock implementation.
@@ -52,6 +93,7 @@ class MockOptions {
     this.matchWindowOccupantName,
     this.matchWindowOccupantHoldsControl = false,
     this.matchWindowFailureCode,
+    this.appView = const MockAppViewOptions(),
     this.workspaceVirtualDisplayFails = false,
     this.windowsInstallFailureReason = InstallFailureReason.filesInUse,
     this.cursorFollow = false,
@@ -92,6 +134,7 @@ class MockOptions {
     this.matchWindowOccupantName,
     this.matchWindowOccupantHoldsControl = false,
     this.matchWindowFailureCode,
+    this.appView = const MockAppViewOptions(),
     this.workspaceVirtualDisplayFails = false,
     this.windowsInstallFailureReason = InstallFailureReason.filesInUse,
     this.cursorFollow = false,
@@ -230,6 +273,9 @@ class MockOptions {
 
   /// Stable error code returned by mock start and resize requests.
   final String? matchWindowFailureCode;
+
+  /// How the host answers requests to show one application.
+  final MockAppViewOptions appView;
 
   /// Makes the local Windows mock advertise the portable host APIs.
   final bool windowsPortableElevation;
