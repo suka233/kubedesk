@@ -1071,6 +1071,47 @@ impl RemoteSession {
     pub async fn end_match_window(&self) -> Result<()> {
         Ok(self.viewer.end_match_window().await?)
     }
+
+    /// Observes the remote application's availability, display and end reason.
+    pub fn app_view_changes(&self) -> tokio::sync::watch::Receiver<crate::AppViewState> {
+        self.viewer.app_view_changes()
+    }
+
+    /// Lists applications and their session-local IDs.
+    pub async fn list_app_view_apps(&self) -> Result<Vec<kd_proto::v1::WorkspaceApp>> {
+        Ok(self.viewer.list_app_view_apps().await?)
+    }
+
+    /// Starts an application from this session's app catalog.
+    pub async fn start_app_view(
+        &self,
+        app_id: u64,
+        size: crate::MatchWindowSize,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self.viewer.start_app_view(app_id, size).await?)
+    }
+
+    /// Changes the viewport for the active remote application.
+    pub async fn resize_app_view(
+        &self,
+        size: crate::MatchWindowSize,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self.viewer.resize_app_view(size).await?)
+    }
+
+    /// Ends the remote application and restores its windows.
+    pub async fn end_app_view(&self) -> Result<()> {
+        Ok(self.viewer.end_app_view().await?)
+    }
+
+    /// Takes over the remote application slot from another session.
+    pub async fn take_over_app_view(
+        &self,
+        app_id: u64,
+        size: crate::MatchWindowSize,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self.viewer.take_over_app_view(app_id, size).await?)
+    }
     /// Adjusts capture quality targets.
     pub async fn request_quality(&self, quality: wire::QualityRequest) -> Result<()> {
         Ok(self.viewer.request_quality(quality).await?)

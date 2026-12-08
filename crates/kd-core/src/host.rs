@@ -260,6 +260,13 @@ pub enum HostEvent {
         /// The active display, if any.
         display: Option<crate::MatchedDisplay>,
     },
+    /// The app view shown on the local host panel changed.
+    AppView {
+        /// Incoming session that owns the application display.
+        session_id: String,
+        /// Active application display and size, if any.
+        display: Option<crate::AppViewDisplay>,
+    },
     /// A newly generated one-time password; never included in logs automatically.
     OneTimePassword(String),
     /// A connection attempt or control operation failed.
@@ -757,6 +764,20 @@ impl HostHandle {
         } else {
             false
         }
+    }
+
+    /// Queues restoration of the windows for an incoming session's remote application.
+    pub fn end_app_view(&self, session_id: &str) -> bool {
+        self.active
+            .lock()
+            .expect("active sessions poisoned")
+            .get(session_id)
+            .is_some_and(|session| {
+                session.send_modify(|directive| {
+                    directive.end_app_view = directive.end_app_view.wrapping_add(1)
+                });
+                true
+            })
     }
     /// Closes current sessions while continuing to accept new invitations.
     pub fn disconnect_all(&self) {
@@ -1858,6 +1879,7 @@ struct Directive {
     ceiling: Option<Vec<Permission>>,
     remove_virtual_display: Option<u64>,
     end_match_window: u64,
+    end_app_view: u64,
 }
 
 async fn terminated(mut directive: watch::Receiver<Directive>) -> kd_proto::v1::CloseReason {
@@ -2411,6 +2433,12 @@ async fn run_host(
     if match_window.is_some() {
         kd_session::runtime::advertise_match_window(&mut hello);
     }
+    #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]
+    let app_view = match_window.filter(|_| crate::workspace::app_view::Backend::supported());
+    #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]
+    if app_view.is_some() {
+        kd_session::runtime::advertise_app_view(&mut hello);
+    }
     if let Err(error) = candidate.session.authenticate_host(hello, node.policy.clone(), &delegate).await {
         use kd_session::Error::{Authentication, PeerKeyChanged, PermissionDenied};
         let reason = match error {
@@ -2495,6 +2523,12 @@ async fn run_host(
     #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]
     if let Some(registry) = match_window {
         driver = driver.with_match_window(Box::new(crate::workspace::match_window::Backend::new(
+            registry.clone(), session_id.clone(), callbacks.events.clone(), security.clone(),
+        )));
+    }
+    #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]
+    if let Some(registry) = app_view {
+        driver = driver.with_app_view(Box::new(crate::workspace::app_view::Backend::new(
             registry.clone(), session_id.clone(), callbacks.events.clone(), security.clone(),
         )));
     }
@@ -2668,6 +2702,7 @@ async fn run_host(
     tokio::pin!(terminated);
     let mut removed_virtual_display = None;
     let mut ended_match_window = 0;
+    let mut ended_app_view = 0;
     let mut network_stats = (initial_path, traffic.bytes_sent(), traffic.bytes_received());
     let traffic_period = std::time::Duration::from_secs(2);
     let mut traffic_tick = tokio::time::interval_at(tokio::time::Instant::now() + traffic_period, traffic_period);
@@ -2734,6 +2769,10 @@ async fn run_host(
                 if directive.end_match_window != ended_match_window {
                     ended_match_window = directive.end_match_window;
                     handle.end_match_window().await?;
+                }
+                if directive.end_app_view != ended_app_view {
+                    ended_app_view = directive.end_app_view;
+                    handle.end_app_view().await?;
                 }
                 if let Some(grants) = directive.permissions { desired = grants; }
                 let allowed = policy.borrow().permissions.clone();

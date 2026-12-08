@@ -83,6 +83,7 @@ enum Feature {
   FEATURE_GROUP_VOICE = 31;
   // Window-match results can describe a subscription to several displays.
   FEATURE_MATCH_WINDOW_MULTI_DISPLAY = 32;
+  FEATURE_APP_VIEW = 33;
 }
 
 // Each peer lists only capabilities it can use in its role in this session.

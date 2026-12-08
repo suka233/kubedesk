@@ -33,6 +33,7 @@ use super::{
 };
 use crate::{Error, Result, Role, core::ChannelKind};
 
+mod app_view;
 mod cursor;
 mod displays;
 mod input_method;
@@ -42,6 +43,11 @@ mod video;
 mod virtual_display;
 mod windows_sessions;
 
+pub(super) use app_view::AppViewSlot;
+use app_view::{AppViewAvailability, AppViewEnd, AppViewOperation, AppViewStream, OwnedAppView};
+pub use app_view::{
+    AppViewBackend, AppViewDisplay, AppViewLease, AppViewReservation, AppViewTarget,
+};
 use cursor::CursorFeedback;
 use match_window::{
     MatchWindowAvailability, MatchWindowOperation, MatchWindowVideo, OwnedMatchWindow,
@@ -392,6 +398,7 @@ pub(super) enum HostCommand {
     IdleTimeout(u32),
     RemoveVirtualDisplay(u64),
     EndMatchWindow,
+    EndAppView,
     #[cfg(feature = "recording")]
     Recording(Option<Box<super::RecordingFile>>),
     #[cfg(feature = "workspace")]
@@ -407,6 +414,14 @@ pub struct HostHandle {
     session: Arc<SecureSession>,
 }
 impl HostHandle {
+    /// Ends the remote application at the request of the local host panel.
+    pub async fn end_app_view(&self) -> Result<()> {
+        self.commands
+            .send(HostCommand::EndAppView)
+            .await
+            .map_err(|_| Error::Closed)
+    }
+
     /// Ends window matching at the request of the local host panel.
     pub async fn end_match_window(&self) -> Result<()> {
         self.commands
@@ -492,6 +507,7 @@ struct Capture {
     tried_overload_switch: bool,
     _source: Option<Box<dyn Capturer>>,
     shared: Option<Rc<collaboration::capture::DisplayCapture>>,
+    _app_view: Option<Rc<AppViewStream>>,
     #[cfg(feature = "workspace")]
     worker: Option<workspace::CaptureLease>,
 }
@@ -574,6 +590,10 @@ pub struct HostSession {
     matched_display: Option<OwnedMatchWindow>,
     match_window_operation: Option<MatchWindowOperation>,
     reported_match_window_status: Cell<MatchWindowAvailability>,
+    app_view_backend: Option<Rc<dyn AppViewBackend>>,
+    app_view: Option<OwnedAppView>,
+    app_view_operation: Option<AppViewOperation>,
+    reported_app_view_status: Cell<AppViewAvailability>,
     #[cfg(feature = "recording")]
     recording: super::recording::RecordingControl,
 }
@@ -642,6 +662,10 @@ impl HostSession {
                 matched_display: None,
                 match_window_operation: None,
                 reported_match_window_status: Cell::default(),
+                app_view_backend: None,
+                app_view: None,
+                app_view_operation: None,
+                reported_app_view_status: Cell::default(),
                 #[cfg(feature = "recording")]
                 recording,
             },
@@ -831,6 +855,7 @@ impl HostSession {
             let _ = windows.retire();
         }
         let stopped = self.resources.capturer.stop();
+        self.restore_app_view().await;
         self.restore_match_window().await;
         self.destroy_virtual_display();
         self.input_readers.abort_all();
@@ -872,9 +897,13 @@ impl HostSession {
         let (codec, encoder) = self
             .create_display_encoder(id, dimensions, &congestion.sample())
             .await?;
-        let (frames, shared) = match self.shared_capture(&display) {
-            Some((frames, shared)) => (frames, Some(shared)),
-            None => (
+        let (frames, shared, app_view) = if self.displays.is_app_view(id) {
+            let stream = self.app_view_stream(id)?;
+            (stream.frames.subscribe(), None, Some(stream))
+        } else if let Some((frames, shared)) = self.shared_capture(&display) {
+            (frames, Some(shared), None)
+        } else {
+            (
                 self.resources.capturer.start(
                     &display.id,
                     CaptureOptions {
@@ -883,7 +912,8 @@ impl HostSession {
                     },
                 )?,
                 None,
-            ),
+                None,
+            )
         };
         self.video_output(id, outputs).await?;
         Ok(Capture {
@@ -902,6 +932,7 @@ impl HostSession {
             tried_overload_switch: false,
             _source: None,
             shared,
+            _app_view: app_view,
             #[cfg(feature = "workspace")]
             worker: None,
         })
@@ -1179,6 +1210,7 @@ impl HostSession {
             tried_overload_switch: false,
             _source: None,
             shared: None,
+            _app_view: None,
             worker: None,
         })
     }
@@ -1230,6 +1262,7 @@ impl HostSession {
         let multi_display = self.multi_display();
         let ready = self.session.ready().expect("authenticated");
         let supports_video_codec_switch = ready.supports_video_codec_switch();
+        let presence = collaboration::negotiated(&ready.negotiated);
         let automatic_default = default_video_codec(ready.peer_platform, &ready.video_codecs);
         let initial_codec = ready.negotiated.codec;
         let mut automatic_codec = false;
@@ -1240,6 +1273,11 @@ impl HostSession {
         let member = self.collaboration();
         let participant = member.peer().id();
         let mut match_slot = member.match_window_slot().subscribe();
+        let app_view_negotiated = self.app_view_negotiated();
+        let mut app_view_slot = member.app_view_slot().reservation.subscribe();
+        if app_view_negotiated {
+            self.refresh_display_inventory()?;
+        }
         if has_display_access(&grants) && !agent_session && self.windows_ready() {
             sender
                 .send(message(Payload::DisplayList(self.display_list(&grants))))
@@ -1250,7 +1288,6 @@ impl HostSession {
         let mut active_input = None;
         let mut queued_input = None;
         let mut input_epoch = 0;
-        let presence = collaboration::negotiated(&ready.negotiated);
         let (presence_tx, mut presence_rx) = mpsc::channel::<collaboration::HostCall>(16);
         let mut presence_tasks = JoinSet::new();
         let mut input_method = input_method::InputMethod::new(
@@ -1327,6 +1364,7 @@ impl HostSession {
             .as_ref()
             .map_or(0, |status| status.borrow().generation);
         let mut match_requests = VecDeque::new();
+        let mut app_view_requests = VecDeque::new();
         let mut selection_after_match = None;
         let mut end_match_requested = false;
         let mut match_takeover_notice = None;
@@ -1337,14 +1375,30 @@ impl HostSession {
                 return Ok(());
             }
             let matching = self.match_window_operation.is_some();
+            let app_view_pending = self.app_view_operation.is_some();
+            let display_operating = matching || app_view_pending;
+            if !display_operating {
+                if let Some(notice) = app_view_slot.borrow().takeover_for(participant)
+                    && self.app_view.is_some()
+                {
+                    self.end_app_view(AppViewEnd::takeover(notice.participant()), match_video!());
+                    continue;
+                }
+                if let Some(request) = app_view_requests.pop_front() {
+                    self.app_view_request(request, &grants, match_video!())
+                        .boxed_local()
+                        .await?;
+                    continue;
+                }
+            }
             if let Some(notice) = match_slot.borrow().takeover_for(participant) {
                 match_takeover_notice = Some(notice);
-                if !matching && self.matched_display.is_some() {
+                if !display_operating && self.matched_display.is_some() {
                     self.end_match_window(wire::VirtualDisplayStatus::Success);
                     continue;
                 }
             }
-            if !matching {
+            if !display_operating {
                 if let Some(Some(by)) =
                     TakeoverNotice::next(&mut match_takeover_notice).now_or_never()
                 {
@@ -1435,6 +1489,7 @@ impl HostSession {
                 .matched_display
                 .as_ref()
                 .and_then(OwnedMatchWindow::restoration);
+            let app_exited = self.app_view.as_ref().map(|active| active.lease.exited());
             tokio::select! {
                 current = input_method.changed() => {
                     sender.send(message(Payload::InputSourceStatus(wire::InputSourceStatus { current }))).await?;
@@ -1483,6 +1538,24 @@ impl HostSession {
                 (request_id, cancelled, effect) = Self::next_match_window(&mut self.match_window_operation), if matching => {
                     self.finish_match_window(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
                 }
+                (request_id, cancelled, effect) = Self::next_app_view(&mut self.app_view_operation), if app_view_pending => {
+                    self.finish_app_view(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
+                }
+                _ = async move {
+                    if let Some(mut exited) = app_exited {
+                        let _ = exited.wait_for(|&done| done).await;
+                    } else {
+                        std::future::pending().await
+                    }
+                }, if !app_view_pending => {
+                    self.end_app_view(AppViewEnd::new(wire::AppViewEndReason::AppExited), match_video!());
+                }
+                _ = app_view_slot.changed(), if app_view_negotiated => {
+                    if desktop_ready && !desktop_paused && !agent_session && has_display_access(&grants)
+                        && self.reported_app_view_status.get() != self.app_view_availability(&grants) {
+                        sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                    }
+                }
                 _ = async move {
                     if let Some(mut restoration) = restoration {
                         let _ = restoration.wait_for(|&done| done).await;
@@ -1502,7 +1575,7 @@ impl HostSession {
                     if let Some(by) = by { self.notify_match_taken_over(by).await?; }
                 }
                 control = async {
-                    if !matching && let Some(payload) = selection_after_match.take() {
+                    if !display_operating && let Some(payload) = selection_after_match.take() {
                         Ok(message(payload))
                     } else {
                         self.session.recv_control().await
@@ -1516,7 +1589,7 @@ impl HostSession {
                         Some(Payload::SelectDisplay(select)) => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
                             if !multi_match && (matching || self.matched_display.is_some()) { continue; }
-                            if matching {
+                            if display_operating {
                                 selection_after_match = Some(Payload::SelectDisplay(select));
                                 continue;
                             }
@@ -1540,7 +1613,9 @@ impl HostSession {
                             let is_virtual = display.is_virtual;
                             concurrent.clear();
                             #[cfg(feature = "workspace")]
-                            if let Some(workspace) = &self.workspace {
+                            if self.displays.is_app_view(select.display_id) {
+                                self.leave_workspace(&mut capture, None).await?;
+                            } else if let Some(workspace) = &self.workspace {
                                 if workspace.active() || workspace.selecting() {
                                     self.leave_workspace(&mut capture, Some(select.display_id)).await?;
                                 } else {
@@ -1565,7 +1640,7 @@ impl HostSession {
                                 || self.session.ready().expect("authenticated").recording_required && request.display_ids.len() > 1 {
                                 return Err(Error::Protocol("invalid display subscription"));
                             }
-                            if matching {
+                            if display_operating {
                                 selection_after_match = Some(Payload::SubscribeDisplays(request));
                                 continue;
                             }
@@ -1604,6 +1679,11 @@ impl HostSession {
                             self.receive_match_window_request(&request)?;
                             if match_requests.len() >= 16 { return Err(Error::Protocol("too many pending window match requests")); }
                             match_requests.push_back(request);
+                        }
+                        Some(Payload::AppViewRequest(request)) if app_view_negotiated => {
+                            if request.request_id == 0 { return Err(Error::Protocol("invalid app view request ID")); }
+                            if app_view_requests.len() >= 16 { return Err(Error::Protocol("too many pending app view requests")); }
+                            app_view_requests.push_back(request);
                         }
                         Some(Payload::SelectWindowsSession(request)) => self.select_windows_session(request, &grants).await?,
                         Some(Payload::KeyframeRequest(request)) => {
@@ -1730,7 +1810,7 @@ impl HostSession {
                                 queued_input = Some((channel, Ok(input)));
                                 continue;
                             }
-                            let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut()) else { continue; };
+                            let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut(), grants.contains(&Permission::View)) else { continue; };
                             input_monitor.injected(result.is_ok());
                             match result {
                                 Err(error @ Error::Protocol(_)) => return Err(error),
@@ -1756,6 +1836,9 @@ impl HostSession {
                         }
                         Some(HostCommand::EndMatchWindow) => {
                             end_match_requested = true;
+                        }
+                        Some(HostCommand::EndAppView) => {
+                            self.end_app_view(AppViewEnd::new(wire::AppViewEndReason::HostEnded), match_video!());
                         }
                         #[cfg(feature = "workspace")]
                         Some(HostCommand::Workspace(call)) => {
@@ -1813,6 +1896,10 @@ impl HostSession {
                             self.workspace_grants_changed(&grants, &updated, &mut capture).await?;
                             let next_status = self.virtual_display_status(&updated);
                             let next_match_status = self.match_window_availability(&updated);
+                            let next_app_view = self.app_view_availability(&updated);
+                            if matches!(next_app_view.status, wire::AppViewStatus::ViewDenied | wire::AppViewStatus::InputDenied) {
+                                self.end_app_view(AppViewEnd::failed(next_app_view.status), match_video!());
+                            }
                             if !matches!(next_match_status.status, wire::VirtualDisplayStatus::Success | wire::VirtualDisplayStatus::Occupied) {
                                 self.end_match_window(next_match_status.status);
                             }
@@ -1820,7 +1907,7 @@ impl HostSession {
                                 && next_status != wire::VirtualDisplayStatus::Success {
                                 self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs)
                             } else { false };
-                            if desktop_ready && !agent_session && (removed || has_display_access(&updated) && (!has_display_access(&grants) || next_status != virtual_status || next_match_status != self.reported_match_window_status.get())) {
+                            if desktop_ready && !agent_session && (removed || has_display_access(&updated) && (!has_display_access(&grants) || next_status != virtual_status || next_match_status != self.reported_match_window_status.get() || next_app_view != self.reported_app_view_status.get())) {
                                 sender.send(message(Payload::DisplayList(self.display_list(&updated)))).await?;
                             }
                             virtual_status = next_status;
@@ -1846,6 +1933,7 @@ impl HostSession {
                 (display_id, event) = displays::next_video(&mut capture, &mut concurrent, &outputs, next_frame, &self.session.timings().encode, capture_frames) => {
                     let index = concurrent.iter().position(|active| active.id == display_id);
                     let is_match = self.matched_display.as_ref().is_some_and(|active| active.display.display_id == display_id);
+                    let is_owned_app = self.app_view.as_ref().and_then(|active| active.display.as_ref()).is_some_and(|display| display.id == display_id);
                     if matches!(event, VideoEvent::Captured(None)) {
                         if matching {
                             capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").ended = true;
@@ -1864,6 +1952,11 @@ impl HostSession {
                                 concurrent.remove(index);
                                 self.display_failure(display_id, wire::DisplayStreamStatus::CaptureFailed).await?;
                             }
+                            continue;
+                        }
+                        if self.displays.is_app_view(display_id) {
+                            capture = None;
+                            retry_display = Some(display_id);
                             continue;
                         }
                         #[cfg(feature = "workspace")]
@@ -1931,6 +2024,11 @@ impl HostSession {
                         Err(error) if is_match && !rate_error => {
                             tracing::warn!(%error, display_id, "could not encode matched display");
                             self.end_match_window(wire::VirtualDisplayStatus::CreationFailed);
+                            continue;
+                        }
+                        Err(error) if is_owned_app && !rate_error => {
+                            tracing::warn!(%error, display_id, "could not encode app view");
+                            self.end_app_view(AppViewEnd::failed(wire::AppViewStatus::CaptureFailed), match_video!());
                             continue;
                         }
                         Err(error) if index.is_some() => {
@@ -2105,7 +2203,7 @@ impl HostSession {
                             }
                     }
                 }
-                _ = layout_tick.tick(), if desktop_ready && !desktop_paused && !matching && !agent_session => {
+                _ = layout_tick.tick(), if desktop_ready && !desktop_paused && !display_operating && !agent_session => {
                     if self.elevation_preparing() { continue; }
                     let next_match_status = self.match_window_availability(&grants);
                     if self.matched_display.is_some() && next_match_status.status != wire::VirtualDisplayStatus::Success {
@@ -2113,6 +2211,11 @@ impl HostSession {
                         continue;
                     }
                     let next_status = self.virtual_display_status(&grants);
+                    let next_app_view = self.app_view_availability(&grants);
+                    if self.app_view.is_some() && next_app_view.status != wire::AppViewStatus::Success {
+                        self.end_app_view(AppViewEnd::failed(next_app_view.status), match_video!());
+                        continue;
+                    }
                     let mut removed = false;
                     if let Some(id) = self.remote_display.as_ref().map(|display| display.id)
                         && next_status != wire::VirtualDisplayStatus::Success {
@@ -2120,6 +2223,10 @@ impl HostSession {
                     }
                     let changed = match self.refresh_display_inventory() {
                         Ok(changed) => changed,
+                        Err(Error::AppView(status)) => {
+                            self.end_app_view(AppViewEnd::failed(status), match_video!());
+                            continue;
+                        }
                         Err(error) if self.matched_display.is_some() => {
                             tracing::warn!(%error, "matched display layout unavailable");
                             self.end_match_window(wire::VirtualDisplayStatus::CreationFailed);
@@ -2141,7 +2248,7 @@ impl HostSession {
                     if changed && let Some(feedback) = &mut cursor_feedback {
                         *feedback = CursorFeedback::default();
                     }
-                    if (changed || removed || next_status != virtual_status || next_match_status != self.reported_match_window_status.get()) && has_display_access(&grants) {
+                    if (changed || removed || next_status != virtual_status || next_match_status != self.reported_match_window_status.get() || next_app_view != self.reported_app_view_status.get()) && has_display_access(&grants) {
                         sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
                     }
                     virtual_status = next_status;
@@ -2174,7 +2281,8 @@ impl HostSession {
                     }
                     if changed {
                         #[cfg(feature = "workspace")]
-                        if let Some(workspace) = &self.workspace {
+                        if let Some(workspace) = &self.workspace
+                            && capture.as_ref().is_none_or(|active| !self.displays.is_app_view(active.id)) {
                             if grants.contains(&Permission::View)
                                 && !workspace.active() && let Some(id) = workspace.preceding_display() {
                                 capture = None;
@@ -2212,7 +2320,9 @@ impl HostSession {
                         if let Some(workspace) = &self.workspace
                             && (workspace.active() || workspace.selecting())
                         {
-                            self.leave_workspace(&mut capture, Some(id)).await?;
+                            if !self.displays.is_app_view(id) {
+                                self.leave_workspace(&mut capture, Some(id)).await?;
+                            }
                             continue;
                         }
                         match self.select_display(id, &mut outputs, &congestion).await {
@@ -2270,6 +2380,7 @@ impl HostSession {
         &self,
         input: wire::SessionMessage,
         mut cursor: Option<&mut CursorFeedback>,
+        can_view: bool,
     ) -> Option<Result<()>> {
         #[cfg(feature = "workspace")]
         let input = match self.map_workspace_input(input)? {
@@ -2304,17 +2415,38 @@ impl HostSession {
             Ok(InputDecision::Inject(position)) => Some((|| {
                 let mut injector = self.resources.input.borrow_mut();
                 if let Some(mouse) = position.and_then(|location| location.mouse(&self.displays)) {
-                    inject(
+                    self.inject_input(
                         &mut **injector,
-                        &self.displays,
                         message(Payload::MouseMove(mouse)),
                         cursor.as_deref_mut(),
+                        can_view,
                     )?;
                 }
-                inject(&mut **injector, &self.displays, input, cursor)
+                self.inject_input(&mut **injector, input, cursor, can_view)
             })()),
             Err(error) => Some(Err(error)),
         }
+    }
+
+    fn inject_input(
+        &self,
+        injector: &mut dyn InputInjector,
+        input: wire::SessionMessage,
+        cursor: Option<&mut CursorFeedback>,
+        can_view: bool,
+    ) -> Result<()> {
+        if let Some(Payload::MouseMove(mouse)) = &input.payload
+            && self.displays.is_app_view(mouse.display_id)
+        {
+            if can_view && let Some((point, local)) = self.app_view_pointer(mouse) {
+                injector.mouse_move_workspace(point.x, point.y)?;
+                if let Some(cursor) = cursor {
+                    cursor.injected(mouse.display_id, local, tokio::time::Instant::now());
+                }
+            }
+            return Ok(());
+        }
+        inject(injector, &self.displays, input, cursor)
     }
 
     fn elevation_preparing(&self) -> bool {
@@ -2334,6 +2466,7 @@ impl Drop for HostSession {
         if let Err(error) = self.resources.capturer.stop() {
             tracing::warn!(%error, "capture cleanup failed");
         }
+        self.drop_app_view();
         self.drop_match_window();
         self.destroy_virtual_display();
         self.input_readers.abort_all();

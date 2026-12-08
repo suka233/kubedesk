@@ -709,6 +709,7 @@ async fn serve_host(config: ClientConfig, serve: Serve) -> Result<()> {
                 Ok(HostEvent::Annotation { session_id, status }) => tracing::debug!(%session_id, ?status, "annotation state"),
                 Ok(HostEvent::VirtualDisplay { session_id, display }) => println!("Virtual display session={session_id} {display:?}"),
                 Ok(HostEvent::MatchWindow { session_id, display }) => println!("Window match session={session_id} {display:?}"),
+                Ok(HostEvent::AppView { session_id, display }) => println!("App view session={session_id} {display:?}"),
                 Ok(HostEvent::Voice { session_id, state }) => voice::print_state(&session_id, state),
                 Ok(HostEvent::Camera { session_id, state }) => camera::print_state(&session_id, state),
                 Ok(HostEvent::Error(error)) => tracing::warn!(%error, "host connection failed"),

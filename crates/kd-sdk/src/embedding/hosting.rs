@@ -101,6 +101,7 @@ impl Client {
                     Ok(HostEvent::WorkspaceAdjusted { session_id, window })=>client.output.event("host.workspace",json!({"session_id":session_id,"window":window})).await,
                     Ok(HostEvent::VirtualDisplay { session_id, display })=>client.output.event("host.virtual_display",json!({"session_id":session_id,"display":display.map(|item| json!({"id":item.id,"width":item.width,"height":item.height}))})).await,
                     Ok(HostEvent::MatchWindow { session_id, display })=>client.output.event("host.match_window",json!({"session_id":session_id,"display":display.map(|item| json!({"id":item.id,"width":item.width,"height":item.height,"hi_dpi":item.hi_dpi}))})).await,
+                    Ok(HostEvent::AppView { session_id, display })=>client.output.event("host.app_view",json!({"session_id":session_id,"display":display})).await,
                     Ok(HostEvent::OneTimePassword(password))=>client.output.event("host.password",json!({"one_time_password":password})).await,
                     Ok(HostEvent::Offline)=>client.output.event("server.status",json!({"status":"offline"})).await,
                     Ok(HostEvent::Online)=>client.output.event("server.status",json!({"status":"online"})).await,

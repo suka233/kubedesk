@@ -74,12 +74,12 @@ pub use kd_clipboard::{
 pub use kd_proto::v1::Codec as VideoCodec;
 #[cfg(feature = "workspace")]
 pub use kd_proto::v1::{
-    Feature as WorkspaceCapability, WorkspaceApp, WorkspaceCaptureMode, WorkspaceCatalog,
-    WorkspaceEmpty, WorkspaceOrientation, WorkspaceQuit, WorkspaceScreen,
-    WorkspaceScreenshotDestination, WorkspaceStatus, WorkspaceTarget, WorkspaceWindow,
-    WorkspaceZoomRequest, WorkspaceZoomState, workspace_request::Action as WorkspaceAction,
+    Feature as WorkspaceCapability, WorkspaceCaptureMode, WorkspaceCatalog, WorkspaceEmpty,
+    WorkspaceOrientation, WorkspaceQuit, WorkspaceScreen, WorkspaceScreenshotDestination,
+    WorkspaceStatus, WorkspaceTarget, WorkspaceWindow, WorkspaceZoomRequest, WorkspaceZoomState,
+    workspace_request::Action as WorkspaceAction,
 };
-pub use kd_proto::v1::{InputMethodMode, InputSource};
+pub use kd_proto::v1::{InputMethodMode, InputSource, WorkspaceApp};
 /// Typed failures from application feature controls.
 pub use kd_session::Error as FeatureError;
 pub use kd_session::runtime::ClipboardState;
@@ -87,10 +87,11 @@ pub use kd_session::runtime::VideoCodecSwitchResult;
 pub use kd_session::runtime::{
     AnnotationHost, AnnotationPoint, AnnotationReader, AnnotationSender, AnnotationStatus,
     AnnotationStroke, AnnotationStyle, AnnotationSubscription, AnnotationTool, AnnotationUpdate,
-    CursorSnapshot, Direction, DisplayFrameReceiver, DisplayStreamFailure, DisplayStreamStatus,
-    FeatureEvent, FeatureHandle, FileTransfer, MatchWindowSize, MatchWindowState, MatchedDisplay,
-    PortForward, RemoteVirtualDisplay, SessionEvent, TaskId, Terminal, TerminalEvent,
-    TransferEvent, TransferJob, TransferProgress, TransferState, VirtualDisplayStatus,
+    AppViewDisplay, AppViewEndReason, AppViewState, AppViewStatus, CursorSnapshot, Direction,
+    DisplayFrameReceiver, DisplayStreamFailure, DisplayStreamStatus, FeatureEvent, FeatureHandle,
+    FileTransfer, MatchWindowSize, MatchWindowState, MatchedDisplay, PortForward,
+    RemoteVirtualDisplay, SessionEvent, TaskId, Terminal, TerminalEvent, TransferEvent,
+    TransferJob, TransferProgress, TransferState, VirtualDisplayStatus,
 };
 pub use kd_session::runtime::{
     CollaborationChanges, ControlMode, GroupChat, GroupChatJoined, GroupChatMessage,

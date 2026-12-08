@@ -4,7 +4,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use kd_sdk::{MatchWindowSize, MatchedDisplay, RemoteSession, SessionEvent, VideoFrame};
+use kd_sdk::{
+    AppViewDisplay, MatchWindowSize, MatchedDisplay, RemoteSession, SessionEvent, VideoFrame,
+    WorkspaceApp,
+};
 
 #[derive(clap::Args, Default)]
 pub(crate) struct DisplayOptions {
@@ -37,6 +40,24 @@ pub(crate) struct DisplayOptions {
     /// Keep the match active for this many seconds after the screenshot.
     #[arg(long, requires = "match_window")]
     match_window_hold: Option<u64>,
+    /// Open a remote application by its catalog name or numeric ID.
+    #[arg(long, value_name = "NAME_OR_ID", requires_all = ["app_view_size", "app_view_snapshot"], conflicts_with_all = ["view", "add_virtual_display", "display_snapshots", "match_window"])]
+    app_view: Option<String>,
+    /// Initial app display mode, SIZE/LIMIT[+hidpi].
+    #[arg(long, value_parser = match_size, requires = "app_view")]
+    app_view_size: Option<MatchWindowSize>,
+    /// Apply a later SIZE/LIMIT[+hidpi] and verify that it produces video. Repeatable.
+    #[arg(long, value_parser = match_size, requires = "app_view")]
+    app_view_resize: Vec<MatchWindowSize>,
+    /// Write a PNG of the final app display mode.
+    #[arg(long, value_name = "PNG", requires = "app_view")]
+    app_view_snapshot: Option<PathBuf>,
+    /// Keep the app display active this many seconds after the screenshot.
+    #[arg(long, requires = "app_view")]
+    app_view_hold: Option<u64>,
+    /// Take over an occupied app display instead of asking for an empty slot.
+    #[arg(long, requires = "app_view")]
+    app_view_take_over: bool,
 }
 
 impl DisplayOptions {
@@ -44,6 +65,7 @@ impl DisplayOptions {
         self.display_snapshots.is_some()
             || self.add_virtual_display.is_some()
             || self.match_window.is_some()
+            || self.app_view.is_some()
     }
 }
 
@@ -143,7 +165,128 @@ pub(crate) async fn run(
         result?;
         ended?;
     }
+    if let (Some(selector), Some(size), Some(path)) = (
+        options.app_view,
+        options.app_view_size,
+        options.app_view_snapshot,
+    ) {
+        let apps = tokio::time::timeout(timeout, session.list_app_view_apps()).await??;
+        let app = find_app(&apps, &selector)?;
+        let mut state = session.app_view_changes();
+        let mut events = session.events();
+        let mut display = if options.app_view_take_over {
+            take_over_app(session, app.id, size, timeout).await?
+        } else {
+            session.start_app_view(app.id, size).await?
+        };
+        let result = async {
+            let mut frame = app_frame(session, &mut events, &display, timeout).await?;
+            for size in options.app_view_resize {
+                display = session.resize_app_view(size).await?;
+                frame = app_frame(session, &mut events, &display, timeout).await?;
+            }
+            save_frame(&path, &frame)?;
+            if let Some(seconds) = options.app_view_hold {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(seconds),
+                    state.wait_for(|state| state.display.is_none()),
+                )
+                .await;
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let ended = if state.borrow().display.is_some() {
+            session.end_app_view().await
+        } else {
+            Ok(())
+        };
+        if ended.is_ok() {
+            println!("App view ended ({:?})", state.borrow().end_reason);
+        }
+        result?;
+        ended?;
+    }
     Ok(())
+}
+
+async fn take_over_app(
+    session: &RemoteSession,
+    app_id: u64,
+    size: MatchWindowSize,
+    timeout: Duration,
+) -> Result<AppViewDisplay> {
+    match session.take_over_app_view(app_id, size).await {
+        Err(kd_sdk::Error::AppView(kd_sdk::AppViewStatus::ControlRequired)) => {
+            let collaboration = session
+                .collaboration()
+                .context("shared control is unavailable")?;
+            let mut changes = collaboration.changes();
+            collaboration.request_control().await?;
+            println!("Requested control for app view takeover");
+            tokio::time::timeout(timeout, async {
+                loop {
+                    let state = changes.latest();
+                    if state.self_id.is_some() && state.self_id == state.holder_id {
+                        return Ok::<_, kd_sdk::FeatureError>(());
+                    }
+                    changes.changed().await?;
+                }
+            })
+            .await
+            .context("timed out waiting for shared control")??;
+            Ok(session.take_over_app_view(app_id, size).await?)
+        }
+        result => Ok(result?),
+    }
+}
+
+fn find_app<'a>(apps: &'a [WorkspaceApp], selector: &str) -> Result<&'a WorkspaceApp> {
+    let id = selector.parse::<u64>().ok();
+    let name = selector.to_lowercase();
+    let mut matches = apps.iter().filter(|app| {
+        if let Some(id) = id {
+            app.id == id
+        } else {
+            app.name.to_lowercase() == name
+        }
+    });
+    let first = matches.next().with_context(|| {
+        let names: Vec<_> = apps
+            .iter()
+            .map(|app| format!("{} ({})", app.name, app.id))
+            .collect();
+        format!(
+            "no application matches {selector:?}. Catalog: {}",
+            names.join(", ")
+        )
+    })?;
+    ensure!(
+        matches.next().is_none(),
+        "multiple applications are named {selector:?}; select one by ID"
+    );
+    Ok(first)
+}
+
+async fn app_frame(
+    session: &RemoteSession,
+    events: &mut tokio::sync::broadcast::Receiver<SessionEvent>,
+    display: &AppViewDisplay,
+    timeout: Duration,
+) -> Result<std::sync::Arc<VideoFrame>> {
+    let frame = wait_for_frame(
+        session,
+        events,
+        display.id,
+        Some((display.width, display.height)),
+        timeout,
+    )
+    .await?;
+    println!(
+        "App view {} ({}) {}x{} HiDPI={}",
+        display.app_name, display.id, display.width, display.height, display.hi_dpi
+    );
+    Ok(frame)
 }
 
 async fn screenshot(
@@ -216,6 +359,45 @@ fn save_frame(path: &Path, frame: &VideoFrame) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+
+    #[test]
+    fn app_view_cli_parses_catalog_selector_and_mode_sequence() {
+        let request = crate::Cli::try_parse_from([
+            "kubedesk",
+            "connect",
+            "local",
+            "--app-view",
+            "Browser",
+            "--app-view-size",
+            "1280x800/1920x1080",
+            "--app-view-resize",
+            "1440x900/1920x1080",
+            "--app-view-resize",
+            "2560x1440/3840x2160+hidpi",
+            "--app-view-snapshot",
+            "app.png",
+            "--app-view-hold",
+            "10",
+            "--app-view-take-over",
+        ])
+        .unwrap();
+        let Some(crate::Command::Connect(connect)) = request.command else {
+            panic!("expected connect")
+        };
+        let options = connect.headless.display_check;
+        assert_eq!(options.app_view.as_deref(), Some("Browser"));
+        assert_eq!(options.app_view_size.unwrap().width, 1280);
+        assert_eq!(options.app_view_resize.len(), 2);
+        assert!(options.app_view_resize[1].hi_dpi);
+        assert!(options.app_view_take_over);
+        let apps = [kd_sdk::WorkspaceApp {
+            id: 7,
+            name: "Browser".into(),
+            ..Default::default()
+        }];
+        assert_eq!(super::find_app(&apps, "7").unwrap(), &apps[0]);
+        assert_eq!(super::find_app(&apps, "browser").unwrap(), &apps[0]);
+    }
 
     #[test]
     fn display_options_parse_with_the_existing_connect_arguments() {

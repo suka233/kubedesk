@@ -118,6 +118,8 @@ pub enum VirtualDisplayKind {
     Remote,
     /// Isolates the window used by a workspace session.
     Workspace,
+    /// Contains a single application's windows.
+    AppView,
 }
 
 impl VirtualDisplayKind {
@@ -127,6 +129,7 @@ impl VirtualDisplayKind {
             Self::WindowMatch => "Window Match",
             Self::Remote => "Virtual Display",
             Self::Workspace => "Workspace Display",
+            Self::AppView => "Remote App",
         }
     }
 }
@@ -212,6 +215,10 @@ pub trait Capturer {
         _pid: u32,
         _options: CaptureOptions,
     ) -> Result<FrameReceiver> {
+        Err(CaptureError::Unsupported)
+    }
+    /// Reads an application display's live geometry without exposing it in ordinary enumeration.
+    fn app_view_display_info(&self, _display: u32) -> Result<DisplayInfo> {
         Err(CaptureError::Unsupported)
     }
     /// Stops capture and closes the frame stream; safe to call more than once.

@@ -89,14 +89,9 @@ fn display_info(display: u32) -> Result<DisplayInfo> {
         ))
     })?;
     let kind = virtual_display::kind(display);
-    let is_app_view = virtual_display::is_app_view_display(display);
     Ok(DisplayInfo {
         id,
-        name: if is_app_view {
-            "Application Display".into()
-        } else {
-            display_name(display, kind, None)
-        },
+        name: display_name(display, kind, None),
         width,
         height,
         scale_factor,
@@ -109,11 +104,14 @@ fn display_info(display: u32) -> Result<DisplayInfo> {
             y: (bounds.origin.y * scale_factor).round() as i32,
         },
         is_primary: CGDisplayIsMain(display),
-        is_virtual: is_app_view
-            || matches!(
-                kind,
-                Some(VirtualDisplayKind::Remote | VirtualDisplayKind::WindowMatch)
-            ),
+        is_virtual: matches!(
+            kind,
+            Some(
+                VirtualDisplayKind::Remote
+                    | VirtualDisplayKind::WindowMatch
+                    | VirtualDisplayKind::AppView
+            )
+        ),
     })
 }
 
@@ -676,6 +674,13 @@ pub(super) fn visible_windows() -> Result<Vec<WindowTarget>> {
 }
 
 impl Capturer for MacCapturer {
+    fn app_view_display_info(&self, display: u32) -> Result<DisplayInfo> {
+        if !virtual_display::is_app_view_display(display) {
+            return Err(CaptureError::DisplayNotFound(display.to_string()));
+        }
+        display_info(display)
+    }
+
     fn display_capture_factory(&self) -> Option<crate::DisplayCaptureFactory> {
         Some(Box::new(|| Box::<Self>::default()))
     }

@@ -48,9 +48,9 @@ impl Kind {
         let (slots, maximum) = match self {
             Self::Workspace => (&WORKSPACE_DISPLAYS, 1),
             Self::Remote => (&REMOTE_DISPLAYS, 2),
-            // A replacement may coexist with the current display during a transition.
             Self::Matched => (&MATCHED_DISPLAYS, 2),
-            Self::AppView => (&APP_VIEW_DISPLAYS, 1),
+            // A replacement may coexist with the current application display during a resize.
+            Self::AppView => (&APP_VIEW_DISPLAYS, 2),
         };
         slots
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
@@ -435,7 +435,7 @@ pub(super) fn kind(id: u32) -> Option<VirtualDisplayKind> {
         Kind::Workspace => Some(VirtualDisplayKind::Workspace),
         Kind::Remote => Some(VirtualDisplayKind::Remote),
         Kind::Matched => Some(VirtualDisplayKind::WindowMatch),
-        Kind::AppView => None,
+        Kind::AppView => Some(VirtualDisplayKind::AppView),
     }
 }
 
@@ -643,6 +643,11 @@ impl VirtualDisplay {
         self.requested.pixels
     }
 
+    /// Maximum physical size accepted by the current virtual display descriptor.
+    pub fn maximum_size(&self) -> (u32, u32) {
+        self.limit
+    }
+
     /// Current display rectangle in Quartz desktop points.
     pub fn bounds(&self) -> Result<Rect> {
         active_bounds(self.id).ok_or_else(|| CaptureError::DisplayNotFound(self.id.to_string()))
@@ -781,11 +786,14 @@ pub(super) fn active_bounds(id: u32) -> Option<Rect> {
 }
 
 pub(crate) fn physical_bounds() -> Result<Vec<(u32, Rect)>> {
-    Ok(active_display_ids()?
+    let mut displays: Vec<_> = active_display_ids()?
         .into_iter()
         .filter(|&id| native_kind(id).is_none())
         .filter_map(|id| Some((id, active_bounds(id)?)))
-        .collect())
+        .collect();
+    let primary = CGMainDisplayID();
+    displays.sort_by_key(|&(id, _)| id != primary);
+    Ok(displays)
 }
 
 /// Active Quartz display origins saved before changing the primary display.
@@ -1413,6 +1421,7 @@ mod tests {
         let matched = Kind::Matched.reserve().unwrap();
         let replacement = Kind::Matched.reserve().unwrap();
         let app_view = Kind::AppView.reserve().unwrap();
+        let app_replacement = Kind::AppView.reserve().unwrap();
         assert!(matches!(
             Kind::Workspace.reserve(),
             Err(CaptureError::VirtualDisplayLimit)
@@ -1431,6 +1440,7 @@ mod tests {
         ));
         drop(app_view);
         assert!(Kind::AppView.reserve().is_ok());
+        drop(app_replacement);
         drop(replacement);
         assert!(Kind::Matched.reserve().is_ok());
         drop(second);

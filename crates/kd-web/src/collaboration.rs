@@ -134,6 +134,7 @@ pub(crate) fn event(update: Update) -> Option<Value> {
             };
             let action = match event.shared_action() {
                 Action::MatchWindow => Some("matchWindow"),
+                Action::AppView => Some("appView"),
                 Action::VirtualDisplay => Some("virtualDisplay"),
                 Action::SwitchDirection => Some("switchDirection"),
                 Action::LockScreen => Some("lockScreen"),

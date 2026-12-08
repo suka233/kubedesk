@@ -68,6 +68,9 @@ pub enum Error {
     /// The host declined a virtual display operation.
     #[error("virtual display operation failed: {0:?}")]
     VirtualDisplay(kd_proto::v1::VirtualDisplayStatus),
+    /// The host rejected a remote application operation.
+    #[error("remote application failed: {0:?}")]
+    AppView(kd_proto::v1::AppViewStatus),
     #[cfg(feature = "runtime")]
     #[error(transparent)]
     Input(#[from] kd_input::InputError),

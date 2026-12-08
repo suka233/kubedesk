@@ -83,6 +83,7 @@ fn display_kinds_and_ordinals_are_compatible_with_the_original_fields() {
             false,
             None,
         ),
+        (wire::DisplayKind::AppView, "Browser", true, None),
     ] {
         let display = wire::Display {
             id: 7,
@@ -207,4 +208,112 @@ fn window_takeover_extends_the_existing_wire_messages() {
             result
         );
     }
+}
+
+#[test]
+fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
+    use wire::{AppViewAction as Action, AppViewEndReason as Reason, AppViewStatus as Status};
+    assert_eq!(Feature::AppView as i32, 33);
+    assert_eq!(wire::DisplayKind::AppView as i32, 5);
+
+    let size = wire::MatchWindowSize {
+        width: 1920,
+        height: 1080,
+        max_width: 3840,
+        max_height: 2160,
+        hi_dpi: true,
+    };
+    for action in [
+        Action::List,
+        Action::Start,
+        Action::Resize,
+        Action::End,
+        Action::TakeOver,
+    ] {
+        let request = wire::AppViewRequest {
+            request_id: 19,
+            action: action as i32,
+            app_id: if matches!(action, Action::Start | Action::TakeOver) {
+                7
+            } else {
+                0
+            },
+            size: matches!(action, Action::Start | Action::Resize | Action::TakeOver)
+                .then_some(size),
+        };
+        app_view_round_trip(861, Payload::AppViewRequest(request));
+    }
+    for result in [
+        wire::AppViewResult {
+            request_id: 19,
+            status: Status::Success as i32,
+            apps: vec![wire::WorkspaceApp {
+                id: 7,
+                name: "Browser".into(),
+                running: true,
+                launchable: true,
+                icon_png: vec![137, 80, 78, 71],
+                identifier: Some("com.example.browser".into()),
+            }],
+            ..Default::default()
+        },
+        wire::AppViewResult {
+            request_id: 20,
+            status: Status::Success as i32,
+            display: Some(wire::AppViewDisplay {
+                display_id: 4,
+                width: 1920,
+                height: 1080,
+                hi_dpi: true,
+                app_name: "Browser".into(),
+            }),
+            subscription: Some(wire::SubscribeDisplays {
+                display_ids: vec![1, 4],
+            }),
+            ..Default::default()
+        },
+        wire::AppViewResult {
+            request_id: 21,
+            status: Status::Occupied as i32,
+            occupant_participant_id: Some(314),
+            ..Default::default()
+        },
+        wire::AppViewResult {
+            status: Status::Success as i32,
+            end_reason: Reason::TakenOver as i32,
+            taken_over_by_participant_id: Some(315),
+            subscription: Some(wire::SubscribeDisplays {
+                display_ids: vec![1],
+            }),
+            ..Default::default()
+        },
+    ] {
+        app_view_round_trip(862, Payload::AppViewResult(result));
+    }
+    let list = wire::DisplayList {
+        app_view_status: Status::Occupied as i32,
+        app_view_occupant_participant_id: Some(314),
+        ..Default::default()
+    };
+    let encoded = list.encode_to_vec();
+    assert_eq!(
+        prost::decode_length_delimiter(encoded.as_slice()).unwrap(),
+        863 << 3
+    );
+    assert_eq!(wire::DisplayList::decode(encoded.as_slice()).unwrap(), list);
+}
+
+fn app_view_round_trip(tag: usize, payload: Payload) {
+    let message = wire::SessionMessage {
+        payload: Some(payload),
+    };
+    let encoded = message.encode_to_vec();
+    assert_eq!(
+        prost::decode_length_delimiter(encoded.as_slice()).unwrap(),
+        tag << 3 | 2
+    );
+    assert_eq!(
+        wire::SessionMessage::decode(encoded.as_slice()).unwrap(),
+        message
+    );
 }

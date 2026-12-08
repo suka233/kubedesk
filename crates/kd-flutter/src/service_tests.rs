@@ -107,6 +107,7 @@ fn state() -> Snapshot {
             workspace_adjustment: None,
             virtual_display: None,
             matched_display: None,
+            app_view: None,
             annotation: None,
             voice: None,
             camera: None,

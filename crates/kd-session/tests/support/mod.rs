@@ -231,6 +231,7 @@ pub async fn authenticate(
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Move(u64, f64, f64),
+    MoveGlobal(f64, f64),
     Button(MouseButton, bool),
     Wheel(f64, f64, ScrollUnit),
     Scroll(f64, f64, Option<ScrollPhase>, Option<MomentumPhase>),
@@ -246,6 +247,10 @@ pub struct FakeInput(pub Arc<Mutex<Vec<Action>>>);
 impl InputInjector for FakeInput {
     fn mouse_move(&mut self, display: u64, x: f64, y: f64) -> kd_input::Result<()> {
         self.0.lock().unwrap().push(Action::Move(display, x, y));
+        Ok(())
+    }
+    fn mouse_move_workspace(&mut self, x: f64, y: f64) -> kd_input::Result<()> {
+        self.0.lock().unwrap().push(Action::MoveGlobal(x, y));
         Ok(())
     }
     fn mouse_button(&mut self, button: MouseButton, down: bool) -> kd_input::Result<()> {

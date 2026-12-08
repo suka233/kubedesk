@@ -198,6 +198,19 @@ impl Features {
                 .map_err(failure)?;
             return Ok(json!(matched).to_string());
         }
+        if json["kind"] == "take_over_app_view" {
+            let app_id = json["app_id"]
+                .as_u64()
+                .ok_or_else(|| BridgeError::new("invalid_argument", "Invalid application ID"))?;
+            let size = crate::display_controls::Viewport::deserialize(&json["size"])
+                .map_err(|error| BridgeError::new("invalid_argument", error.to_string()))?;
+            let display = self
+                .handle
+                .take_over_app_view(app_id, size.into())
+                .await
+                .map_err(failure)?;
+            return Ok(json!(display).to_string());
+        }
         if json["kind"] == "group_chat_send" {
             let (Some(generation), Some(data)) =
                 (json["generation"].as_u64(), json["data"].as_str())

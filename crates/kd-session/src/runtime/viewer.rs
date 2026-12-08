@@ -23,6 +23,9 @@ use crate::{
     core::{self, ChannelKind, permissions},
 };
 
+mod app_view;
+pub(super) use app_view::AppViewControl;
+pub use app_view::AppViewState;
 mod keyboard;
 mod video;
 
@@ -127,6 +130,10 @@ enum Command {
         Option<wire::MatchWindowSize>,
         oneshot::Sender<Result<Option<wire::MatchedDisplay>>>,
     ),
+    AppView(
+        wire::AppViewRequest,
+        oneshot::Sender<Result<wire::AppViewResult>>,
+    ),
     Quality(wire::QualityRequest),
     PreferVideoCodec(
         Option<wire::Codec>,
@@ -227,6 +234,8 @@ pub struct ViewerHandle {
     virtual_display: bool,
     match_window: watch::Receiver<MatchWindowState>,
     match_window_control: MatchWindowControl,
+    app_view: watch::Receiver<AppViewState>,
+    app_view_control: AppViewControl,
     cursor: watch::Receiver<CursorSnapshot>,
     cursor_follow: bool,
     stats: watch::Receiver<SessionStats>,
@@ -760,6 +769,8 @@ pub struct ViewerSession {
     selected: watch::Sender<Option<Vec<u64>>>,
     match_window: watch::Sender<MatchWindowState>,
     match_window_control: MatchWindowControl,
+    app_view: watch::Sender<AppViewState>,
+    app_view_control: AppViewControl,
     cursor: watch::Sender<CursorSnapshot>,
     pending_cursor: Option<wire::CursorPosition>,
     cursor_follow: bool,
@@ -833,6 +844,25 @@ impl ViewerSession {
             supported: match_supported,
             takeover_supported: ready.match_window_takeover,
         };
+        let app_view_supported = ready.peer_platform == wire::Platform::Macos
+            && ready.negotiated.features.contains(&wire::Feature::AppView);
+        let (app_view, observed_app_view) = watch::channel(AppViewState {
+            supported: app_view_supported,
+            availability: if !app_view_supported {
+                wire::AppViewStatus::Unsupported
+            } else if !ready.permissions.contains(&Permission::View) {
+                wire::AppViewStatus::ViewDenied
+            } else if !ready.permissions.contains(&Permission::Input) {
+                wire::AppViewStatus::InputDenied
+            } else {
+                wire::AppViewStatus::Unspecified
+            },
+            ..Default::default()
+        });
+        let app_view_control = AppViewControl {
+            commands: commands.downgrade(),
+            supported: app_view_supported,
+        };
         let (cursor, observed_cursor) = watch::channel(CursorSnapshot::default());
         let cursor_follow = ready
             .negotiated
@@ -893,6 +923,8 @@ impl ViewerSession {
             virtual_display,
             match_window: observed_match_window,
             match_window_control: match_window_control.clone(),
+            app_view: observed_app_view,
+            app_view_control: app_view_control.clone(),
             cursor: observed_cursor,
             cursor_follow,
             stats: observed_stats,
@@ -923,6 +955,8 @@ impl ViewerSession {
                 selected,
                 match_window,
                 match_window_control,
+                app_view,
+                app_view_control,
                 cursor,
                 pending_cursor: None,
                 cursor_follow,
@@ -1025,6 +1059,7 @@ impl ViewerSession {
             self.recording.clone(),
         );
         handle.match_window = Some(self.match_window_control.clone());
+        handle.app_view = Some(self.app_view_control.clone());
         self.features = Some(features);
         (self, handle)
     }
@@ -1041,6 +1076,7 @@ impl ViewerSession {
             Err(Error::Closed) if self.session.end() != SessionEnd::Open => Ok(()),
             result => result,
         };
+        self.disconnect_app_view();
         self.workers.abort_all();
         while self.workers.join_next().await.is_some() {}
         if result.is_err() && self.session.end() == SessionEnd::Open {
@@ -1131,6 +1167,9 @@ impl ViewerSession {
             HashMap::<u64, oneshot::Sender<Result<Option<wire::MatchedDisplay>>>>::new();
         let mut selection_after_match = VecDeque::new();
         let mut match_nonce = 0_u64;
+        let app_view = self.app_view_control.supported;
+        let mut app_requests = HashMap::<u64, oneshot::Sender<Result<wire::AppViewResult>>>::new();
+        let mut app_nonce = 0_u64;
         let mut display_codecs = HashMap::new();
         let mut windows_request: Option<(u64, oneshot::Sender<Selection>)> = None;
         let mut windows_nonce = 0;
@@ -1224,6 +1263,7 @@ impl ViewerSession {
                         }
                         Some(Payload::DisplayList(list)) => {
                             validate_displays(&list)?;
+                            if app_view { self.update_app_view_availability(&list); }
                             if match_window {
                                 self.match_window.send_if_modified(|state| {
                                     let availability = list.match_window_status();
@@ -1240,6 +1280,7 @@ impl ViewerSession {
                             let selection = self.selected.borrow().clone();
                             if desktop_active && self.grants.borrow().contains(&Permission::View)
                                 && changing_displays
+                                && self.app_view.borrow().display.as_ref().is_none_or(|app| present(app.id))
                                 && self.match_window.borrow().display.is_none_or(|matched|
                                     multi_match && present(matched.id))
                             {
@@ -1297,6 +1338,16 @@ impl ViewerSession {
                                 }
                             }
                             if let Some(reply) = match_requests.remove(&result.request_id) {
+                                let _ = reply.send(response);
+                            }
+                        }
+                        Some(Payload::AppViewResult(result)) if app_view => {
+                            self.update_app_view(&result, &sender).await?;
+                            if let Some(reply) = app_requests.remove(&result.request_id) {
+                                let response = match result.status() {
+                                    wire::AppViewStatus::Success => Ok(result),
+                                    status => Err(Error::AppView(status)),
+                                };
                                 let _ = reply.send(response);
                             }
                         }
@@ -1386,6 +1437,10 @@ impl ViewerSession {
                                     true
                                 });
                             }
+                            if app_view && (!updated.contains(&Permission::View) || !updated.contains(&Permission::Input)) {
+                                let status = if updated.contains(&Permission::View) { wire::AppViewStatus::InputDenied } else { wire::AppViewStatus::ViewDenied };
+                                self.update_app_view_availability(&wire::DisplayList { app_view_status: status as i32, ..Default::default() });
+                            }
                             if self.cursor_follow && !updated.contains(&Permission::View) {
                                 self.pending_cursor = None;
                                 self.cursor.send_replace(CursorSnapshot::default());
@@ -1462,12 +1517,12 @@ impl ViewerSession {
                     }
                 }
                 command = async {
-                    if match_requests.is_empty() && let Some(command) = selection_after_match.pop_front() {
+                    if match_requests.is_empty() && app_requests.is_empty() && let Some(command) = selection_after_match.pop_front() {
                         Some(command)
                     } else {
                         self.commands.recv().await
                     }
-                }, if commands_open || (match_requests.is_empty() && !selection_after_match.is_empty()) => {
+                }, if commands_open || (match_requests.is_empty() && app_requests.is_empty() && !selection_after_match.is_empty()) => {
                     match command {
                         Some(Command::Input(event, epoch, done)) => {
                             let stale_pointer = self.windows_sessions.is_some() && matches!(&event, Payload::MouseMove(movement)
@@ -1507,7 +1562,7 @@ impl ViewerSession {
                                 let _ = reply.send(Ok(()));
                                 continue;
                             }
-                            if !match_requests.is_empty() {
+                            if !match_requests.is_empty() || !app_requests.is_empty() {
                                 if selection_after_match.len() >= 16 {
                                     let _ = reply.send(Err(Error::QueueFull));
                                 } else {
@@ -1538,7 +1593,7 @@ impl ViewerSession {
                                 let _ = reply.send(Ok(()));
                                 continue;
                             }
-                            if !match_requests.is_empty() {
+                            if !match_requests.is_empty() || !app_requests.is_empty() {
                                 if selection_after_match.len() >= 16 {
                                     let _ = reply.send(Err(Error::QueueFull));
                                 } else {
@@ -1587,6 +1642,16 @@ impl ViewerSession {
                             }))).await?;
                             match_requests.insert(match_nonce, reply);
                         }
+                        Some(Command::AppView(mut request, reply)) => {
+                            if app_requests.len() >= 4 {
+                                let _ = reply.send(Err(Error::QueueFull));
+                                continue;
+                            }
+                            app_nonce += 1;
+                            request.request_id = app_nonce;
+                            sender.send(message(Payload::AppViewRequest(request))).await?;
+                            app_requests.insert(app_nonce, reply);
+                        }
                         Some(Command::Quality(request)) => {
                             if self.grants.borrow().contains(&Permission::View) { sender.send(message(Payload::QualityRequest(request))).await?; }
                         }
@@ -1628,7 +1693,7 @@ impl ViewerSession {
                                         match self.session.recv_control().await?.payload {
                                             Some(Payload::Pong(pong)) if pong.timestamp_us == super::INPUT_BARRIER => return Ok::<_, Error>(()),
                                             Some(Payload::Close(_)) => return Ok(()),
-                                            None | Some(Payload::Pong(_) | Payload::DisplayList(_) | Payload::Permissions(_) | Payload::HostInputStatus(_) | Payload::InputSourceStatus(_) | Payload::WorkspaceTargetUpdate(_) | Payload::WindowsSessionStatus(_) | Payload::WindowsSessionList(_) | Payload::WindowsSessionResult(_) | Payload::VirtualDisplayResult(_) | Payload::MatchWindowResult(_) | Payload::DisplayStreamFailure(_)) => {},
+                                            None | Some(Payload::Pong(_) | Payload::DisplayList(_) | Payload::Permissions(_) | Payload::HostInputStatus(_) | Payload::InputSourceStatus(_) | Payload::WorkspaceTargetUpdate(_) | Payload::WindowsSessionStatus(_) | Payload::WindowsSessionList(_) | Payload::WindowsSessionResult(_) | Payload::VirtualDisplayResult(_) | Payload::MatchWindowResult(_) | Payload::AppViewResult(_) | Payload::DisplayStreamFailure(_)) => {},
                                             _ => return Err(Error::Protocol("unexpected input barrier response")),
                                         }
                                     }

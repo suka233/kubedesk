@@ -1935,6 +1935,9 @@ impl Root {
                 "host_match_window_end" => Some(Ok(Control::EndMatchWindow {
                     session_id: request.session_id.clone(),
                 })),
+                "host_app_view_end" => Some(Ok(Control::EndAppView {
+                    session_id: request.session_id.clone(),
+                })),
                 "host_annotation_clear" => Some(Ok(Control::AnnotationClear)),
                 "host_annotation_close" => Some(Ok(Control::AnnotationClose)),
                 "host_permissions" => Some(assistance::permissions(&request.permissions).map(
@@ -2042,6 +2045,17 @@ impl Root {
                     .host
                     .as_ref()
                     .is_some_and(|host| host.end_match_window(&request.session_id))
+                {
+                    Ok("null".into())
+                } else {
+                    Err(BridgeError::new("closed", "Host session no longer active"))
+                }
+            }
+            "host_app_view_end" => {
+                if self
+                    .host
+                    .as_ref()
+                    .is_some_and(|host| host.end_app_view(&request.session_id))
                 {
                     Ok("null".into())
                 } else {
@@ -3503,6 +3517,7 @@ impl Root {
             Ok(HostEvent::Annotation { session_id, status }) => emit(NativeEvent { kind: "host_annotation".into(), session_id, text: serde_json::json!(status).to_string(), ..Default::default() }),
             Ok(HostEvent::VirtualDisplay { session_id, display }) => display_controls::emit_host(session_id, display),
             Ok(HostEvent::MatchWindow { session_id, display }) => display_controls::emit_host_match_window(session_id, display),
+            Ok(HostEvent::AppView { session_id, display }) => display_controls::emit_host_app_view(session_id, display),
             Ok(HostEvent::WorkspaceAdjusted { session_id, window }) => emit(NativeEvent { kind: "host_workspace".into(), session_id, text: serde_json::json!({"workspace_adjustment": window}).to_string(), ..Default::default() }),
             Ok(HostEvent::Offline | HostEvent::Online) => {}
             Ok(HostEvent::Error(message)) => emit(NativeEvent {
@@ -3972,6 +3987,13 @@ async fn session_loop(
     let mut match_window = session.match_window_changes();
     let mut matched_display = match_window.borrow().display;
     display_controls::emit_match_window(&id, *match_window.borrow_and_update());
+    let mut app_view = session.app_view_changes();
+    let mut app_view_display = app_view.borrow().display.clone();
+    display_controls::emit_app_view(
+        &id,
+        &app_view.borrow_and_update(),
+        session.subscribed_displays(),
+    );
     emit_cursor_snapshot(&session, &id);
     emit_input_source(&id, input_source.borrow_and_update().as_ref());
     let mut feature_events = session.features().subscribe();
@@ -4112,6 +4134,8 @@ async fn session_loop(
                                 input_source = session.remote_input_source();
                                 match_window = session.match_window_changes();
                                 matched_display = match_window.borrow().display;
+                                app_view = session.app_view_changes();
+                                app_view_display = app_view.borrow().display.clone();
                                 feature_events = session.features().subscribe();
                                 clipboard_state = session.features().clipboard_state();
                                 workspace_target = session.workspace().map(|workspace| workspace.target_changes());
@@ -4124,6 +4148,7 @@ async fn session_loop(
                                 assistance.emit(&id);
                                 emit(NativeEvent { kind: "reconnected".into(), session_id: id.clone(), session: Some(session_info(&session, &id, texture_id, inventory)), ..Default::default() });
                                 display_controls::emit_match_window(&id, *match_window.borrow_and_update());
+                                display_controls::emit_app_view(&id, &app_view.borrow_and_update(), session.subscribed_displays());
                                 emit_cursor_snapshot(&session, &id);
                                 emit_input_source(&id, input_source.borrow_and_update().as_ref());
                                 let _ = reply.send(Ok(()));
@@ -4182,6 +4207,23 @@ async fn session_loop(
                         Request::EndMatchWindow => {
                             release(&session, &mut keys, &mut buttons).await?;
                             session.end_match_window().await?;
+                            Ok("null".into())
+                        }
+                        Request::ListAppViewApps => {
+                            let apps: Vec<_> = session.list_app_view_apps().await?.into_iter().map(crate::workspace::application).collect();
+                            Ok(serde_json::json!({"apps": apps}).to_string())
+                        }
+                        Request::StartAppView { app_id, size } => {
+                            release(&session, &mut keys, &mut buttons).await?;
+                            Ok(serde_json::json!(session.start_app_view(app_id, size.into()).await?).to_string())
+                        }
+                        Request::ResizeAppView { size } => {
+                            release(&session, &mut keys, &mut buttons).await?;
+                            Ok(serde_json::json!(session.resize_app_view(size.into()).await?).to_string())
+                        }
+                        Request::EndAppView => {
+                            release(&session, &mut keys, &mut buttons).await?;
+                            session.end_app_view().await?;
                             Ok("null".into())
                         }
                         Request::SetPreferredVideoCodec { codec } => {
@@ -4260,6 +4302,25 @@ async fn session_loop(
                     textures.reconcile(&session, &id).await;
                 }
                 display_controls::emit_match_window(&id, state);
+            },
+            state = async {
+                if app_view.changed().await.is_ok() {
+                    return app_view.borrow_and_update().clone();
+                }
+                std::future::pending().await
+            } => {
+                let subscribed = session.subscribed_displays();
+                if app_view_display != state.display {
+                    app_view_display.clone_from(&state.display);
+                    if !textures.enabled && state.display.is_some() && session.supports_multiple_displays() {
+                        textures.enable();
+                    }
+                    keys.clear();
+                    buttons.clear();
+                    active_display = subscribed.first().copied().unwrap_or_default();
+                    textures.reconcile(&session, &id).await;
+                }
+                display_controls::emit_app_view(&id, &state, subscribed);
             },
             windows = crate::windows_sessions::next(&mut windows_sessions) => {
                 let epoch = crate::windows_sessions::active_epoch(&windows);
@@ -4356,6 +4417,14 @@ async fn session_loop(
     }
     let _ = release(&session, &mut keys, &mut buttons).await;
     let result = session.close().await.map_err(BridgeError::from);
+    if app_view_display.is_some() {
+        let mut state = app_view.borrow().clone();
+        state.display = None;
+        if state.end_reason == kd_sdk::AppViewEndReason::Unspecified {
+            state.end_reason = kd_sdk::AppViewEndReason::Disconnected;
+        }
+        display_controls::emit_app_view(&id, &state, Vec::new());
+    }
     if reason != "local"
         && let Err(error) = &result
         && error.code == "video_decode"
@@ -4645,6 +4714,65 @@ mod tests {
             let state: serde_json::Value = serde_json::from_str(&event.text).unwrap();
             assert_eq!(state["multi_display"], multi_display);
         }
+    }
+
+    #[test]
+    fn app_view_json_contract_reports_display_ownership_and_end_reason() {
+        let first = r#"{"kind":"start_app_view","app_id":7,"size":{"width":1920,"height":1080,"hi_dpi":false,"max_width":2560,"max_height":1440}}"#;
+        assert!(matches!(
+            display_controls::request(first),
+            Some(Ok(display_controls::Request::StartAppView {
+                app_id: 7,
+                ..
+            }))
+        ));
+        assert!(
+            display_controls::request(r#"{"kind":"start_app_view","app_id":7}"#)
+                .unwrap()
+                .is_err()
+        );
+        let display = kd_sdk::AppViewDisplay {
+            id: 3,
+            width: 1920,
+            height: 1080,
+            hi_dpi: false,
+            app_name: "Browser".into(),
+        };
+        display_controls::emit_host_app_view("session-one".into(), Some(display));
+        let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
+        assert_eq!(event.kind, "host_app_view");
+        assert_eq!(event.session_id, "session-one");
+        let host: serde_json::Value = serde_json::from_str(&event.text).unwrap();
+        assert_eq!(host["id"], 3);
+        assert_eq!(host["app_name"], "Browser");
+
+        display_controls::emit_app_view(
+            "session-one",
+            &kd_sdk::AppViewState {
+                supported: true,
+                availability: kd_sdk::AppViewStatus::Occupied,
+                occupant_participant_id: Some(5),
+                taken_over_by_participant_id: Some(5),
+                end_reason: kd_sdk::AppViewEndReason::TakenOver,
+                ..Default::default()
+            },
+            vec![1],
+        );
+        let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
+        assert_eq!(event.kind, "app_view");
+        let state: serde_json::Value = serde_json::from_str(&event.text).unwrap();
+        assert!(state["display"].is_null());
+        assert_eq!(state["unavailable_code"], "app_view_occupied");
+        assert_eq!(state["taken_over_by_participant_id"], 5);
+        assert_eq!(state["end_reason"], "taken_over");
+        assert_eq!(state["subscribed_display_ids"], serde_json::json!([1]));
+        assert_eq!(
+            BridgeError::from(kd_sdk::Error::AppView(
+                kd_sdk::AppViewStatus::ScreenRecordingDenied
+            ))
+            .code,
+            "app_view_screen_recording_denied"
+        );
     }
 
     #[test]

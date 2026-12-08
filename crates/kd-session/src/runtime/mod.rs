@@ -75,16 +75,18 @@ pub use features::{
     SpawnedTerminal, TerminalBackend, TerminalProcess,
 };
 pub use host::{
+    AppViewBackend, AppViewDisplay, AppViewLease, AppViewReservation, AppViewTarget,
     CongestionController, CongestionSample, HostHandle, HostResources, HostSession, InputRebuilder,
     MatchWindowBackend, MatchWindowLease, MatchWindowReservation, MatchedDisplay,
     RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease,
 };
 pub use kd_proto::v1::{
-    DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize, VirtualDisplayStatus,
+    AppViewEndReason, AppViewStatus, DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize,
+    VirtualDisplayStatus, WorkspaceApp,
 };
 pub use media::{
     DisplayMap, EncoderFactory, MAX_SUBSCRIBED_DISPLAYS, RegistryEncoderFactory,
-    advertise_cursor_follow, advertise_match_window, advertise_multi_display,
+    advertise_app_view, advertise_cursor_follow, advertise_match_window, advertise_multi_display,
     advertise_virtual_display, available_permissions, capture_frame, codec_kind, host_hello,
     prefer_video_codec, viewer_hello,
 };
@@ -94,8 +96,8 @@ pub use secure::{
     SwitchChannel,
 };
 pub use viewer::{
-    CursorSnapshot, DisplayFrameReceiver, FrameReceiver, MatchWindowState, PresentedFrame,
-    SessionStats, VideoCodecSwitchResult, ViewerHandle, ViewerSession,
+    AppViewState, CursorSnapshot, DisplayFrameReceiver, FrameReceiver, MatchWindowState,
+    PresentedFrame, SessionStats, VideoCodecSwitchResult, ViewerHandle, ViewerSession,
 };
 #[cfg(feature = "workspace")]
 pub use windows_sessions::WindowsWorkspace;

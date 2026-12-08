@@ -107,6 +107,10 @@ pub(super) struct TakeoverNotice {
 }
 
 impl TakeoverNotice {
+    pub(super) fn participant(&self) -> u64 {
+        self.by
+    }
+
     pub(super) async fn next(notice: &mut Option<Self>) -> Option<u64> {
         let Some(pending) = notice.as_mut() else {
             return std::future::pending().await;

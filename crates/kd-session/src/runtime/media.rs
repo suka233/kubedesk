@@ -407,6 +407,11 @@ pub fn advertise_match_window(hello: &mut Hello) {
         .is_some_and(|caps| caps.features.contains(&(Feature::MatchWindow as i32)));
 }
 
+/// Advertises the remote application protocol alongside display subscriptions.
+pub fn advertise_app_view(hello: &mut Hello) {
+    advertise_display_feature(hello, Feature::AppView);
+}
+
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {
     if let Some(caps) = &mut hello.capabilities
         && caps.channels.contains(&(ChannelKind::Video as i32))
@@ -470,6 +475,7 @@ pub fn viewer_hello(requested: &[Permission]) -> Hello {
         advertise_multi_display(&mut hello);
         advertise_virtual_display(&mut hello);
         advertise_match_window(&mut hello);
+        advertise_app_view(&mut hello);
     }
     #[cfg(feature = "workspace")]
     super::features::workspace::advertise_workspace(
@@ -656,6 +662,10 @@ impl DisplayMap {
             .find(|(_, info)| info.id == native)
             .map(|(id, _)| *id)
     }
+
+    pub(super) fn is_app_view(&self, id: u64) -> bool {
+        self.virtual_kinds.get(&id) == Some(&VirtualDisplayKind::AppView)
+    }
     /// Complete display inventory for the viewer.
     pub fn display_list(&self) -> DisplayList {
         DisplayList {
@@ -668,12 +678,14 @@ impl DisplayMap {
                         Some(VirtualDisplayKind::WindowMatch) => DisplayKind::WindowMatch,
                         Some(VirtualDisplayKind::Remote) => DisplayKind::RemoteVirtual,
                         Some(VirtualDisplayKind::Workspace) => DisplayKind::Workspace,
+                        Some(VirtualDisplayKind::AppView) => DisplayKind::AppView,
                         None if d.is_virtual => DisplayKind::Unspecified,
                         None => DisplayKind::Physical,
                     };
                     Display {
                         id: *id,
                         name: virtual_kind
+                            .filter(|kind| *kind != VirtualDisplayKind::AppView)
                             .map_or_else(|| d.name.clone(), |kind| kind.default_name().into()),
                         width: d.width,
                         height: d.height,

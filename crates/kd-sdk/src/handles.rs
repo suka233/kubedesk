@@ -119,6 +119,11 @@ impl HostHandle {
     pub fn end_match_window(&self, session_id: &str) -> bool {
         self.inner.end_match_window(session_id)
     }
+
+    /// Ends the incoming session's remote application from the host panel.
+    pub fn end_app_view(&self, session_id: &str) -> bool {
+        self.inner.end_app_view(session_id)
+    }
     /// Subscribes to host events independently from commands.
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<HostEvent> {
         self.inner.subscribe()
@@ -653,6 +658,47 @@ impl RemoteSession {
     /// Ends the match and restores the host desktop.
     pub async fn end_match_window(&self) -> Result<()> {
         Ok(self.inner.end_match_window().await?)
+    }
+
+    /// Observes app view availability, its display and why it ended.
+    pub fn app_view_changes(&self) -> tokio::sync::watch::Receiver<crate::AppViewState> {
+        self.inner.app_view_changes()
+    }
+
+    /// Lists the host's applications and their IDs for this session.
+    pub async fn list_app_view_apps(&self) -> Result<Vec<crate::WorkspaceApp>> {
+        Ok(self.inner.list_app_view_apps().await?)
+    }
+
+    /// Opens the selected catalog application and starts its display subscription.
+    pub async fn start_app_view(
+        &self,
+        app_id: u64,
+        size: crate::MatchWindowSize,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self.inner.start_app_view(app_id, size).await?)
+    }
+
+    /// Resizes the application display and returns its effective mode and ID.
+    pub async fn resize_app_view(
+        &self,
+        size: crate::MatchWindowSize,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self.inner.resize_app_view(size).await?)
+    }
+
+    /// Ends this session's remote application and restores its windows.
+    pub async fn end_app_view(&self) -> Result<()> {
+        Ok(self.inner.end_app_view().await?)
+    }
+
+    /// Replaces the current remote application if this session holds shared control.
+    pub async fn take_over_app_view(
+        &self,
+        app_id: u64,
+        size: crate::MatchWindowSize,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self.inner.take_over_app_view(app_id, size).await?)
     }
     /// Requests quality targets within the host's congestion policy.
     pub async fn request_quality(&self, quality: QualityRequest) -> Result<()> {

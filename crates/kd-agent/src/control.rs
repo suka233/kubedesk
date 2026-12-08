@@ -368,6 +368,7 @@ impl Panel {
                         workspace_adjustment: None,
                         virtual_display: None,
                         matched_display: None,
+                        app_view: None,
                         annotation,
                         voice,
                         camera,
@@ -499,6 +500,18 @@ impl Panel {
                     .find(|session| session.id == session_id)
                 {
                     session.matched_display = display;
+                }
+            }),
+            HostEvent::AppView {
+                session_id,
+                display,
+            } => self.change(|snapshot| {
+                if let Some(session) = snapshot
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                {
+                    session.app_view = display;
                 }
             }),
             HostEvent::OneTimePassword(password) => {
@@ -772,6 +785,11 @@ impl Panel {
             }
             Command::EndMatchWindow { session_id } => {
                 if !self.host.end_match_window(&session_id) {
+                    return Err(Failure::new("closed", "Session ended"));
+                }
+            }
+            Command::EndAppView { session_id } => {
+                if !self.host.end_app_view(&session_id) {
                     return Err(Failure::new("closed", "Session ended"));
                 }
             }

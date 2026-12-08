@@ -115,6 +115,8 @@ message SessionMessage {
     RemoveVirtualDisplay remove_virtual_display = 854;
     MatchWindowRequest match_window_request = 859;
     MatchWindowResult match_window_result = 860;
+    AppViewRequest app_view_request = 861;
+    AppViewResult app_view_result = 862;
 
     Presence presence = 870;
   }
@@ -271,6 +273,7 @@ enum SharedAction {
   SHARED_ACTION_LOCK_SCREEN = 5;
   SHARED_ACTION_LOGOUT = 6;
   SHARED_ACTION_RESTART = 7;
+  SHARED_ACTION_APP_VIEW = 8;
 }
 
 message PresenceEvent {
@@ -617,12 +620,14 @@ enum DisplayKind {
   DISPLAY_KIND_WINDOW_MATCH = 2;
   DISPLAY_KIND_REMOTE_VIRTUAL = 3;
   DISPLAY_KIND_WORKSPACE = 4;
+  DISPLAY_KIND_APP_VIEW = 5;
 }
 
 // Size and desktop position are physical pixels. Scale is physical/logical
 // pixels, must be positive and finite, and may be fractional.
 message Display {
   uint64 id = 1;
+  // The application's name for DISPLAY_KIND_APP_VIEW.
   string name = 2;
   uint32 width = 3;
   uint32 height = 4;
@@ -649,6 +654,9 @@ message DisplayList {
   VirtualDisplayStatus match_window_status = 861;
   // The other participant occupying window matching, if known to this host.
   optional uint64 match_window_occupant_participant_id = 862;
+  // Eligibility to start an app view and its current owner, if known.
+  AppViewStatus app_view_status = 863;
+  optional uint64 app_view_occupant_participant_id = 864;
 }
 
 // Requests the display whose video stream should be presented.
@@ -754,6 +762,78 @@ message MatchWindowResult {
   optional uint64 occupant_participant_id = 854;
   // Present on a TakenOver notification.
   optional uint64 taken_over_by_participant_id = 855;
+}
+
+enum AppViewAction {
+  APP_VIEW_ACTION_UNSPECIFIED = 0;
+  APP_VIEW_ACTION_LIST = 1;
+  APP_VIEW_ACTION_START = 2;
+  APP_VIEW_ACTION_RESIZE = 3;
+  APP_VIEW_ACTION_END = 4;
+  APP_VIEW_ACTION_TAKE_OVER = 5;
+}
+
+enum AppViewStatus {
+  APP_VIEW_STATUS_UNSPECIFIED = 0;
+  APP_VIEW_STATUS_SUCCESS = 1;
+  APP_VIEW_STATUS_UNSUPPORTED = 2;
+  APP_VIEW_STATUS_DISABLED = 3;
+  APP_VIEW_STATUS_VIEW_DENIED = 4;
+  APP_VIEW_STATUS_INPUT_DENIED = 5;
+  APP_VIEW_STATUS_SCREEN_RECORDING_DENIED = 6;
+  APP_VIEW_STATUS_ACCESSIBILITY_DENIED = 7;
+  APP_VIEW_STATUS_OCCUPIED = 8;
+  APP_VIEW_STATUS_CONTROL_REQUIRED = 9;
+  APP_VIEW_STATUS_INVALID_REQUEST = 10;
+  APP_VIEW_STATUS_INVALID_SIZE = 11;
+  APP_VIEW_STATUS_APP_NOT_FOUND = 12;
+  APP_VIEW_STATUS_LAUNCH_FAILED = 13;
+  APP_VIEW_STATUS_NO_WINDOW = 14;
+  APP_VIEW_STATUS_WINDOW_BUSY = 15;
+  APP_VIEW_STATUS_CREATION_FAILED = 16;
+  APP_VIEW_STATUS_MOVE_FAILED = 17;
+  APP_VIEW_STATUS_CAPTURE_FAILED = 18;
+  APP_VIEW_STATUS_NOT_ACTIVE = 19;
+}
+
+enum AppViewEndReason {
+  APP_VIEW_END_REASON_UNSPECIFIED = 0;
+  APP_VIEW_END_REASON_REQUESTED = 1;
+  APP_VIEW_END_REASON_TAKEN_OVER = 2;
+  APP_VIEW_END_REASON_APP_EXITED = 3;
+  APP_VIEW_END_REASON_HOST_ENDED = 4;
+  APP_VIEW_END_REASON_DISCONNECTED = 5;
+  APP_VIEW_END_REASON_FAILED = 6;
+}
+
+message AppViewRequest {
+  uint64 request_id = 850;
+  AppViewAction action = 851;
+  // A catalog ID from List, required for Start and TakeOver.
+  uint64 app_id = 852;
+  // Required for Start, Resize and TakeOver.
+  MatchWindowSize size = 853;
+}
+
+message AppViewDisplay {
+  uint64 display_id = 850;
+  uint32 width = 851;
+  uint32 height = 852;
+  bool hi_dpi = 853;
+  string app_name = 854;
+}
+
+message AppViewResult {
+  // Zero for an unsolicited update.
+  uint64 request_id = 850;
+  AppViewStatus status = 851;
+  repeated WorkspaceApp apps = 852;
+  // The resulting state of this session's app view, including after a rejected request.
+  AppViewDisplay display = 853;
+  SubscribeDisplays subscription = 854;
+  optional uint64 occupant_participant_id = 855;
+  optional uint64 taken_over_by_participant_id = 856;
+  AppViewEndReason end_reason = 857;
 }
 
 // A coarse quality target subject to bandwidth adaptation.

@@ -22,6 +22,18 @@ pub struct Record {
     /// Original physical desktop display, when moving to a virtual display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<OriginalDisplay>,
+    /// Placement measured relative to the saved screen, or a window created during app view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_view: Option<AppViewPlacement>,
+}
+
+/// Recovery destination for an application window whose placement was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AppViewPlacement {
+    /// Use the original display if it still exists.
+    OriginalDisplay,
+    /// The window opened during the session and goes to the physical primary display.
+    NewWindow,
 }
 
 /// Physical display and its origin when the placement was saved.
@@ -54,6 +66,7 @@ impl Record {
             placement: None,
             zoom: 0,
             display: None,
+            app_view: None,
         }
     }
 
@@ -68,6 +81,7 @@ impl Record {
     pub(super) fn clear_placement(&mut self, store: &dyn Store) -> Result<(), Error> {
         self.placement = None;
         self.display = None;
+        self.app_view = None;
         self.update(store)
     }
 
@@ -336,6 +350,7 @@ mod tests {
             }),
             zoom: 0,
             display: None,
+            app_view: None,
         }
     }
 

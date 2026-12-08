@@ -112,6 +112,9 @@ impl ServiceHost {
         };
         for old in &self.snapshot.sessions {
             if !snapshot.sessions.iter().any(|session| session.id == old.id) {
+                if old.app_view.is_some() {
+                    crate::display_controls::emit_host_app_view(old.id.clone(), None);
+                }
                 emit(NativeEvent {
                     kind: "host_ended".into(),
                     session_id: old.id.clone(),
@@ -141,6 +144,12 @@ impl ServiceHost {
             }
             if previous.is_none_or(|old| old.camera != session.camera) {
                 crate::camera::emit(&session.id, true, session.camera);
+            }
+            if previous.and_then(|old| old.app_view.as_ref()) != session.app_view.as_ref() {
+                crate::display_controls::emit_host_app_view(
+                    session.id.clone(),
+                    session.app_view.clone(),
+                );
             }
             emit(NativeEvent {
                 kind: if previous.is_none() { "host_started" } else { "host_permissions" }.into(),

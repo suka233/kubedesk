@@ -260,6 +260,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched_display: Option<kd_core::MatchedDisplay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_view: Option<kd_core::AppViewDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotation: Option<kd_core::AnnotationStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<kd_core::VoiceState>,
@@ -354,6 +356,9 @@ pub enum Command {
         display_id: u64,
     },
     EndMatchWindow {
+        session_id: String,
+    },
+    EndAppView {
         session_id: String,
     },
     Disconnect {

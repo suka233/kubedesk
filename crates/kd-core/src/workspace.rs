@@ -20,6 +20,8 @@ use tokio::sync::broadcast;
 
 use crate::{HostEvent, WorkspaceAdjustment};
 
+#[cfg(all(target_os = "macos", feature = "input"))]
+pub(crate) mod app_view;
 pub mod journal;
 #[cfg(all(target_os = "macos", feature = "input"))]
 pub(crate) mod match_window;
@@ -78,8 +80,45 @@ pub fn operations() -> Vec<Feature> {
 /// Holds the workspace journal and coordinates window ownership within a desktop.
 pub struct Registry {
     journal: Arc<dyn Store>,
-    owners: Mutex<HashMap<Window, String>>,
+    owners: Mutex<HashMap<Window, WindowOwner>>,
     icons: Mutex<HashMap<PathBuf, CachedIcon>>,
+    #[cfg(all(target_os = "macos", feature = "input"))]
+    window_moves: Mutex<()>,
+    #[cfg(all(target_os = "macos", feature = "input"))]
+    match_screen: Mutex<std::sync::Weak<MatchScreen>>,
+}
+
+enum WindowOwner {
+    Workspace(String),
+    #[cfg(all(target_os = "macos", feature = "input"))]
+    Match(Arc<MatchScreen>),
+    #[cfg(all(target_os = "macos", feature = "input"))]
+    AppView,
+}
+
+/// One window matching lease, including its current native screen after a rebuild.
+#[cfg(all(target_os = "macos", feature = "input"))]
+struct MatchScreen {
+    display: std::sync::atomic::AtomicU32,
+    original_primary: u32,
+}
+
+#[cfg(all(target_os = "macos", feature = "input"))]
+impl MatchScreen {
+    fn new(original_primary: u32) -> Self {
+        Self {
+            display: 0.into(),
+            original_primary,
+        }
+    }
+
+    fn display(&self) -> u32 {
+        self.display.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn set_display(&self, id: u32) {
+        self.display.store(id, std::sync::atomic::Ordering::Release);
+    }
 }
 
 type FileStamp = (SystemTime, u64);
@@ -95,6 +134,18 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 impl Registry {
+    fn new(journal: Arc<dyn Store>) -> Self {
+        Self {
+            journal,
+            owners: Mutex::default(),
+            icons: Mutex::default(),
+            #[cfg(all(target_os = "macos", feature = "input"))]
+            window_moves: Mutex::default(),
+            #[cfg(all(target_os = "macos", feature = "input"))]
+            match_screen: Mutex::default(),
+        }
+    }
+
     /// Recovers existing placements and checks native window capture availability.
     pub async fn open(journal: Arc<dyn Store>) -> Option<Arc<Self>> {
         let (ready, result) = tokio::sync::oneshot::channel();
@@ -110,13 +161,8 @@ impl Registry {
                     let _ = ready.send(None);
                     return;
                 }
-                let registry = kd_capture::window_capture_supported().then(|| {
-                    Arc::new(Self {
-                        journal,
-                        owners: Mutex::default(),
-                        icons: Mutex::default(),
-                    })
-                });
+                let registry =
+                    kd_capture::window_capture_supported().then(|| Arc::new(Self::new(journal)));
                 let _ = ready.send(registry);
             })
             .map_err(|error| tracing::warn!(%error, "could not start workspace recovery"))
@@ -131,10 +177,14 @@ impl Registry {
     }
 
     fn claim(&self, window: Window, session: &str) -> Result<(), Status> {
+        self.claim_owner(window, WindowOwner::Workspace(session.to_owned()))
+    }
+
+    fn claim_owner(&self, window: Window, owner: WindowOwner) -> Result<(), Status> {
         match self.owners.lock().expect("window owners").entry(window) {
             std::collections::hash_map::Entry::Occupied(_) => Err(Status::Busy),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(session.to_owned());
+                entry.insert(owner);
                 Ok(())
             }
         }
@@ -142,7 +192,44 @@ impl Registry {
 
     fn release(&self, window: Window, session: &str) {
         let mut owners = self.owners.lock().expect("window owners");
-        if owners.get(&window).is_some_and(|owner| owner == session) {
+        if matches!(owners.get(&window), Some(WindowOwner::Workspace(owner)) if owner == session) {
+            owners.remove(&window);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "input"))]
+    fn owns_match(&self, window: Window, screen: &Arc<MatchScreen>) -> bool {
+        matches!(self.owners.lock().expect("window owners").get(&window),
+            Some(WindowOwner::Match(owner)) if Arc::ptr_eq(owner, screen))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "input"))]
+    fn release_match(&self, window: Window, screen: &Arc<MatchScreen>) {
+        let mut owners = self.owners.lock().expect("window owners");
+        if matches!(owners.get(&window), Some(WindowOwner::Match(owner)) if Arc::ptr_eq(owner, screen))
+        {
+            owners.remove(&window);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "input"))]
+    fn claim_app_view(&self, window: Window) -> Result<Option<Arc<MatchScreen>>, Status> {
+        let mut owners = self.owners.lock().expect("window owners");
+        let matched = match owners.get(&window) {
+            Some(WindowOwner::Match(screen)) => Some(screen.clone()),
+            None => None,
+            _ => return Err(Status::Busy),
+        };
+        owners.insert(window, WindowOwner::AppView);
+        Ok(matched)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "input"))]
+    fn release_app_view(&self, window: Window, matched: Option<Arc<MatchScreen>>) {
+        let mut owners = self.owners.lock().expect("window owners");
+        if let Some(screen) = matched {
+            owners.insert(window, WindowOwner::Match(screen));
+        } else {
             owners.remove(&window);
         }
     }
@@ -250,6 +337,35 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    fn refresh_apps(
+        &mut self,
+        discovered: &[kd_a11y::WindowInfo],
+    ) -> (Vec<u64>, HashMap<u32, (u64, Process)>) {
+        let installed = native::installed_apps();
+        let running = native::running_apps(discovered, &installed);
+        let old_ids = self.apps.values().map(|app| (app.key(), app.id)).collect();
+        let (mut apps, by_pid) = merge_apps(installed, running, &old_ids, || self.id());
+        apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id));
+        let ids = apps.iter().map(|app| app.id).collect();
+        self.apps = apps.into_iter().map(|app| (app.id, app)).collect();
+        (ids, by_pid)
+    }
+
+    fn app_summaries(&self, ids: Vec<u64>) -> Vec<wire::WorkspaceApp> {
+        ids.into_iter()
+            .map(|id| {
+                let app = &self.apps[&id];
+                wire::WorkspaceApp {
+                    id,
+                    name: app.name.clone(),
+                    running: !app.running.is_empty(),
+                    launchable: app.path.is_absolute(),
+                    icon_png: self.registry.icon(&app.path, app.executable.as_deref()),
+                    identifier: app.identifier.clone(),
+                }
+            })
+            .collect()
+    }
     /// Allocates the desktop state for a single authenticated session.
     pub fn new(
         registry: Arc<Registry>,
@@ -365,9 +481,16 @@ impl Desktop {
             return (record.window == window).then_some(()).ok_or(Status::Busy);
         }
         self.registry.claim(window, &self.session)?;
-        match self.registry.journal.load(window) {
+        let saved = self.registry.journal.load(window).and_then(|record| {
+            let mut record = record.unwrap_or_else(|| Record::new(window));
+            if record.app_view.is_some() {
+                journal::restore_placement(&*self.registry.journal, &mut record, restore_native)?;
+            }
+            Ok(record)
+        });
+        match saved {
             Ok(record) => {
-                self.record = Some(record.unwrap_or_else(|| Record::new(window)));
+                self.record = Some(record);
                 Ok(())
             }
             Err(error) => {
@@ -622,28 +745,13 @@ impl WorkspaceDesktop for Desktop {
     fn catalog(&mut self) -> Result<wire::WorkspaceCatalog, Status> {
         let started = std::time::Instant::now();
         let discovered = native::list_windows().map_err(native_status)?;
-        let installed = native::installed_apps();
-        let running = native::running_apps(&discovered, &installed);
-        let old_apps: HashMap<_, _> = self.apps.values().map(|app| (app.key(), app.id)).collect();
         let old_windows: HashMap<_, _> = self
             .windows
             .values()
             .map(|window| (window.native, window.info.id))
             .collect();
-        let (mut apps, by_pid) = merge_apps(installed, running, &old_apps, || self.id());
-        apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id));
-        let apps_wire = apps
-            .iter()
-            .map(|app| wire::WorkspaceApp {
-                id: app.id,
-                name: app.name.clone(),
-                running: !app.running.is_empty(),
-                launchable: app.path.is_absolute(),
-                icon_png: self.registry.icon(&app.path, app.executable.as_deref()),
-                identifier: app.identifier.clone(),
-            })
-            .collect();
-        self.apps = apps.into_iter().map(|app| (app.id, app)).collect();
+        let (ids, by_pid) = self.refresh_apps(&discovered);
+        let apps_wire = self.app_summaries(ids);
 
         let mut windows = Vec::new();
         self.windows.clear();
@@ -904,6 +1012,19 @@ impl Drop for Desktop {
 
 fn restore_native(record: Record, placement: Placement) -> kd_a11y::Result<()> {
     #[cfg(target_os = "macos")]
+    if record.app_view.is_some() {
+        let layout = kd_capture::DisplayArrangement::capture().map_err(restore_display_error)?;
+        let physical = kd_capture::macos_physical_bounds().map_err(restore_display_error)?;
+        let primary = physical
+            .first()
+            .ok_or_else(|| kd_a11y::Error::Unavailable("physical display".into()))?
+            .1;
+        return restore_app_view_native(
+            record.window,
+            app_view_restore_placement(record, placement, layout.displays(), primary),
+        );
+    }
+    #[cfg(target_os = "macos")]
     let placement = if let Some(display) = record.display
         && let Some((_, rect)) = kd_capture::macos_physical_bounds()
             .unwrap_or_default()
@@ -924,6 +1045,70 @@ fn restore_native(record: Record, placement: Placement) -> kd_a11y::Result<()> {
         placement
     };
     native::restore(record.window, placement)
+}
+
+#[cfg(target_os = "macos")]
+fn restore_display_error(error: kd_capture::CaptureError) -> kd_a11y::Error {
+    kd_a11y::Error::Platform(error.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn map_placement(placement: Placement, map: impl Fn(LogicalRect) -> LogicalRect) -> Placement {
+    Placement {
+        bounds: map(placement.bounds),
+        normal_bounds: placement.normal_bounds.map(map),
+        ..placement
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn place_on_display(placement: Placement, area: LogicalRect, clamp: bool) -> Placement {
+    map_placement(placement, |rect| {
+        let (x, y, width, height) = if clamp {
+            let width = rect.width.min(area.width);
+            let height = rect.height.min(area.height);
+            (
+                rect.x.clamp(0.0, area.width - width),
+                rect.y.clamp(0.0, area.height - height),
+                width,
+                height,
+            )
+        } else {
+            (rect.x, rect.y, rect.width, rect.height)
+        };
+        LogicalRect {
+            x: area.x + x,
+            y: area.y + y,
+            width,
+            height,
+        }
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn app_view_restore_placement(
+    record: Record,
+    placement: Placement,
+    displays: &[(u32, kd_capture::Rect)],
+    primary: kd_capture::Rect,
+) -> Placement {
+    if record.app_view == Some(journal::AppViewPlacement::OriginalDisplay)
+        && let Some(original) = record.display
+        && let Some((_, area)) = displays.iter().find(|(id, _)| *id == original.id)
+    {
+        return place_on_display(placement, as_logical(*area), false);
+    }
+    place_on_display(placement, as_logical(primary), true)
+}
+
+#[cfg(target_os = "macos")]
+fn restore_app_view_native(window: Window, mut placement: Placement) -> kd_a11y::Result<()> {
+    if placement.mode == WindowMode::Fullscreen {
+        native::exit_special(window)?;
+        // An interruption during fullscreen exit can leave only the original fullscreen frame.
+        placement.normal_bounds.get_or_insert(placement.bounds);
+    }
+    native::restore(window, placement)
 }
 
 #[cfg(target_os = "macos")]
@@ -1144,11 +1329,9 @@ mod tests {
     #[test]
     fn unknown_ids_cannot_bypass_the_launch_catalog() {
         let dir = tempfile::tempdir().unwrap();
-        let registry = Arc::new(Registry {
-            journal: Arc::new(journal::Journal::new(dir.path().into())),
-            owners: Mutex::default(),
-            icons: Mutex::default(),
-        });
+        let registry = Arc::new(Registry::new(Arc::new(journal::Journal::new(
+            dir.path().into(),
+        ))));
         let (events, _) = broadcast::channel(1);
         let mut desktop = Desktop::new(registry, "test".into(), Some(events));
         desktop.apps.insert(
@@ -1176,11 +1359,9 @@ mod tests {
     #[test]
     fn workspace_selection_rejects_own_window() {
         let directory = tempfile::tempdir().unwrap();
-        let registry = Arc::new(Registry {
-            journal: Arc::new(journal::Journal::new(directory.path().into())),
-            owners: Mutex::default(),
-            icons: Mutex::default(),
-        });
+        let registry = Arc::new(Registry::new(Arc::new(journal::Journal::new(
+            directory.path().into(),
+        ))));
         let mut desktop = Desktop::new(registry, "test".into(), None);
         desktop.windows.insert(
             1,

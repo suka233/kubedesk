@@ -7,8 +7,9 @@ use std::{
 use futures::FutureExt;
 use kd_sdk::unstable_internal::SessionDiagnostics;
 use kd_sdk::{
-    DisplayFrameReceiver, MatchWindowSize, MatchWindowState, MatchedDisplay, RemoteSession,
-    Statistics, VideoCodec, VideoFrame, VirtualDisplayStatus,
+    AppViewDisplay, AppViewEndReason, AppViewState, AppViewStatus, DisplayFrameReceiver,
+    MatchWindowSize, MatchWindowState, MatchedDisplay, RemoteSession, Statistics, VideoCodec,
+    VideoFrame, VirtualDisplayStatus,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -29,6 +30,10 @@ pub(crate) enum Request {
     StartMatchWindow { size: Viewport },
     ResizeMatchWindow { size: Viewport },
     EndMatchWindow,
+    ListAppViewApps,
+    StartAppView { app_id: u64, size: Viewport },
+    ResizeAppView { size: Viewport },
+    EndAppView,
     SetPreferredVideoCodec { codec: String },
 }
 
@@ -63,6 +68,10 @@ pub(crate) fn request(payload: &str) -> Option<Result<Request, BridgeError>> {
         | "start_match_window"
         | "resize_match_window"
         | "end_match_window"
+        | "list_app_view_apps"
+        | "start_app_view"
+        | "resize_app_view"
+        | "end_app_view"
         | "set_preferred_video_codec" => Some(
             serde_json::from_value(value)
                 .map_err(|error| BridgeError::new("invalid_argument", error.to_string())),
@@ -152,6 +161,49 @@ pub(crate) fn emit_match_window(id: &str, state: MatchWindowState) {
 pub(crate) fn emit_host_match_window(id: String, display: Option<MatchedDisplay>) {
     emit(NativeEvent {
         kind: "host_match_window".into(),
+        session_id: id,
+        text: json!(display).to_string(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn app_view_code(status: AppViewStatus) -> String {
+    let suffix = status
+        .as_str_name()
+        .trim_start_matches("APP_VIEW_STATUS_")
+        .to_ascii_lowercase();
+    format!("app_view_{suffix}")
+}
+
+pub(crate) fn emit_app_view(id: &str, state: &AppViewState, subscription: Vec<u64>) {
+    let available = state.availability == AppViewStatus::Success;
+    let unavailable = (state.availability != AppViewStatus::Unspecified && !available)
+        .then(|| app_view_code(state.availability));
+    let end_reason = (state.end_reason != AppViewEndReason::Unspecified).then(|| {
+        state
+            .end_reason
+            .as_str_name()
+            .trim_start_matches("APP_VIEW_END_REASON_")
+            .to_ascii_lowercase()
+    });
+    emit(NativeEvent {
+        kind: "app_view".into(),
+        session_id: id.into(),
+        text: json!({
+            "supported": state.supported, "available": available, "display": state.display,
+            "unavailable_code": unavailable, "failure_code": state.failure.map(app_view_code),
+            "occupant_participant_id": state.occupant_participant_id,
+            "taken_over_by_participant_id": state.taken_over_by_participant_id,
+            "end_reason": end_reason, "subscribed_display_ids": subscription,
+        })
+        .to_string(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn emit_host_app_view(id: String, display: Option<AppViewDisplay>) {
+    emit(NativeEvent {
+        kind: "host_app_view".into(),
         session_id: id,
         text: json!(display).to_string(),
         ..Default::default()

@@ -281,6 +281,8 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | RemoveVirtualDisplay(_)
             | MatchWindowRequest(_)
             | MatchWindowResult(_)
+            | AppViewRequest(_)
+            | AppViewResult(_)
             | QualityRequest(_)
             | KeyframeRequest(_)
             | Ping(_)

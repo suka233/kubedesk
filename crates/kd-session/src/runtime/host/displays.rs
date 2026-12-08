@@ -32,15 +32,16 @@ impl HostSession {
         target: &CongestionSample,
     ) -> Result<()> {
         captures.retain(|active| {
-            !active.ended
-                && requested.contains(&active.id)
-                && self.displays.get(active.id).is_some_and(|display| {
-                    (display.width, display.height) == active.dimensions
-                        && active
-                            .shared
-                            .as_ref()
-                            .is_none_or(|stream| stream.matches(display))
-                })
+            requested.contains(&active.id)
+                && (self.app_view_paused(active.id)
+                    || !active.ended
+                        && self.displays.get(active.id).is_some_and(|display| {
+                            (display.width, display.height) == active.dimensions
+                                && active
+                                    .shared
+                                    .as_ref()
+                                    .is_none_or(|stream| stream.matches(display))
+                        }))
         });
         let total_area = requested
             .iter()
@@ -69,10 +70,17 @@ impl HostSession {
                     continue;
                 }
             };
-            let (frames, source, shared) = if let Some((frames, shared)) =
-                self.shared_capture(display)
-            {
-                (frames, None, Some(shared))
+            let (frames, source, shared, app_view) = if self.displays.is_app_view(id) {
+                match self.app_view_stream(id) {
+                    Ok(stream) => (stream.frames.subscribe(), None, None, Some(stream)),
+                    Err(error) => {
+                        tracing::warn!(display_id = id, %error, "could not start app view capture");
+                        self.display_failure(id, Status::CaptureFailed).await?;
+                        continue;
+                    }
+                }
+            } else if let Some((frames, shared)) = self.shared_capture(display) {
+                (frames, None, Some(shared), None)
             } else {
                 let Some(mut source) = self.resources.capturer.independent_display_capturer()
                 else {
@@ -86,7 +94,7 @@ impl HostSession {
                         ..Default::default()
                     },
                 ) {
-                    Ok(frames) => (frames, Some(source), None),
+                    Ok(frames) => (frames, Some(source), None, None),
                     Err(error) => {
                         tracing::warn!(display_id = id, %error, "could not start display capture");
                         self.display_failure(id, Status::CaptureFailed).await?;
@@ -111,6 +119,7 @@ impl HostSession {
                 tried_overload_switch: false,
                 _source: source,
                 shared,
+                _app_view: app_view,
                 #[cfg(feature = "workspace")]
                 worker: None,
             });

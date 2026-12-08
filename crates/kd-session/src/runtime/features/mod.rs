@@ -375,8 +375,22 @@ impl Context {
 pub struct FeatureHandle {
     context: Arc<Context>,
     pub(super) match_window: Option<super::viewer::MatchWindowControl>,
+    pub(super) app_view: Option<super::viewer::AppViewControl>,
 }
 impl FeatureHandle {
+    /// Takes over the host's remote application slot using a local catalog ID.
+    pub async fn take_over_app_view(
+        &self,
+        app_id: u64,
+        size: super::MatchWindowSize,
+    ) -> Result<super::AppViewDisplay> {
+        self.app_view
+            .as_ref()
+            .ok_or(Error::AppView(wire::AppViewStatus::Unsupported))?
+            .take_over(app_id, size)
+            .await
+    }
+
     /// Starts a window match or takes it over if the host grants this viewer control.
     pub async fn take_over_match_window(
         &self,
@@ -790,6 +804,7 @@ impl Features {
             FeatureHandle {
                 context,
                 match_window: None,
+                app_view: None,
             },
         )
     }

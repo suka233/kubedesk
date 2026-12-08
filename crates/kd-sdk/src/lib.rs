@@ -36,10 +36,10 @@ pub use kd_core::ClipboardState;
 pub use kd_core::WorkspaceAdjustment;
 #[cfg(feature = "workspace")]
 pub use kd_core::{
-    Workspace, WorkspaceAction, WorkspaceApp, WorkspaceCapability, WorkspaceCaptureMode,
-    WorkspaceCatalog, WorkspaceEmpty, WorkspaceOrientation, WorkspaceQuit, WorkspaceReply,
-    WorkspaceScreen, WorkspaceScreenshotDestination, WorkspaceStatus, WorkspaceTarget,
-    WorkspaceWindow, WorkspaceZoomRequest, WorkspaceZoomState,
+    Workspace, WorkspaceAction, WorkspaceCapability, WorkspaceCaptureMode, WorkspaceCatalog,
+    WorkspaceEmpty, WorkspaceOrientation, WorkspaceQuit, WorkspaceReply, WorkspaceScreen,
+    WorkspaceScreenshotDestination, WorkspaceStatus, WorkspaceTarget, WorkspaceWindow,
+    WorkspaceZoomRequest, WorkspaceZoomState,
 };
 
 pub use kd_core::{
@@ -59,8 +59,9 @@ pub use kd_core::{
     build_config,
 };
 pub use kd_core::{
-    DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize, MatchWindowState, MatchedDisplay,
-    RemoteVirtualDisplay, VideoCodec, VideoCodecSwitchResult, VirtualDisplayStatus,
+    AppViewDisplay, AppViewEndReason, AppViewState, AppViewStatus, DisplayStreamFailure,
+    DisplayStreamStatus, MatchWindowSize, MatchWindowState, MatchedDisplay, RemoteVirtualDisplay,
+    VideoCodec, VideoCodecSwitchResult, VirtualDisplayStatus, WorkspaceApp,
 };
 pub use kd_core::{
     WindowsSessionCandidate, WindowsSessionConnection, WindowsSessionKind, WindowsSessionPhase,
@@ -186,6 +187,9 @@ pub enum Error {
     /// The host declined a virtual display operation.
     #[error("virtual display operation failed: {0:?}")]
     VirtualDisplay(VirtualDisplayStatus),
+    /// The host declined a remote application operation.
+    #[error("remote application failed: {0:?}")]
+    AppView(AppViewStatus),
     /// Application or connection diagnostic.
     #[error("{0}")]
     Connection(String),
@@ -280,6 +284,7 @@ impl From<FeatureError> for Error {
             FeatureError::Closed => Self::Closed,
             FeatureError::VideoDecode(reason) => Self::VideoDecode(reason),
             FeatureError::VirtualDisplay(status) => Self::VirtualDisplay(status),
+            FeatureError::AppView(status) => Self::AppView(status),
             FeatureError::File(error) if error.code() == FileErrorCode::PermissionDenied => {
                 Self::PermissionDenied
             }

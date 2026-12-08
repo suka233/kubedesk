@@ -91,6 +91,14 @@ impl HostSession {
         let match_window = self.report_match_window_status(grants);
         list.match_window_status = match_window.status as i32;
         list.match_window_occupant_participant_id = match_window.occupant;
+        let app_view = self.app_view_availability(grants);
+        self.reported_app_view_status.set(app_view);
+        list.app_view_status = app_view.status as i32;
+        list.app_view_occupant_participant_id = app_view.occupant;
+        if !grants.contains(&Permission::View) {
+            list.displays
+                .retain(|display| display.kind() != wire::DisplayKind::AppView);
+        }
         list
     }
 
@@ -101,6 +109,23 @@ impl HostSession {
     fn refresh_display_inventory_with_remote(&mut self, new_remote: Option<&str>) -> Result<bool> {
         let mut next = self.displays.clone();
         let mut displays = self.resources.capturer.displays()?;
+        let app_view = self.published_app_view().and_then(|published| {
+            published
+                .info(&*self.resources.capturer)
+                .map_err(|error| {
+                    tracing::debug!(%error, "app view display geometry unavailable");
+                })
+                .ok()
+        });
+        if app_view.is_none() && self.app_view.is_some() {
+            return Err(crate::Error::AppView(wire::AppViewStatus::CreationFailed));
+        }
+        let app_view_id = app_view.map(|info| {
+            let id = info.id.clone();
+            displays.retain(|display| display.id != id);
+            displays.push(info);
+            id
+        });
         let matched_id = if let Some(active) = &self.matched_display {
             let matched = active
                 .display_info()
@@ -122,7 +147,9 @@ impl HostSession {
         });
         let changed = next.update(displays)?;
         let kinds_changed = next.classify_virtual_displays(|id| {
-            if matched_id.as_deref() == Some(id) {
+            if app_view_id.as_deref() == Some(id) {
+                Some(VirtualDisplayKind::AppView)
+            } else if matched_id.as_deref() == Some(id) {
                 Some(VirtualDisplayKind::WindowMatch)
             } else if remote_id == Some(id) {
                 Some(VirtualDisplayKind::Remote)

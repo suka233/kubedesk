@@ -143,15 +143,18 @@ pub(crate) async fn call(handle: &FeatureHandle, request: Value) -> Result<Strin
         "zoom_status": status(reply.zoom_status()),
         "zoom": reply.zoom.map(zoom),
         "catalog": reply.catalog.map(|catalog| json!({
-            "apps": catalog.apps.into_iter().map(|app| json!({
-                "id": app.id, "name": app.name, "running": app.running, "launchable": app.launchable,
-                "icon_png": BASE64_STANDARD.encode(app.icon_png),
-                "identifier": app.identifier,
-            })).collect::<Vec<_>>(),
+            "apps": catalog.apps.into_iter().map(application).collect::<Vec<_>>(),
             "windows": catalog.windows.into_iter().map(window).collect::<Vec<_>>(),
         })),
     });
     Ok(response.to_string())
+}
+
+pub(crate) fn application(app: kd_sdk::WorkspaceApp) -> serde_json::Value {
+    json!({
+        "id": app.id, "name": app.name, "running": app.running, "launchable": app.launchable,
+        "icon_png": BASE64_STANDARD.encode(app.icon_png), "identifier": app.identifier,
+    })
 }
 
 pub(crate) async fn screenshot(

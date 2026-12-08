@@ -70,7 +70,7 @@ impl Drop for Slot {
     }
 }
 
-fn lock_desktop(path: &Path) -> Outcome<File> {
+pub(super) fn lock_desktop(path: &Path) -> Outcome<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -87,7 +87,7 @@ fn lock_desktop(path: &Path) -> Outcome<File> {
 }
 
 fn lock_error(error: impl std::fmt::Display) -> MatchStatus {
-    tracing::warn!(%error, "could not reserve the desktop for window matching");
+    tracing::warn!(%error, "could not acquire the desktop display lock");
     MatchStatus::CreationFailed
 }
 
@@ -117,7 +117,6 @@ impl MatchWindowBackend for Backend {
     ) -> Outcome<Box<dyn MatchWindowLease>> {
         let slot = Slot::reserve(self.owner.clone())?;
         let registry = self.registry.clone();
-        let session = self.session.clone();
         let source = source.id.clone();
         let security = self.security.clone();
         tokio::task::spawn_blocking(move || {
@@ -132,14 +131,8 @@ impl MatchWindowBackend for Backend {
                 let directory = crate::default_data_dir(false).map_err(lock_error)?;
                 std::fs::create_dir_all(&directory).map_err(lock_error)?;
                 let desktop_lock = lock_desktop(&directory.join("match-window.lock"))?;
-                let (desktop, source_area, skipped) = DesktopMatch::prepare(
-                    reservation,
-                    slot,
-                    desktop_lock,
-                    registry,
-                    session,
-                    &source,
-                )?;
+                let (desktop, source_area, skipped) =
+                    DesktopMatch::prepare(reservation, slot, desktop_lock, registry, &source)?;
                 let original_primary = desktop.arrangement.displays()[0].0;
                 let lease = Lease(Recovery::start(
                     desktop,
@@ -186,21 +179,26 @@ impl DesktopMatch {
         slot: Slot,
         desktop_lock: File,
         registry: Arc<Registry>,
-        session: String,
         source: &str,
     ) -> Outcome<(Self, LogicalRect, usize)> {
+        let changes = registry
+            .window_moves
+            .lock()
+            .expect("window placement changes");
         let arrangement = DisplayArrangement::capture().map_err(display_error)?;
         let (id, bounds) = arrangement
             .physical_display(source)
             .ok_or(MatchStatus::NotFound)?;
         let area = as_logical(bounds);
+        let owner = Arc::new(MatchScreen::new(arrangement.displays()[0].0));
+        *registry.match_screen.lock().expect("match screen") = Arc::downgrade(&owner);
         let mut lease = Self {
             _desktop_lock: desktop_lock,
             _slot: slot,
             reservation,
             windows: SavedWindows {
-                registry,
-                session,
+                registry: registry.clone(),
+                owner,
                 records: Vec::new(),
             },
             arrangement,
@@ -214,27 +212,35 @@ impl DesktopMatch {
             x: area.x,
             y: area.y,
         };
-        let windows = kd_a11y::list_windows().map_err(window_error)?;
-        let save_skipped = lease.windows.save_windows(origin, windows, |item| {
-            let owner = native::process(item.pid).map_err(WindowFailure::at("process_identity"))?;
-            let window = Window { id: item.id, owner };
-            let bounds = native::rect(window).map_err(WindowFailure::at("quartz_window_bounds"))?;
-            if !overlaps(bounds, area)
-                || !containing_area(
-                    bounds,
-                    lease
-                        .arrangement
-                        .displays()
-                        .iter()
-                        .map(|&(_, rect)| as_logical(rect)),
-                )
-                .is_some_and(|screen| same_rect(area, screen))
-            {
-                return Ok(None);
-            }
-            let placement = native::placement(window).map_err(WindowFailure::at("ax_placement"))?;
-            Ok((placement.mode != WindowMode::Fullscreen).then_some((window, placement)))
-        })?;
+        let saved = kd_a11y::list_windows()
+            .map_err(window_error)
+            .and_then(|windows| {
+                lease.windows.save_windows(origin, windows, |item| {
+                    let owner =
+                        native::process(item.pid).map_err(WindowFailure::at("process_identity"))?;
+                    let window = Window { id: item.id, owner };
+                    let bounds =
+                        native::rect(window).map_err(WindowFailure::at("quartz_window_bounds"))?;
+                    if !overlaps(bounds, area)
+                        || !containing_area(
+                            bounds,
+                            lease
+                                .arrangement
+                                .displays()
+                                .iter()
+                                .map(|&(_, rect)| as_logical(rect)),
+                        )
+                        .is_some_and(|screen| same_rect(area, screen))
+                    {
+                        return Ok(None);
+                    }
+                    let placement =
+                        native::placement(window).map_err(WindowFailure::at("ax_placement"))?;
+                    Ok((placement.mode != WindowMode::Fullscreen).then_some((window, placement)))
+                })
+            });
+        drop(changes);
+        let save_skipped = saved?;
         if !accessibility_granted() {
             return Err(MatchStatus::AccessibilityDenied);
         }
@@ -247,6 +253,11 @@ impl DesktopMatch {
         area: LogicalRect,
         save_skipped: usize,
     ) -> Outcome<()> {
+        let registry = self.windows.registry.clone();
+        let _changes = registry
+            .window_moves
+            .lock()
+            .expect("window placement changes");
         self.layout_changed = true;
         self.display = Some(new_display(size)?);
         let display = self.display.as_ref().expect("display created");
@@ -255,6 +266,7 @@ impl DesktopMatch {
             .map_err(display_error)?;
         let target = as_logical(display.bounds().map_err(display_error)?);
         let (moved, move_skipped) = self.windows.move_to_display(area, target, move_native)?;
+        self.windows.owner.set_display(display.id());
         tracing::info!(
             source_display = self.source_display,
             windows_moved = moved,
@@ -265,6 +277,11 @@ impl DesktopMatch {
     }
 
     fn change_size(&mut self, size: MatchWindowSize) -> Outcome<()> {
+        let registry = self.windows.registry.clone();
+        let _changes = registry
+            .window_moves
+            .lock()
+            .expect("window placement changes");
         let before = DisplayArrangement::capture().map_err(display_error)?;
         let display = self.display.as_mut().expect("active display");
         let Some(replacement) = display
@@ -293,6 +310,7 @@ impl DesktopMatch {
         for saved in &mut self.windows.records {
             let window = saved.original.window;
             if saved.move_failed
+                || !registry.owns_match(window, &self.windows.owner)
                 || !windows
                     .iter()
                     .any(|item| item.id == window.id.0 && item.owner_pid == window.owner.pid)
@@ -321,6 +339,7 @@ impl DesktopMatch {
         let (moved, move_skipped) = move_windows(moving, source, target, move_native)?;
         let display_id = replacement.id();
         self.display = self.replacement.take();
+        self.windows.owner.set_display(display_id);
         tracing::info!(
             display_id,
             windows_moved = moved,
@@ -331,6 +350,12 @@ impl DesktopMatch {
     }
 
     fn restore_desktop(&mut self, confirm_removal: bool) -> Outcome<()> {
+        let registry = self.windows.registry.clone();
+        let _changes = registry
+            .window_moves
+            .lock()
+            .expect("window placement changes");
+        self.windows.owner.set_display(0);
         let temporary: Vec<_> = self
             .display
             .iter()
@@ -436,7 +461,7 @@ fn exit_for_recovery() {
 
 struct SavedWindows {
     registry: Arc<Registry>,
-    session: String,
+    owner: Arc<MatchScreen>,
     records: Vec<SavedWindow>,
 }
 
@@ -475,14 +500,18 @@ impl SavedWindows {
                     continue;
                 }
             };
-            if self.registry.claim(window, &self.session).is_err() {
+            if self
+                .registry
+                .claim_owner(window, WindowOwner::Match(self.owner.clone()))
+                .is_err()
+            {
                 tracing::warn!(window_id = item.id.0, pid = item.pid, "skipped busy window");
                 skipped += 1;
                 continue;
             }
             let mut record = match self.registry.journal.load(window) {
                 Ok(Some(record)) if record.placement.is_some() => {
-                    self.registry.release(window, &self.session);
+                    self.registry.release_match(window, &self.owner);
                     tracing::warn!(
                         window_id = item.id.0,
                         pid = item.pid,
@@ -493,7 +522,7 @@ impl SavedWindows {
                 }
                 Ok(record) => record.unwrap_or_else(|| Record::new(window)),
                 Err(error) => {
-                    self.registry.release(window, &self.session);
+                    self.registry.release_match(window, &self.owner);
                     return Err(journal_error(error));
                 }
             };
@@ -517,10 +546,14 @@ impl SavedWindows {
         to: LogicalRect,
         resize: impl FnMut(Window, LogicalRect) -> kd_a11y::Result<LogicalRect>,
     ) -> Outcome<(usize, usize)> {
-        let moving = self.records.iter_mut().map(|saved| {
-            let placement = saved.original.placement.expect("original window placement");
-            (saved, placement.bounds)
-        });
+        let moving = self
+            .records
+            .iter_mut()
+            .filter(|saved| self.registry.owns_match(saved.original.window, &self.owner))
+            .map(|saved| {
+                let placement = saved.original.placement.expect("original window placement");
+                (saved, placement.bounds)
+            });
         move_windows(moving, from, to, resize)
     }
 
@@ -532,6 +565,9 @@ impl SavedWindows {
         let mut status = Ok(());
         for saved in self.records.drain(..) {
             let mut record = saved.original;
+            if !self.registry.owns_match(record.window, &self.owner) {
+                continue;
+            }
             match restore(record, record.placement.expect("original window placement")) {
                 Ok(()) if layout_restored => {
                     if let Err(error) = record.clear_placement(&*self.registry.journal) {
@@ -558,7 +594,7 @@ impl SavedWindows {
                 }
                 Err(error) => status = Err(window_error(error)),
             }
-            self.registry.release(record.window, &self.session);
+            self.registry.release_match(record.window, &self.owner);
         }
         status
     }
@@ -745,12 +781,8 @@ mod tests {
 
     fn saved_windows(path: &Path) -> SavedWindows {
         SavedWindows {
-            registry: Arc::new(Registry {
-                journal: Arc::new(journal::Journal::new(path.into())),
-                owners: Mutex::default(),
-                icons: Mutex::default(),
-            }),
-            session: "match".into(),
+            registry: Arc::new(Registry::new(Arc::new(journal::Journal::new(path.into())))),
+            owner: Arc::new(MatchScreen::new(ORIGIN.id)),
             records: Vec::new(),
         }
     }
@@ -1238,5 +1270,126 @@ mod tests {
         let pending = saved.registry.journal.load(window(2)).unwrap().unwrap();
         assert!(pending.display.is_none());
         assert_eq!(pending.placement.unwrap().bounds, PLACEMENT.bounds);
+    }
+
+    #[test]
+    fn app_view_and_matching_transfer_and_restore_in_both_orders() {
+        let physical = kd_capture::Rect {
+            x: 0,
+            y: 0,
+            width: 1600,
+            height: 900,
+        };
+        let matched = kd_capture::Rect {
+            x: 1600,
+            y: 0,
+            width: 1200,
+            height: 800,
+        };
+        let rebuilt = kd_capture::Rect {
+            x: -1000,
+            y: 40,
+            width: 1000,
+            height: 700,
+        };
+        for match_first in [false, true] {
+            for match_ends_first in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let mut matching = saved_windows(directory.path());
+                let registry = matching.registry.clone();
+                let mut frame = PLACEMENT.bounds;
+                let start_match = |matching: &mut SavedWindows, frame: &mut LogicalRect| {
+                    matching.owner.set_display(20);
+                    let skipped = matching
+                        .save_windows(ORIGIN, listed_windows(1), |_| {
+                            Ok(Some((window(1), PLACEMENT)))
+                        })
+                        .unwrap();
+                    assert_eq!(skipped, usize::from(!match_first));
+                    matching
+                        .move_to_display(SOURCE, TARGET, |_, to| {
+                            *frame = to;
+                            Ok(to)
+                        })
+                        .unwrap();
+                };
+                if match_first {
+                    start_match(&mut matching, &mut frame);
+                }
+                let mut app = crate::workspace::app_view::SavedWindow::save(
+                    &registry,
+                    window(1),
+                    &[(ORIGIN.id, physical), (20, matched)],
+                    false,
+                    |_| {
+                        Ok(Placement {
+                            bounds: frame,
+                            ..PLACEMENT
+                        })
+                    },
+                )
+                .unwrap();
+                app.moved = true;
+                frame = LogicalRect {
+                    x: -1600.0,
+                    y: 0.0,
+                    ..TARGET
+                };
+                assert!(!registry.owns_match(window(1), &matching.owner));
+                if !match_first {
+                    start_match(&mut matching, &mut frame);
+                    assert_eq!(frame.x, -1600.0);
+                }
+
+                if match_ends_first {
+                    matching.owner.set_display(0);
+                    matching
+                        .restore_windows(true, |_, _| panic!("app view owns this window"))
+                        .unwrap();
+                    assert!(registry.journal.load(window(1)).unwrap().is_some());
+                } else {
+                    matching.owner.set_display(21);
+                }
+                let mut restored = app
+                    .restore(
+                        &registry,
+                        &[(ORIGIN.id, physical), (21, rebuilt)],
+                        physical,
+                        |_, placement| {
+                            frame = placement.bounds;
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                if match_first && !match_ends_first {
+                    assert_eq!(
+                        frame,
+                        LogicalRect {
+                            x: -920.0,
+                            y: 72.0,
+                            ..PLACEMENT.bounds
+                        }
+                    );
+                    assert!(restored.is_none());
+                    assert!(registry.owns_match(window(1), &matching.owner));
+                    matching
+                        .restore_windows(true, |_, placement| {
+                            frame = placement.bounds;
+                            Ok(())
+                        })
+                        .unwrap();
+                } else {
+                    let restored = restored.as_mut().unwrap();
+                    restored.clear_placement(&*registry.journal).unwrap();
+                    registry.release_app_view(restored.window, None);
+                    matching
+                        .restore_windows(true, |_, _| panic!("window already restored"))
+                        .unwrap();
+                }
+                assert_eq!(frame, PLACEMENT.bounds);
+                assert!(registry.journal.records().unwrap().is_empty());
+                assert!(registry.owners.lock().unwrap().is_empty());
+            }
+        }
     }
 }

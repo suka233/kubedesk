@@ -1,0 +1,267 @@
+use wire::{AppViewAction as Action, AppViewEndReason as Reason, AppViewStatus as Status};
+
+use super::*;
+use crate::runtime::AppViewDisplay;
+
+/// Negotiated availability and the current session's remote application state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AppViewState {
+    /// Whether the peers negotiated remote applications.
+    pub supported: bool,
+    /// The host's current eligibility to start the feature.
+    pub availability: Status,
+    /// Active application display owned by this session.
+    pub display: Option<AppViewDisplay>,
+    /// Last rejected request or failed restoration.
+    pub failure: Option<Status>,
+    /// The participant currently occupying the feature, when known.
+    pub occupant_participant_id: Option<u64>,
+    /// The participant who displaced this session's remote application.
+    pub taken_over_by_participant_id: Option<u64>,
+    /// Why the last active application display was released.
+    pub end_reason: Reason,
+}
+
+#[derive(Clone)]
+pub(crate) struct AppViewControl {
+    pub(super) commands: mpsc::WeakSender<Command>,
+    pub(super) supported: bool,
+}
+
+impl AppViewControl {
+    async fn request(
+        &self,
+        action: Action,
+        app_id: u64,
+        size: Option<wire::MatchWindowSize>,
+    ) -> Result<wire::AppViewResult> {
+        if !self.supported {
+            return Err(Error::AppView(Status::Unsupported));
+        }
+        let commands = self.commands.upgrade().ok_or(Error::Closed)?;
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(Command::AppView(
+                wire::AppViewRequest {
+                    action: action as i32,
+                    app_id,
+                    size,
+                    request_id: 0,
+                },
+                reply,
+            ))
+            .await
+            .map_err(|_| Error::Closed)?;
+        response.await.map_err(|_| Error::Closed)?
+    }
+
+    pub(crate) async fn take_over(
+        &self,
+        app_id: u64,
+        size: wire::MatchWindowSize,
+    ) -> Result<AppViewDisplay> {
+        self.open(Action::TakeOver, app_id, size).await
+    }
+
+    async fn open(
+        &self,
+        action: Action,
+        app_id: u64,
+        size: wire::MatchWindowSize,
+    ) -> Result<AppViewDisplay> {
+        self.request(action, app_id, Some(size))
+            .await?
+            .display
+            .map(Into::into)
+            .ok_or(Error::Protocol("missing app view display"))
+    }
+}
+
+impl ViewerHandle {
+    /// Observes app view availability, geometry and end notifications.
+    pub fn app_view_changes(&self) -> watch::Receiver<AppViewState> {
+        self.app_view.clone()
+    }
+
+    /// Lists the host's applications and the IDs usable on this session.
+    pub async fn list_app_view_apps(&self) -> Result<Vec<wire::WorkspaceApp>> {
+        Ok(self
+            .app_view_control
+            .request(Action::List, 0, None)
+            .await?
+            .apps)
+    }
+
+    /// Opens a catalog application and subscribes to its display.
+    pub async fn start_app_view(
+        &self,
+        app_id: u64,
+        size: wire::MatchWindowSize,
+    ) -> Result<AppViewDisplay> {
+        self.app_view_control
+            .open(Action::Start, app_id, size)
+            .await
+    }
+
+    /// Resizes the application's display, which may receive a new session-local ID.
+    pub async fn resize_app_view(&self, size: wire::MatchWindowSize) -> Result<AppViewDisplay> {
+        self.app_view_control.open(Action::Resize, 0, size).await
+    }
+
+    /// Restores the application's windows and releases the display.
+    pub async fn end_app_view(&self) -> Result<()> {
+        self.app_view_control
+            .request(Action::End, 0, None)
+            .await
+            .map(drop)
+    }
+
+    /// Takes the slot from the current owner if this viewer may change the shared desktop.
+    pub async fn take_over_app_view(
+        &self,
+        app_id: u64,
+        size: wire::MatchWindowSize,
+    ) -> Result<AppViewDisplay> {
+        self.app_view_control.take_over(app_id, size).await
+    }
+}
+
+impl ViewerSession {
+    pub(super) fn update_app_view_availability(&self, list: &wire::DisplayList) {
+        self.app_view.send_if_modified(|state| {
+            let status = list.app_view_status();
+            let occupant = list
+                .app_view_occupant_participant_id
+                .filter(|&id| id != 0 && status == Status::Occupied);
+            if state.availability == status && state.occupant_participant_id == occupant {
+                return false;
+            }
+            state.availability = status;
+            state.occupant_participant_id = occupant;
+            true
+        });
+    }
+
+    pub(super) async fn update_app_view(
+        &self,
+        result: &wire::AppViewResult,
+        sender: &MessageSender,
+    ) -> Result<()> {
+        let status = Status::try_from(result.status)
+            .map_err(|_| Error::Protocol("invalid app view status"))?;
+        let reason = Reason::try_from(result.end_reason)
+            .map_err(|_| Error::Protocol("invalid app view end reason"))?;
+        if status == Status::Unspecified {
+            return Err(Error::Protocol("missing app view status"));
+        }
+        let previous = self.app_view.borrow().display.clone();
+        let display = result.display.clone().map(AppViewDisplay::from);
+        let list = self.displays.borrow().clone();
+        let present = |id| {
+            list.as_ref()
+                .is_some_and(|list| list.displays.iter().any(|item| item.id == id))
+        };
+        if let Some(display) = &display
+            && !list.as_ref().is_some_and(|list| {
+                list.displays.iter().any(|item| {
+                    item.id == display.id
+                        && item.kind() == wire::DisplayKind::AppView
+                        && item.width == display.width
+                        && item.height == display.height
+                        && item.name == display.app_name
+                })
+            })
+        {
+            return Err(Error::Protocol("invalid app view display"));
+        }
+        if let Some(subscription) = &result.subscription {
+            let ids = &subscription.display_ids;
+            if !super::super::media::valid_display_subscription(ids)
+                || !ids.iter().copied().all(present)
+            {
+                return Err(Error::Protocol("invalid app view subscription"));
+            }
+            let current = self.selected.borrow().clone().unwrap_or_default();
+            let mut selected = ids.clone();
+            if result.request_id == 0
+                && display.is_none()
+                && let Some(old) = &previous
+                && !current.contains(&old.id)
+                && self.grants.borrow().contains(&Permission::View)
+            {
+                // A local display selection can cross the host's unsolicited end.
+                selected = current.iter().copied().filter(|id| present(*id)).collect();
+            }
+            if selected.first() != current.first() {
+                self.frames.send_replace(None);
+            }
+            self.set_selected(selected.clone());
+            if selected != *ids {
+                if self
+                    .session
+                    .ready()
+                    .expect("authenticated")
+                    .negotiated
+                    .features
+                    .contains(&wire::Feature::MultiDisplay)
+                {
+                    sender
+                        .send(message(Payload::SubscribeDisplays(
+                            wire::SubscribeDisplays {
+                                display_ids: selected.clone(),
+                            },
+                        )))
+                        .await?;
+                } else if let Some(&display_id) = selected.first() {
+                    sender
+                        .send(message(Payload::SelectDisplay(wire::SelectDisplay {
+                            display_id,
+                        })))
+                        .await?;
+                }
+            }
+            for display_id in selected {
+                sender
+                    .send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
+                        display_id,
+                    })))
+                    .await?;
+            }
+        }
+        self.app_view.send_if_modified(|state| {
+            let mut next = state.clone();
+            next.display = display;
+            next.failure = (status != Status::Success).then_some(status);
+            if next.display.is_some() {
+                next.end_reason = Reason::Unspecified;
+                next.taken_over_by_participant_id = None;
+            } else if reason != Reason::Unspecified {
+                next.end_reason = reason;
+                next.taken_over_by_participant_id =
+                    result.taken_over_by_participant_id.filter(|&id| id != 0);
+            }
+            if status == Status::Occupied
+                && let Some(id) = result.occupant_participant_id.filter(|&id| id != 0)
+            {
+                next.availability = status;
+                next.occupant_participant_id = Some(id);
+            }
+            if *state == next {
+                return false;
+            }
+            *state = next;
+            true
+        });
+        Ok(())
+    }
+
+    pub(super) fn disconnect_app_view(&self) {
+        self.app_view.send_if_modified(|state| {
+            if state.display.take().is_none() {
+                return false;
+            }
+            state.end_reason = Reason::Disconnected;
+            true
+        });
+    }
+}

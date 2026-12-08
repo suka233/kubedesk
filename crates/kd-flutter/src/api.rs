@@ -83,6 +83,12 @@ impl From<kd_sdk::Error> for BridgeError {
                     error.to_string(),
                 );
             }
+            kd_sdk::Error::AppView(status) => {
+                return Self::new(
+                    &crate::display_controls::app_view_code(*status),
+                    error.to_string(),
+                );
+            }
             kd_sdk::Error::Operation(source) => {
                 let code = match source.downcast_ref::<kd_sdk::FeatureError>() {
                     Some(kd_sdk::FeatureError::ControlRequired) => Some("control_required"),

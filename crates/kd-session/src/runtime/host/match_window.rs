@@ -147,7 +147,7 @@ pub(super) struct MatchWindowVideo<'a> {
 }
 
 impl MatchWindowVideo<'_> {
-    fn selection(&self) -> Vec<u64> {
+    pub(super) fn selection(&self) -> Vec<u64> {
         self.capture
             .iter()
             .chain(self.concurrent.iter())
@@ -314,6 +314,11 @@ impl HostSession {
                 } else if let Some(size) = request.size.filter(valid_size) {
                     match action {
                         Action::Start | Action::TakeOver if self.matched_display.is_some() => {
+                            Status::SessionLimit
+                        }
+                        Action::Start | Action::TakeOver
+                            if self.app_view.is_some() && !self.match_window_multi_display() =>
+                        {
                             Status::SessionLimit
                         }
                         Action::Start | Action::TakeOver => {
@@ -891,7 +896,7 @@ impl HostSession {
     }
 }
 
-fn valid_size(size: &MatchWindowSize) -> bool {
+pub(super) fn valid_size(size: &MatchWindowSize) -> bool {
     size.width >= 320
         && size.height >= 180
         && size.width.is_multiple_of(2)
