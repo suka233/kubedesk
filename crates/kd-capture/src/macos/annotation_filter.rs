@@ -37,6 +37,38 @@ impl Registry {
         display_filter(display, self.exclusions())
     }
 
+    pub(super) fn application_filter(
+        &self,
+        display: &SCDisplay,
+        app: Retained<SCRunningApplication>,
+        pid: u32,
+        windows: &NSArray<SCWindow>,
+    ) -> Retained<SCContentFilter> {
+        // SAFETY: The display, application and windows are retained snapshot objects.
+        unsafe {
+            let exceptions = windows
+                .iter()
+                .filter(|window| {
+                    self.windows.contains_key(&window.windowID())
+                        && is_application_exception(
+                            pid,
+                            window.owningApplication().as_deref().map(application_pid),
+                        )
+                })
+                .collect::<Vec<_>>();
+            let filter = SCContentFilter::initWithDisplay_includingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                display,
+                &NSArray::from_retained_slice(&[app]),
+                &NSArray::from_retained_slice(&exceptions),
+            );
+            if objc2::available!(macos = 14.2) {
+                filter.setIncludeMenuBar(false);
+            }
+            filter
+        }
+    }
+
     pub(super) fn exclusions(&self) -> impl Iterator<Item = &Retained<SCWindow>> {
         self.windows
             .values()
@@ -53,6 +85,11 @@ impl Registry {
             .insert(self.next_stream, (Shared(display), Shared(stream)));
         DisplayStream(self.next_stream)
     }
+}
+
+fn is_application_exception(pid: u32, window_owner: Option<u32>) -> bool {
+    // Exceptions toggle inclusion. A window owned by any other app would be added.
+    window_owner == Some(pid)
 }
 
 fn display_filter<'a>(
@@ -155,5 +192,12 @@ mod tests {
         assert_eq!(registry().exclusions().count(), 0);
         drop(reservation);
         assert!(!is_excluded(u64::from(id)));
+    }
+
+    #[test]
+    fn application_filter_only_excepts_annotations_that_are_already_included() {
+        assert!(is_application_exception(10, Some(10)));
+        assert!(!is_application_exception(10, Some(20)));
+        assert!(!is_application_exception(10, None));
     }
 }

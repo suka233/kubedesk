@@ -22,6 +22,7 @@ const MIN_HIDPI_POINTS: (u32, u32) = (960, 540);
 static WORKSPACE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static REMOTE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static MATCHED_DISPLAYS: AtomicU32 = AtomicU32::new(0);
+static APP_VIEW_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static NEXT_SERIAL: AtomicU32 = AtomicU32::new(1);
 static OWNED_DISPLAYS: Mutex<BTreeMap<u32, OwnedDisplay>> = Mutex::new(BTreeMap::new());
 
@@ -30,6 +31,7 @@ enum Kind {
     Workspace,
     Remote,
     Matched,
+    AppView,
 }
 
 impl Kind {
@@ -38,6 +40,7 @@ impl Kind {
             Self::Workspace => 0x7764,
             Self::Remote => 0x7264,
             Self::Matched => 0x6d64,
+            Self::AppView => 0x6164,
         }
     }
 
@@ -47,6 +50,7 @@ impl Kind {
             Self::Remote => (&REMOTE_DISPLAYS, 2),
             // A replacement may coexist with the current display during a transition.
             Self::Matched => (&MATCHED_DISPLAYS, 2),
+            Self::AppView => (&APP_VIEW_DISPLAYS, 1),
         };
         slots
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
@@ -139,6 +143,7 @@ impl Classes {
             Kind::Workspace => "KubeDesk Workspace",
             Kind::Remote => "KubeDesk Virtual Display",
             Kind::Matched => "KubeDesk Window Match",
+            Kind::AppView => "KubeDesk Application Display",
         });
         let failure =
             || CaptureError::Platform("macOS rejected the virtual display descriptor".into());
@@ -407,27 +412,31 @@ pub(super) fn is_workspace_display(id: u32) -> bool {
     is_kind(id, Kind::Workspace)
 }
 
-pub(super) fn is_remote_display(id: u32) -> bool {
-    is_kind(id, Kind::Remote)
+pub(super) fn is_app_view_display(id: u32) -> bool {
+    is_kind(id, Kind::AppView)
 }
 
-pub(super) fn is_matched_display(id: u32) -> bool {
-    is_kind(id, Kind::Matched)
+pub(super) fn is_hidden_display(id: u32) -> bool {
+    matches!(native_kind(id), Some(Kind::Workspace | Kind::AppView))
 }
 
-pub(super) fn kind(id: u32) -> Option<VirtualDisplayKind> {
+fn native_kind(id: u32) -> Option<Kind> {
     if CGDisplayVendorNumber(id) != VENDOR_ID {
         return None;
     }
     let product = CGDisplayModelNumber(id);
-    [Kind::Workspace, Kind::Remote, Kind::Matched]
+    [Kind::Workspace, Kind::Remote, Kind::Matched, Kind::AppView]
         .into_iter()
         .find(|kind| product == kind.product_id())
-        .map(|kind| match kind {
-            Kind::Workspace => VirtualDisplayKind::Workspace,
-            Kind::Remote => VirtualDisplayKind::Remote,
-            Kind::Matched => VirtualDisplayKind::WindowMatch,
-        })
+}
+
+pub(super) fn kind(id: u32) -> Option<VirtualDisplayKind> {
+    match native_kind(id)? {
+        Kind::Workspace => Some(VirtualDisplayKind::Workspace),
+        Kind::Remote => Some(VirtualDisplayKind::Remote),
+        Kind::Matched => Some(VirtualDisplayKind::WindowMatch),
+        Kind::AppView => None,
+    }
 }
 
 fn is_kind(id: u32, kind: Kind) -> bool {
@@ -462,6 +471,18 @@ impl VirtualDisplay {
     /// Creates a display for window matching, with its maximum physical size fixed at creation.
     pub fn new_matched(size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
         Self::create(Kind::Matched, size, limit, hi_dpi)
+    }
+
+    /// Creates an extended display for application capture outside the ordinary display inventory.
+    /// As with matched displays, macOS can limit the usable mode range at creation.
+    pub fn new_app_view(size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
+        let display = Self::create(Kind::AppView, size, limit, hi_dpi)?;
+        if CGDisplayIsMain(display.id) {
+            return Err(CaptureError::Platform(
+                "macOS made the application display primary".into(),
+            ));
+        }
+        Ok(display)
     }
 
     fn create(kind: Kind, size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
@@ -522,7 +543,9 @@ impl VirtualDisplay {
             removed: Some(removed),
             removal_timeout: match kind {
                 Kind::Workspace => Duration::from_millis(500),
-                Kind::Remote | Kind::Matched => READY_TIMEOUT + Duration::from_millis(100),
+                Kind::Remote | Kind::Matched | Kind::AppView => {
+                    READY_TIMEOUT + Duration::from_millis(100)
+                }
             },
         })
     }
@@ -550,23 +573,54 @@ impl VirtualDisplay {
             return replace(requested, limit, true).map(Some);
         }
 
+        if !self.resize_in_place(requested)? {
+            log_rebuild(requested);
+            return replace(requested, limit, false).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Changes the pixel dimensions of an application display without replacing its native ID.
+    /// Returns an error if the requested size cannot be reached at its current scale.
+    pub fn resize_app_view(&mut self, size: (u32, u32)) -> Result<()> {
+        if !is_app_view_display(self.id) {
+            return Err(CaptureError::InvalidInput(
+                "not an application display".into(),
+            ));
+        }
+        let requested = Mode::requested(size, self.limit, self.requested.hi_dpi)?;
+        if requested.hi_dpi != self.requested.hi_dpi {
+            return Err(CaptureError::InvalidInput(
+                "requested size requires changing the application display scale".into(),
+            ));
+        }
+        if !self.resize_in_place(requested)? {
+            return Err(CaptureError::Platform(format!(
+                "macOS substituted a different mode for the requested {requested}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn resize_in_place(&mut self, requested: Mode) -> Result<bool> {
         if read_mode(self.id, requested.hi_dpi) != Some(requested) {
             let (reply, applied) = mpsc::sync_channel(1);
             self.commands
                 .send(Command::Resize(requested, reply))
                 .map_err(|_| CaptureError::Platform("virtual display worker stopped".into()))?;
-            let actual = applied.recv_timeout(READY_TIMEOUT + Duration::from_secs(1)).map_err(|_| {
-                CaptureError::Platform(format!(
-                    "resizing a macOS virtual display timed out with requested {requested}, effective bounds unavailable"
-                ))
-            })??;
+            let actual = applied
+                .recv_timeout(READY_TIMEOUT + Duration::from_secs(1))
+                .map_err(|_| {
+                    CaptureError::Platform(format!(
+                        "resizing a macOS virtual display timed out with requested {requested}, effective bounds unavailable"
+                    ))
+                })??;
             if actual != requested {
-                log_rebuild(requested);
-                return replace(requested, limit, false).map(Some);
+                return Ok(false);
             }
         }
         self.requested = requested;
-        Ok(None)
+        Ok(true)
     }
 
     /// Native display handle for ScreenCaptureKit and Quartz geometry lookup.
@@ -613,7 +667,7 @@ impl VirtualDisplay {
         self.request_release(timeout)?;
         while active_display_ids()?.contains(&self.id) {
             if Instant::now() >= deadline {
-                return Err(CaptureError::Timeout("releasing the matched display"));
+                return Err(CaptureError::Timeout("releasing the virtual display"));
             }
             thread::sleep(Duration::from_millis(20));
         }
@@ -729,9 +783,7 @@ pub(super) fn active_bounds(id: u32) -> Option<Rect> {
 pub(crate) fn physical_bounds() -> Result<Vec<(u32, Rect)>> {
     Ok(active_display_ids()?
         .into_iter()
-        .filter(|&id| {
-            !is_workspace_display(id) && !is_remote_display(id) && !is_matched_display(id)
-        })
+        .filter(|&id| native_kind(id).is_none())
         .filter_map(|id| Some((id, active_bounds(id)?)))
         .collect())
 }
@@ -768,10 +820,7 @@ impl DisplayArrangement {
     /// Finds a saved screen opened from the normal physical display inventory.
     pub fn physical_display(&self, capture_id: &str) -> Option<(u32, Rect)> {
         self.displays.iter().copied().find(|&(id, _)| {
-            !is_workspace_display(id)
-                && !is_remote_display(id)
-                && !is_matched_display(id)
-                && display_info(id).is_ok_and(|info| info.id == capture_id)
+            native_kind(id).is_none() && display_info(id).is_ok_and(|info| info.id == capture_id)
         })
     }
 
@@ -1047,6 +1096,17 @@ mod tests {
         {
             assert!((size.width - width).abs() < 1e-9);
             assert!((size.height - height).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn default_application_display_mode_leaves_room_for_in_place_resizing() {
+        let limit = (2560, 1440);
+        let initial = Mode::requested((1920, 1080), limit, false).unwrap();
+        let descriptor_limit = initial.creation_limit(limit);
+        assert_eq!(descriptor_limit, limit);
+        for size in [(1456, 940), (2560, 1300), (1920, 1080)] {
+            assert!(Mode::requested(size, descriptor_limit, false).is_ok());
         }
     }
 
@@ -1352,6 +1412,7 @@ mod tests {
         let second = Kind::Remote.reserve().unwrap();
         let matched = Kind::Matched.reserve().unwrap();
         let replacement = Kind::Matched.reserve().unwrap();
+        let app_view = Kind::AppView.reserve().unwrap();
         assert!(matches!(
             Kind::Workspace.reserve(),
             Err(CaptureError::VirtualDisplayLimit)
@@ -1364,6 +1425,12 @@ mod tests {
             Kind::Matched.reserve(),
             Err(CaptureError::VirtualDisplayLimit)
         ));
+        assert!(matches!(
+            Kind::AppView.reserve(),
+            Err(CaptureError::VirtualDisplayLimit)
+        ));
+        drop(app_view);
+        assert!(Kind::AppView.reserve().is_ok());
         drop(replacement);
         assert!(Kind::Matched.reserve().is_ok());
         drop(second);

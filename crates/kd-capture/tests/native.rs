@@ -77,3 +77,39 @@ async fn two_native_sources_on_one_output() {
     second.stop().unwrap();
     first.stop().unwrap();
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an authorized interactive Mac and a disposable application on its built-in display"]
+async fn captures_application_with_physical_display_dimensions() {
+    use kd_capture::{PermissionStatus, permission_status};
+    use objc2_core_graphics::{CGDisplayIsBuiltin, CGMainDisplayID};
+
+    let Some(pid) = std::env::var("APP_VIEW_TEST_PID")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+    else {
+        return;
+    };
+    let display_id = CGMainDisplayID();
+    if !CGDisplayIsBuiltin(display_id) || permission_status() != PermissionStatus::Granted {
+        return;
+    }
+    let mut capture = default_capturer().unwrap();
+    let display = capture
+        .displays()
+        .unwrap()
+        .into_iter()
+        .find(|display| display.is_primary)
+        .unwrap();
+    let mut frames = capture
+        .start_application_on_display(display_id, pid, CaptureOptions::default())
+        .unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(10), frames.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    frame.validate().unwrap();
+    assert_eq!((frame.width, frame.height), (display.width, display.height));
+    capture.stop().unwrap();
+}

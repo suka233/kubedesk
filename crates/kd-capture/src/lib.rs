@@ -204,6 +204,16 @@ pub trait Capturer {
     ) -> Result<FrameReceiver> {
         Err(CaptureError::Unsupported)
     }
+    /// Captures an application's windows on the given native macOS display at its current pixel
+    /// size. The PID must belong to a different process. Call again after changing display modes.
+    fn start_application_on_display(
+        &mut self,
+        _display: u32,
+        _pid: u32,
+        _options: CaptureOptions,
+    ) -> Result<FrameReceiver> {
+        Err(CaptureError::Unsupported)
+    }
     /// Stops capture and closes the frame stream; safe to call more than once.
     fn stop(&mut self) -> Result<()>;
 }

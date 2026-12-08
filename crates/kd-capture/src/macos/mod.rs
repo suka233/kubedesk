@@ -89,9 +89,14 @@ fn display_info(display: u32) -> Result<DisplayInfo> {
         ))
     })?;
     let kind = virtual_display::kind(display);
+    let is_app_view = virtual_display::is_app_view_display(display);
     Ok(DisplayInfo {
         id,
-        name: display_name(display, kind, None),
+        name: if is_app_view {
+            "Application Display".into()
+        } else {
+            display_name(display, kind, None)
+        },
         width,
         height,
         scale_factor,
@@ -104,10 +109,11 @@ fn display_info(display: u32) -> Result<DisplayInfo> {
             y: (bounds.origin.y * scale_factor).round() as i32,
         },
         is_primary: CGDisplayIsMain(display),
-        is_virtual: matches!(
-            kind,
-            Some(VirtualDisplayKind::Remote | VirtualDisplayKind::WindowMatch)
-        ),
+        is_virtual: is_app_view
+            || matches!(
+                kind,
+                Some(VirtualDisplayKind::Remote | VirtualDisplayKind::WindowMatch)
+            ),
     })
 }
 
@@ -255,7 +261,7 @@ fn with_display_inventory<T>(
         session_inventory(
             unreadable,
             &active_display_ids()?,
-            virtual_display::is_workspace_display,
+            virtual_display::is_hidden_display,
             |id| {
                 let mut info = display_info(id)?;
                 if !info.is_virtual
@@ -350,13 +356,13 @@ impl DisplayInventory {
 fn session_inventory(
     unreadable: &mut BTreeSet<u32>,
     ids: &[u32],
-    is_workspace: impl Fn(u32) -> bool,
+    is_hidden: impl Fn(u32) -> bool,
     read_info: impl Fn(u32) -> Result<DisplayInfo>,
 ) -> Result<Vec<DisplayInfo>> {
     unreadable.retain(|id| ids.contains(id));
     let mut displays = Vec::new();
     let mut first_error = None;
-    for id in ids.iter().copied().filter(|&id| !is_workspace(id)) {
+    for id in ids.iter().copied().filter(|&id| !is_hidden(id)) {
         match read_info(id) {
             Ok(info) => {
                 if unreadable.remove(&id) {
@@ -407,7 +413,7 @@ fn work_areas_on_main(main: MainThreadMarker) -> Vec<Rect> {
     screens
         .iter()
         .filter(|screen| {
-            screen_number(screen, &key).is_none_or(|id| !virtual_display::is_workspace_display(id))
+            screen_number(screen, &key).is_none_or(|id| !virtual_display::is_hidden_display(id))
         })
         .map(|screen| {
             let frame = screen.visibleFrame();
@@ -627,11 +633,24 @@ fn matches_window(item: &SCWindow, target: WindowTarget) -> bool {
     unsafe {
         u64::from(item.windowID()) == target.id
             && !annotation_filter::is_excluded(target.id)
-            && item.owningApplication().is_some_and(|app| {
-                let pid: i32 = msg_send![&*app, processID];
-                pid as u32 == target.owner_pid
-            })
+            && item
+                .owningApplication()
+                .is_some_and(|app| target.owner_pid == application_pid(&app))
     }
+}
+
+fn application_pid(app: &SCRunningApplication) -> u32 {
+    // SAFETY: processID is the pid_t property of a retained SCRunningApplication.
+    let pid: i32 = unsafe { msg_send![app, processID] };
+    pid as u32
+}
+
+fn select_application<T>(
+    apps: impl IntoIterator<Item = T>,
+    pid: u32,
+    process_id: impl Fn(&T) -> u32,
+) -> Option<T> {
+    apps.into_iter().find(|app| process_id(app) == pid)
 }
 
 pub(super) fn visible_windows() -> Result<Vec<WindowTarget>> {
@@ -689,7 +708,7 @@ impl Capturer for MacCapturer {
             .find(|display| {
                 // SAFETY: The snapshot contains valid SCDisplay objects.
                 let id = unsafe { display.displayID() };
-                !virtual_display::is_workspace_display(id)
+                !virtual_display::is_hidden_display(id)
                     && display_info(id).is_ok_and(|info| info.id == display_id)
             })
             .ok_or_else(|| CaptureError::DisplayNotFound(display_id.into()))?;
@@ -755,6 +774,48 @@ impl Capturer for MacCapturer {
                 &NSArray::from_retained_slice(&[window]),
             )
         };
+        self.start_filter(
+            &filter,
+            info.width as usize,
+            info.height as usize,
+            options,
+            false,
+            None,
+        )
+    }
+
+    fn start_application_on_display(
+        &mut self,
+        display_id: u32,
+        pid: u32,
+        options: CaptureOptions,
+    ) -> Result<FrameReceiver> {
+        options.validate()?;
+        if pid == 0 || pid > i32::MAX as u32 || pid == std::process::id() {
+            return Err(CaptureError::InvalidInput(
+                "application capture requires a different process's PID".into(),
+            ));
+        }
+        self.stop()?;
+        if permission_status() != PermissionStatus::Granted {
+            return Err(CaptureError::PermissionDenied);
+        }
+        let content = shareable_content()?;
+        // SAFETY: All objects originate from the current retained ScreenCaptureKit snapshot.
+        let (display, app, windows) = unsafe {
+            let display = content
+                .displays()
+                .into_iter()
+                .find(|item| item.displayID() == display_id)
+                .ok_or_else(|| CaptureError::DisplayNotFound(display_id.to_string()))?;
+            let app = select_application(content.applications(), pid, |app| application_pid(app))
+                .ok_or_else(|| {
+                CaptureError::Platform(format!("application PID {pid} not available for capture"))
+            })?;
+            (display, app, content.windows())
+        };
+        let info = display_info(display_id)?;
+        let filter = annotation_filter::registry().application_filter(&display, app, pid, &windows);
         self.start_filter(
             &filter,
             info.width as usize,
@@ -1248,13 +1309,14 @@ mod tests {
         let workspace = 2;
         let remote = 3;
         let matched = 4;
+        let app_view = 5;
         let inventory = || {
             session_inventory(
                 &mut BTreeSet::new(),
-                &[physical, workspace, remote, matched],
-                |id| id == workspace,
+                &[physical, workspace, remote, matched, app_view],
+                |id| id == workspace || id == app_view,
                 |id| {
-                    assert_ne!(id, workspace);
+                    assert!(id != workspace && id != app_view);
                     Ok(test_display(
                         id,
                         id == matched,
@@ -1275,6 +1337,13 @@ mod tests {
             ["1", "3", "4"]
         );
         assert!(observer[2].is_virtual && observer[2].is_primary);
+    }
+
+    #[test]
+    fn application_selection_uses_pid_even_for_identical_app_names() {
+        let apps = [(17, "Browser"), (42, "Browser")];
+        assert_eq!(select_application(apps, 42, |app| app.0), Some(apps[1]));
+        assert_eq!(select_application(apps, 1, |app| app.0), None);
     }
 
     #[test]
