@@ -4,6 +4,10 @@
 
 积木远程（KubeDesk）是开源的远程桌面，端到端加密。可以控制别人的电脑，也可以让别人控制你的，服务器可以自己搭。
 
+> **下个版本的思路：Mac 版 RemoteApp。** 之前用 SuperMemo 的时候，折腾过 Windows 的 RemoteApp。下个版本准备沿着这个思路，做一个 Mac 端的 RemoteApp：在你的桌面上，像操作本地 App 一样操作远程的应用，比如登录在你 Mac 上的微信、浏览器、Claude Code 等等。
+>
+> 欢迎加入 QQ 群：929963904 · [在 B 站看一分钟演示](https://www.bilibili.com/video/BV1nukozQE2Q/)
+
 <!-- 徽章：仓库公开后，在这里加上 CI、发布版本和许可证的徽章。 -->
 
 ![画面匹配窗口：在会话的显示器菜单里打开它，然后拖动你的窗口；停手后，对方 Mac 的屏幕就跟着变成同样大小，没有黑边。](docs/media/match-window-compare.webp)

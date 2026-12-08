@@ -4,6 +4,8 @@
 
 KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-end encryption. Control other computers, let others control yours, and run the server yourself.
 
+> **Next up: RemoteApp for the Mac.** While using SuperMemo, I spent some time with Windows RemoteApp. The next version is planned to follow that idea on the Mac: use apps on a remote Mac right on your own desktop, as if they were local, such as WeChat, a browser or Claude Code signed in on that Mac.
+
 <!-- Badges: add the CI, release and license badges here once the repository is public. -->
 
 ![Match window size: turn it on in the session's display menu, then resize your window; once you stop, the controlled Mac's screen follows to the same size, with no black bars.](docs/media/match-window-compare.en.webp)
