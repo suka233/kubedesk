@@ -12,6 +12,7 @@ import '../collaboration/participant_style.dart';
 import '../home/home_styles.dart';
 import 'host_admin_mode.dart';
 import 'host_annotation.dart';
+import 'host_app_view.dart';
 import 'host_camera.dart';
 import 'host_collaboration.dart';
 import 'host_disconnect_button.dart';
@@ -270,6 +271,13 @@ class _CollapsedBar extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(KdTokens.s16, 0, KdTokens.s8, 6),
                 child: HostMatchWindowNote(client: controller.client, info: info, slim: true),
+              ),
+            // A controller uses one app of this computer in a window of its own: its
+            // windows were moved to a screen nobody here looks at.
+            for (final info in controller.appViewSessions)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(KdTokens.s16, 0, KdTokens.s8, 6),
+                child: HostAppViewNote(client: controller.client, info: info, slim: true),
               ),
             // Somebody draws on this screen: one line, with the two ways to stop it.
             if (controller.annotation case final access?
@@ -546,6 +554,20 @@ class _ExpandedPanel extends StatelessWidget {
               height:
                   HostPanelController.matchWindowNoteHeight -
                   HostPanelController.matchWindowNoteGap,
+            ),
+          ),
+        for (final info in controller.appViewSessions)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              KdTokens.s16,
+              HostPanelController.appViewNoteGap,
+              KdTokens.s16,
+              0,
+            ),
+            child: HostAppViewNote(
+              client: controller.client,
+              info: info,
+              height: HostPanelController.appViewNoteHeight - HostPanelController.appViewNoteGap,
             ),
           ),
         if (controller.annotation case final access? when controller.annotatingSessions.isNotEmpty)

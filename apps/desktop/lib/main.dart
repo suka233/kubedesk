@@ -11,6 +11,7 @@ import 'brand.dart';
 import 'features/host/host_banner.dart';
 import 'features/host/host_coordinator.dart';
 import 'features/settings/maintenance_notice.dart';
+import 'shell/app_view_memory.dart';
 import 'shell/clipboard_memory.dart';
 import 'shell/codec_memory.dart';
 import 'shell/match_window_memory.dart';
@@ -72,6 +73,7 @@ Future<void> launchDesktop({
       await client.start(dataDir: dataDir);
       ToolbarMemory.instance = await ToolbarMemory.open(dataDir);
       MatchWindowMemory.instance = await MatchWindowMemory.open(dataDir);
+      AppViewMemory.instance = await AppViewMemory.open(dataDir);
       ClipboardMemory.instance = await ClipboardMemory.open(dataDir);
       CodecMemory.instance = await CodecMemory.open(dataDir);
       TabPinMemory.instance = await TabPinMemory.open(dataDir);

@@ -5241,6 +5241,36 @@ abstract class AppLocalizations {
   /// **'Check the connection to your server, then try again.'**
   String get hostShareFailedBody;
 
+  /// No description provided for @hostAppViewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote app in use: {app}'**
+  String hostAppViewTitle(String app);
+
+  /// No description provided for @hostAppViewBody.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is using this app in a window of their own ({width}×{height}). Its windows were moved to a virtual screen and are put back when it ends.'**
+  String hostAppViewBody(String name, int width, int height);
+
+  /// No description provided for @hostAppViewSlim.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote app in use: {app} ({width}×{height}) · {name}'**
+  String hostAppViewSlim(String app, int width, int height, String name);
+
+  /// No description provided for @hostAppViewEnd.
+  ///
+  /// In en, this message translates to:
+  /// **'End'**
+  String get hostAppViewEnd;
+
+  /// No description provided for @hostAppViewEndFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The remote app could not be ended. Try again.'**
+  String get hostAppViewEndFailed;
+
   /// No description provided for @hostCameraWindowTitle.
   ///
   /// In en, this message translates to:
@@ -5940,7 +5970,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsHostSecRemoteVirtualHint.
   ///
   /// In en, this message translates to:
-  /// **'When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller\'s window, the windows on this computer\'s screen are moved onto it, and they are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer\'s screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.'**
+  /// **'When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller\'s window, the windows on this computer\'s screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app\'s windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer\'s screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer\'s screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.'**
   String get settingsHostSecRemoteVirtualHint;
 
   /// macOS only. Read-only row below the virtual displays switch: the shortcut shown next to it, and the button on the Mac's real screen, put everything back while a controller has the screen matching its window
@@ -7820,6 +7850,498 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Resize panel'**
   String get sessionResizePanel;
+
+  /// Entry of the display menu, next to matching the window: opens the list of applications of the other computer, one of which is then used in a window of its own
+  ///
+  /// In en, this message translates to:
+  /// **'Remote app…'**
+  String get sessionAppViewTitle;
+
+  /// No description provided for @sessionAppViewHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Use one app of the other computer in a window of its own, like a local app'**
+  String get sessionAppViewHint;
+
+  /// No description provided for @sessionAppViewLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening…'**
+  String get sessionAppViewLoading;
+
+  /// Subtitle of the entry while a remote app is open
+  ///
+  /// In en, this message translates to:
+  /// **'{app} is open in its own window'**
+  String sessionAppViewInUse(String app);
+
+  /// No description provided for @sessionAppViewGoToWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Go to its window'**
+  String get sessionAppViewGoToWindow;
+
+  /// No description provided for @sessionAppViewEndEntry.
+  ///
+  /// In en, this message translates to:
+  /// **'End remote app'**
+  String get sessionAppViewEndEntry;
+
+  /// No description provided for @sessionAppViewOccupiedBy.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is using a remote app'**
+  String sessionAppViewOccupiedBy(String name);
+
+  /// No description provided for @sessionAppViewOccupiedUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Another connection is using a remote app'**
+  String get sessionAppViewOccupiedUnknown;
+
+  /// Row of the display menu that opens the app list in order to take the remote app over from the participant who has it
+  ///
+  /// In en, this message translates to:
+  /// **'Take over…'**
+  String get sessionAppViewTakeOver;
+
+  /// No description provided for @sessionAppViewTakeOverHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Ends the remote app {name} is using and opens yours'**
+  String sessionAppViewTakeOverHint(String name);
+
+  /// No description provided for @sessionAppViewTakeOverHintUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Ends the remote app of the other connection and opens yours'**
+  String get sessionAppViewTakeOverHintUnknown;
+
+  /// No description provided for @sessionAppViewNeedMulti.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer can only send one screen at a time, and a remote app needs its own'**
+  String get sessionAppViewNeedMulti;
+
+  /// No description provided for @sessionAppWhyUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer cannot do it yet (it needs macOS 14 or later and the latest KubeDesk)'**
+  String get sessionAppWhyUnsupported;
+
+  /// No description provided for @sessionAppWhyDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer has not allowed virtual displays (turn on “Allow controllers to use virtual displays” in its Settings › Host security)'**
+  String get sessionAppWhyDisabled;
+
+  /// No description provided for @sessionAppWhyViewDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'this connection may not view the other computer\'s screen'**
+  String get sessionAppWhyViewDenied;
+
+  /// No description provided for @sessionAppWhyInputDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'this connection may not control the other computer'**
+  String get sessionAppWhyInputDenied;
+
+  /// No description provided for @sessionAppWhyScreenRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer has not given KubeDesk the Screen Recording permission (System Settings › Privacy & Security)'**
+  String get sessionAppWhyScreenRecording;
+
+  /// No description provided for @sessionAppWhyAccessibility.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer has not given KubeDesk the Accessibility permission, so it cannot move the app\'s windows'**
+  String get sessionAppWhyAccessibility;
+
+  /// No description provided for @sessionAppWhyOccupied.
+  ///
+  /// In en, this message translates to:
+  /// **'another connection is using a remote app'**
+  String get sessionAppWhyOccupied;
+
+  /// No description provided for @sessionAppWhyControl.
+  ///
+  /// In en, this message translates to:
+  /// **'you do not have control, take control first'**
+  String get sessionAppWhyControl;
+
+  /// No description provided for @sessionAppWhySize.
+  ///
+  /// In en, this message translates to:
+  /// **'the window size is out of range'**
+  String get sessionAppWhySize;
+
+  /// No description provided for @sessionAppWhyAppNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'the app is no longer on the other computer\'s list'**
+  String get sessionAppWhyAppNotFound;
+
+  /// No description provided for @sessionAppWhyLaunch.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer could not open the app'**
+  String get sessionAppWhyLaunch;
+
+  /// No description provided for @sessionAppWhyNoWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'the app did not open a window in time'**
+  String get sessionAppWhyNoWindow;
+
+  /// No description provided for @sessionAppWhyBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'the app\'s windows are in use by another feature of the other computer, or are still being put back; try again in a moment'**
+  String get sessionAppWhyBusy;
+
+  /// No description provided for @sessionAppWhyCreation.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer could not create the screen'**
+  String get sessionAppWhyCreation;
+
+  /// No description provided for @sessionAppWhyMove.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer could not move the app\'s windows'**
+  String get sessionAppWhyMove;
+
+  /// No description provided for @sessionAppWhyCapture.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer could not capture the app'**
+  String get sessionAppWhyCapture;
+
+  /// No description provided for @sessionAppWhyNotActive.
+  ///
+  /// In en, this message translates to:
+  /// **'no remote app is open any more'**
+  String get sessionAppWhyNotActive;
+
+  /// No description provided for @appPickerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose an app'**
+  String get appPickerTitle;
+
+  /// No description provided for @appPickerIntro.
+  ///
+  /// In en, this message translates to:
+  /// **'The app opens in a window of its own, and you work in it like in a local app. The rest of {device}\'s desktop stays out of sight.'**
+  String appPickerIntro(String device);
+
+  /// No description provided for @appPickerSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search apps'**
+  String get appPickerSearch;
+
+  /// No description provided for @appPickerRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running'**
+  String get appPickerRunning;
+
+  /// No description provided for @appPickerOthers.
+  ///
+  /// In en, this message translates to:
+  /// **'Other apps'**
+  String get appPickerOthers;
+
+  /// No description provided for @appPickerEmptyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No apps to open'**
+  String get appPickerEmptyTitle;
+
+  /// No description provided for @appPickerEmptyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer\'s list has no app yet.'**
+  String get appPickerEmptyBody;
+
+  /// No description provided for @appPickerNoMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'No app is called “{query}”'**
+  String appPickerNoMatch(String query);
+
+  /// No description provided for @appPickerLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading the app list…'**
+  String get appPickerLoading;
+
+  /// No description provided for @appPickerFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the app list: {reason}'**
+  String appPickerFailed(String reason);
+
+  /// Tooltip of a row of the app list
+  ///
+  /// In en, this message translates to:
+  /// **'Open {app}'**
+  String appPickerOpen(String app);
+
+  /// No description provided for @appPickerCannotOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'{app} is not running and cannot be started from here'**
+  String appPickerCannotOpen(String app);
+
+  /// No description provided for @appPickerTakeOverBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is using a remote app. Opening one here ends theirs.'**
+  String appPickerTakeOverBanner(String name);
+
+  /// No description provided for @appPickerTakeOverBannerUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Another connection is using a remote app. Opening one here ends theirs.'**
+  String get appPickerTakeOverBannerUnknown;
+
+  /// No description provided for @appPickerTakeOverNeedControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Take control first to take the remote app over.'**
+  String get appPickerTakeOverNeedControl;
+
+  /// Title of the window that shows one application of the other computer
+  ///
+  /// In en, this message translates to:
+  /// **'{app} (remote app)'**
+  String appViewWindowTitle(String app);
+
+  /// No description provided for @appViewOpening.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening {app} on {device}…'**
+  String appViewOpening(String app, String device);
+
+  /// No description provided for @appViewOpeningTakeOver.
+  ///
+  /// In en, this message translates to:
+  /// **'Taking over and opening {app}…'**
+  String appViewOpeningTakeOver(String app);
+
+  /// No description provided for @appViewOpeningHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer moves the app\'s windows onto a screen of its own. This can take a few seconds.'**
+  String get appViewOpeningHint;
+
+  /// No description provided for @appViewStartFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'{app} could not be opened'**
+  String appViewStartFailed(String app);
+
+  /// The reason a remote app could not be opened, in a sentence of its own
+  ///
+  /// In en, this message translates to:
+  /// **'{reason}'**
+  String appViewStartFailedReason(String reason);
+
+  /// No description provided for @appViewRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get appViewRetry;
+
+  /// No description provided for @appViewCloseWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Close window'**
+  String get appViewCloseWindow;
+
+  /// No description provided for @appViewReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open again'**
+  String get appViewReopen;
+
+  /// Small label over the picture while the other computer follows a new window size
+  ///
+  /// In en, this message translates to:
+  /// **'Resizing…'**
+  String get appViewResizing;
+
+  /// No description provided for @appViewToolbarLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote app toolbar'**
+  String get appViewToolbarLabel;
+
+  /// No description provided for @appViewChipTip.
+  ///
+  /// In en, this message translates to:
+  /// **'{app}, from {device}'**
+  String appViewChipTip(String app, String device);
+
+  /// Button of the remote app's toolbar: goes to the normal picture of the other computer's screen
+  ///
+  /// In en, this message translates to:
+  /// **'Full desktop'**
+  String get appViewFullDesktop;
+
+  /// No description provided for @appViewFullDesktopTip.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch to the full desktop of the other computer, in the session window. This window stays open.'**
+  String get appViewFullDesktopTip;
+
+  /// Toggle of the remote app's toolbar; {cmd} is the Command key symbol
+  ///
+  /// In en, this message translates to:
+  /// **'Ctrl → {cmd}'**
+  String appViewKeyMappingLabel(String cmd);
+
+  /// No description provided for @appViewKeyMappingOnTip.
+  ///
+  /// In en, this message translates to:
+  /// **'Key mapping is on: Ctrl is sent as {cmd}, and the {win} key as Ctrl. Click to send keys as they are.'**
+  String appViewKeyMappingOnTip(String cmd, String win);
+
+  /// No description provided for @appViewKeyMappingOffTip.
+  ///
+  /// In en, this message translates to:
+  /// **'Key mapping is off: keys are sent as they are. Click to send Ctrl as {cmd} and the {win} key as Ctrl.'**
+  String appViewKeyMappingOffTip(String cmd, String win);
+
+  /// No description provided for @appViewKeyMappingFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not change the key mapping: {reason}'**
+  String appViewKeyMappingFailed(String reason);
+
+  /// No description provided for @appViewEnd.
+  ///
+  /// In en, this message translates to:
+  /// **'End remote app'**
+  String get appViewEnd;
+
+  /// No description provided for @appViewEndTip.
+  ///
+  /// In en, this message translates to:
+  /// **'End the remote app. The app keeps running on the other computer, and its windows go back to its screen.'**
+  String get appViewEndTip;
+
+  /// No description provided for @appViewEndFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not end the remote app: {reason}'**
+  String appViewEndFailed(String reason);
+
+  /// No description provided for @appViewResizeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The remote app could not follow the window size: {reason}'**
+  String appViewResizeFailed(String reason);
+
+  /// No description provided for @appViewNoticeInputBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'That click was not on this app, so it was not sent'**
+  String get appViewNoticeInputBlocked;
+
+  /// No description provided for @appViewNoticeForeground.
+  ///
+  /// In en, this message translates to:
+  /// **'“{name}” came to the front on the other computer, so keys cannot reach this app for now'**
+  String appViewNoticeForeground(String name);
+
+  /// No description provided for @appViewNoticeForegroundUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Another app came to the front on the other computer, so keys cannot reach this app for now'**
+  String get appViewNoticeForegroundUnknown;
+
+  /// No description provided for @appViewNoticeSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer showed a “{name}” dialog that cannot be seen in the app\'s picture'**
+  String appViewNoticeSystem(String name);
+
+  /// No description provided for @appViewNoticeSystemUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer showed a system dialog that cannot be seen in the app\'s picture'**
+  String get appViewNoticeSystemUnknown;
+
+  /// No description provided for @appViewEndedAppExited.
+  ///
+  /// In en, this message translates to:
+  /// **'{app} has quit on the other computer'**
+  String appViewEndedAppExited(String app);
+
+  /// No description provided for @appViewEndedTakenOver.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} took over the remote app'**
+  String appViewEndedTakenOver(String name);
+
+  /// No description provided for @appViewEndedTakenOverUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Another connection took over the remote app'**
+  String get appViewEndedTakenOverUnknown;
+
+  /// No description provided for @appViewEndedHost.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer ended the remote app'**
+  String get appViewEndedHost;
+
+  /// No description provided for @appViewEndedFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The remote app stopped because of an error'**
+  String get appViewEndedFailed;
+
+  /// No description provided for @appViewEndedBecause.
+  ///
+  /// In en, this message translates to:
+  /// **'The remote app ended: {reason}'**
+  String appViewEndedBecause(String reason);
+
+  /// No description provided for @appViewEndedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The app\'s windows were put back on the other computer\'s screen.'**
+  String get appViewEndedBody;
+
+  /// No description provided for @appViewEndedDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection ended, and so did the remote app'**
+  String get appViewEndedDisconnected;
+
+  /// No description provided for @appPickerClearSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get appPickerClearSearch;
+
+  /// Button of the reminder of a remote app: shows the other computer's whole desktop in the session window
+  ///
+  /// In en, this message translates to:
+  /// **'Switch to full desktop'**
+  String get appViewFullDesktopAction;
+
+  /// No description provided for @appViewEndedBodyExited.
+  ///
+  /// In en, this message translates to:
+  /// **'It was closed over there, so there is nothing left to show here.'**
+  String get appViewEndedBodyExited;
 
   /// No description provided for @sessionAssistNotAllowed.
   ///

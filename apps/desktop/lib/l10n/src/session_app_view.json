@@ -1,0 +1,422 @@
+{
+  "sessionAppViewTitle": {
+    "en": "Remote app…",
+    "zh": "远程应用…",
+    "desc": "Entry of the display menu, next to matching the window: opens the list of applications of the other computer, one of which is then used in a window of its own"
+  },
+  "sessionAppViewHint": {
+    "en": "Use one app of the other computer in a window of its own, like a local app",
+    "zh": "把对方电脑上的一个应用单独拿出来，像本地应用一样用"
+  },
+  "sessionAppViewLoading": {
+    "en": "Opening…",
+    "zh": "正在打开…"
+  },
+  "sessionAppViewInUse": {
+    "en": "{app} is open in its own window",
+    "zh": "{app} 已在独立窗口中打开",
+    "desc": "Subtitle of the entry while a remote app is open",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "sessionAppViewGoToWindow": {
+    "en": "Go to its window",
+    "zh": "切到它的窗口"
+  },
+  "sessionAppViewEndEntry": {
+    "en": "End remote app",
+    "zh": "结束远程应用"
+  },
+  "sessionAppViewOccupiedBy": {
+    "en": "{name} is using a remote app",
+    "zh": "{name} 正在使用远程应用",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "sessionAppViewOccupiedUnknown": {
+    "en": "Another connection is using a remote app",
+    "zh": "另一个连接正在使用远程应用"
+  },
+  "sessionAppViewTakeOver": {
+    "en": "Take over…",
+    "zh": "接管…",
+    "desc": "Row of the display menu that opens the app list in order to take the remote app over from the participant who has it"
+  },
+  "sessionAppViewTakeOverHint": {
+    "en": "Ends the remote app {name} is using and opens yours",
+    "zh": "会结束 {name} 正在用的远程应用，换成你选的",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "sessionAppViewTakeOverHintUnknown": {
+    "en": "Ends the remote app of the other connection and opens yours",
+    "zh": "会结束另一个连接正在用的远程应用，换成你选的"
+  },
+  "sessionAppViewNeedMulti": {
+    "en": "the other computer can only send one screen at a time, and a remote app needs its own",
+    "zh": "对方电脑一次只能发送一块屏幕，而远程应用需要单独占一块"
+  },
+  "sessionAppWhyUnsupported": {
+    "en": "the other computer cannot do it yet (it needs macOS 14 or later and the latest KubeDesk)",
+    "zh": "对方电脑还不支持（需要 macOS 14 或更高版本，并更新 KubeDesk）"
+  },
+  "sessionAppWhyDisabled": {
+    "en": "the other computer has not allowed virtual displays (turn on “Allow controllers to use virtual displays” in its Settings › Host security)",
+    "zh": "对方没有允许使用虚拟显示器（请在对方的「设置 › 被控端安全」里打开「允许控制端使用虚拟显示器」）"
+  },
+  "sessionAppWhyViewDenied": {
+    "en": "this connection may not view the other computer's screen",
+    "zh": "这个连接没有查看对方屏幕的权限"
+  },
+  "sessionAppWhyInputDenied": {
+    "en": "this connection may not control the other computer",
+    "zh": "这个连接没有操控对方电脑的权限"
+  },
+  "sessionAppWhyScreenRecording": {
+    "en": "the other computer has not given KubeDesk the Screen Recording permission (System Settings › Privacy & Security)",
+    "zh": "对方电脑没有给 KubeDesk「屏幕录制」权限（系统设置 › 隐私与安全性）"
+  },
+  "sessionAppWhyAccessibility": {
+    "en": "the other computer has not given KubeDesk the Accessibility permission, so it cannot move the app's windows",
+    "zh": "对方电脑没有给 KubeDesk「辅助功能」权限，没法移动应用的窗口"
+  },
+  "sessionAppWhyOccupied": {
+    "en": "another connection is using a remote app",
+    "zh": "另一个连接正在使用远程应用"
+  },
+  "sessionAppWhyControl": {
+    "en": "you do not have control, take control first",
+    "zh": "你没有控制权，请先接手控制"
+  },
+  "sessionAppWhySize": {
+    "en": "the window size is out of range",
+    "zh": "窗口大小超出范围"
+  },
+  "sessionAppWhyAppNotFound": {
+    "en": "the app is no longer on the other computer's list",
+    "zh": "这个应用已经不在对方的应用清单里了"
+  },
+  "sessionAppWhyLaunch": {
+    "en": "the other computer could not open the app",
+    "zh": "对方电脑没能打开这个应用"
+  },
+  "sessionAppWhyNoWindow": {
+    "en": "the app did not open a window in time",
+    "zh": "应用没有及时打开窗口"
+  },
+  "sessionAppWhyBusy": {
+    "en": "the app's windows are in use by another feature of the other computer, or are still being put back; try again in a moment",
+    "zh": "这个应用的窗口正被对方电脑上的别的功能占用，或还在还原，请稍后再试"
+  },
+  "sessionAppWhyCreation": {
+    "en": "the other computer could not create the screen",
+    "zh": "对方电脑没能创建虚拟屏"
+  },
+  "sessionAppWhyMove": {
+    "en": "the other computer could not move the app's windows",
+    "zh": "对方电脑没能移动应用的窗口"
+  },
+  "sessionAppWhyCapture": {
+    "en": "the other computer could not capture the app",
+    "zh": "对方电脑没能采集应用的画面"
+  },
+  "sessionAppWhyNotActive": {
+    "en": "no remote app is open any more",
+    "zh": "已经没有在用的远程应用了"
+  },
+  "appPickerTitle": {
+    "en": "Choose an app",
+    "zh": "选择要用的应用"
+  },
+  "appPickerIntro": {
+    "en": "The app opens in a window of its own, and you work in it like in a local app. The rest of {device}'s desktop stays out of sight.",
+    "zh": "应用会在独立的窗口里打开，像本地应用一样用，不会带出「{device}」的其他桌面内容。",
+    "placeholders": {
+      "device": "String"
+    }
+  },
+  "appPickerSearch": {
+    "en": "Search apps",
+    "zh": "搜索应用"
+  },
+  "appPickerRunning": {
+    "en": "Running",
+    "zh": "正在运行"
+  },
+  "appPickerOthers": {
+    "en": "Other apps",
+    "zh": "其他应用"
+  },
+  "appPickerEmptyTitle": {
+    "en": "No apps to open",
+    "zh": "没有可以打开的应用"
+  },
+  "appPickerEmptyBody": {
+    "en": "The other computer's list has no app yet.",
+    "zh": "对方电脑的应用清单里还没有应用。"
+  },
+  "appPickerNoMatch": {
+    "en": "No app is called “{query}”",
+    "zh": "没有叫「{query}」的应用",
+    "placeholders": {
+      "query": "String"
+    }
+  },
+  "appPickerLoading": {
+    "en": "Reading the app list…",
+    "zh": "正在读取应用清单…"
+  },
+  "appPickerFailed": {
+    "en": "Could not read the app list: {reason}",
+    "zh": "没能读取应用清单：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "appPickerOpen": {
+    "en": "Open {app}",
+    "zh": "打开 {app}",
+    "desc": "Tooltip of a row of the app list",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "appPickerCannotOpen": {
+    "en": "{app} is not running and cannot be started from here",
+    "zh": "{app} 没在运行，也不能从这里启动",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "appPickerTakeOverBanner": {
+    "en": "{name} is using a remote app. Opening one here ends theirs.",
+    "zh": "{name} 正在使用远程应用。在这里打开会结束 TA 的远程应用。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "appPickerTakeOverBannerUnknown": {
+    "en": "Another connection is using a remote app. Opening one here ends theirs.",
+    "zh": "另一个连接正在使用远程应用。在这里打开会结束它的远程应用。"
+  },
+  "appPickerTakeOverNeedControl": {
+    "en": "Take control first to take the remote app over.",
+    "zh": "要接管远程应用，请先接手控制。"
+  },
+  "appViewWindowTitle": {
+    "en": "{app} (remote app)",
+    "zh": "{app}（远程应用）",
+    "desc": "Title of the window that shows one application of the other computer",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "appViewOpening": {
+    "en": "Opening {app} on {device}…",
+    "zh": "正在「{device}」上打开 {app}…",
+    "placeholders": {
+      "app": "String",
+      "device": "String"
+    }
+  },
+  "appViewOpeningTakeOver": {
+    "en": "Taking over and opening {app}…",
+    "zh": "正在接管并打开 {app}…",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "appViewOpeningHint": {
+    "en": "The other computer moves the app's windows onto a screen of its own. This can take a few seconds.",
+    "zh": "对方电脑正在把应用的窗口搬到单独的屏幕上，可能要几秒。"
+  },
+  "appViewStartFailed": {
+    "en": "{app} could not be opened",
+    "zh": "没能打开 {app}",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "appViewStartFailedReason": {
+    "en": "{reason}",
+    "zh": "{reason}",
+    "desc": "The reason a remote app could not be opened, in a sentence of its own",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "appViewRetry": {
+    "en": "Try again",
+    "zh": "重试"
+  },
+  "appViewCloseWindow": {
+    "en": "Close window",
+    "zh": "关闭窗口"
+  },
+  "appViewReopen": {
+    "en": "Open again",
+    "zh": "重新打开"
+  },
+  "appViewResizing": {
+    "en": "Resizing…",
+    "zh": "正在调整大小…",
+    "desc": "Small label over the picture while the other computer follows a new window size"
+  },
+  "appViewToolbarLabel": {
+    "en": "Remote app toolbar",
+    "zh": "远程应用工具栏"
+  },
+  "appViewChipTip": {
+    "en": "{app}, from {device}",
+    "zh": "{app}，来自「{device}」",
+    "placeholders": {
+      "app": "String",
+      "device": "String"
+    }
+  },
+  "appViewFullDesktop": {
+    "en": "Full desktop",
+    "zh": "切到完整桌面",
+    "desc": "Button of the remote app's toolbar: goes to the normal picture of the other computer's screen"
+  },
+  "appViewFullDesktopTip": {
+    "en": "Switch to the full desktop of the other computer, in the session window. This window stays open.",
+    "zh": "切到完整桌面：在会话窗口里查看对方电脑的整个桌面，这个窗口保持打开。"
+  },
+  "appViewKeyMappingLabel": {
+    "en": "Ctrl → {cmd}",
+    "zh": "Ctrl → {cmd}",
+    "desc": "Toggle of the remote app's toolbar; {cmd} is the Command key symbol",
+    "placeholders": {
+      "cmd": "String"
+    }
+  },
+  "appViewKeyMappingOnTip": {
+    "en": "Key mapping is on: Ctrl is sent as {cmd}, and the {win} key as Ctrl. Click to send keys as they are.",
+    "zh": "Ctrl/{cmd} 映射已开启：把 Ctrl 当作 {cmd} 发送，{win} 键当作 Ctrl。点一下改为原样发送。",
+    "placeholders": {
+      "cmd": "String",
+      "win": "String"
+    }
+  },
+  "appViewKeyMappingOffTip": {
+    "en": "Key mapping is off: keys are sent as they are. Click to send Ctrl as {cmd} and the {win} key as Ctrl.",
+    "zh": "Ctrl/{cmd} 映射已关闭：按键原样发送。点一下改为把 Ctrl 当作 {cmd} 发送，{win} 键当作 Ctrl。",
+    "placeholders": {
+      "cmd": "String",
+      "win": "String"
+    }
+  },
+  "appViewKeyMappingFailed": {
+    "en": "Could not change the key mapping: {reason}",
+    "zh": "没能切换按键映射：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "appViewEnd": {
+    "en": "End remote app",
+    "zh": "结束远程应用"
+  },
+  "appViewEndTip": {
+    "en": "End the remote app. The app keeps running on the other computer, and its windows go back to its screen.",
+    "zh": "结束远程应用。应用本身继续在对方电脑上运行，它的窗口会回到对方的屏幕上。"
+  },
+  "appViewEndFailed": {
+    "en": "Could not end the remote app: {reason}",
+    "zh": "没能结束远程应用：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "appViewResizeFailed": {
+    "en": "The remote app could not follow the window size: {reason}",
+    "zh": "远程应用没能跟上窗口大小：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "appViewNoticeInputBlocked": {
+    "en": "That click was not on this app, so it was not sent",
+    "zh": "点到了不属于这个应用的地方，没有发出去"
+  },
+  "appViewNoticeForeground": {
+    "en": "“{name}” came to the front on the other computer, so keys cannot reach this app for now",
+    "zh": "对方电脑上「{name}」跑到了前台，键盘输入暂时发不到这个应用",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "appViewNoticeForegroundUnknown": {
+    "en": "Another app came to the front on the other computer, so keys cannot reach this app for now",
+    "zh": "对方电脑上有别的应用跑到了前台，键盘输入暂时发不到这个应用"
+  },
+  "appViewNoticeSystem": {
+    "en": "The other computer showed a “{name}” dialog that cannot be seen in the app's picture",
+    "zh": "被控端弹出了「{name}」对话框，在应用画面里看不到",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "appViewNoticeSystemUnknown": {
+    "en": "The other computer showed a system dialog that cannot be seen in the app's picture",
+    "zh": "被控端弹出了系统对话框，在应用画面里看不到"
+  },
+  "appViewEndedAppExited": {
+    "en": "{app} has quit on the other computer",
+    "zh": "对方电脑上的 {app} 已退出",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "appViewEndedTakenOver": {
+    "en": "{name} took over the remote app",
+    "zh": "{name} 接管了远程应用",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "appViewEndedTakenOverUnknown": {
+    "en": "Another connection took over the remote app",
+    "zh": "另一个连接接管了远程应用"
+  },
+  "appViewEndedHost": {
+    "en": "The other computer ended the remote app",
+    "zh": "对方电脑结束了远程应用"
+  },
+  "appViewEndedFailed": {
+    "en": "The remote app stopped because of an error",
+    "zh": "远程应用出错，已结束"
+  },
+  "appViewEndedBecause": {
+    "en": "The remote app ended: {reason}",
+    "zh": "远程应用已结束：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "appViewEndedBody": {
+    "en": "The app's windows were put back on the other computer's screen.",
+    "zh": "应用的窗口已经回到对方电脑的屏幕上。"
+  },
+  "appViewEndedDisconnected": {
+    "en": "The connection ended, and so did the remote app",
+    "zh": "连接已断开，远程应用也随之结束"
+  },
+  "appPickerClearSearch": {
+    "en": "Clear",
+    "zh": "清除"
+  },
+  "appViewFullDesktopAction": {
+    "en": "Switch to full desktop",
+    "zh": "切到完整桌面",
+    "desc": "Button of the reminder of a remote app: shows the other computer's whole desktop in the session window"
+  },
+  "appViewEndedBodyExited": {
+    "en": "It was closed over there, so there is nothing left to show here.",
+    "zh": "它在对方电脑上已经关闭，这里没有可显示的内容了。"
+  }
+}

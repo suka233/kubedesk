@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/widgets.dart';
@@ -32,6 +33,8 @@ class TabState extends ChangeNotifier {
     required this.kind,
     this.session,
     this.displayId,
+    this.appView = false,
+    this.icon,
     String title = '',
     this.onClose,
   }) : _defaultTitle = title;
@@ -42,6 +45,14 @@ class TabState extends ChangeNotifier {
 
   /// The display a [TabKind.display] tab shows.
   final int? displayId;
+
+  /// The tab shows one application of the other computer on a screen of its own,
+  /// whichever display that is now: a display tab, but not of one display that
+  /// is known when it opens.
+  final bool appView;
+
+  /// The picture of the application of an [appView] tab, for the tab strip.
+  final Uint8List? icon;
 
   /// What closing the tab does instead of ending [session]: a camera tab
   /// closes the camera and leaves the session as it is; a display tab lets go
@@ -157,6 +168,15 @@ class _WindowControlsImpl implements WindowControls {
     title: title,
     onClose: onClose,
   );
+  @override
+  Future<bool> openAppViewWindow(
+    RemoteSession session, {
+    required String title,
+    Uint8List? icon,
+    required FutureOr<void> Function() onClose,
+  }) => Workspace.instance.openAppViewWindow(session, title: title, icon: icon, onClose: onClose);
+  @override
+  void showSessionTab(RemoteSession session) => Workspace.instance.showSessionTab(session);
 }
 
 /// A small separate window opened with [Workspace.openAuxWindow].
@@ -379,6 +399,73 @@ class Workspace extends ChangeNotifier {
     windows.add(window);
     notifyListeners();
     return true;
+  }
+
+  /// Identifier of the tab that shows one application of [session].
+  static String appViewTabId(RemoteSession session) => 'app-view-${session.sessionId}';
+
+  /// Opens a window that shows one application of the other computer and nothing
+  /// else. Like [openDisplayWindow], it shares the session with the tab that is
+  /// open already, and ends it only when it was the last view of it. The window
+  /// is a tab too, so it can be dragged into another window; which display it
+  /// shows is up to the application's screen, which changes when the other
+  /// computer has to rebuild it.
+  Future<bool> openAppViewWindow(
+    RemoteSession session, {
+    required String title,
+    Uint8List? icon,
+    required FutureOr<void> Function() onClose,
+  }) async {
+    final id = appViewTabId(session);
+    final open = tabById(id);
+    if (open != null) {
+      open.defaultTitle = title;
+      activateTab(id);
+      final window = windowOfTab(id);
+      if (window != null) unawaited(host.focusWindow(window.viewId));
+      return true;
+    }
+    if (!canCreateWindows) {
+      newWindowUnsupported.value++;
+      return false;
+    }
+    final viewId = await host.createWindow(
+      CreateWindowSpec(
+        kind: WindowKind.session,
+        size: sessionWindowSize,
+        title: title,
+        minSize: sessionWindowMinSize,
+        minimizable: true,
+      ),
+    );
+    final window = WindowState(viewId: viewId, isMain: false, host: host);
+    final tab = TabState(
+      id: id,
+      kind: TabKind.display,
+      session: session,
+      appView: true,
+      icon: icon,
+      title: title,
+      onClose: onClose,
+    );
+    window.tabs.add(tab);
+    window.activeTabId = tab.id;
+    windows.add(window);
+    notifyListeners();
+    return true;
+  }
+
+  /// Brings the tab of [session] forward in the window it is in, and opens it
+  /// again in the main window where it was closed.
+  void showSessionTab(RemoteSession session) {
+    final id = sessionTabId(session);
+    final window = windowOfTab(id);
+    if (window == null) {
+      openSession(session);
+      return;
+    }
+    activateTab(id);
+    unawaited(host.focusWindow(window.viewId));
   }
 
   void activateTab(String tabId) {

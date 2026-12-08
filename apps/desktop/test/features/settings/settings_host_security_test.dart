@@ -529,9 +529,27 @@ void main() {
       expect(find.textContaining('also needs the Accessibility permission'), findsOneWidget);
     }, variant: mac);
 
+    testWidgets('covers remote apps as well, and says what stays on this computer', (
+      tester,
+    ) async {
+      await TestEnv.create(initial: settingsConfigured);
+      await pumpSettingsPage(tester);
+      expect(find.textContaining('use it in a window of its own, as a remote app'), findsOneWidget);
+      expect(
+        find.textContaining('the menu bar and the Dock stay on this computer\'s screen'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('A remote app needs it as well, and Screen Recording too'),
+        findsOneWidget,
+      );
+    }, variant: mac);
+
     testWidgets('says the same in Chinese', (tester) async {
       await TestEnv.create(initial: settingsConfigured);
       await pumpSettingsPage(tester, locale: const Locale('zh'));
+      expect(find.textContaining('（远程应用）'), findsOneWidget);
+      expect(find.textContaining('菜单栏和 Dock 仍留在这台电脑的屏幕上'), findsOneWidget);
       expect(find.textContaining('画面匹配它的窗口'), findsOneWidget);
       expect(find.textContaining('本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原'), findsOneWidget);
       expect(find.textContaining('还需要「辅助功能」权限'), findsOneWidget);

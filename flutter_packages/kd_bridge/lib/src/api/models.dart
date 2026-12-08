@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 import 'annotation.dart';
+import 'app_view.dart';
 import 'assistance.dart';
 import 'errors.dart';
 import 'windows_sessions.dart';
@@ -253,6 +254,7 @@ class HostSessionInfo {
     this.workspaceAdjustment,
     this.virtualDisplay,
     this.matchedDisplay,
+    this.appView,
     this.annotation,
   }) : directRoute = path == LinkPath.direct ? directRoute : null;
 
@@ -297,6 +299,9 @@ class HostSessionInfo {
   /// The virtual primary display currently matching this controller's viewport.
   final MatchedDisplay? matchedDisplay;
 
+  /// The screen that shows one application for this controller.
+  final AppViewDisplay? appView;
+
   /// Latest negotiated whiteboard state for the incoming controller.
   final AnnotationState? annotation;
 
@@ -323,6 +328,7 @@ class HostSessionInfo {
     workspaceAdjustment: workspaceAdjustment,
     virtualDisplay: virtualDisplay,
     matchedDisplay: matchedDisplay,
+    appView: appView,
     annotation: annotation,
   );
 
@@ -344,6 +350,7 @@ class HostSessionInfo {
     workspaceAdjustment: value,
     virtualDisplay: virtualDisplay,
     matchedDisplay: matchedDisplay,
+    appView: appView,
     annotation: annotation,
   );
 
@@ -365,6 +372,7 @@ class HostSessionInfo {
     workspaceAdjustment: workspaceAdjustment,
     virtualDisplay: virtualDisplay,
     matchedDisplay: matchedDisplay,
+    appView: appView,
     annotation: value,
   );
 
@@ -385,6 +393,7 @@ class HostSessionInfo {
     workspaceAdjustment: workspaceAdjustment,
     virtualDisplay: value,
     matchedDisplay: matchedDisplay,
+    appView: appView,
     annotation: annotation,
   );
 
@@ -405,6 +414,29 @@ class HostSessionInfo {
     workspaceAdjustment: workspaceAdjustment,
     virtualDisplay: virtualDisplay,
     matchedDisplay: value,
+    appView: appView,
+    annotation: annotation,
+  );
+
+  /// Replaces only the screen that shows one application.
+  HostSessionInfo withAppView(AppViewDisplay? value) => HostSessionInfo(
+    sessionId: sessionId,
+    controllerName: controllerName,
+    controllerId: controllerId,
+    startedAt: startedAt,
+    permissions: permissions,
+    sessionPermissions: sessionPermissions,
+    maxPermissions: maxPermissions,
+    controllerPlatform: controllerPlatform,
+    path: path,
+    directRoute: directRoute,
+    bytesSent: bytesSent,
+    bytesReceived: bytesReceived,
+    approval: approval,
+    workspaceAdjustment: workspaceAdjustment,
+    virtualDisplay: virtualDisplay,
+    matchedDisplay: matchedDisplay,
+    appView: value,
     annotation: annotation,
   );
 }
@@ -711,7 +743,15 @@ class SessionStats {
 }
 
 /// Origin or purpose reported for a display by the host.
-enum RemoteDisplayKind { physical, windowMatch, remoteVirtual, workspace }
+enum RemoteDisplayKind {
+  physical,
+  windowMatch,
+  remoteVirtual,
+  workspace,
+
+  /// The screen that shows one application of the other computer.
+  appView,
+}
 
 @immutable
 class RemoteDisplay {

@@ -1,0 +1,36 @@
+{
+  "hostAppViewTitle": {
+    "en": "Remote app in use: {app}",
+    "zh": "远程应用使用中：{app}",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "hostAppViewBody": {
+    "en": "{name} is using this app in a window of their own ({width}×{height}). Its windows were moved to a virtual screen and are put back when it ends.",
+    "zh": "{name} 正在单独使用这个应用（{width}×{height}）。它的窗口已经搬到虚拟屏上，结束后会还原。",
+    "placeholders": {
+      "name": "String",
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "hostAppViewSlim": {
+    "en": "Remote app in use: {app} ({width}×{height}) · {name}",
+    "zh": "远程应用使用中：{app}（{width}×{height}）· {name}",
+    "placeholders": {
+      "app": "String",
+      "width": "int",
+      "height": "int",
+      "name": "String"
+    }
+  },
+  "hostAppViewEnd": {
+    "en": "End",
+    "zh": "结束"
+  },
+  "hostAppViewEndFailed": {
+    "en": "The remote app could not be ended. Try again.",
+    "zh": "没能结束远程应用，请再试一次。"
+  }
+}

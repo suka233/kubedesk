@@ -10,6 +10,7 @@ import '../../windowing/workspace.dart';
 import '../voice/voice_live.dart';
 import 'host_admin_mode.dart';
 import 'host_annotation.dart';
+import 'host_app_view.dart';
 import 'host_camera.dart';
 import 'host_collaboration.dart';
 import 'host_live.dart';
@@ -87,6 +88,12 @@ class HostPanelController extends ChangeNotifier {
   static const double matchWindowNoteHeight = 104;
   static const double matchWindowNoteGap = KdTokens.s12;
   static const double matchWindowBarExtra = 32;
+
+  /// The same for each session whose controller uses one app of this computer in
+  /// a window of its own.
+  static const double appViewNoteHeight = 104;
+  static const double appViewNoteGap = KdTokens.s12;
+  static const double appViewBarExtra = 32;
 
   /// Height of the note that somebody draws on this screen, on the expanded panel
   /// (with the gap above it) and, as one line, on the slim bar.
@@ -197,6 +204,10 @@ class HostPanelController extends ChangeNotifier {
   /// window: told about on the bar and on the expanded panel alike, too.
   List<HostSessionInfo> get matchWindowSessions => matchWindowSessionsAmong(_sessions);
 
+  /// The sessions whose controller uses one app of this computer in a window of
+  /// its own: told about on the bar and on the expanded panel alike, too.
+  List<HostSessionInfo> get appViewSessions => appViewSessionsAmong(_sessions);
+
   /// The whiteboard actions of this computer; null where there are none.
   HostAnnotationAccess? get annotation => client.hostAnnotation;
 
@@ -305,6 +316,7 @@ class HostPanelController extends ChangeNotifier {
               cameraSessions.length * cameraBarExtra +
               virtualDisplaySessions.length * virtualDisplayBarExtra +
               matchWindowSessions.length * matchWindowBarExtra +
+              appViewSessions.length * appViewBarExtra +
               (annotatingSessions.isNotEmpty ? annotationBarExtra : 0) +
               (sharedDesktop != null ? collaborationBarExtra : 0) +
               _voiceGroupExtra +
@@ -314,6 +326,7 @@ class HostPanelController extends ChangeNotifier {
               cameraSessions.length * cameraNoteHeight +
               virtualDisplaySessions.length * virtualDisplayNoteHeight +
               matchWindowSessions.length * matchWindowNoteHeight +
+              appViewSessions.length * appViewNoteHeight +
               (annotatingSessions.isNotEmpty ? annotationNoteHeight : 0) +
               (sharedDesktop != null ? collaborationNoteHeight : 0) +
               _voiceGroupExtra +
@@ -466,13 +479,15 @@ class HostPanelController extends ChangeNotifier {
   void _onSessions(List<HostSessionInfo> sessions) {
     final multiBefore = _sessions.length > 1;
     final sizeBefore = size;
-    final virtualBefore = virtualDisplaySessions.length + matchWindowSessions.length;
+    final virtualBefore =
+        virtualDisplaySessions.length + matchWindowSessions.length + appViewSessions.length;
     _sessions = sessions;
     // The notice that a virtual display is in use must be where the person here
     // can see it, so the window comes back if it was closed.
     if (_dismissed &&
         sessions.isNotEmpty &&
-        virtualDisplaySessions.length + matchWindowSessions.length > virtualBefore) {
+        virtualDisplaySessions.length + matchWindowSessions.length + appViewSessions.length >
+            virtualBefore) {
       unawaited(show());
     }
     if (sessions.isEmpty) {

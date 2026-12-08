@@ -34,6 +34,19 @@ HostVirtualDisplay? nativeHostVirtualDisplay(Object? value) {
   );
 }
 
+/// Decodes the screen that shows one application, as it comes in an event or a
+/// reply: null where there is none.
+AppViewDisplay? nativeAppViewDisplay(Object? value) {
+  if (value is! Map<String, dynamic>) return null;
+  return AppViewDisplay(
+    id: value['id'] as int,
+    width: value['width'] as int,
+    height: value['height'] as int,
+    hiDpi: value['hi_dpi'] as bool? ?? false,
+    appName: value['app_name'] as String? ?? '',
+  );
+}
+
 MatchedDisplay? nativeMatchedDisplay(Object? value) {
   if (value is! Map<String, dynamic>) return null;
   return MatchedDisplay(
@@ -77,6 +90,7 @@ HostSessionInfo nativeHostStarted(rust.NativeEvent event) {
     annotation: nativeAnnotationState(metadata['annotation']),
     virtualDisplay: nativeHostVirtualDisplay(metadata['virtual_display']),
     matchedDisplay: nativeMatchedDisplay(metadata['matched_display']),
+    appView: nativeAppViewDisplay(metadata['app_view']),
     workspaceAdjustment: nativeWorkspaceAdjustment(
       metadata['workspace_adjustment'],
     ),
@@ -121,6 +135,9 @@ HostSessionInfo nativeHostUpdated(
     matchedDisplay: metadata.containsKey('matched_display')
         ? nativeMatchedDisplay(metadata['matched_display'])
         : old.matchedDisplay,
+    appView: metadata.containsKey('app_view')
+        ? nativeAppViewDisplay(metadata['app_view'])
+        : old.appView,
     workspaceAdjustment: metadata.containsKey('workspace_adjustment')
         ? nativeWorkspaceAdjustment(metadata['workspace_adjustment'])
         : old.workspaceAdjustment,

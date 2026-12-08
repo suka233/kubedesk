@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import '../api/account.dart';
 import '../api/annotation.dart';
+import '../api/app_view.dart';
 import '../api/assistance.dart';
 import '../api/camera.dart';
 import '../api/client.dart';
@@ -137,6 +138,7 @@ class MockKubeDeskClient extends KubeDeskClient
         HostAnnotationAccess,
         HostVirtualDisplayAccess,
         HostMatchWindowAccess,
+        HostAppViewAccess,
         ConnectTargets,
         DesktopMaintenanceClient,
         DefaultServerClient,
@@ -264,6 +266,7 @@ class MockKubeDeskClient extends KubeDeskClient
         workspaceAdjustment: old.workspaceAdjustment,
         virtualDisplay: old.virtualDisplay,
         matchedDisplay: old.matchedDisplay,
+        appView: old.appView,
         annotation: old.annotation,
       );
       _hostController.add(currentHostSessions);
@@ -1267,6 +1270,21 @@ class MockKubeDeskClient extends KubeDeskClient
     simulateHostMatchedDisplay(sessionId, null);
   }
 
+  /// Simulates the host panel receiving the screen that shows one application.
+  void simulateHostAppView(String sessionId, AppViewDisplay? display) {
+    final index = _hostSessions.indexWhere((session) => session.sessionId == sessionId);
+    if (index < 0) return;
+    _hostSessions[index] = _hostSessions[index].withAppView(display);
+    _hostController.add(currentHostSessions);
+  }
+
+  @override
+  Future<void> endHostAppView(String sessionId) async {
+    final session = _hostSessions.where((session) => session.sessionId == sessionId).firstOrNull;
+    if (session == null) throw const KdError('closed', 'Host session no longer active');
+    simulateHostAppView(sessionId, null);
+  }
+
   /// Changes the remote match owner for an existing mock viewer session.
   void simulateMatchWindowOccupancy(String sessionId, int? participantId) {
     _sessions
@@ -1933,6 +1951,9 @@ class MockKubeDeskClient extends KubeDeskClient
       virtualDisplay: permissions.contains(SessionPermission.input) ? old.virtualDisplay : null,
       matchedDisplay: permissions.containsAll({SessionPermission.view, SessionPermission.input})
           ? old.matchedDisplay
+          : null,
+      appView: permissions.containsAll({SessionPermission.view, SessionPermission.input})
+          ? old.appView
           : null,
       annotation: switch (old.annotation) {
         final state?

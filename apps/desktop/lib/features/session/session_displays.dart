@@ -21,6 +21,10 @@ class DisplayLimitReached implements Exception {
 /// nothing else. Like [SessionViewState], one is kept per session, so it
 /// survives moving the tab to another window.
 ///
+/// The screen that shows one application (a remote app) is not one of the
+/// displays the tab can show: it has a window of its own, and it stays subscribed
+/// for as long as the other computer has it, whatever the tab shows.
+///
 /// The screen that matches the window of the session is one display like the
 /// others. It takes the picture of the tab when it comes up, and gives it back
 /// to the display it replaced when it goes; until then the tab can show
@@ -52,6 +56,10 @@ class SessionDisplayViews extends ChangeNotifier {
 
   bool _tiled = false;
   int? _mainId;
+
+  /// The screen that shows an application, as the one who asked for it knows it
+  /// (the other computer's news of it can come later than its answer).
+  int? _appId;
 
   /// The screen that matches the window is what the tab shows, whatever
   /// [_mainId] is: that is the display the tab goes back to when it ends.
@@ -102,15 +110,37 @@ class SessionDisplayViews extends ChangeNotifier {
   /// The screen of this session that matches its window, while there is one.
   int? get _matchedId => access.matchWindow?.matchWindowState.display?.id;
 
-  /// Displays the tiled picture is made of, and so subscribes.
+  /// Displays the tiled picture is made of, and so subscribes. The screen of an
+  /// application is not one of them.
   List<RemoteDisplay> tileDisplays(List<RemoteDisplay> displays) =>
-      displays.take(maxDisplays).toList();
+      normalDisplays(displays).take(maxDisplays).toList();
+
+  /// [displays] without the screen that shows an application: what the tab, its
+  /// menu and the tiled picture are about.
+  static List<RemoteDisplay> normalDisplays(List<RemoteDisplay> displays) => [
+    for (final d in displays)
+      if (d.kind != RemoteDisplayKind.appView) d,
+  ];
+
+  /// The screen of the application of this session, as the window that shows
+  /// it knows it; null once there is none. It stays subscribed while it is set.
+  void setAppDisplay(int? id) {
+    if (_appId == id) return;
+    _appId = id;
+    notifyListeners();
+    _scheduleSync();
+  }
+
+  bool _isAppScreen(int? id) =>
+      id != null &&
+      (id == _appId ||
+          session.currentDisplays.any((d) => d.id == id && d.kind == RemoteDisplayKind.appView));
 
   /// Told by the tab of the session when it is built and when it is gone.
   void attachMain() {
     _mainViews++;
     final shown = session.activeDisplayId;
-    if (shown != _matchedId) _mainId ??= shown;
+    if (shown != _matchedId && !_isAppScreen(shown)) _mainId ??= shown;
     _scheduleSync();
   }
 
@@ -134,13 +164,22 @@ class SessionDisplayViews extends ChangeNotifier {
       // A display that is gone cannot be subscribed any more.
       if (!ids.contains(id) && (known.isEmpty || known.any((d) => d.id == id))) ids.add(id);
     }
+    // The screen of an application is the other computer's to add and to take
+    // away: what it has subscribed stays, and what the window asked for is kept.
+    for (final id in access.subscribedDisplayIds) {
+      if (!ids.contains(id) && _isAppScreen(id)) ids.add(id);
+    }
+    final app = _appId;
+    if (app != null && !ids.contains(app) && (known.isEmpty || known.any((d) => d.id == app))) {
+      ids.add(app);
+    }
     return ids;
   }
 
   /// The display the tab shows by itself: the screen of the match while it has
   /// the picture, else the one chosen, else wherever the session is.
   int? _mainShown() {
-    final displays = session.currentDisplays;
+    final displays = normalDisplays(session.currentDisplays);
     final matched = _matchedId;
     if (_matchOnMain && displays.any((d) => d.id == matched)) return matched;
     if (displays.any((d) => d.id == _mainId)) return _mainId;
@@ -215,7 +254,7 @@ class SessionDisplayViews extends ChangeNotifier {
       }
       _matchOnMain = first == _matchedId;
       // A display that has a window is not where the tab goes: it keeps its own.
-      if (!_matchOnMain && !_windows.contains(first)) _mainId = first;
+      if (!_matchOnMain && !_windows.contains(first) && !_isAppScreen(first)) _mainId = first;
     }
     final wanted = _wanted();
     if (wanted.isNotEmpty && !listEquals(wanted, ids)) _scheduleSync();

@@ -18,9 +18,12 @@ import '../collaboration/collaboration_live.dart';
 import '../collaboration/collaboration_panel.dart';
 import '../collaboration/participant_style.dart';
 import '../voice/voice_live.dart';
+import 'app_view_menu.dart';
+import 'app_view_picker.dart';
 import 'display_names.dart';
 import 'display_text.dart';
 import 'match_occupant_line.dart';
+import 'session_app_view.dart';
 import 'session_assist.dart';
 import 'session_assist_controls.dart';
 import 'session_clipboard.dart';
@@ -165,6 +168,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
 
   SessionDisplayViews? get _views => SessionDisplayViews.of(widget.session);
   SessionMatchWindow? get _match => SessionMatchWindow.of(widget.session);
+  SessionAppView? get _app => SessionAppView.of(widget.session);
 
   void _menuOpenChanged(bool open) {
     _openMenus += open ? 1 : -1;
@@ -251,6 +255,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
                 widget.live.canAddVirtualDisplay,
                 _views,
                 _match,
+                _app,
                 window.fullscreen,
                 widget.chat,
                 widget.assist?.granted,
@@ -260,7 +265,9 @@ class _SessionToolbarState extends State<SessionToolbar> {
                 widget.collaboration,
               ]),
               builder: (context, _) {
-                final displays = widget.live.displays.value;
+                // The screen of a remote app is not one the tab can show: it has its
+                // window, and the menu of displays leaves it out.
+                final displays = SessionDisplayViews.normalDisplays(widget.live.displays.value);
                 final viewOnly = widget.live.viewOnly.value;
                 final assist = widget.assist;
                 final canInput = assistAllows(assist, SessionPermission.input);
@@ -427,6 +434,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
       (displays.length > 1 ||
           widget.live.canAddVirtualDisplay.value ||
           (_match?.state.supported ?? false) ||
+          (_app?.supported ?? false) ||
           _hasWindowSessions);
 
   Widget _divider(KdTokens t) => Container(
@@ -465,6 +473,8 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final canAdd = views != null && widget.live.canAddVirtualDisplay.value;
     final match = _match;
     final offersMatch = match != null && match.state.supported;
+    final app = _app;
+    final offersApp = app != null && app.supported;
     // A host that cannot send several displays at once, or whose app is too old
     // to do it for a match, shows nothing but the screen of the match while it
     // is up.
@@ -474,7 +484,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
     // lone display of the only choice is not worth a row.
     final sessions = widget.windows;
     final withSessions = _hasWindowSessions;
-    final withDisplays = displays.length > 1 || canAdd || offersMatch;
+    final withDisplays = displays.length > 1 || canAdd || offersMatch || offersApp;
     return ToolbarMenuButton(
       controller: _displaysController,
       icon: Icons.desktop_windows_outlined,
@@ -512,8 +522,56 @@ class _SessionToolbarState extends State<SessionToolbar> {
         if (canAdd || offersMatch) const Divider(height: 8),
         if (canAdd) _addVirtualEntry(l, sharedWhy: _sharedWhy(l)),
         if (offersMatch) ..._matchEntries(l, match, sharedWhy: _sharedWhy(l)),
+        if (offersApp) ...[
+          const Divider(height: 8),
+          ...appViewMenuEntries(
+            context,
+            app,
+            AppViewMenuActions(
+              onPick: () => unawaited(_pickApp()),
+              onTakeOver: () => unawaited(_pickApp(takeOver: true)),
+              onShowWindow: () => unawaited(_showAppWindow()),
+              onEnd: () => unawaited(_endApp()),
+            ),
+            multiDisplay: multi,
+            dimmedStyle: _dimmedStyle(),
+            sharedWhy: _sharedWhy(l),
+          ),
+        ],
       ],
     );
+  }
+
+  String _appWindowTitle(String name) => context.l10n.appViewWindowTitle(name);
+
+  /// Lists the apps of the other computer and opens the one that is chosen in a
+  /// window of its own. With [takeOver] it ends the remote app somebody else has
+  /// first.
+  Future<void> _pickApp({bool takeOver = false}) async {
+    final app = _app;
+    if (app == null) return;
+    final controls = WindowScope.of(context);
+    final peerName = nameOrId(widget.session.peerName, widget.session.peerId);
+    _displaysController.close();
+    final chosen = await showAppViewPicker(
+      context,
+      appView: app,
+      peerName: peerName,
+      takeOver: takeOver,
+    );
+    if (chosen != null) {
+      await app.open(chosen, controls: controls, title: _appWindowTitle, takeOver: takeOver);
+    }
+    widget.onActionDone();
+  }
+
+  Future<void> _showAppWindow() async {
+    await _app?.showWindow(WindowScope.of(context), _appWindowTitle);
+  }
+
+  Future<void> _endApp() async {
+    await _app?.endAndClose(WindowScope.of(context));
+    widget.onActionDone();
   }
 
   /// A small title over a part of the display menu that has a part before it.
