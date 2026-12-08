@@ -3,7 +3,7 @@
 use std::io::{Cursor, Read};
 
 use anyhow::{Context, Result};
-use kd_codec::{CodecInfo, CodecKind, EncodedPacket, create_decoder_with_info};
+use kd_codec::{CodecInfo, CodecKind, EncodedPacket, available_decoders, create_decoder_with_info};
 
 #[test]
 fn h264_packet_outputs_its_own_pts() -> Result<()> {
@@ -12,6 +12,11 @@ fn h264_packet_outputs_its_own_pts() -> Result<()> {
         // Exercise the Windows system software transform and Mac hardware decoder.
         hardware: cfg!(target_os = "macos"),
     };
+    // VideoToolbox is disabled inside macOS virtual machines.
+    if cfg!(target_os = "macos") && !available_decoders().contains(&info) {
+        println!("SKIP: {info:?} decoder is unavailable on this machine");
+        return Ok(());
+    }
     let mut decoder = create_decoder_with_info(info)?;
     let fixture = include_bytes!("fixtures/screen-h264.bin");
     let mut source = Cursor::new(fixture);
