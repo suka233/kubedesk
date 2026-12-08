@@ -49,19 +49,22 @@ impl Hint {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct PanelText {
-    pub(super) title: &'static str,
+    pub(super) title: String,
     hint: Hint,
     button: &'static str,
 }
 
 impl PanelText {
-    fn new(chinese: bool, shortcut: bool) -> Self {
+    fn new(chinese: bool, shortcut: bool, app_name: Option<&str>) -> Self {
         let key = shortcut.then_some("⌃⌥⌘R");
         if chinese {
             Self {
-                title: "这台电脑正在被远程画面匹配占用",
+                title: app_name.map_or_else(
+                    || "这台电脑正在被远程画面匹配占用".into(),
+                    |name| format!("「{name}」正在被远程使用"),
+                ),
                 hint: if shortcut {
                     Hint {
                         before: "按",
@@ -79,7 +82,10 @@ impl PanelText {
             }
         } else {
             Self {
-                title: "A remote window match is using this Mac",
+                title: app_name.map_or_else(
+                    || "A remote window match is using this Mac".into(),
+                    |name| format!("{name} is being used remotely"),
+                ),
                 hint: if shortcut {
                     Hint {
                         before: "Press",
@@ -98,11 +104,11 @@ impl PanelText {
         }
     }
 
-    pub(super) fn system(shortcut: bool) -> Self {
+    pub(super) fn system(shortcut: bool, app_name: Option<&str>) -> Self {
         let chinese = NSLocale::preferredLanguages()
             .firstObject()
             .is_some_and(|language| language.to_string().starts_with("zh"));
-        Self::new(chinese, shortcut)
+        Self::new(chinese, shortcut, app_name)
     }
 }
 
@@ -358,7 +364,7 @@ fn draw_hint(
     after.draw(x, center_y);
 }
 
-fn draw_card(context: &CGContext, frame: NSRect, copy: PanelText, palette: &Palette) {
+fn draw_card(context: &CGContext, frame: NSRect, copy: &PanelText, palette: &Palette) {
     bordered(
         context,
         rect(0.0, 0.0, frame.size.width, HEIGHT),
@@ -369,7 +375,7 @@ fn draw_card(context: &CGContext, frame: NSRect, copy: PanelText, palette: &Pale
     let top = HEIGHT - PADDING;
     let text_x = PADDING + TILE + TILE_GAP;
     let available = frame.size.width - PADDING - text_x;
-    let title = title_line(copy.title, palette, available);
+    let title = title_line(&copy.title, palette, available);
     let title_center = top - title.size.height / 2.0;
     let hint_center = top - title.size.height - 4.0 - KEY_HEIGHT / 2.0;
     title.draw(text_x, title_center);
@@ -386,7 +392,7 @@ fn draw_card(context: &CGContext, frame: NSRect, copy: PanelText, palette: &Pale
 fn draw_button(
     context: &CGContext,
     frame: NSRect,
-    copy: PanelText,
+    copy: &PanelText,
     palette: &Palette,
     pressed: bool,
 ) {
@@ -428,7 +434,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _: NSRect) {
             if let Some(context) = NSGraphicsContext::currentContext() {
-                draw_card(&context.CGContext(), self.bounds(), *self.ivars(), &Palette::for_view(self));
+                draw_card(&context.CGContext(), self.bounds(), self.ivars(), &Palette::for_view(self));
             }
         }
 
@@ -479,7 +485,7 @@ define_class!(
                 }
                 let upright = NSGraphicsContext::graphicsContextWithCGContext_flipped(&graphics, false);
                 NSGraphicsContext::setCurrentContext(Some(&upright));
-                draw_button(&graphics, self.bounds(), self.ivars().0, &Palette::for_view(self), self.isHighlighted());
+                draw_button(&graphics, self.bounds(), &self.ivars().0, &Palette::for_view(self), self.isHighlighted());
                 NSGraphicsContext::setCurrentContext(Some(&context));
                 CGContext::restore_g_state(Some(&graphics));
             }
@@ -505,8 +511,8 @@ impl RestoreButton {
         let button: Retained<Self> = unsafe {
             msg_send![super(Self::alloc(main).set_ivars(ButtonState(copy, action))), initWithFrame: frame]
         };
-        button.setTitle(&NSString::from_str(copy.button));
-        button.setAccessibilityHelp(Some(&NSString::from_str(&copy.hint.sentence())));
+        button.setTitle(&NSString::from_str(button.ivars().0.button));
+        button.setAccessibilityHelp(Some(&NSString::from_str(&button.ivars().0.hint.sentence())));
         button.setBordered(false);
         unsafe {
             button.setTarget(Some(button.as_ref()));

@@ -2,7 +2,7 @@ use std::rc::Weak;
 
 use async_trait::async_trait;
 use futures::future::LocalBoxFuture;
-use kd_capture::{CaptureError, DisplayInfo, FrameReceiver};
+use kd_capture::{CaptureError, DesktopApplication, DesktopWindow, DisplayInfo, FrameReceiver};
 use prost::Message;
 use wire::{AppViewAction as Action, AppViewEndReason as Reason, AppViewStatus as Status};
 
@@ -13,6 +13,11 @@ use super::{
 };
 
 type Outcome<T> = std::result::Result<T, Status>;
+
+mod input;
+mod keys;
+pub(super) use input::AppViewInput;
+pub(super) use keys::Key;
 
 /// A remote application's virtual display in one controller's inventory.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -85,6 +90,18 @@ pub trait AppViewLease: Send {
     fn resize(&mut self, size: wire::MatchWindowSize) -> Outcome<()>;
     /// Signals when the original application process exits.
     fn exited(&self) -> watch::Receiver<bool>;
+    /// Signals when the local recovery controls release this lease.
+    fn restoration(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
+    /// Whether restoration has already begun outside the session driver.
+    fn restoring(&self) -> bool {
+        false
+    }
+    /// Default shortcut setting for the selected application's bundle identifier.
+    fn key_mapping_default(&self) -> bool {
+        true
+    }
     /// Restores the windows and releases the screen. Drop must also restore on cancellation.
     fn restore(&mut self) -> Outcome<()>;
 }
@@ -107,6 +124,26 @@ pub trait AppViewBackend {
     ) -> Outcome<Box<dyn AppViewLease>>;
     /// Updates the local host panel after a change.
     fn changed(&self, display: Option<AppViewDisplay>);
+    /// Visible desktop windows in front-to-back order, excluding this host's windows.
+    fn desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
+        Err(CaptureError::Unsupported)
+    }
+    /// Returns the process receiving keyboard input.
+    fn foreground(&self) -> Option<DesktopApplication> {
+        None
+    }
+    /// Makes a desktop application the recipient of keyboard input.
+    fn activate(&self, _pid: u32) -> bool {
+        false
+    }
+    /// Activates the target application and presents its main window.
+    fn activate_target(&self, target: &AppViewTarget) -> bool {
+        self.activate(target.pid)
+    }
+    /// Capture identifier of the display containing the largest part of this window.
+    fn window_display(&self, _window: &DesktopWindow) -> Option<String> {
+        None
+    }
 }
 
 /// One reservation and one published capture target for the host's participant roster.
@@ -130,7 +167,10 @@ impl AppViewSlot {
 
 pub(super) struct PublishedAppView {
     owner: u64,
+    started_by_request: u64,
     target: AppViewTarget,
+    key_mapping_default: bool,
+    key_mapping_enabled: Cell<bool>,
     snapshot: DisplayInfo,
     paused: Cell<bool>,
     stream: RefCell<Weak<AppViewStream>>,
@@ -232,6 +272,8 @@ pub(super) struct OwnedAppView {
     pub(super) lease: Box<dyn AppViewLease>,
     prior: Vec<u64>,
     displaced: Option<u64>,
+    started_by_request: u64,
+    key_mapping_override: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -506,7 +548,8 @@ impl HostSession {
             .reserve(member.peer().id(), String::new(), takeover.as_ref())
             .map_err(|_| Status::Occupied)?;
         let backend = self.app_view_backend.clone().ok_or(Status::Unsupported)?;
-        if let Err(error) = self.resources.input.borrow_mut().release_all() {
+        self.remember_app_view_foreground();
+        if let Err(error) = self.release_input() {
             tracing::warn!(%error, "could not release input for app view");
         }
         self.run_app_view_job(id, async move {
@@ -519,6 +562,8 @@ impl HostSession {
                     lease,
                     prior: start.prior,
                     displaced: None,
+                    started_by_request: id,
+                    key_mapping_override: None,
                 }),
                 takeover,
             )
@@ -562,7 +607,7 @@ impl HostSession {
                 capture.ended = true;
             }
         }
-        if let Err(error) = self.resources.input.borrow_mut().release_all() {
+        if let Err(error) = self.release_input() {
             tracing::warn!(%error, "could not release input for app view");
         }
     }
@@ -761,8 +806,10 @@ impl HostSession {
             })
             .or((availability != Status::Success).then_some(availability));
         let exited = *active.lease.exited().borrow();
+        let restoring = active.lease.restoring();
         self.app_view = Some(active);
         let end = cancelled
+            .or_else(|| restoring.then(|| AppViewEnd::new(Reason::HostEnded)))
             .or_else(|| exited.then(|| AppViewEnd::new(Reason::AppExited)))
             .or_else(|| failure.map(AppViewEnd::failed));
         if let Some(end) = end {
@@ -804,7 +851,7 @@ impl HostSession {
     }
 
     async fn install_app_view(&mut self, video: &mut MatchWindowVideo<'_>) -> Result<()> {
-        let state = self.app_view.as_mut().expect("active app view");
+        let state = self.app_view.as_ref().expect("active app view");
         let target = state.lease.target();
         let mut snapshot = self
             .resources
@@ -812,10 +859,16 @@ impl HostSession {
             .app_view_display_info(target.display)?;
         snapshot.name.clone_from(&target.app_name);
         let old = state.display.as_ref().map(|display| display.id);
+        let started_by_request = state.started_by_request;
+        let key_mapping_default = state.lease.key_mapping_default();
+        let enabled = state.key_mapping_override.unwrap_or(key_mapping_default);
         let member = self.collaboration();
         let slot = member.app_view_slot();
         let published = Rc::new(PublishedAppView {
             owner: member.peer().id(),
+            started_by_request,
+            key_mapping_default,
+            key_mapping_enabled: Cell::new(enabled),
             target,
             snapshot,
             paused: Cell::new(false),
@@ -859,6 +912,7 @@ impl HostSession {
             hi_dpi: published.snapshot.scale_factor == 2.0,
             app_name: published.target.app_name.clone(),
         });
+        self.app_view_ready(old, id, &published);
         self.select_app_view_video(&selection, video).await?;
         if selection.contains(&id) && !video.selection().contains(&id) {
             return Err(Error::AppView(Status::CaptureFailed));
@@ -966,6 +1020,8 @@ impl HostSession {
                 .flatten(),
             taken_over_by_participant_id: end.by,
             end_reason: end.reason as i32,
+            key_mapping: self.app_view_key_mapping(),
+            ..Default::default()
         };
         if payload.encoded_len() > kd_proto::MAX_MESSAGE_SIZE - 128 {
             // The catalog is still usable when only its icon payload exceeds the control limit.

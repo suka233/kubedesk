@@ -18,12 +18,10 @@ use tokio::sync::watch;
 use super::*;
 use crate::HostSecuritySettings;
 
-mod recovery;
-use recovery::Recovery;
+use super::recovery::{RESTORE_TIMEOUT, Recovery, exit_for_recovery};
 
 type Outcome<T> = Result<T, MatchStatus>;
 
-const RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
 static OCCUPIED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct Backend {
@@ -139,6 +137,7 @@ impl MatchWindowBackend for Backend {
                     original_primary,
                     MatchRecoveryControls::show,
                     DesktopMatch::finish,
+                    MatchStatus::NotFound,
                     RESTORE_TIMEOUT,
                     Arc::new(exit_for_recovery),
                 ));
@@ -267,6 +266,9 @@ impl DesktopMatch {
         let target = as_logical(display.bounds().map_err(display_error)?);
         let (moved, move_skipped) = self.windows.move_to_display(area, target, move_native)?;
         self.windows.owner.set_display(display.id());
+        if let Err(error) = DisplayArrangement::position_app_views() {
+            tracing::debug!(%error, "application display placement will retry");
+        }
         tracing::info!(
             source_display = self.source_display,
             windows_moved = moved,
@@ -340,6 +342,9 @@ impl DesktopMatch {
         let display_id = replacement.id();
         self.display = self.replacement.take();
         self.windows.owner.set_display(display_id);
+        if let Err(error) = DisplayArrangement::position_app_views() {
+            tracing::debug!(%error, "application display placement will retry");
+        }
         tracing::info!(
             display_id,
             windows_moved = moved,
@@ -392,6 +397,9 @@ impl DesktopMatch {
             }
         }
         self.layout_changed = false;
+        if let Err(error) = DisplayArrangement::position_app_views() {
+            tracing::debug!(%error, "application display placement will retry");
+        }
         windows_restored?;
         if layout_restored && displays_removed {
             Ok(())
@@ -408,7 +416,7 @@ impl DesktopMatch {
     }
 }
 
-struct Lease(Arc<Recovery<DesktopMatch, MatchRecoveryControls>>);
+struct Lease(Arc<Recovery<DesktopMatch, MatchRecoveryControls, MatchStatus>>);
 
 impl MatchWindowLease for Lease {
     fn display(&self) -> Outcome<DisplayInfo> {
@@ -448,15 +456,6 @@ impl Drop for DesktopMatch {
             let _ = self.restore_desktop(false);
         }
     }
-}
-
-fn exit_for_recovery() {
-    unsafe extern "C" {
-        fn _exit(status: i32) -> !;
-    }
-    // SAFETY: Placements were synced before moving windows. Bypass process cleanup
-    // because an exit handler could wait for the stalled desktop operation.
-    unsafe { _exit(1) }
 }
 
 struct SavedWindows {
@@ -845,7 +844,11 @@ mod tests {
         gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
         timeout: Duration,
         exit: Action,
-    ) -> (Arc<Recovery<FakeDesktop, FakeControls>>, [Action; 2], Steps) {
+    ) -> (
+        Arc<Recovery<FakeDesktop, FakeControls, MatchStatus>>,
+        [Action; 2],
+        Steps,
+    ) {
         let steps = Arc::new(Mutex::new(Vec::new()));
         let desktop = FakeDesktop {
             steps: steps.clone(),
@@ -865,6 +868,7 @@ mod tests {
                 FakeControls(steps.clone())
             },
             FakeDesktop::finish,
+            MatchStatus::NotFound,
             timeout,
             exit,
         );
@@ -913,6 +917,7 @@ mod tests {
                 FakeControls(steps.clone())
             },
             FakeDesktop::finish,
+            MatchStatus::NotFound,
             RESTORE_TIMEOUT,
             Arc::new(|| panic!("unexpected timeout")),
         );

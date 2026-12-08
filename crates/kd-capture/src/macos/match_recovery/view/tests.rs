@@ -8,6 +8,18 @@ use objc2_core_graphics::{
 use super::*;
 
 #[test]
+fn application_recovery_uses_localized_name_and_restore_button() {
+    let chinese = PanelText::new(true, true, Some("浏览器"));
+    assert_eq!(chinese.title, "「浏览器」正在被远程使用");
+    assert_eq!(chinese.button, "立即恢复");
+    assert_eq!(chinese.hint.key, Some("⌃⌥⌘R"));
+    let english = PanelText::new(false, false, Some("Browser"));
+    assert_eq!(english.title, "Browser is being used remotely");
+    assert_eq!(english.button, "Restore Now");
+    assert!(english.hint.key.is_none());
+}
+
+#[test]
 #[ignore = "writes offscreen PNGs to the directory selected by the caller"]
 fn export_recovery_panel() {
     let output =
@@ -25,7 +37,7 @@ fn export_recovery_panel() {
         for (chinese, language) in [(false, "en"), (true, "zh")] {
             for (dark, appearance) in [(false, "light"), (true, "dark")] {
                 for (suffix, card_width, pressed, shortcut) in variants {
-                    let copy = PanelText::new(chinese, shortcut);
+                    let copy = PanelText::new(chinese, shortcut, None);
                     let palette = Palette::new(dark);
                     let (width, height) = (2 * card_width as usize, 2 * HEIGHT as usize);
                     // SAFETY: sRGB is a Core Graphics constant. With null storage, Core
@@ -51,10 +63,16 @@ fn export_recovery_panel() {
                     draw_card(
                         &graphics,
                         rect(0.0, 0.0, card_width, HEIGHT),
-                        copy,
+                        &copy,
                         &palette,
                     );
-                    draw_button(&graphics, button_frame(card_width), copy, &palette, pressed);
+                    draw_button(
+                        &graphics,
+                        button_frame(card_width),
+                        &copy,
+                        &palette,
+                        pressed,
+                    );
                     NSGraphicsContext::setCurrentContext(None);
                     let image = CGBitmapContextCreateImage(Some(&graphics)).unwrap();
                     let rgba = crate::macos::rgba_image(&image, width, height).unwrap();

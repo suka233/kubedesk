@@ -10,7 +10,8 @@ use std::{
 
 use async_trait::async_trait;
 use kd_capture::{
-    CaptureError, CaptureOptions, Capturer, DisplayInfo, FrameReceiver, LogicalPoint,
+    CaptureError, CaptureOptions, Capturer, DesktopApplication, DesktopWindow, DisplayInfo,
+    FrameReceiver, LogicalPoint,
 };
 use kd_proto::v1::{
     self as wire, CloseReason, Feature, Permission, Platform, session_message::Payload,
@@ -18,16 +19,17 @@ use kd_proto::v1::{
 use kd_session::{
     Error, HostSession, ViewerSession,
     runtime::{
-        AppViewBackend, AppViewDisplay, AppViewEndReason as End, AppViewLease, AppViewReservation,
-        AppViewStatus as Status, AppViewTarget, CollaborationHost, HostCollaborationHandle,
-        HostControl, HostHandle, MatchWindowSize, ViewerHandle, advertise_app_view,
-        advertise_multi_display, host_hello, viewer_hello,
+        AppViewBackend, AppViewDisplay, AppViewEndReason as End, AppViewLease, AppViewNotice,
+        AppViewNoticeKind, AppViewReservation, AppViewStatus as Status, AppViewTarget,
+        CollaborationHost, HostCollaborationHandle, HostControl, HostHandle, MatchWindowSize,
+        SessionEvent, ViewerHandle, advertise_app_view, advertise_multi_display, host_hello,
+        viewer_hello,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
 use support::{Action, HostUi, ViewerUi, pair, policy, resources, wait_for};
 use tokio::{
-    sync::watch,
+    sync::{broadcast, watch},
     task::{JoinHandle, LocalSet},
 };
 
@@ -62,6 +64,11 @@ struct Desktop {
     unavailable: Option<Status>,
     fail_capture: bool,
     panel: Vec<Option<AppViewDisplay>>,
+    windows: Vec<DesktopWindow>,
+    foreground: Option<DesktopApplication>,
+    activations: Vec<u32>,
+    second_screen: bool,
+    restored: Option<watch::Sender<bool>>,
 }
 
 type State = Arc<Mutex<Desktop>>;
@@ -119,12 +126,14 @@ impl AppViewBackend for Backend {
     ) -> Result<Box<dyn AppViewLease>, Status> {
         assert!(self.knows_app(app_id));
         let (exited, observed) = watch::channel(false);
+        let (restored, recovery) = watch::channel(false);
         let id = {
             let mut desktop = self.0.lock().unwrap();
             assert!(desktop.info.is_none(), "overlapping application displays");
             let id = desktop.install(size);
             desktop.steps.push(Step::Created(id));
             desktop.exited = Some(exited);
+            desktop.restored = Some(restored);
             id
         };
         Ok(Box::new(Lease {
@@ -132,12 +141,37 @@ impl AppViewBackend for Backend {
             size,
             id,
             observed,
+            recovery,
             _reservation: reservation,
         }))
     }
 
     fn changed(&self, display: Option<AppViewDisplay>) {
         self.0.lock().unwrap().panel.push(display);
+    }
+
+    fn desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
+        Ok(self.0.lock().unwrap().windows.clone())
+    }
+
+    fn foreground(&self) -> Option<DesktopApplication> {
+        self.0.lock().unwrap().foreground.clone()
+    }
+
+    fn activate(&self, pid: u32) -> bool {
+        let mut desktop = self.0.lock().unwrap();
+        desktop.activations.push(pid);
+        desktop.foreground = Some(application(pid));
+        true
+    }
+
+    fn window_display(&self, window: &DesktopWindow) -> Option<String> {
+        let desktop = self.0.lock().unwrap();
+        if window.origin.x < 0.0 {
+            desktop.info.as_ref().map(|info| info.id.clone())
+        } else {
+            Some("pattern-display".into())
+        }
     }
 }
 
@@ -146,6 +180,7 @@ struct Lease {
     size: MatchWindowSize,
     id: u32,
     observed: watch::Receiver<bool>,
+    recovery: watch::Receiver<bool>,
     _reservation: AppViewReservation,
 }
 
@@ -180,6 +215,10 @@ impl AppViewLease for Lease {
         self.observed.clone()
     }
 
+    fn restoration(&self) -> Option<watch::Receiver<bool>> {
+        Some(self.recovery.clone())
+    }
+
     fn restore(&mut self) -> Result<(), Status> {
         let mut desktop = self.state.lock().unwrap();
         if desktop.info.take().is_some() {
@@ -191,6 +230,7 @@ impl AppViewLease for Lease {
                 .steps
                 .extend([Step::Restored(self.id), Step::Destroyed(self.id)]);
             desktop.exited = None;
+            desktop.restored = None;
         }
         Ok(())
     }
@@ -222,7 +262,16 @@ impl Displays {
 
 impl Capturer for Displays {
     fn displays(&self) -> kd_capture::Result<Vec<DisplayInfo>> {
-        PatternCapturer::new(320, 180)?.displays()
+        let mut displays = PatternCapturer::new(320, 180)?.displays()?;
+        if self.state.lock().unwrap().second_screen {
+            let mut other = displays[0].clone();
+            other.id = "second-display".into();
+            other.is_primary = false;
+            other.position_points.x = 320.0;
+            other.position_pixels.x = 320;
+            displays.push(other);
+        }
+        Ok(displays)
     }
 
     fn app_view_display_info(&self, display: u32) -> kd_capture::Result<DisplayInfo> {
@@ -308,6 +357,18 @@ impl Lab {
     }
 
     async fn join(&self, name: &str, supported: bool, input: bool, multi: bool) -> Peer {
+        self.join_platform(name, supported, input, multi, Platform::Windows)
+            .await
+    }
+
+    async fn join_platform(
+        &self,
+        name: &str,
+        supported: bool,
+        input: bool,
+        multi: bool,
+        platform: Platform,
+    ) -> Peer {
         let mut links = pair(MemoryOptions::default()).await;
         let actions = Arc::default();
         let mut resources = resources(Arc::clone(&actions), 320, 180);
@@ -324,7 +385,7 @@ impl Lab {
             vec![Permission::View]
         };
         let mut viewer = viewer_hello(&grants);
-        viewer.platform = Platform::Windows as i32;
+        viewer.platform = platform as i32;
         advertise_app_view(&mut viewer);
         let caps = viewer.capabilities.as_mut().unwrap();
         caps.codecs = vec![wire::Codec::Vp8 as i32];
@@ -668,4 +729,508 @@ async fn checks_grants_host_setting_and_os_permissions_before_start() {
         assert!(lab.state.lock().unwrap().steps.is_empty());
         peer.close().await;
     }).await;
+}
+
+const EDITOR: u32 = 50;
+const TERMINAL: u32 = 51;
+const AUTH: u32 = 52;
+
+fn application(pid: u32) -> DesktopApplication {
+    let name = match pid {
+        EDITOR => "Editor",
+        TERMINAL => "Terminal",
+        AUTH => "SecurityAgent",
+        PID => "Browser",
+        _ => "Notification Center",
+    };
+    DesktopApplication {
+        pid,
+        name: name.into(),
+    }
+}
+
+fn visible_window(id: u64, pid: u32, layer: i32, x: f64) -> DesktopWindow {
+    DesktopWindow {
+        id,
+        owner: application(pid),
+        layer,
+        origin: LogicalPoint { x, y: 0.0 },
+        size: (352.0, 240.0),
+    }
+}
+
+async fn next_notice(events: &mut broadcast::Receiver<SessionEvent>) -> AppViewNotice {
+    loop {
+        if let SessionEvent::AppViewNotice(notice) = events.recv().await.unwrap() {
+            return notice;
+        }
+    }
+}
+
+async fn button(viewer: &ViewerHandle, state: wire::KeyState) {
+    viewer
+        .send_input(Payload::MouseButton(wire::MouseButton {
+            button: wire::MouseButtonKind::Left as i32,
+            state: state as i32,
+        }))
+        .await
+        .unwrap();
+}
+
+async fn key(viewer: &ViewerHandle, usage_code: u32, state: wire::KeyState) {
+    viewer
+        .send_input(Payload::KeyEvent(wire::KeyEvent {
+            usage_code,
+            state: state as i32,
+            mode: wire::KeyMode::Mapped as i32,
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+}
+
+async fn text(viewer: &ViewerHandle, text: &str) {
+    viewer
+        .send_input(Payload::TextInput(wire::TextInput { text: text.into() }))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn filters_covered_clicks_and_wheel_steps_and_keeps_button_edges_paired() {
+    use kd_input::{MouseButton::Left, ScrollUnit};
+
+    app_lab(async {
+        let lab = Lab::new();
+        let peer = lab.join("owner", true, true, true).await;
+        let mut events = peer.viewer.subscribe();
+        let app = peer.start().await;
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        lab.state.lock().unwrap().windows = vec![
+            visible_window(10, EDITOR, 0, 0.0),
+            visible_window(11, PID, 0, 0.0),
+        ];
+        peer.input.lock().unwrap().clear();
+        peer.viewer
+            .send_input(Payload::MouseMove(wire::MouseMove {
+                display_id: app.id,
+                x: 10,
+                y: 10,
+            }))
+            .await
+            .unwrap();
+        button(&peer.viewer, wire::KeyState::Down).await;
+        let wheel = Payload::MouseWheel(wire::MouseWheel {
+            delta_y: 1.0,
+            unit: wire::WheelUnit::Line as i32,
+            ..Default::default()
+        });
+        peer.viewer.send_input(wheel.clone()).await.unwrap();
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+
+        let blocked = next_notice(&mut events).await;
+        assert_eq!(blocked.kind, AppViewNoticeKind::InputBlocked);
+        assert_eq!(blocked.owner, "Editor");
+        assert_eq!(blocked.display_id, Some(app.id));
+        assert_eq!(
+            *peer.input.lock().unwrap(),
+            [Action::MoveGlobal(10.0, 10.0)]
+        );
+
+        // Even after the occluder disappears, there is no matching injected down.
+        lab.state.lock().unwrap().windows.remove(0);
+        button(&peer.viewer, wire::KeyState::Up).await;
+        peer.viewer.send_input(wheel).await.unwrap();
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        assert_eq!(
+            *peer.input.lock().unwrap(),
+            [
+                Action::MoveGlobal(10.0, 10.0),
+                Action::Wheel(0.0, -1.0, ScrollUnit::Line)
+            ]
+        );
+
+        // Recheck the up independently. An already-injected down is cancelled at its owner.
+        button(&peer.viewer, wire::KeyState::Down).await;
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        lab.state
+            .lock()
+            .unwrap()
+            .windows
+            .insert(0, visible_window(10, EDITOR, 0, 0.0));
+        button(&peer.viewer, wire::KeyState::Up).await;
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        assert!(
+            peer.input
+                .lock()
+                .unwrap()
+                .ends_with(&[Action::Button(Left, true), Action::CancelButton(Left, PID)])
+        );
+
+        // Moving the virtual screen between motion and a click uses its live geometry.
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.info.as_mut().unwrap().position_points.x = -500.0;
+            desktop.windows = vec![visible_window(11, PID, 0, -500.0)];
+        }
+        button(&peer.viewer, wire::KeyState::Down).await;
+        button(&peer.viewer, wire::KeyState::Up).await;
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        assert!(peer.input.lock().unwrap().ends_with(&[
+            Action::MoveGlobal(-490.0, 10.0),
+            Action::Button(Left, true),
+            Action::Button(Left, false)
+        ]));
+        if cfg!(target_os = "macos") {
+            use kd_input::HidUsage;
+            peer.input.lock().unwrap().clear();
+            key(&peer.viewer, 0xe0, wire::KeyState::Down).await;
+            button(&peer.viewer, wire::KeyState::Down).await;
+            button(&peer.viewer, wire::KeyState::Up).await;
+            key(&peer.viewer, 0xe0, wire::KeyState::Up).await;
+            peer.viewer
+                .focus_app_view_display(Some(app.id))
+                .await
+                .unwrap();
+            let cmd = HidUsage::keyboard(0xe3);
+            assert_eq!(
+                *peer.input.lock().unwrap(),
+                [
+                    Action::Key(cmd, true),
+                    Action::Button(Left, true),
+                    Action::Button(Left, false),
+                    Action::Key(cmd, false)
+                ]
+            );
+        }
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remembers_foreground_by_display_and_guards_keys_and_committed_text() {
+    app_lab(async {
+        let lab = Lab::new();
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.second_screen = true;
+            desktop.foreground = Some(application(EDITOR));
+        }
+        let peer = lab.join("owner", true, true, true).await;
+        let displays = peer.viewer.wait_displays().await.unwrap().displays;
+        let (main, second) = (displays[0].id, displays[1].id);
+        let mut events = peer.viewer.subscribe();
+        peer.viewer
+            .focus_app_view_display(Some(main))
+            .await
+            .unwrap();
+        assert!(lab.state.lock().unwrap().activations.is_empty());
+        let app = peer.start().await;
+        peer.viewer
+            .focus_app_view_display(Some(second))
+            .await
+            .unwrap();
+        lab.state.lock().unwrap().foreground = Some(application(TERMINAL));
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        assert_eq!(lab.state.lock().unwrap().foreground, Some(application(PID)));
+        peer.viewer
+            .focus_app_view_display(Some(main))
+            .await
+            .unwrap();
+        assert_eq!(
+            lab.state.lock().unwrap().foreground,
+            Some(application(EDITOR))
+        );
+        peer.viewer
+            .focus_app_view_display(Some(second))
+            .await
+            .unwrap();
+        assert_eq!(
+            lab.state.lock().unwrap().foreground,
+            Some(application(TERMINAL))
+        );
+        peer.viewer.focus_app_view_display(None).await.unwrap();
+        assert_eq!(
+            lab.state.lock().unwrap().foreground,
+            Some(application(TERMINAL))
+        );
+
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        lab.state.lock().unwrap().foreground = Some(application(EDITOR));
+        text(&peer.viewer, "你好").await;
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        assert_eq!(lab.state.lock().unwrap().foreground, Some(application(PID)));
+        assert!(
+            peer.input
+                .lock()
+                .unwrap()
+                .contains(&Action::Text("你好".into()))
+        );
+        let changed = next_notice(&mut events).await;
+        assert_eq!(changed.kind, AppViewNoticeKind::ForegroundChanged);
+        assert_eq!(changed.owner, "Editor");
+
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.foreground = Some(application(AUTH));
+            desktop.windows = vec![visible_window(21, AUTH, 1000, 0.0)];
+            desktop.activations.clear();
+        }
+        peer.input.lock().unwrap().clear();
+        key(&peer.viewer, 0x04, wire::KeyState::Down).await;
+        key(&peer.viewer, 0x04, wire::KeyState::Up).await;
+        text(&peer.viewer, "blocked").await;
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        assert!(lab.state.lock().unwrap().activations.is_empty());
+        assert!(
+            !peer
+                .input
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|action| matches!(action, Action::Key(..) | Action::Text(..)))
+        );
+        let system = next_notice(&mut events).await;
+        assert_eq!(system.kind, AppViewNoticeKind::SystemWindow);
+        assert_eq!(system.owner, "SecurityAgent");
+        assert_eq!(system.display_id, Some(main));
+        assert!(system.seq > changed.seq);
+
+        peer.viewer.focus_app_view_display(None).await.unwrap();
+        assert_eq!(
+            lab.state.lock().unwrap().foreground,
+            Some(application(AUTH))
+        );
+
+        // A sandboxed file panel can sit in front while the workspace still reports the app.
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            let mut file_panel = visible_window(22, 53, 0, 0.0);
+            file_panel.owner.name = "Open and Save Panel Service".into();
+            desktop.foreground = Some(application(PID));
+            desktop.windows = vec![file_panel, visible_window(23, PID, 0, 0.0)];
+        }
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        text(&peer.viewer, "file dialog blocked").await;
+        peer.viewer
+            .focus_app_view_display(Some(main))
+            .await
+            .unwrap();
+        assert_eq!(lab.state.lock().unwrap().foreground, Some(application(PID)));
+        assert!(
+            !peer
+                .input
+                .lock()
+                .unwrap()
+                .contains(&Action::Text("file dialog blocked".into()))
+        );
+        let panel = loop {
+            let notice = next_notice(&mut events).await;
+            if notice.owner == "Open and Save Panel Service" {
+                break notice;
+            }
+        };
+        assert_eq!(panel.kind, AppViewNoticeKind::SystemWindow);
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn polls_all_displays_and_delivers_each_system_window_once() {
+    app_lab(async {
+        let lab = Lab::new();
+        let peer = lab.join("owner", true, true, false).await;
+        let main = peer.viewer.wait_displays().await.unwrap().displays[0].id;
+        let app = peer.start().await;
+        let mut events = peer.viewer.subscribe();
+        let mut small_banner = visible_window(32, 90, 100, 0.0);
+        small_banner.owner.name = "UserNotificationCenter".into();
+        small_banner.size.1 = 55.0;
+        lab.state.lock().unwrap().windows = vec![
+            visible_window(30, AUTH, 1000, 0.0),
+            visible_window(31, AUTH, 1000, -352.0),
+            small_banner,
+            visible_window(33, 91, 1000, 0.0),
+        ];
+        let first = next_notice(&mut events).await;
+        let second = next_notice(&mut events).await;
+        assert_eq!(first.kind, AppViewNoticeKind::SystemWindow);
+        assert_eq!(second.kind, AppViewNoticeKind::SystemWindow);
+        assert_eq!(first.display_id, Some(main));
+        assert_eq!(second.display_id, Some(app.id));
+        assert_eq!(second.seq, first.seq + 1);
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(650), next_notice(&mut events))
+                .await
+                .is_err()
+        );
+        lab.state
+            .lock()
+            .unwrap()
+            .windows
+            .push(visible_window(34, AUTH, 1000, 0.0));
+        let third = next_notice(&mut events).await;
+        assert_eq!(third.seq, second.seq + 1);
+        assert_eq!(third.display_id, Some(main));
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn host_mapping_lives_for_this_app_run_and_focus_switch_releases_inputs() {
+    use kd_input::HidUsage;
+    let hid = HidUsage::keyboard;
+
+    app_lab(async {
+        let lab = Lab::new();
+        let peer = lab.join("owner", true, true, true).await;
+        let main = peer.viewer.wait_displays().await.unwrap().displays[0].id;
+        let app = peer.start().await;
+        let mapping = peer.viewer.app_view_changes().borrow().key_mapping.unwrap();
+        assert!(mapping.default && mapping.enabled);
+        assert_eq!(mapping.applies, cfg!(target_os = "macos"));
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        peer.input.lock().unwrap().clear();
+        key(&peer.viewer, 0xe0, wire::KeyState::Down).await;
+        key(&peer.viewer, 0x04, wire::KeyState::Down).await;
+        key(&peer.viewer, 0x04, wire::KeyState::Up).await;
+        peer.viewer.focus_app_view_display(None).await.unwrap();
+        let actual_modifier = if mapping.applies { 0xe3 } else { 0xe0 };
+        assert_eq!(
+            *peer.input.lock().unwrap(),
+            [
+                Action::Key(hid(actual_modifier), true),
+                Action::Key(hid(4), true),
+                Action::Key(hid(4), false),
+                Action::Release
+            ]
+        );
+        key(&peer.viewer, 0xe0, wire::KeyState::Up).await;
+        peer.viewer
+            .focus_app_view_display(Some(main))
+            .await
+            .unwrap();
+        assert!(
+            !peer
+                .input
+                .lock()
+                .unwrap()
+                .contains(&Action::Key(hid(actual_modifier), false))
+        );
+
+        let changed = peer.viewer.set_app_view_key_mapping(false).await.unwrap();
+        assert!(!changed.enabled && changed.default);
+        let resized = peer
+            .viewer
+            .resize_app_view(MatchWindowSize { width: 384, ..MODE })
+            .await
+            .unwrap();
+        assert_eq!(resized.id, app.id);
+        assert!(
+            !peer
+                .viewer
+                .app_view_changes()
+                .borrow()
+                .key_mapping
+                .unwrap()
+                .enabled
+        );
+        peer.viewer.end_app_view().await.unwrap();
+        assert!(
+            peer.viewer
+                .app_view_changes()
+                .borrow()
+                .key_mapping
+                .is_none()
+        );
+        peer.start().await;
+        assert!(
+            peer.viewer
+                .app_view_changes()
+                .borrow()
+                .key_mapping
+                .unwrap()
+                .enabled
+        );
+        peer.close().await;
+
+        let mac = lab
+            .join_platform("mac", true, true, false, Platform::Macos)
+            .await;
+        mac.start().await;
+        assert!(
+            !mac.viewer
+                .app_view_changes()
+                .borrow()
+                .key_mapping
+                .unwrap()
+                .applies
+        );
+        mac.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn local_recovery_completes_the_application_session() {
+    app_lab(async {
+        let lab = Lab::new();
+        let peer = lab.join("owner", true, true, false).await;
+        peer.start().await;
+        lab.state
+            .lock()
+            .unwrap()
+            .restored
+            .as_ref()
+            .unwrap()
+            .send_replace(true);
+        peer.viewer
+            .app_view_changes()
+            .wait_for(|state| state.end_reason == End::HostEnded)
+            .await
+            .unwrap();
+        assert!(lab.state.lock().unwrap().info.is_none());
+        peer.close().await;
+    })
+    .await;
 }

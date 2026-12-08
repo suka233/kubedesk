@@ -3,6 +3,74 @@ use wire::{AppViewAction as Action, AppViewEndReason as Reason, AppViewStatus as
 use super::*;
 use crate::runtime::AppViewDisplay;
 
+/// The remote application's shortcut setting for this controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AppViewKeyMapping {
+    /// Whether the controller and host platforms use this mapping.
+    pub applies: bool,
+    /// The setting for this run of the remote application.
+    pub enabled: bool,
+    /// The host's default for the selected application's bundle identifier.
+    pub default: bool,
+}
+
+impl From<wire::AppViewKeyMapping> for AppViewKeyMapping {
+    fn from(mapping: wire::AppViewKeyMapping) -> Self {
+        Self {
+            applies: mapping.applies,
+            enabled: mapping.enabled,
+            default: mapping.default,
+        }
+    }
+}
+
+/// Why the host is drawing attention to a remote application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppViewNoticeKind {
+    /// The topmost window did not belong to the captured application.
+    InputBlocked,
+    /// Another application came to the foreground.
+    ForegroundChanged,
+    /// A system dialog is visible on the host.
+    SystemWindow,
+}
+
+/// A single host notification, with a sequence number scoped to the session.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AppViewNotice {
+    /// Reason for the notification.
+    pub kind: AppViewNoticeKind,
+    /// Name of the remote application.
+    pub app_name: String,
+    /// Window owner or foreground application, when known.
+    pub owner: String,
+    /// Monotonically increasing notification ID.
+    pub seq: u64,
+    /// Session display ID of the relevant window, when known.
+    pub display_id: Option<u64>,
+}
+
+impl TryFrom<wire::AppViewNotice> for AppViewNotice {
+    type Error = ();
+
+    fn try_from(notice: wire::AppViewNotice) -> std::result::Result<Self, Self::Error> {
+        let kind = match notice.kind() {
+            wire::AppViewNoticeKind::InputBlocked => AppViewNoticeKind::InputBlocked,
+            wire::AppViewNoticeKind::ForegroundChanged => AppViewNoticeKind::ForegroundChanged,
+            wire::AppViewNoticeKind::SystemWindow => AppViewNoticeKind::SystemWindow,
+            wire::AppViewNoticeKind::Unspecified => return Err(()),
+        };
+        Ok(Self {
+            kind,
+            app_name: notice.app_name,
+            owner: notice.owner,
+            seq: notice.seq,
+            display_id: notice.display_id,
+        })
+    }
+}
+
 /// Negotiated availability and the current session's remote application state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppViewState {
@@ -20,6 +88,8 @@ pub struct AppViewState {
     pub taken_over_by_participant_id: Option<u64>,
     /// Why the last active application display was released.
     pub end_reason: Reason,
+    /// Shortcut mapping while this session owns a remote application.
+    pub key_mapping: Option<AppViewKeyMapping>,
 }
 
 #[derive(Clone)]
@@ -35,21 +105,26 @@ impl AppViewControl {
         app_id: u64,
         size: Option<wire::MatchWindowSize>,
     ) -> Result<wire::AppViewResult> {
+        self.send_request(wire::AppViewRequest {
+            action: action as i32,
+            app_id,
+            size,
+            ..Default::default()
+        })
+        .await
+    }
+
+    async fn send_request(&self, request: wire::AppViewRequest) -> Result<wire::AppViewResult> {
         if !self.supported {
+            if request.action() == Action::FocusDisplay {
+                return Ok(wire::AppViewResult::default());
+            }
             return Err(Error::AppView(Status::Unsupported));
         }
         let commands = self.commands.upgrade().ok_or(Error::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(Command::AppView(
-                wire::AppViewRequest {
-                    action: action as i32,
-                    app_id,
-                    size,
-                    request_id: 0,
-                },
-                reply,
-            ))
+            .send(Command::AppView(request, reply))
             .await
             .map_err(|_| Error::Closed)?;
         response.await.map_err(|_| Error::Closed)?
@@ -114,6 +189,32 @@ impl ViewerHandle {
             .request(Action::End, 0, None)
             .await
             .map(drop)
+    }
+
+    /// Reports which controller window has focus, including when all session windows lose focus.
+    pub async fn focus_app_view_display(&self, display_id: Option<u64>) -> Result<()> {
+        self.app_view_control
+            .send_request(wire::AppViewRequest {
+                action: Action::FocusDisplay as i32,
+                display_id,
+                ..Default::default()
+            })
+            .await
+            .map(drop)
+    }
+
+    /// Overrides the current remote application's shortcut mapping for this session.
+    pub async fn set_app_view_key_mapping(&self, enabled: bool) -> Result<AppViewKeyMapping> {
+        self.app_view_control
+            .send_request(wire::AppViewRequest {
+                action: Action::SetKeyMapping as i32,
+                key_mapping_enabled: Some(enabled),
+                ..Default::default()
+            })
+            .await?
+            .key_mapping
+            .map(Into::into)
+            .ok_or(Error::AppView(Status::Unsupported))
     }
 
     /// Takes the slot from the current owner if this viewer may change the shared desktop.
@@ -231,6 +332,7 @@ impl ViewerSession {
         self.app_view.send_if_modified(|state| {
             let mut next = state.clone();
             next.display = display;
+            next.key_mapping = result.key_mapping.map(Into::into);
             next.failure = (status != Status::Success).then_some(status);
             if next.display.is_some() {
                 next.end_reason = Reason::Unspecified;
@@ -261,6 +363,7 @@ impl ViewerSession {
                 return false;
             }
             state.end_reason = Reason::Disconnected;
+            state.key_mapping = None;
             true
         });
     }

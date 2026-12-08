@@ -7,9 +7,9 @@ use std::{
 use futures::FutureExt;
 use kd_sdk::unstable_internal::SessionDiagnostics;
 use kd_sdk::{
-    AppViewDisplay, AppViewEndReason, AppViewState, AppViewStatus, DisplayFrameReceiver,
-    MatchWindowSize, MatchWindowState, MatchedDisplay, RemoteSession, Statistics, VideoCodec,
-    VideoFrame, VirtualDisplayStatus,
+    AppViewDisplay, AppViewEndReason, AppViewKeyMapping, AppViewNotice, AppViewState,
+    AppViewStatus, DisplayFrameReceiver, MatchWindowSize, MatchWindowState, MatchedDisplay,
+    RemoteSession, Statistics, VideoCodec, VideoFrame, VirtualDisplayStatus,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -34,6 +34,8 @@ pub(crate) enum Request {
     StartAppView { app_id: u64, size: Viewport },
     ResizeAppView { size: Viewport },
     EndAppView,
+    FocusAppViewDisplay { display_id: Option<u64> },
+    SetAppViewKeyMapping { enabled: bool },
     SetPreferredVideoCodec { codec: String },
 }
 
@@ -72,6 +74,8 @@ pub(crate) fn request(payload: &str) -> Option<Result<Request, BridgeError>> {
         | "start_app_view"
         | "resize_app_view"
         | "end_app_view"
+        | "focus_app_view_display"
+        | "set_app_view_key_mapping"
         | "set_preferred_video_codec" => Some(
             serde_json::from_value(value)
                 .map_err(|error| BridgeError::new("invalid_argument", error.to_string())),
@@ -175,7 +179,20 @@ pub(crate) fn app_view_code(status: AppViewStatus) -> String {
     format!("app_view_{suffix}")
 }
 
+pub(crate) fn app_view_key_mapping_result(mapping: AppViewKeyMapping) -> String {
+    json!({"enabled": mapping.enabled, "default": mapping.default}).to_string()
+}
+
 pub(crate) fn emit_app_view(id: &str, state: &AppViewState, subscription: Vec<u64>) {
+    emit_app_view_notice(id, state, subscription, None);
+}
+
+pub(crate) fn emit_app_view_notice(
+    id: &str,
+    state: &AppViewState,
+    subscription: Vec<u64>,
+    notice: Option<AppViewNotice>,
+) {
     let available = state.availability == AppViewStatus::Success;
     let unavailable = (state.availability != AppViewStatus::Unspecified && !available)
         .then(|| app_view_code(state.availability));
@@ -195,6 +212,7 @@ pub(crate) fn emit_app_view(id: &str, state: &AppViewState, subscription: Vec<u6
             "occupant_participant_id": state.occupant_participant_id,
             "taken_over_by_participant_id": state.taken_over_by_participant_id,
             "end_reason": end_reason, "subscribed_display_ids": subscription,
+            "key_mapping": state.key_mapping, "notice": notice,
         })
         .to_string(),
         ..Default::default()

@@ -662,8 +662,10 @@ impl VirtualDisplay {
         replacing: Option<u32>,
     ) -> Result<()> {
         let current = DisplayArrangement::capture()?;
-        let positions = before.primary_positions(&current, self.id, source, replacing)?;
-        configure_layout(&positions)
+        let app_views = current.app_view_displays();
+        let positions =
+            before.primary_positions(&current, self.id, source, replacing, &app_views)?;
+        configure_layout(self.id, &positions)
     }
 
     /// Releases the display and waits for Quartz to remove it from the desktop.
@@ -844,6 +846,7 @@ impl DisplayArrangement {
         primary: u32,
         source: u32,
         replacing: Option<u32>,
+        app_views: &[u32],
     ) -> Result<Vec<DisplayOrigin>> {
         let target = current
             .bounds(primary)
@@ -852,7 +855,7 @@ impl DisplayArrangement {
             .displays
             .iter()
             .copied()
-            .filter(|&(id, _)| id != primary && Some(id) != replacing)
+            .filter(|&(id, _)| id != primary && Some(id) != replacing && !app_views.contains(&id))
             // Adding a virtual display can already have shifted the other displays.
             .map(|(id, rect)| (id, self.bounds(id).unwrap_or(rect)))
             .collect();
@@ -882,43 +885,89 @@ impl DisplayArrangement {
         Ok(positions)
     }
 
-    /// Restores surviving displays and moves the temporary displays aside for window restoration.
+    /// Restores the primary display and moves the matched displays aside for window restoration.
     /// If the old primary is gone, the first survivor becomes primary.
     pub fn restore(&self, temporary: &[u32]) -> Result<()> {
         let current = Self::capture()?;
-        let positions = self.restored_positions(&current, temporary)?;
-        configure_layout(&positions)
+        let positions =
+            self.restored_positions(&current, temporary, &current.app_view_displays())?;
+        configure_layout(positions[0].0, &positions)
     }
 
-    fn restored_positions(&self, current: &Self, temporary: &[u32]) -> Result<Vec<DisplayOrigin>> {
-        let surviving = self
+    fn restored_positions(
+        &self,
+        current: &Self,
+        temporary: &[u32],
+        app_views: &[u32],
+    ) -> Result<Vec<DisplayOrigin>> {
+        let (primary, origin) = self
             .displays
             .iter()
-            .copied()
-            .filter(|&(id, _)| current.bounds(id).is_some());
-        let Some((_, origin)) = surviving.clone().next() else {
-            return Err(CaptureError::Platform(
-                "no original display remains active".into(),
-            ));
-        };
-        let mut leftmost = origin;
-        let mut positions = Vec::new();
-        for (id, rect) in surviving {
-            if rect.x < leftmost.x {
-                leftmost = rect;
-            }
-            positions.push(display_origin(
-                id,
-                i64::from(rect.x) - i64::from(origin.x),
-                i64::from(rect.y) - i64::from(origin.y),
-            )?);
-        }
+            .filter(|(id, _)| !app_views.contains(id) && !temporary.contains(id))
+            .find_map(|&(id, _)| Some((id, current.bounds(id)?)))
+            .ok_or_else(|| {
+                CaptureError::Platform("no original desktop display remains active".into())
+            })?;
+        let leftmost = current
+            .displays
+            .iter()
+            .filter(|(id, _)| !temporary.contains(id) && !app_views.contains(id))
+            .map(|&(_, rect)| rect)
+            .min_by_key(|rect| rect.x)
+            .unwrap_or(origin);
+        let mut positions = vec![(primary, 0, 0)];
         let mut x = i64::from(leftmost.x) - i64::from(origin.x);
         let y = i64::from(leftmost.y) - i64::from(origin.y);
         for &id in temporary {
             if let Some(rect) = current.bounds(id) {
                 x -= i64::from(rect.width);
                 positions.push(display_origin(id, x, y)?);
+            }
+        }
+        Ok(positions)
+    }
+
+    fn app_view_displays(&self) -> Vec<u32> {
+        self.displays
+            .iter()
+            .filter_map(|&(id, _)| is_app_view_display(id).then_some(id))
+            .collect()
+    }
+
+    /// Places application displays immediately beyond the live desktop's right edge.
+    pub fn position_app_views() -> Result<()> {
+        let current = Self::capture()?;
+        let positions = current.app_view_positions(&current.app_view_displays())?;
+        if positions.is_empty() {
+            return Ok(());
+        }
+        configure_layout(current.displays[0].0, &positions)?;
+        tracing::debug!(?positions, "positioned application displays");
+        Ok(())
+    }
+
+    fn app_view_positions(&self, app_views: &[u32]) -> Result<Vec<DisplayOrigin>> {
+        if app_views.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(edge) = self
+            .displays
+            .iter()
+            .filter(|(id, _)| !app_views.contains(id))
+            .map(|&(_, rect)| rect)
+            .max_by_key(|rect| i64::from(rect.x) + i64::from(rect.width))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut x = i64::from(edge.x) + i64::from(edge.width);
+        let y = i64::from(edge.y);
+        let mut positions = Vec::new();
+        for &id in app_views {
+            if let Some(rect) = self.bounds(id) {
+                if (i64::from(rect.x), i64::from(rect.y)) != (x, y) {
+                    positions.push(display_origin(id, x, y)?);
+                }
+                x += i64::from(rect.width);
             }
         }
         Ok(positions)
@@ -934,8 +983,7 @@ fn display_origin(id: u32, x: i64, y: i64) -> Result<DisplayOrigin> {
     Ok((id, x, y))
 }
 
-fn configure_layout(positions: &[DisplayOrigin]) -> Result<()> {
-    let primary = positions[0].0;
+fn configure_layout(primary: u32, positions: &[DisplayOrigin]) -> Result<()> {
     let mut config = std::ptr::null_mut();
     let check = |error: CGError| {
         if error.0 == 0 {
@@ -1028,6 +1076,23 @@ mod tests {
         }
     }
 
+    fn apply_scoped_positions(
+        current: &mut DisplayArrangement,
+        primary: u32,
+        changes: &[DisplayOrigin],
+    ) {
+        let anchor = current.bounds(primary).unwrap();
+        for (id, rect) in &mut current.displays {
+            let (_, x, y) = changes
+                .iter()
+                .copied()
+                .find(|(changed, _, _)| changed == id)
+                .unwrap_or((*id, rect.x - anchor.x, rect.y - anchor.y));
+            (rect.x, rect.y) = (x, y);
+        }
+        current.displays.sort_by_key(|&(id, _)| id != primary);
+    }
+
     #[test]
     fn makes_virtual_display_primary_and_restores_the_original_layout() {
         let built_in = screen(0, 0, 1728, 1117);
@@ -1050,13 +1115,15 @@ mod tests {
             ],
         };
 
-        let matched = original.primary_positions(&current, 3, 1, None).unwrap();
+        let matched = original
+            .primary_positions(&current, 3, 1, None, &[])
+            .unwrap();
         assert_eq!(matched, [(3, 0, 0), (1, 1904, 0), (2, 3632, 0)]);
         apply_positions(&mut current, &matched);
 
-        let restored = original.restored_positions(&current, &[3]).unwrap();
-        assert_eq!(restored, [(1, 0, 0), (2, 1728, 0), (3, -1904, 0)]);
-        apply_positions(&mut current, &restored);
+        let restored = original.restored_positions(&current, &[3], &[]).unwrap();
+        assert_eq!(restored, [(1, 0, 0), (3, -1904, 0)]);
+        apply_scoped_positions(&mut current, 1, &restored);
         current.displays.retain(|&(id, _)| id != 3);
         assert_eq!(current.displays(), original.displays());
     }
@@ -1085,12 +1152,91 @@ mod tests {
             ],
         };
 
-        let positions = before.primary_positions(&current, 4, 2, Some(3)).unwrap();
+        let positions = before
+            .primary_positions(&current, 4, 2, Some(3), &[])
+            .unwrap();
         assert_eq!(
             positions,
             [(4, 0, 0), (1, 960, 120), (2, 2688, 0), (3, -1904, 0)]
         );
         apply_positions(&mut current, &positions);
+    }
+
+    #[test]
+    fn match_and_app_view_own_separate_display_origins_in_all_open_and_close_orders() {
+        const MAIN: u32 = 1;
+        const OTHER: u32 = 2;
+        const MATCH: u32 = 3;
+        const APP: u32 = 4;
+
+        for app_first in [false, true] {
+            for app_ends_first in [false, true] {
+                let mut current = DisplayArrangement {
+                    displays: vec![
+                        (MAIN, screen(0, 0, 1200, 800)),
+                        (OTHER, screen(1200, 60, 1280, 720)),
+                    ],
+                };
+                let open_app = |current: &mut DisplayArrangement| {
+                    current.displays.push((APP, screen(-640, 0, 640, 480)));
+                    let positions = current.app_view_positions(&[APP]).unwrap();
+                    assert_eq!(positions.iter().map(|pos| pos.0).collect::<Vec<_>>(), [APP]);
+                    apply_scoped_positions(current, current.displays[0].0, &positions);
+                };
+                if app_first {
+                    open_app(&mut current);
+                }
+                let before = DisplayArrangement {
+                    displays: current.displays.clone(),
+                };
+                current.displays.push((MATCH, screen(-960, 0, 960, 540)));
+                let matching = before
+                    .primary_positions(&current, MATCH, MAIN, None, &[APP])
+                    .unwrap();
+                assert!(matching.iter().all(|pos| pos.0 != APP));
+                apply_scoped_positions(&mut current, MATCH, &matching);
+                if !app_first {
+                    open_app(&mut current);
+                }
+
+                // A desktop display moves during the match, independently of either feature.
+                current
+                    .displays
+                    .iter_mut()
+                    .find(|(id, _)| *id == OTHER)
+                    .unwrap()
+                    .1
+                    .y = 170;
+                if app_ends_first {
+                    let matched = current.bounds(MATCH);
+                    current.displays.retain(|(id, _)| *id != APP);
+                    assert_eq!(current.displays[0].0, MATCH);
+                    assert_eq!(current.bounds(MATCH), matched);
+                }
+                let restored = before
+                    .restored_positions(&current, &[MATCH], &[APP])
+                    .unwrap();
+                assert_eq!(restored, [(MAIN, 0, 0), (MATCH, -960, 0)]);
+                apply_scoped_positions(&mut current, MAIN, &restored);
+                current.displays.retain(|(id, _)| *id != MATCH);
+                assert_eq!(current.bounds(OTHER), Some(screen(1200, 170, 1280, 720)));
+                if !app_ends_first {
+                    let app_positions = current.app_view_positions(&[APP]).unwrap();
+                    assert!(app_positions.iter().all(|pos| pos.0 == APP));
+                    apply_scoped_positions(&mut current, MAIN, &app_positions);
+                    assert_eq!(current.bounds(APP), Some(screen(2480, 170, 640, 480)));
+                    assert!(current.app_view_positions(&[APP]).unwrap().is_empty());
+                    current.displays.retain(|(id, _)| *id != APP);
+                }
+                assert_eq!(
+                    current.displays(),
+                    [
+                        (MAIN, screen(0, 0, 1200, 800)),
+                        (OTHER, screen(1200, 170, 1280, 720))
+                    ]
+                );
+            }
+        }
     }
 
     #[test]

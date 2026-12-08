@@ -161,7 +161,7 @@ impl HostSession {
             return Ok(false);
         }
         if changed {
-            self.resources.input.borrow_mut().release_all()?;
+            self.release_input()?;
             *self.resources.input.borrow_mut() =
                 (self.resources.rebuild_input)(next.input_geometries())?;
             if let Some(features) = &self.features {

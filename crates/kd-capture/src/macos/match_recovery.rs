@@ -32,12 +32,14 @@ use view::{Card, RestoreButton, button_frame, rect};
 
 type Action = Arc<dyn Fn() + Send + Sync>;
 static NEXT_CONTROLS: AtomicU32 = AtomicU32::new(1);
+static RECOVERING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static CONTROLS: RefCell<Option<Controls>> = const { RefCell::new(None) };
+    static REGISTRATIONS: RefCell<Vec<Registration>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Native restore controls for one window match. Dropping the guard withdraws both controls.
+/// Registration with the shared native recovery panel and shortcut.
 pub struct MatchRecoveryControls {
     id: u32,
     active: Arc<AtomicBool>,
@@ -45,14 +47,33 @@ pub struct MatchRecoveryControls {
 
 impl MatchRecoveryControls {
     /// Schedules the shortcut and a capture-excluded panel on the original primary display.
-    /// The callback executes directly as an AppKit action, outside the session executor.
     pub fn show(primary: u32, recover: Action) -> Self {
+        Self::register(primary, None, recover)
+    }
+
+    /// Shows the application name and registers its restoration alongside window matching.
+    pub fn show_app_view(primary: u32, app_name: String, recover: Action) -> Self {
+        Self::register(primary, Some(app_name), recover)
+    }
+
+    fn register(primary: u32, app_name: Option<String>, recover: Action) -> Self {
         let id = NEXT_CONTROLS.fetch_add(1, Ordering::Relaxed);
         let active = Arc::new(AtomicBool::new(true));
         let live = active.clone();
         DispatchQueue::main().exec_async(move || {
             if live.load(Ordering::Acquire) {
-                autoreleasepool(|_| show(id, primary, live, recover));
+                autoreleasepool(|_| {
+                    REGISTRATIONS.with_borrow_mut(|entries| {
+                        entries.push(Registration {
+                            id,
+                            primary,
+                            app_name,
+                            active: live,
+                            recover,
+                        });
+                    });
+                    refresh();
+                });
             }
         });
         Self { id, active }
@@ -65,21 +86,30 @@ impl Drop for MatchRecoveryControls {
         let id = self.id;
         DispatchQueue::main().exec_async(move || {
             autoreleasepool(|_| {
-                CONTROLS.with_borrow_mut(|controls| {
-                    if controls.as_ref().is_some_and(|controls| controls.id == id) {
-                        controls.take();
-                    }
+                REGISTRATIONS.with_borrow_mut(|entries| {
+                    entries.retain(|entry| entry.id != id);
                 });
+                refresh();
             });
         });
     }
 }
 
-struct Controls {
+#[derive(Clone)]
+struct Registration {
     id: u32,
     primary: u32,
+    app_name: Option<String>,
     active: Arc<AtomicBool>,
     recover: Action,
+}
+
+struct Controls {
+    id: u32,
+    panel_id: u32,
+    primary: u32,
+    app_name: Option<String>,
+    active: Arc<AtomicBool>,
     hot_key: Option<hot_key::HotKey>,
     panel: Option<Panel>,
     observer: Retained<PanelObserver>,
@@ -110,18 +140,53 @@ define_class!(
     }
 );
 
-fn show(id: u32, primary: u32, active: Arc<AtomicBool>, recover: Action) {
+fn refresh() {
+    let selected = REGISTRATIONS.with_borrow(|entries| {
+        let active = entries
+            .iter()
+            .filter(|entry| entry.active.load(Ordering::Acquire));
+        let matching = active.clone().find(|entry| entry.app_name.is_none());
+        let mut selected = active
+            .rev()
+            .find(|entry| entry.app_name.is_some())
+            .or(matching)?
+            .clone();
+        if let Some(matching) = matching {
+            selected.primary = matching.primary;
+        }
+        Some(selected)
+    });
+    let Some(Registration {
+        id,
+        primary,
+        app_name,
+        active,
+        ..
+    }) = selected
+    else {
+        CONTROLS.with_borrow_mut(Option::take);
+        return;
+    };
+    if CONTROLS.with_borrow(|controls| {
+        controls
+            .as_ref()
+            .is_some_and(|state| state.id == id && state.primary == primary)
+    }) {
+        return;
+    }
+    // Give the replacement panel its own ID so an earlier exclusion callback cannot reveal it.
+    let panel_id = NEXT_CONTROLS.fetch_add(1, Ordering::Relaxed);
     let main = MainThreadMarker::new().expect("AppKit queue");
     let _ = NSApplication::sharedApplication(main);
     CONTROLS.with_borrow_mut(|controls| {
         // A new match can be queued while removal of the old panel is still pending.
         controls.take();
-        let hot_key = hot_key::HotKey::register(main, id)
-            .map_err(|status| tracing::warn!(status, "window match recovery shortcut unavailable"))
+        let hot_key = hot_key::HotKey::register(main, panel_id)
+            .map_err(|status| tracing::warn!(status, "desktop recovery shortcut unavailable"))
             .ok();
         // SAFETY: The observer is initialized on the AppKit thread and kept until removal.
         let observer: Retained<PanelObserver> =
-            unsafe { msg_send![super(PanelObserver::alloc(main).set_ivars(id)), init] };
+            unsafe { msg_send![super(PanelObserver::alloc(main).set_ivars(panel_id)), init] };
         unsafe {
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
                 observer.as_ref(),
@@ -141,29 +206,56 @@ fn show(id: u32, primary: u32, active: Arc<AtomicBool>, recover: Action) {
         *controls = Some(Controls {
             id,
             primary,
+            app_name,
             active,
-            recover,
+            panel_id,
             hot_key,
             panel: None,
             observer,
         });
     });
-    reposition(id);
+    reposition(panel_id);
 }
 
 fn invoke(id: u32) -> bool {
-    let action = CONTROLS.with_borrow(|controls| {
-        controls
-            .as_ref()
-            .filter(|state| state.id == id && state.active.load(Ordering::Acquire))
-            .map(|state| state.recover.clone())
-    });
-    if let Some(action) = action {
-        action();
-        true
-    } else {
-        false
+    let registered = CONTROLS
+        .with_borrow(|controls| controls.as_ref().is_some_and(|state| state.panel_id == id));
+    if !registered {
+        return false;
     }
+    if RECOVERING.swap(true, Ordering::AcqRel) {
+        return true;
+    }
+    let actions = REGISTRATIONS.with_borrow(|entries| recovery_actions(entries));
+    let restore = move || {
+        for action in actions {
+            action();
+        }
+        RECOVERING.store(false, Ordering::Release);
+    };
+    if let Err(error) = thread::Builder::new()
+        .name("desktop-recovery".into())
+        .spawn(restore.clone())
+    {
+        tracing::warn!(%error, "could not start desktop recovery worker");
+        restore();
+    }
+    true
+}
+
+fn recovery_actions(entries: &[Registration]) -> Vec<Action> {
+    // Restore app windows before removing any matched display they were borrowed from.
+    [true, false]
+        .into_iter()
+        .flat_map(|app_view| {
+            entries
+                .iter()
+                .filter(move |entry| {
+                    entry.app_name.is_some() == app_view && entry.active.load(Ordering::Acquire)
+                })
+                .map(|entry| entry.recover.clone())
+        })
+        .collect()
 }
 
 fn reposition(id: u32) {
@@ -171,7 +263,7 @@ fn reposition(id: u32) {
     let recover = CONTROLS.with_borrow_mut(|controls| {
         let Some(state) = controls
             .as_mut()
-            .filter(|state| state.id == id && state.active.load(Ordering::Acquire))
+            .filter(|state| state.panel_id == id && state.active.load(Ordering::Acquire))
         else {
             return false;
         };
@@ -188,9 +280,15 @@ fn reposition(id: u32) {
             return state.hot_key.is_none() && frame.is_none();
         }
         if let Some(frame) = frame {
-            match Panel::new(main, frame, id, state.hot_key.is_some()) {
+            match Panel::new(
+                main,
+                frame,
+                id,
+                state.hot_key.is_some(),
+                state.app_name.as_deref(),
+            ) {
                 Ok(panel) => state.panel = Some(panel),
-                Err(error) => tracing::warn!(%error, "window match recovery panel unavailable"),
+                Err(error) => tracing::warn!(%error, "desktop recovery panel unavailable"),
             }
         }
         state.hot_key.is_none() && state.panel.is_none()
@@ -250,8 +348,14 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(main: MainThreadMarker, frame: NSRect, id: u32, shortcut: bool) -> Result<Self> {
-        let copy = view::PanelText::system(shortcut);
+    fn new(
+        main: MainThreadMarker,
+        frame: NSRect,
+        id: u32,
+        shortcut: bool,
+        app_name: Option<&str>,
+    ) -> Result<Self> {
+        let copy = view::PanelText::system(shortcut, app_name);
         let window = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(main),
             frame,
@@ -261,7 +365,7 @@ impl Panel {
         );
         // SAFETY: Rust owns the window reference and AppKit must not release it on close.
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str(copy.title));
+        window.setTitle(&NSString::from_str(&copy.title));
         window.setFloatingPanel(true);
         window.setHidesOnDeactivate(false);
         window.setCanHide(false);
@@ -283,7 +387,7 @@ impl Panel {
         let card = Card::new(
             main,
             rect(0.0, 0.0, frame.size.width, frame.size.height),
-            copy,
+            copy.clone(),
         );
         let button = RestoreButton::new(
             main,
@@ -336,13 +440,13 @@ fn finish_exclusion(id: u32, result: Result<()>) {
     let recover = CONTROLS.with_borrow_mut(|controls| {
         let Some(state) = controls
             .as_mut()
-            .filter(|state| state.id == id && state.active.load(Ordering::Acquire))
+            .filter(|state| state.panel_id == id && state.active.load(Ordering::Acquire))
         else {
             return false;
         };
         if let Err(error) = result {
             state.panel.take();
-            tracing::warn!(%error, "could not exclude window match recovery panel from capture");
+            tracing::warn!(%error, "could not exclude desktop recovery panel from capture");
             return state.hot_key.is_none();
         }
         if let Some(panel) = &mut state.panel {
@@ -403,6 +507,37 @@ pub fn run_macos_accessory<T: Send, F: FnOnce() -> T + Send>(serve: F) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_recovery_restores_active_application_before_window_matching() {
+        use std::sync::Mutex;
+
+        for app_opened_first in [false, true] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let entry = |id, app_name: Option<String>, active| {
+                let calls = calls.clone();
+                Registration {
+                    id,
+                    primary: 1,
+                    app_name,
+                    active: Arc::new(AtomicBool::new(active)),
+                    recover: Arc::new(move || calls.lock().unwrap().push(id)),
+                }
+            };
+            let mut entries = [
+                entry(1, None, true),
+                entry(2, Some("Browser".into()), true),
+                entry(3, None, false),
+            ];
+            if app_opened_first {
+                entries.swap(0, 1);
+            }
+            for action in recovery_actions(&entries) {
+                action();
+            }
+            assert_eq!(*calls.lock().unwrap(), [2, 1]);
+        }
+    }
 
     #[test]
     fn positions_the_panel_on_the_saved_screen_in_appkit_coordinates() {

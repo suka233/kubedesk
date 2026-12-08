@@ -96,8 +96,9 @@ pub use secure::{
     SwitchChannel,
 };
 pub use viewer::{
-    AppViewState, CursorSnapshot, DisplayFrameReceiver, FrameReceiver, MatchWindowState,
-    PresentedFrame, SessionStats, VideoCodecSwitchResult, ViewerHandle, ViewerSession,
+    AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState, CursorSnapshot,
+    DisplayFrameReceiver, FrameReceiver, MatchWindowState, PresentedFrame, SessionStats,
+    VideoCodecSwitchResult, ViewerHandle, ViewerSession,
 };
 #[cfg(feature = "workspace")]
 pub use windows_sessions::WindowsWorkspace;

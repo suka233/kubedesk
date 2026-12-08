@@ -29,6 +29,7 @@ use std::{
 };
 
 pub(super) mod annotation_filter;
+pub(super) mod desktop;
 mod match_capture;
 pub(super) mod match_recovery;
 pub(super) mod virtual_display;
@@ -652,13 +653,7 @@ fn select_application<T>(
 }
 
 pub(super) fn visible_windows() -> Result<Vec<WindowTarget>> {
-    let windows = CGWindowListCopyWindowInfo(
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
-        kCGNullWindowID,
-    )
-    .ok_or_else(|| CaptureError::Platform("Core Graphics window server unavailable".into()))?;
-    // SAFETY: The window list contains CF dictionaries keyed by CF strings.
-    let windows = unsafe { windows.cast_unchecked::<CFDictionary<CFString, CFType>>() };
+    let windows = desktop::window_list()?;
     Ok(windows
         .iter()
         .filter_map(|window| {

@@ -233,6 +233,39 @@ pub struct WindowTarget {
     pub owner_pid: u32,
 }
 
+/// The owner of a visible window or the application receiving keyboard input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopApplication {
+    /// Native process identifier.
+    pub pid: u32,
+    /// Display name supplied by the window server or workspace.
+    pub name: String,
+}
+
+/// A visible desktop window and its Quartz geometry.
+#[derive(Clone, Debug)]
+pub struct DesktopWindow {
+    /// Native window identifier.
+    pub id: u64,
+    /// Owning application.
+    pub owner: DesktopApplication,
+    /// Stacking level reported by the window server.
+    pub layer: i32,
+    /// Upper-left corner in logical desktop coordinates.
+    pub origin: LogicalPoint,
+    /// Width and height in logical points.
+    pub size: (f64, f64),
+}
+
+impl DesktopWindow {
+    /// Tests whether the point falls within the window's bounds.
+    pub fn contains(&self, point: LogicalPoint) -> bool {
+        let x = point.x - self.origin.x;
+        let y = point.y - self.origin.y;
+        x >= 0.0 && x < self.size.0 && y >= 0.0 && y < self.size.1
+    }
+}
+
 /// Progress of a synchronous Windows Graphics Capture diagnostic.
 #[cfg(all(feature = "native", target_os = "windows"))]
 #[derive(Clone, Copy, Debug)]
@@ -274,6 +307,12 @@ pub use macos::annotation_filter::{AnnotationWindow, reserve_annotation_window};
 
 #[cfg(all(target_os = "macos", feature = "native"))]
 pub use macos::match_recovery::{MatchRecoveryControls, run_macos_accessory};
+
+#[cfg(all(target_os = "macos", feature = "native"))]
+pub use macos::desktop::{
+    activate_application as macos_activate_application, desktop_windows as macos_desktop_windows,
+    foreground_application as macos_foreground_application, window_display as macos_window_display,
+};
 
 /// Tests availability of the macOS workspace display runtime.
 #[cfg(all(feature = "native", target_os = "macos"))]

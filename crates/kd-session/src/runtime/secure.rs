@@ -213,6 +213,8 @@ pub enum SessionEvent {
     DisplayStreamRecovered {
         display_id: u64,
     },
+    /// A remote application input or system-window notification from the host.
+    AppViewNotice(super::AppViewNotice),
     InputRejected,
     HostInputStatus(kd_proto::v1::HostInputIssue),
     LinkStatus(super::LinkStatus),

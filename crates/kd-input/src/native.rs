@@ -158,6 +158,10 @@ pub trait InputInjector {
     }
     /// Presses or releases a mouse button.
     fn mouse_button(&mut self, button: MouseButton, down: bool) -> Result<()>;
+    /// Ends a drag in its original application without routing a click through the current window.
+    fn cancel_app_view_button(&mut self, _button: MouseButton, _pid: u32) -> Result<()> {
+        Err(InputError::UnsupportedPlatform)
+    }
     /// Scrolls on both axes in the given units; fractional deltas accumulate.
     fn mouse_wheel(&mut self, dx: f64, dy: f64, unit: ScrollUnit) -> Result<()>;
     /// Scrolls in pixels with optional gesture and momentum phases.
@@ -427,6 +431,14 @@ impl InputInjector for NativeInjector {
 
     fn mouse_button(&mut self, button: MouseButton, down: bool) -> Result<()> {
         self.emit(HeldInput::Button(button), down)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn cancel_app_view_button(&mut self, button: MouseButton, pid: u32) -> Result<()> {
+        self.platform
+            .cancel_app_view_button(button, pid, &self.held)?;
+        self.held.remove(HeldInput::Button(button));
+        Ok(())
     }
 
     fn mouse_wheel(&mut self, dx: f64, dy: f64, unit: ScrollUnit) -> Result<()> {

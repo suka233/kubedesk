@@ -206,28 +206,46 @@ impl Platform {
                 event.post(CGEventTapLocation::HID);
             }
             HeldInput::Button(button) => {
-                let (native_button, number) = mouse_button(button);
-                let kind = match (button, down) {
-                    (MouseButton::Left, true) => CGEventType::LeftMouseDown,
-                    (MouseButton::Left, false) => CGEventType::LeftMouseUp,
-                    (MouseButton::Right, true) => CGEventType::RightMouseDown,
-                    (MouseButton::Right, false) => CGEventType::RightMouseUp,
-                    (_, true) => CGEventType::OtherMouseDown,
-                    (_, false) => CGEventType::OtherMouseUp,
-                };
-                let event = CGEvent::new_mouse_event(
-                    self.source.clone(),
-                    kind,
-                    self.position,
-                    native_button,
-                )
-                .map_err(event_error)?;
-                event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, number);
+                let event = self.button_event(button, down)?;
                 event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
                 event.set_flags(flags);
                 event.post(CGEventTapLocation::HID);
             }
         }
+        Ok(())
+    }
+
+    fn button_event(&self, button: MouseButton, down: bool) -> Result<CGEvent> {
+        let (native_button, number) = mouse_button(button);
+        let kind = match (button, down) {
+            (MouseButton::Left, true) => CGEventType::LeftMouseDown,
+            (MouseButton::Left, false) => CGEventType::LeftMouseUp,
+            (MouseButton::Right, true) => CGEventType::RightMouseDown,
+            (MouseButton::Right, false) => CGEventType::RightMouseUp,
+            (_, true) => CGEventType::OtherMouseDown,
+            (_, false) => CGEventType::OtherMouseUp,
+        };
+        let event =
+            CGEvent::new_mouse_event(self.source.clone(), kind, self.position, native_button)
+                .map_err(event_error)?;
+        event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, number);
+        Ok(event)
+    }
+
+    pub(crate) fn cancel_app_view_button(
+        &self,
+        button: MouseButton,
+        pid: u32,
+        held: &HeldInputs,
+    ) -> Result<()> {
+        if !held.iter().any(|item| item == HeldInput::Button(button)) {
+            return Ok(());
+        }
+        ensure_permission()?;
+        let event = self.button_event(button, false)?;
+        event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 0);
+        event.set_flags(modifier_flags(self.caps_lock, held, None));
+        event.post_to_pid(pid as i32);
         Ok(())
     }
 
@@ -314,6 +332,7 @@ impl Platform {
                 0,
             )
             .map_err(event_error)?;
+            event.set_location(self.position);
             if wheel.phase != 0 || wheel.momentum != 0 {
                 event.set_integer_value_field(SCROLL_WHEEL_EVENT_SCROLL_PHASE, wheel.phase);
                 event.set_integer_value_field(SCROLL_WHEEL_EVENT_MOMENTUM_PHASE, wheel.momentum);

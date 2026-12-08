@@ -692,6 +692,19 @@ impl RemoteSession {
         Ok(self.inner.end_app_view().await?)
     }
 
+    /// Reports the focused display, or `None` when the session windows lose focus.
+    pub async fn focus_app_view_display(&self, display_id: Option<u64>) -> Result<()> {
+        Ok(self.inner.focus_app_view_display(display_id).await?)
+    }
+
+    /// Sets this run's remote application shortcut mapping.
+    pub async fn set_app_view_key_mapping(
+        &self,
+        enabled: bool,
+    ) -> Result<crate::AppViewKeyMapping> {
+        Ok(self.inner.set_app_view_key_mapping(enabled).await?)
+    }
+
     /// Replaces the current remote application if this session holds shared control.
     pub async fn take_over_app_view(
         &self,

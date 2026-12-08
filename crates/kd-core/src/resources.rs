@@ -187,6 +187,10 @@ impl InputInjector for RecoveringInput {
     fn mouse_button(&mut self, button: MouseButton, down: bool) -> kd_input::Result<()> {
         self.apply(|input| input.mouse_button(button, down))
     }
+    #[cfg(target_os = "macos")]
+    fn cancel_app_view_button(&mut self, button: MouseButton, pid: u32) -> kd_input::Result<()> {
+        self.apply(|input| input.cancel_app_view_button(button, pid))
+    }
     fn mouse_wheel(&mut self, dx: f64, dy: f64, unit: ScrollUnit) -> kd_input::Result<()> {
         self.apply(|input| input.mouse_wheel(dx, dy, unit))
     }

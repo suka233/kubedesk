@@ -2,14 +2,21 @@ use std::{fs::File, sync::mpsc, thread, time::Instant};
 
 use async_trait::async_trait;
 use kd_a11y::PermissionStatus;
-use kd_capture::{CaptureError, DisplayArrangement, Rect, VirtualDisplay};
+use kd_capture::{
+    CaptureError, DesktopApplication, DesktopWindow, DisplayArrangement, MatchRecoveryControls,
+    Rect, VirtualDisplay,
+};
 use kd_session::runtime::{
     AppViewBackend, AppViewDisplay, AppViewLease, AppViewReservation, AppViewStatus, AppViewTarget,
     MatchWindowSize,
 };
 use tokio::sync::watch;
 
-use super::{journal::AppViewPlacement, *};
+use super::{
+    journal::AppViewPlacement,
+    recovery::{RESTORE_TIMEOUT, Recovery, exit_for_recovery},
+    *,
+};
 use crate::HostSecuritySettings;
 
 mod windows;
@@ -120,7 +127,7 @@ impl AppViewBackend for Backend {
                         }
                     },
                 )?;
-                let (key, path, name, mut process, launch) = {
+                let (key, path, name, map_keys, mut process, launch) = {
                     let mut catalog = catalog.lock().expect("app view catalog");
                     catalog.refresh_apps(&[]);
                     let app = catalog.apps.get(&app_id).ok_or(Code::AppNotFound)?;
@@ -128,6 +135,7 @@ impl AppViewBackend for Backend {
                         app.key(),
                         app.path.clone(),
                         app.name.clone(),
+                        default_key_mapping(app.identifier.as_deref()),
                         app.running.first().copied(),
                         catalog.launch,
                     )
@@ -155,7 +163,14 @@ impl AppViewBackend for Backend {
                     windows: HashMap::new(),
                 };
                 desktop.activate(size, initial, &security)?;
-                Ok(Box::new(Lease::new(desktop)?) as Box<dyn AppViewLease>)
+                let primary = physical_primary(&desktop.registry)
+                    .map(|(id, _)| id)
+                    .or_else(|_| {
+                        DisplayArrangement::capture()
+                            .map(|layout| layout.displays()[0].0)
+                            .map_err(display_error)
+                    })?;
+                Ok(Box::new(Lease::new(desktop, primary, map_keys)?) as Box<dyn AppViewLease>)
             })
         })
         .await
@@ -168,6 +183,55 @@ impl AppViewBackend for Backend {
             display,
         });
     }
+
+    fn desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
+        kd_capture::with_platform_context(kd_capture::macos_desktop_windows)
+    }
+
+    fn foreground(&self) -> Option<DesktopApplication> {
+        kd_capture::with_platform_context(kd_capture::macos_foreground_application)
+    }
+
+    fn activate(&self, pid: u32) -> bool {
+        kd_capture::with_platform_context(|| kd_capture::macos_activate_application(pid))
+    }
+
+    fn activate_target(&self, target: &AppViewTarget) -> bool {
+        kd_capture::with_platform_context(|| {
+            if !kd_capture::macos_activate_application(target.pid) {
+                return false;
+            }
+            if let Ok(process) = native::process(target.pid)
+                && let Ok(windows) = windows::standard(process)
+                && let Some(&window) = windows.first()
+                && let Err(error) = native::activate(window, true)
+            {
+                tracing::debug!(%error, "could not raise the app view window");
+            }
+            true
+        })
+    }
+
+    fn window_display(&self, window: &DesktopWindow) -> Option<String> {
+        kd_capture::with_platform_context(|| kd_capture::macos_window_display(window))
+    }
+}
+
+fn default_key_mapping(identifier: Option<&str>) -> bool {
+    const TERMINALS: &[&str] = &[
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "dev.warp.Warp-Stable",
+        "com.github.wez.wezterm",
+    ];
+    !identifier.is_some_and(|id| {
+        TERMINALS
+            .iter()
+            .any(|terminal| terminal.eq_ignore_ascii_case(id))
+    })
 }
 
 fn wait_for_windows(
@@ -223,14 +287,27 @@ fn running(process: Process) -> bool {
 }
 
 struct Lease {
-    desktop: Arc<Mutex<Option<DesktopApp>>>,
+    desktop: Arc<Recovery<DesktopApp, MatchRecoveryControls, Code>>,
+    target: AppViewTarget,
+    map_keys: bool,
     stop: Option<mpsc::Sender<()>>,
     exited: watch::Receiver<bool>,
 }
 
 impl Lease {
-    fn new(desktop: DesktopApp) -> Outcome<Self> {
-        let desktop = Arc::new(Mutex::new(Some(desktop)));
+    fn new(desktop: DesktopApp, primary: u32, map_keys: bool) -> Outcome<Self> {
+        let target = desktop.target();
+        let app_name = target.app_name.clone();
+        let process = desktop.process;
+        let desktop = Recovery::start(
+            desktop,
+            primary,
+            move |primary, action| MatchRecoveryControls::show_app_view(primary, app_name, action),
+            |mut desktop| kd_capture::with_platform_context(|| desktop.finish()),
+            Code::NotActive,
+            RESTORE_TIMEOUT,
+            Arc::new(exit_for_recovery),
+        );
         let observed = Arc::downgrade(&desktop);
         let (stop, stopped) = mpsc::channel::<()>();
         let (exited, app_exited) = watch::channel(false);
@@ -244,24 +321,27 @@ impl Lease {
                     let Some(desktop) = observed.upgrade() else {
                         break;
                     };
-                    let mut current = desktop.lock().expect("app view desktop");
-                    let Some(desktop) = current.as_mut() else {
-                        break;
-                    };
-                    if !kd_capture::with_platform_context(|| running(desktop.process)) {
+                    if !kd_capture::with_platform_context(|| running(process)) {
                         exited.send_replace(true);
                         break;
                     }
-                    if let Err(status) =
+                    match desktop.with_desktop(|desktop| {
                         kd_capture::with_platform_context(|| desktop.check_windows(false))
-                    {
-                        tracing::debug!(?status, "app view window scan will retry");
+                    }) {
+                        Ok(()) => {}
+                        Err(Code::NotActive) => break,
+                        Err(status) => tracing::debug!(?status, "app view window scan will retry"),
                     }
                 }
             })
-            .map_err(worker_error)?;
+            .map_err(|error| {
+                let _ = desktop.restore();
+                worker_error(error)
+            })?;
         Ok(Self {
             desktop,
+            target,
+            map_keys,
             stop: Some(stop),
             exited: app_exited,
         })
@@ -270,31 +350,40 @@ impl Lease {
 
 impl AppViewLease for Lease {
     fn target(&self) -> AppViewTarget {
-        let desktop = self.desktop.lock().expect("app view desktop");
-        let desktop = desktop.as_ref().expect("active app view");
         AppViewTarget {
-            display: desktop.display.as_ref().expect("active app display").id(),
-            pid: desktop.process.pid,
-            app_name: desktop.name.clone(),
+            display: self.target.display,
+            pid: self.target.pid,
+            app_name: self.target.app_name.clone(),
         }
     }
 
     fn resize(&mut self, size: MatchWindowSize) -> Outcome<()> {
-        let mut state = self.desktop.lock().expect("app view desktop");
-        let desktop = state.as_mut().ok_or(Code::NotActive)?;
-        kd_capture::with_platform_context(|| desktop.resize(size))
+        self.target = self.desktop.with_desktop(|desktop| {
+            kd_capture::with_platform_context(|| desktop.resize(size))?;
+            Ok(desktop.target())
+        })?;
+        Ok(())
     }
 
     fn exited(&self) -> watch::Receiver<bool> {
         self.exited.clone()
     }
 
+    fn restoration(&self) -> Option<watch::Receiver<bool>> {
+        Some(self.desktop.subscribe())
+    }
+
+    fn restoring(&self) -> bool {
+        self.desktop.started()
+    }
+
+    fn key_mapping_default(&self) -> bool {
+        self.map_keys
+    }
+
     fn restore(&mut self) -> Outcome<()> {
         self.stop.take();
-        let desktop = self.desktop.lock().expect("app view desktop").take();
-        desktop.map_or(Ok(()), |mut desktop| {
-            kd_capture::with_platform_context(|| desktop.finish())
-        })
+        self.desktop.restore()
     }
 }
 
@@ -324,6 +413,14 @@ pub(super) struct SavedWindow {
 }
 
 impl DesktopApp {
+    fn target(&self) -> AppViewTarget {
+        AppViewTarget {
+            display: self.display.as_ref().expect("active app display").id(),
+            pid: self.process.pid,
+            app_name: self.name.clone(),
+        }
+    }
+
     fn activate(
         &mut self,
         size: MatchWindowSize,
@@ -355,18 +452,13 @@ impl DesktopApp {
                 Err(error) => return Err(error),
             }
         }
-        let front = windows
-            .iter()
-            .find(|window| self.windows.contains_key(window))
-            .copied()
-            .ok_or(Code::NoWindow)?;
+        if self.windows.is_empty() {
+            return Err(Code::NoWindow);
+        }
         self.display = Some(new_display(size)?);
         let display = self.display.as_ref().expect("app display created");
         for saved in self.windows.values_mut() {
             saved.move_to(&registry, display)?;
-        }
-        if let Err(error) = native::activate(front, true) {
-            return Err(window_error(error));
         }
         let display_id = display.id();
         tracing::info!(
@@ -384,6 +476,7 @@ impl DesktopApp {
             .window_moves
             .lock()
             .expect("window placement changes");
+        DisplayArrangement::position_app_views().map_err(display_error)?;
         self.move_windows(retile)
     }
 
@@ -449,6 +542,7 @@ impl DesktopApp {
         if in_place {
             match display.resize_app_view((size.width, size.height)) {
                 Ok(()) => {
+                    DisplayArrangement::position_app_views().map_err(display_error)?;
                     self.move_windows(true)?;
                     tracing::info!(
                         width = size.width,
@@ -468,6 +562,7 @@ impl DesktopApp {
         let old_id = old.id();
         self.display = self.replacement.take();
         old.release_and_wait(RELEASE_WAIT).map_err(display_error)?;
+        DisplayArrangement::position_app_views().map_err(display_error)?;
         let id = self.display.as_ref().expect("replacement app display").id();
         tracing::info!(
             old_id,
@@ -745,6 +840,10 @@ fn relative(placement: Placement, x: f64, y: f64) -> Placement {
 
 fn restore_geometry(registry: &Registry) -> Outcome<(DisplayArrangement, Rect)> {
     let layout = DisplayArrangement::capture().map_err(display_error)?;
+    Ok((layout, physical_primary(registry)?.1))
+}
+
+fn physical_primary(registry: &Registry) -> Outcome<(u32, Rect)> {
     let physical = kd_capture::macos_physical_bounds().map_err(display_error)?;
     let matched = registry
         .match_screen
@@ -752,24 +851,26 @@ fn restore_geometry(registry: &Registry) -> Outcome<(DisplayArrangement, Rect)> 
         .expect("match screen")
         .upgrade()
         .filter(|screen| screen.display() != 0);
-    let primary = matched
+    matched
         .and_then(|screen| {
             physical
                 .iter()
                 .find(|(id, _)| *id == screen.original_primary)
         })
         .or_else(|| physical.first())
-        .ok_or(Code::MoveFailed)?;
-    Ok((layout, primary.1))
+        .copied()
+        .ok_or(Code::MoveFailed)
 }
 
 fn new_display(size: MatchWindowSize) -> Outcome<VirtualDisplay> {
-    VirtualDisplay::new_app_view(
+    let display = VirtualDisplay::new_app_view(
         (size.width, size.height),
         (size.max_width, size.max_height),
         size.hi_dpi,
     )
-    .map_err(display_error)
+    .map_err(display_error)?;
+    DisplayArrangement::position_app_views().map_err(display_error)?;
+    Ok(display)
 }
 
 fn window_error(error: kd_a11y::Error) -> Code {
@@ -803,6 +904,24 @@ fn journal_error(error: journal::Error) -> Code {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_bundle_identifiers_disable_shortcut_mapping_by_default() {
+        for identifier in [
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "com.mitchellh.ghostty",
+            "net.kovidgoyal.kitty",
+            "org.alacritty",
+            "dev.warp.Warp-Stable",
+            "com.github.wez.wezterm",
+            "dev.warp.warp-stable",
+        ] {
+            assert!(!default_key_mapping(Some(identifier)), "{identifier}");
+        }
+        assert!(default_key_mapping(Some("com.example.browser")));
+        assert!(default_key_mapping(None));
+    }
     use kd_a11y::WindowId;
 
     const SCREEN: Rect = Rect {

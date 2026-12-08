@@ -25,7 +25,7 @@ use crate::{
 
 mod app_view;
 pub(super) use app_view::AppViewControl;
-pub use app_view::AppViewState;
+pub use app_view::{AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState};
 mod keyboard;
 mod video;
 
@@ -1168,7 +1168,9 @@ impl ViewerSession {
         let mut selection_after_match = VecDeque::new();
         let mut match_nonce = 0_u64;
         let app_view = self.app_view_control.supported;
-        let mut app_requests = HashMap::<u64, oneshot::Sender<Result<wire::AppViewResult>>>::new();
+        let mut app_requests = HashMap::new();
+        let mut app_input_controls = false;
+        let mut app_focus = None;
         let mut app_nonce = 0_u64;
         let mut display_codecs = HashMap::new();
         let mut windows_request: Option<(u64, oneshot::Sender<Selection>)> = None;
@@ -1341,9 +1343,37 @@ impl ViewerSession {
                                 let _ = reply.send(response);
                             }
                         }
-                        Some(Payload::AppViewResult(result)) if app_view => {
-                            self.update_app_view(&result, &sender).await?;
-                            if let Some(reply) = app_requests.remove(&result.request_id) {
+                        Some(Payload::AppViewResult(mut result)) if app_view => {
+                            if !app_input_controls && result.input_controls {
+                                app_input_controls = true;
+                                if let Some(display_id) = app_focus {
+                                    // A controller can report focus before the first host inventory arrives.
+                                    app_nonce += 1;
+                                    let action = wire::AppViewAction::FocusDisplay;
+                                    let stream = input.as_ref().map_or(&sender, |(stream, _)| stream);
+                                    stream.send(message(Payload::AppViewRequest(wire::AppViewRequest {
+                                        request_id: app_nonce, action: action as i32, display_id,
+                                        input_controls: true,
+                                        ..Default::default()
+                                    }))).await?;
+                                    app_requests.insert(app_nonce, (action, oneshot::channel().0));
+                                }
+                            }
+                            if let Some(notice) = result.notice.take() {
+                                if let Ok(notice) = AppViewNotice::try_from(*notice) {
+                                    let _ = self.session.events.send(SessionEvent::AppViewNotice(notice));
+                                }
+                                continue;
+                            }
+                            let pending = app_requests.remove(&result.request_id);
+                            if !matches!(pending, Some((wire::AppViewAction::FocusDisplay, _))) {
+                                let previous = self.app_view.borrow().display.as_ref().map(|display| display.id);
+                                self.update_app_view(&result, &sender).await?;
+                                if previous.is_some() && app_focus == Some(previous) {
+                                    app_focus = Some(self.app_view.borrow().display.as_ref().map(|display| display.id));
+                                }
+                            }
+                            if let Some((_, reply)) = pending {
                                 let response = match result.status() {
                                     wire::AppViewStatus::Success => Ok(result),
                                     status => Err(Error::AppView(status)),
@@ -1527,7 +1557,12 @@ impl ViewerSession {
                         Some(Command::Input(event, epoch, done)) => {
                             let stale_pointer = self.windows_sessions.is_some() && matches!(&event, Payload::MouseMove(movement)
                                 if movement.display_id < 1 << 40 && !self.displays.borrow().as_ref().is_some_and(|list| list.displays.iter().any(|display| display.id == movement.display_id)));
-                            let settings = *self.keyboard_settings.borrow();
+                            let mut settings = *self.keyboard_settings.borrow();
+                            if app_input_controls && app_focus.flatten().is_some_and(|id| {
+                                self.displays.borrow().as_ref().is_some_and(|list| list.displays.iter().any(|d| d.id == id && d.kind() == wire::DisplayKind::AppView))
+                            }) {
+                                settings.mac_shortcut_mapping = false;
+                            }
                             let result = if settings.view_only || !self.grants.borrow().contains(&Permission::Input) { Err(Error::PermissionDenied) }
                                 else if !desktop_active || epoch != window_epoch || stale_pointer { Err(Error::Unavailable) }
                                 else if let Some((sender, _receiver)) = &input {
@@ -1643,14 +1678,31 @@ impl ViewerSession {
                             match_requests.insert(match_nonce, reply);
                         }
                         Some(Command::AppView(mut request, reply)) => {
+                            let action = request.action();
+                            let app_input = core::is_app_view_input(&request);
+                            if !app_input_controls && app_input {
+                                let _ = reply.send(if action == wire::AppViewAction::FocusDisplay {
+                                    app_focus = Some(request.display_id);
+                                    Ok(wire::AppViewResult::default())
+                                } else {
+                                    Err(Error::AppView(wire::AppViewStatus::Unsupported))
+                                });
+                                continue;
+                            }
                             if app_requests.len() >= 4 {
                                 let _ = reply.send(Err(Error::QueueFull));
                                 continue;
                             }
                             app_nonce += 1;
                             request.request_id = app_nonce;
-                            sender.send(message(Payload::AppViewRequest(request))).await?;
-                            app_requests.insert(app_nonce, reply);
+                            request.input_controls = true;
+                            if action == wire::AppViewAction::FocusDisplay && app_focus != Some(request.display_id) {
+                                self.keyboard.release_all();
+                                app_focus = Some(request.display_id);
+                            }
+                            let stream = if app_input { input.as_ref().map_or(&sender, |(stream, _)| stream) } else { &sender };
+                            stream.send(message(Payload::AppViewRequest(request))).await?;
+                            app_requests.insert(app_nonce, (action, reply));
                         }
                         Some(Command::Quality(request)) => {
                             if self.grants.borrow().contains(&Permission::View) { sender.send(message(Payload::QualityRequest(request))).await?; }

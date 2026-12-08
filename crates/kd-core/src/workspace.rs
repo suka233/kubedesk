@@ -25,6 +25,8 @@ pub(crate) mod app_view;
 pub mod journal;
 #[cfg(all(target_os = "macos", feature = "input"))]
 pub(crate) mod match_window;
+#[cfg(all(target_os = "macos", feature = "input"))]
+mod recovery;
 use journal::{Record, Store};
 
 /// A workspace backend and capture sources tied to one login.

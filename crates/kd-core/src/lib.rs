@@ -87,11 +87,12 @@ pub use kd_session::runtime::VideoCodecSwitchResult;
 pub use kd_session::runtime::{
     AnnotationHost, AnnotationPoint, AnnotationReader, AnnotationSender, AnnotationStatus,
     AnnotationStroke, AnnotationStyle, AnnotationSubscription, AnnotationTool, AnnotationUpdate,
-    AppViewDisplay, AppViewEndReason, AppViewState, AppViewStatus, CursorSnapshot, Direction,
-    DisplayFrameReceiver, DisplayStreamFailure, DisplayStreamStatus, FeatureEvent, FeatureHandle,
-    FileTransfer, MatchWindowSize, MatchWindowState, MatchedDisplay, PortForward,
-    RemoteVirtualDisplay, SessionEvent, TaskId, Terminal, TerminalEvent, TransferEvent,
-    TransferJob, TransferProgress, TransferState, VirtualDisplayStatus,
+    AppViewDisplay, AppViewEndReason, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind,
+    AppViewState, AppViewStatus, CursorSnapshot, Direction, DisplayFrameReceiver,
+    DisplayStreamFailure, DisplayStreamStatus, FeatureEvent, FeatureHandle, FileTransfer,
+    MatchWindowSize, MatchWindowState, MatchedDisplay, PortForward, RemoteVirtualDisplay,
+    SessionEvent, TaskId, Terminal, TerminalEvent, TransferEvent, TransferJob, TransferProgress,
+    TransferState, VirtualDisplayStatus,
 };
 pub use kd_session::runtime::{
     CollaborationChanges, ControlMode, GroupChat, GroupChatJoined, GroupChatMessage,

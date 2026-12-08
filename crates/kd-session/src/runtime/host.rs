@@ -9,7 +9,7 @@ use std::{
 use futures::FutureExt;
 use kd_capture::{CaptureOptions, Capturer, CursorSource};
 use kd_codec::EncoderConfig;
-use kd_input::{DisplayGeometry, HidUsage, InputInjector};
+use kd_input::{DisplayGeometry, InputInjector, MouseButton};
 use kd_proto::v1::{
     self as wire, CloseReason, KeyMode, KeyState, Permission, session_message::Payload,
 };
@@ -44,7 +44,10 @@ mod virtual_display;
 mod windows_sessions;
 
 pub(super) use app_view::AppViewSlot;
-use app_view::{AppViewAvailability, AppViewEnd, AppViewOperation, AppViewStream, OwnedAppView};
+use app_view::{
+    AppViewAvailability, AppViewEnd, AppViewInput, AppViewOperation, AppViewStream, Key,
+    OwnedAppView,
+};
 pub use app_view::{
     AppViewBackend, AppViewDisplay, AppViewLease, AppViewReservation, AppViewTarget,
 };
@@ -593,6 +596,7 @@ pub struct HostSession {
     app_view_backend: Option<Rc<dyn AppViewBackend>>,
     app_view: Option<OwnedAppView>,
     app_view_operation: Option<AppViewOperation>,
+    app_view_input: Rc<RefCell<AppViewInput>>,
     reported_app_view_status: Cell<AppViewAvailability>,
     #[cfg(feature = "recording")]
     recording: super::recording::RecordingControl,
@@ -665,6 +669,7 @@ impl HostSession {
                 app_view_backend: None,
                 app_view: None,
                 app_view_operation: None,
+                app_view_input: Rc::default(),
                 reported_app_view_status: Cell::default(),
                 #[cfg(feature = "recording")]
                 recording,
@@ -726,6 +731,7 @@ impl HostSession {
         activity: Option<watch::Receiver<Option<tokio::time::Instant>>>,
     ) {
         let input = Rc::downgrade(&self.resources.input);
+        let app_view_input = Rc::downgrade(&self.app_view_input);
         self.collaboration
             .as_mut()
             .expect("collaboration initialized")
@@ -734,8 +740,12 @@ impl HostSession {
                 self.displays.clone(),
                 grants,
                 Rc::new(move || {
-                    if let Some(input) = input.upgrade() {
-                        input.borrow_mut().release_all()?;
+                    if let (Some(input), Some(app_view_input)) =
+                        (input.upgrade(), app_view_input.upgrade())
+                    {
+                        app_view_input
+                            .borrow_mut()
+                            .release(&mut **input.borrow_mut())?;
                     }
                     Ok(())
                 }),
@@ -747,6 +757,12 @@ impl HostSession {
         self.collaboration
             .as_ref()
             .expect("collaboration initialized")
+    }
+
+    fn release_input(&self) -> kd_input::Result<()> {
+        self.app_view_input
+            .borrow_mut()
+            .release(&mut **self.resources.input.borrow_mut())
     }
 
     fn refresh_collaboration_displays(&self) {
@@ -844,7 +860,7 @@ impl HostSession {
         if let Some(features) = &self.features {
             features.annotation_ended();
         }
-        let released = self.resources.input.borrow_mut().release_all();
+        let released = self.release_input();
         self.collaboration
             .as_mut()
             .expect("collaboration initialized")
@@ -1277,6 +1293,15 @@ impl HostSession {
         let mut app_view_slot = member.app_view_slot().reservation.subscribe();
         if app_view_negotiated {
             self.refresh_display_inventory()?;
+            if self.app_view_backend.is_some() {
+                sender
+                    .send(message(Payload::AppViewResult(wire::AppViewResult {
+                        status: wire::AppViewStatus::Success as i32,
+                        input_controls: true,
+                        ..Default::default()
+                    })))
+                    .await?;
+            }
         }
         if has_display_access(&grants) && !agent_session && self.windows_ready() {
             sender
@@ -1437,7 +1462,7 @@ impl HostSession {
                 .as_ref()
                 .is_some_and(|features| features.input_suspended());
             if suspended && !consent_pending {
-                let released = self.resources.input.borrow_mut().release_all();
+                let released = self.release_input();
                 if let Err(error) = released {
                     if portable {
                         tracing::info!(%error, "could not release input before local consent");
@@ -1490,6 +1515,10 @@ impl HostSession {
                 .as_ref()
                 .and_then(OwnedMatchWindow::restoration);
             let app_exited = self.app_view.as_ref().map(|active| active.lease.exited());
+            let app_restored = self
+                .app_view
+                .as_ref()
+                .and_then(|active| active.lease.restoration());
             tokio::select! {
                 current = input_method.changed() => {
                     sender.send(message(Payload::InputSourceStatus(wire::InputSourceStatus { current }))).await?;
@@ -1542,13 +1571,21 @@ impl HostSession {
                     self.finish_app_view(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
                 }
                 _ = async move {
-                    if let Some(mut exited) = app_exited {
-                        let _ = exited.wait_for(|&done| done).await;
+                    if let Some(mut exited) = app_exited && exited.wait_for(|&done| done).await.is_ok() {
+                        return;
+                    }
+                    std::future::pending().await
+                }, if !app_view_pending => {
+                    self.end_app_view(AppViewEnd::new(wire::AppViewEndReason::AppExited), match_video!());
+                }
+                _ = async move {
+                    if let Some(mut restored) = app_restored {
+                        let _ = restored.wait_for(|&done| done).await;
                     } else {
                         std::future::pending().await
                     }
-                }, if !app_view_pending => {
-                    self.end_app_view(AppViewEnd::new(wire::AppViewEndReason::AppExited), match_video!());
+                }, if !display_operating => {
+                    self.end_app_view(AppViewEnd::new(wire::AppViewEndReason::HostEnded), match_video!());
                 }
                 _ = app_view_slot.changed(), if app_view_negotiated => {
                     if desktop_ready && !desktop_paused && !agent_session && has_display_access(&grants)
@@ -1681,7 +1718,12 @@ impl HostSession {
                             match_requests.push_back(request);
                         }
                         Some(Payload::AppViewRequest(request)) if app_view_negotiated => {
+                            if crate::core::is_app_view_input(&request) {
+                                self.app_view_input_request(request, &grants).await?;
+                                continue;
+                            }
                             if request.request_id == 0 { return Err(Error::Protocol("invalid app view request ID")); }
+                            self.app_view_input.borrow_mut().enable_notices(request.input_controls);
                             if app_view_requests.len() >= 16 { return Err(Error::Protocol("too many pending app view requests")); }
                             app_view_requests.push_back(request);
                         }
@@ -1803,6 +1845,9 @@ impl HostSession {
                         Ok(wire::SessionMessage { payload: Some(Payload::SwitchInputSource(_)) }) => {
                             if input_granted && !suspended && self.collaboration().peer().can_inject() { input_method.switch().await; }
                         }
+                        Ok(wire::SessionMessage { payload: Some(Payload::AppViewRequest(request)) }) if app_view_negotiated => {
+                            self.app_view_input_request(request, &grants).await?;
+                        }
                         Ok(_) if matching || !desktop_ready || self.windows_input_epoch().is_some_and(|epoch| epoch != input_epoch) => {}
                         Ok(_) if self.features.as_ref().is_some_and(|features| features.input_suspended()) => {}
                         Ok(input) if input_granted => {
@@ -1811,6 +1856,7 @@ impl HostSession {
                                 continue;
                             }
                             let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut(), grants.contains(&Permission::View)) else { continue; };
+                            self.send_app_view_notices().await?;
                             input_monitor.injected(result.is_ok());
                             match result {
                                 Err(error @ Error::Protocol(_)) => return Err(error),
@@ -1884,7 +1930,7 @@ impl HostSession {
                                 *self.resources.input.borrow_mut() = (self.resources.rebuild_input)(self.displays.input_geometries())?;
                             }
                             if desktop_ready && grants.contains(&Permission::Input) && !updated.contains(&Permission::Input) {
-                                self.resources.input.borrow_mut().release_all()?;
+                                self.release_input()?;
                                 if let Some(feedback) = &mut cursor_feedback { feedback.refresh(); }
                             }
                             if grants.contains(&Permission::View) != updated.contains(&Permission::View)
@@ -2027,8 +2073,13 @@ impl HostSession {
                             continue;
                         }
                         Err(error) if is_owned_app && !rate_error => {
-                            tracing::warn!(%error, display_id, "could not encode app view");
-                            self.end_app_view(AppViewEnd::failed(wire::AppViewStatus::CaptureFailed), match_video!());
+                            let end = if self.app_view.as_ref().is_some_and(|active| active.lease.restoring()) {
+                                AppViewEnd::new(wire::AppViewEndReason::HostEnded)
+                            } else {
+                                tracing::warn!(%error, display_id, "could not encode app view");
+                                AppViewEnd::failed(wire::AppViewStatus::CaptureFailed)
+                            };
+                            self.end_app_view(end, match_video!());
                             continue;
                         }
                         Err(error) if index.is_some() => {
@@ -2085,6 +2136,9 @@ impl HostSession {
                     }
                 }
                 _ = tick.tick() => {
+                    if app_view_negotiated {
+                        self.poll_app_view_notices(&grants).await?;
+                    }
                     let now = Instant::now();
                     tick_gap_max = tick_gap_max.max(now.duration_since(last_tick));
                     last_tick = now;
@@ -2432,18 +2486,26 @@ impl HostSession {
         &self,
         injector: &mut dyn InputInjector,
         input: wire::SessionMessage,
-        cursor: Option<&mut CursorFeedback>,
+        mut cursor: Option<&mut CursorFeedback>,
         can_view: bool,
     ) -> Result<()> {
         if let Some(Payload::MouseMove(mouse)) = &input.payload
-            && self.displays.is_app_view(mouse.display_id)
+            && self.app_view_motion(mouse, injector, cursor.as_deref_mut(), can_view)?
         {
-            if can_view && let Some((point, local)) = self.app_view_pointer(mouse) {
-                injector.mouse_move_workspace(point.x, point.y)?;
-                if let Some(cursor) = cursor {
-                    cursor.injected(mouse.display_id, local, tokio::time::Instant::now());
-                }
+            return Ok(());
+        }
+        if let Some(Payload::InputRelease(release)) = &input.payload {
+            self.app_view_input.borrow_mut().release(injector)?;
+            if release.refresh_cursor
+                && let Some(cursor) = cursor
+            {
+                cursor.refresh();
             }
+            return Ok(());
+        }
+        if let Some(payload) = &input.payload
+            && self.filter_app_view_input(payload, injector, can_view)?
+        {
             return Ok(());
         }
         inject(injector, &self.displays, input, cursor)
@@ -2460,7 +2522,7 @@ impl Drop for HostSession {
     fn drop(&mut self) {
         #[cfg(feature = "workspace")]
         drop(self.workspace.take());
-        if let Err(error) = self.resources.input.borrow_mut().release_all() {
+        if let Err(error) = self.release_input() {
             tracing::warn!(%error, "input cleanup failed");
         }
         if let Err(error) = self.resources.capturer.stop() {
@@ -2503,6 +2565,19 @@ fn down(state: i32) -> Result<bool> {
     }
 }
 
+fn mouse_button(kind: wire::MouseButtonKind) -> Result<MouseButton> {
+    Ok(match kind {
+        wire::MouseButtonKind::Left => MouseButton::Left,
+        wire::MouseButtonKind::Right => MouseButton::Right,
+        wire::MouseButtonKind::Middle => MouseButton::Middle,
+        wire::MouseButtonKind::Back => MouseButton::Back,
+        wire::MouseButtonKind::Forward => MouseButton::Forward,
+        wire::MouseButtonKind::Unspecified => {
+            return Err(Error::Protocol("invalid pointer button"));
+        }
+    })
+}
+
 fn inject(
     injector: &mut dyn InputInjector,
     displays: &DisplayMap,
@@ -2510,14 +2585,6 @@ fn inject(
     cursor: Option<&mut CursorFeedback>,
 ) -> Result<()> {
     match message.payload {
-        Some(Payload::InputRelease(release)) => {
-            injector.release_all()?;
-            if release.refresh_cursor
-                && let Some(cursor) = cursor
-            {
-                cursor.refresh();
-            }
-        }
         None => {}
         Some(Payload::MouseMove(event)) => {
             // The display can change under a moving pointer; such moves are stale, not hostile.
@@ -2540,15 +2607,7 @@ fn inject(
             }
         }
         Some(Payload::MouseButton(event)) => {
-            let button = match wire::MouseButtonKind::try_from(event.button) {
-                Ok(wire::MouseButtonKind::Left) => kd_input::MouseButton::Left,
-                Ok(wire::MouseButtonKind::Right) => kd_input::MouseButton::Right,
-                Ok(wire::MouseButtonKind::Middle) => kd_input::MouseButton::Middle,
-                Ok(wire::MouseButtonKind::Back) => kd_input::MouseButton::Back,
-                Ok(wire::MouseButtonKind::Forward) => kd_input::MouseButton::Forward,
-                _ => return Err(Error::Protocol("invalid pointer button")),
-            };
-            injector.mouse_button(button, down(event.state)?)?;
+            injector.mouse_button(mouse_button(event.button())?, down(event.state)?)?;
         }
         Some(Payload::MouseWheel(event)) => {
             if !event.delta_x.is_finite()
@@ -2583,38 +2642,8 @@ fn inject(
             }
         }
         Some(Payload::KeyEvent(event)) => {
-            if event.modifiers > 255 {
-                return Err(Error::Protocol("invalid modifier mask"));
-            }
-            match KeyMode::try_from(event.mode) {
-                Ok(KeyMode::Mapped) => {
-                    let hid = if event.usage_code <= u16::MAX as u32 {
-                        HidUsage::keyboard(event.usage_code as u16)
-                    } else {
-                        HidUsage(event.usage_code)
-                    };
-                    if kd_input::mapping::mapping_from_hid(hid).is_none() {
-                        // Keyboards have keys this platform cannot represent (for example Fn).
-                        tracing::debug!(usage = event.usage_code, "unmapped key dropped");
-                        return Ok(());
-                    }
-                    injector.key(hid, down(event.state)?)?;
-                }
-                Ok(KeyMode::Translated) => {
-                    let text = event
-                        .character
-                        .as_deref()
-                        .ok_or(Error::Protocol("translated key has no character"))?;
-                    let mut chars = text.chars();
-                    let ch = chars
-                        .next()
-                        .ok_or(Error::Protocol("empty translated key"))?;
-                    if chars.next().is_some() {
-                        return Err(Error::Protocol("translated key is not one scalar"));
-                    }
-                    injector.key_char(ch, down(event.state)?)?;
-                }
-                _ => return Err(Error::Protocol("invalid key mode")),
+            if let Some((key, down)) = Key::parse(&event)? {
+                key.inject(injector, down)?;
             }
         }
         Some(Payload::TextInput(event)) => {

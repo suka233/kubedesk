@@ -233,6 +233,7 @@ pub enum Action {
     Move(u64, f64, f64),
     MoveGlobal(f64, f64),
     Button(MouseButton, bool),
+    CancelButton(MouseButton, u32),
     Wheel(f64, f64, ScrollUnit),
     Scroll(f64, f64, Option<ScrollPhase>, Option<MomentumPhase>),
     Key(HidUsage, bool),
@@ -255,6 +256,13 @@ impl InputInjector for FakeInput {
     }
     fn mouse_button(&mut self, button: MouseButton, down: bool) -> kd_input::Result<()> {
         self.0.lock().unwrap().push(Action::Button(button, down));
+        Ok(())
+    }
+    fn cancel_app_view_button(&mut self, button: MouseButton, pid: u32) -> kd_input::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(Action::CancelButton(button, pid));
         Ok(())
     }
     fn mouse_wheel(&mut self, dx: f64, dy: f64, unit: ScrollUnit) -> kd_input::Result<()> {

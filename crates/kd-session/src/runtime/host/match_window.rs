@@ -490,7 +490,7 @@ impl HostSession {
         job: impl Future<Output = Result<MatchWindowEffect>> + 'static,
     ) {
         // Pointer coordinates can change before the new layout is published.
-        if let Err(error) = self.resources.input.borrow_mut().release_all() {
+        if let Err(error) = self.release_input() {
             tracing::warn!(%error, "could not release input for window matching");
         }
         self.match_window_operation = Some(MatchWindowOperation {
@@ -678,6 +678,9 @@ impl HostSession {
         let source = self.displays.id(&state.owner.source);
         let id = display.display_id;
         if old_id != id {
+            if old_id != 0 {
+                self.app_view_input.borrow_mut().remap_display(old_id, id);
+            }
             video.outputs.remove(&old_id);
             self.display_codecs.remove(&old_id);
         }

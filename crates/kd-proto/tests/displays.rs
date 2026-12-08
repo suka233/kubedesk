@@ -229,6 +229,8 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
         Action::Resize,
         Action::End,
         Action::TakeOver,
+        Action::FocusDisplay,
+        Action::SetKeyMapping,
     ] {
         let request = wire::AppViewRequest {
             request_id: 19,
@@ -240,6 +242,9 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
             },
             size: matches!(action, Action::Start | Action::Resize | Action::TakeOver)
                 .then_some(size),
+            display_id: (action == Action::FocusDisplay).then_some(4),
+            key_mapping_enabled: (action == Action::SetKeyMapping).then_some(false),
+            input_controls: true,
         };
         app_view_round_trip(861, Payload::AppViewRequest(request));
     }
@@ -270,6 +275,23 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
             subscription: Some(wire::SubscribeDisplays {
                 display_ids: vec![1, 4],
             }),
+            input_controls: true,
+            key_mapping: Some(wire::AppViewKeyMapping {
+                applies: true,
+                enabled: true,
+                default: true,
+            }),
+            ..Default::default()
+        },
+        wire::AppViewResult {
+            status: Status::Success as i32,
+            notice: Some(Box::new(wire::AppViewNotice {
+                kind: wire::AppViewNoticeKind::SystemWindow as i32,
+                app_name: "Browser".into(),
+                owner: "SecurityAgent".into(),
+                seq: 12,
+                display_id: Some(1),
+            })),
             ..Default::default()
         },
         wire::AppViewResult {

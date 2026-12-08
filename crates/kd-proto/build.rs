@@ -10,6 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let descriptors = protox::compile(sources, ["proto"])?;
     prost_build::Config::new()
         .boxed(".kubedesk.v1.IncomingConnection.agent_authorization")
+        .boxed(".kubedesk.v1.AppViewResult.notice")
         .compile_fds(descriptors)?;
     Ok(())
 }

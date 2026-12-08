@@ -9,7 +9,7 @@ pub use auth::{
 };
 pub use channel::{Channels, MessageDecoder, MessageEncoder, decode_datagram, encode_datagram};
 #[cfg(feature = "runtime")]
-pub(crate) use channel::{validate_channel, windows_session_bound_channel};
+pub(crate) use channel::{is_app_view_input, validate_channel, windows_session_bound_channel};
 pub use hello::{negotiate_hello, permissions, validate_hello};
 pub use kd_crypto::{ChannelType as ChannelKind, StreamPreamble};
 

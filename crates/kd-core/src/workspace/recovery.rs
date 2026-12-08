@@ -10,17 +10,16 @@ use std::{
 
 use tokio::sync::watch;
 
-use super::{MatchStatus, Outcome};
-
 type Action = Arc<dyn Fn() + Send + Sync>;
 
 /// Serializes desktop changes across the native controls and the session.
-pub(super) struct Recovery<D, C> {
+pub(super) struct Recovery<D, C, S> {
     active: Mutex<Active<D, C>>,
     started: AtomicBool,
-    result: OnceLock<Outcome<()>>,
+    result: OnceLock<Result<(), S>>,
     completed: watch::Sender<bool>,
-    restore: fn(D) -> Outcome<()>,
+    restore: fn(D) -> Result<(), S>,
+    inactive: S,
     timeout: Duration,
     exit: Action,
 }
@@ -30,12 +29,13 @@ struct Active<D, C> {
     controls: Option<C>,
 }
 
-impl<D: Send + 'static, C: Send + 'static> Recovery<D, C> {
+impl<D: Send + 'static, C: Send + 'static, S: Copy + Send + Sync + 'static> Recovery<D, C, S> {
     pub(super) fn start(
         desktop: D,
         primary: u32,
         present: impl FnOnce(u32, Action) -> C,
-        restore: fn(D) -> Outcome<()>,
+        restore: fn(D) -> Result<(), S>,
+        inactive: S,
         timeout: Duration,
         exit: Action,
     ) -> Arc<Self> {
@@ -48,6 +48,7 @@ impl<D: Send + 'static, C: Send + 'static> Recovery<D, C> {
             result: OnceLock::new(),
             completed: watch::channel(false).0,
             restore,
+            inactive,
             timeout,
             exit,
         });
@@ -73,13 +74,16 @@ impl<D: Send + 'static, C: Send + 'static> Recovery<D, C> {
         recovery
     }
 
-    pub(super) fn with_desktop<T>(&self, work: impl FnOnce(&mut D) -> Outcome<T>) -> Outcome<T> {
+    pub(super) fn with_desktop<T>(
+        &self,
+        work: impl FnOnce(&mut D) -> Result<T, S>,
+    ) -> Result<T, S> {
         if self.started.load(Ordering::Acquire) {
-            return Err(MatchStatus::NotFound);
+            return Err(self.inactive);
         }
         let mut active = self.active.lock().expect("desktop recovery");
         if self.started.load(Ordering::Acquire) {
-            return Err(MatchStatus::NotFound);
+            return Err(self.inactive);
         }
         work(active.desktop.as_mut().expect("active desktop"))
     }
@@ -88,7 +92,11 @@ impl<D: Send + 'static, C: Send + 'static> Recovery<D, C> {
         self.completed.subscribe()
     }
 
-    pub(super) fn restore(&self) -> Outcome<()> {
+    pub(super) fn started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
+    pub(super) fn restore(&self) -> Result<(), S> {
         if self.started.swap(true, Ordering::AcqRel) {
             *self.result.wait()
         } else {
@@ -96,7 +104,7 @@ impl<D: Send + 'static, C: Send + 'static> Recovery<D, C> {
         }
     }
 
-    fn restore_once(&self) -> Outcome<()> {
+    fn restore_once(&self) -> Result<(), S> {
         let deadline = Instant::now() + self.timeout;
         let (finished, timer) = mpsc::channel();
         let exit = self.exit.clone();
@@ -138,4 +146,16 @@ impl<D: Send + 'static, C: Send + 'static> Recovery<D, C> {
         self.completed.send_replace(true);
         result
     }
+}
+
+/// Bounds the time a desktop worker can leave the local screens unavailable.
+pub(super) const RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) fn exit_for_recovery() {
+    unsafe extern "C" {
+        fn _exit(status: i32) -> !;
+    }
+    // SAFETY: Placements were synced before moving windows. Bypass process cleanup
+    // because an exit handler could wait for the stalled desktop operation.
+    unsafe { _exit(1) }
 }

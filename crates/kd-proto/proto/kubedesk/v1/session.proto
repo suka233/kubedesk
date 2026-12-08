@@ -771,6 +771,8 @@ enum AppViewAction {
   APP_VIEW_ACTION_RESIZE = 3;
   APP_VIEW_ACTION_END = 4;
   APP_VIEW_ACTION_TAKE_OVER = 5;
+  APP_VIEW_ACTION_FOCUS_DISPLAY = 6;
+  APP_VIEW_ACTION_SET_KEY_MAPPING = 7;
 }
 
 enum AppViewStatus {
@@ -813,6 +815,12 @@ message AppViewRequest {
   uint64 app_id = 852;
   // Required for Start, Resize and TakeOver.
   MatchWindowSize size = 853;
+  // A session display ID for FocusDisplay. Absence means no session window has focus.
+  optional uint64 display_id = 854;
+  // Required for SetKeyMapping. False is distinct from an omitted setting.
+  optional bool key_mapping_enabled = 855;
+  // The controller understands standalone input notices.
+  bool input_controls = 856;
 }
 
 message AppViewDisplay {
@@ -821,6 +829,27 @@ message AppViewDisplay {
   uint32 height = 852;
   bool hi_dpi = 853;
   string app_name = 854;
+}
+
+message AppViewKeyMapping {
+  bool applies = 1;
+  bool enabled = 2;
+  bool default = 3;
+}
+
+enum AppViewNoticeKind {
+  APP_VIEW_NOTICE_KIND_UNSPECIFIED = 0;
+  APP_VIEW_NOTICE_KIND_INPUT_BLOCKED = 1;
+  APP_VIEW_NOTICE_KIND_FOREGROUND_CHANGED = 2;
+  APP_VIEW_NOTICE_KIND_SYSTEM_WINDOW = 3;
+}
+
+message AppViewNotice {
+  AppViewNoticeKind kind = 1;
+  string app_name = 2;
+  string owner = 3;
+  uint64 seq = 4;
+  optional uint64 display_id = 5;
 }
 
 message AppViewResult {
@@ -834,6 +863,10 @@ message AppViewResult {
   optional uint64 occupant_participant_id = 855;
   optional uint64 taken_over_by_participant_id = 856;
   AppViewEndReason end_reason = 857;
+  AppViewKeyMapping key_mapping = 858;
+  AppViewNotice notice = 859;
+  // When set, focus and mapping requests can use the ordered Input channel.
+  bool input_controls = 860;
 }
 
 // A coarse quality target subject to bandwidth adaptation.

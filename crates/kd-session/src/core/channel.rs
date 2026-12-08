@@ -238,6 +238,15 @@ pub(crate) fn windows_session_bound_channel(kind: ChannelType) -> bool {
     )
 }
 
+pub(crate) fn is_app_view_input(request: &kd_proto::v1::AppViewRequest) -> bool {
+    use kd_proto::v1::AppViewAction;
+
+    matches!(
+        request.action(),
+        AppViewAction::FocusDisplay | AppViewAction::SetKeyMapping
+    )
+}
+
 pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> Result<()> {
     use ChannelType as C;
     use Payload::*;
@@ -262,6 +271,7 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
     }
     let expected = match &message.payload {
         None => return Ok(()),
+        Some(AppViewRequest(request)) if kind == C::Input && is_app_view_input(request) => C::Input,
         Some(
             Hello(_)
             | AuthChallenge(_)

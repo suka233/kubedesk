@@ -4226,6 +4226,14 @@ async fn session_loop(
                             session.end_app_view().await?;
                             Ok("null".into())
                         }
+                        Request::FocusAppViewDisplay { display_id } => {
+                            session.focus_app_view_display(display_id).await?;
+                            Ok("null".into())
+                        }
+                        Request::SetAppViewKeyMapping { enabled } => {
+                            let mapping = session.set_app_view_key_mapping(enabled).await?;
+                            Ok(display_controls::app_view_key_mapping_result(mapping))
+                        }
                         Request::SetPreferredVideoCodec { codec } => {
                             let codec = display_controls::parse_video_codec(&codec)?;
                             let outcome = session.set_preferred_video_codec(codec).await?;
@@ -4242,6 +4250,9 @@ async fn session_loop(
             event = session_events.recv() => {
                 use kd_sdk::SessionEvent;
                 match event {
+                    Ok(SessionEvent::AppViewNotice(notice)) => {
+                        display_controls::emit_app_view_notice(&id, &app_view.borrow(), session.subscribed_displays(), Some(notice));
+                    }
                     Ok(cursor @ (SessionEvent::CursorShape(_) | SessionEvent::CursorPosition(_) | SessionEvent::CursorHidden)) => {
                         emit_cursor(&id, cursor, session.cursor_follow());
                     }
@@ -4420,6 +4431,7 @@ async fn session_loop(
     if app_view_display.is_some() {
         let mut state = app_view.borrow().clone();
         state.display = None;
+        state.key_mapping = None;
         if state.end_reason == kd_sdk::AppViewEndReason::Unspecified {
             state.end_reason = kd_sdk::AppViewEndReason::Disconnected;
         }
@@ -4773,6 +4785,79 @@ mod tests {
             .code,
             "app_view_screen_recording_denied"
         );
+    }
+
+    #[test]
+    fn app_view_focus_mapping_and_notice_use_the_feature_json_contract() {
+        use display_controls::Request;
+        use kd_sdk::{AppViewKeyMapping, AppViewNotice, AppViewNoticeKind};
+
+        for (json, id) in [
+            (
+                r#"{"kind":"focus_app_view_display","display_id":3}"#,
+                Some(3),
+            ),
+            (
+                r#"{"kind":"focus_app_view_display","display_id":null}"#,
+                None,
+            ),
+        ] {
+            assert!(
+                matches!(display_controls::request(json), Some(Ok(Request::FocusAppViewDisplay { display_id })) if display_id == id)
+            );
+        }
+        assert!(matches!(
+            display_controls::request(r#"{"kind":"set_app_view_key_mapping","enabled":false}"#),
+            Some(Ok(Request::SetAppViewKeyMapping { enabled: false }))
+        ));
+        assert!(
+            display_controls::request(r#"{"kind":"set_app_view_key_mapping"}"#)
+                .unwrap()
+                .is_err()
+        );
+
+        let mapping = AppViewKeyMapping {
+            applies: true,
+            enabled: false,
+            default: true,
+        };
+        let response: serde_json::Value =
+            serde_json::from_str(&display_controls::app_view_key_mapping_result(mapping)).unwrap();
+        assert_eq!(
+            response,
+            serde_json::json!({"enabled": false, "default": true})
+        );
+        let state = kd_sdk::AppViewState {
+            key_mapping: Some(mapping),
+            ..Default::default()
+        };
+        display_controls::emit_app_view_notice(
+            "session-one",
+            &state,
+            vec![1, 3],
+            Some(AppViewNotice {
+                kind: AppViewNoticeKind::SystemWindow,
+                app_name: "Browser".into(),
+                owner: "SecurityAgent".into(),
+                seq: 12,
+                display_id: Some(1),
+            }),
+        );
+        let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
+        assert_eq!(event.kind, "app_view");
+        let json: serde_json::Value = serde_json::from_str(&event.text).unwrap();
+        assert_eq!(
+            json["key_mapping"],
+            serde_json::json!({"applies": true, "enabled": false, "default": true})
+        );
+        assert_eq!(
+            json["notice"],
+            serde_json::json!({"kind":"system_window","app_name":"Browser","owner":"SecurityAgent","seq":12,"display_id":1})
+        );
+        display_controls::emit_app_view("session-one", &state, vec![1, 3]);
+        let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
+        let json: serde_json::Value = serde_json::from_str(&event.text).unwrap();
+        assert!(json["notice"].is_null());
     }
 
     #[test]
