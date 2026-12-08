@@ -2851,6 +2851,27 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostShareFailedBody => '请检查与服务器的连接，然后重试。';
 
   @override
+  String hostAppViewTitle(String app) {
+    return '远程应用使用中：$app';
+  }
+
+  @override
+  String hostAppViewBody(String name, int width, int height) {
+    return '$name 正在单独使用这个应用（$width×$height）。它的窗口已经搬到虚拟屏上，结束后会还原。';
+  }
+
+  @override
+  String hostAppViewSlim(String app, int width, int height, String name) {
+    return '远程应用使用中：$app（$width×$height）· $name';
+  }
+
+  @override
+  String get hostAppViewEnd => '结束';
+
+  @override
+  String get hostAppViewEndFailed => '没能结束远程应用，请再试一次。';
+
+  @override
   String get hostCameraWindowTitle => '摄像头请求';
 
   @override
@@ -3269,7 +3290,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsHostSecRemoteVirtualHint =>
-      '开启后，你允许控制这台电脑的桌面控制端在这里使用虚拟显示器：可以添加一块虚拟显示器并在上面操作，也可以让画面匹配它的窗口——这台电脑会建一块和控制端窗口一样大的虚拟主屏，本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原。\n虚拟屏上的操作，坐在这台电脑前的人看不到。使用期间，控制窗口会一直提示，并且可以随时结束。\n画面匹配窗口还需要「辅助功能」权限，用来搬动窗口。\n它依赖 macOS 的私有接口，系统升级后可能失效。默认关闭。';
+      '开启后，你允许控制这台电脑的桌面控制端在这里使用虚拟显示器：可以添加一块虚拟显示器并在上面操作，也可以让画面匹配它的窗口——这台电脑会建一块和控制端窗口一样大的虚拟主屏，本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原。\n还可以挑这台电脑上的一个应用，在自己的窗口里单独使用（远程应用）：这个应用的窗口会搬到一块单独的虚拟屏上，菜单栏和 Dock 仍留在这台电脑的屏幕上，结束后窗口还原。\n虚拟屏上的操作，坐在这台电脑前的人看不到。使用期间，控制窗口会一直提示，并且可以随时结束。\n画面匹配窗口还需要「辅助功能」权限，用来搬动窗口。远程应用同样需要它，另外还要「屏幕录制」权限。\n它依赖 macOS 的私有接口，系统升级后可能失效。默认关闭。';
 
   @override
   String get settingsHostSecMatchRestoreTitle => '画面匹配期间一键恢复';
@@ -4307,6 +4328,304 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionResizePanel => '调整面板大小';
+
+  @override
+  String get sessionAppViewTitle => '远程应用…';
+
+  @override
+  String get sessionAppViewHint => '把对方电脑上的一个应用单独拿出来，像本地应用一样用';
+
+  @override
+  String get sessionAppViewLoading => '正在打开…';
+
+  @override
+  String sessionAppViewInUse(String app) {
+    return '$app 已在独立窗口中打开';
+  }
+
+  @override
+  String get sessionAppViewGoToWindow => '切到它的窗口';
+
+  @override
+  String get sessionAppViewEndEntry => '结束远程应用';
+
+  @override
+  String sessionAppViewOccupiedBy(String name) {
+    return '$name 正在使用远程应用';
+  }
+
+  @override
+  String get sessionAppViewOccupiedUnknown => '另一个连接正在使用远程应用';
+
+  @override
+  String get sessionAppViewTakeOver => '接管…';
+
+  @override
+  String sessionAppViewTakeOverHint(String name) {
+    return '会结束 $name 正在用的远程应用，换成你选的';
+  }
+
+  @override
+  String get sessionAppViewTakeOverHintUnknown => '会结束另一个连接正在用的远程应用，换成你选的';
+
+  @override
+  String get sessionAppViewNeedMulti => '对方电脑一次只能发送一块屏幕，而远程应用需要单独占一块';
+
+  @override
+  String get sessionAppWhyUnsupported => '对方电脑还不支持（需要 macOS 14 或更高版本，并更新 KubeDesk）';
+
+  @override
+  String get sessionAppWhyDisabled => '对方没有允许使用虚拟显示器（请在对方的「设置 › 被控端安全」里打开「允许控制端使用虚拟显示器」）';
+
+  @override
+  String get sessionAppWhyViewDenied => '这个连接没有查看对方屏幕的权限';
+
+  @override
+  String get sessionAppWhyInputDenied => '这个连接没有操控对方电脑的权限';
+
+  @override
+  String get sessionAppWhyScreenRecording => '对方电脑没有给 KubeDesk「屏幕录制」权限（系统设置 › 隐私与安全性）';
+
+  @override
+  String get sessionAppWhyAccessibility => '对方电脑没有给 KubeDesk「辅助功能」权限，没法移动应用的窗口';
+
+  @override
+  String get sessionAppWhyOccupied => '另一个连接正在使用远程应用';
+
+  @override
+  String get sessionAppWhyControl => '你没有控制权，请先接手控制';
+
+  @override
+  String get sessionAppWhySize => '窗口大小超出范围';
+
+  @override
+  String get sessionAppWhyAppNotFound => '这个应用已经不在对方的应用清单里了';
+
+  @override
+  String get sessionAppWhyLaunch => '对方电脑没能打开这个应用';
+
+  @override
+  String get sessionAppWhyNoWindow => '应用没有及时打开窗口';
+
+  @override
+  String get sessionAppWhyBusy => '这个应用的窗口正被对方电脑上的别的功能占用，或还在还原，请稍后再试';
+
+  @override
+  String get sessionAppWhyCreation => '对方电脑没能创建虚拟屏';
+
+  @override
+  String get sessionAppWhyMove => '对方电脑没能移动应用的窗口';
+
+  @override
+  String get sessionAppWhyCapture => '对方电脑没能采集应用的画面';
+
+  @override
+  String get sessionAppWhyNotActive => '已经没有在用的远程应用了';
+
+  @override
+  String get appPickerTitle => '选择要用的应用';
+
+  @override
+  String appPickerIntro(String device) {
+    return '应用会在独立的窗口里打开，像本地应用一样用，不会带出「$device」的其他桌面内容。';
+  }
+
+  @override
+  String get appPickerSearch => '搜索应用';
+
+  @override
+  String get appPickerRunning => '正在运行';
+
+  @override
+  String get appPickerOthers => '其他应用';
+
+  @override
+  String get appPickerEmptyTitle => '没有可以打开的应用';
+
+  @override
+  String get appPickerEmptyBody => '对方电脑的应用清单里还没有应用。';
+
+  @override
+  String appPickerNoMatch(String query) {
+    return '没有叫「$query」的应用';
+  }
+
+  @override
+  String get appPickerLoading => '正在读取应用清单…';
+
+  @override
+  String appPickerFailed(String reason) {
+    return '没能读取应用清单：$reason';
+  }
+
+  @override
+  String appPickerOpen(String app) {
+    return '打开 $app';
+  }
+
+  @override
+  String appPickerCannotOpen(String app) {
+    return '$app 没在运行，也不能从这里启动';
+  }
+
+  @override
+  String appPickerTakeOverBanner(String name) {
+    return '$name 正在使用远程应用。在这里打开会结束 TA 的远程应用。';
+  }
+
+  @override
+  String get appPickerTakeOverBannerUnknown => '另一个连接正在使用远程应用。在这里打开会结束它的远程应用。';
+
+  @override
+  String get appPickerTakeOverNeedControl => '要接管远程应用，请先接手控制。';
+
+  @override
+  String appViewWindowTitle(String app) {
+    return '$app（远程应用）';
+  }
+
+  @override
+  String appViewOpening(String app, String device) {
+    return '正在「$device」上打开 $app…';
+  }
+
+  @override
+  String appViewOpeningTakeOver(String app) {
+    return '正在接管并打开 $app…';
+  }
+
+  @override
+  String get appViewOpeningHint => '对方电脑正在把应用的窗口搬到单独的屏幕上，可能要几秒。';
+
+  @override
+  String appViewStartFailed(String app) {
+    return '没能打开 $app';
+  }
+
+  @override
+  String appViewStartFailedReason(String reason) {
+    return '$reason';
+  }
+
+  @override
+  String get appViewRetry => '重试';
+
+  @override
+  String get appViewCloseWindow => '关闭窗口';
+
+  @override
+  String get appViewReopen => '重新打开';
+
+  @override
+  String get appViewResizing => '正在调整大小…';
+
+  @override
+  String get appViewToolbarLabel => '远程应用工具栏';
+
+  @override
+  String appViewChipTip(String app, String device) {
+    return '$app，来自「$device」';
+  }
+
+  @override
+  String get appViewFullDesktop => '切到完整桌面';
+
+  @override
+  String get appViewFullDesktopTip => '切到完整桌面：在会话窗口里查看对方电脑的整个桌面，这个窗口保持打开。';
+
+  @override
+  String appViewKeyMappingLabel(String cmd) {
+    return 'Ctrl → $cmd';
+  }
+
+  @override
+  String appViewKeyMappingOnTip(String cmd, String win) {
+    return 'Ctrl/$cmd 映射已开启：把 Ctrl 当作 $cmd 发送，$win 键当作 Ctrl。点一下改为原样发送。';
+  }
+
+  @override
+  String appViewKeyMappingOffTip(String cmd, String win) {
+    return 'Ctrl/$cmd 映射已关闭：按键原样发送。点一下改为把 Ctrl 当作 $cmd 发送，$win 键当作 Ctrl。';
+  }
+
+  @override
+  String appViewKeyMappingFailed(String reason) {
+    return '没能切换按键映射：$reason';
+  }
+
+  @override
+  String get appViewEnd => '结束远程应用';
+
+  @override
+  String get appViewEndTip => '结束远程应用。应用本身继续在对方电脑上运行，它的窗口会回到对方的屏幕上。';
+
+  @override
+  String appViewEndFailed(String reason) {
+    return '没能结束远程应用：$reason';
+  }
+
+  @override
+  String appViewResizeFailed(String reason) {
+    return '远程应用没能跟上窗口大小：$reason';
+  }
+
+  @override
+  String get appViewNoticeInputBlocked => '点到了不属于这个应用的地方，没有发出去';
+
+  @override
+  String appViewNoticeForeground(String name) {
+    return '对方电脑上「$name」跑到了前台，键盘输入暂时发不到这个应用';
+  }
+
+  @override
+  String get appViewNoticeForegroundUnknown => '对方电脑上有别的应用跑到了前台，键盘输入暂时发不到这个应用';
+
+  @override
+  String appViewNoticeSystem(String name) {
+    return '被控端弹出了「$name」对话框，在应用画面里看不到';
+  }
+
+  @override
+  String get appViewNoticeSystemUnknown => '被控端弹出了系统对话框，在应用画面里看不到';
+
+  @override
+  String appViewEndedAppExited(String app) {
+    return '对方电脑上的 $app 已退出';
+  }
+
+  @override
+  String appViewEndedTakenOver(String name) {
+    return '$name 接管了远程应用';
+  }
+
+  @override
+  String get appViewEndedTakenOverUnknown => '另一个连接接管了远程应用';
+
+  @override
+  String get appViewEndedHost => '对方电脑结束了远程应用';
+
+  @override
+  String get appViewEndedFailed => '远程应用出错，已结束';
+
+  @override
+  String appViewEndedBecause(String reason) {
+    return '远程应用已结束：$reason';
+  }
+
+  @override
+  String get appViewEndedBody => '应用的窗口已经回到对方电脑的屏幕上。';
+
+  @override
+  String get appViewEndedDisconnected => '连接已断开，远程应用也随之结束';
+
+  @override
+  String get appPickerClearSearch => '清除';
+
+  @override
+  String get appViewFullDesktopAction => '切到完整桌面';
+
+  @override
+  String get appViewEndedBodyExited => '它在对方电脑上已经关闭，这里没有可显示的内容了。';
 
   @override
   String get sessionAssistNotAllowed => '对方未授权';

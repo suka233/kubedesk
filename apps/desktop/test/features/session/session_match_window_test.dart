@@ -295,7 +295,14 @@ void main() {
       );
       await _openDisplayMenu(tester);
       expect(find.text('画面匹配窗口'), findsOneWidget);
-      expect(find.textContaining('不可用：对方没有允许使用虚拟显示器'), findsOneWidget);
+      // The remote app below it says the same reason in its own row.
+      expect(
+        find.descendant(
+          of: find.byKey(_switch),
+          matching: find.textContaining('不可用：对方没有允许使用虚拟显示器'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('HiDPI：自动'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

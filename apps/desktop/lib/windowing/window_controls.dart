@@ -42,6 +42,22 @@ abstract class WindowControls {
     required FutureOr<void> Function() onClose,
   });
 
+  /// Opens a window that shows one application of the other computer, named
+  /// [title] and drawn with [icon] where there is one; the application's window
+  /// that is open already is brought forward. Closing the window runs [onClose],
+  /// and ends the session if it was the last view of it. Returns false when no
+  /// window could be opened.
+  Future<bool> openAppViewWindow(
+    RemoteSession session, {
+    required String title,
+    Uint8List? icon,
+    required FutureOr<void> Function() onClose,
+  });
+
+  /// Brings the tab that shows [session] itself forward, in the window it is in
+  /// (it is opened again in the main window where it was closed).
+  void showSessionTab(RemoteSession session);
+
   /// Controls that do nothing, for tests and previews.
   static final WindowControls fallback = _FallbackWindowControls();
 }
@@ -73,6 +89,15 @@ class _FallbackWindowControls implements WindowControls {
     required String title,
     required FutureOr<void> Function() onClose,
   }) async => false;
+  @override
+  Future<bool> openAppViewWindow(
+    RemoteSession session, {
+    required String title,
+    Uint8List? icon,
+    required FutureOr<void> Function() onClose,
+  }) async => false;
+  @override
+  void showSessionTab(RemoteSession session) {}
 }
 
 /// Gives descendants of a window shell access to [WindowControls] and, below

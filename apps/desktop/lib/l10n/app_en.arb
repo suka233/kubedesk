@@ -1846,6 +1846,47 @@
   "hostShareSignInAction": "Sign in",
   "hostShareFailedTitle": "Could not create the link",
   "hostShareFailedBody": "Check the connection to your server, then try again.",
+  "hostAppViewTitle": "Remote app in use: {app}",
+  "@hostAppViewTitle": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "hostAppViewBody": "{name} is using this app in a window of their own ({width}×{height}). Its windows were moved to a virtual screen and are put back when it ends.",
+  "@hostAppViewBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "hostAppViewSlim": "Remote app in use: {app} ({width}×{height}) · {name}",
+  "@hostAppViewSlim": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostAppViewEnd": "End",
+  "hostAppViewEndFailed": "The remote app could not be ended. Try again.",
   "hostCameraWindowTitle": "Camera request",
   "hostCameraHeadline": "The other side will see your camera",
   "hostCameraFieldName": "Asked by",
@@ -2256,7 +2297,7 @@
   "@settingsHostSecRemoteVirtualTitle": {
     "description": "macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window"
   },
-  "settingsHostSecRemoteVirtualHint": "When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller's window, the windows on this computer's screen are moved onto it, and they are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer's screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.",
+  "settingsHostSecRemoteVirtualHint": "When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller's window, the windows on this computer's screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app's windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer's screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer's screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.",
   "settingsHostSecMatchRestoreTitle": "Quick restore during window matching",
   "@settingsHostSecMatchRestoreTitle": {
     "description": "macOS only. Read-only row below the virtual displays switch: the shortcut shown next to it, and the button on the Mac's real screen, put everything back while a controller has the screen matching its window"
@@ -2946,6 +2987,302 @@
   "sessionPanelChat": "Chat",
   "sessionClosePanel": "Close panel",
   "sessionResizePanel": "Resize panel",
+  "sessionAppViewTitle": "Remote app…",
+  "@sessionAppViewTitle": {
+    "description": "Entry of the display menu, next to matching the window: opens the list of applications of the other computer, one of which is then used in a window of its own"
+  },
+  "sessionAppViewHint": "Use one app of the other computer in a window of its own, like a local app",
+  "sessionAppViewLoading": "Opening…",
+  "sessionAppViewInUse": "{app} is open in its own window",
+  "@sessionAppViewInUse": {
+    "description": "Subtitle of the entry while a remote app is open",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionAppViewGoToWindow": "Go to its window",
+  "sessionAppViewEndEntry": "End remote app",
+  "sessionAppViewOccupiedBy": "{name} is using a remote app",
+  "@sessionAppViewOccupiedBy": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionAppViewOccupiedUnknown": "Another connection is using a remote app",
+  "sessionAppViewTakeOver": "Take over…",
+  "@sessionAppViewTakeOver": {
+    "description": "Row of the display menu that opens the app list in order to take the remote app over from the participant who has it"
+  },
+  "sessionAppViewTakeOverHint": "Ends the remote app {name} is using and opens yours",
+  "@sessionAppViewTakeOverHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionAppViewTakeOverHintUnknown": "Ends the remote app of the other connection and opens yours",
+  "sessionAppViewNeedMulti": "the other computer can only send one screen at a time, and a remote app needs its own",
+  "sessionAppWhyUnsupported": "the other computer cannot do it yet (it needs macOS 14 or later and the latest KubeDesk)",
+  "sessionAppWhyDisabled": "the other computer has not allowed virtual displays (turn on “Allow controllers to use virtual displays” in its Settings › Host security)",
+  "sessionAppWhyViewDenied": "this connection may not view the other computer's screen",
+  "sessionAppWhyInputDenied": "this connection may not control the other computer",
+  "sessionAppWhyScreenRecording": "the other computer has not given KubeDesk the Screen Recording permission (System Settings › Privacy & Security)",
+  "sessionAppWhyAccessibility": "the other computer has not given KubeDesk the Accessibility permission, so it cannot move the app's windows",
+  "sessionAppWhyOccupied": "another connection is using a remote app",
+  "sessionAppWhyControl": "you do not have control, take control first",
+  "sessionAppWhySize": "the window size is out of range",
+  "sessionAppWhyAppNotFound": "the app is no longer on the other computer's list",
+  "sessionAppWhyLaunch": "the other computer could not open the app",
+  "sessionAppWhyNoWindow": "the app did not open a window in time",
+  "sessionAppWhyBusy": "the app's windows are in use by another feature of the other computer, or are still being put back; try again in a moment",
+  "sessionAppWhyCreation": "the other computer could not create the screen",
+  "sessionAppWhyMove": "the other computer could not move the app's windows",
+  "sessionAppWhyCapture": "the other computer could not capture the app",
+  "sessionAppWhyNotActive": "no remote app is open any more",
+  "appPickerTitle": "Choose an app",
+  "appPickerIntro": "The app opens in a window of its own, and you work in it like in a local app. The rest of {device}'s desktop stays out of sight.",
+  "@appPickerIntro": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "appPickerSearch": "Search apps",
+  "appPickerRunning": "Running",
+  "appPickerOthers": "Other apps",
+  "appPickerEmptyTitle": "No apps to open",
+  "appPickerEmptyBody": "The other computer's list has no app yet.",
+  "appPickerNoMatch": "No app is called “{query}”",
+  "@appPickerNoMatch": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "appPickerLoading": "Reading the app list…",
+  "appPickerFailed": "Could not read the app list: {reason}",
+  "@appPickerFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appPickerOpen": "Open {app}",
+  "@appPickerOpen": {
+    "description": "Tooltip of a row of the app list",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appPickerCannotOpen": "{app} is not running and cannot be started from here",
+  "@appPickerCannotOpen": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appPickerTakeOverBanner": "{name} is using a remote app. Opening one here ends theirs.",
+  "@appPickerTakeOverBanner": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "appPickerTakeOverBannerUnknown": "Another connection is using a remote app. Opening one here ends theirs.",
+  "appPickerTakeOverNeedControl": "Take control first to take the remote app over.",
+  "appViewWindowTitle": "{app} (remote app)",
+  "@appViewWindowTitle": {
+    "description": "Title of the window that shows one application of the other computer",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewOpening": "Opening {app} on {device}…",
+  "@appViewOpening": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewOpeningTakeOver": "Taking over and opening {app}…",
+  "@appViewOpeningTakeOver": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewOpeningHint": "The other computer moves the app's windows onto a screen of its own. This can take a few seconds.",
+  "appViewStartFailed": "{app} could not be opened",
+  "@appViewStartFailed": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewStartFailedReason": "{reason}",
+  "@appViewStartFailedReason": {
+    "description": "The reason a remote app could not be opened, in a sentence of its own",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewRetry": "Try again",
+  "appViewCloseWindow": "Close window",
+  "appViewReopen": "Open again",
+  "appViewResizing": "Resizing…",
+  "@appViewResizing": {
+    "description": "Small label over the picture while the other computer follows a new window size"
+  },
+  "appViewToolbarLabel": "Remote app toolbar",
+  "appViewChipTip": "{app}, from {device}",
+  "@appViewChipTip": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewFullDesktop": "Full desktop",
+  "@appViewFullDesktop": {
+    "description": "Button of the remote app's toolbar: goes to the normal picture of the other computer's screen"
+  },
+  "appViewFullDesktopTip": "Switch to the full desktop of the other computer, in the session window. This window stays open.",
+  "appViewKeyMappingLabel": "Ctrl → {cmd}",
+  "@appViewKeyMappingLabel": {
+    "description": "Toggle of the remote app's toolbar; {cmd} is the Command key symbol",
+    "placeholders": {
+      "cmd": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewKeyMappingOnTip": "Key mapping is on: Ctrl is sent as {cmd}, and the {win} key as Ctrl. Click to send keys as they are.",
+  "@appViewKeyMappingOnTip": {
+    "placeholders": {
+      "cmd": {
+        "type": "String"
+      },
+      "win": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewKeyMappingOffTip": "Key mapping is off: keys are sent as they are. Click to send Ctrl as {cmd} and the {win} key as Ctrl.",
+  "@appViewKeyMappingOffTip": {
+    "placeholders": {
+      "cmd": {
+        "type": "String"
+      },
+      "win": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewKeyMappingFailed": "Could not change the key mapping: {reason}",
+  "@appViewKeyMappingFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewEnd": "End remote app",
+  "appViewEndTip": "End the remote app. The app keeps running on the other computer, and its windows go back to its screen.",
+  "appViewEndFailed": "Could not end the remote app: {reason}",
+  "@appViewEndFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewResizeFailed": "The remote app could not follow the window size: {reason}",
+  "@appViewResizeFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewNoticeInputBlocked": "That click was not on this app, so it was not sent",
+  "appViewNoticeForeground": "“{name}” came to the front on the other computer, so keys cannot reach this app for now",
+  "@appViewNoticeForeground": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewNoticeForegroundUnknown": "Another app came to the front on the other computer, so keys cannot reach this app for now",
+  "appViewNoticeSystem": "The other computer showed a “{name}” dialog that cannot be seen in the app's picture",
+  "@appViewNoticeSystem": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewNoticeSystemUnknown": "The other computer showed a system dialog that cannot be seen in the app's picture",
+  "appViewEndedAppExited": "{app} has quit on the other computer",
+  "@appViewEndedAppExited": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewEndedTakenOver": "{name} took over the remote app",
+  "@appViewEndedTakenOver": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewEndedTakenOverUnknown": "Another connection took over the remote app",
+  "appViewEndedHost": "The other computer ended the remote app",
+  "appViewEndedFailed": "The remote app stopped because of an error",
+  "appViewEndedBecause": "The remote app ended: {reason}",
+  "@appViewEndedBecause": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appViewEndedBody": "The app's windows were put back on the other computer's screen.",
+  "appViewEndedDisconnected": "The connection ended, and so did the remote app",
+  "appPickerClearSearch": "Clear",
+  "appViewFullDesktopAction": "Switch to full desktop",
+  "@appViewFullDesktopAction": {
+    "description": "Button of the reminder of a remote app: shows the other computer's whole desktop in the session window"
+  },
+  "appViewEndedBodyExited": "It was closed over there, so there is nothing left to show here.",
   "sessionAssistNotAllowed": "Not allowed by the other side",
   "sessionAssistActionFailed": "That did not work. Try again.",
   "sessionAssistDenied": "The other side did not allow this.",

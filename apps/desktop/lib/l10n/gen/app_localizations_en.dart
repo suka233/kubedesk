@@ -3051,6 +3051,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get hostShareFailedBody => 'Check the connection to your server, then try again.';
 
   @override
+  String hostAppViewTitle(String app) {
+    return 'Remote app in use: $app';
+  }
+
+  @override
+  String hostAppViewBody(String name, int width, int height) {
+    return '$name is using this app in a window of their own ($width×$height). Its windows were moved to a virtual screen and are put back when it ends.';
+  }
+
+  @override
+  String hostAppViewSlim(String app, int width, int height, String name) {
+    return 'Remote app in use: $app ($width×$height) · $name';
+  }
+
+  @override
+  String get hostAppViewEnd => 'End';
+
+  @override
+  String get hostAppViewEndFailed => 'The remote app could not be ended. Try again.';
+
+  @override
   String get hostCameraWindowTitle => 'Camera request';
 
   @override
@@ -3508,7 +3529,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsHostSecRemoteVirtualHint =>
-      'When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller\'s window, the windows on this computer\'s screen are moved onto it, and they are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer\'s screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.';
+      'When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller\'s window, the windows on this computer\'s screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app\'s windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer\'s screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer\'s screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.';
 
   @override
   String get settingsHostSecMatchRestoreTitle => 'Quick restore during window matching';
@@ -4617,6 +4638,320 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionResizePanel => 'Resize panel';
+
+  @override
+  String get sessionAppViewTitle => 'Remote app…';
+
+  @override
+  String get sessionAppViewHint =>
+      'Use one app of the other computer in a window of its own, like a local app';
+
+  @override
+  String get sessionAppViewLoading => 'Opening…';
+
+  @override
+  String sessionAppViewInUse(String app) {
+    return '$app is open in its own window';
+  }
+
+  @override
+  String get sessionAppViewGoToWindow => 'Go to its window';
+
+  @override
+  String get sessionAppViewEndEntry => 'End remote app';
+
+  @override
+  String sessionAppViewOccupiedBy(String name) {
+    return '$name is using a remote app';
+  }
+
+  @override
+  String get sessionAppViewOccupiedUnknown => 'Another connection is using a remote app';
+
+  @override
+  String get sessionAppViewTakeOver => 'Take over…';
+
+  @override
+  String sessionAppViewTakeOverHint(String name) {
+    return 'Ends the remote app $name is using and opens yours';
+  }
+
+  @override
+  String get sessionAppViewTakeOverHintUnknown =>
+      'Ends the remote app of the other connection and opens yours';
+
+  @override
+  String get sessionAppViewNeedMulti =>
+      'the other computer can only send one screen at a time, and a remote app needs its own';
+
+  @override
+  String get sessionAppWhyUnsupported =>
+      'the other computer cannot do it yet (it needs macOS 14 or later and the latest KubeDesk)';
+
+  @override
+  String get sessionAppWhyDisabled =>
+      'the other computer has not allowed virtual displays (turn on “Allow controllers to use virtual displays” in its Settings › Host security)';
+
+  @override
+  String get sessionAppWhyViewDenied => 'this connection may not view the other computer\'s screen';
+
+  @override
+  String get sessionAppWhyInputDenied => 'this connection may not control the other computer';
+
+  @override
+  String get sessionAppWhyScreenRecording =>
+      'the other computer has not given KubeDesk the Screen Recording permission (System Settings › Privacy & Security)';
+
+  @override
+  String get sessionAppWhyAccessibility =>
+      'the other computer has not given KubeDesk the Accessibility permission, so it cannot move the app\'s windows';
+
+  @override
+  String get sessionAppWhyOccupied => 'another connection is using a remote app';
+
+  @override
+  String get sessionAppWhyControl => 'you do not have control, take control first';
+
+  @override
+  String get sessionAppWhySize => 'the window size is out of range';
+
+  @override
+  String get sessionAppWhyAppNotFound => 'the app is no longer on the other computer\'s list';
+
+  @override
+  String get sessionAppWhyLaunch => 'the other computer could not open the app';
+
+  @override
+  String get sessionAppWhyNoWindow => 'the app did not open a window in time';
+
+  @override
+  String get sessionAppWhyBusy =>
+      'the app\'s windows are in use by another feature of the other computer, or are still being put back; try again in a moment';
+
+  @override
+  String get sessionAppWhyCreation => 'the other computer could not create the screen';
+
+  @override
+  String get sessionAppWhyMove => 'the other computer could not move the app\'s windows';
+
+  @override
+  String get sessionAppWhyCapture => 'the other computer could not capture the app';
+
+  @override
+  String get sessionAppWhyNotActive => 'no remote app is open any more';
+
+  @override
+  String get appPickerTitle => 'Choose an app';
+
+  @override
+  String appPickerIntro(String device) {
+    return 'The app opens in a window of its own, and you work in it like in a local app. The rest of $device\'s desktop stays out of sight.';
+  }
+
+  @override
+  String get appPickerSearch => 'Search apps';
+
+  @override
+  String get appPickerRunning => 'Running';
+
+  @override
+  String get appPickerOthers => 'Other apps';
+
+  @override
+  String get appPickerEmptyTitle => 'No apps to open';
+
+  @override
+  String get appPickerEmptyBody => 'The other computer\'s list has no app yet.';
+
+  @override
+  String appPickerNoMatch(String query) {
+    return 'No app is called “$query”';
+  }
+
+  @override
+  String get appPickerLoading => 'Reading the app list…';
+
+  @override
+  String appPickerFailed(String reason) {
+    return 'Could not read the app list: $reason';
+  }
+
+  @override
+  String appPickerOpen(String app) {
+    return 'Open $app';
+  }
+
+  @override
+  String appPickerCannotOpen(String app) {
+    return '$app is not running and cannot be started from here';
+  }
+
+  @override
+  String appPickerTakeOverBanner(String name) {
+    return '$name is using a remote app. Opening one here ends theirs.';
+  }
+
+  @override
+  String get appPickerTakeOverBannerUnknown =>
+      'Another connection is using a remote app. Opening one here ends theirs.';
+
+  @override
+  String get appPickerTakeOverNeedControl => 'Take control first to take the remote app over.';
+
+  @override
+  String appViewWindowTitle(String app) {
+    return '$app (remote app)';
+  }
+
+  @override
+  String appViewOpening(String app, String device) {
+    return 'Opening $app on $device…';
+  }
+
+  @override
+  String appViewOpeningTakeOver(String app) {
+    return 'Taking over and opening $app…';
+  }
+
+  @override
+  String get appViewOpeningHint =>
+      'The other computer moves the app\'s windows onto a screen of its own. This can take a few seconds.';
+
+  @override
+  String appViewStartFailed(String app) {
+    return '$app could not be opened';
+  }
+
+  @override
+  String appViewStartFailedReason(String reason) {
+    return '$reason';
+  }
+
+  @override
+  String get appViewRetry => 'Try again';
+
+  @override
+  String get appViewCloseWindow => 'Close window';
+
+  @override
+  String get appViewReopen => 'Open again';
+
+  @override
+  String get appViewResizing => 'Resizing…';
+
+  @override
+  String get appViewToolbarLabel => 'Remote app toolbar';
+
+  @override
+  String appViewChipTip(String app, String device) {
+    return '$app, from $device';
+  }
+
+  @override
+  String get appViewFullDesktop => 'Full desktop';
+
+  @override
+  String get appViewFullDesktopTip =>
+      'Switch to the full desktop of the other computer, in the session window. This window stays open.';
+
+  @override
+  String appViewKeyMappingLabel(String cmd) {
+    return 'Ctrl → $cmd';
+  }
+
+  @override
+  String appViewKeyMappingOnTip(String cmd, String win) {
+    return 'Key mapping is on: Ctrl is sent as $cmd, and the $win key as Ctrl. Click to send keys as they are.';
+  }
+
+  @override
+  String appViewKeyMappingOffTip(String cmd, String win) {
+    return 'Key mapping is off: keys are sent as they are. Click to send Ctrl as $cmd and the $win key as Ctrl.';
+  }
+
+  @override
+  String appViewKeyMappingFailed(String reason) {
+    return 'Could not change the key mapping: $reason';
+  }
+
+  @override
+  String get appViewEnd => 'End remote app';
+
+  @override
+  String get appViewEndTip =>
+      'End the remote app. The app keeps running on the other computer, and its windows go back to its screen.';
+
+  @override
+  String appViewEndFailed(String reason) {
+    return 'Could not end the remote app: $reason';
+  }
+
+  @override
+  String appViewResizeFailed(String reason) {
+    return 'The remote app could not follow the window size: $reason';
+  }
+
+  @override
+  String get appViewNoticeInputBlocked => 'That click was not on this app, so it was not sent';
+
+  @override
+  String appViewNoticeForeground(String name) {
+    return '“$name” came to the front on the other computer, so keys cannot reach this app for now';
+  }
+
+  @override
+  String get appViewNoticeForegroundUnknown =>
+      'Another app came to the front on the other computer, so keys cannot reach this app for now';
+
+  @override
+  String appViewNoticeSystem(String name) {
+    return 'The other computer showed a “$name” dialog that cannot be seen in the app\'s picture';
+  }
+
+  @override
+  String get appViewNoticeSystemUnknown =>
+      'The other computer showed a system dialog that cannot be seen in the app\'s picture';
+
+  @override
+  String appViewEndedAppExited(String app) {
+    return '$app has quit on the other computer';
+  }
+
+  @override
+  String appViewEndedTakenOver(String name) {
+    return '$name took over the remote app';
+  }
+
+  @override
+  String get appViewEndedTakenOverUnknown => 'Another connection took over the remote app';
+
+  @override
+  String get appViewEndedHost => 'The other computer ended the remote app';
+
+  @override
+  String get appViewEndedFailed => 'The remote app stopped because of an error';
+
+  @override
+  String appViewEndedBecause(String reason) {
+    return 'The remote app ended: $reason';
+  }
+
+  @override
+  String get appViewEndedBody =>
+      'The app\'s windows were put back on the other computer\'s screen.';
+
+  @override
+  String get appViewEndedDisconnected => 'The connection ended, and so did the remote app';
+
+  @override
+  String get appPickerClearSearch => 'Clear';
+
+  @override
+  String get appViewFullDesktopAction => 'Switch to full desktop';
+
+  @override
+  String get appViewEndedBodyExited =>
+      'It was closed over there, so there is nothing left to show here.';
 
   @override
   String get sessionAssistNotAllowed => 'Not allowed by the other side';

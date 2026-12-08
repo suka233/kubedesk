@@ -85,9 +85,16 @@ class RemoteVideoView extends StatefulWidget {
     this.collaboration,
     this.displayId,
     this.tiled = false,
+    this.holdSize,
   });
 
   final RemoteSession session;
+
+  /// While set, the picture is laid out as if the display had this size, whatever
+  /// size it reports: the window of a remote app holds the shape of the picture
+  /// for as long as the other computer takes to follow a new size, so that the
+  /// old picture is scaled, not stretched.
+  final Size? holdSize;
 
   /// Shows this display of the session instead of the session's own picture.
   final int? displayId;
@@ -1000,6 +1007,8 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
   // Build -------------------------------------------------------------------
 
   Size? _remoteSize() {
+    final hold = widget.holdSize;
+    if (hold != null && !hold.isEmpty && !_tiledMode) return hold;
     if (_tiledMode) {
       final size = _tiles?.size;
       return size == null || size.isEmpty ? null : size;

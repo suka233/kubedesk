@@ -627,6 +627,7 @@ abstract final class TabVisual {
       );
     }
     if (tab.kind == TabKind.camera) return _CameraTabIcon(tab: tab, selected: selected);
+    if (tab.appView) return _AppViewTabIcon(tab: tab, selected: selected);
     final session = tab.session!;
     return SizedBox(
       width: 20,
@@ -651,6 +652,75 @@ abstract final class TabVisual {
             top: -3,
             child: _UnreadChatDot(session: session, selected: selected),
           ),
+          Positioned(
+            right: -2,
+            bottom: -2,
+            child: StreamBuilder<SessionState>(
+              stream: session.state,
+              initialData: session.currentState,
+              builder: (context, snap) {
+                final state = snap.data ?? session.currentState;
+                final (tone, pulse) = switch (state.kind) {
+                  SessionStateKind.connected => (KdTone.success, false),
+                  SessionStateKind.closed => (KdTone.neutral, false),
+                  _ => (KdTone.warning, true),
+                };
+                return DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: t.surfaceSunken, width: 1.5),
+                  ),
+                  child: KdStatusDot(tone: tone, pulse: pulse, size: 8),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Icon of a tab that shows one application of the other computer: the
+/// application's own picture (a window where it sent none), and the dot that
+/// says whether the connection is up.
+class _AppViewTabIcon extends StatelessWidget {
+  const _AppViewTabIcon({required this.tab, required this.selected});
+
+  final TabState tab;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.kd;
+    final session = tab.session!;
+    final icon = tab.icon;
+    return SizedBox(
+      width: 20,
+      height: 20,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          if (icon != null)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: Image.memory(
+                icon,
+                width: 17,
+                height: 17,
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.medium,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => Icon(
+                  Icons.web_asset_rounded,
+                  size: 17,
+                  color: selected ? t.accent : t.textSecondary,
+                ),
+              ),
+            )
+          else
+            Icon(Icons.web_asset_rounded, size: 17, color: selected ? t.accent : t.textSecondary),
           Positioned(
             right: -2,
             bottom: -2,

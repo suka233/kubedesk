@@ -28,6 +28,7 @@ class HostSpyClient extends MockKubeDeskClient {
   KdError? failNextHostAnnotation;
   KdError? failNextVirtualDisplayRemoval;
   KdError? failNextMatchWindowEnd;
+  KdError? failNextAppViewEnd;
 
   @override
   Future<void> setHostPermissions(String sessionId, Set<SessionPermission> permissions) async {
@@ -106,6 +107,16 @@ class HostSpyClient extends MockKubeDeskClient {
       throw error;
     }
     return super.endHostMatchWindow(sessionId);
+  }
+
+  @override
+  Future<void> endHostAppView(String sessionId) async {
+    final error = failNextAppViewEnd;
+    if (error != null) {
+      failNextAppViewEnd = null;
+      throw error;
+    }
+    return super.endHostAppView(sessionId);
   }
 
   @override

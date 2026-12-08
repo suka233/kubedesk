@@ -13,6 +13,7 @@ import '../home/home_styles.dart';
 import '../voice/voice_live.dart';
 import 'host_admin_mode.dart';
 import 'host_annotation.dart';
+import 'host_app_view.dart';
 import 'host_camera.dart';
 import 'host_collaboration.dart';
 import 'host_format.dart';
@@ -420,6 +421,10 @@ class _SessionRow extends StatelessWidget {
           if (info.matchedDisplay != null) ...[
             const SizedBox(height: KdTokens.s8),
             HostMatchWindowNote(client: client, info: info),
+          ],
+          if (info.appView != null) ...[
+            const SizedBox(height: KdTokens.s8),
+            HostAppViewNote(client: client, info: info),
           ],
           if (annotation case final annotation? when info.annotation?.active ?? false) ...[
             const SizedBox(height: KdTokens.s8),
