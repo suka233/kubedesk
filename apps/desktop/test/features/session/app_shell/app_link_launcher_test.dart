@@ -25,6 +25,7 @@ import '_shell_harness.dart';
 class FakePresenter implements AppOpeningPresenter {
   final progresses = <AppOpeningProgress>[];
   final steps = <AppOpeningStep>[];
+  final windowCalls = <String>[];
   int shown = 0;
   int hidden = 0;
   int mainShown = 0;
@@ -40,10 +41,16 @@ class FakePresenter implements AppOpeningPresenter {
   }
 
   @override
-  Future<void> hide() async => hidden++;
+  Future<void> hide() async {
+    hidden++;
+    windowCalls.add('hide');
+  }
 
   @override
-  Future<void> showMain() async => mainShown++;
+  Future<void> showMain() async {
+    mainShown++;
+    windowCalls.add('showMain');
+  }
 }
 
 final _chrome = buildAppLink('office-mac', 'com.google.Chrome');
@@ -69,6 +76,38 @@ class _SlowToSay extends SeamlessMac {
   void say() {
     said = true;
     _says.add(appViewState);
+  }
+}
+
+/// The subscription and window list arrive before the display inventory.
+class _LateDisplayInventory extends SeamlessMac {
+  _LateDisplayInventory()
+    : super(
+        appView: MockAppViewOptions(
+          multiSupported: true,
+          initialWindows: [window(1, active: true), window(2, x: 300)],
+        ),
+      );
+
+  final changedWindowSubscriptions = <List<int>>[];
+
+  @override
+  List<RemoteDisplay> get currentDisplays => [
+    for (final display in super.currentDisplays)
+      if (display.kind != RemoteDisplayKind.appViewWindow) display,
+  ];
+
+  @override
+  Future<void> subscribeDisplays(List<int> ids) {
+    if (super.currentDisplays.any(
+      (d) =>
+          d.kind == RemoteDisplayKind.appViewWindow &&
+          subscribedDisplayIds.contains(d.id) &&
+          !ids.contains(d.id),
+    )) {
+      changedWindowSubscriptions.add(List.of(ids));
+    }
+    return super.subscribeDisplays(ids);
   }
 }
 
@@ -447,6 +486,72 @@ void main() {
   });
 
   group('the connection of the app', () {
+    seamlessTest('a new link keeps both window streams after an earlier session closes', (
+      tester,
+    ) async {
+      final old = SeamlessMac(sessionId: 'previous', appView: const MockAppViewOptions());
+      addTearDown(old.close);
+      final fresh = _LateDisplayInventory();
+      var connects = 0;
+      final r = await LauncherRig.create(
+        session: fresh,
+        connect: (peerId, progress, presenter) async => connects++ == 0 ? old : fresh,
+      );
+      expect(await r.launcher.open(_chrome), AppLinkResult.opened);
+      old.simulateLinkReconnecting();
+      await old.close();
+      await settle(tester);
+
+      expect(await r.launcher.open(_chrome), AppLinkResult.opened);
+      await settle(tester);
+      final app = r.shell.shell.entryFor('office-mac', 'com.google.Chrome')!.appView;
+      final windows = app.windows!.windows;
+      expect(windows, hasLength(2));
+      expect(windows.map((w) => w.viewId), everyElement(isNotNull));
+      expect(fresh.subscribedDisplayIds, unorderedEquals(windows.map((w) => w.info.streamId)));
+      expect(fresh.changedWindowSubscriptions, isEmpty);
+      expect(connects, 2);
+    });
+
+    seamlessTest('a link waits for the open app to recover before activating it', (tester) async {
+      final old = SeamlessMac(appView: const MockAppViewOptions());
+      final r = await LauncherRig.create(session: old);
+      expect(await r.launcher.open(_chrome), AppLinkResult.opened);
+      old.simulateLinkReconnecting();
+      final calls = r.shell.host.calls.length;
+      AppLinkResult? outcome;
+      final result = r.launcher.open(_chrome).then((value) => outcome = value);
+      await settle(tester);
+      expect(outcome, isNull);
+      expect(r.shell.host.calls.skip(calls), isNot(contains('focus:${r.shell.rig.view(1)}')));
+
+      old.simulateLinkRecovered();
+      expect(await result, AppLinkResult.activated);
+      expect(r.connects, hasLength(1));
+      expect(r.shell.host.calls.skip(calls), contains('focus:${r.shell.rig.view(1)}'));
+    });
+
+    seamlessTest('a link opens on a new connection after recovery expires', (tester) async {
+      final old = SeamlessMac(sessionId: 'previous', appView: const MockAppViewOptions());
+      addTearDown(old.close);
+      final fresh = SeamlessMac(appView: const MockAppViewOptions());
+      var connects = 0;
+      final r = await LauncherRig.create(
+        session: fresh,
+        connect: (peerId, progress, presenter) async => connects++ == 0 ? old : fresh,
+      );
+      expect(await r.launcher.open(_chrome), AppLinkResult.opened);
+      old.simulateLinkReconnecting();
+      final result = r.launcher.open(_chrome);
+      await settle(tester);
+      expect(connects, 1);
+
+      await old.close();
+      expect(await result, AppLinkResult.opened);
+      expect(connects, 2);
+      expect(r.shell.shell.entryFor('office-mac', 'com.google.Chrome')!.appView.session, fresh);
+    });
+
     seamlessTest('an app that was opened with its own connection closes it when it ends', (
       tester,
     ) async {
@@ -533,6 +638,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(presenter.hidden, 1);
       expect(presenter.mainShown, 1);
+      // Closing the only visible window of a cold launch requests process exit.
+      expect(presenter.windowCalls, ['showMain', 'hide']);
       // The password dialog of the main window, not a second try of the connection first.
       expect(find.text('Password required'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
@@ -541,6 +648,72 @@ void main() {
       expect(launcher.failure, isNull);
       expect(workspace.mainWindow.tabs.map((t) => t.kind), [TabKind.home]);
     });
+
+    for (final cancel in [true, false]) {
+      seamlessTest('a cold password prompt ${cancel ? 'can quit' : 'can open the app'}', (
+        tester,
+      ) async {
+        final client = MockKubeDeskClient(
+          options: const MockOptions.test(remoteVirtualDisplays: true),
+        );
+        KubeDeskClient.instance = client;
+        final host = FakeWindowHost(firstViewId: 40);
+        final registry = RemoteAppViewRegistry()..windows = RemoteAppWindows(host);
+        final before = RemoteAppViewRegistry.instance;
+        RemoteAppViewRegistry.instance = registry;
+        addTearDown(() => RemoteAppViewRegistry.instance = before);
+        final workspace = Workspace(host: host);
+        await workspace.init();
+        addTearDown(workspace.dispose);
+        final link = buildAppLink('pw-mac', 'com.apple.Notes');
+        final desktop = FakeDesktopIntegration(initialLink: link.toString());
+        addTearDown(desktop.dispose);
+        final launcher = AppLinkLauncher(
+          shell: liteShell(workspace),
+          workspace: workspace,
+          client: client,
+          l10n: english,
+        );
+        addTearDown(launcher.dispose);
+        launcher.listen(desktop.openLinks, quitOnInitialCancellation: true);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: KdTheme.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(body: AppLinkBanner(launcher: launcher, isMain: true)),
+          ),
+        );
+        await settle(tester, by: const Duration(milliseconds: 100));
+        expect(find.text('Password required'), findsOneWidget);
+        expect(
+          host.calls,
+          containsAllInOrder(['focus:${workspace.mainWindow.viewId}', 'close:40']),
+        );
+        expect(host.calls, isNot(contains('quit')));
+        final result = launcher.open(link);
+
+        if (cancel) {
+          await tester.tap(find.text('Cancel'));
+        } else {
+          await tester.enterText(find.byType(TextField), 'demo123');
+          await tester.pump();
+          await tester.tap(find.text('Connect'));
+        }
+        await settle(tester, by: const Duration(milliseconds: 300));
+
+        expect(launcher.failure, isNull);
+        if (cancel) {
+          expect(await result, AppLinkResult.cancelled);
+          expect(host.calls, contains('quit'));
+          expect(host.remoteAppSpecs, isEmpty);
+        } else {
+          expect(await result, AppLinkResult.opened);
+          expect(host.calls, isNot(contains('quit')));
+          expect(host.remoteAppSpecs, hasLength(1));
+        }
+      });
+    }
   });
 
   testWidgets('a password given in the main window carries the opening on, with no tab', (

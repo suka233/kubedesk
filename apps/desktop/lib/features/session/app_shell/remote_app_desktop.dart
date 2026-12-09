@@ -22,13 +22,11 @@ class RemoteAppDesktop {
 
   /// Brings it up where the program has native windows and a desktop to reach out onto
   /// (a Mac or Windows); null elsewhere, where a remote app is as it was before.
-  ///
-  /// The links that started the program are opened as soon as this is up, so it is
-  /// done once the interface is ready for them.
   static Future<RemoteAppDesktop?> start({
     required String dataDir,
     required KubeDeskClient client,
     required Workspace workspace,
+    bool quitOnInitialCancellation = false,
     DesktopIntegration? integration,
     AppDesktopMemory? memory,
   }) async {
@@ -47,7 +45,7 @@ class RemoteAppDesktop {
       workspace: workspace,
       client: client,
       view: () => mainView(workspace),
-    )..listen(native.openLinks);
+    )..listen(native.openLinks, quitOnInitialCancellation: quitOnInitialCancellation);
     return RemoteAppDesktop._(saved, shell, launcher);
   }
 

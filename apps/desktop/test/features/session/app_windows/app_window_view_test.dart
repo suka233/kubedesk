@@ -24,6 +24,16 @@ class _CaretMac extends SeamlessMac implements AppViewInputAccess {
   final FakeAppViewInput appViewInput = FakeAppViewInput();
 }
 
+class _SlowDragProbe extends SeamlessMac {
+  int probes = 0;
+
+  @override
+  Future<bool> probeAppViewDrag(int streamId, int x, int y) {
+    probes++;
+    return Future.delayed(const Duration(milliseconds: 630), () => true);
+  }
+}
+
 /// The window with remote id [id], on a screen of two pixels to the logical pixel, in a
 /// view as large as the window is.
 Future<void> _pump(
@@ -301,6 +311,41 @@ void main() {
       rig.host.emit(WindowDragEnded(rig.view(1)));
       await settle(tester);
       expect(rig.session.appViewPointerLog, isEmpty);
+    });
+
+    seamlessTest('known title bar drags immediately and its buttons receive clicks', (
+      tester,
+    ) async {
+      final session = _SlowDragProbe();
+      final info = AppViewWindow.fromJson({
+        'window_id': 1,
+        'width_px': 800,
+        'height_px': 600,
+        'width_points': 400,
+        'height_points': 300,
+        'active': true,
+        'stream_id': 0,
+        'title_bar': {'x': 0, 'y': 0, 'width': 400, 'height': 28},
+        'window_buttons': {'x': 8, 'y': 5, 'width': 58, 'height': 14},
+      });
+      final rig = await _rig(tester, [info], session: session);
+      await _pump(tester, rig, 1);
+      final mouse = await _mouse(tester, const Offset(100, 10));
+      await mouse.down(const Offset(100, 10));
+      await mouse.moveTo(const Offset(140, 30));
+      await settle(tester);
+      expect(rig.host.calls, contains('drag:${rig.view(1)}'));
+      expect(session.probes, 0);
+      expect(rig.session.appViewPointerLog, isEmpty);
+      await mouse.up();
+      rig.host.emit(WindowDragEnded(rig.view(1)));
+      await settle(tester);
+
+      await mouse.down(const Offset(20, 10));
+      await mouse.up();
+      await settle(tester);
+      expect(session.probes, 0);
+      expect(_input(rig), containsAllInOrder(['left down 40,20', 'left up 40,20']));
     });
 
     seamlessTest('a title bar drawn by the app: the window follows, the pointer keeps its place', (

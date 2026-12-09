@@ -2,6 +2,39 @@ use kd_proto::v1::{self as wire, Feature, session_message::Payload};
 use prost::Message;
 
 #[test]
+fn title_bar_geometry_is_optional_for_older_window_readers() {
+    #[derive(PartialEq, Message)]
+    struct OlderWindow {
+        #[prost(uint64, tag = "1")]
+        window_id: u64,
+        #[prost(uint64, optional, tag = "14")]
+        stream_id: Option<u64>,
+    }
+
+    let old = OlderWindow {
+        window_id: 10,
+        stream_id: Some(5),
+    };
+    let mut window = wire::AppViewWindow::decode(old.encode_to_vec().as_slice()).unwrap();
+    assert!(window.title_bar.is_none() && window.window_buttons.is_none());
+    window.title_bar = Some(wire::AppViewWindowRect {
+        width: 320.0,
+        height: 28.0,
+        ..Default::default()
+    });
+    window.window_buttons = Some(wire::AppViewWindowRect {
+        x: 8.0,
+        y: 5.0,
+        width: 58.0,
+        height: 14.0,
+    });
+    assert_eq!(
+        OlderWindow::decode(window.encode_to_vec().as_slice()).unwrap(),
+        old
+    );
+}
+
+#[test]
 fn display_extensions_keep_their_control_tags() {
     assert_eq!(Feature::MultiDisplay as i32, 23);
     assert_eq!(Feature::VirtualDisplay as i32, 24);
@@ -372,6 +405,17 @@ fn seamless_windows_wire_round_trips() {
                     width_points: 300.0,
                     stream_id: Some(5),
                     capture_x_px: -12,
+                    title_bar: Some(wire::AppViewWindowRect {
+                        width: 300.0,
+                        height: 28.0,
+                        ..Default::default()
+                    }),
+                    window_buttons: Some(wire::AppViewWindowRect {
+                        x: 8.0,
+                        y: 5.0,
+                        width: 58.0,
+                        height: 14.0,
+                    }),
                     ..Default::default()
                 },
                 wire::AppViewWindow {

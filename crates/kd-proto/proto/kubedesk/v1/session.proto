@@ -944,6 +944,16 @@ message AppViewWindow {
   sint32 capture_y_px = 16;
   uint32 capture_width_px = 17;
   uint32 capture_height_px = 18;
+  AppViewWindowRect title_bar = 19;
+  AppViewWindowRect window_buttons = 20;
+}
+
+// Logical points from the top-left corner of the uncropped window.
+message AppViewWindowRect {
+  double x = 1;
+  double y = 2;
+  double width = 3;
+  double height = 4;
 }
 
 // Sent by the controller on Control for a top-level app window.

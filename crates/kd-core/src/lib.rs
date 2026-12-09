@@ -77,7 +77,7 @@ pub use kd_proto::v1::Codec as VideoCodec;
 pub use kd_proto::v1::{
     AppViewBadge, AppViewCaret, AppViewDrag, AppViewDragPhase, AppViewFiles, AppViewFilesAction,
     AppViewNotification, AppViewPointer, AppViewWindow, AppViewWindowAction, AppViewWindowKind,
-    AppViewWindowOperation, AppViewWindows, MouseButton, MouseMove, MouseWheel,
+    AppViewWindowOperation, AppViewWindowRect, AppViewWindows, MouseButton, MouseMove, MouseWheel,
     app_view_pointer::Action as AppViewPointerAction,
 };
 #[cfg(feature = "workspace")]

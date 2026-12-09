@@ -809,20 +809,19 @@ class SessionAppWindows extends ChangeNotifier {
     window.touch();
   }
 
-  /// A double click on the title bar.
+  /// Switches the local window between maximized and restored.
   void toggleMaximized(AppLocalWindow window) {
-    final viewId = window.viewId;
-    final host = _host;
-    if (viewId == null || host == null) return;
     unawaited(
-      _safe(
-        host.setState(
-          viewId,
-          window.maximized ? RemoteAppWindowState.normal : RemoteAppWindowState.maximized,
-        ),
+      setWindowState(
+        window,
+        window.maximized ? RemoteAppWindowState.normal : RemoteAppWindowState.maximized,
       ),
     );
   }
+
+  /// Minimizes the local window while leaving the remote window open.
+  Future<void> minimize(AppLocalWindow window) =>
+      setWindowState(window, RemoteAppWindowState.minimized);
 
   Future<void> setWindowState(AppLocalWindow window, RemoteAppWindowState state) async {
     final viewId = window.viewId;

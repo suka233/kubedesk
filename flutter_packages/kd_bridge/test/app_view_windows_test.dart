@@ -40,6 +40,8 @@ String listJson({bool icon = false, List<int> subscribed = const [1, 6]}) => jso
       'capture_y_px': 0,
       'capture_width_px': 820,
       'capture_height_px': 600,
+      'title_bar': {'x': 0, 'y': 0, 'width': 400, 'height': 28},
+      'window_buttons': {'x': 8, 'y': 5, 'width': 58, 'height': 14},
     },
     {
       'window_id': 42,
@@ -97,6 +99,25 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('the JSON the native session speaks', () {
+    test('window chrome is optional and stays in uncropped window points', () async {
+      final access = NativeAppViewWindows((_) async => null)..receive(listJson());
+      addTearDown(access.dispose);
+      final window = access.current!.byId(41)!;
+      const title = Rect.fromLTWH(0, 0, 400, 28);
+      const buttons = Rect.fromLTWH(8, 5, 58, 14);
+      expect(window.titleBar, title);
+      expect(window.windowButtons, buttons);
+      expect(window.copyWith(active: false).titleBar, title);
+      expect(window.copyWith(active: false).windowButtons, buttons);
+      expect(access.current!.byId(42)!.titleBar, isNull);
+      expect(access.current!.byId(42)!.windowButtons, isNull);
+      final invalid = AppViewWindow.fromJson({
+        'window_id': 1,
+        'title_bar': {'x': 0, 'y': 0, 'width': double.infinity, 'height': 28},
+      });
+      expect(invalid.titleBar, isNull);
+    });
+
     test('visibility uses its own command with the current window and stream ids', () async {
       final requests = <Map<String, Object?>>[];
       final windows = NativeAppViewWindows((request) async {

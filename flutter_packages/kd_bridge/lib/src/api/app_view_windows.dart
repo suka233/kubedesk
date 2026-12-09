@@ -55,6 +55,8 @@ class AppViewWindow {
     this.captureYPx = 0,
     this.captureWidthPx = 0,
     this.captureHeightPx = 0,
+    this.titleBar,
+    this.windowButtons,
   });
 
   factory AppViewWindow.fromJson(Map<String, dynamic> json) => AppViewWindow(
@@ -76,7 +78,24 @@ class AppViewWindow {
     captureYPx: (json['capture_y_px'] as num?)?.toInt() ?? 0,
     captureWidthPx: (json['capture_width_px'] as num?)?.toInt() ?? 0,
     captureHeightPx: (json['capture_height_px'] as num?)?.toInt() ?? 0,
+    titleBar: _pointRect(json['title_bar']),
+    windowButtons: _pointRect(json['window_buttons']),
   );
+
+  static Rect? _pointRect(Object? value) {
+    if (value case {'x': num x, 'y': num y, 'width': num width, 'height': num height}
+        when x.isFinite &&
+            y.isFinite &&
+            x >= 0 &&
+            y >= 0 &&
+            width.isFinite &&
+            height.isFinite &&
+            width > 0 &&
+            height > 0) {
+      return Rect.fromLTWH(x.toDouble(), y.toDouble(), width.toDouble(), height.toDouble());
+    }
+    return null;
+  }
 
   /// Identifies the window for as long as it lives on the other computer.
   final int windowId;
@@ -119,6 +138,12 @@ class AppViewWindow {
   final int captureYPx;
   final int captureWidthPx;
   final int captureHeightPx;
+
+  /// The system title bar in points from the uncropped window's top-left corner.
+  final Rect? titleBar;
+
+  /// Bounds enclosing the system window buttons, in the same points as [titleBar].
+  final Rect? windowButtons;
 
   /// A window of its own (not a menu or sheet that belongs to another).
   bool get isTopLevel => parentWindowId == null;
@@ -192,6 +217,8 @@ class AppViewWindow {
     captureYPx: captureYPx ?? this.captureYPx,
     captureWidthPx: captureWidthPx ?? this.captureWidthPx,
     captureHeightPx: captureHeightPx ?? this.captureHeightPx,
+    titleBar: titleBar,
+    windowButtons: windowButtons,
   );
 
   @override
@@ -214,7 +241,9 @@ class AppViewWindow {
       other.captureXPx == captureXPx &&
       other.captureYPx == captureYPx &&
       other.captureWidthPx == captureWidthPx &&
-      other.captureHeightPx == captureHeightPx;
+      other.captureHeightPx == captureHeightPx &&
+      other.titleBar == titleBar &&
+      other.windowButtons == windowButtons;
 
   @override
   int get hashCode => Object.hash(
@@ -237,6 +266,8 @@ class AppViewWindow {
       captureYPx,
       captureWidthPx,
       captureHeightPx,
+      titleBar,
+      windowButtons,
     ),
   );
 }

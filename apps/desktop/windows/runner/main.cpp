@@ -174,6 +174,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
 
+  if (app_link) arguments.emplace_back("--app-link-launch");
   project.set_dart_entrypoint_arguments(std::move(arguments));
 
   int exit_code = EXIT_FAILURE;

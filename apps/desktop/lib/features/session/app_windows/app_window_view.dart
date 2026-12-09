@@ -417,12 +417,19 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       final down = mask & entry.key != 0;
       if (entry.key == kPrimaryButton) {
         if (down) {
-          final y = at.dy.round();
-          final maybeTitle = !_view.swapMouseButtons && mayBeTitleBar(_window.info, y);
           if (_view.swapMouseButtons) {
             if (_inputAllowed) sendButton(at, down: true);
           } else {
-            _press.down(at, maybeTitle: maybeTitle, viewOnly: _viewOnly && maybeTitle);
+            final info = _window.info;
+            final points = e.localPosition * (_ratio / info.pixelsPerPoint);
+            final titleBar = info.titleBar;
+            final overButton = info.windowButtons?.contains(points) ?? false;
+            _press.down(
+              at,
+              nativeTitle: !overButton && (titleBar?.contains(points) ?? false),
+              maybeTitle: !overButton && titleBar == null && mayBeTitleBar(info, at.dy.round()),
+              viewOnly: _viewOnly,
+            );
           }
         } else if (_view.swapMouseButtons) {
           if (_inputAllowed) sendButton(at, down: false);

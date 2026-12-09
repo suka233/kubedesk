@@ -1,7 +1,7 @@
 use super::*;
 use core_foundation::date::{CFDate, kCFAbsoluteTimeIntervalSince1970};
 use objc2_foundation::NSString;
-use std::path::PathBuf;
+use std::{collections::VecDeque, path::PathBuf};
 
 const NOTIFICATION_CENTER: &str = "com.apple.notificationcenterui";
 const DOCK: &str = "com.apple.dock";
@@ -37,7 +37,16 @@ pub fn read_app_activity(
     allowed: &dyn Fn() -> bool,
 ) -> AppActivity {
     // SAFETY: This process-wide preflight does not request permission or enter AppKit.
-    if !allowed() || !unsafe { AXIsProcessTrusted() } {
+    let allowed_now = allowed();
+    let trusted = allowed_now && unsafe { AXIsProcessTrusted() };
+    if !trusted {
+        if read_badge {
+            tracing::debug!(
+                pid = process.pid,
+                allowed = allowed_now,
+                "Dock badge read skipped before AX access"
+            );
+        }
         return AppActivity::default();
     }
 
@@ -46,12 +55,26 @@ pub fn read_app_activity(
             NSRunningApplication::runningApplicationWithProcessIdentifier(process.pid as i32)
                 .filter(|app| identity(app) == Some(process))
         else {
+            if read_badge {
+                tracing::debug!(
+                    pid = process.pid,
+                    "Dock badge read skipped because the application identity changed"
+                );
+            }
             return AppActivity::default();
         };
         let badge = if read_badge {
             let deadline = Instant::now() + READ_BUDGET;
             let allowed = || allowed() && Instant::now() < deadline;
-            app_path(&app).and_then(|path| read_dock_badge(&path, &allowed).ok().flatten())
+            if let Some(path) = app_path(&app) {
+                read_dock_badge(&path, &allowed)
+            } else {
+                tracing::debug!(
+                    pid = process.pid,
+                    "Dock badge read skipped because the application bundle has no file URL"
+                );
+                None
+            }
         } else {
             None
         };
@@ -315,30 +338,135 @@ fn notification_uuid(identifier: &str) -> bool {
         })
 }
 
-fn read_dock_badge(path: &Path, allowed: &dyn Fn() -> bool) -> Result<Option<String>> {
-    let Some(dock) = system_application(DOCK, allowed) else {
-        return Ok(None);
-    };
-    let mut pending = dock.children()?;
-    for _ in 0..MAX_NODES {
-        let Some(item) = pending.pop() else { break };
-        if item.text("AXSubrole")?.as_deref() != Some("AXApplicationDockItem") {
-            pending.extend(item.children()?);
-            continue;
-        }
-        let url = item
-            .value("AXURL")?
-            .and_then(|url| url.downcast::<CFURL>())
-            .and_then(|url| url.to_path());
-        if url.as_deref() != Some(path) {
-            continue;
-        }
-        return Ok(match item.value("AXStatusLabel")? {
-            Some(value) => cf_text(&value),
-            None => Some(String::new()),
-        });
+trait DockNode: NotificationNode {
+    fn file_path(&self) -> Result<Option<PathBuf>>;
+    fn badge(&self) -> Result<Option<String>>;
+}
+
+impl DockNode for AxNode<'_> {
+    fn file_path(&self) -> Result<Option<PathBuf>> {
+        let Some(value) = self.value("AXURL")? else {
+            return Ok(None);
+        };
+        value
+            .downcast::<CFURL>()
+            .and_then(|url| url.to_path())
+            .map(Some)
+            .ok_or(Error::Unsupported("Dock item file URL"))
     }
-    Ok(None)
+
+    fn badge(&self) -> Result<Option<String>> {
+        match self.value("AXStatusLabel")? {
+            Some(value) => cf_text(&value)
+                .map(Some)
+                .ok_or(Error::Unsupported("Dock badge value")),
+            None => Ok(None),
+        }
+    }
+}
+
+fn read_dock_badge(path: &Path, allowed: &dyn Fn() -> bool) -> Option<String> {
+    let Some(dock) = system_application(DOCK, allowed) else {
+        tracing::debug!("Dock badge read could not get the Dock AX application");
+        return None;
+    };
+    match dock.children() {
+        Ok(children) => {
+            tracing::debug!(children = children.len(), "Dock AX root read");
+            scan_dock_badge(children, path, allowed)
+        }
+        Err(error) => {
+            tracing::debug!(%error, "Dock AX root children read failed");
+            None
+        }
+    }
+}
+
+fn scan_dock_badge<N: DockNode>(
+    children: Vec<N>,
+    path: &Path,
+    allowed: &dyn Fn() -> bool,
+) -> Option<String> {
+    let started = Instant::now();
+    let mut pending = VecDeque::from(children);
+    for visited in 0..MAX_NODES {
+        if !allowed() {
+            tracing::debug!(
+                visited,
+                elapsed_ms = started.elapsed().as_millis(),
+                "Dock badge access or time budget expired"
+            );
+            return None;
+        }
+        let Some(item) = pending.pop_front() else {
+            tracing::debug!(
+                visited,
+                elapsed_ms = started.elapsed().as_millis(),
+                "Dock badge scan ended without a readable matching item"
+            );
+            return None;
+        };
+        let subrole = match item.text("AXSubrole") {
+            Ok(subrole) => subrole,
+            Err(error) => {
+                tracing::debug!(node = visited, %error, "Dock AXSubrole read failed");
+                continue;
+            }
+        };
+        if subrole.as_deref() != Some("AXApplicationDockItem") {
+            match item.children() {
+                Ok(children) => {
+                    tracing::debug!(
+                        node = visited,
+                        ?subrole,
+                        children = children.len(),
+                        "Dock AX branch read"
+                    );
+                    pending.extend(children);
+                }
+                Err(error) => {
+                    tracing::debug!(node = visited, ?subrole, %error, "Dock AXChildren read failed")
+                }
+            }
+            continue;
+        }
+        let file_path = match item.file_path() {
+            Ok(file_path) => file_path,
+            Err(error) => {
+                tracing::debug!(node = visited, %error, "Dock AXURL read failed");
+                continue;
+            }
+        };
+        let matches = file_path.as_deref() == Some(path);
+        tracing::debug!(
+            node = visited,
+            file_url = file_path.is_some(),
+            matches,
+            "Dock application item read"
+        );
+        if !matches {
+            continue;
+        }
+        match item.badge() {
+            Ok(label) => {
+                tracing::debug!(
+                    node = visited,
+                    read_label = label.is_some(),
+                    label_bytes = label.as_ref().map_or(0, String::len),
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "Dock AXStatusLabel read"
+                );
+                return Some(label.unwrap_or_default());
+            }
+            Err(error) => tracing::debug!(node = visited, %error, "Dock AXStatusLabel read failed"),
+        }
+    }
+    tracing::debug!(
+        pending = pending.len(),
+        elapsed_ms = started.elapsed().as_millis(),
+        "Dock badge scan reached its node limit"
+    );
+    None
 }
 
 #[cfg(test)]
@@ -352,6 +480,7 @@ mod tests {
         date_ms: Option<u64>,
         reject_value_read: bool,
         unavailable: bool,
+        children_unavailable: bool,
     }
 
     impl NotificationNode for Node {
@@ -369,12 +498,69 @@ mod tests {
         }
 
         fn children(&self) -> Result<Vec<Self>> {
+            if self.children_unavailable {
+                return Err(Error::StaleElement);
+            }
             Ok(self.children.clone())
         }
 
         fn date_ms(&self, _attribute: &str) -> Result<Option<u64>> {
             Ok(self.date_ms)
         }
+    }
+
+    impl DockNode for Node {
+        fn file_path(&self) -> Result<Option<PathBuf>> {
+            Ok(self.text("AXURL")?.map(PathBuf::from))
+        }
+
+        fn badge(&self) -> Result<Option<String>> {
+            self.text("AXStatusLabel")
+        }
+    }
+
+    #[test]
+    fn dock_scan_skips_unreadable_branches_and_matches_the_bundle_path() {
+        let path = Path::new("Applications/Example.app");
+        let items = vec![
+            Node {
+                children_unavailable: true,
+                ..Default::default()
+            },
+            Node {
+                strings: vec![
+                    ("AXSubrole", "AXApplicationDockItem"),
+                    ("AXURL", "Applications/Other.app"),
+                    ("AXStatusLabel", "42"),
+                ],
+                ..Default::default()
+            },
+            Node {
+                strings: vec![
+                    ("AXSubrole", "AXApplicationDockItem"),
+                    ("AXURL", "Applications/Example.app"),
+                    ("AXStatusLabel", "7"),
+                ],
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            scan_dock_badge(items.clone(), path, &|| true).as_deref(),
+            Some("7")
+        );
+        assert_eq!(scan_dock_badge(items, path, &|| false), None);
+
+        let cleared = Node {
+            strings: vec![
+                ("AXSubrole", "AXApplicationDockItem"),
+                ("AXURL", "Applications/Example.app"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            scan_dock_badge(vec![cleared], path, &|| true).as_deref(),
+            Some("")
+        );
     }
 
     fn text(id: &'static str, value: &'static str) -> Node {
