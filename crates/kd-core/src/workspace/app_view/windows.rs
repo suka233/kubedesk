@@ -15,7 +15,15 @@ const MIN_WINDOW_HEIGHT: f64 = 60.0;
 pub(super) struct WindowClassification {
     small_auxiliary: HashSet<u64>,
     ignored: HashSet<u64>,
-    root_stages: HashMap<u64, LogicalRect>,
+    confirmed_roots: HashMap<u64, ConfirmedRoot>,
+}
+
+#[derive(Default)]
+struct ConfirmedRoot {
+    stage: LogicalRect,
+    kind: Kind,
+    title: String,
+    focused: bool,
 }
 
 pub(super) fn supported() -> bool {
@@ -55,7 +63,9 @@ fn placement_candidates(
     let mut eligible = HashSet::new();
     for window in windows.filter(|window| window.layer == 0 && visible(window)) {
         let (width, height) = window.size;
-        if width >= MIN_WINDOW_WIDTH && height >= MIN_WINDOW_HEIGHT {
+        if classification.confirmed_roots.contains_key(&window.id)
+            || (width >= MIN_WINDOW_WIDTH && height >= MIN_WINDOW_HEIGHT)
+        {
             auxiliary.remove(&window.id);
         } else if !ax.iter().any(|item| {
             item.window.id.0 == window.id && item.window.owner == owner && item.has_close_button
@@ -71,6 +81,23 @@ fn placement_candidates(
         }
         if !auxiliary.contains(&window.id) {
             eligible.insert(window.id);
+        }
+    }
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        for &window_id in classification.confirmed_roots.keys() {
+            let ax_reported = ax
+                .iter()
+                .any(|item| item.window.id.0 == window_id && item.window.owner == owner);
+            let quartz_eligible = eligible.contains(&window_id);
+            if !ax_reported || !quartz_eligible {
+                tracing::debug!(
+                    window_id,
+                    pid = owner.pid,
+                    ax_reported,
+                    quartz_eligible,
+                    "confirmed app view window missing from placement candidates"
+                );
+            }
         }
     }
     ax.retain(|item| item.window.owner == owner && eligible.contains(&item.window.id.0));
@@ -162,22 +189,19 @@ pub(super) fn inventory(
             ..Default::default()
         }
     };
+    let ax_has_focus = ax.iter().any(|item| item.focused);
     let mut roots = Vec::new();
     for (z, window) in surfaces.clone() {
         if window.layer != 0 {
             continue;
         }
-        let Some(item) = ax
-            .iter()
-            .find(|item| item.window.id.0 == window.id && placed(item.window))
-        else {
-            continue;
-        };
         let bounds = frame(window);
         let window_stage = if frame_fits(bounds, stage_bounds) {
-            classification.root_stages.insert(window.id, stage_bounds);
             stage_bounds
-        } else if let Some(&previous) = classification.root_stages.get(&window.id)
+        } else if let Some(previous) = classification
+            .confirmed_roots
+            .get(&window.id)
+            .map(|root| root.stage)
             && (previous.x, previous.y) != (stage_bounds.x, stage_bounds.y)
             && frame_fits(bounds, previous)
         {
@@ -186,36 +210,56 @@ pub(super) fn inventory(
         } else {
             continue;
         };
-        let kind = if item.dialog {
-            Kind::Dialog
+        let root = if let Some(item) = ax.iter().find(|item| item.window.id.0 == window.id) {
+            if !placed(item.window) {
+                continue;
+            }
+            let root = classification.confirmed_roots.entry(window.id).or_default();
+            root.kind = if item.dialog {
+                Kind::Dialog
+            } else {
+                Kind::Normal
+            };
+            let title = if item.title.is_empty() {
+                &window.title
+            } else {
+                &item.title
+            };
+            root.title.clone_from(title);
+            root.focused = item.focused;
+            root
+        } else if let Some(root) = classification.confirmed_roots.get_mut(&window.id)
+            && !ax.iter().any(|item| item.sheets.contains(&window.id))
+        {
+            root.focused &= !ax_has_focus;
+            root
         } else {
-            Kind::Normal
+            continue;
         };
-        let title = if item.title.is_empty() {
-            &window.title
-        } else {
-            &item.title
-        };
+        root.stage = window_stage;
         roots.push((
             window,
             metadata(
                 (z, window),
-                kind,
+                root.kind,
                 None,
-                title,
-                foreground && item.focused,
+                &root.title,
+                foreground && root.focused,
                 window_stage,
             ),
             window_stage,
         ));
     }
     classification
-        .root_stages
+        .confirmed_roots
         .retain(|&id, _| roots.iter().any(|(window, _, _)| window.id == id));
     let mut popups = Vec::new();
     let mut auxiliary = Vec::new();
     for (z, window) in surfaces {
-        if window.layer == 0 && ax.iter().any(|item| item.window.id.0 == window.id) {
+        if window.layer == 0
+            && (classification.confirmed_roots.contains_key(&window.id)
+                || ax.iter().any(|item| item.window.id.0 == window.id))
+        {
             continue;
         }
         let bounds = frame(window);
@@ -300,9 +344,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn places_only_ax_roots_and_composites_overlapping_popups_and_sheets() {
-        let stage = DisplayInfo {
+    fn stage() -> DisplayInfo {
+        DisplayInfo {
             id: "stage".into(),
             name: "Remote App".into(),
             width: 1280,
@@ -312,7 +355,12 @@ mod tests {
             position_points: LogicalPoint { x: 800.0, y: 0.0 },
             is_primary: false,
             is_virtual: true,
-        };
+        }
+    }
+
+    #[test]
+    fn places_only_ax_roots_and_composites_overlapping_popups_and_sheets() {
+        let stage = stage();
         let ax = vec![
             ax_window(3, false, false, vec![1]),
             ax_window(4, true, true, Vec::new()),
@@ -424,6 +472,101 @@ mod tests {
         assert_eq!(scan(&quartz, &stage), before);
         assert!(scan(&quartz[1..], &stage).is_empty());
         assert!(scan(&quartz, &stage).is_empty());
+    }
+
+    #[test]
+    fn confirmed_root_keeps_its_metadata_during_an_ax_omission() {
+        for size in [(440.0, 260.0), (66.0, 20.0)] {
+            let mut main = surface(1, OWNER.pid, 0, 810.0);
+            main.size = size;
+            let quartz = [main, surface(2, OWNER.pid, 0, 930.0)];
+            let main = |title: &str| {
+                let mut item = ax_window(1, true, true, Vec::new());
+                item.title = title.into();
+                item.has_close_button = true;
+                item
+            };
+            let other = || ax_window(2, false, false, Vec::new());
+            let stage = stage();
+            let mut classification = WindowClassification::default();
+            let mut scan = |ax, stage: &DisplayInfo| {
+                let ax = placement_candidates(OWNER, ax, &quartz, &mut classification);
+                inventory(
+                    &ax,
+                    &quartz,
+                    stage,
+                    OWNER.pid,
+                    true,
+                    |_| true,
+                    &mut classification,
+                )
+            };
+
+            let before = scan(vec![main("Document"), other()], &stage);
+            assert_eq!(before.len(), 2);
+            assert_eq!(before[0].window_id, 1);
+            assert_eq!(before[0].title, "Document");
+            assert_eq!(before[0].kind(), Kind::Dialog);
+            assert_eq!(before[0].x_points, 10.0);
+            assert_eq!(scan(vec![other()], &stage), before);
+
+            let mut moved_stage = stage.clone();
+            moved_stage.position_points.x = 0.0;
+            assert_eq!(scan(vec![other()], &moved_stage), before);
+
+            let after = scan(vec![main("Renamed"), other()], &stage);
+            assert_eq!(after[0].title, "Renamed");
+        }
+    }
+
+    #[test]
+    fn quartz_must_keep_showing_a_confirmed_root_in_the_stage() {
+        let stage = stage();
+        let ax = [ax_window(1, false, false, Vec::new())];
+        let root = [surface(1, OWNER.pid, 0, 810.0)];
+        let mut hidden = surface(1, OWNER.pid, 0, 810.0);
+        hidden.visible = false;
+        for quartz in [
+            &[][..],
+            &[hidden],
+            &[surface(1, OWNER.pid, 8, 810.0)],
+            &[surface(1, OWNER.pid, 0, 1400.0)],
+        ] {
+            let mut classification = WindowClassification::default();
+            let mut scan = |ax: &[AppWindow], quartz: &[DesktopWindow]| {
+                inventory(
+                    ax,
+                    quartz,
+                    &stage,
+                    OWNER.pid,
+                    true,
+                    |_| true,
+                    &mut classification,
+                )
+            };
+            assert_eq!(scan(&ax, &root).len(), 1);
+            assert!(scan(&[], quartz).is_empty());
+            assert!(scan(&[], &root).is_empty());
+        }
+    }
+
+    #[test]
+    fn unconfirmed_layer_zero_window_without_ax_is_ignored() {
+        let mut classification = WindowClassification::default();
+        let quartz = [surface(1, OWNER.pid, 0, 810.0)];
+        assert!(
+            inventory(
+                &[],
+                &quartz,
+                &stage(),
+                OWNER.pid,
+                true,
+                |_| true,
+                &mut classification
+            )
+            .is_empty()
+        );
+        assert_eq!(classification.ignored, HashSet::from([1]));
     }
 
     #[test]
