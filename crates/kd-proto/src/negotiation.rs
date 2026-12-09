@@ -11,6 +11,8 @@ pub struct NegotiatedCapabilities {
     pub features: Vec<Feature>,
     /// Whether both peers support seamless application windows through Hello.
     pub app_view_windows: bool,
+    /// Whether both peers support app view notification and badge messages through Hello.
+    pub app_view_notifications: bool,
 }
 
 /// Intersects capabilities using the controller's codec preference order.
@@ -52,6 +54,7 @@ pub fn negotiate_capabilities(
         channels,
         features,
         app_view_windows: false,
+        app_view_notifications: false,
     }
 }
 
@@ -83,6 +86,7 @@ mod tests {
                 ],
                 features: vec![Feature::PngClipboard, Feature::HtmlClipboard],
                 app_view_windows: false,
+                app_view_notifications: false,
             }
         );
     }
@@ -112,6 +116,7 @@ mod tests {
                 channels: vec![],
                 features: vec![],
                 app_view_windows: false,
+                app_view_notifications: false,
             }
         );
     }

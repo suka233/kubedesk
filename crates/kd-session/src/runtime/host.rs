@@ -44,12 +44,13 @@ mod virtual_display;
 mod windows_sessions;
 
 pub(super) use app_view::AppViewSlot;
-use app_view::{
-    AppViewAvailability, AppViewEnd, AppViewInput, AppViewOperation, AppViewStream, Key,
-    OwnedAppView,
-};
 pub use app_view::{
-    AppViewBackend, AppViewDisplay, AppViewLease, AppViewReservation, AppViewTarget,
+    AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewDisplay, AppViewLease,
+    AppViewNotificationSample, AppViewReservation, AppViewTarget,
+};
+use app_view::{
+    AppViewAvailability, AppViewEnd, AppViewInput, AppViewNotifications, AppViewOperation,
+    AppViewStream, Key, OwnedAppView,
 };
 use cursor::CursorFeedback;
 use match_window::{
@@ -1328,6 +1329,8 @@ impl HostSession {
         let participant = member.peer().id();
         let mut match_slot = member.match_window_slot().subscribe();
         let app_view_negotiated = self.app_view_negotiated();
+        let app_view_notifications = app_view_negotiated && ready.negotiated.app_view_notifications;
+        let mut app_view_activity = AppViewNotifications::default();
         let mut app_view_slot = member.app_view_slot().reservation.subscribe();
         if app_view_negotiated {
             self.refresh_display_inventory()?;
@@ -1973,6 +1976,9 @@ impl HostSession {
                         Some(HostCommand::Close(reason)) => { self.session.close(reason).await?; return Ok(()); }
                         Some(HostCommand::Permissions(updated)) => {
                             if updated.iter().any(|value| !ceiling.contains(value)) { return Err(Error::PermissionDenied); }
+                            if !updated.contains(&Permission::View) {
+                                self.stop_app_view_activity();
+                            }
                             if updated.iter().any(|p| matches!(p, Permission::View | Permission::Input | Permission::Annotation))
                                 && let Some(factory) = self.deferred_resources.take() {
                                 let resources = factory()?;
@@ -2210,6 +2216,9 @@ impl HostSession {
                     }
                 }
                 _ = tick.tick() => {
+                    if app_view_notifications {
+                        self.poll_app_view_activity(&grants, &mut app_view_activity).await?;
+                    }
                     if app_view_negotiated {
                         self.poll_app_view_notices(&grants).await?;
                     }

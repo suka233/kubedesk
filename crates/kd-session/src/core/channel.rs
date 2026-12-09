@@ -295,6 +295,8 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | AppViewResult(_)
             | AppViewWindows(_)
             | AppViewDrag(_)
+            | AppViewNotification(_)
+            | AppViewBadge(_)
             | QualityRequest(_)
             | KeyframeRequest(_)
             | Ping(_)

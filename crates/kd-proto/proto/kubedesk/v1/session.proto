@@ -120,6 +120,8 @@ message SessionMessage {
     AppViewWindows app_view_windows = 863;
     AppViewDrag app_view_drag = 864;
     AppViewPointer app_view_pointer = 865;
+    AppViewNotification app_view_notification = 866;
+    AppViewBadge app_view_badge = 867;
 
     Presence presence = 870;
   }
@@ -157,6 +159,8 @@ message Hello {
   bool participant_is_cli = 871;
   // Supports per-window application capture and input on this session.
   bool app_view_windows = 872;
+  // Supports application notifications and Dock badge updates on Control.
+  bool app_view_notifications = 873;
 }
 
 message Presence {
@@ -973,6 +977,21 @@ message AppViewPointer {
     MouseButton button = 2;
     MouseWheel wheel = 3;
   }
+}
+
+message AppViewNotification {
+  string app_name = 1;
+  string title = 2;
+  string body = 3;
+  // Unix milliseconds, using the host observation time if no delivery time is available.
+  uint64 timestamp_ms = 4;
+  // Increasing per session, starting at 1. A summary takes one sequence number.
+  uint64 sequence = 5;
+}
+
+message AppViewBadge {
+  // Empty clears the badge for the active remote application.
+  string text = 1;
 }
 
 // A coarse quality target subject to bandwidth adaptation.

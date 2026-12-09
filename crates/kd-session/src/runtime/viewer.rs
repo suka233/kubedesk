@@ -1404,6 +1404,25 @@ impl ViewerSession {
                             }
                             let _ = self.session.events.send(SessionEvent::AppViewDrag(drag));
                         }
+                        Some(Payload::AppViewNotification(notification)) if ready.negotiated.app_view_notifications => {
+                            if notification.sequence != 0
+                                && notification.app_name.len() <= super::MAX_APP_NAME_BYTES
+                                && notification.title.len() <= super::MAX_APP_NOTIFICATION_TITLE_BYTES
+                                && notification.body.len() <= super::MAX_APP_NOTIFICATION_BODY_BYTES
+                                && self.app_view.borrow().display.is_some()
+                                && self.grants.borrow().contains(&Permission::View)
+                            {
+                                let _ = self.session.events.send(SessionEvent::AppViewNotification(notification));
+                            }
+                        }
+                        Some(Payload::AppViewBadge(badge)) if ready.negotiated.app_view_notifications => {
+                            if badge.text.len() <= super::MAX_APP_BADGE_BYTES
+                                && self.app_view.borrow().display.is_some()
+                                && self.grants.borrow().contains(&Permission::View)
+                            {
+                                let _ = self.session.events.send(SessionEvent::AppViewBadge(badge));
+                            }
+                        }
                         Some(Payload::WindowsSessionList(list)) if self.windows_sessions.is_some() => {
                             validate_inventory(&list.candidates)?;
                             self.update_windows(|state| state.candidates = list.candidates);

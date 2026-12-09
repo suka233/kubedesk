@@ -184,6 +184,8 @@ pub(crate) async fn run(
         let app = find_app(&apps, &selector)?;
         let mut state = session.app_view_changes();
         let mut events = session.events();
+        let mut activity = tokio::task::JoinSet::new();
+        activity.spawn(print_app_view_activity(session.events()));
         let mut display = if options.app_view_take_over {
             take_over_app(session, app.id, size, timeout, options.app_view_seamless).await?
         } else if options.app_view_seamless {
@@ -266,6 +268,26 @@ pub(crate) async fn run(
         ended?;
     }
     Ok(())
+}
+
+async fn print_app_view_activity(mut events: tokio::sync::broadcast::Receiver<SessionEvent>) {
+    loop {
+        match events.recv().await {
+            Ok(SessionEvent::AppViewNotification(notification)) => println!(
+                "App view notification app={:?} sequence={} timestamp_ms={} title_bytes={} body_bytes={}",
+                notification.app_name,
+                notification.sequence,
+                notification.timestamp_ms,
+                notification.title.len(),
+                notification.body.len(),
+            ),
+            Ok(SessionEvent::AppViewBadge(badge)) => {
+                println!("App view badge text={:?}", badge.text)
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            _ => {}
+        }
+    }
 }
 
 async fn take_over_app(

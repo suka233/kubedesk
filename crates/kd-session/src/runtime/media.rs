@@ -433,6 +433,11 @@ pub fn advertise_app_view_windows(hello: &mut Hello) {
         });
 }
 
+/// Advertises remote application notifications and badge updates.
+pub fn advertise_app_view_notifications(hello: &mut Hello) {
+    hello.app_view_notifications = hello.app_view;
+}
+
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {
     if let Some(caps) = &mut hello.capabilities
         && caps.channels.contains(&(ChannelKind::Video as i32))
@@ -512,6 +517,7 @@ fn viewer_hello_for(
         advertise_match_window(&mut hello);
         advertise_app_view(&mut hello);
         advertise_app_view_windows(&mut hello);
+        advertise_app_view_notifications(&mut hello);
     }
     #[cfg(feature = "workspace")]
     super::features::workspace::advertise_workspace(
@@ -854,6 +860,7 @@ mod capability_tests {
                     advertise_match_window(&mut device);
                     advertise_app_view(&mut device);
                     advertise_app_view_windows(&mut device);
+                    advertise_app_view_notifications(&mut device);
                 }
                 _ => {}
             }

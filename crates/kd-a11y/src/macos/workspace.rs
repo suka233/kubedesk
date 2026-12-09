@@ -19,7 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod app_activity;
 mod app_windows;
+pub use app_activity::{AppActivity, AppNotification, read_app_activity};
 pub use app_windows::{
     AppWindow, AppWindowObserver, activate_application, app_window_identity_supported, app_windows,
 };

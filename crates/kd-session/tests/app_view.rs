@@ -20,11 +20,12 @@ use kd_proto::v1::{
 use kd_session::{
     Error, HostSession, ViewerSession,
     runtime::{
-        AppViewBackend, AppViewDisplay, AppViewEndReason as End, AppViewLease, AppViewNotice,
-        AppViewNoticeKind, AppViewReservation, AppViewStatus as Status, AppViewTarget,
+        AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewDisplay,
+        AppViewEndReason as End, AppViewLease, AppViewNotice, AppViewNoticeKind,
+        AppViewNotificationSample, AppViewReservation, AppViewStatus as Status, AppViewTarget,
         CollaborationHost, HostCollaborationHandle, HostControl, HostHandle, MatchWindowSize,
-        SessionEvent, ViewerHandle, advertise_app_view, advertise_app_view_windows,
-        advertise_multi_display, host_hello, viewer_hello,
+        SessionEvent, ViewerHandle, advertise_app_view, advertise_app_view_notifications,
+        advertise_app_view_windows, advertise_multi_display, host_hello, viewer_hello,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
@@ -84,6 +85,13 @@ struct Desktop {
     parents: HashMap<u64, (u64, wire::AppViewWindowKind)>,
     current_window: Option<u64>,
     native_titlebar: bool,
+    activity: Option<TestActivity>,
+}
+
+#[derive(Default)]
+struct TestActivity {
+    reads: usize,
+    badge: String,
 }
 
 type State = Arc<Mutex<Desktop>>;
@@ -303,6 +311,28 @@ struct Lease {
 }
 
 impl AppViewLease for Lease {
+    fn activity_reader(&self) -> Option<AppViewActivityRead> {
+        self.state.lock().unwrap().activity.as_ref()?;
+        let state = self.state.clone();
+        Some(Box::new(move |read_badge, allowed| {
+            if !allowed() {
+                return AppViewActivitySnapshot::default();
+            }
+            let mut desktop = state.lock().unwrap();
+            let activity = desktop.activity.as_mut().unwrap();
+            activity.reads += 1;
+            AppViewActivitySnapshot {
+                notifications: Some(vec![AppViewNotificationSample {
+                    id: Some("sample".into()),
+                    title: "Application message".into(),
+                    body: "Example preview".into(),
+                    timestamp_ms: Some(1_800_000_000_000),
+                }]),
+                badge: read_badge.then(|| activity.badge.clone()),
+            }
+        }))
+    }
+
     fn target(&self) -> AppViewTarget {
         AppViewTarget {
             display: self.id,
@@ -587,6 +617,7 @@ impl Lab {
             advertise_multi_display(&mut host);
         }
         advertise_app_view(&mut host);
+        advertise_app_view_notifications(&mut host);
         if seamless.0 {
             advertise_app_view_windows(&mut host);
         }
@@ -721,6 +752,85 @@ async fn app_view_is_negotiated_only_when_both_peers_advertise_it() {
                 );
             }
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn app_view_activity_reaches_only_its_owner_and_stops_when_view_is_revoked() {
+    app_lab(async {
+        let lab = Lab::new();
+        lab.state.lock().unwrap().activity = Some(TestActivity {
+            badge: "7".into(),
+            ..Default::default()
+        });
+        let owner = lab.join("owner", true, true, true).await;
+        let other = lab.join("observer", true, false, true).await;
+        lab.transfer(&owner).await;
+        let mut owner_events = owner.viewer.subscribe();
+        let mut other_events = other.viewer.subscribe();
+        assert_eq!(
+            lab.state.lock().unwrap().activity.as_ref().unwrap().reads,
+            0
+        );
+
+        owner.start().await;
+        let mut notification_seen = false;
+        let mut badge_seen = false;
+        while !notification_seen || !badge_seen {
+            match owner_events.recv().await.unwrap() {
+                SessionEvent::AppViewNotification(notification) => {
+                    assert_eq!(notification.app_name, "Browser");
+                    assert_eq!(notification.title, "Application message");
+                    assert_eq!(notification.body, "Example preview");
+                    assert_eq!(notification.timestamp_ms, 1_800_000_000_000);
+                    assert_eq!(notification.sequence, 1);
+                    notification_seen = true;
+                }
+                SessionEvent::AppViewBadge(badge) => {
+                    assert_eq!(badge.text, "7");
+                    badge_seen = true;
+                }
+                _ => {}
+            }
+        }
+        lab.state
+            .lock()
+            .unwrap()
+            .activity
+            .as_mut()
+            .unwrap()
+            .badge
+            .clear();
+        loop {
+            match owner_events.recv().await.unwrap() {
+                SessionEvent::AppViewBadge(badge) => {
+                    assert!(badge.text.is_empty());
+                    break;
+                }
+                SessionEvent::AppViewNotification(_) => panic!("duplicate notification"),
+                _ => {}
+            }
+        }
+        owner.panel.set_permissions(Vec::new()).await.unwrap();
+        let mut app = owner.viewer.app_view_changes();
+        app.wait_for(|s| s.display.is_none()).await.unwrap();
+        let reads = lab.state.lock().unwrap().activity.as_ref().unwrap().reads;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(
+            lab.state.lock().unwrap().activity.as_ref().unwrap().reads,
+            reads
+        );
+        for events in [&mut owner_events, &mut other_events] {
+            while let Ok(event) = events.try_recv() {
+                assert!(!matches!(
+                    event,
+                    SessionEvent::AppViewNotification(_) | SessionEvent::AppViewBadge(_)
+                ));
+            }
+        }
+        other.close().await;
+        owner.close().await;
     })
     .await;
 }

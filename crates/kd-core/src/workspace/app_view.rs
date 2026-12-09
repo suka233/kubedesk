@@ -19,6 +19,7 @@ use super::{
 };
 use crate::HostSecuritySettings;
 
+mod activity;
 mod windows;
 
 type Outcome<T> = Result<T, AppViewStatus>;
@@ -470,6 +471,10 @@ impl Lease {
 }
 
 impl AppViewLease for Lease {
+    fn activity_reader(&self) -> Option<kd_session::runtime::AppViewActivityRead> {
+        activity::activity_reader(self)
+    }
+
     fn target(&self) -> AppViewTarget {
         AppViewTarget {
             display: self.target.display,
