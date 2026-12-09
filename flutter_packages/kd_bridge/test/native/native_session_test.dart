@@ -1102,4 +1102,40 @@ void main() {
     );
     expect(remote.currentState.closeReason, KdErrorCode.disconnectedByHost);
   });
+
+  test('macOS screen lock status can change independently from input health', () async {
+    final remote = session();
+    addTearDown(remote.disposeStreams);
+    final locked = <bool?>[];
+    final subscription = remote.macosScreenLockedChanges.listen(locked.add);
+    addTearDown(subscription.cancel);
+
+    void health([bool? screenLocked]) => remote.handleEvent(
+      rust.NativeEvent(
+        kind: 'health',
+        sessionId: 'session-one',
+        operationId: '',
+        peerId: '',
+        permissions: const [],
+        text: jsonEncode({
+          'link': 'good',
+          'input': 'ok',
+          if (screenLocked != null) 'macosScreenLocked': screenLocked,
+        }),
+      ),
+    );
+
+    health();
+    expect(remote.macosScreenLocked, isNull);
+    health(true);
+    expect(remote.macosScreenLocked, isTrue);
+    health(true);
+    health(false);
+    expect(remote.macosScreenLocked, isFalse);
+    health();
+
+    await Future<void>.delayed(Duration.zero);
+    expect(locked, [true, false, null]);
+    expect(remote.hostInputStatus, const HostInputStatus.ok());
+  });
 }

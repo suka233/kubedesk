@@ -1369,6 +1369,11 @@ impl RemoteSession {
     pub fn host_input_status(&self) -> crate::HostInputIssue {
         self.viewer.host_input_status()
     }
+
+    /// Whether the host's macOS login is locked, if reported.
+    pub fn macos_screen_locked(&self) -> Option<bool> {
+        self.viewer.macos_screen_locked()
+    }
     /// Waits for session termination and returns its diagnostic.
     pub async fn wait_closed(&self) -> String {
         let end = self.viewer.ended().await;

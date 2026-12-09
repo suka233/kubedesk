@@ -223,6 +223,8 @@ pub enum SessionEvent {
     AppViewBadge(kd_proto::v1::AppViewBadge),
     InputRejected,
     HostInputStatus(kd_proto::v1::HostInputIssue),
+    /// Lock state of the host's macOS login, if reported.
+    MacosScreenLocked(Option<bool>),
     LinkStatus(super::LinkStatus),
     Activity(super::ActivityKind),
     Congestion(super::host::CongestionSample),

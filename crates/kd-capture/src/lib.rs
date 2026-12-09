@@ -335,10 +335,15 @@ pub fn macos_work_areas() -> Result<Vec<Rect>> {
 pub use macos::virtual_display::{DisplayArrangement, VirtualDisplay};
 
 #[cfg(all(target_os = "macos", feature = "native"))]
-pub use macos::annotation_filter::{AnnotationWindow, reserve_annotation_window};
+pub use macos::annotation_filter::{
+    AnnotationWindow, reserve_annotation_window, reserve_display_overlay,
+};
 
 #[cfg(all(target_os = "macos", feature = "native"))]
 pub use macos::match_recovery::{MatchRecoveryControls, run_macos_accessory};
+
+#[cfg(all(target_os = "macos", feature = "native"))]
+pub use macos::screen_lock::macos_screen_locked;
 
 #[cfg(all(target_os = "macos", feature = "native"))]
 pub use macos::desktop::{

@@ -24,6 +24,14 @@ pub trait SystemBackend: Send + Sync {
     fn power(&self, action: PowerAction) -> Result<()>;
     /// Starts a capture-excluded overlay and optionally blocks physical input.
     fn privacy(&self, block_input: bool) -> Result<Box<dyn PrivacyGuard>>;
+    /// Screen lock state when it can be read in the host's interactive login.
+    fn macos_screen_locked(&self) -> Option<bool> {
+        None
+    }
+    /// Optional wake-up signal to read the interactive screen lock state again.
+    fn macos_screen_lock_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        None
+    }
     /// Hardware addresses sent only inside an authenticated encrypted channel.
     fn macs(&self) -> Result<Vec<[u8; 6]>> {
         crate::wake::local_macs()
@@ -92,20 +100,37 @@ impl SystemBackend for NativeSystem {
         {
             windows::privacy(block_input)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            macos::privacy(block_input)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = block_input;
             Err(Error::Unsupported(
-                "privacy mode is available on Windows 10 build 19041 or later",
+                "privacy mode is available on macOS and Windows 10 build 19041 or later",
             ))
         }
     }
+
+    #[cfg(target_os = "macos")]
+    fn macos_screen_locked(&self) -> Option<bool> {
+        kd_capture::macos_screen_locked()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_screen_lock_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        Some(macos::screen_lock_changes())
+    }
 }
+#[cfg(target_os = "macos")]
+#[path = "system_macos.rs"]
+mod macos;
 #[cfg(windows)]
 #[path = "system_windows.rs"]
 mod windows;
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
 mod tests {
     use super::*;
     #[test]

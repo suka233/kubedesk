@@ -33,6 +33,7 @@ mod app_window;
 pub(super) mod desktop;
 mod match_capture;
 pub(super) mod match_recovery;
+pub(super) mod screen_lock;
 mod shareable_content;
 pub(super) mod virtual_display;
 
@@ -707,7 +708,12 @@ impl Capturer for MacCapturer {
         let mut registry = annotation_filter::registry();
         let filter = registry.filter(&display);
         let match_diagnostics = virtual_display::take_match_capture_diagnostics(cg_id).then(|| {
-            match_capture::Diagnostics::new(cg_id, &display, &info, registry.exclusions().count())
+            match_capture::Diagnostics::new(
+                cg_id,
+                &display,
+                &info,
+                registry.exclusions(&display).count(),
+            )
         });
         let frames = self.start_filter(
             &filter,

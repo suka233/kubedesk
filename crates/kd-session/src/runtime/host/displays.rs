@@ -34,6 +34,9 @@ impl HostSession {
         captures.retain(|active| {
             requested.contains(&active.id)
                 && (self.app_view_paused(active.id)
+                    || active.recovering_from_lock
+                        && active.ended
+                        && self.displays.get(active.id).is_some()
                     || !active.ended
                         && self.displays.get(active.id).is_some_and(|display| {
                             (self.displays.is_app_view_window(active.id)
@@ -126,6 +129,7 @@ impl HostSession {
                 last_pts: -1,
                 need_keyframe: true,
                 ended: false,
+                recovering_from_lock: false,
                 workspace_input_id: 0,
                 first: None,
                 last_frame: None,

@@ -435,6 +435,10 @@ impl Lease {
                     let Some(desktop) = observed.upgrade() else {
                         break;
                     };
+                    if kd_capture::macos_screen_locked() == Some(true) {
+                        next_ax = Instant::now();
+                        continue;
+                    }
                     let refresh_ax = notified || Instant::now() >= next_ax;
                     if refresh_ax && !kd_capture::with_platform_context(|| running(process)) {
                         exited.send_replace(true);
@@ -453,7 +457,7 @@ impl Lease {
                         })
                     }) {
                         Ok(()) => {}
-                        Err(Code::NotActive) => break,
+                        Err(Code::NotActive) if kd_capture::macos_screen_locked() != Some(true) => break,
                         Err(status) => tracing::debug!(?status, "app view window scan will retry"),
                     }
                     if refresh_ax && let Some(observer) = &observer {

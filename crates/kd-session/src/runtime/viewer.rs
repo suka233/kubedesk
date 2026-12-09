@@ -245,7 +245,7 @@ pub struct ViewerHandle {
     events: broadcast::Sender<SessionEvent>,
     end: watch::Receiver<SessionEnd>,
     link_status: watch::Receiver<super::LinkStatus>,
-    input_status: watch::Receiver<wire::HostInputIssue>,
+    input_status: watch::Receiver<wire::HostInputStatus>,
     input_source: watch::Receiver<Option<wire::InputSource>>,
     input_method_supported: bool,
     keyboard_settings: watch::Receiver<keyboard::Settings>,
@@ -634,7 +634,11 @@ impl ViewerHandle {
     }
     /// Latest authenticated host input status; older hosts remain at ok.
     pub fn host_input_status(&self) -> wire::HostInputIssue {
-        *self.input_status.borrow()
+        self.input_status.borrow().issue()
+    }
+    /// Whether the host's macOS login is locked, or absent if unreported.
+    pub fn macos_screen_locked(&self) -> Option<bool> {
+        self.input_status.borrow().macos_screen_locked
     }
     /// Current statistics.
     pub fn stats(&self) -> SessionStats {
@@ -782,7 +786,7 @@ pub struct ViewerSession {
     preferred_video_codec: watch::Sender<Option<wire::Codec>>,
     frames: watch::Sender<Option<Arc<PresentedFrame>>>,
     link_status: watch::Sender<super::LinkStatus>,
-    input_status: watch::Sender<wire::HostInputIssue>,
+    input_status: watch::Sender<wire::HostInputStatus>,
     input_source: watch::Sender<Option<wire::InputSource>>,
     input_method_supported: bool,
     keyboard: keyboard::Keyboard,
@@ -885,7 +889,7 @@ impl ViewerSession {
         let supports_video_codec_switch = ready.supports_video_codec_switch();
         let (link_status, observed_link) =
             watch::channel(super::LinkStatus::observe(Duration::ZERO, None));
-        let (input_status, observed_input) = watch::channel(wire::HostInputIssue::Ok);
+        let (input_status, observed_input) = watch::channel(wire::HostInputStatus::default());
         let (input_source, observed_source) = watch::channel(None);
         let (keyboard_settings, observed_keyboard) = watch::channel(keyboard::Settings::default());
         let input_method_supported = ready
@@ -1258,10 +1262,19 @@ impl ViewerSession {
                         None => {}, Some(Payload::Close(_)) => return Ok(()),
                         Some(Payload::Pong(_)) => {},
                         Some(Payload::HostInputStatus(status)) if ready.session_health => {
-                            if let Ok(issue) = wire::HostInputIssue::try_from(status.issue)
-                                && *self.input_status.borrow() != issue {
-                                self.input_status.send_replace(issue);
-                                let _ = self.session.events.send(SessionEvent::HostInputStatus(issue));
+                            let previous = *self.input_status.borrow();
+                            let mut status = status;
+                            if wire::HostInputIssue::try_from(status.issue).is_err() {
+                                status.issue = previous.issue;
+                            }
+                            if previous != status {
+                                self.input_status.send_replace(status);
+                                if previous.issue != status.issue {
+                                    let _ = self.session.events.send(SessionEvent::HostInputStatus(status.issue()));
+                                }
+                                if previous.macos_screen_locked != status.macos_screen_locked {
+                                    let _ = self.session.events.send(SessionEvent::MacosScreenLocked(status.macos_screen_locked));
+                                }
                             }
                         }
                         Some(Payload::InputSourceStatus(status)) => {

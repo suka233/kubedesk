@@ -34,6 +34,11 @@ impl DisplayCapture {
     pub(in crate::runtime) fn retired(&self) -> bool {
         self.retired.get()
     }
+
+    pub(in crate::runtime) fn retire(&self) {
+        self.retired.set(true);
+        self.cancel.borrow_mut().take();
+    }
 }
 
 impl SharedCaptures {
@@ -50,11 +55,10 @@ impl SharedCaptures {
         let key = (desktop, display.id.clone());
         let previous = self.streams.get(&key);
         if let Some(stream) = previous.and_then(|entry| entry.stream.upgrade()) {
-            if stream.matches(display) && !stream.frames.is_closed() {
+            if stream.matches(display) && !stream.retired() && !stream.frames.is_closed() {
                 return Some((stream.frames.subscribe(), stream));
             }
-            stream.retired.set(true);
-            stream.cancel.borrow_mut().take();
+            stream.retire();
         }
 
         let mut previous = previous.map(|entry| entry.stopped.clone());

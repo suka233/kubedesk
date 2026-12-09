@@ -39,6 +39,7 @@ mod displays;
 mod input_method;
 mod match_window;
 mod match_window_slot;
+mod screen_lock;
 mod video;
 mod virtual_display;
 mod windows_sessions;
@@ -523,6 +524,7 @@ struct Capture {
     last_pts: i64,
     need_keyframe: bool,
     ended: bool,
+    recovering_from_lock: bool,
     workspace_input_id: u64,
     first: Option<kd_capture::Frame>,
     last_frame: Option<kd_capture::Frame>,
@@ -612,6 +614,7 @@ pub struct HostSession {
     input_readers: JoinSet<()>,
     feature_channels: Option<mpsc::Sender<super::Channel>>,
     features: Option<super::features::Features>,
+    macos_screen_locked: Option<bool>,
     windows_sessions: Option<HostWindowsSessions>,
     #[cfg(feature = "workspace")]
     workspace: Option<workspace::HostWorkspace>,
@@ -685,6 +688,7 @@ impl HostSession {
                 input_readers: JoinSet::new(),
                 feature_channels: None,
                 features: None,
+                macos_screen_locked: None,
                 windows_sessions: None,
                 #[cfg(feature = "workspace")]
                 workspace: None,
@@ -979,6 +983,7 @@ impl HostSession {
             last_pts: -1,
             need_keyframe: true,
             ended: false,
+            recovering_from_lock: false,
             workspace_input_id: 0,
             first: None,
             last_frame: None,
@@ -1258,6 +1263,7 @@ impl HostSession {
             last_pts: -1,
             need_keyframe: true,
             ended: false,
+            recovering_from_lock: false,
             workspace_input_id: 0,
             first: None,
             last_frame: None,
@@ -1274,8 +1280,9 @@ impl HostSession {
     async fn report_input(
         &mut self,
         monitor: &mut super::health::InputMonitor,
-        reported: &mut Option<wire::HostInputIssue>,
+        reported: &mut Option<wire::HostInputStatus>,
         granted: bool,
+        report_lock: bool,
     ) -> Result<()> {
         if !self
             .session
@@ -1290,14 +1297,16 @@ impl HostSession {
         } else {
             wire::HostInputIssue::Ok
         };
-        if *reported != Some(issue) {
+        let status = wire::HostInputStatus {
+            issue: issue as i32,
+            macos_screen_locked: self.macos_screen_locked.filter(|_| report_lock),
+        };
+        if *reported != Some(status) {
             self.session
                 .control_sender()
-                .send(message(Payload::HostInputStatus(wire::HostInputStatus {
-                    issue: issue as i32,
-                })))
+                .send(message(Payload::HostInputStatus(status)))
                 .await?;
-            *reported = Some(issue);
+            *reported = Some(status);
         }
         Ok(())
     }
@@ -1314,6 +1323,12 @@ impl HostSession {
             .requested_permissions
             .clone();
         let agent_session = grants.contains(&Permission::Agent);
+        let mut lock_changes = self
+            .features
+            .as_ref()
+            .and_then(super::features::Features::macos_screen_lock_changes);
+        let mut next_lock_poll = Instant::now();
+        self.macos_screen_locked = self.read_macos_screen_lock();
         let sender = self.session.control_sender();
         let multi_display = self.multi_display();
         let ready = self.session.ready().expect("authenticated");
@@ -1334,7 +1349,9 @@ impl HostSession {
         let mut app_view_activity = AppViewNotifications::default();
         let mut app_view_slot = member.app_view_slot().reservation.subscribe();
         if app_view_negotiated {
-            self.refresh_display_inventory()?;
+            if !self.macos_locked() {
+                self.refresh_display_inventory()?;
+            }
             if self.app_view_backend.is_some() {
                 sender
                     .send(message(Payload::AppViewResult(wire::AppViewResult {
@@ -1441,6 +1458,32 @@ impl HostSession {
             if *ended.borrow() != SessionEnd::Open {
                 return Ok(());
             }
+            let report_lock = !agent_session
+                && (grants.contains(&Permission::View) || grants.contains(&Permission::Input));
+            if report_lock && Instant::now() >= next_lock_poll {
+                next_lock_poll = Instant::now() + CONGESTION_INTERVAL;
+                if self.poll_screen_lock(&mut capture, &mut concurrent) {
+                    queued_input = None;
+                    input_monitor = super::health::InputMonitor::default();
+                    self.report_input(
+                        &mut input_monitor,
+                        &mut reported_input,
+                        self.windows_ready() && grants.contains(&Permission::Input),
+                        report_lock,
+                    )
+                    .await?;
+                }
+            }
+            let desktop_locked = self.macos_locked();
+            let scoped_input = self.app_view.is_some()
+                || self.app_view_operation.is_some()
+                || self.matched_display.is_some()
+                || self.match_window_operation.is_some()
+                || capture.iter().chain(&concurrent).any(|active| {
+                    self.displays
+                        .get(active.id)
+                        .is_some_and(|display| display.is_virtual)
+                });
             let matching = self.match_window_operation.is_some();
             let app_view_pending = self.app_view_operation.is_some();
             let display_operating = matching || app_view_pending;
@@ -1522,7 +1565,11 @@ impl HostSession {
             let system_sources = false;
             let operating = self.collaboration().peer().can_inject();
             input_method
-                .update_access(system_sources, input_granted, suspended || !operating)
+                .update_access(
+                    system_sources,
+                    input_granted,
+                    suspended || !operating || desktop_locked && scoped_input,
+                )
                 .await;
             let preparing = self.elevation_preparing();
             if desktop_paused != preparing {
@@ -1533,7 +1580,7 @@ impl HostSession {
                 desktop_paused = preparing;
             }
             let desktop_ready = self.windows_ready();
-            let window_updates = (!display_operating)
+            let window_updates = (!display_operating && !desktop_locked)
                 .then(|| self.app_window_updates())
                 .flatten();
             let window_drag_deadline = self.window_drag_deadline();
@@ -1566,6 +1613,9 @@ impl HostSession {
                 .as_ref()
                 .and_then(|active| active.lease.restoration());
             tokio::select! {
+                _ = screen_lock::changed(&mut lock_changes), if report_lock => {
+                    next_lock_poll = Instant::now();
+                }
                 current = input_method.changed() => {
                     sender.send(message(Payload::InputSourceStatus(wire::InputSourceStatus { current }))).await?;
                 }
@@ -1675,7 +1725,7 @@ impl HostSession {
                     if let Some(by) = by { self.notify_match_taken_over(by).await?; }
                 }
                 control = async {
-                    if !display_operating && let Some(payload) = selection_after_match.take() {
+                    if !display_operating && !desktop_locked && let Some(payload) = selection_after_match.take() {
                         Ok(message(payload))
                     } else {
                         self.session.recv_control().await
@@ -1689,7 +1739,7 @@ impl HostSession {
                         Some(Payload::SelectDisplay(select)) => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
                             if !multi_match && (matching || self.matched_display.is_some()) { continue; }
-                            if display_operating {
+                            if display_operating || desktop_locked {
                                 selection_after_match = Some(Payload::SelectDisplay(select));
                                 continue;
                             }
@@ -1740,7 +1790,7 @@ impl HostSession {
                                 || self.session.ready().expect("authenticated").recording_required && request.display_ids.len() > 1 {
                                 return Err(Error::Protocol("invalid display subscription"));
                             }
-                            if display_operating {
+                            if display_operating || desktop_locked {
                                 selection_after_match = Some(Payload::SubscribeDisplays(request));
                                 continue;
                             }
@@ -1906,17 +1956,24 @@ impl HostSession {
                             if input_granted { input_method.set_mode(mode); }
                         }
                         Ok(wire::SessionMessage { payload: Some(Payload::SwitchInputSource(_)) }) => {
-                            if input_granted && !suspended && self.collaboration().peer().can_inject() { input_method.switch().await; }
+                            if input_granted && !suspended && !(desktop_locked && scoped_input) && self.collaboration().peer().can_inject() { input_method.switch().await; }
                         }
                         Ok(wire::SessionMessage { payload: Some(Payload::AppViewRequest(request)) }) if app_view_negotiated => {
                             self.app_view_input_request(request, &grants).await?;
                         }
                         Ok(_) if matching || !desktop_ready || self.windows_input_epoch().is_some_and(|epoch| epoch != input_epoch) => {}
                         Ok(_) if self.features.as_ref().is_some_and(|features| features.input_suspended()) => {}
+                        Ok(_) if desktop_locked && scoped_input => {}
                         Ok(input) if input_granted => {
-                            if is_takeover_press(&input) && self.collaboration().agent_wait().is_some() {
-                                queued_input = Some((channel, Ok(input)));
-                                continue;
+                            if is_takeover_press(&input) {
+                                if scoped_input && self.read_macos_screen_lock() == Some(true) {
+                                    next_lock_poll = Instant::now();
+                                    continue;
+                                }
+                                if self.collaboration().agent_wait().is_some() {
+                                    queued_input = Some((channel, Ok(input)));
+                                    continue;
+                                }
                             }
                             let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut(), grants.contains(&Permission::View)) else { continue; };
                             self.send_app_view_notices().await?;
@@ -1927,7 +1984,7 @@ impl HostSession {
                                 Err(error) => tracing::warn!(%error, "input event dropped"),
                                 Ok(()) => {},
                             }
-                            self.report_input(&mut input_monitor, &mut reported_input, true).await?;
+                            self.report_input(&mut input_monitor, &mut reported_input, true, report_lock).await?;
                         },
                         Ok(_) => {
                             let _ = self.session.events.send(SessionEvent::InputRejected);
@@ -2048,8 +2105,15 @@ impl HostSession {
                     let is_match = self.matched_display.as_ref().is_some_and(|active| active.display.display_id == display_id);
                     let is_owned_app = self.app_view.as_ref().and_then(|active| active.display.as_ref()).is_some_and(|display| display.id == display_id);
                     if matches!(event, VideoEvent::Captured(None)) {
+                        let active = capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture");
+                        if active.recovering_from_lock || desktop_locked || self.read_macos_screen_lock() == Some(true) {
+                            tracing::debug!(display_id, "capture waiting for macOS screen unlock or restart");
+                            active.interrupt_for_lock();
+                            next_lock_poll = Instant::now();
+                            continue;
+                        }
                         if matching {
-                            capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").ended = true;
+                            active.ended = true;
                             continue;
                         }
                         if is_match {
@@ -2119,6 +2183,9 @@ impl HostSession {
                             {
                                 tracing::info!(display_id, "app view window capture recovered");
                             }
+                            if std::mem::take(&mut active.recovering_from_lock) {
+                                tracing::info!(display_id, "capture resumed after macOS screen unlock");
+                            }
                             if matching && (frame.width, frame.height) != active.dimensions {
                                 // Wait for the new layout before changing the advertised video geometry.
                                 continue;
@@ -2143,6 +2210,12 @@ impl HostSession {
                     let encoded = match encoded {
                         Ok(Some(frame)) => frame,
                         Ok(None) => continue,
+                        Err(error) if !rate_error && (desktop_locked || self.read_macos_screen_lock() == Some(true)) => {
+                            tracing::debug!(%error, display_id, "capture interrupted by macOS screen lock");
+                            capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").interrupt_for_lock();
+                            next_lock_poll = Instant::now();
+                            continue;
+                        }
                         Err(error) if matching && !rate_error => {
                             tracing::debug!(%error, display_id, "capture changed during window matching");
                             capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").ended = true;
@@ -2217,10 +2290,10 @@ impl HostSession {
                     }
                 }
                 _ = tick.tick() => {
-                    if app_view_notifications {
+                    if app_view_notifications && !desktop_locked {
                         self.poll_app_view_activity(&grants, &mut app_view_activity).await?;
                     }
-                    if app_view_negotiated {
+                    if app_view_negotiated && !desktop_locked {
                         self.poll_app_view_notices(&grants).await?;
                     }
                     let now = Instant::now();
@@ -2228,7 +2301,7 @@ impl HostSession {
                     last_tick = now;
                     #[cfg(feature = "recording")]
                     self.recording.checkpoint()?;
-                    self.report_input(&mut input_monitor, &mut reported_input, desktop_ready && grants.contains(&Permission::Input) && !agent_session).await?;
+                    self.report_input(&mut input_monitor, &mut reported_input, desktop_ready && grants.contains(&Permission::Input) && !agent_session, report_lock).await?;
                     let queue = capture.iter().chain(&concurrent)
                         .map(|active| outputs[&active.id].sender.queue_depth()).max().unwrap_or(0);
                     let encode_time = capture.iter().chain(&concurrent)
@@ -2343,17 +2416,22 @@ impl HostSession {
                 }
                 _ = layout_tick.tick(), if desktop_ready && !desktop_paused && !display_operating && !agent_session => {
                     if self.elevation_preparing() { continue; }
+                    let locked = desktop_locked || self.read_macos_screen_lock() == Some(true);
                     let next_match_status = self.match_window_availability(&grants);
-                    if self.matched_display.is_some() && next_match_status.status != wire::VirtualDisplayStatus::Success {
+                    if self.matched_display.is_some() && next_match_status.status != wire::VirtualDisplayStatus::Success
+                        && (!locked || matches!(next_match_status.status, wire::VirtualDisplayStatus::Disabled | wire::VirtualDisplayStatus::PermissionDenied)) {
                         self.end_match_window(next_match_status.status);
                         continue;
                     }
                     let next_status = self.virtual_display_status(&grants);
                     let next_app_view = self.app_view_availability(&grants);
-                    if self.app_view.is_some() && next_app_view.status != wire::AppViewStatus::Success {
+                    if self.app_view.is_some() && next_app_view.status != wire::AppViewStatus::Success
+                        && (!locked || matches!(next_app_view.status, wire::AppViewStatus::Disabled | wire::AppViewStatus::ViewDenied | wire::AppViewStatus::InputDenied)) {
                         self.end_app_view(AppViewEnd::failed(next_app_view.status), match_video!());
                         continue;
                     }
+                    if locked { continue; }
+                    let recovering_lock = capture.iter().chain(&concurrent).any(|active| active.recovering_from_lock);
                     let mut removed = false;
                     if let Some(id) = self.remote_display.as_ref().map(|display| display.id)
                         && next_status != wire::VirtualDisplayStatus::Success {
@@ -2361,6 +2439,10 @@ impl HostSession {
                     }
                     let changed = match self.refresh_display_inventory() {
                         Ok(changed) => changed,
+                        Err(error) if recovering_lock || self.read_macos_screen_lock() == Some(true) => {
+                            tracing::debug!(%error, "waiting for the macOS desktop layout");
+                            continue;
+                        }
                         Err(Error::AppView(status)) => {
                             self.end_app_view(AppViewEnd::failed(status), match_video!());
                             continue;
@@ -2390,6 +2472,13 @@ impl HostSession {
                         sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
                     }
                     virtual_status = next_status;
+                    if recovering_lock && grants.contains(&Permission::View) {
+                        self.resume_lock_captures(&mut match_video!()).boxed_local().await?;
+                        // Recovery preserves the requested display IDs and their video channels.
+                        if capture.iter().chain(&concurrent).any(|active| active.recovering_from_lock && active.ended) {
+                            continue;
+                        }
+                    }
                     if self.matched_display.is_some()
                         && (!multi_match || (concurrent.is_empty() && capture.is_none())) {
                         continue;

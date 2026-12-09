@@ -393,6 +393,9 @@ impl HostSession {
         grants: &[Permission],
         video: &mut MatchWindowVideo<'_>,
     ) -> Result<()> {
+        if self.macos_locked() || self.read_macos_screen_lock() == Some(true) {
+            return Ok(());
+        }
         let Some(app) = self.owned_window_app().filter(|app| !app.paused.get()) else {
             return Ok(());
         };

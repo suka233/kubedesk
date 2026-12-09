@@ -568,6 +568,8 @@ struct Lab {
     state: State,
     collaboration: CollaborationHost,
     control: HostCollaborationHandle,
+    #[cfg(feature = "assist")]
+    system: Option<Arc<ScreenLockBackend>>,
 }
 
 struct Peer {
@@ -575,6 +577,8 @@ struct Peer {
     panel: HostHandle,
     participant: u64,
     input: Arc<Mutex<Vec<Action>>>,
+    #[cfg(feature = "assist")]
+    features: Option<kd_session::runtime::FeatureHandle>,
     host_task: JoinHandle<kd_session::Result<kd_session::runtime::SessionEnd>>,
     viewer_task: JoinHandle<kd_session::Result<kd_session::runtime::SessionEnd>>,
 }
@@ -588,6 +592,8 @@ impl Lab {
             state: Arc::default(),
             collaboration,
             control,
+            #[cfg(feature = "assist")]
+            system: None,
         }
     }
 
@@ -636,6 +642,16 @@ impl Lab {
         } else {
             vec![Permission::View]
         };
+        let policy = policy(input);
+        #[cfg(feature = "assist")]
+        let grants = {
+            let mut grants = grants;
+            if self.system.is_some() {
+                grants.push(Permission::Privacy);
+                policy.lock().unwrap().permissions = grants.clone();
+            }
+            grants
+        };
         let mut viewer = viewer_hello(&grants);
         viewer.platform = platform as i32;
         viewer.app_view = supported;
@@ -644,7 +660,7 @@ impl Lab {
         let host_ui = HostUi::default();
         let viewer_ui = ViewerUi::default();
         let (accepted, connected) = tokio::join!(
-            links.host.authenticate_host(host, policy(input), &host_ui),
+            links.host.authenticate_host(host, policy, &host_ui),
             links
                 .viewer
                 .authenticate_viewer(viewer, &viewer_ui, &mut links.viewer_cache),
@@ -660,6 +676,17 @@ impl Lab {
                 actions.clone(),
             )));
         let (viewer, handle, _) = ViewerSession::new(links.viewer).unwrap();
+        #[cfg(feature = "assist")]
+        let (host, viewer, features) = if let Some(system) = &self.system {
+            let (host, _) = host.with_features(kd_session::runtime::FeatureOptions {
+                system: system.clone(),
+                ..Default::default()
+            });
+            let (viewer, features) = viewer.with_features(Default::default());
+            (host, viewer, Some(features))
+        } else {
+            (host, viewer, None)
+        };
         let host_task = tokio::task::spawn_local(host.run());
         let viewer_task = tokio::task::spawn_local(viewer.run());
         let mut presence = handle.collaboration().unwrap().changes();
@@ -675,6 +702,8 @@ impl Lab {
             panel,
             participant,
             input: actions,
+            #[cfg(feature = "assist")]
+            features,
             host_task,
             viewer_task,
         }
@@ -689,6 +718,42 @@ impl Lab {
         while state.latest().holder_id != Some(peer.participant) {
             state.changed().await.unwrap();
         }
+    }
+}
+
+#[cfg(feature = "assist")]
+struct ScreenLockBackend {
+    locked: watch::Sender<bool>,
+    changes: watch::Sender<()>,
+    privacy_leases: Arc<()>,
+}
+
+#[cfg(feature = "assist")]
+impl kd_assist::system::SystemBackend for ScreenLockBackend {
+    fn power(&self, _: kd_assist::system::PowerAction) -> kd_assist::Result<()> {
+        Err(kd_assist::Error::Unsupported("test power backend"))
+    }
+
+    fn privacy(
+        &self,
+        block_input: bool,
+    ) -> kd_assist::Result<Box<dyn kd_assist::system::PrivacyGuard>> {
+        struct Guard {
+            _lease: Arc<()>,
+        }
+        impl kd_assist::system::PrivacyGuard for Guard {}
+        assert!(!block_input);
+        Ok(Box::new(Guard {
+            _lease: self.privacy_leases.clone(),
+        }))
+    }
+
+    fn macos_screen_locked(&self) -> Option<bool> {
+        Some(*self.locked.borrow())
+    }
+
+    fn macos_screen_lock_changes(&self) -> Option<watch::Receiver<()>> {
+        Some(self.changes.subscribe())
     }
 }
 
@@ -1088,6 +1153,100 @@ async fn app_exit_panel_end_and_capture_failure_restore_the_desktop() {
         ));
         assert!(lab.state.lock().unwrap().info.is_none());
         peer.close().await;
+    })
+    .await;
+}
+
+#[cfg(feature = "assist")]
+#[tokio::test]
+async fn app_view_keeps_its_display_and_privacy_leases_through_screen_lock() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        let system = Arc::new(ScreenLockBackend {
+            locked: watch::Sender::new(false),
+            changes: watch::Sender::new(()),
+            privacy_leases: Arc::new(()),
+        });
+        lab.system = Some(system.clone());
+        for multi in [false, true] {
+            let peer = lab.join("owner", true, true, multi).await;
+            let guest = lab.join("guest", true, true, multi).await;
+            lab.transfer(&peer).await;
+            let peer_features = peer.features.as_ref().unwrap();
+            let guest_features = guest.features.as_ref().unwrap();
+            let display = peer.start().await;
+            peer.frame(&display).await;
+            peer_features.set_privacy(true, false).await.unwrap();
+            guest_features.set_privacy(true, false).await.unwrap();
+            assert_eq!(Arc::strong_count(&system.privacy_leases), 3);
+
+            let mut events = peer.viewer.subscribe();
+            system.locked.send_replace(true);
+            system.changes.send_modify(|_| {});
+            while !matches!(
+                events.recv().await.unwrap(),
+                SessionEvent::MacosScreenLocked(Some(true))
+            ) {}
+            assert_eq!(peer.viewer.macos_screen_locked(), Some(true));
+
+            let info = lab.state.lock().unwrap().info.take().unwrap();
+            peer.input.lock().unwrap().clear();
+            key(&peer.viewer, 4, wire::KeyState::Down).await;
+            key(&peer.viewer, 4, wire::KeyState::Up).await;
+            // Allow a display refresh to run while the stage is absent.
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            assert_eq!(
+                peer.viewer.app_view_changes().borrow().display.as_ref(),
+                Some(&display)
+            );
+            assert!(peer.input.lock().unwrap().is_empty());
+            guest.close().await;
+            assert_eq!(Arc::strong_count(&system.privacy_leases), 2);
+
+            {
+                let mut state = lab.state.lock().unwrap();
+                state.info = Some(info);
+                state.fail_capture = true;
+            }
+            let mut events = peer.viewer.subscribe();
+            system.locked.send_replace(false);
+            // Polling must recover even if macOS did not deliver the unlock notification.
+            while !matches!(
+                events.recv().await.unwrap(),
+                SessionEvent::MacosScreenLocked(Some(false))
+            ) {}
+            let native_id = lab.state.lock().unwrap().next_id;
+            wait_for(|| {
+                lab.state
+                    .lock()
+                    .unwrap()
+                    .steps
+                    .contains(&Step::CaptureStopped(native_id))
+            })
+            .await;
+            assert_eq!(
+                peer.viewer.app_view_changes().borrow().display.as_ref(),
+                Some(&display)
+            );
+            lab.state.lock().unwrap().fail_capture = false;
+            wait_for(|| {
+                lab.state
+                    .lock()
+                    .unwrap()
+                    .steps
+                    .iter()
+                    .filter(|step| **step == Step::CaptureStarted(native_id))
+                    .count()
+                    == 2
+            })
+            .await;
+            key(&peer.viewer, 4, wire::KeyState::Down).await;
+            key(&peer.viewer, 4, wire::KeyState::Up).await;
+            wait_for(|| !peer.input.lock().unwrap().is_empty()).await;
+            peer_features.set_privacy(false, false).await.unwrap();
+            assert_eq!(Arc::strong_count(&system.privacy_leases), 1);
+            peer.close().await;
+        }
     })
     .await;
 }

@@ -270,8 +270,10 @@ class NativeRemoteSession
   late Set<SessionPermission> _grants;
   final _linkChanges = StreamController<LinkStatus>.broadcast();
   final _inputChanges = StreamController<HostInputStatus>.broadcast();
+  final _macosScreenLockChanges = StreamController<bool?>.broadcast();
   LinkStatus _link = LinkStatus.good;
   HostInputStatus _hostInput = const HostInputStatus.ok();
+  bool? _macosScreenLocked;
   @override
   LinkStatus get linkStatus => _link;
   @override
@@ -280,6 +282,10 @@ class NativeRemoteSession
   HostInputStatus get hostInputStatus => _hostInput;
   @override
   Stream<HostInputStatus> get hostInputStatusChanges => _inputChanges.stream;
+  @override
+  bool? get macosScreenLocked => _macosScreenLocked;
+  @override
+  Stream<bool?> get macosScreenLockedChanges => _macosScreenLockChanges.stream;
   final _states = StreamController<SessionState>.broadcast();
   final _statistics = StreamController<SessionStats>.broadcast();
   final _displayEvents = StreamController<List<RemoteDisplay>>.broadcast();
@@ -739,6 +745,11 @@ class NativeRemoteSession
         if (_hostInput != input) {
           _hostInput = input;
           _inputChanges.add(input);
+        }
+        final locked = value['macosScreenLocked'] as bool?;
+        if (_macosScreenLocked != locked) {
+          _macosScreenLocked = locked;
+          _macosScreenLockChanges.add(locked);
         }
       case 'assistance':
         final value = jsonDecode(event.text) as Map<String, dynamic>;
@@ -1404,6 +1415,7 @@ class NativeRemoteSession
       _chat.dispose(),
       _linkChanges.close(),
       _inputChanges.close(),
+      _macosScreenLockChanges.close(),
       _inputSourceChanges.close(),
       if (_workspace case final workspace?) workspace.dispose(),
     ]);
