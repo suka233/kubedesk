@@ -5,8 +5,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use kd_sdk::{
-    AppViewDisplay, InputEvent, MatchWindowSize, MatchedDisplay, RemoteSession, SessionEvent,
-    VideoFrame, WorkspaceApp,
+    AppViewDisplay, DisplayStreamStatus, InputEvent, MatchWindowSize, MatchedDisplay,
+    RemoteSession, SessionEvent, VideoFrame, WorkspaceApp,
 };
 
 mod windows;
@@ -195,6 +195,7 @@ pub(crate) async fn run(
             if display.seamless {
                 windows::run(
                     session,
+                    &mut events,
                     options.app_view_window_snapshots.as_deref(),
                     options.app_view_window_step,
                     options.app_view_hold,
@@ -348,6 +349,7 @@ async fn app_frame(
         display.id,
         Some((display.width, display.height)),
         timeout,
+        false,
     )
     .await?;
     println!(
@@ -364,7 +366,7 @@ async fn screenshot(
     path: &Path,
     timeout: Duration,
 ) -> Result<()> {
-    let frame = wait_for_frame(session, events, id, None, timeout).await?;
+    let frame = wait_for_frame(session, events, id, None, timeout, false).await?;
     save_frame(path, &frame)
 }
 
@@ -380,6 +382,7 @@ async fn matched_frame(
         display.id,
         Some((display.width, display.height)),
         timeout,
+        false,
     )
     .await?;
     println!(
@@ -395,17 +398,27 @@ async fn wait_for_frame(
     id: u64,
     size: Option<(u32, u32)>,
     timeout: Duration,
+    retry_capture: bool,
 ) -> Result<std::sync::Arc<VideoFrame>> {
     let mut frames = session.frames_for_display(id);
     tokio::time::timeout(timeout, async {
+        let mut events_open = true;
         loop {
             tokio::select! {
                 frame = frames.recv() => {
                     let frame = frame.context("session ended before the display produced a frame")?;
                     if size.is_none_or(|size| (frame.width, frame.height) == size) { return Ok(frame); }
                 }
-                Ok(SessionEvent::DisplayStreamFailed(failure)) = events.recv() => {
-                    if failure.display_id == id { bail!("display {id}: {:?}", failure.status()); }
+                event = events.recv(), if events_open => match event {
+                    Ok(SessionEvent::DisplayStreamFailed(failure)) if failure.display_id == id => {
+                        if retry_capture && failure.status() == DisplayStreamStatus::CaptureFailed {
+                            println!("App view window stream {id} unavailable; waiting for capture retry");
+                        } else {
+                            bail!("display {id}: {:?}", failure.status());
+                        }
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => events_open = false,
+                    _ => {}
                 }
             }
         }
@@ -511,6 +524,8 @@ mod tests {
             "--app-view-window-step",
             r#"{"action":"resize","window":42,"width_px":820,"height_px":640}"#,
             "--app-view-window-step",
+            r#"{"action":"wait","window":"Page title"}"#,
+            "--app-view-window-step",
             r#"{"action":"drag","window":"Page title","x":30,"y":10,"to_x":80,"to_y":40}"#,
         ])
         .unwrap()
@@ -518,8 +533,9 @@ mod tests {
         assert!(args.app_view_seamless);
         assert!(matches!(args.app_view_window_step.as_slice(), [
             windows::Step::Resize {window: windows::Target::Id(42), width_px: 820, height_px: 640 },
+            windows::Step::Wait { window: windows::Target::Title(wait_title) },
             windows::Step::Drag { window: windows::Target::Title(title), .. }
-        ] if title == "Page title"));
+        ] if wait_title == title && title == "Page title"));
     }
 
     #[test]

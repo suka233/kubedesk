@@ -1,6 +1,7 @@
 """Offline checks using synthetic logs, PNGs and process records."""
 
 from pathlib import Path
+import json
 import struct
 import tempfile
 import time
@@ -9,14 +10,14 @@ from unittest.mock import patch
 import zlib
 
 from pixels import check_frame
-from runner import AppProcess, Host, ProductionGuard, check_input
+from runner import AppProcess, Host, ProductionGuard, check_input, check_seamless, check_single_frame
 
 
 def png_chunk(kind, payload):
     return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
 
 
-def fixture_png(path, *, defects):
+def fixture_png(path, *, defects=False, corners=False):
     width, height = 200, 160
     rows = bytearray()
     for y in range(height):
@@ -28,7 +29,9 @@ def fixture_png(path, *, defects):
             pixel = (245, 245, 245, 255)
             if 45 < x < 155 and 65 < y < 115:
                 pixel = (52, 210, 225, 255)
-            if defects and (y < 12 or (y > height - 7 and min(x, width - 1 - x) < 6)):
+            in_band = defects and y < 12
+            in_corner = (defects or corners) and y > height - 7 and min(x, width - 1 - x) < 6
+            if in_band or in_corner:
                 pixel = (0, 0, 0, 255)
             rows.extend((value - prior) & 255 for value, prior in zip(pixel, left))
             left = pixel
@@ -114,6 +117,63 @@ class RunnerTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertTrue(all(check_input(events).values()))
+
+    def test_single_window_reports_band_and_corners_as_expected_failures(self):
+        path = self.output / "frame.png"
+        fixture_png(path, defects=True)
+        errors, expected = [], []
+        check_single_frame(path, errors, expected)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(expected), 2)
+
+    def test_seamless_checks_all_root_streams_drag_restore_and_popup_timings(self):
+        main = {"window_id": 41, "stream_id": 4, "title": "TestWindows", "parent_window_id": None}
+        custom = {"window_id": 42, "stream_id": 5, "title": "Custom title bar", "parent_window_id": None}
+        popup = {"window_id": 43, "stream_id": 4, "title": "", "parent_window_id": 41}
+        drag = [
+            "App view drag " + json.dumps({"window_id": 42, "stream_id": 5, "phase": phase})
+            for phase in ["start", "move", "end"]
+        ]
+        controller = self.output / "controller.log"
+        controller.write_text(
+            "App view windows " + json.dumps({"windows": [main, custom, popup]}) + "\n"
+            + "\n".join(drag) + "\n"
+        )
+        host = self.output / "host"
+        host.mkdir()
+        host_log = host / "host.log"
+        host_log.write_text(
+            "app view popup discovered after input window_id=41 popup_id=43 elapsed_ms=42.5\n"
+            "app view popup frame window_id=42 first_frame_ms=12\n"
+            "app view popup frame window_id=41 first_frame_ms=31.25\n"
+        )
+        records = [
+            {"event": "mouse", "type": 1, "window_x": 3660, "window_y": 400},
+            {"event": "window_moved", "x": 3730, "y": 338},
+            {"event": "mouse", "type": 2, "window_x": 3730, "window_y": 338},
+            {"event": "window_moved", "x": 3660, "y": 400},
+        ]
+        events = self.output / "events.jsonl"
+        events.write_text("".join(json.dumps(dict(record, window="custom")) + "\n" for record in records))
+        snapshots = self.output / "windows"
+        snapshots.mkdir()
+        fixture_png(snapshots / "window-41-stream-4.png")
+        custom_frame = snapshots / "window-42-stream-5.png"
+        fixture_png(custom_frame, corners=True)
+
+        checks, errors = {}, []
+        check_seamless(self.output, events, checks, errors)
+        self.assertEqual(errors, [])
+        self.assertEqual(checks["popup"], {"discovery_ms": 42.5, "first_frame_ms": 31.25})
+        self.assertTrue(checks["drag"]["restored"])
+        self.assertEqual(len(checks["frames"]), 2)
+        self.assertNotIn("black_corners", checks["frames"][custom_frame.name])
+
+        fixture_png(custom_frame, defects=True)
+        events.write_text("".join(json.dumps(dict(record, window="custom")) + "\n" for record in records[:-1]))
+        check_seamless(self.output, events, {}, errors)
+        self.assertTrue(any("black top band" in error for error in errors))
+        self.assertTrue(any("pre-drag origin" in error for error in errors))
 
     def test_stop_authority_requires_both_executable_and_stdout(self):
         app = self.output / "Test.app"

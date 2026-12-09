@@ -342,7 +342,8 @@ pub use macos::match_recovery::{MatchRecoveryControls, run_macos_accessory};
 
 #[cfg(all(target_os = "macos", feature = "native"))]
 pub use macos::desktop::{
-    activate_application as macos_activate_application, desktop_windows as macos_desktop_windows,
+    activate_application as macos_activate_application,
+    all_desktop_windows as macos_all_desktop_windows, desktop_windows as macos_desktop_windows,
     foreground_application as macos_foreground_application, window_display as macos_window_display,
 };
 

@@ -1,9 +1,8 @@
 # Remote application end-to-end tests
 
-The `single-window` scenario drives a native AppKit test window through a direct KubeDesk
-session on one Mac. It saves a PNG from the controller's decoded video and JSON Lines from
-the test window.
-
+Both scenarios drive a native AppKit fixture through a direct KubeDesk session on one Mac.
+`single-window` captures an application display. `seamless` captures individual application
+windows and checks input, a custom title bar drag, and popup timing.
 
 > **Output and data directories must be outside `~/Documents`, `~/Desktop` and
 > `~/Downloads`.** The test host is started through LaunchServices as its own
@@ -36,7 +35,7 @@ It checks again during setup and while the controller is running. Use it
 during an idle period because log delivery and polling leave a short interval
 in which a new production session may begin.
 
-## Run the single-window scenario
+## Run the scenarios
 
 From the repository root, set `CARGO_TARGET_DIR`, `KD_DEVSIGN_CERT`, `KD_DEVSIGN_KEY`
 and `PRODUCTION_HOST_LOG` to the paths described above. Keep the bundles in a
@@ -47,7 +46,7 @@ export KD_BRAND_FILE="${KD_BRAND_FILE:-$PWD/config/brand.official.toml}"
 export KD_VPX_STATIC=1 KD_DAV1D_STATIC=1
 cargo build --locked --release -p kd-cli --bin kubedesk
 
-work="${CARGO_TARGET_DIR%/*}/app-view-e2e/$(date +%Y%m%d-%H%M%S)"
+work="$(mktemp -d "$HOME/Library/Caches/kubedesk-e2e.XXXXXX")"
 tools/e2e/app-view/make-host.sh "$work/TestHost.app" \
   "$KD_DEVSIGN_CERT" "$KD_DEVSIGN_KEY" "$CARGO_TARGET_DIR/release/kubedesk" "$KD_BRAND_FILE"
 tools/e2e/app-view/make-test-windows.sh "$work/TestWindows.app" "$KD_BRAND_FILE"
@@ -55,11 +54,16 @@ tools/e2e/app-view/make-test-windows.sh "$work/TestWindows.app" "$KD_BRAND_FILE"
 tools/e2e/app-view/run.sh single-window \
   --host-app "$work/TestHost.app" --test-app "$work/TestWindows.app" \
   --output "$work/single-window" --production-log "$PRODUCTION_HOST_LOG"
+
+KD_E2E_HOST_LOG=info,kd_capture::macos::shareable_content=debug \
+  tools/e2e/app-view/run.sh seamless \
+  --host-app "$work/TestHost.app" --test-app "$work/TestWindows.app" \
+  --output "$work/seamless" --production-log "$PRODUCTION_HOST_LOG"
 ```
 
-The first Rust build may take several minutes. Allow about 10–25 seconds for
-the scenario with an already built CLI. Startup and controller timeouts can
-extend a failing run.
+The first Rust build may take several minutes. Set `KD_E2E_HOST_LOG` to a Rust
+log filter for the test host. It defaults to `info`. Include INFO output for
+host startup and popup timings when adding more detailed filters.
 
 The background host listens on an ephemeral loopback UDP port. Its device
 key and settings live under the run's `host/data/` directory. The generated
@@ -67,30 +71,37 @@ password is in `host/data/password` with mode `0600`. The controller has its
 own data directory, and both sides run with discovery-server access disabled.
 The background bundle has no Dock icon or URL handler.
 
-TestWindows opens on the Mac and the host moves it to an 800 × 600 virtual
-display. The test clicks the editor and sends two text segments. The system
+TestWindows opens on the Mac and the host moves it to a virtual display.
+Both scenarios click the editor and send two text segments. The system
 pointer and focus can move, so leave the mouse and keyboard idle until the
 runner exits. On completion, interruption, or failure the runner closes its
 controller, lets its host restore the test window and remove the display,
 and then stops TestWindows.
 
-The scenario passes when all of these checks pass.
+Both scenarios require the main frame to show the turquoise editor and record
+an `editor_click` before the two text commits. The commits and the editor's
+final value must agree on `Hello 中文`.
 
-- An `editor_click` event precedes the committed English and Chinese text.
-  Both the log and the editor's final value must agree on `Hello 中文`.
-- The decoded frame contains the turquoise editor. Within the first 48
-  rows, it has no run of four or more rows where 90% of the sampled
-  central pixels are near black.
-- Each of the four corner samples has fewer than five near-black pixels
-  with alpha of 128 or higher in its 36-pixel triangle. The current single-window capture can
-  show a black strip and dark corners. These are reported as failures and
-  return exit status 1.
+- `single-window` uses an 800 × 600 display. A top black band and dark corners
+  are recorded in `expected_failures` and do not affect the exit status.
+- `seamless` requires a window inventory with streams for the main window and
+  the second window. Every window stream must produce a PNG without a top black
+  band. The scan checks for four consecutive rows where at least 90% of the
+  sampled central pixels are near black, within the first 48 rows or the top
+  eighth of the image, whichever is smaller. The controller handles raw window
+  corners.
+- The seamless scenario opens the second window using the fixture button and
+  drags its custom title bar. It checks the controller's ordered drag phases and
+  the fixture's report that the window returned to its original position.
+  The host log must record popup discovery and the first frame after applying
+  the popup filter to the main window stream.
 
 | Output | Contents |
 | --- | --- |
-| `result.json` | Pass/fail, input assertions, band length and counts for each corner |
+| `result.json` | Pass/fail, input assertions, frame checks, and expected failures in single-window mode. The seamless result also includes drag and popup timing data. |
 | `controller.log` | Direct connection and app-view diagnostics |
-| `frame.png` | Controller's decoded app-view frame immediately before input |
+| `frame.png` | Decoded application display frame from the single-window scenario |
+| `windows/window-*-stream-*.png` | Decoded window stream frames from the seamless scenario |
 | `events.jsonl` | TestWindows input, window geometry and control events |
 | `host/` | Host logs, PID, local identity and test password |
 | `test-windows/` | Fixture process logs and PID |

@@ -152,6 +152,10 @@ pub trait AppViewBackend {
     fn desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
         Err(CaptureError::Unsupported)
     }
+    /// Desktop windows for the notice baseline, including windows currently hidden.
+    fn initial_desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
+        self.desktop_windows()
+    }
     /// Returns the native input hit owner at a global desktop point, if available.
     fn application_at_position(&self, _point: LogicalPoint) -> Option<DesktopApplication> {
         None
@@ -623,7 +627,7 @@ impl HostSession {
             .reserve(member.peer().id(), String::new(), takeover.as_ref())
             .map_err(|_| Status::Occupied)?;
         let backend = self.app_view_backend.clone().ok_or(Status::Unsupported)?;
-        let initial_system_windows = Arc::new(match backend.desktop_windows() {
+        let initial_system_windows = Arc::new(match backend.initial_desktop_windows() {
             Ok(windows) => OnceLock::from(input::system_window_ids(&windows)),
             Err(error) => {
                 tracing::debug!(%error, "could not snapshot system windows at app view start");
@@ -972,7 +976,7 @@ impl HostSession {
     }
 
     async fn install_app_view(&mut self, video: &mut MatchWindowVideo<'_>) -> Result<()> {
-        let state = self.app_view.as_ref().expect("active app view");
+        let state = self.app_view.as_mut().expect("active app view");
         let target = state.lease.target();
         let mut snapshot = self
             .resources
@@ -980,6 +984,21 @@ impl HostSession {
             .app_view_display_info(target.display)?;
         snapshot.name.clone_from(&target.app_name);
         let old = state.display.as_ref().map(|display| display.id);
+        if old.is_none()
+            && let Ok(windows) = self
+                .app_view_backend
+                .as_deref()
+                .expect("active app backend")
+                .initial_desktop_windows()
+        {
+            // The display arrangement may reveal an old window during startup.
+            let mut baseline = input::system_window_ids(&windows);
+            if let Some(initial) = state.initial_system_windows.get() {
+                baseline.extend(initial);
+            }
+            state.initial_system_windows = Arc::new(OnceLock::from(baseline));
+        }
+        let state = self.app_view.as_ref().expect("active app view");
         let previous = self.owned_window_app();
         let seamless = state.lease.window_changes().map(|updates| {
             let icon = if old.is_none() {

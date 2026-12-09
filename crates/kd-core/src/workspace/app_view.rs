@@ -203,6 +203,10 @@ impl AppViewBackend for Backend {
         kd_capture::with_platform_context(kd_capture::macos_desktop_windows)
     }
 
+    fn initial_desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
+        kd_capture::with_platform_context(kd_capture::macos_all_desktop_windows)
+    }
+
     fn application_at_position(&self, point: LogicalPoint) -> Option<DesktopApplication> {
         let (pid, name) = native::application_at_position(point.x, point.y)?;
         Some(DesktopApplication { pid, name })

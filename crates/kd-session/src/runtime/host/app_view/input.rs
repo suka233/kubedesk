@@ -81,10 +81,14 @@ fn keyboard_blocker<'a>(
 }
 
 impl PublishedAppView {
-    fn observe_system_windows(&self, windows: &[DesktopWindow]) {
+    pub(super) fn establish_system_window_baseline(&self, backend: &dyn AppViewBackend) {
         // If the window server was unavailable at start, use its first successful snapshot.
-        self.initial_system_windows
-            .get_or_init(|| system_window_ids(windows));
+        if self.initial_system_windows.get().is_none()
+            && let Ok(windows) = backend.initial_desktop_windows()
+        {
+            self.initial_system_windows
+                .get_or_init(|| system_window_ids(&windows));
+        }
     }
 }
 
@@ -445,7 +449,7 @@ impl HostSession {
         let Ok(windows) = backend.desktop_windows() else {
             return false;
         };
-        app.observe_system_windows(&windows);
+        app.establish_system_window_baseline(backend);
         if let Some(blocker) = keyboard_blocker(&windows, foreground.as_ref(), app, backend) {
             self.report_system_window(input, app, backend, blocker);
             return false;
@@ -658,19 +662,25 @@ impl HostSession {
                         if backend
                             .foreground()
                             .is_none_or(|owner| owner.pid != app.target.pid)
-                            && (!self.ensure_app_foreground(
+                        {
+                            let activated = self.ensure_app_foreground(
                                 &mut input,
                                 &app,
                                 backend.as_ref(),
                                 Some(mouse.display_id),
                                 false,
-                            ) || !matches!(
-                                self.app_view_hit(&mut input, injector, can_view)?,
-                                PointerHit::App(_)
-                            ))
-                        {
-                            input.buttons.insert(event.button(), Button::Blocked);
-                            return Ok(true);
+                            );
+                            // Raising an application can change its window and cursor position.
+                            input.pointer = Pointer::App(mouse, None);
+                            if !activated
+                                || !matches!(
+                                    self.app_view_hit(&mut input, injector, can_view)?,
+                                    PointerHit::App(_)
+                                )
+                            {
+                                input.buttons.insert(event.button(), Button::Blocked);
+                                return Ok(true);
+                            }
                         }
                         if self.focuses_app_view(input.focus, &app)
                             && self.app_view_mapping_applies()
@@ -684,6 +694,16 @@ impl HostSession {
                         input
                             .buttons
                             .insert(event.button(), Button::App(app.target.pid));
+                        if let Pointer::App(_, Some(point)) = input.pointer {
+                            tracing::debug!(
+                                display_id = mouse.display_id,
+                                frame_x = mouse.x,
+                                frame_y = mouse.y,
+                                quartz_x = point.x,
+                                quartz_y = point.y,
+                                "posting app view button down"
+                            );
+                        }
                         self.record_window_click(mouse.display_id);
                         if event.button() == wire::MouseButtonKind::Left {
                             self.begin_window_drag(mouse.display_id);
@@ -791,7 +811,7 @@ impl HostSession {
                 && let Ok(windows) = backend.desktop_windows()
             {
                 input.track_app(&app);
-                app.observe_system_windows(&windows);
+                app.establish_system_window_baseline(backend.as_ref());
                 for window in windows
                     .iter()
                     .filter(|window| window.owner.pid != app.target.pid && system_window(window))
@@ -838,12 +858,17 @@ impl HostSession {
         window: &DesktopWindow,
     ) {
         let key = (window.owner.pid, window.id);
-        if !app
+        if app
             .initial_system_windows
             .get()
-            .is_some_and(|initial| initial.contains(&key))
+            .is_some_and(|initial| !initial.contains(&key))
             && input.seen_windows.insert(key)
         {
+            tracing::debug!(
+                window_id = window.id,
+                pid = window.owner.pid,
+                "new app view system window"
+            );
             input.notify(
                 app,
                 NoticeKind::SystemWindow,

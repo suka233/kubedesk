@@ -494,6 +494,25 @@ struct VideoOutput {
     is_virtual: bool,
 }
 
+#[derive(Clone, Copy)]
+enum AppWindowCaptureState {
+    Starting {
+        deadline: tokio::time::Instant,
+        retrying: bool,
+    },
+    RetryAt(tokio::time::Instant),
+}
+
+impl AppWindowCaptureState {
+    fn starting(retrying: bool) -> Self {
+        const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(15);
+        Self::Starting {
+            deadline: tokio::time::Instant::now() + FIRST_FRAME_TIMEOUT,
+            retrying,
+        }
+    }
+}
+
 struct Capture {
     id: u64,
     codec: wire::Codec,
@@ -511,6 +530,7 @@ struct Capture {
     _source: Option<Box<dyn Capturer>>,
     shared: Option<Rc<collaboration::capture::DisplayCapture>>,
     _app_view: Option<Rc<AppViewStream>>,
+    app_window_state: Option<AppWindowCaptureState>,
     #[cfg(feature = "workspace")]
     worker: Option<workspace::CaptureLease>,
 }
@@ -552,7 +572,20 @@ impl Capture {
         if self.ended || !capture_frames {
             return std::future::pending().await;
         }
-        let frame = if self.first.is_some() {
+        let frame = if let Some(state) = self.app_window_state {
+            match state {
+                AppWindowCaptureState::Starting { deadline, .. } => {
+                    tokio::time::timeout_at(deadline, self.frames.recv())
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                AppWindowCaptureState::RetryAt(deadline) => {
+                    tokio::time::sleep_until(deadline).await;
+                    None
+                }
+            }
+        } else if self.first.is_some() {
             output.wait_for_video_queue(1).await;
             let cached = self.first.take();
             self.frames.recv().now_or_never().flatten().or(cached)
@@ -952,6 +985,7 @@ impl HostSession {
             _source: None,
             shared,
             _app_view: app_view,
+            app_window_state: None,
             #[cfg(feature = "workspace")]
             worker: None,
         })
@@ -1230,6 +1264,7 @@ impl HostSession {
             _source: None,
             shared: None,
             _app_view: None,
+            app_window_state: None,
             worker: None,
         })
     }
@@ -2015,12 +2050,11 @@ impl HostSession {
                             continue;
                         }
                         let is_virtual = self.displays.get(display_id).is_some_and(|display| display.is_virtual);
-                        if self.displays.is_app_view_window(display_id) {
-                            if let Some(index) = index {
+                        if self.displays.is_app_view_window(display_id) && let Some(index) = index {
+                            if self.window_for_stream(display_id).is_none() {
                                 concurrent[index].ended = true;
                             } else {
-                                capture = None;
-                                retry_display = Some(display_id);
+                                self.retry_app_window_capture(&mut concurrent[index]).await?;
                             }
                             continue;
                         }
@@ -2073,6 +2107,11 @@ impl HostSession {
                                 }
                                 None => capture.as_mut().expect("active capture branch"),
                             };
+                            if matches!(active.app_window_state.take(),
+                                Some(AppWindowCaptureState::Starting { retrying: true, .. }))
+                            {
+                                tracing::info!(display_id, "app view window capture recovered");
+                            }
                             if matching && (frame.width, frame.height) != active.dimensions {
                                 // Wait for the new layout before changing the advertised video geometry.
                                 continue;
@@ -2090,6 +2129,7 @@ impl HostSession {
                             let queued = self.encode_display_frame(active, frame, &target, pts, video_generation).await;
                             (queued.map(|()| None), false)
                         }
+                        VideoEvent::Encoded(_) if index.is_some_and(|index| concurrent[index].app_window_state.is_some()) => continue,
                         VideoEvent::Encoded(result) => (result.map(Some), false),
                         VideoEvent::Rate(result) => (result.map(|()| None).map_err(Error::from), true),
                     };

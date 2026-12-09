@@ -5,9 +5,11 @@ use objc2_core_foundation::CFArray;
 
 use super::*;
 
-pub(super) fn window_list() -> Result<CFRetained<CFArray<CFDictionary<CFString, CFType>>>> {
+pub(super) fn window_list(
+    options: CGWindowListOption,
+) -> Result<CFRetained<CFArray<CFDictionary<CFString, CFType>>>> {
     let windows = CGWindowListCopyWindowInfo(
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        options | CGWindowListOption::ExcludeDesktopElements,
         kCGNullWindowID,
     )
     .ok_or_else(|| CaptureError::Platform("Core Graphics window server unavailable".into()))?;
@@ -17,7 +19,17 @@ pub(super) fn window_list() -> Result<CFRetained<CFArray<CFDictionary<CFString, 
 
 /// Lists visible windows from front to back, excluding this process and the desktop wallpaper.
 pub fn desktop_windows() -> Result<Vec<DesktopWindow>> {
-    let windows = window_list()?;
+    read_windows(CGWindowListOption::OptionOnScreenOnly)
+}
+
+/// Lists desktop windows including those that are hidden or on another Space.
+pub fn all_desktop_windows() -> Result<Vec<DesktopWindow>> {
+    read_windows(CGWindowListOption::OptionAll)
+}
+
+fn read_windows(options: CGWindowListOption) -> Result<Vec<DesktopWindow>> {
+    let windows = window_list(options)?;
+    let only_visible = options == CGWindowListOption::OptionOnScreenOnly;
     Ok(windows
         .iter()
         .filter_map(|window| {
@@ -38,14 +50,14 @@ pub fn desktop_windows() -> Result<Vec<DesktopWindow>> {
                     number(kCGWindowAlpha).and_then(|alpha| alpha.as_f64()),
                 )
             };
-            if pid == std::process::id() || alpha.is_some_and(|alpha| alpha <= 0.0) {
+            if pid == std::process::id() || only_visible && alpha.is_some_and(|alpha| alpha <= 0.0)
+            {
                 return None;
             }
             let mut rect = CGRect::default();
             // SAFETY: This is the bounds dictionary from Quartz and rect is writable.
             if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(&bounds), &mut rect) }
-                || rect.size.width <= 0.0
-                || rect.size.height <= 0.0
+                || only_visible && (rect.size.width <= 0.0 || rect.size.height <= 0.0)
             {
                 return None;
             }

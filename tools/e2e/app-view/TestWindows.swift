@@ -117,6 +117,7 @@ final class ClockView: NSView {
 final class BorderlessWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? { .standardWindow }
 }
 
 final class TitleStrip: NSView {
@@ -154,7 +155,8 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         UNUserNotificationCenter.current().delegate = self
         installMenu()
         installEventMonitor()
-        mainWindow = makeMainWindow()
+        let (window, targets) = makeMainWindow()
+        mainWindow = window
         mainWindow.center()
         mainWindow.makeKeyAndOrderFront(nil)
         if #available(macOS 14.0, *) {
@@ -162,7 +164,13 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
-        events.write("ready", ["pid": ProcessInfo.processInfo.processIdentifier])
+        mainWindow.contentView?.layoutSubtreeIfNeeded()
+        let points = targets.mapValues { view in
+            let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+            let point = view.convert(center, to: nil)
+            return ["x": point.x, "y": window.frame.height - point.y]
+        }
+        events.write("ready", ["pid": ProcessInfo.processInfo.processIdentifier, "targets": points])
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -213,13 +221,22 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             default:
                 fields["x"] = event.locationInWindow.x
                 fields["y"] = event.locationInWindow.y
+                if event.type == .leftMouseDown || event.type == .leftMouseUp, let frame = event.window?.frame {
+                    fields["window_x"] = frame.origin.x
+                    fields["window_y"] = frame.origin.y
+                    fields["window_height"] = frame.height
+                    if let point = event.cgEvent?.location {
+                        fields["quartz_x"] = point.x
+                        fields["quartz_y"] = point.y
+                    }
+                }
                 self?.events.write("mouse", fields)
             }
             return event
         }
     }
 
-    private func makeMainWindow() -> NSWindow {
+    private func makeMainWindow() -> (NSWindow, [String: NSView]) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
@@ -242,11 +259,12 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         choices.addItems(withTitles: ["First choice", "Second choice", "Third choice"])
         choices.target = self
         choices.action = #selector(selectChoice(_:))
+        let second = NSButton(title: "Second window", target: self, action: #selector(showSecond))
         let actions = NSStackView(views: [
             choices,
             NSButton(title: "Sheet", target: self, action: #selector(showSheet)),
             NSButton(title: "Alert", target: self, action: #selector(showAlert)),
-            NSButton(title: "Second window", target: self, action: #selector(showSecond)),
+            second,
         ])
         let extras = NSStackView(views: [
             NSButton(title: "Send notification", target: self, action: #selector(sendNotification)),
@@ -271,7 +289,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             animation.heightAnchor.constraint(equalToConstant: 64),
         ])
         window.initialFirstResponder = choices
-        return window
+        return (window, ["editor": editor, "popup": choices, "second": second])
     }
 
     @objc private func showSecond() {

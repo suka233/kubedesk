@@ -33,6 +33,7 @@ mod app_window;
 pub(super) mod desktop;
 mod match_capture;
 pub(super) mod match_recovery;
+mod shareable_content;
 pub(super) mod virtual_display;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -478,37 +479,7 @@ fn rgba_image(image: &CGImage, width: usize, height: usize) -> Result<Vec<u8>> {
 }
 
 fn shareable_content() -> Result<Retained<SCShareableContent>> {
-    capture_content(false, CALLBACK_TIMEOUT)
-}
-
-fn capture_content(on_screen: bool, timeout: Duration) -> Result<Retained<SCShareableContent>> {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let callback = RcBlock::new(
-        move |content: *mut SCShareableContent, error: *mut NSError| {
-            // SAFETY: Callback arguments are live for this invocation; retain the immutable
-            // content snapshot before returning it to the waiting caller.
-            let result = unsafe {
-                if let Some(error) = error.as_ref() {
-                    Err(CaptureError::Platform(error.to_string()))
-                } else {
-                    Retained::retain(content)
-                        .ok_or_else(|| CaptureError::Platform("empty display snapshot".into()))
-                }
-            };
-            let _ = sender.send(result);
-        },
-    );
-    // SAFETY: The framework copies the block; captures remain alive through completion.
-    unsafe {
-        if on_screen {
-            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true, true, &callback);
-        } else {
-            SCShareableContent::getShareableContentWithCompletionHandler(&callback);
-        }
-    }
-    receiver
-        .recv_timeout(timeout)
-        .map_err(|_| CaptureError::Timeout("enumerating capture content"))?
+    shareable_content::fresh(CALLBACK_TIMEOUT)
 }
 
 fn complete(stream: &SCStream, start: bool) -> Result<()> {
@@ -671,7 +642,7 @@ fn select_application<T>(
 }
 
 pub(super) fn visible_windows() -> Result<Vec<WindowTarget>> {
-    let windows = desktop::window_list()?;
+    let windows = desktop::window_list(CGWindowListOption::OptionOnScreenOnly)?;
     Ok(windows
         .iter()
         .filter_map(|window| {
@@ -975,9 +946,22 @@ impl MacCapturer {
         format: PixelFormat,
         match_diagnostics: Option<match_capture::Diagnostics>,
     ) -> Result<FrameReceiver> {
-        self.stop()?;
         let (sender, receiver) = frame_channel();
-        let output = Output::new(sender, format, match_diagnostics);
+        self.start_stream(
+            filter,
+            config,
+            Output::new(sender, format, match_diagnostics),
+        )?;
+        Ok(receiver)
+    }
+
+    fn start_stream(
+        &mut self,
+        filter: &SCContentFilter,
+        config: &SCStreamConfiguration,
+        output: Retained<Output>,
+    ) -> Result<()> {
+        self.stop()?;
         let queue = DispatchQueue::new("capture.frames", None);
         // SAFETY: All Objective-C arguments have the documented types and outlive setup.
         let stream = unsafe {
@@ -1005,7 +989,7 @@ impl MacCapturer {
         };
         complete(&session.stream, true)?;
         self.session = Some(session);
-        Ok(receiver)
+        Ok(())
     }
 }
 

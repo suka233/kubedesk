@@ -69,8 +69,10 @@ struct Desktop {
     exited: Option<watch::Sender<bool>>,
     unavailable: Option<Status>,
     fail_capture: bool,
+    fail_window_capture: bool,
     panel: Vec<Option<AppViewDisplay>>,
     windows: Vec<DesktopWindow>,
+    hidden_windows: Vec<DesktopWindow>,
     hit: Option<u32>,
     foreground: Option<DesktopApplication>,
     activations: Vec<u32>,
@@ -215,6 +217,16 @@ impl AppViewBackend for Backend {
 
     fn desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
         Ok(self.0.lock().unwrap().windows.clone())
+    }
+
+    fn initial_desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
+        let desktop = self.0.lock().unwrap();
+        Ok(desktop
+            .windows
+            .iter()
+            .chain(&desktop.hidden_windows)
+            .cloned()
+            .collect())
     }
 
     fn application_at_position(&self, _point: LogicalPoint) -> Option<DesktopApplication> {
@@ -487,14 +499,14 @@ impl Capturer for Displays {
         region: &AppWindowCapture,
         _options: CaptureOptions,
     ) -> kd_capture::Result<FrameReceiver> {
+        let mut desktop = self.state.lock().unwrap();
+        if std::mem::take(&mut desktop.fail_window_capture) {
+            return Err(CaptureError::Timeout("enumerating capture content"));
+        }
         let (sender, receiver) = frame_channel();
         sender.send(PatternCapturer::new(region.pixels.0, region.pixels.1)?.frame_at(0));
         self.window_frames = Some(sender);
-        self.state
-            .lock()
-            .unwrap()
-            .steps
-            .push(Step::WindowCapture(region.clone()));
+        desktop.steps.push(Step::WindowCapture(region.clone()));
         Ok(receiver)
     }
 
@@ -1355,7 +1367,12 @@ async fn polls_all_displays_and_delivers_each_system_window_once() {
     app_lab(async {
         let lab = Lab::new();
         let old_notification = notification_window(29);
-        lab.state.lock().unwrap().windows = vec![old_notification.clone(), notification_window(30)];
+        let hidden_notification = notification_window(35);
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows = vec![old_notification.clone(), notification_window(30)];
+            desktop.hidden_windows = vec![hidden_notification.clone()];
+        }
         let peer = lab.join("owner", true, true, false).await;
         let main = peer.viewer.wait_displays().await.unwrap().displays[0].id;
         let mut events = peer.viewer.subscribe();
@@ -1364,6 +1381,7 @@ async fn polls_all_displays_and_delivers_each_system_window_once() {
         small_banner.size.1 = 55.0;
         lab.state.lock().unwrap().windows = vec![
             old_notification,
+            hidden_notification,
             // A different owner may use a window number present in the baseline.
             visible_window(30, AUTH, 1000, 0.0),
             visible_window(31, AUTH, 1000, -352.0),
@@ -1409,6 +1427,89 @@ async fn polls_all_displays_and_delivers_each_system_window_once() {
                 .await
                 .is_err()
         );
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn single_window_click_keeps_the_menu_bar_in_capture_coordinates() {
+    use kd_input::MouseButton::Left;
+
+    app_lab(async {
+        let lab = Lab::new();
+        let peer = lab.join("owner", true, true, true).await;
+        peer.viewer.list_app_view_apps().await.unwrap();
+        let app = peer
+            .viewer
+            .start_app_view(
+                APP_ID,
+                MatchWindowSize {
+                    width: 800,
+                    height: 600,
+                    max_width: 800,
+                    max_height: 600,
+                    hi_dpi: false,
+                },
+            )
+            .await
+            .unwrap();
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        let mut window = window_at(41, 3648.0, 30.0, 800.0, 570.0);
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.info.as_mut().unwrap().position_points = LogicalPoint { x: 3648.0, y: 0.0 };
+            desktop.windows = vec![window.clone()];
+            desktop.hit = Some(PID);
+        }
+        peer.input.lock().unwrap().clear();
+        peer.viewer
+            .send_input(Payload::MouseMove(wire::MouseMove {
+                display_id: app.id,
+                x: 400,
+                y: 318,
+            }))
+            .await
+            .unwrap();
+        wait_for(|| {
+            peer.input
+                .lock()
+                .unwrap()
+                .contains(&Action::MoveGlobal(4048.0, 318.0))
+        })
+        .await;
+
+        // Shift the display and its window after motion, before the button arrives.
+        window.origin.y -= 40.0;
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.info.as_mut().unwrap().position_points.y -= 40.0;
+            desktop.windows[0] = window.clone();
+        }
+        button(&peer.viewer, wire::KeyState::Down).await;
+        button(&peer.viewer, wire::KeyState::Up).await;
+        wait_for(|| {
+            peer.input
+                .lock()
+                .unwrap()
+                .contains(&Action::Button(Left, false))
+        })
+        .await;
+        let actions = peer.input.lock().unwrap().clone();
+        let [
+            Action::MoveGlobal(x, y),
+            Action::Button(Left, true),
+            Action::Button(Left, false),
+        ] = &actions[actions.len() - 3..]
+        else {
+            panic!("unexpected click actions: {actions:?}");
+        };
+        assert_eq!((*x, *y), (4048.0, 278.0));
+        assert_eq!((*x - window.origin.x, *y - window.origin.y), (400.0, 288.0));
+        assert_eq!(window.size.1 - (*y - window.origin.y), 282.0);
         peer.close().await;
     })
     .await;
@@ -1704,6 +1805,65 @@ async fn pushes_window_changes_and_updates_the_parent_filter_without_a_new_strea
         assert!(lab.state.lock().unwrap().steps.contains(&Step::Closed(43)));
         peer.viewer.end_app_view().await.unwrap();
         assert!(windows.wait_for(Option::is_none).await.is_ok());
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn seamless_capture_timeout_keeps_the_subscription_and_recovers() {
+    app_lab(async {
+        let lab = Lab::new();
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows = vec![window_at(41, 40.0, 30.0, 200.0, 120.0)];
+            desktop.fail_window_capture = true;
+        }
+        let peer = seamless_peer(&lab).await;
+        let desktop = peer.viewer.wait_displays().await.unwrap().displays[0].id;
+        peer.viewer.subscribe_displays(vec![desktop]).await.unwrap();
+        let mut events = peer.viewer.subscribe();
+        assert!(open_seamless(&peer).await.seamless);
+        let stream_id = peer
+            .viewer
+            .app_view_windows_changes()
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .windows[0]
+            .stream_id
+            .unwrap();
+        loop {
+            if let SessionEvent::DisplayStreamFailed(failure) = events.recv().await.unwrap() {
+                assert_eq!(failure.display_id, stream_id);
+                assert_eq!(failure.status(), wire::DisplayStreamStatus::CaptureFailed);
+                break;
+            }
+        }
+        assert_eq!(peer.viewer.subscribed_displays(), [desktop, stream_id]);
+        assert!(peer.viewer.app_view_changes().borrow().display.is_some());
+
+        loop {
+            match events.recv().await.unwrap() {
+                SessionEvent::DisplayStreamRecovered { display_id } => {
+                    assert_eq!(display_id, stream_id);
+                    break;
+                }
+                SessionEvent::DisplayStreamFailed(failure) => {
+                    panic!("duplicate failure: {failure:?}");
+                }
+                _ => {}
+            }
+        }
+        let frame = peer
+            .viewer
+            .frames_for_display(stream_id)
+            .recv()
+            .await
+            .unwrap();
+        assert_eq!((frame.pixels.width, frame.pixels.height), (200, 120));
         peer.close().await;
     })
     .await;

@@ -38,10 +38,11 @@ impl HostSession {
                         && self.displays.get(active.id).is_some_and(|display| {
                             (self.displays.is_app_view_window(active.id)
                                 && self.window_for_stream(active.id).is_some()
-                                && self.app_window_capture_is_current(
-                                    active.id,
-                                    active._app_view.as_ref(),
-                                )
+                                && (active._app_view.is_none()
+                                    || self.app_window_capture_is_current(
+                                        active.id,
+                                        active._app_view.as_ref(),
+                                    ))
                                 || (display.width, display.height) == active.dimensions
                                     && !self.displays.is_app_view_window(active.id))
                                 && active
@@ -64,6 +65,7 @@ impl HostSession {
                 continue;
             };
             let dimensions = (display.width, display.height);
+            let app_window = self.displays.is_app_view_window(id);
             let rate = display_rate(
                 target,
                 u64::from(display.width) * u64::from(display.height),
@@ -82,8 +84,13 @@ impl HostSession {
                     Ok(stream) => (stream.frames.subscribe(), None, None, Some(stream)),
                     Err(error) => {
                         tracing::warn!(display_id = id, %error, "could not start app view capture");
-                        self.display_failure(id, Status::CaptureFailed).await?;
-                        continue;
+                        if !app_window {
+                            self.display_failure(id, Status::CaptureFailed).await?;
+                            continue;
+                        }
+                        // Keep the subscription and report failure from the video loop,
+                        // after the controller has received the window inventory.
+                        (kd_capture::frame_channel().1, None, None, None)
                     }
                 }
             } else if let Some((frames, shared)) = self.shared_capture(display) {
@@ -127,12 +134,51 @@ impl HostSession {
                 _source: source,
                 shared,
                 _app_view: app_view,
+                app_window_state: app_window.then(|| AppWindowCaptureState::starting(false)),
                 #[cfg(feature = "workspace")]
                 worker: None,
             });
         }
         captures.sort_by_key(|capture| requested.iter().position(|id| *id == capture.id));
         apply_display_rates(captures, target);
+        Ok(())
+    }
+
+    pub(super) async fn retry_app_window_capture(&self, capture: &mut Capture) -> Result<()> {
+        const RETRY_DELAY: Duration = Duration::from_secs(1);
+        let id = capture.id;
+        let already_reported = match capture.app_window_state {
+            Some(AppWindowCaptureState::RetryAt(_)) => {
+                match self.app_view_stream(id) {
+                    Ok(stream) => {
+                        capture.frames = stream.frames.subscribe();
+                        capture._app_view = Some(stream);
+                        capture.app_window_state = Some(AppWindowCaptureState::starting(true));
+                        capture.request_keyframe();
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        tracing::debug!(display_id = id, %error, "could not restart app view window capture")
+                    }
+                }
+                true
+            }
+            Some(AppWindowCaptureState::Starting { retrying, .. }) => retrying,
+            None => false,
+        };
+        capture._app_view.take();
+        capture.first = None;
+        capture.last_frame = None;
+        capture.app_window_state = Some(AppWindowCaptureState::RetryAt(
+            tokio::time::Instant::now() + RETRY_DELAY,
+        ));
+        if !already_reported {
+            tracing::warn!(
+                display_id = id,
+                "app view window capture unavailable; retrying"
+            );
+            self.display_failure(id, Status::CaptureFailed).await?;
+        }
         Ok(())
     }
 }
