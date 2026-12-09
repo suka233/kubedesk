@@ -9,7 +9,7 @@ typedef struct kd_vpx_decoder kd_vpx_decoder;
 
 typedef struct {
     uint32_t width, height, framerate, bitrate_kbps;
-    uint32_t keyframe_interval, min_quantizer, threads;
+    uint32_t keyframe_interval, min_quantizer, max_quantizer, threads;
     int32_t cpu_used;
 } kd_vpx_config;
 

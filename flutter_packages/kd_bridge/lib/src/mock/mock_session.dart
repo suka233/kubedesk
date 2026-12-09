@@ -1688,6 +1688,11 @@ class MockRemoteSession
       : w.copyWith(captureXPx: 0, captureYPx: 0, captureWidthPx: 0, captureHeightPx: 0);
 
   @override
+  Future<void> reportAppViewWindowVisibility(int windowId, int streamId, bool visible) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+  }
+
+  @override
   Future<bool> probeAppViewDrag(int streamId, int x, int y) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
     final band = options.appView.nativeTitleBarPx;

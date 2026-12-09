@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use kd_capture::{AppWindowCapture, Point, WindowTarget};
 use wire::{AppViewDragPhase as Phase, AppViewWindow as Window, AppViewWindowAction as Operation};
@@ -109,6 +109,7 @@ pub(super) struct SeamlessHost {
     layout: RefCell<Layout>,
     streams: RefCell<HashMap<u64, WindowStream>>,
     icon_png: RefCell<Vec<u8>>,
+    hidden: RefCell<HashSet<u64>>,
     drag: RefCell<Option<Drag>>,
     drag_events: RefCell<Vec<wire::AppViewDrag>>,
     last_click: Cell<Option<(u64, Instant)>>,
@@ -143,6 +144,9 @@ impl SeamlessHost {
             layout: RefCell::new(layout),
             streams: RefCell::default(),
             icon_png: RefCell::new(icon),
+            hidden: RefCell::new(
+                previous.map_or_else(HashSet::new, |app| app.hidden.borrow().clone()),
+            ),
             drag: RefCell::default(),
             drag_events: RefCell::default(),
             last_click: Cell::default(),
@@ -170,7 +174,16 @@ impl SeamlessHost {
             );
             self.last_click.set(None);
         }
-        layout.refresh(windows, stage)
+        let changed = layout.refresh(windows, stage);
+        if changed {
+            self.hidden.borrow_mut().retain(|id| {
+                layout
+                    .windows
+                    .iter()
+                    .any(|window| window.window_id == *id && window.parent_window_id.is_none())
+            });
+        }
+        changed
     }
 
     pub(super) fn pause(&self) {
@@ -245,6 +258,36 @@ impl HostSession {
                 })
             })
             .collect()
+    }
+
+    pub(in crate::runtime::host) fn app_window_visible(&self, stream: u64) -> bool {
+        self.window_for_stream(stream).is_none_or(|(app, id)| {
+            !app.seamless
+                .as_ref()
+                .expect("window mode")
+                .hidden
+                .borrow()
+                .contains(&id)
+        })
+    }
+
+    pub(in crate::runtime::host) fn update_app_window_visibility(
+        &self,
+        update: &wire::AppViewWindowVisibility,
+    ) -> bool {
+        let Some(app) = self.owned_window_app() else {
+            return false;
+        };
+        if self.displays.id(&app.window_native_id(update.window_id)) != Some(update.stream_id) {
+            return false;
+        }
+        let seamless = app.seamless.as_ref().expect("window mode");
+        let mut hidden = seamless.hidden.borrow_mut();
+        if update.visible {
+            hidden.remove(&update.window_id)
+        } else {
+            hidden.insert(update.window_id)
+        }
     }
 
     pub(super) fn window_stream_ids(&self) -> Vec<u64> {

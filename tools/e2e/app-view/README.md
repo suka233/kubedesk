@@ -1,6 +1,6 @@
 # Remote application end-to-end tests
 
-Both scenarios drive a native AppKit fixture through a direct KubeDesk session on one Mac.
+The scenarios drive a native AppKit fixture through a direct KubeDesk session on one Mac.
 `single-window` captures an application display. `seamless` captures individual application
 windows and checks input, a custom title bar drag, and popup timing.
 
@@ -108,6 +108,23 @@ final value must agree on `Hello 中文`.
 
 Keep the run directory private. Copy the specific logs, results or PNGs
 needed for analysis without the `host/data/` or `controller-data/` directories.
+
+## Measure window video
+
+```sh
+for policy in baseline optimized; do
+  tools/e2e/app-view/run.sh latency --latency-policy "$policy" \
+    --host-app "$work/TestHost.app" --test-app "$work/TestWindows.app" \
+    --output "$work/latency-$policy" --production-log "$PRODUCTION_HOST_LOG"
+done
+```
+
+Each policy runs twelve seconds per case on a fresh session. The still window
+changes once every two seconds, the scroll window continuously moves fine text,
+and the drag window moves rapidly between pauses. The JSON reports window FPS,
+encoded payload bitrate, and p50, p95, and p99 for the first decoded instance of
+each changed timecode. The raw and decoded reference files use the same video
+timestamp and checked timecode. Text-region luma PSNR is in each case's result.
 
 ## Run the host separately
 

@@ -243,6 +243,7 @@ struct Output {
     pixels: DecodedFrame,
     bytes: usize,
     decode_time: Duration,
+    decoded_at: WallClock,
 }
 
 #[derive(Default)]
@@ -378,10 +379,12 @@ impl StreamDecoder {
         call: impl FnOnce(&mut dyn VideoDecoder) -> kd_codec::Result<Option<DecodedFrame>>
         + Send
         + 'static,
-    ) -> kd_codec::Result<Option<DecodedFrame>> {
+    ) -> kd_codec::Result<(Option<DecodedFrame>, WallClock)> {
         let result = self
             .decoder
-            .call(operation, move |decoder| call(decoder.as_mut()))
+            .call(operation, move |decoder| {
+                call(decoder.as_mut()).map(|pixels| (pixels, WallClock::now()))
+            })
             .await
             .and_then(|result| result);
         if matches!(result, Err(kd_codec::Error::WorkerTimedOut { .. })) {
@@ -404,10 +407,10 @@ impl StreamDecoder {
             keyframe: frame.keyframe,
             pts: input.pts,
         };
-        let pixels = self
+        let (pixels, decoded_at) = self
             .decode("decode video", move |decoder| decoder.decode(&packet))
             .await?;
-        let decode_time = start.elapsed();
+        let decode_time = decoded_at.duration_since(start);
         if let Some(buffered) = &mut self.buffered {
             buffered.first_input.get_or_insert(input.at);
             // Startup timing includes configure/start. Allow a full output
@@ -416,7 +419,7 @@ impl StreamDecoder {
                 at: Instant::now(),
                 ..input
             });
-            return buffered_output(buffered, self.codec, pixels, decode_time);
+            return buffered_output(buffered, self.codec, pixels, start, decoded_at);
         }
         let Some(pixels) = pixels else {
             self.pending_frames = self.pending_frames.saturating_add(1);
@@ -430,19 +433,21 @@ impl StreamDecoder {
             pixels,
             bytes: input.bytes,
             decode_time,
+            decoded_at,
         }))
     }
 
     async fn poll(&mut self) -> Result<Option<Output>> {
         let start = WallClock::now();
-        let pixels = self
+        let (pixels, decoded_at) = self
             .decode("poll video decoder", |decoder| decoder.poll())
             .await?;
         buffered_output(
             self.buffered.as_mut().expect("buffered decoder"),
             self.codec,
             pixels,
-            start.elapsed(),
+            start,
+            decoded_at,
         )
     }
 
@@ -467,7 +472,8 @@ fn buffered_output(
     buffered: &mut BufferedFrames,
     codec: Codec,
     pixels: Option<DecodedFrame>,
-    decode_time: Duration,
+    started: WallClock,
+    decoded_at: WallClock,
 ) -> Result<Option<Output>> {
     let Some(pixels) = pixels else {
         return Ok(None);
@@ -475,7 +481,8 @@ fn buffered_output(
     Ok(buffered.take(codec, &pixels)?.map(|input| Output {
         pixels,
         bytes: input.bytes,
-        decode_time,
+        decode_time: decoded_at.duration_since(started),
+        decoded_at,
     }))
 }
 
@@ -584,6 +591,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                     pixels,
                     bytes,
                     decode_time,
+                    decoded_at,
                 }) = output
                 {
                     can_retry = true;
@@ -597,8 +605,9 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                                 path_generation: generation,
                                 pixels,
                                 decode_time,
+                                decoded_at,
+                                encoded_bytes: bytes,
                             },
-                            bytes,
                             workspace_input_id,
                         })
                         .await

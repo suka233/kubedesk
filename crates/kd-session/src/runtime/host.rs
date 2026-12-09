@@ -37,11 +37,13 @@ mod app_view;
 mod cursor;
 mod displays;
 mod input_method;
+mod latency;
 mod match_window;
 mod match_window_slot;
 mod screen_lock;
 mod video;
 mod virtual_display;
+mod window_video;
 mod windows_sessions;
 
 #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
@@ -56,6 +58,7 @@ pub use app_view::{
     AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewTarget,
 };
 use cursor::CursorFeedback;
+use latency::LatencyReferences;
 use match_window::{
     MatchWindowAvailability, MatchWindowOperation, MatchWindowVideo, OwnedMatchWindow,
 };
@@ -66,6 +69,7 @@ use match_window_slot::TakeoverNotice;
 use video::{CaptureEncoder, VideoEvent};
 use virtual_display::OwnedVirtualDisplay;
 pub use virtual_display::{RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease};
+use window_video::WindowVideo;
 #[cfg(feature = "workspace")]
 mod workspace;
 #[cfg(feature = "workspace")]
@@ -160,7 +164,7 @@ impl TargetChangeLog {
     }
 }
 
-/// Bitrate-first congestion control, sampled every 500 ms.
+/// Congestion control sampled every 500 ms, with a separate text profile for window video.
 pub struct CongestionController {
     sample: CongestionSample,
     max_bitrate: u64,
@@ -173,6 +177,8 @@ pub struct CongestionController {
     congested: u8,
     healthy: u8,
     automatic: bool,
+    text: bool,
+    requested_limits: Option<(u32, u64)>,
     target_log: TargetChangeLog,
 }
 
@@ -196,6 +202,8 @@ impl Default for CongestionController {
             congested: 0,
             healthy: 0,
             automatic: true,
+            text: false,
+            requested_limits: None,
             target_log: TargetChangeLog::default(),
         }
     }
@@ -226,12 +234,13 @@ impl CongestionController {
         };
         self.sample.fps = self.max_fps;
         self.sample.bitrate_bps = self.max_bitrate;
+        self.requested_limits = Some((self.max_fps, self.max_bitrate));
         self.automatic = request.automatic;
         self.reset_streaks();
         Ok(())
     }
     /// Confirms queue or RTT pressure across two samples and applies bandwidth estimates immediately.
-    /// Reduces bitrate first and restores frame rate before raising bitrate.
+    /// Preserves the bits per frame in text mode and uses bitrate first otherwise.
     pub fn observe(
         &mut self,
         queue: usize,
@@ -318,6 +327,10 @@ impl CongestionController {
                     self.recover(bandwidth_cap, encode_cap);
                 }
             }
+            if self.text {
+                self.sample.bitrate_bps =
+                    self.max_bitrate * u64::from(self.sample.fps) / u64::from(self.max_fps);
+            }
         }
         let reason = reason.or(encode_limited.then_some("encode"));
         let change =
@@ -351,6 +364,12 @@ impl CongestionController {
 
     fn decrease(&mut self, bandwidth_cap: Option<u64>) {
         self.healthy = 0;
+        if self.text {
+            self.sample.fps = (self.sample.fps * 3 / 4)
+                .min(self.text_fps_cap(bandwidth_cap))
+                .max(self.max_fps.min(5));
+            return;
+        }
         let floor = self.max_bitrate.min(128_000);
         if self.sample.bitrate_bps == floor || self.congested >= FPS_DECREASE_SAMPLES {
             self.sample.fps = (self.sample.fps * 3 / 4).max(self.max_fps.min(5));
@@ -360,13 +379,22 @@ impl CongestionController {
     }
 
     fn recover(&mut self, bandwidth_cap: Option<u64>, max_fps: u32) {
+        let max_fps = if self.text {
+            max_fps.min(self.text_fps_cap(bandwidth_cap))
+        } else {
+            max_fps
+        };
+        if self.text && self.sample.fps >= max_fps {
+            self.healthy = 0;
+            return;
+        }
         self.healthy += 1;
         if self.sample.fps < max_fps {
             if self.healthy == FPS_RECOVERY_SAMPLES {
                 self.sample.fps = (self.sample.fps + (self.sample.fps / 4).max(1)).min(max_fps);
                 self.healthy = 0;
             }
-        } else if self.healthy == BITRATE_RECOVERY_SAMPLES {
+        } else if !self.text && self.healthy == BITRATE_RECOVERY_SAMPLES {
             let cap = bandwidth_cap
                 .unwrap_or(self.max_bitrate)
                 .min(self.max_bitrate);
@@ -375,6 +403,28 @@ impl CongestionController {
                 .max(self.max_bitrate.min(128_000));
             self.healthy = 0;
         }
+    }
+
+    fn text_fps_cap(&self, bandwidth_cap: Option<u64>) -> u32 {
+        bandwidth_cap.map_or(self.max_fps, |cap| {
+            (cap.min(self.max_bitrate) * u64::from(self.max_fps) / self.max_bitrate) as u32
+        })
+    }
+
+    fn use_text_profile(&mut self, enabled: bool) -> bool {
+        if self.text == enabled {
+            return false;
+        }
+        self.text = enabled;
+        (self.max_fps, self.max_bitrate) = self.requested_limits.unwrap_or(if enabled {
+            (60, 8_000_000)
+        } else {
+            (30, 4_000_000)
+        });
+        self.sample.fps = self.max_fps;
+        self.sample.bitrate_bps = self.max_bitrate;
+        self.reset_streaks();
+        true
     }
 
     /// Current target and counters.
@@ -536,6 +586,8 @@ struct Capture {
     shared: Option<Rc<collaboration::capture::DisplayCapture>>,
     _app_view: Option<Rc<AppViewStream>>,
     app_window_state: Option<AppWindowCaptureState>,
+    window_video: Option<WindowVideo>,
+    latency_references: Option<LatencyReferences>,
     #[cfg(feature = "workspace")]
     worker: Option<workspace::CaptureLease>,
 }
@@ -550,13 +602,29 @@ impl Capture {
         } else {
             sample.bitrate_bps.min(self.bitrate_hint)
         };
-        self.encoder
-            .set_rate((bitrate / 1000).max(1) as u32, sample.fps);
+        let (bitrate, fps) = if let Some(window) = &mut self.window_video {
+            let hinted_fps = if sample.bitrate_bps == 0 {
+                sample.fps
+            } else {
+                ((u64::from(sample.fps) * bitrate / sample.bitrate_bps) as u32)
+                    .max(sample.fps.min(5))
+            };
+            let fps = window.set_rate(hinted_fps);
+            (
+                sample.bitrate_bps * u64::from(fps) / u64::from(sample.fps),
+                fps,
+            )
+        } else {
+            (bitrate, sample.fps)
+        };
+        self.encoder.set_rate((bitrate / 1000).max(1) as u32, fps);
     }
 
     fn request_keyframe(&mut self) {
         self.need_keyframe = true;
-        if self.first.is_none()
+        if let Some(window) = &mut self.window_video {
+            window.request_keyframe();
+        } else if self.first.is_none()
             && let Some(mut frame) = self.last_frame.clone()
         {
             // Idle displays may have no fresh capture to supply the keyframe.
@@ -577,10 +645,25 @@ impl Capture {
         if self.ended || !capture_frames {
             return std::future::pending().await;
         }
+        let receive = async {
+            if let Some(window) = &mut self.window_video {
+                return window
+                    .next(&mut self.frames, output, self.need_keyframe)
+                    .await;
+            }
+            let frame = if self.first.is_some() {
+                output.wait_for_video_queue(1).await;
+                let cached = self.first.take();
+                self.frames.recv().now_or_never().flatten().or(cached)
+            } else {
+                self.frames.recv().await
+            };
+            frame.map(|frame| (frame, false))
+        };
         let frame = if let Some(state) = self.app_window_state {
             match state {
                 AppWindowCaptureState::Starting { deadline, .. } => {
-                    tokio::time::timeout_at(deadline, self.frames.recv())
+                    tokio::time::timeout_at(deadline, receive)
                         .await
                         .ok()
                         .flatten()
@@ -590,12 +673,8 @@ impl Capture {
                     None
                 }
             }
-        } else if self.first.is_some() {
-            output.wait_for_video_queue(1).await;
-            let cached = self.first.take();
-            self.frames.recv().now_or_never().flatten().or(cached)
         } else {
-            self.frames.recv().await
+            receive.await
         };
         (self.id, VideoEvent::Captured(frame))
     }
@@ -995,6 +1074,8 @@ impl HostSession {
             shared,
             _app_view: app_view,
             app_window_state: None,
+            window_video: None,
+            latency_references: None,
             #[cfg(feature = "workspace")]
             worker: None,
         })
@@ -1033,7 +1114,13 @@ impl HostSession {
             .ok_or(Error::Protocol("no common video codec"))?;
         Ok((
             codec,
-            self.create_encoder_for(codec, dimensions, target).await?,
+            self.create_encoder_for(
+                codec,
+                dimensions,
+                target,
+                self.displays.is_app_view_window(id) && !LatencyReferences::baseline_requested(),
+            )
+            .await?,
         ))
     }
 
@@ -1042,6 +1129,7 @@ impl HostSession {
         codec: wire::Codec,
         (width, height): (u32, u32),
         target: &CongestionSample,
+        text_content: bool,
     ) -> Result<CaptureEncoder> {
         let kind = codec_kind(codec)?;
         let config = EncoderConfig {
@@ -1049,8 +1137,10 @@ impl HostSession {
             height,
             bitrate_kbps: (target.bitrate_bps / 1000).max(1) as u32,
             framerate: target.fps,
+            text_content,
             ..Default::default()
         };
+        let rate = (config.bitrate_kbps, config.framerate);
         let encoder = self.resources.encoders.create_async(kind, config).await?;
         let (codec, ()) = SessionCodec::start(
             "start video encoder worker",
@@ -1058,7 +1148,7 @@ impl HostSession {
             move || Ok((encoder, ())),
         )
         .await?;
-        Ok(CaptureEncoder::new(codec))
+        Ok(CaptureEncoder::new(codec, rate))
     }
 
     async fn encode_display_frame(
@@ -1073,14 +1163,28 @@ impl HostSession {
         if dimensions != active.dimensions {
             let _encode = self.session.timings().encode.start();
             active.encoder = self
-                .create_encoder_for(active.codec, dimensions, target)
+                .create_encoder_for(
+                    active.codec,
+                    dimensions,
+                    target,
+                    active.window_video.is_some(),
+                )
                 .await?;
             active.dimensions = dimensions;
             active.need_keyframe = true;
+            active.set_rate(target);
         }
-        active
-            .encoder
-            .encode(frame, pts, active.need_keyframe, generation);
+        let force = active.need_keyframe;
+        if let Some(references) = &mut active.latency_references {
+            references.capture(active.id, &frame, pts, force);
+        }
+        active.encoder.encode(
+            frame,
+            pts,
+            force,
+            generation,
+            force && active.window_video.is_some(),
+        );
         Ok(())
     }
 
@@ -1137,7 +1241,12 @@ impl HostSession {
                 continue;
             }
             match self
-                .create_encoder_for(codec, active.dimensions, target)
+                .create_encoder_for(
+                    codec,
+                    active.dimensions,
+                    target,
+                    active.window_video.is_some(),
+                )
                 .await
             {
                 Ok(encoder) => {
@@ -1187,7 +1296,12 @@ impl HostSession {
         for active in &changing {
             let rate = displays::display_rate(target, active.area(), area);
             match self
-                .create_encoder_for(codec, active.dimensions, &rate)
+                .create_encoder_for(
+                    codec,
+                    active.dimensions,
+                    &rate,
+                    active.window_video.is_some(),
+                )
                 .await
             {
                 Ok(encoder) => encoders.push(encoder),
@@ -1275,6 +1389,8 @@ impl HostSession {
             shared: None,
             _app_view: None,
             app_window_state: None,
+            window_video: None,
+            latency_references: None,
             worker: None,
         })
     }
@@ -1349,6 +1465,8 @@ impl HostSession {
         let app_view_negotiated = self.app_view_negotiated();
         let app_view_notifications = app_view_negotiated && ready.negotiated.app_view_notifications;
         let app_view_input_details = app_view_negotiated && ready.negotiated.app_view_input_details;
+        let app_view_window_visibility =
+            app_view_negotiated && ready.negotiated.app_view_window_visibility;
         let mut caret = AppCaretUpdates::default();
         #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
         let mut file_drops = AppFileDrops::default();
@@ -1465,6 +1583,17 @@ impl HostSession {
         loop {
             if *ended.borrow() != SessionEnd::Open {
                 return Ok(());
+            }
+            if congestion.use_text_profile(
+                concurrent
+                    .iter()
+                    .any(|active| active.window_video.is_some()),
+            ) {
+                let sample = congestion.sample();
+                if let Some(active) = &mut capture {
+                    active.set_rate(&sample);
+                }
+                displays::apply_display_rates(&mut concurrent, &sample);
             }
             let report_lock = !agent_session
                 && (grants.contains(&Permission::View) || grants.contains(&Permission::Input));
@@ -1848,6 +1977,17 @@ impl HostSession {
                             if app_view_requests.len() >= 16 { return Err(Error::Protocol("too many pending app view requests")); }
                             app_view_requests.push_back(request);
                         }
+                        Some(Payload::AppViewWindowVisibility(update)) => {
+                            if app_view_window_visibility && grants.contains(&Permission::View) && self.update_app_window_visibility(&update)
+                                && let Some(active) = concurrent.iter_mut().find(|active| active.id == update.stream_id)
+                                && let Some(window) = &mut active.window_video
+                            {
+                                if window.set_visible(update.visible) {
+                                    active.request_keyframe();
+                                }
+                                displays::apply_display_rates(&mut concurrent, &congestion.sample());
+                            }
+                        }
                         Some(Payload::AppViewFiles(selection)) if app_view_input_details => {
                             #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
                             self.app_file_request(&mut file_drops, selection, !desktop_locked && desktop_ready && !suspended).await?;
@@ -2183,7 +2323,7 @@ impl HostSession {
                     }
                     let (encoded, rate_error) = match event {
                         VideoEvent::Captured(None) => unreachable!("handled capture end"),
-                        VideoEvent::Captured(Some(frame)) => {
+                        VideoEvent::Captured(Some((frame, refresh))) => {
                             #[cfg(feature = "workspace")]
                             if index.is_none() {
                                 self.workspace_frame(&frame).await?;
@@ -2212,12 +2352,14 @@ impl HostSession {
                             let output = &outputs[&display_id];
                             let pts = frame.timestamp.saturating_duration_since(started).as_micros().min(i64::MAX as u128) as i64;
                             let target = displays::display_rate(&congestion.sample(), active.area(), total_area);
-                            if active.last_pts >= 0 && pts - active.last_pts < i64::from(1_000_000 / target.fps)
+                            if active.window_video.is_none()
+                                && active.last_pts >= 0 && pts - active.last_pts < i64::from(1_000_000 / target.fps)
                                 && !active.need_keyframe { continue; }
                             if output.sender.queue_depth() >= 3 || (active.need_keyframe && output.sender.queue_depth() > 1) {
                                 congestion.dropped(); active.need_keyframe = true; continue;
                             }
                             let pts = pts.max(active.last_pts + 1).max(output.last_pts + 1);
+                            active.need_keyframe |= refresh;
                             let queued = self.encode_display_frame(active, frame, &target, pts, video_generation).await;
                             (queued.map(|()| None), false)
                         }
@@ -2882,6 +3024,32 @@ fn has_display_access(grants: &[Permission]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_congestion_reduces_fps_while_preserving_bits_per_frame() {
+        let mut controller = CongestionController::default();
+        assert!(controller.use_text_profile(true));
+        let sample = controller.sample();
+        assert_eq!((sample.fps, sample.bitrate_bps), (60, 8_000_000));
+        let rtt = Duration::from_millis(8);
+        let limited = controller.observe(0, rtt, Some(312_500));
+        assert_eq!((limited.fps, limited.bitrate_bps), (15, 2_000_000));
+        for _ in 0..300 {
+            let held = controller.observe(0, rtt, Some(312_500));
+            assert_eq!((held.fps, held.bitrate_bps), (15, 2_000_000));
+        }
+        for _ in 0..40 {
+            let recovered = controller.observe(0, rtt, None);
+            assert_eq!(
+                recovered.bitrate_bps,
+                u64::from(recovered.fps) * 8_000_000 / 60
+            );
+        }
+        assert_eq!(controller.sample().fps, 60);
+        assert!(controller.use_text_profile(false));
+        let sample = controller.sample();
+        assert_eq!((sample.fps, sample.bitrate_bps), (30, 4_000_000));
+    }
 
     fn quic_path() -> QuicPathStats {
         QuicPathStats {

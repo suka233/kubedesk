@@ -226,6 +226,7 @@ impl From<EncoderConfig> for codec::EncoderConfig {
             bitrate_kbps: v.bitrate_kbps,
             keyframe_interval: v.keyframe_interval,
             min_quantizer: v.min_quantizer,
+            text_content: false,
             cpu_used: v.cpu_used,
             threads: v.threads,
         }

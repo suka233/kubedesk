@@ -1,4 +1,5 @@
 import AppKit
+import CoreVideo
 import Darwin
 import UserNotifications
 
@@ -219,6 +220,153 @@ final class ClockView: NSView {
     }
 }
 
+enum LatencyMode: String { case still, scroll, drag }
+
+final class LatencyView: NSView {
+    static let size = NSSize(width: 640, height: 360)
+    private let mode: LatencyMode
+    private let startFile: String
+    private let updates = DispatchSource.makeUserDataAddSource(queue: .main)
+    private var link: CVDisplayLink?
+    private var started: UInt64?
+    private var stillPhase: UInt64?
+    private var stamp: UInt64?
+    private var redrawClock = true
+    private var elapsed: CGFloat = 0
+    private var dragOrigin: NSPoint?
+    private let lines: [NSAttributedString] = (0..<24).map { line in
+        NSAttributedString(
+            string: String(format: "%02d  Quick brown fox   I l 1 | 0 O   Thin strokes  2026  [] {}",
+                           line),
+            attributes: [.font: NSFont.monospacedSystemFont(ofSize: CGFloat(9 + line % 3),
+                                                            weight: .regular),
+                         .foregroundColor: NSColor(white: 0.10, alpha: 1)]
+        )
+    }
+
+    init(mode: LatencyMode, startFile: String) {
+        self.mode = mode
+        self.startFile = startFile
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
+        updates.setEventHandler { [weak self] in self?.tick() }
+        updates.activate()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Programmatic timing view") }
+
+    deinit {
+        if let link { CVDisplayLinkStop(link) }
+        updates.cancel()
+    }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        useDisplay(window?.screen)
+    }
+
+    func useDisplay(_ screen: NSScreen?) {
+        if let link { CVDisplayLinkStop(link) }
+        var next: CVDisplayLink?
+        guard CVDisplayLinkCreateWithActiveCGDisplays(&next) == kCVReturnSuccess,
+              let next else { return }
+        if let display = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            CVDisplayLinkSetCurrentCGDisplay(next, display.uint32Value)
+        }
+        CVDisplayLinkSetOutputHandler(next) { [updates] _, _, _, _, _ in
+            updates.add(data: 1)
+            return kCVReturnSuccess
+        }
+        if CVDisplayLinkStart(next) != kCVReturnSuccess,
+           let fallback = NSScreen.main?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            CVDisplayLinkSetCurrentCGDisplay(next, fallback.uint32Value)
+            CVDisplayLinkStart(next)
+        }
+        link = next
+    }
+
+    private func tick() {
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000
+        if started == nil {
+            guard FileManager.default.fileExists(atPath: startFile) else { return }
+            started = now
+            dragOrigin = window?.frame.origin
+        }
+        let milliseconds = now - (started ?? now)
+        let phase = milliseconds / 2_000
+        if mode == .still && stillPhase == phase { return }
+        stillPhase = phase
+        elapsed = CGFloat(milliseconds) / 1_000
+        if mode == .drag, let window, let screen = window.screen, let dragOrigin {
+            let area = screen.visibleFrame
+            // Repeated fast drags, with a pause at each end to expose capture recovery.
+            let travel = min(1, CGFloat(milliseconds % 1_000) / 400)
+            let position = milliseconds / 1_000 % 2 == 0 ? travel : 1 - travel
+            let x = dragOrigin.x + 192 * (position - 0.5)
+            let y = dragOrigin.y + 96 * (position - 0.5)
+            let origin = NSPoint(
+                x: max(area.minX, min(x, area.maxX - window.frame.width)),
+                y: max(area.minY, min(y, area.maxY - window.frame.height))
+            )
+            if window.frame.origin != origin { window.setFrameOrigin(origin) }
+        }
+        if !redrawClock {
+            redrawClock = true
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if stamp == nil || redrawClock {
+            stamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000
+            redrawClock = false
+        }
+        NSColor.white.setFill()
+        bounds.fill()
+        drawClock(stamp ?? 0)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: NSRect(x: 24, y: 56, width: 456, height: 256)).addClip()
+        let scroll = mode == .scroll ? (elapsed * 96).truncatingRemainder(dividingBy: 360) : 0
+        for (row, line) in lines.enumerated() {
+            let y = (CGFloat(row * 15) - scroll + 360).truncatingRemainder(dividingBy: 360)
+            line.draw(at: NSPoint(x: 24, y: 56 + y))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        NSColor.black.setFill()
+        for y in 0..<32 {
+            for x in 0..<32 where (x + y) % 2 == 0 {
+                NSRect(x: 512 + x * 3, y: 56 + y * 3, width: 3, height: 3).fill()
+            }
+        }
+        if let stillPhase {
+            NSColor(white: stillPhase % 2 == 0 ? 0.35 : 0.65, alpha: 1).setFill()
+            NSRect(x: 512, y: 176, width: 96, height: 18).fill()
+        }
+    }
+
+    private func drawClock(_ milliseconds: UInt64) {
+        let timestamp = (0..<5).map { UInt8(truncatingIfNeeded: milliseconds >> (32 - 8 * $0)) }
+        let checksum = timestamp.reduce(UInt8(0)) { crc, byte in
+            var value = crc ^ byte
+            for _ in 0..<8 {
+                value = (value << 1) ^ (value & 0x80 == 0 ? 0 : 7)
+            }
+            return value
+        }
+        // Sync byte, five big-endian monotonic millisecond bytes, and CRC-8.
+        for (index, byte) in ([0xa7] + timestamp + [checksum]).enumerated() {
+            for bit in 0..<8 {
+                (byte & (0x80 >> bit) == 0 ? NSColor.black : NSColor.white).setFill()
+                NSRect(x: 24 + 8 * (index * 8 + bit), y: 24, width: 8, height: 8).fill()
+            }
+        }
+    }
+}
+
 final class BorderlessWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -248,6 +396,7 @@ final class TitleStrip: NSView {
 @MainActor
 final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let events: EventLog
+    private let latency: (LatencyMode, String)?
     private var mainWindow: NSWindow!
     private var mainTargets: [String: NSView] = [:]
     private var secondWindow: NSWindow?
@@ -255,16 +404,31 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     private var badgeIsSet = false
     private let fileSource = FileSource()
 
-    init(events: EventLog) { self.events = events }
+    init(events: EventLog, latency: (LatencyMode, String)?) {
+        self.events = events
+        self.latency = latency
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .aqua)
         UNUserNotificationCenter.current().delegate = self
         installMenu()
         installEventMonitor()
-        let (window, targets) = makeMainWindow()
-        mainWindow = window
-        mainTargets = targets
+        if let (mode, startFile) = latency {
+            let window = BorderlessWindow(contentRect: NSRect(origin: .zero, size: LatencyView.size),
+                                          styleMask: [.borderless], backing: .buffered, defer: false)
+            window.title = "Latency"
+            window.identifier = NSUserInterfaceItemIdentifier("latency")
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.contentView = LatencyView(mode: mode, startFile: startFile)
+            mainWindow = window
+        } else {
+            let (window, targets) = makeMainWindow()
+            mainWindow = window
+            mainTargets = targets
+        }
         mainWindow.center()
         mainWindow.makeKeyAndOrderFront(nil)
         if #available(macOS 14.0, *) {
@@ -272,7 +436,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
-        recordLayout(window)
+        recordLayout(mainWindow)
         events.write("ready", ["pid": ProcessInfo.processInfo.processIdentifier])
     }
 
@@ -526,7 +690,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     private func recordLayout(_ window: NSWindow) {
-        guard window === mainWindow else { return }
+        guard latency == nil, window === mainWindow else { return }
         window.contentView?.layoutSubtreeIfNeeded()
         let frame = window.frame
         let points = mainTargets.mapValues { view in
@@ -545,7 +709,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     private func recordGeometry(_ event: String, _ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
+        guard latency == nil, let window = notification.object as? NSWindow else { return }
         let frame = window.frame
         events.write(event, ["window": window.identifier?.rawValue ?? "",
                              "x": frame.origin.x, "y": frame.origin.y,
@@ -557,7 +721,9 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     func windowDidResize(_ notification: Notification) { recordGeometry("window_resized", notification) }
 
     func windowDidChangeScreen(_ notification: Notification) {
-        if let window = notification.object as? NSWindow { recordLayout(window) }
+        guard let window = notification.object as? NSWindow else { return }
+        if let view = window.contentView as? LatencyView { view.useDisplay(window.screen) }
+        recordLayout(window)
     }
 
     func windowDidChangeBackingProperties(_ notification: Notification) {
@@ -570,13 +736,23 @@ enum Application {
     @MainActor
     static func main() {
         let arguments = CommandLine.arguments
-        guard arguments.count == 3, arguments[1] == "--events" else {
-            FileHandle.standardError.write(Data("Usage: TestWindows --events FILE\n".utf8))
+        let latency: (LatencyMode, String)?
+        if arguments.count == 6, arguments[3] == "--latency",
+           let mode = LatencyMode(rawValue: arguments[4]) {
+            latency = (mode, arguments[5])
+        } else if arguments.count == 3 {
+            latency = nil
+        } else {
+            FileHandle.standardError.write(Data("Usage: TestWindows --events FILE [--latency still|scroll|drag START_FILE]\n".utf8))
+            exit(2)
+        }
+        guard arguments[1] == "--events" else {
+            FileHandle.standardError.write(Data("Expected --events FILE\n".utf8))
             exit(2)
         }
         do {
             let app = NSApplication.shared
-            let delegate = TestWindows(events: try EventLog(path: arguments[2]))
+            let delegate = TestWindows(events: try EventLog(path: arguments[2]), latency: latency)
             app.setActivationPolicy(.regular)
             app.delegate = delegate
             withExtendedLifetime(delegate) { app.run() }

@@ -17,13 +17,15 @@ import signal
 import subprocess
 import time
 
-from pixels import check_frame
+from pixels import check_frame, latency_quality
 
 ENGLISH = "Hello "
 CHINESE = "中文"
 LOOPBACK = "127.0.0.1:0"
 APP_MODE = "800x600/800x600"
 SEAMLESS_MODE = "1280x800/1280x800"
+LATENCY_SIZE = "1600x1000/1600x1000"
+LATENCY_MODES = ("still", "scroll", "drag")
 MAIN_WINDOW = "TestWindows"
 CUSTOM_WINDOW = "Custom title bar"
 HOST_LISTEN = re.compile(r"^Hosting ID=\S+ fingerprint=\S+ listen=(\S+)$", re.MULTILINE)
@@ -295,14 +297,18 @@ class Host:
         self.manifest.write_text(json.dumps({"app": str(self.process.app), "test_id": test_id}) + "\n")
         return test_id
 
-    def start(self, listen, guard):
+    def start(self, listen, guard, *, environment=None):
         test_id = self.prepare()
+        host_environment = {
+            "KD_DATA_DIR": self.data, "RUST_LOG": os.environ.get("KD_E2E_HOST_LOG") or "info",
+        }
+        host_environment.update(environment or {})
         self.process.start(
             ["--log-file", self.log, "serve", "--server", "", "--id", test_id, "--listen", listen,
              "--password-file", self.password, "--approve", "auto", "--permissions", "view,input",
              "--allow-remote-virtual-displays"],
             background=True,
-            environment={"KD_DATA_DIR": self.data, "RUST_LOG": os.environ.get("KD_E2E_HOST_LOG") or "info"},
+            environment=host_environment,
         )
 
         def ready():
@@ -353,7 +359,13 @@ def controller_command(host, status, fixture, output, scenario, events):
         "connect", test_id, "--direct", address, "--server", "", "--password-file", host.password,
         "--app-view", f"bundle:{fixture.identifier}", "--app-view-layout-events", events,
     ]
-    if scenario == "seamless":
+    if scenario == "latency":
+        command += [
+            "--app-view-size", LATENCY_SIZE, "--app-view-seamless",
+            "--app-view-latency", output, "--duration", "30",
+        ]
+        limit = 120
+    elif scenario == "seamless":
         command += [
             "--app-view-size", SEAMLESS_MODE, "--app-view-seamless",
             "--app-view-window-snapshots", output / "windows",
@@ -564,8 +576,10 @@ def clean_up(actions, errors):
             signal.signal(sig, previous)
 
 
-def scenario(args):
+def scenario(args, latency_mode=None):
     output = args.output.resolve()
+    if latency_mode:
+        output /= latency_mode
     output.mkdir(mode=0o700, parents=True)
     errors, expected_failures, cleanup = [], [], []
     checks = {}
@@ -583,12 +597,22 @@ def scenario(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 cleanup.append(host.stop)
-                status = host.start(LOOPBACK, guard)
+                environment = None
+                fixture_args = ["--events", events]
+                if latency_mode:
+                    (output / "raw").mkdir()
+                    (output / "decoded").mkdir()
+                    environment = {
+                        "KD_APP_VIEW_LATENCY_RAW": output / "raw",
+                        "KD_APP_VIEW_LATENCY_BASELINE": "1" if args.latency_policy == "baseline" else "0",
+                    }
+                    fixture_args.extend(["--latency", latency_mode, output / "start"])
+                status = host.start(LOOPBACK, guard, environment=environment)
                 if not (status["accessibility"] and status["screen_recording"]):
                     raise RuntimeError("Test host lacks accessibility or screen recording permission. See host/host.log.")
                 guard.check()
                 cleanup.append(fixture.stop)
-                fixture.start(["--events", events])
+                fixture.start(fixture_args)
 
                 def fixture_ready():
                     pid = fixture.running_pid()
@@ -602,11 +626,20 @@ def scenario(args):
             finally:
                 clean_up(cleanup, errors)
     except KeyboardInterrupt:
+        if latency_mode:
+            raise
         errors.append("Scenario interrupted.")
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         errors.append(str(error))
 
-    if controller_attempted:
+    if controller_attempted and latency_mode:
+        try:
+            measurement = json.loads((output / "measurement.json").read_text())
+            checks["latency"] = measurement
+            measurement["quality"] = latency_quality(output, measurement["references"])
+        except (OSError, ValueError, KeyError) as error:
+            errors.append(f"Could not verify latency artifacts: {error}")
+    elif controller_attempted:
         try:
             checks["input"] = check_input(events)
             for name, passed in checks["input"].items():
@@ -632,6 +665,20 @@ def scenario(args):
         print(f"EXPECTED {message}")
     print(f"{'PASS' if result['passed'] else 'FAIL'} {args.scenario}. Results in {output}.")
     return int(not result["passed"])
+
+
+def latency_scenario(args):
+    output = args.output.resolve()
+    output.mkdir(mode=0o700, parents=True)
+    cases = {}
+    for mode in LATENCY_MODES:
+        scenario(args, mode)
+        cases[mode] = json.loads((output / mode / "result.json").read_text())
+    passed = all(case["passed"] for case in cases.values())
+    result = {"scenario": "latency", "policy": args.latency_policy, "passed": passed, "cases": cases}
+    (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(f"{'PASS' if passed else 'FAIL'} latency. Results in {output}.")
+    return int(not passed)
 
 
 def host_command(args):
@@ -668,11 +715,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
-    run.add_argument("scenario", choices=["single-window", "seamless"])
+    run.add_argument("scenario", choices=["single-window", "seamless", "latency"])
     run.add_argument("--host-app", type=Path, required=True)
     run.add_argument("--test-app", type=Path, required=True)
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--production-log", type=Path, action="append", required=True)
+    run.add_argument("--latency-policy", choices=["baseline", "optimized"], default="optimized")
     host = commands.add_parser("host")
     actions = host.add_subparsers(dest="action", required=True)
     for action in ("start", "stop", "status"):
@@ -684,6 +732,8 @@ def main():
             step.add_argument("--production-log", type=Path, action="append", required=True)
     args = parser.parse_args()
     try:
+        if args.command == "run" and args.scenario == "latency":
+            return latency_scenario(args)
         return scenario(args) if args.command == "run" else host_command(args)
     except KeyboardInterrupt:
         parser.exit(130, "Interrupted.\n")

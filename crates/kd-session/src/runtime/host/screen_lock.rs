@@ -123,6 +123,9 @@ impl Capture {
         self.recovering_from_lock = true;
         self.first = None;
         self.last_frame = None;
+        if let Some(window) = &mut self.window_video {
+            window.reset();
+        }
         if let Some(stream) = self._app_view.take() {
             stream.stop();
         }

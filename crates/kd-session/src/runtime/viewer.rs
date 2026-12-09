@@ -37,6 +37,10 @@ pub struct PresentedFrame {
     pub path_generation: u64,
     pub pixels: DecodedFrame,
     pub decode_time: Duration,
+    /// Local monotonic time at the end of the decode operation.
+    pub decoded_at: Instant,
+    /// Encoded video payload size, without transport framing.
+    pub encoded_bytes: usize,
 }
 
 /// A single-slot frame stream; overwritten frames never block network or decode work.
@@ -229,6 +233,7 @@ pub struct ViewerHandle {
     grants: watch::Receiver<Vec<Permission>>,
     displays: watch::Receiver<Option<wire::DisplayList>>,
     display_frames: watch::Receiver<HashMap<u64, Arc<PresentedFrame>>>,
+    decoded_frames: broadcast::Sender<Arc<PresentedFrame>>,
     selected: watch::Receiver<Option<Vec<u64>>>,
     multi_display: bool,
     virtual_display: bool,
@@ -485,6 +490,10 @@ impl ViewerHandle {
             last: None,
         }
     }
+    /// Observes individual decoded frames for diagnostics, with bounded retention.
+    pub fn decoded_video_frames(&self) -> broadcast::Receiver<Arc<PresentedFrame>> {
+        self.decoded_frames.subscribe()
+    }
     /// Replaces the subscription set. A single display can also be selected on older hosts.
     pub async fn subscribe_displays(&self, ids: Vec<u64>) -> Result<()> {
         if !super::media::valid_display_subscription(&ids, |id| {
@@ -687,7 +696,6 @@ enum Inbound {
         generation: u64,
         codec: wire::Codec,
         frame: PresentedFrame,
-        bytes: usize,
         workspace_input_id: u64,
     },
     Dropped,
@@ -772,6 +780,7 @@ pub struct ViewerSession {
     grants: watch::Sender<Vec<Permission>>,
     displays: watch::Sender<Option<wire::DisplayList>>,
     display_frames: watch::Sender<HashMap<u64, Arc<PresentedFrame>>>,
+    decoded_frames: broadcast::Sender<Arc<PresentedFrame>>,
     failed_displays: HashSet<u64>,
     selected: watch::Sender<Option<Vec<u64>>>,
     match_window: watch::Sender<MatchWindowState>,
@@ -810,6 +819,7 @@ impl ViewerSession {
         let grants = watch::channel(ready.permissions.clone()).0;
         let (displays, observed_displays) = watch::channel(None);
         let (display_frames, observed_display_frames) = watch::channel(HashMap::new());
+        let decoded_frames = broadcast::channel(16).0;
         let (selected, observed_selection) = watch::channel(None);
         let multi_display = ready
             .negotiated
@@ -931,6 +941,7 @@ impl ViewerSession {
             grants: session.permission_changes(),
             displays: observed_displays,
             display_frames: observed_display_frames,
+            decoded_frames: decoded_frames.clone(),
             selected: observed_selection,
             multi_display,
             virtual_display,
@@ -964,6 +975,7 @@ impl ViewerSession {
                 grants,
                 displays,
                 display_frames,
+                decoded_frames,
                 failed_displays: HashSet::new(),
                 selected,
                 match_window,
@@ -1838,7 +1850,7 @@ impl ViewerSession {
                 }
                 Some(event) = inbound.recv() => {
                     match event {
-                        Inbound::Frame { channel, generation, codec, frame, bytes: size, workspace_input_id } => {
+                        Inbound::Frame { channel, generation, codec, frame, workspace_input_id } => {
                             if !desktop_active || migration.as_ref().is_some_and(|status| status.borrow().generation != generation) { continue; }
                             if self.video_codecs.current(frame.display_id) != Some(codec) { continue; }
                             #[cfg(feature = "workspace")]
@@ -1875,9 +1887,12 @@ impl ViewerSession {
                                     self.stats.send_modify(|stats| stats.codec = Some(codec));
                                     let _ = self.session.events.send(SessionEvent::VideoCodecChanged(codec));
                                 }
-                                stats.decoded_frames += 1; count += 1; bytes += size as u64; decode_us += frame.decode_time.as_micros();
+                                stats.decoded_frames += 1; count += 1; bytes += frame.encoded_bytes as u64; decode_us += frame.decode_time.as_micros();
                                 let display_id = frame.display_id;
                                 let frame = Arc::new(frame);
+                                if self.decoded_frames.receiver_count() > 0 {
+                                    let _ = self.decoded_frames.send(frame.clone());
+                                }
                                 self.display_frames.send_modify(|frames| {
                                     if !multi_display { frames.clear(); }
                                     frames.insert(display_id, frame.clone());

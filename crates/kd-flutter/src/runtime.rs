@@ -4258,6 +4258,10 @@ async fn session_loop(
                             }).await?;
                             Ok(serde_json::json!(window.as_ref().map(display_controls::app_view_window)).to_string())
                         }
+                        Request::ReportAppViewWindowVisibility { window_id, stream_id, visible } => {
+                            session.report_app_view_window_visibility(window_id, stream_id, visible).await?;
+                            Ok("null".into())
+                        }
                         Request::ProbeAppViewDrag { stream_id, x, y } => {
                             let native_drag = !view_only && session.probe_app_view_drag(kd_sdk::MouseMove { display_id: stream_id, x, y }).await?;
                             Ok(serde_json::json!({"native_drag": native_drag}).to_string())

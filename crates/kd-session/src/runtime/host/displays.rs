@@ -139,6 +139,11 @@ impl HostSession {
                 shared,
                 _app_view: app_view,
                 app_window_state: app_window.then(|| AppWindowCaptureState::starting(false)),
+                window_video: (app_window && !LatencyReferences::baseline_requested())
+                    .then(|| WindowVideo::new(self.app_window_visible(id))),
+                latency_references: app_window
+                    .then(LatencyReferences::from_environment)
+                    .flatten(),
                 #[cfg(feature = "workspace")]
                 worker: None,
             });
@@ -173,6 +178,9 @@ impl HostSession {
         capture._app_view.take();
         capture.first = None;
         capture.last_frame = None;
+        if let Some(window) = &mut capture.window_video {
+            window.reset();
+        }
         capture.app_window_state = Some(AppWindowCaptureState::RetryAt(
             tokio::time::Instant::now() + RETRY_DELAY,
         ));

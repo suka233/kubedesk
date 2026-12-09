@@ -19,7 +19,7 @@ enum EncoderWork {
 }
 
 pub(super) enum VideoEvent {
-    Captured(Option<Frame>),
+    Captured(Option<(Frame, bool)>),
     Encoded(Result<EncodedFrame>),
     Rate(kd_codec::Result<()>),
 }
@@ -36,15 +36,17 @@ pub(super) struct CaptureEncoder {
     codec: SessionCodec<Box<dyn VideoEncoder>>,
     pending: Option<EncoderWork>,
     next_rate: Option<(u32, u32)>,
+    rate: (u32, u32),
     load: EncodeLoad,
 }
 
 impl CaptureEncoder {
-    pub(super) fn new(codec: SessionCodec<Box<dyn VideoEncoder>>) -> Self {
+    pub(super) fn new(codec: SessionCodec<Box<dyn VideoEncoder>>, rate: (u32, u32)) -> Self {
         Self {
             codec,
             pending: None,
             next_rate: None,
+            rate,
             load: EncodeLoad::default(),
         }
     }
@@ -53,9 +55,17 @@ impl CaptureEncoder {
         self.next_rate = Some((bitrate_kbps, fps));
     }
 
-    pub(super) fn encode(&mut self, frame: Frame, pts: i64, force: bool, generation: u64) {
+    pub(super) fn encode(
+        &mut self,
+        frame: Frame,
+        pts: i64,
+        force: bool,
+        generation: u64,
+        boost: bool,
+    ) {
         debug_assert!(self.pending.is_none());
         let started = Instant::now();
+        let bitrate = self.rate.0;
         let reply = self.codec.submit("encode video", move |encoder| {
             let started = Instant::now();
             let encoded = (|| {
@@ -63,12 +73,20 @@ impl CaptureEncoder {
                 if force {
                     encoder.request_keyframe();
                 }
+                let boosted = boost.then(|| bitrate.saturating_mul(3).clamp(8_000, 100_000));
+                if let Some(boosted) = boosted {
+                    encoder.set_bitrate(boosted)?;
+                }
+                let packets = encoder.encode(&raw, force);
+                if boosted.is_some() {
+                    encoder.set_bitrate(bitrate)?;
+                }
                 Ok(EncodedFrame {
                     generation,
                     pts,
                     #[cfg(feature = "recording")]
                     timestamp: frame.timestamp,
-                    packets: encoder.encode(&raw, force)?,
+                    packets: packets?,
                 })
             })();
             (started.elapsed(), encoded)
@@ -81,6 +99,7 @@ impl CaptureEncoder {
         if self.pending.is_none()
             && let Some((bitrate, fps)) = self.next_rate.take()
         {
+            self.rate = (bitrate, fps);
             let reply = self
                 .codec
                 .submit("update video encoder rate", move |encoder| {

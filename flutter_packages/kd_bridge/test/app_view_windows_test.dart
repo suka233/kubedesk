@@ -97,6 +97,31 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('the JSON the native session speaks', () {
+    test('visibility uses its own command with the current window and stream ids', () async {
+      final requests = <Map<String, Object?>>[];
+      final windows = NativeAppViewWindows((request) async {
+        requests.add(request);
+        return null;
+      });
+      await windows.reportVisibility(41, 6, false);
+      await windows.reportVisibility(41, 6, true);
+      expect(requests, [
+        {
+          'kind': 'report_app_view_window_visibility',
+          'window_id': 41,
+          'stream_id': 6,
+          'visible': false,
+        },
+        {
+          'kind': 'report_app_view_window_visibility',
+          'window_id': 41,
+          'stream_id': 6,
+          'visible': true,
+        },
+      ]);
+      await windows.dispose();
+    });
+
     test('takes the list of windows, the menu of a window with it', () async {
       final windows = NativeAppViewWindows((_) async => null);
       final seen = <AppViewWindows?>[];

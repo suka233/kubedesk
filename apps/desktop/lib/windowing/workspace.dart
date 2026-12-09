@@ -901,7 +901,10 @@ class Workspace extends ChangeNotifier {
       case WindowFullscreenChanged(:final viewId, :final value):
         windowByView(viewId)?.fullscreen.value = value;
       case WindowFocusChanged() || WindowCloseRequested() || WindowClosed():
-      case WindowGeometryChanged() || WindowDragEnded() || WindowStateChanged():
+      case WindowGeometryChanged() ||
+          WindowDragEnded() ||
+          WindowStateChanged() ||
+          WindowVisibilityChanged():
         break;
       case QuitRequested():
         unawaited(requestCloseWindow(mainWindow.viewId));

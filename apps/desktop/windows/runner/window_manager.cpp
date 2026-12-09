@@ -12,6 +12,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <type_traits>
 #include <utility>
 
 #include "accessibility_gate.h"
@@ -28,9 +29,73 @@ constexpr UINT kKeepWindowOrder =
 constexpr LONG_PTR kWindowShowState = WS_MINIMIZE | WS_MAXIMIZE;
 constexpr UINT_PTR kRemoteGeometryTimer = 0x52;
 constexpr UINT kGeometryIntervalMs = 16;
+constexpr UINT_PTR kRemoteVisibilityTimer = 0x53;
+constexpr UINT kVisibilityIntervalMs = 100;
 
 bool IsRemoteApp(WindowKind kind) {
   return kind == WindowKind::kRemoteApp || kind == WindowKind::kRemoteAppPopup;
+}
+
+bool HasWindowSurface(HWND hwnd) {
+  DWORD cloaked = 0;
+  return IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
+         (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked,
+                                       sizeof(cloaked))) ||
+          cloaked == 0);
+}
+
+bool WindowHasVisiblePixels(HWND hwnd) {
+  if (!HasWindowSurface(hwnd)) return false;
+  RECT bounds = {};
+  if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                   &bounds, sizeof(bounds)))) {
+    return true;
+  }
+  if (!MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL)) return false;
+
+  using Region = std::unique_ptr<std::remove_pointer_t<HRGN>,
+                                 decltype(&DeleteObject)>;
+  Region remaining(CreateRectRgnIndirect(&bounds), DeleteObject);
+  Region occlusion(CreateRectRgn(0, 0, 0, 0), DeleteObject);
+  if (!remaining || !occlusion) return true;
+
+  // Walk windows in front of the target. Several opaque surfaces can cover it
+  // together. Layered surfaces do not certify coverage of any pixel here.
+  HWND above = GetWindow(hwnd, GW_HWNDPREV);
+  for (int scanned = 0; above && scanned < 256;
+       ++scanned, above = GetWindow(above, GW_HWNDPREV)) {
+    constexpr LONG_PTR kUncertainOpacity =
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
+    if (!HasWindowSurface(above) || GetAncestor(above, GA_ROOTOWNER) == hwnd ||
+        (GetWindowLongPtr(above, GWL_EXSTYLE) & kUncertainOpacity)) {
+      continue;
+    }
+    RECT cover = {};
+    RECT overlap = {};
+    if (FAILED(DwmGetWindowAttribute(above, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                     &cover, sizeof(cover))) ||
+        !IntersectRect(&overlap, &bounds, &cover)) {
+      continue;
+    }
+    if (GetWindowRgn(above, occlusion.get()) == ERROR) {
+      if (!SetRectRgn(occlusion.get(), cover.left, cover.top, cover.right,
+                      cover.bottom)) {
+        continue;
+      }
+    } else {
+      RECT window_rect = {};
+      if (!GetWindowRect(above, &window_rect) ||
+          OffsetRgn(occlusion.get(), window_rect.left, window_rect.top) ==
+              ERROR) {
+        continue;
+      }
+    }
+    const auto left = CombineRgn(remaining.get(), remaining.get(),
+                                 occlusion.get(), RGN_DIFF);
+    if (left == NULLREGION) return false;
+    if (left == ERROR) return true;
+  }
+  return true;
 }
 
 const char* KindName(WindowKind kind) {
@@ -645,6 +710,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
            {{Value("viewId"), Value(entry->view_id)},
             {Value("focused"), Value(focused)},
             {Value("remoteApp"), Value(remote)}});
+      SendRemoteVisibility(*entry);
       return false;  // the base class moves keyboard focus to the view
     }
     case WM_WINDOWPOSCHANGED:
@@ -659,6 +725,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       if (remote) {
         SendRemoteState(*entry);
         ApplyRemoteCorners(*entry);
+        SendRemoteVisibility(*entry);
       }
       [[fallthrough]];
     case WM_MOVE:
@@ -669,6 +736,11 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       if (remote) SendRemoteGeometry(*entry);
       return false;
     case WM_TIMER:
+      if (entry->kind == WindowKind::kRemoteApp && wparam == kRemoteVisibilityTimer) {
+        SendRemoteVisibility(*entry);
+        *result = 0;
+        return true;
+      }
       if (remote && wparam == kRemoteGeometryTimer) {
         KillTimer(hwnd, kRemoteGeometryTimer);
         ApplyRemoteCorners(*entry);  // The DPI may change without a resize.
@@ -697,6 +769,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       return true;
     }
     case WM_DESTROY:
+      if (entry->kind == WindowKind::kRemoteApp) KillTimer(hwnd, kRemoteVisibilityTimer);
       if (app_files_) app_files_->Remove(entry->view_id);
       SetImeSuppression(*entry, std::nullopt);
       if (entry->kind == WindowKind::kRemoteApp || entry->shell_grouped) ClearRemoteWindowGroup(hwnd);
@@ -722,6 +795,26 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       return false;
   }
   return false;
+}
+
+void WindowManager::SendRemoteVisibility(Entry& entry) {
+  if (entry.kind != WindowKind::kRemoteApp) return;
+  bool visible = WindowHasVisiblePixels(entry.hwnd);
+  if (!visible && HasWindowSurface(entry.hwnd)) {
+    for (const auto& item : entries_) {
+      const auto& popup = item.second;
+      if (popup.kind == WindowKind::kRemoteAppPopup &&
+          GetWindow(popup.hwnd, GW_OWNER) == entry.hwnd &&
+          WindowHasVisiblePixels(popup.hwnd)) {
+        visible = true;
+        break;
+      }
+    }
+  }
+  if (entry.remote.visible == visible) return;
+  entry.remote.visible = visible;
+  Send("windowVisibilityChanged",
+       {{Value("viewId"), Value(entry.view_id)}, {Value("visible"), Value(visible)}});
 }
 
 void WindowManager::QueueRemoteGeometry(Entry& entry) {
@@ -1207,6 +1300,10 @@ void WindowManager::CreateRemoteWindow(const Map& args, WindowKind kind,
   if (activate) SetForegroundWindow(hwnd);
   result.Success(Value(Map{{Value("viewId"), Value(id)}}));
   SendRemoteGeometry(created);
+  if (!popup) {
+    SendRemoteVisibility(created);
+    SetTimer(hwnd, kRemoteVisibilityTimer, kVisibilityIntervalMs, nullptr);
+  }
 }
 
 void WindowManager::UpdateRemoteWindow(const Map& args, Entry& entry,

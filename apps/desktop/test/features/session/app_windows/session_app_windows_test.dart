@@ -103,6 +103,26 @@ void main() {
       expect(rig.host.calls, ['create:40:quiet']);
     });
 
+    seamlessTest('visibility follows the native view and its current video stream', (tester) async {
+      final rig = SeamlessRig.create();
+      await rig.open(tester);
+      await rig.list(tester, [window(1, stream: null)]);
+      final view = rig.view(1);
+      rig.host.emit(WindowVisibilityChanged(view, false));
+      await settle(tester);
+      expect(rig.session.windowVisibility, isEmpty);
+
+      await rig.list(tester, [window(1, stream: 71)]);
+      rig.host.emit(WindowVisibilityChanged(view, false));
+      await settle(tester);
+      expect(rig.session.windowVisibility, [(1, 71, false)]);
+
+      await rig.list(tester, [window(1, stream: 92)]);
+      rig.host.emit(WindowVisibilityChanged(view, true));
+      await settle(tester);
+      expect(rig.session.windowVisibility, [(1, 71, false), (1, 92, false), (1, 92, true)]);
+    });
+
     seamlessTest('what each native window shows is known to the shell, for as long as it is up', (
       tester,
     ) async {

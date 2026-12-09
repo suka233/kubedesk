@@ -25,7 +25,8 @@ use kd_session::{
         AppViewNotificationSample, AppViewReservation, AppViewStatus as Status, AppViewTarget,
         CollaborationHost, HostCollaborationHandle, HostControl, HostHandle, MatchWindowSize,
         SessionEvent, ViewerHandle, advertise_app_view, advertise_app_view_notifications,
-        advertise_app_view_windows, advertise_multi_display, host_hello, viewer_hello,
+        advertise_app_view_window_visibility, advertise_app_view_windows, advertise_multi_display,
+        host_hello, viewer_hello,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
@@ -643,6 +644,7 @@ impl Lab {
         advertise_app_view_notifications(&mut host);
         if seamless.0 {
             advertise_app_view_windows(&mut host);
+            advertise_app_view_window_visibility(&mut host);
         }
         let grants = if input {
             vec![Permission::View, Permission::Input]
@@ -2313,6 +2315,58 @@ async fn pushes_window_changes_and_updates_the_parent_filter_without_a_new_strea
         assert!(lab.state.lock().unwrap().steps.contains(&Step::Closed(43)));
         peer.viewer.end_app_view().await.unwrap();
         assert!(windows.wait_for(Option::is_none).await.is_ok());
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn visibility_restores_a_still_window_from_cached_capture() {
+    app_lab(async {
+        let lab = Lab::new();
+        lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 25.0, 200.0, 120.0)];
+        let peer = seamless_peer(&lab).await;
+        assert!(open_seamless(&peer).await.seamless);
+        let mut windows = peer.viewer.app_view_windows_changes();
+        let stream = windows
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .windows[0]
+            .stream_id
+            .unwrap();
+        let mut frames = peer.viewer.frames_for_display(stream);
+        let mut previous_pts = frames.recv().await.unwrap().pixels.pts;
+        // A startup keyframe request can race the first decoded frame.
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(350), frames.recv()).await
+        {
+            previous_pts = frame.pixels.pts;
+        }
+        peer.viewer
+            .report_app_view_window_visibility(41, stream, false)
+            .await
+            .unwrap();
+        peer.viewer
+            .report_app_view_window_visibility(42, stream, true)
+            .await
+            .unwrap();
+        // The list response establishes that both updates arrived over Control.
+        peer.viewer.list_app_view_apps().await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(350), frames.recv())
+                .await
+                .is_err()
+        );
+        peer.viewer
+            .report_app_view_window_visibility(41, stream, true)
+            .await
+            .unwrap();
+        let restored = frames.recv().await.unwrap();
+        assert!(restored.pixels.pts > previous_pts);
+        assert_eq!((restored.pixels.width, restored.pixels.height), (200, 120));
         peer.close().await;
     })
     .await;

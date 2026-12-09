@@ -90,6 +90,11 @@ class RemoteAppWindowStateChanged extends RemoteAppWindowEvent {
   final RemoteAppWindowState state;
 }
 
+class RemoteAppWindowVisibilityChanged extends RemoteAppWindowEvent {
+  const RemoteAppWindowVisibilityChanged(super.viewId, this.visible);
+  final bool visible;
+}
+
 /// The top-level window gained or lost keyboard focus.
 class RemoteAppWindowActivated extends RemoteAppWindowEvent {
   const RemoteAppWindowActivated(super.viewId, this.active);
@@ -174,6 +179,8 @@ class _HostedRemoteAppWindows implements RemoteAppWindows {
         yield RemoteAppWindowDragEnded(viewId);
       case WindowStateChanged(:final viewId, :final state):
         yield RemoteAppWindowStateChanged(viewId, state);
+      case WindowVisibilityChanged(:final viewId, :final visible):
+        yield RemoteAppWindowVisibilityChanged(viewId, visible);
       case WindowFocusChanged(:final viewId, :final focused, remoteApp: true):
         yield RemoteAppWindowActivated(viewId, focused);
       case WindowCloseRequested(:final viewId, remoteApp: true):

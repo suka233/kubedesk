@@ -87,6 +87,8 @@ pub struct EncoderConfig {
     pub keyframe_interval: u32,
     /// libvpx minimum quantizer, from 0 (best quality) through 63.
     pub min_quantizer: u8,
+    /// Favors legible text and bounds quantization on supported encoders.
+    pub text_content: bool,
     /// libvpx realtime speed, from 7 through 9; higher is faster.
     pub cpu_used: u8,
     /// libvpx encoder workers, from 1 through 64. Platform codecs manage their own.
@@ -102,6 +104,7 @@ impl Default for EncoderConfig {
             bitrate_kbps: 2000,
             keyframe_interval: 300,
             min_quantizer: 4,
+            text_content: false,
             cpu_used: 8,
             threads: default_threads(),
         }

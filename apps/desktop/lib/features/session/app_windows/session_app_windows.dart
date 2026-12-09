@@ -68,6 +68,7 @@ class AppLocalWindow extends ChangeNotifier {
   Timer? _resizeTimer;
   bool _closing = false;
   bool _nativeDragging = false;
+  bool? _visible;
 
   AppViewWindow get info => _info;
 
@@ -361,9 +362,12 @@ class SessionAppWindows extends ChangeNotifier {
     final hostSize = appWindowSizePx(top);
     final hostChanged = window.hostSize == null || !sameWindowSize(window.hostSize!, hostSize);
     window.hostSize = hostSize;
-    if (before.streamId != top.streamId && window.focused) {
-      // Its picture came from another stream: the keyboard is to follow it.
-      appView.reportFocus(window, focused: true, displayId: top.streamId);
+    if (before.streamId != top.streamId) {
+      _reportVisibility(window);
+      if (window.focused) {
+        // Its picture came from another stream: the keyboard is to follow it.
+        appView.reportFocus(window, focused: true, displayId: top.streamId);
+      }
     }
     if (viewId == null) return;
     // The size the other computer made of the window is the window's, unless the user
@@ -520,6 +524,11 @@ class SessionAppWindows extends ChangeNotifier {
         _finishNativeDrag(window);
       case RemoteAppWindowStateChanged(:final state):
         _onState(window, state);
+      case RemoteAppWindowVisibilityChanged(:final visible):
+        if (window._visible != visible) {
+          window._visible = visible;
+          _reportVisibility(window);
+        }
       case RemoteAppWindowActivated(:final active):
         _setFocused(window, active);
       case RemoteAppWindowCloseRequested():
@@ -529,6 +538,14 @@ class SessionAppWindows extends ChangeNotifier {
           unawaited(_closeWindow(host, window, nativeClosed: true));
           notifyListeners();
         }
+    }
+  }
+
+  void _reportVisibility(AppLocalWindow window) {
+    final streamId = window.info.streamId;
+    final visible = window._visible;
+    if (streamId != null && visible != null && !window._closing) {
+      unawaited(_safe(access.reportAppViewWindowVisibility(window.id, streamId, visible)));
     }
   }
 
