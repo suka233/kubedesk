@@ -16,6 +16,7 @@ pub(super) struct WindowClassification {
     small_auxiliary: HashSet<u64>,
     ignored: HashSet<u64>,
     confirmed_roots: HashMap<u64, ConfirmedRoot>,
+    pub(super) placement_failed: bool,
 }
 
 #[derive(Default)]
@@ -26,6 +27,62 @@ struct ConfirmedRoot {
     focused: bool,
     title_bar: Option<LogicalRect>,
     window_buttons: Option<LogicalRect>,
+}
+
+impl WindowClassification {
+    pub(super) fn publish(
+        &mut self,
+        updates: &watch::Sender<Vec<WindowInfo>>,
+        quartz: &[DesktopWindow],
+        pid: u32,
+        observe: impl FnOnce(&mut Self) -> Outcome<Vec<WindowInfo>>,
+    ) -> Outcome<()> {
+        let live: HashSet<_> = quartz
+            .iter()
+            .filter(|window| window.owner.pid == pid)
+            .map(|window| window.id)
+            .collect();
+        self.confirmed_roots.retain(|id, _| {
+            let present = live.contains(id);
+            if !present {
+                tracing::debug!(window_id = id, pid, "confirmed app view window left Quartz");
+            }
+            present
+        });
+        let observed = if self.placement_failed {
+            Ok(None)
+        } else {
+            observe(self).map(Some)
+        };
+        if let Ok(Some(mut next)) = observed {
+            updates.send_if_modified(|current| {
+                // A confirmed root stays addressable while its owner and window still exist.
+                for root in current.iter().filter(|w| w.parent_window_id.is_none()) {
+                    if live.contains(&root.window_id)
+                        && !next.iter().any(|window| window.window_id == root.window_id)
+                    {
+                        next.push(root.clone());
+                    }
+                }
+                if *current == next {
+                    return false;
+                }
+                *current = next;
+                true
+            });
+            return Ok(());
+        }
+        // Keep the last confirmed geometry through placement or enumeration failures.
+        updates.send_if_modified(|current| {
+            let before = current.len();
+            current.retain(|window| {
+                live.contains(&window.window_id)
+                    && window.parent_window_id.is_none_or(|id| live.contains(&id))
+            });
+            current.len() != before
+        });
+        observed.map(|_| ())
+    }
 }
 
 pub(super) fn supported() -> bool {
@@ -162,8 +219,9 @@ pub(super) fn inventory(
     };
     let surfaces = quartz
         .iter()
+        .filter(|window| visible(window))
         .enumerate()
-        .filter(|(_, window)| window.owner.pid == pid && visible(window));
+        .filter(|(_, window)| window.owner.pid == pid);
     let metadata = |(z, window): (usize, &DesktopWindow),
                     kind: Kind,
                     parent,
@@ -253,15 +311,11 @@ pub(super) fn inventory(
         info.window_buttons = root.window_buttons.map(window_rect);
         roots.push((window, info, window_stage));
     }
-    classification
-        .confirmed_roots
-        .retain(|&id, _| roots.iter().any(|(window, _, _)| window.id == id));
     let mut popups = Vec::new();
     let mut auxiliary = Vec::new();
     for (z, window) in surfaces {
-        if window.layer == 0
-            && (classification.confirmed_roots.contains_key(&window.id)
-                || ax.iter().any(|item| item.window.id.0 == window.id))
+        if classification.confirmed_roots.contains_key(&window.id)
+            || (window.layer == 0 && ax.iter().any(|item| item.window.id.0 == window.id))
         {
             continue;
         }
@@ -318,16 +372,19 @@ fn window_rect(rect: LogicalRect) -> wire::AppViewWindowRect {
 }
 
 #[cfg(test)]
+mod stream_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use kd_capture::Point;
 
-    const OWNER: Process = Process {
+    pub(super) const OWNER: Process = Process {
         pid: 50,
         started: 4,
     };
 
-    fn surface(id: u64, pid: u32, layer: i32, x: f64) -> DesktopWindow {
+    pub(super) fn surface(id: u64, pid: u32, layer: i32, x: f64) -> DesktopWindow {
         DesktopWindow {
             id,
             title: format!("Window {id}"),
@@ -342,7 +399,7 @@ mod tests {
         }
     }
 
-    fn ax_window(id: u64, dialog: bool, focused: bool, sheets: Vec<u64>) -> AppWindow {
+    pub(super) fn ax_window(id: u64, dialog: bool, focused: bool, sheets: Vec<u64>) -> AppWindow {
         AppWindow {
             window: Window {
                 id: WindowId(id),
@@ -358,7 +415,7 @@ mod tests {
         }
     }
 
-    fn stage() -> DisplayInfo {
+    pub(super) fn stage() -> DisplayInfo {
         DisplayInfo {
             id: "stage".into(),
             name: "Remote App".into(),
@@ -457,16 +514,22 @@ mod tests {
             surface(4, OWNER.pid, 8, 1300.0),
         ];
         let mut classification = WindowClassification::default();
+        let (updates, observed) = watch::channel(Vec::new());
         let mut scan = |quartz: &[DesktopWindow], stage: &DisplayInfo| {
-            inventory(
-                &ax,
-                quartz,
-                stage,
-                OWNER.pid,
-                true,
-                |_| true,
-                &mut classification,
-            )
+            classification
+                .publish(&updates, quartz, OWNER.pid, |classification| {
+                    Ok(inventory(
+                        &ax,
+                        quartz,
+                        stage,
+                        OWNER.pid,
+                        true,
+                        |_| true,
+                        classification,
+                    ))
+                })
+                .unwrap();
+            observed.borrow().clone()
         };
         let before = scan(&quartz, &stage);
         assert_eq!(before.len(), 2);
@@ -486,6 +549,56 @@ mod tests {
         assert_eq!(scan(&quartz, &stage), before);
         assert!(scan(&quartz[1..], &stage).is_empty());
         assert!(scan(&quartz, &stage).is_empty());
+    }
+
+    #[test]
+    fn closing_one_app_preserves_the_other_window_through_failed_placement() {
+        let mut stage = stage();
+        let ax = [
+            ax_window(3, false, true, Vec::new()),
+            ax_window(4, false, false, Vec::new()),
+        ];
+        let mut quartz = [
+            surface(3, OWNER.pid, 0, 810.0),
+            surface(4, OWNER.pid, 0, 960.0),
+        ];
+        let mut classification = WindowClassification::default();
+        let (updates, observed) = watch::channel(Vec::new());
+        let mut scan =
+            |quartz: &[DesktopWindow], stage: &DisplayInfo, placement: Option<Outcome<()>>| {
+                if let Some(result) = placement {
+                    classification.placement_failed = result.is_err();
+                }
+                classification
+                    .publish(&updates, quartz, OWNER.pid, |classification| {
+                        Ok(inventory(
+                            &ax,
+                            quartz,
+                            stage,
+                            OWNER.pid,
+                            true,
+                            |_| true,
+                            classification,
+                        ))
+                    })
+                    .unwrap();
+                observed.borrow().clone()
+            };
+        let before = scan(&quartz, &stage, Some(Ok(())));
+        assert_eq!(before.len(), 2);
+
+        stage.position_points.x = 160.0;
+        quartz[0].origin.x = 790.0;
+        assert_eq!(scan(&quartz, &stage, Some(Err(Code::MoveFailed))), before);
+
+        quartz[0].origin.x = 180.0;
+        // Quartz-only polls keep the confirmed frame until the placement retry succeeds.
+        // A second window that actually closed is still removed.
+        assert_eq!(scan(&quartz[..1], &stage, None), before[..1]);
+        let recovered = scan(&quartz[..1], &stage, Some(Ok(())));
+        assert_eq!(recovered[0].window_id, 3);
+        assert_eq!(recovered[0].x_points, 20.0);
+        assert!(scan(&[], &stage, Some(Ok(()))).is_empty());
     }
 
     #[test]
@@ -534,34 +647,41 @@ mod tests {
     }
 
     #[test]
-    fn quartz_must_keep_showing_a_confirmed_root_in_the_stage() {
+    fn confirmed_root_stays_published_while_quartz_reports_the_same_owner() {
         let stage = stage();
         let ax = [ax_window(1, false, false, Vec::new())];
         let root = [surface(1, OWNER.pid, 0, 810.0)];
         let mut hidden = surface(1, OWNER.pid, 0, 810.0);
         hidden.visible = false;
+        let mut classification = WindowClassification::default();
+        let (updates, observed) = watch::channel(Vec::new());
+        let mut scan = |ax: &[AppWindow], quartz: &[DesktopWindow]| {
+            classification
+                .publish(&updates, quartz, OWNER.pid, |classification| {
+                    Ok(inventory(
+                        ax,
+                        quartz,
+                        &stage,
+                        OWNER.pid,
+                        true,
+                        |_| true,
+                        classification,
+                    ))
+                })
+                .unwrap();
+            observed.borrow().clone()
+        };
+        let before = scan(&ax, &root);
+        assert_eq!(before.len(), 1);
         for quartz in [
-            &[][..],
             &[hidden],
             &[surface(1, OWNER.pid, 8, 810.0)],
             &[surface(1, OWNER.pid, 0, 1400.0)],
         ] {
-            let mut classification = WindowClassification::default();
-            let mut scan = |ax: &[AppWindow], quartz: &[DesktopWindow]| {
-                inventory(
-                    ax,
-                    quartz,
-                    &stage,
-                    OWNER.pid,
-                    true,
-                    |_| true,
-                    &mut classification,
-                )
-            };
-            assert_eq!(scan(&ax, &root).len(), 1);
-            assert!(scan(&[], quartz).is_empty());
-            assert!(scan(&[], &root).is_empty());
+            assert_eq!(scan(&[], quartz), before);
         }
+        assert!(scan(&[], &[surface(1, OWNER.pid + 1, 0, 810.0)]).is_empty());
+        assert!(scan(&[], &root).is_empty());
     }
 
     #[test]
