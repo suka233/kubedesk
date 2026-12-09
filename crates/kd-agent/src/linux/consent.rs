@@ -50,16 +50,32 @@ impl Fallback for Consent {
         let Ok(desktop) = &seat.desktop else {
             return false;
         };
-        let permissions = request
-            .requested_permissions
-            .iter()
-            .map(|permission| match permission {
-                kd_core::Permission::View => "View screen",
-                kd_core::Permission::Input => "Control keyboard and mouse",
-                _ => "Additional permission",
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        // The dialog translates these keys for the desktop's language.
+        let mut permissions: Vec<&str> = Vec::new();
+        for permission in &request.requested_permissions {
+            use kd_core::Permission::*;
+            let key = match permission {
+                View => "view",
+                Input => "input",
+                ClipboardRead | ClipboardWrite => "clipboard",
+                FileRead | FileWrite => "file",
+                Terminal => "terminal",
+                Tunnel => "tunnel",
+                Chat => "chat",
+                Audio => "audio",
+                Agent => "agent",
+                Restart => "restart",
+                Privacy => "privacy",
+                Voice => "voice",
+                Camera => "camera",
+                Annotation => "annotation",
+                Unspecified => continue,
+            };
+            if !permissions.contains(&key) {
+                permissions.push(key);
+            }
+        }
+        let permissions = permissions.join(",");
         let mut command = Command::from(desktop.command(&self.executable, None));
         let child = command
             .arg(if request.first_contact {

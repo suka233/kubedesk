@@ -73,6 +73,8 @@ enum Display {
 pub(super) struct Desktop {
     account: Account,
     display: Display,
+    /// The session's `LANG`, so dialogs shown on the desktop use its language.
+    language: Option<OsString>,
 }
 
 fn x11_number(display: &str) -> Option<&str> {
@@ -269,6 +271,29 @@ fn find_display(
     Ok((Display::X11 { name, authority }, root_helper))
 }
 
+/// The `LANG` of the login's own processes, or the system default.
+fn session_language(login: &Login, proc: &Path) -> Option<OsString> {
+    let from_session = fs::read_dir(proc).ok().and_then(|entries| {
+        entries.flatten().find_map(|entry| {
+            let process = entry.path();
+            if process_uid(&process)? != login.uid {
+                return None;
+            }
+            let environment = fs::read(process.join("environ")).ok()?;
+            environment_value(&environment, b"LANG").map(OsStr::to_owned)
+        })
+    });
+    from_session.or_else(|| {
+        fs::read_to_string("/etc/default/locale")
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                let value = line.strip_prefix("LANG=")?.trim_matches('"');
+                (!value.is_empty()).then(|| OsString::from(value))
+            })
+    })
+}
+
 impl Desktop {
     pub fn resolve(login: &Login, account: Account, proc: &Path) -> Result<Self, &'static str> {
         let (display, root_helper) = find_display(login, &account, proc)?;
@@ -278,7 +303,12 @@ impl Desktop {
         } else {
             account
         };
-        Ok(Self { account, display })
+        let language = session_language(login, proc);
+        Ok(Self {
+            account,
+            display,
+            language,
+        })
     }
 
     #[cfg(feature = "linux-service-test")]
@@ -294,6 +324,7 @@ impl Desktop {
                 name: name.into(),
                 authority,
             },
+            language: None,
         })
     }
 
@@ -317,6 +348,9 @@ impl Desktop {
                 format!("unix:path={runtime}/bus"),
             )
             .current_dir("/");
+        if let Some(language) = &self.language {
+            command.env("LANG", language);
+        }
         match &self.display {
             Display::X11 { name, authority } => {
                 command.env("XDG_SESSION_TYPE", "x11").env("DISPLAY", name);
