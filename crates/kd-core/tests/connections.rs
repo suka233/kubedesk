@@ -547,28 +547,37 @@ fn node(directory: &tempfile::TempDir, name: &str, address: Option<&str>) -> Arc
     .unwrap()
 }
 
-#[derive(Default)]
-struct HostWarning {
+struct HostLog {
+    level: Level,
+    message: String,
     session_id: String,
+    reason: String,
     error: String,
 }
 
-struct HostWarnings(Arc<Mutex<Vec<HostWarning>>>);
+struct HostLogs(Arc<Mutex<Vec<HostLog>>>);
 
-impl Subscriber for HostWarnings {
+impl Subscriber for HostLogs {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        *metadata.level() == Level::WARN && metadata.target() == "kd_core::host"
+        *metadata.level() <= Level::INFO && metadata.target() == "kd_core::host"
     }
 
     fn event(&self, event: &Event<'_>) {
-        assert_eq!(*event.metadata().level(), Level::WARN);
-        let mut warning = HostWarning::default();
+        let mut log = HostLog {
+            level: *event.metadata().level(),
+            message: String::new(),
+            session_id: String::new(),
+            reason: String::new(),
+            error: String::new(),
+        };
         event.record(&mut |field: &Field, value: &dyn Debug| match field.name() {
-            "session_id" => warning.session_id = format!("{value:?}"),
-            "error" => warning.error = format!("{value:?}"),
+            "message" => log.message = format!("{value:?}"),
+            "session_id" => log.session_id = format!("{value:?}"),
+            "reason" => log.reason = format!("{value:?}"),
+            "error" => log.error = format!("{value:?}"),
             _ => {}
         });
-        self.0.lock().unwrap().push(warning);
+        self.0.lock().unwrap().push(log);
     }
 
     fn new_span(&self, _: &Attributes<'_>) -> Id {
@@ -585,8 +594,8 @@ async fn assert_host_startup_warning(
     expected_error: &str,
     expect_approval: bool,
 ) {
-    let warnings = Arc::new(Mutex::new(Vec::new()));
-    let _subscriber = tracing::subscriber::set_default(HostWarnings(warnings.clone()));
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let _subscriber = tracing::subscriber::set_default(HostLogs(logs.clone()));
     tokio::time::timeout(
         Duration::from_secs(10),
         LocalSet::new().run_until(async {
@@ -635,10 +644,10 @@ async fn assert_host_startup_warning(
     )
     .await
     .unwrap();
-    let warnings = warnings.lock().unwrap();
-    let matches: Vec<_> = warnings
+    let logs = logs.lock().unwrap();
+    let matches: Vec<_> = logs
         .iter()
-        .filter(|warning| warning.error == expected_error)
+        .filter(|log| log.level == Level::WARN && log.error == expected_error)
         .collect();
     let [warning] = matches.as_slice() else {
         panic!(
@@ -647,6 +656,14 @@ async fn assert_host_startup_warning(
         );
     };
     assert!(warning.session_id.starts_with("local-"));
+    assert_eq!(
+        logs.iter()
+            .filter(|log| log.level == Level::INFO
+                && log.session_id == warning.session_id
+                && log.message == "host session ended")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -689,6 +706,117 @@ async fn host_logs_a_display_failure_after_approval() {
         true,
     )
     .await;
+}
+
+#[cfg(feature = "input")]
+#[tokio::test]
+async fn host_logs_each_session_end_once_with_its_reason() {
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let _subscriber = tracing::subscriber::set_default(HostLogs(logs.clone()));
+    let sessions = tokio::time::timeout(
+        Duration::from_secs(55),
+        LocalSet::new().run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let device = node(&directory, "host", None);
+            let viewer = node(&directory, "viewer", None);
+            let mut host = device
+                .host(HostConfig {
+                    password: Some("example-password".into()),
+                    approval: Approval::Auto,
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let mut sessions = Vec::new();
+            for expected in ["normal", "protocol_error", "network"] {
+                let mut session = viewer
+                    .connect_direct(
+                        device.local_addr().unwrap(),
+                        Some(device.public_key()),
+                        ConnectConfig {
+                            password: Some("example-password".into()),
+                            permissions: vec![Permission::Input],
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let id = loop {
+                    if let HostEvent::SessionStarted { session_id, .. } =
+                        host.next_event().await.unwrap()
+                    {
+                        break session_id;
+                    }
+                };
+                assert_eq!(id, session.session_id());
+                match expected {
+                    "normal" => session.close().await.unwrap(),
+                    "network" => drop(session),
+                    "protocol_error" => {
+                        session
+                            .send_input(kd_core::InputEvent::MouseButton {
+                                button: kd_proto::v1::MouseButtonKind::Unspecified,
+                                down: true,
+                            })
+                            .await
+                            .unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                let reason = tokio::time::timeout(Duration::from_secs(40), async {
+                    loop {
+                        if let HostEvent::SessionEnded {
+                            session_id,
+                            reason_code,
+                            ..
+                        } = host.next_event().await.unwrap()
+                        {
+                            assert_eq!(session_id, id);
+                            break reason_code;
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("no host event for {expected} on {id}"));
+                if expected == "protocol_error" {
+                    // The input error can outlive the Close exchange and surface as a disconnect.
+                    assert!(matches!(reason, "protocol_error" | "network"));
+                    let error = tokio::time::timeout(Duration::from_secs(5), async {
+                        loop {
+                            if let HostEvent::Error(error) = host.next_event().await.unwrap() {
+                                break error;
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert!(error.contains("invalid pointer button"), "{error}");
+                } else {
+                    assert_eq!(reason, expected);
+                }
+                sessions.push((id, reason));
+            }
+            host.stop().await.unwrap();
+            sessions
+        }),
+    )
+    .await
+    .unwrap();
+
+    let logs = logs.lock().unwrap();
+    for (id, expected) in sessions {
+        let reasons: Vec<_> = logs
+            .iter()
+            .filter(|log| {
+                log.level == Level::INFO
+                    && log.session_id == id
+                    && log.message == "host session ended"
+            })
+            .map(|log| log.reason.as_str())
+            .collect();
+        assert_eq!(reasons, [expected], "{id}");
+    }
 }
 
 async fn frames(session: &mut kd_core::RemoteSession) {

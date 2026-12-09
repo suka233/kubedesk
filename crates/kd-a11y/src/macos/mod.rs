@@ -157,9 +157,13 @@ impl Element {
         }
         // SAFETY: The create-rule reference is non-null and transferred once.
         let element = Self(unsafe { CFType::wrap_under_create_rule(raw) });
-        // SAFETY: element is an AXUIElement and remains live for the call.
-        ax_result(unsafe { AXUIElementSetMessagingTimeout(element.raw(), 2.0) })?;
+        element.set_messaging_timeout(2.0)?;
         Ok(element)
+    }
+
+    fn set_messaging_timeout(&self, seconds: f32) -> Result<()> {
+        // SAFETY: The accessibility element remains live for the call.
+        ax_result(unsafe { AXUIElementSetMessagingTimeout(self.raw(), seconds) })
     }
 
     fn raw(&self) -> CFTypeRef {

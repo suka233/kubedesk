@@ -78,14 +78,81 @@ fn elements(app: &Element) -> Result<Vec<Element>> {
     app.elements("AXWindows", app.count("AXWindows")?.min(256))
 }
 
+/// Activates an application and raises the requested window, or its main window.
+pub fn activate_application(owner: Process, window_id: Option<WindowId>) -> Result<()> {
+    const AX_TIMEOUT: f32 = 0.05;
+    reject_own_window(owner.pid)?;
+    let app = application(owner)?;
+    if app.isHidden() {
+        app.unhide();
+    }
+    let accessibility = (|| {
+        let app = Element::application(owner.pid)?;
+        app.set_messaging_timeout(AX_TIMEOUT)?;
+        let value = CFBoolean::true_value();
+        let frontmost = app.set("AXFrontmost", &value);
+        let window = match window_id {
+            Some(wanted) => elements(&app)?
+                .into_iter()
+                .find(|window| id(window) == Some(wanted.0))
+                .ok_or(Error::WindowNotFound)?,
+            None => app
+                .attribute("AXMainWindow")
+                .ok()
+                .flatten()
+                .or_else(|| app.attribute("AXFocusedWindow").ok().flatten())
+                .and_then(Element::from_value)
+                .or_else(|| app.elements("AXWindows", 1).ok()?.into_iter().next())
+                .ok_or(Error::WindowNotFound)?,
+        };
+        window.set_messaging_timeout(AX_TIMEOUT)?;
+        if window.boolean("AXMinimized") == Some(true) {
+            window.set("AXMinimized", &CFBoolean::false_value())?;
+        }
+        let main = window.set("AXMain", &value);
+        window.perform("AXRaise").and(main).and(frontmost)
+    })();
+    if let Err(error) = &accessibility {
+        tracing::debug!(pid = owner.pid, ?window_id, %error, "accessibility activation incomplete");
+    }
+
+    let wait_for_foreground = |timeout| {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .is_some_and(|current| current.processIdentifier() == app.processIdentifier())
+            {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(4)));
+        }
+    };
+    if !wait_for_foreground(Duration::from_millis(150)) {
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+        if !wait_for_foreground(Duration::from_millis(80)) {
+            return Err(accessibility
+                .err()
+                .unwrap_or_else(|| Error::Platform("application denied activation".into())));
+        }
+    }
+    if window_id.is_some() && matches!(accessibility, Err(Error::WindowNotFound)) {
+        return accessibility;
+    }
+    Ok(())
+}
+
 /// Enumerates an application's standard windows, optionally including top-level dialogs.
 pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
     if process(owner.pid)? != owner {
         return Err(Error::WindowNotFound);
     }
     let app = Element::application(owner.pid)?;
-    // SAFETY: The application element is live during the messaging call.
-    ax_result(unsafe { AXUIElementSetMessagingTimeout(app.raw(), 0.25) })?;
+    app.set_messaging_timeout(0.25)?;
     let main = app
         .attribute("AXFocusedWindow")
         .ok()

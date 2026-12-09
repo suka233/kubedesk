@@ -20,7 +20,9 @@ use std::{
 };
 
 mod app_windows;
-pub use app_windows::{AppWindow, AppWindowObserver, app_window_identity_supported, app_windows};
+pub use app_windows::{
+    AppWindow, AppWindowObserver, activate_application, app_window_identity_supported, app_windows,
+};
 
 const HIT_TEST_WAIT: Duration = Duration::from_millis(16);
 

@@ -213,18 +213,10 @@ impl AppViewBackend for Backend {
     }
 
     fn activate_target(&self, target: &AppViewTarget) -> bool {
-        kd_capture::with_platform_context(|| {
-            if !kd_capture::macos_activate_application(target.pid) {
-                return false;
-            }
-            if let Ok(process) = native::process(target.pid)
-                && let Ok(windows) = windows::top_level(process, false)
-                && let Some(&window) = windows.first()
-                && let Err(error) = native::activate(window, true)
-            {
-                tracing::debug!(%error, "could not raise the app view window");
-            }
-            true
+        app_process(target).is_some_and(|process| {
+            kd_capture::with_platform_context(|| {
+                native::activate_application(process, None).is_ok()
+            })
         })
     }
 
@@ -262,18 +254,24 @@ impl AppViewBackend for Backend {
 
     fn raise_app_window(&self, target: &AppViewTarget, id: u64) -> bool {
         app_window(target, id).is_some_and(|window| {
-            kd_capture::with_platform_context(|| native::activate(window, true).is_ok())
+            kd_capture::with_platform_context(|| {
+                native::activate_application(window.owner, Some(window.id)).is_ok()
+            })
         })
     }
+}
+
+fn app_process(target: &AppViewTarget) -> Option<Process> {
+    Some(Process {
+        pid: target.pid,
+        started: target.process_started?,
+    })
 }
 
 fn app_window(target: &AppViewTarget, id: u64) -> Option<Window> {
     Some(Window {
         id: WindowId(id),
-        owner: Process {
-            pid: target.pid,
-            started: target.process_started?,
-        },
+        owner: app_process(target)?,
     })
 }
 
@@ -778,7 +776,8 @@ impl DesktopApp {
                 Some((window.id, LogicalRect { x, y, ..frame }))
             }
             Action::Activate => {
-                native::activate(window, true).map_err(window_error)?;
+                native::activate_application(window.owner, Some(window.id))
+                    .map_err(window_error)?;
                 None
             }
             Action::Close => {
