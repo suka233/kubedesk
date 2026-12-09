@@ -26,13 +26,23 @@ pub use app_windows::{
     AppWindow, AppWindowObserver, activate_application, app_window_identity_supported, app_windows,
 };
 
-const HIT_TEST_WAIT: Duration = Duration::from_millis(16);
+const INPUT_LOOKUP_WAIT: Duration = Duration::from_millis(16);
+const FRAME_RESTORE_BUDGET: Duration = Duration::from_millis(160);
+const FRAME_RESTORE_INTERVAL: Duration = Duration::from_millis(30);
+const FRAME_RESTORE_ATTEMPTS: usize = 4;
 
-struct HitTest {
-    x: f32,
-    y: f32,
+enum InputElement {
+    AtPoint {
+        x: f32,
+        y: f32,
+        titlebar: Option<Window>,
+    },
+    Focused,
+}
+
+struct InputLookup {
+    element: InputElement,
     deadline: Instant,
-    titlebar: Option<Window>,
     result: mpsc::Sender<Option<Hit>>,
 }
 
@@ -47,20 +57,33 @@ pub fn application_at_position(x: f64, y: f64) -> Option<(u32, String)> {
     hit_at_position(x, y, None).map(|hit| (hit.pid, hit.name))
 }
 
+/// Looks up the owner of the system-wide AX keyboard focus within the input latency budget.
+pub fn keyboard_focus_application() -> Option<(u32, String)> {
+    lookup_input_element(InputElement::Focused).map(|hit| (hit.pid, hit.name))
+}
+
 /// Checks whether the hit belongs to the identified window's native title bar.
 pub fn native_titlebar(window: Window, x: f64, y: f64) -> bool {
     hit_at_position(x, y, Some(window)).is_some_and(|hit| hit.titlebar)
 }
 
 fn hit_at_position(x: f64, y: f64, titlebar: Option<Window>) -> Option<Hit> {
-    static WORKER: OnceLock<Option<mpsc::SyncSender<HitTest>>> = OnceLock::new();
-    let deadline = Instant::now() + HIT_TEST_WAIT;
+    lookup_input_element(InputElement::AtPoint {
+        x: x as f32,
+        y: y as f32,
+        titlebar,
+    })
+}
+
+fn lookup_input_element(element: InputElement) -> Option<Hit> {
+    static WORKER: OnceLock<Option<mpsc::SyncSender<InputLookup>>> = OnceLock::new();
+    let deadline = Instant::now() + INPUT_LOOKUP_WAIT;
     let worker = WORKER.get_or_init(|| {
         // A busy AX connection can outlast the input deadline. Bound its queue and
         // leave the process-wide AX messaging timeout used by other operations alone.
-        let (sender, requests) = mpsc::sync_channel::<HitTest>(1);
+        let (sender, requests) = mpsc::sync_channel::<InputLookup>(1);
         thread::Builder::new()
-            .name("accessibility-hit-test".into())
+            .name("accessibility-input-lookup".into())
             .spawn(move || {
                 let system = Element::system_wide();
                 for request in requests {
@@ -68,7 +91,20 @@ fn hit_at_position(x: f64, y: f64, titlebar: Option<Window>) -> Option<Hit> {
                         continue;
                     }
                     let owner = objc2::rc::autoreleasepool(|_| {
-                        let element = system.as_ref()?.at_position(request.x, request.y)?;
+                        let system = system.as_ref()?;
+                        let (element, titlebar) = match request.element {
+                            InputElement::AtPoint { x, y, titlebar } => {
+                                (system.at_position(x, y)?, titlebar)
+                            }
+                            InputElement::Focused => (
+                                system
+                                    .attribute("AXFocusedUIElement")
+                                    .ok()
+                                    .flatten()
+                                    .and_then(Element::from_value)?,
+                                None,
+                            ),
+                        };
                         let pid = element.pid()?;
                         let name =
                             NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
@@ -76,7 +112,7 @@ fn hit_at_position(x: f64, y: f64, titlebar: Option<Window>) -> Option<Hit> {
                                     app.localizedName().or_else(|| app.bundleIdentifier())
                                 })
                                 .map_or_else(|| format!("PID {pid}"), |name| name.to_string());
-                        let titlebar = request.titlebar.is_some_and(|window| {
+                        let titlebar = titlebar.is_some_and(|window| {
                             window.owner.pid == pid as u32
                                 && app_windows::is_titlebar(&element, window)
                         });
@@ -95,11 +131,9 @@ fn hit_at_position(x: f64, y: f64, titlebar: Option<Window>) -> Option<Hit> {
     let (result, response) = mpsc::channel();
     worker
         .as_ref()?
-        .try_send(HitTest {
-            x: x as f32,
-            y: y as f32,
+        .try_send(InputLookup {
+            element,
             deadline,
-            titlebar,
             result,
         })
         .ok()?;
@@ -354,7 +388,6 @@ pub fn exit_special(window: Window) -> Result<LogicalRect> {
 
 trait WindowFrame {
     fn can_resize(&self) -> Result<bool>;
-    fn position(&self) -> Option<CGPoint>;
     fn bounds(&self) -> Result<LogicalRect>;
     fn set_position(&self, position: CGPoint) -> Result<()>;
     fn set_size(&self, size: CGSize) -> Result<()>;
@@ -363,10 +396,6 @@ trait WindowFrame {
 impl WindowFrame for Element {
     fn can_resize(&self) -> Result<bool> {
         Ok(self.settable("AXSize")? == Some(true))
-    }
-
-    fn position(&self) -> Option<CGPoint> {
-        self.read_logical_position().ok()
     }
 
     fn bounds(&self) -> Result<LogicalRect> {
@@ -441,57 +470,107 @@ pub fn move_and_resize(window: Window, rect: LogicalRect) -> Result<(LogicalRect
     change_bounds(&element(window)?, rect, false)
 }
 
-fn bounds_match(
+fn restore_frame(
     frame: &impl WindowFrame,
     rect: LogicalRect,
-    resizable: bool,
-    tolerance: f64,
-) -> bool {
-    let close = |actual: f64, saved: f64| (actual - saved).abs() <= tolerance;
-    let position_matches = |x, y| close(x, rect.x) && close(y, rect.y);
-    if !resizable {
-        return frame
-            .position()
-            .is_some_and(|point| position_matches(point.x, point.y));
+    display: Option<LogicalRect>,
+) -> Result<()> {
+    let close = |actual: f64, saved: f64| (actual - saved).abs() <= 2.0;
+    let position_matches = |actual: LogicalRect| close(actual.x, rect.x) && close(actual.y, rect.y);
+    let size_matches =
+        |actual: LogicalRect| close(actual.width, rect.width) && close(actual.height, rect.height);
+    let mismatch = |step, actual| {
+        Error::Platform(format!(
+            "could not {step}: requested {rect:?}, observed {actual:?}"
+        ))
+    };
+    let position = CGPoint::new(rect.x, rect.y);
+    let mut actual = frame.bounds()?;
+    if !position_matches(actual) {
+        frame.set_position(position)?;
+        actual = frame.bounds()?;
+        if !position_matches(actual)
+            && display.is_some_and(|area| {
+                // An oversized window can land with a clamped origin before it can shrink.
+                let title_x = actual.x + actual.width.min(area.width) / 2.0;
+                let title_y = actual.y + actual.height.min(24.0) / 2.0;
+                !(area.x..area.x + area.width).contains(&title_x)
+                    || !(area.y..area.y + area.height).contains(&title_y)
+            })
+        {
+            return Err(mismatch(
+                "move the window to the destination display",
+                actual,
+            ));
+        }
     }
-    frame.bounds().is_ok_and(|actual| {
-        position_matches(actual.x, actual.y)
-            && close(actual.width, rect.width)
-            && close(actual.height, rect.height)
-    })
+    if !size_matches(actual) && frame.can_resize()? {
+        frame.set_size(CGSize::new(rect.width, rect.height))?;
+        actual = frame.bounds()?;
+        if !size_matches(actual) {
+            return Err(mismatch("restore the window size", actual));
+        }
+    }
+    if !position_matches(actual) {
+        frame.set_position(position)?;
+        actual = frame.bounds()?;
+    }
+    if !position_matches(actual) || !size_matches(actual) {
+        return Err(mismatch("restore the window frame", actual));
+    }
+    Ok(())
 }
 
-fn restore_bounds(frame: &impl WindowFrame, rect: LogicalRect) -> Result<()> {
-    let resizable = frame.can_resize()?;
-    if bounds_match(frame, rect, resizable, 0.0) {
-        return Ok(());
+fn restore_bounds(
+    frame: &impl WindowFrame,
+    rect: LogicalRect,
+    display: Option<LogicalRect>,
+) -> Result<()> {
+    let deadline = Instant::now() + FRAME_RESTORE_BUDGET;
+    let mut result = restore_frame(frame, rect, display);
+    for _ in 1..FRAME_RESTORE_ATTEMPTS {
+        let error = match &result {
+            Err(error @ (Error::CannotComplete | Error::Platform(_))) => error,
+            _ => break,
+        };
+        if deadline.saturating_duration_since(Instant::now()) <= FRAME_RESTORE_INTERVAL {
+            break;
+        }
+        tracing::debug!(%error, "retrying window frame restoration");
+        thread::sleep(FRAME_RESTORE_INTERVAL);
+        if Instant::now() >= deadline {
+            break;
+        }
+        result = restore_frame(frame, rect, display);
     }
-    set_bounds(frame, rect, resizable)?;
-    if bounds_match(frame, rect, resizable, 2.0) {
-        Ok(())
-    } else {
-        Err(Error::Platform(
-            "application did not restore the original frame".into(),
-        ))
-    }
+    result
 }
 
 /// Restores the saved frame and fullscreen state.
 pub fn restore(window: Window, saved: Placement) -> Result<()> {
+    restore_placement(window, saved, None)
+}
+
+/// Restores a frame after moving onto the given display in desktop points.
+pub fn restore_on_display(window: Window, saved: Placement, display: LogicalRect) -> Result<()> {
+    restore_placement(window, saved, Some(display))
+}
+
+fn restore_placement(window: Window, saved: Placement, display: Option<LogicalRect>) -> Result<()> {
     let element = element(window)?;
     if saved.mode == WindowMode::Fullscreen {
         if let Some(bounds) = saved.normal_bounds {
             if element.boolean("AXFullScreen") == Some(true) {
                 return Ok(());
             }
-            restore_bounds(&element, bounds)?;
+            restore_bounds(&element, bounds, display)?;
         }
         fullscreen(&element, true)
     } else {
         if element.boolean("AXFullScreen") == Some(true) {
             fullscreen(&element, false)?;
         }
-        restore_bounds(&element, saved.bounds)
+        restore_bounds(&element, saved.bounds, display)
     }
 }
 
@@ -650,7 +729,6 @@ mod tests {
     #[derive(Debug, PartialEq)]
     enum FrameCall {
         CheckSize,
-        ReadPosition,
         ReadBounds,
         SetPosition(f64, f64),
         SetSize(f64, f64),
@@ -661,6 +739,8 @@ mod tests {
         calls: RefCell<Vec<FrameCall>>,
         resizable: bool,
         y_offset: f64,
+        ignored_moves: Cell<u32>,
+        ignored_widths: Cell<u32>,
     }
 
     impl FakeFrame {
@@ -670,6 +750,8 @@ mod tests {
                 calls: RefCell::default(),
                 resizable,
                 y_offset: 0.0,
+                ignored_moves: Cell::new(0),
+                ignored_widths: Cell::new(0),
             }
         }
     }
@@ -678,12 +760,6 @@ mod tests {
         fn can_resize(&self) -> Result<bool> {
             self.calls.borrow_mut().push(FrameCall::CheckSize);
             Ok(self.resizable)
-        }
-
-        fn position(&self) -> Option<CGPoint> {
-            self.calls.borrow_mut().push(FrameCall::ReadPosition);
-            let actual = self.actual.get();
-            Some(CGPoint::new(actual.x, actual.y))
         }
 
         fn bounds(&self) -> Result<LogicalRect> {
@@ -695,6 +771,10 @@ mod tests {
             self.calls
                 .borrow_mut()
                 .push(FrameCall::SetPosition(position.x, position.y));
+            if self.ignored_moves.get() > 0 {
+                self.ignored_moves.set(self.ignored_moves.get() - 1);
+                return Ok(());
+            }
             self.actual.set(LogicalRect {
                 x: position.x,
                 y: position.y + self.y_offset,
@@ -709,9 +789,15 @@ mod tests {
                 .borrow_mut()
                 .push(FrameCall::SetSize(size.width, size.height));
             let actual = self.actual.get();
+            let width = if self.ignored_widths.get() > 0 {
+                self.ignored_widths.set(self.ignored_widths.get() - 1);
+                actual.width
+            } else {
+                size.width
+            };
             self.actual.set(LogicalRect {
                 y: actual.y + 4.0,
-                width: size.width,
+                width,
                 height: size.height.min(1060.0 - actual.y),
                 ..actual
             });
@@ -773,19 +859,73 @@ mod tests {
             true,
         );
 
-        restore_bounds(&frame, saved).unwrap();
+        restore_bounds(&frame, saved, None).unwrap();
 
         assert_eq!(frame.actual.get(), saved);
         assert_eq!(
             *frame.calls.borrow(),
             [
-                CheckSize,
                 ReadBounds,
                 SetPosition(0.0, 67.0),
+                ReadBounds,
+                CheckSize,
                 SetSize(1728.0, 988.0),
+                ReadBounds,
                 SetPosition(0.0, 67.0),
                 ReadBounds
             ]
+        );
+    }
+
+    #[test]
+    fn restore_waits_for_the_destination_display_and_retries_a_partial_resize() {
+        use FrameCall::*;
+
+        let saved = LogicalRect {
+            x: 0.0,
+            y: 33.0,
+            width: 680.0,
+            height: 512.0,
+        };
+        let display = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1728.0,
+            height: 1117.0,
+        };
+        let frame = FakeFrame::new(
+            LogicalRect {
+                x: 3648.0,
+                y: 30.0,
+                width: 800.0,
+                height: 570.0,
+            },
+            true,
+        );
+        frame.ignored_moves.set(1);
+        frame.ignored_widths.set(1);
+
+        restore_bounds(&frame, saved, Some(display)).unwrap();
+
+        assert_eq!(frame.actual.get(), saved);
+        let calls = frame.calls.borrow();
+        assert!(calls.starts_with(&[
+            ReadBounds,
+            SetPosition(0.0, 33.0),
+            ReadBounds,
+            ReadBounds,
+            SetPosition(0.0, 33.0),
+            ReadBounds,
+            CheckSize,
+            SetSize(680.0, 512.0),
+            ReadBounds,
+        ]));
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| **call == SetSize(680.0, 512.0))
+                .count(),
+            2
         );
     }
 
@@ -849,22 +989,22 @@ mod tests {
         );
         frame.calls.borrow_mut().clear();
 
-        let saved = LogicalRect {
-            height: 700.0,
-            ..original
-        };
-        restore_bounds(&frame, saved).unwrap();
+        restore_bounds(&frame, original, None).unwrap();
 
         assert_eq!(frame.actual.get(), original);
         assert_eq!(
             *frame.calls.borrow(),
-            [
-                CheckSize,
-                ReadPosition,
-                SetPosition(0.0, 213.0),
-                ReadPosition
-            ]
+            [ReadBounds, SetPosition(0.0, 213.0), ReadBounds]
         );
+
+        let different_size = LogicalRect {
+            height: 700.0,
+            ..original
+        };
+        assert!(matches!(
+            restore_bounds(&frame, different_size, None),
+            Err(Error::Platform(_))
+        ));
     }
 
     #[test]
@@ -876,10 +1016,11 @@ mod tests {
         for resizable in [true, false] {
             let mut frame = FakeFrame::new(FRAME, resizable);
             frame.y_offset = 2.0;
-            restore_bounds(&frame, saved).unwrap();
+            restore_bounds(&frame, saved, None).unwrap();
+            frame.actual.set(FRAME);
             frame.y_offset = 2.25;
             assert!(matches!(
-                restore_bounds(&frame, saved),
+                restore_bounds(&frame, saved, None),
                 Err(Error::Platform(_))
             ));
         }
@@ -890,9 +1031,18 @@ mod tests {
             ..saved
         };
         assert!(matches!(
-            restore_bounds(&frame, too_tall),
+            restore_bounds(&frame, too_tall, None),
             Err(Error::Platform(_))
         ));
+        assert!(
+            frame
+                .calls
+                .borrow()
+                .iter()
+                .filter(|call| matches!(call, FrameCall::SetSize(..)))
+                .count()
+                <= FRAME_RESTORE_ATTEMPTS
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use kd_sdk::{
     RemoteSession, SessionEvent, VideoFrame, WorkspaceApp,
 };
 
+mod layout;
 mod windows;
 
 #[derive(clap::Args, Default)]
@@ -63,9 +64,15 @@ pub(crate) struct DisplayOptions {
     /// Run an ordered window action specified as JSON. Repeat for multiple actions.
     #[arg(long, value_name = "JSON", requires = "app_view_seamless", value_parser = windows::parse)]
     app_view_window_step: Vec<windows::Step>,
+    /// Read control centers from a local JSON Lines layout event file.
+    #[arg(long, value_name = "FILE", requires = "app_view")]
+    app_view_layout_events: Option<PathBuf>,
     /// Click a physical pixel of the app view and send each following text segment.
     #[arg(long, value_names = ["X", "Y", "TEXT"], num_args = 3.., requires = "app_view")]
     app_view_input: Vec<String>,
+    /// Click a named control from the latest layout and send each following text segment.
+    #[arg(long, value_names = ["CONTROL", "TEXT"], num_args = 2.., requires = "app_view_layout_events", conflicts_with_all = ["app_view_input", "app_view_seamless"])]
+    app_view_target_input: Vec<String>,
     /// Keep the app display active this many seconds after the screenshot.
     #[arg(long, requires = "app_view")]
     app_view_hold: Option<u64>,
@@ -200,6 +207,7 @@ pub(crate) async fn run(
                     &mut events,
                     options.app_view_window_snapshots.as_deref(),
                     options.app_view_window_step,
+                    options.app_view_layout_events.as_deref(),
                     options.app_view_hold,
                     timeout,
                 )
@@ -218,7 +226,9 @@ pub(crate) async fn run(
                 display = session.resize_app_view(size).await?;
                 frame = app_frame(session, &mut events, &display, timeout).await?;
             }
-            if !options.app_view_input.is_empty() {
+            let has_input =
+                !options.app_view_input.is_empty() || !options.app_view_target_input.is_empty();
+            if has_input {
                 // Let the first layout settle before saving the frame and clicking.
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 if let Some(latest) = session.frames_for_display(display.id).latest()
@@ -233,12 +243,30 @@ pub(crate) async fn run(
                 std::fs::create_dir_all(directory)?;
                 save_frame(&directory.join("app-view.png"), &frame)?;
             }
-            if let [x, y, text @ ..] = options.app_view_input.as_slice() {
-                let tap = [
-                    x.parse().context("invalid app view X")?,
-                    y.parse().context("invalid app view Y")?,
-                ];
+            if has_input {
                 session.focus_app_view_display(Some(display.id)).await?;
+                let (tap, text) =
+                    if let [control, text @ ..] = options.app_view_target_input.as_slice() {
+                        let events = options
+                            .app_view_layout_events
+                            .as_deref()
+                            .context("control input needs layout events")?;
+                        let tap =
+                            layout::click_point(events, control, Some((frame.width, frame.height)))
+                                .await?;
+                        (tap, text)
+                    } else {
+                        let [x, y, text @ ..] = options.app_view_input.as_slice() else {
+                            unreachable!("validated click coordinates")
+                        };
+                        (
+                            [
+                                x.parse().context("invalid app view X")?,
+                                y.parse().context("invalid app view Y")?,
+                            ],
+                            text,
+                        )
+                    };
                 super::validation::input(session, &frame, &tap, &[], None).await?;
                 for segment in text {
                     session
@@ -527,6 +555,31 @@ mod tests {
     }
 
     #[test]
+    fn single_app_view_cli_accepts_a_control_and_text_segments() {
+        let request = crate::Cli::try_parse_from([
+            "kubedesk",
+            "connect",
+            "local",
+            "--app-view",
+            "Browser",
+            "--app-view-size",
+            "800x600/800x600",
+            "--app-view-layout-events",
+            "events.jsonl",
+            "--app-view-target-input",
+            "editor",
+            "Hello ",
+            "中文",
+        ])
+        .unwrap();
+        let Some(crate::Command::Connect(connect)) = request.command else {
+            panic!("expected connect")
+        };
+        let options = connect.headless.display_check;
+        assert_eq!(options.app_view_target_input, ["editor", "Hello ", "中文"]);
+    }
+
+    #[test]
     fn seamless_app_view_cli_accepts_ordered_window_checks() {
         use super::{DisplayOptions, windows};
         use clap::Parser;
@@ -547,8 +600,12 @@ mod tests {
             "--app-view-seamless",
             "--app-view-window-snapshots",
             "frames",
+            "--app-view-layout-events",
+            "events.jsonl",
             "--app-view-window-step",
             r#"{"action":"resize","window":42,"width_px":820,"height_px":640}"#,
+            "--app-view-window-step",
+            r#"{"action":"click_target","window":42,"control":"second"}"#,
             "--app-view-window-step",
             r#"{"action":"wait","window":"Page title"}"#,
             "--app-view-window-step",
@@ -559,9 +616,10 @@ mod tests {
         assert!(args.app_view_seamless);
         assert!(matches!(args.app_view_window_step.as_slice(), [
             windows::Step::Resize {window: windows::Target::Id(42), width_px: 820, height_px: 640 },
+            windows::Step::ClickTarget {window: windows::Target::Id(42), control},
             windows::Step::Wait { window: windows::Target::Title(wait_title) },
             windows::Step::Drag { window: windows::Target::Title(title), .. }
-        ] if wait_title == title && title == "Page title"));
+        ] if control == "second" && wait_title == title && title == "Page title"));
     }
 
     #[test]

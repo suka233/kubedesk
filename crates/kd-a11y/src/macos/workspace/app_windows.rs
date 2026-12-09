@@ -64,6 +64,8 @@ pub struct AppWindow {
     pub dialog: bool,
     /// Whether it is the application's current focused window.
     pub focused: bool,
+    /// Whether Accessibility exposes a close button for the window.
+    pub has_close_button: bool,
     /// Attached sheets whose Quartz window IDs can be resolved.
     pub sheets: Vec<u64>,
 }
@@ -192,8 +194,10 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
         .and_then(Element::from_value)
         .and_then(|window| id(&window));
     let mut results = Vec::new();
+    let debug = tracing::enabled!(tracing::Level::DEBUG);
     for element in elements(&app)? {
-        if element.text("AXRole").as_deref() != Some("AXWindow") {
+        let role = element.text("AXRole");
+        if role.as_deref() != Some("AXWindow") && !debug {
             continue;
         }
         let Some(number) = id(&element) else { continue };
@@ -202,7 +206,42 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
             subrole.as_deref(),
             Some("AXDialog" | "AXSystemDialog" | "AXFloatingWindow")
         );
-        if subrole.as_deref() != Some("AXStandardWindow") && !(dialogs && dialog) {
+        let top_level = role.as_deref() == Some("AXWindow")
+            && (subrole.as_deref() == Some("AXStandardWindow") || dialogs && dialog);
+        if !top_level && !debug {
+            continue;
+        }
+        let element_attribute = |name| {
+            element
+                .attribute(name)
+                .ok()
+                .flatten()
+                .and_then(Element::from_value)
+        };
+        let has_close_button = element_attribute("AXCloseButton").is_some();
+        let title = (dialogs || debug)
+            .then(|| element.text("AXTitle"))
+            .flatten();
+        if debug {
+            let parent = element_attribute("AXParent");
+            tracing::debug!(
+                pid = owner.pid,
+                window_id = number,
+                ?role,
+                ?subrole,
+                ?title,
+                ax_main = ?element.boolean("AXMain"),
+                ax_minimized = ?element.boolean("AXMinimized"),
+                ax_close_button = has_close_button,
+                ax_minimize_button = element_attribute("AXMinimizeButton").is_some(),
+                ax_size = ?element.read_logical_size().ok().map(|size| (size.width, size.height)),
+                ax_parent_role = ?parent.as_ref().and_then(|parent| parent.text("AXRole")),
+                ax_parent_pid = ?parent.as_ref().and_then(Element::pid),
+                ax_parent_window_id = ?parent.as_ref().and_then(id),
+                "app view AX window attributes"
+            );
+        }
+        if !top_level {
             continue;
         }
         let sheets = if dialogs {
@@ -226,12 +265,13 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
                 owner,
             },
             title: if dialogs {
-                element.text("AXTitle").unwrap_or_default()
+                title.unwrap_or_default()
             } else {
                 String::new()
             },
             dialog,
             focused: Some(number) == main,
+            has_close_button,
             sheets,
         });
     }

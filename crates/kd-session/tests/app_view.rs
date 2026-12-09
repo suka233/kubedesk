@@ -77,6 +77,7 @@ struct Desktop {
     hit: Option<u32>,
     hit_follows_foreground: bool,
     foreground: Option<DesktopApplication>,
+    keyboard_focus: Option<DesktopApplication>,
     activations: Vec<u32>,
     window_activations: Vec<(u64, bool)>,
     activation_failures: u8,
@@ -251,6 +252,10 @@ impl AppViewBackend for Backend {
         self.0.lock().unwrap().foreground.clone()
     }
 
+    fn keyboard_focus(&self) -> Option<DesktopApplication> {
+        self.0.lock().unwrap().keyboard_focus.clone()
+    }
+
     fn activate(&self, pid: u32) -> bool {
         let mut desktop = self.0.lock().unwrap();
         desktop.activations.push(pid);
@@ -258,7 +263,9 @@ impl AppViewBackend for Backend {
             desktop.activation_failures -= 1;
             return false;
         }
-        desktop.foreground = Some(application(pid));
+        if pid != PID || !desktop.activation_stalled {
+            desktop.foreground = Some(application(pid));
+        }
         true
     }
 
@@ -1296,6 +1303,7 @@ fn visible_window(id: u64, pid: u32, layer: i32, x: f64) -> DesktopWindow {
         title: format!("Window {id}"),
         owner: application(pid),
         layer,
+        visible: true,
         origin: LogicalPoint { x, y: 0.0 },
         size: (352.0, 240.0),
     }
@@ -1343,6 +1351,102 @@ async fn text(viewer: &ViewerHandle, text: &str) {
         .send_input(Payload::TextInput(wire::TextInput { text: text.into() }))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn baseline_notification_blocks_only_if_it_keeps_focus_after_activation() {
+    use kd_input::MouseButton::Left;
+    use wire::KeyState::{Down, Up};
+
+    app_lab(async {
+        let lab = Lab::new();
+        let mut old_notification = notification_window(36);
+        old_notification.layer = 1000;
+        old_notification.origin.y = 50.0;
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows = vec![
+                old_notification.clone(),
+                visible_window(37, EDITOR, 0, 0.0),
+                visible_window(38, PID, 0, -352.0),
+            ];
+            desktop.hit_follows_foreground = true;
+        }
+        let peer = lab.join("owner", true, true, true).await;
+        let main = peer.viewer.wait_displays().await.unwrap().displays[0].id;
+        let mut events = peer.viewer.subscribe();
+        let app = peer.start().await;
+        let focus = || peer.viewer.focus_app_view_display(Some(app.id));
+        focus().await.unwrap();
+        for (x, committed) in [(-320.0, "Hello"), (0.0, "中文")] {
+            {
+                let mut desktop = lab.state.lock().unwrap();
+                desktop.windows[0].origin.x = x;
+                desktop.foreground = Some(application(EDITOR));
+                desktop.activations.clear();
+            }
+            peer.input.lock().unwrap().clear();
+            peer.viewer
+                .send_input(Payload::MouseMove(wire::MouseMove {
+                    display_id: app.id,
+                    x: 10,
+                    y: 10,
+                }))
+                .await
+                .unwrap();
+            button(&peer.viewer, Down).await;
+            button(&peer.viewer, Up).await;
+            text(&peer.viewer, committed).await;
+            let committed = Action::Text(committed.into());
+            wait_for(|| peer.input.lock().unwrap().contains(&committed)).await;
+            assert!(peer.input.lock().unwrap().ends_with(&[
+                Action::Button(Left, true),
+                Action::Button(Left, false),
+                committed,
+            ]));
+            assert_eq!(lab.state.lock().unwrap().activations, [PID]);
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(650), next_notice(&mut events))
+                .await
+                .is_err()
+        );
+
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.foreground = Some(old_notification.owner);
+            desktop.activation_stalled = true;
+            desktop.activations.clear();
+        }
+        peer.input.lock().unwrap().clear();
+        button(&peer.viewer, Down).await;
+        button(&peer.viewer, Up).await;
+        let notice = next_notice(&mut events).await;
+        assert_eq!(notice.kind, AppViewNoticeKind::SystemWindow);
+        assert_eq!(notice.owner, "UserNotificationCenter");
+        assert_eq!(notice.display_id, Some(main));
+        text(&peer.viewer, "blocked").await;
+        focus().await.unwrap();
+        assert!(peer.input.lock().unwrap().is_empty());
+        assert_eq!(lab.state.lock().unwrap().activations, [PID; 6]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(650), next_notice(&mut events))
+                .await
+                .is_err()
+        );
+
+        lab.state.lock().unwrap().activation_stalled = false;
+        text(&peer.viewer, "恢复").await;
+        wait_for(|| {
+            peer.input
+                .lock()
+                .unwrap()
+                .contains(&Action::Text("恢复".into()))
+        })
+        .await;
+        peer.close().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1639,6 +1743,7 @@ async fn remembers_foreground_by_display_and_guards_keys_and_committed_text() {
             desktop.foreground = Some(application(AUTH));
             desktop.windows = vec![visible_window(21, AUTH, 1000, 0.0)];
             desktop.activations.clear();
+            desktop.activation_stalled = true;
         }
         peer.input.lock().unwrap().clear();
         key(&peer.viewer, 0x04, wire::KeyState::Down).await;
@@ -1648,7 +1753,8 @@ async fn remembers_foreground_by_display_and_guards_keys_and_committed_text() {
             .focus_app_view_display(Some(app.id))
             .await
             .unwrap();
-        assert!(lab.state.lock().unwrap().activations.is_empty());
+        let activations = lab.state.lock().unwrap().activations.clone();
+        assert!(!activations.is_empty() && activations.iter().all(|pid| *pid == PID));
         assert!(
             !peer
                 .input
@@ -1675,6 +1781,7 @@ async fn remembers_foreground_by_display_and_guards_keys_and_committed_text() {
             let mut file_panel = visible_window(22, 53, 0, 0.0);
             file_panel.owner.name = "Open and Save Panel Service".into();
             desktop.foreground = Some(application(PID));
+            desktop.keyboard_focus = Some(file_panel.owner.clone());
             desktop.windows = vec![file_panel, visible_window(23, PID, 0, 0.0)];
         }
         peer.viewer

@@ -271,6 +271,16 @@ impl Element {
 
     fn read_logical_bounds(&self) -> Result<LogicalRect> {
         let point = self.read_logical_position()?;
+        let dimensions = self.read_logical_size()?;
+        Ok(LogicalRect {
+            x: point.x,
+            y: point.y,
+            width: dimensions.width,
+            height: dimensions.height,
+        })
+    }
+
+    fn read_logical_size(&self) -> Result<CGSize> {
         let size = self
             .attribute("AXSize")?
             .ok_or(Error::Unsupported("window geometry"))?;
@@ -285,12 +295,7 @@ impl Element {
                 )
         };
         valid
-            .then_some(LogicalRect {
-                x: point.x,
-                y: point.y,
-                width: dimensions.width,
-                height: dimensions.height,
-            })
+            .then_some(dimensions)
             .ok_or(Error::Unsupported("window geometry"))
     }
 

@@ -272,7 +272,7 @@ pub struct DesktopApplication {
     pub name: String,
 }
 
-/// A visible desktop window and its Quartz geometry.
+/// A desktop window and its Quartz geometry.
 #[derive(Clone, Debug)]
 pub struct DesktopWindow {
     /// Native window identifier.
@@ -283,6 +283,8 @@ pub struct DesktopWindow {
     pub owner: DesktopApplication,
     /// Stacking level reported by the window server.
     pub layer: i32,
+    /// Whether the window is onscreen and has nonzero opacity.
+    pub visible: bool,
     /// Upper-left corner in logical desktop coordinates.
     pub origin: LogicalPoint,
     /// Width and height in logical points.

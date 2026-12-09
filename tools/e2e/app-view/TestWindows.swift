@@ -144,6 +144,7 @@ final class TitleStrip: NSView {
 final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let events: EventLog
     private var mainWindow: NSWindow!
+    private var mainTargets: [String: NSView] = [:]
     private var secondWindow: NSWindow?
     private var eventMonitor: Any?
     private var badgeIsSet = false
@@ -157,6 +158,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         installEventMonitor()
         let (window, targets) = makeMainWindow()
         mainWindow = window
+        mainTargets = targets
         mainWindow.center()
         mainWindow.makeKeyAndOrderFront(nil)
         if #available(macOS 14.0, *) {
@@ -164,14 +166,11 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
-        mainWindow.contentView?.layoutSubtreeIfNeeded()
-        let points = targets.mapValues { view in
-            let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
-            let point = view.convert(center, to: nil)
-            return ["x": point.x, "y": window.frame.height - point.y]
-        }
-        events.write("ready", ["pid": ProcessInfo.processInfo.processIdentifier, "targets": points])
+        recordLayout(window)
+        events.write("ready", ["pid": ProcessInfo.processInfo.processIdentifier])
     }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -242,6 +241,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                               backing: .buffered, defer: false)
         window.title = "TestWindows"
         window.identifier = NSUserInterfaceItemIdentifier("main")
+        window.isRestorable = false
         window.minSize = NSSize(width: 500, height: 360)
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -301,6 +301,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                                       styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         window.title = "Custom title bar"
         window.identifier = NSUserInterfaceItemIdentifier("custom")
+        window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.acceptsMouseMovedEvents = true
@@ -340,6 +341,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                            styleMask: [.titled], backing: .buffered, defer: false)
         sheet.title = "Test sheet"
         sheet.identifier = NSUserInterfaceItemIdentifier("sheet")
+        sheet.isRestorable = false
         let close = NSButton(title: "Close sheet", target: self, action: #selector(closeSheet))
         close.frame = NSRect(x: 99, y: 45, width: 122, height: 32)
         sheet.contentView?.addSubview(close)
@@ -356,6 +358,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         alert.messageText = "Test alert"
         alert.informativeText = "A standalone alert from TestWindows."
         alert.addButton(withTitle: "Close")
+        alert.window.isRestorable = false
         events.write("dialog_opened", ["style": "alert"])
         _ = alert.runModal()
     }
@@ -401,16 +404,44 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         events.write("dock_badge", ["number": badgeIsSet ? 7 : 0])
     }
 
+    private func recordLayout(_ window: NSWindow) {
+        guard window === mainWindow else { return }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let frame = window.frame
+        let points = mainTargets.mapValues { view in
+            let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+            let point = view.convert(center, to: nil)
+            return ["x": point.x, "y": frame.height - point.y]
+        }
+        var fields: [String: Any] = ["width": frame.width, "height": frame.height, "targets": points]
+        if let screen = window.screen {
+            let area = screen.frame
+            fields["display"] = ["x": frame.minX - area.minX, "y": area.maxY - frame.maxY,
+                                 "width": area.width, "height": area.height,
+                                 "scale": screen.backingScaleFactor]
+        }
+        events.write("layout", fields)
+    }
+
     private func recordGeometry(_ event: String, _ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         let frame = window.frame
         events.write(event, ["window": window.identifier?.rawValue ?? "",
                              "x": frame.origin.x, "y": frame.origin.y,
                              "width": frame.width, "height": frame.height])
+        recordLayout(window)
     }
 
     func windowDidMove(_ notification: Notification) { recordGeometry("window_moved", notification) }
     func windowDidResize(_ notification: Notification) { recordGeometry("window_resized", notification) }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { recordLayout(window) }
+    }
+
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { recordLayout(window) }
+    }
 }
 
 @main

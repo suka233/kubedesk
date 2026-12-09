@@ -327,10 +327,9 @@ class Host:
         self.process.stop(signal.SIGINT)
 
 
-def seamless_steps(ready):
+def seamless_steps():
     def click(control):
-        point = ready["targets"][control]
-        return {"action": "click", "window": MAIN_WINDOW, "x": round(point["x"]), "y": round(point["y"])}
+        return {"action": "click_target", "window": MAIN_WINDOW, "control": control}
 
     return [
         click("editor"),
@@ -344,16 +343,15 @@ def seamless_steps(ready):
     ]
 
 
-def run_controller(host, status, fixture, output, guard, scenario, ready):
+def controller_command(host, status, fixture, output, scenario, events):
     address = status["listen"]
     if not address.startswith("127.0.0.1:"):
         raise RuntimeError("The test host is not listening on loopback.")
     test_id = json.loads(host.manifest.read_text())["test_id"]
-    controller_data = output / "controller-data"
     command = [
-        host.process.executable, "--data-dir", controller_data,
+        host.process.executable, "--data-dir", output / "controller-data",
         "connect", test_id, "--direct", address, "--server", "", "--password-file", host.password,
-        "--app-view", f"bundle:{fixture.identifier}",
+        "--app-view", f"bundle:{fixture.identifier}", "--app-view-layout-events", events,
     ]
     if scenario == "seamless":
         command += [
@@ -361,18 +359,23 @@ def run_controller(host, status, fixture, output, guard, scenario, ready):
             "--app-view-window-snapshots", output / "windows",
             "--app-view-hold", "5", "--duration", "30",
         ]
-        for step in seamless_steps(ready):
+        for step in seamless_steps():
             command.extend(["--app-view-window-step", json.dumps(step, ensure_ascii=False)])
         limit = 120
     else:
         command += [
             "--app-view-size", APP_MODE, "--app-view-snapshot", output / "frame.png",
-            "--app-view-input", "400", "318", ENGLISH, CHINESE,
+            "--app-view-target-input", "editor", ENGLISH, CHINESE,
             "--app-view-hold", "2", "--duration", "15",
         ]
         limit = 45
+    return command, limit
+
+
+def run_controller(host, status, fixture, output, guard, scenario, events):
+    command, limit = controller_command(host, status, fixture, output, scenario, events)
     guard.check()
-    environment = dict(process_environment(), KD_DATA_DIR=str(controller_data))
+    environment = dict(process_environment(), KD_DATA_DIR=str(output / "controller-data"))
     with (output / "controller.log").open("xb") as log, subprocess.Popen(
         command, env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
     ) as controller:
@@ -593,9 +596,9 @@ def scenario(args):
                         return next((record for record in event_records(events)
                                      if record["event"] == "ready" and record["pid"] == pid), None)
 
-                ready = wait_for(fixture_ready, 15, "TestWindows did not become ready. See test-windows/stderr.log.", guard)
+                wait_for(fixture_ready, 15, "TestWindows did not become ready. See test-windows/stderr.log.", guard)
                 controller_attempted = True
-                run_controller(host, status, fixture, output, guard, args.scenario, ready)
+                run_controller(host, status, fixture, output, guard, args.scenario, events)
             finally:
                 clean_up(cleanup, errors)
     except KeyboardInterrupt:

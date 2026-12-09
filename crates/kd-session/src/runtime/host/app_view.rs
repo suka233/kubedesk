@@ -171,8 +171,12 @@ pub trait AppViewBackend {
     fn application_at_position(&self, _point: LogicalPoint) -> Option<DesktopApplication> {
         None
     }
-    /// Returns the process receiving keyboard input.
+    /// Returns the workspace's frontmost application.
     fn foreground(&self) -> Option<DesktopApplication> {
+        None
+    }
+    /// Returns the owner of the system-wide keyboard focus, when available.
+    fn keyboard_focus(&self) -> Option<DesktopApplication> {
         None
     }
     /// Makes a desktop application the recipient of keyboard input.

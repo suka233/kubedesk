@@ -1,7 +1,7 @@
 use std::thread;
 
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-use objc2_core_foundation::CFArray;
+use objc2_core_foundation::{CFArray, CFBoolean};
 
 use super::*;
 
@@ -50,8 +50,14 @@ fn read_windows(options: CGWindowListOption) -> Result<Vec<DesktopWindow>> {
                     number(kCGWindowAlpha).and_then(|alpha| alpha.as_f64()),
                 )
             };
-            if pid == std::process::id() || only_visible && alpha.is_some_and(|alpha| alpha <= 0.0)
-            {
+            // SAFETY: This is a static Quartz dictionary key.
+            let visible = (only_visible
+                || window
+                    .get(unsafe { kCGWindowIsOnscreen })
+                    .and_then(|value| value.downcast::<CFBoolean>().ok())
+                    .is_some_and(|onscreen| onscreen.value()))
+                && alpha.is_none_or(|alpha| alpha > 0.0);
+            if pid == std::process::id() || only_visible && !visible {
                 return None;
             }
             let mut rect = CGRect::default();
@@ -73,6 +79,7 @@ fn read_windows(options: CGWindowListOption) -> Result<Vec<DesktopWindow>> {
                     name: owner.map_or_else(String::new, |name| name.to_string()),
                 },
                 layer,
+                visible,
                 origin: LogicalPoint {
                     x: rect.origin.x,
                     y: rect.origin.y,
