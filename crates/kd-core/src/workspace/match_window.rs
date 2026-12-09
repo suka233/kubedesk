@@ -624,7 +624,7 @@ fn new_display(size: MatchWindowSize) -> Outcome<VirtualDisplay> {
     .map_err(display_error)
 }
 
-fn overlaps(window: LogicalRect, area: LogicalRect) -> bool {
+pub(super) fn overlaps(window: LogicalRect, area: LogicalRect) -> bool {
     window.x < area.x + area.width
         && area.x < window.x + window.width
         && window.y < area.y + area.height

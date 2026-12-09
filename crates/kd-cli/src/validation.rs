@@ -7,18 +7,35 @@ pub(crate) fn snapshot(path: &Path, frame: &VideoFrame) -> Result<()> {
     bgra_snapshot(path, kd_sdk::frame_bgra(frame)?, frame.width, frame.height)
 }
 
-pub(crate) fn bgra_snapshot(
+pub(crate) fn overwrite_window_snapshot(path: &Path, frame: &VideoFrame) -> Result<()> {
+    write_bgra_snapshot(
+        path,
+        kd_sdk::frame_bgra(frame)?,
+        frame.width,
+        frame.height,
+        true,
+    )
+}
+
+pub(crate) fn bgra_snapshot(path: &Path, pixels: Vec<u8>, width: u32, height: u32) -> Result<()> {
+    write_bgra_snapshot(path, pixels, width, height, false)
+}
+
+fn write_bgra_snapshot(
     path: &Path,
     mut pixels: Vec<u8>,
     width: u32,
     height: u32,
+    overwrite: bool,
 ) -> Result<()> {
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
     let file = OpenOptions::new()
         .write(true)
-        .create_new(true)
+        .create_new(!overwrite)
+        .create(overwrite)
+        .truncate(overwrite)
         .open(path)
         .context("create frame snapshot")?;
     image::codecs::png::PngEncoder::new(file).write_image(
@@ -91,4 +108,24 @@ async fn button(session: &RemoteSession, down: bool) -> Result<()> {
         })
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overwrites_an_existing_window_snapshot_with_the_new_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("window-1-stream-2.png");
+        write_bgra_snapshot(&path, vec![127; 128], 8, 4, true).unwrap();
+        write_bgra_snapshot(&path, vec![4, 3, 2, 255], 1, 1, true).unwrap();
+
+        let expected = directory.path().join("expected.png");
+        bgra_snapshot(&expected, vec![4, 3, 2, 255], 1, 1).unwrap();
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            std::fs::read(expected).unwrap()
+        );
+    }
 }

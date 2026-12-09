@@ -6,7 +6,7 @@ use std::{
     cell::Cell,
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -74,9 +74,11 @@ struct Desktop {
     windows: Vec<DesktopWindow>,
     hidden_windows: Vec<DesktopWindow>,
     hit: Option<u32>,
+    hit_follows_foreground: bool,
     foreground: Option<DesktopApplication>,
     activations: Vec<u32>,
     window_activations: Vec<(u64, bool)>,
+    activation_failures: u8,
     activation_stalled: bool,
     second_screen: bool,
     restored: Option<watch::Sender<bool>>,
@@ -230,7 +232,11 @@ impl AppViewBackend for Backend {
     }
 
     fn application_at_position(&self, _point: LogicalPoint) -> Option<DesktopApplication> {
-        self.0.lock().unwrap().hit.map(application)
+        let desktop = self.0.lock().unwrap();
+        if desktop.hit_follows_foreground {
+            return desktop.foreground.clone();
+        }
+        desktop.hit.map(application)
     }
 
     fn foreground(&self) -> Option<DesktopApplication> {
@@ -240,6 +246,10 @@ impl AppViewBackend for Backend {
     fn activate(&self, pid: u32) -> bool {
         let mut desktop = self.0.lock().unwrap();
         desktop.activations.push(pid);
+        if pid == PID && desktop.activation_failures > 0 {
+            desktop.activation_failures -= 1;
+            return false;
+        }
         desktop.foreground = Some(application(pid));
         true
     }
@@ -279,7 +289,7 @@ impl AppViewBackend for Backend {
         self.0.lock().unwrap().native_titlebar
     }
 
-    fn raise_app_window(&self, _target: &AppViewTarget, id: u64) -> bool {
+    fn raise_app_window(&self, _target: &AppViewTarget, id: u64, _deadline: Instant) -> bool {
         let pressed = self
             .2
             .lock()
@@ -1064,6 +1074,71 @@ async fn text(viewer: &ViewerHandle, text: &str) {
         .send_input(Payload::TextInput(wire::TextInput { text: text.into() }))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn single_window_retries_activation_before_hit_testing_and_committing_text() {
+    use kd_input::MouseButton::Left;
+    use wire::KeyState::{Down, Up};
+
+    app_lab(async {
+        let lab = Lab::new();
+        let peer = lab.join("owner", true, true, true).await;
+        let app = peer.start().await;
+        peer.viewer
+            .focus_app_view_display(Some(app.id))
+            .await
+            .unwrap();
+        peer.input.lock().unwrap().clear();
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.activations.clear();
+            desktop.foreground = Some(application(EDITOR));
+            desktop.activation_failures = 1;
+            desktop.hit_follows_foreground = true;
+        }
+        peer.viewer
+            .send_input(Payload::MouseMove(wire::MouseMove {
+                display_id: app.id,
+                x: 10,
+                y: 10,
+            }))
+            .await
+            .unwrap();
+        button(&peer.viewer, Down).await;
+        button(&peer.viewer, Up).await;
+        wait_for(|| {
+            peer.input
+                .lock()
+                .unwrap()
+                .contains(&Action::Button(Left, false))
+        })
+        .await;
+        assert!(
+            peer.input
+                .lock()
+                .unwrap()
+                .contains(&Action::Button(Left, true))
+        );
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            assert_eq!(desktop.activations, [PID, PID]);
+            desktop.activations.clear();
+            desktop.foreground = Some(application(EDITOR));
+            desktop.activation_failures = 1;
+        }
+        text(&peer.viewer, "中文").await;
+        wait_for(|| {
+            peer.input
+                .lock()
+                .unwrap()
+                .contains(&Action::Text("中文".into()))
+        })
+        .await;
+        assert_eq!(lab.state.lock().unwrap().activations, [PID, PID]);
+        peer.close().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1991,7 +2066,7 @@ async fn window_press_activates_before_injection_and_reports_activation_failure(
     let _subscriber = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
+            .with_max_level(tracing::Level::DEBUG)
             .with_writer(move || Log(writer.clone()))
             .finish(),
     );
@@ -2077,15 +2152,17 @@ async fn window_press_activates_before_injection_and_reports_activation_failure(
         let notice = next_notice(&mut events).await;
         assert_eq!(notice.kind, AppViewNoticeKind::ForegroundChanged);
         assert_eq!(notice.owner, "Editor");
+        text(&peer.viewer, "blocked").await;
+        focus().await.unwrap();
         let actions = peer.input.clone();
         peer.close().await;
         let activations = lab.state.lock().unwrap().window_activations.clone();
-        assert_eq!(activations, [(41, false), (41, false)]);
+        assert_eq!(activations, [(41, false); 7]);
         let actions = actions.lock().unwrap().clone();
         assert!(
             !actions
                 .iter()
-                .any(|action| matches!(action, Action::Button(..)))
+                .any(|action| matches!(action, Action::Button(..) | Action::Text(..)))
         );
     })
     .await;
@@ -2093,10 +2170,20 @@ async fn window_press_activates_before_injection_and_reports_activation_failure(
     let logged: Vec<_> = std::str::from_utf8(&logs)
         .unwrap()
         .lines()
-        .filter(|line| line.contains("could not activate app view application"))
+        .filter(|line| {
+            line.contains("activation_failed") && line.contains("app view input blocked")
+        })
         .collect();
-    assert_eq!(logged.len(), 1, "{logged:?}");
-    assert!(logged[0].contains("WARN") && logged[0].contains("foreground_pid=50"));
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    for (line, event) in logged.iter().zip(["button_down", "text"]) {
+        assert!(
+            line.contains("DEBUG")
+                && line.contains("foreground_pid=50")
+                && line.contains("attempts=3")
+                && line.contains(event),
+            "{line}"
+        );
+    }
 }
 
 #[tokio::test]

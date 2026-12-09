@@ -168,9 +168,9 @@ pub trait AppViewBackend {
     fn activate(&self, _pid: u32) -> bool {
         false
     }
-    /// Activates the target application and presents its main window.
-    fn activate_target(&self, target: &AppViewTarget) -> bool {
-        self.activate(target.pid)
+    /// Attempts to activate the target and present its main window before the deadline.
+    fn activate_target(&self, target: &AppViewTarget, deadline: Instant) -> bool {
+        Instant::now() < deadline && self.activate(target.pid)
     }
     /// Capture identifier of the display containing the largest part of this window.
     fn window_display(&self, _window: &DesktopWindow) -> Option<String> {
@@ -190,9 +190,9 @@ pub trait AppViewBackend {
     fn native_drag(&self, _target: &AppViewTarget, _id: u64, _point: LogicalPoint) -> bool {
         false
     }
-    /// Activates the app and raises the selected window.
-    fn raise_app_window(&self, target: &AppViewTarget, _id: u64) -> bool {
-        self.activate_target(target)
+    /// Attempts to activate the app and raise the selected window before the deadline.
+    fn raise_app_window(&self, target: &AppViewTarget, _id: u64, deadline: Instant) -> bool {
+        self.activate_target(target, deadline)
     }
 }
 

@@ -384,10 +384,9 @@ async fn snapshots(
             true,
         )
         .await?;
-        save_frame(
-            &directory.join(format!("window-{}-stream-{stream}.png", window.window_id)),
-            &frame,
-        )?;
+        let path = directory.join(format!("window-{}-stream-{stream}.png", window.window_id));
+        super::super::validation::overwrite_window_snapshot(&path, &frame)?;
+        print_saved_frame(&path, &frame);
     }
     Ok(())
 }
