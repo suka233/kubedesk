@@ -1,5 +1,6 @@
 use kd_sdk::unstable_internal::internal::{kd_capture, kd_input};
 use std::sync::atomic::{AtomicU16, Ordering};
+mod tls;
 mod voice;
 pub(crate) use voice::Voice;
 static LISTEN_PORT: AtomicU16 = AtomicU16::new(0);
@@ -28,6 +29,7 @@ pub unsafe extern "C" fn kd_flutter_android_initialize<'local>(
                 env.exception_clear();
                 tracing::warn!(%error, "Android voice initialization failed");
             }
+            tls::initialize(env)?;
             rustls_platform_verifier::android::init_with_env(env, context)
         })
         .into_outcome()

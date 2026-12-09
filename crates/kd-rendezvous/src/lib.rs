@@ -4,6 +4,7 @@
 
 mod candidates;
 mod control;
+mod diagnostics;
 mod discovery;
 mod wire;
 
@@ -12,6 +13,7 @@ pub use control::{
     ControlConnection, ControlStatus, Event, ReconnectBackoff, ReconnectTrigger, Registration,
     Transports, clear_websocket_preferences, relay_bind,
 };
+pub use diagnostics::ConnectionFailures;
 pub use discovery::{
     PinStatus, RelayInfo, ServerInfo, ServerPin, discover, discover_bound_api,
     discover_for_control, discover_with_pin, discover_with_proxy,

@@ -2202,6 +2202,7 @@ impl Root {
             && desk.core_node().server_address().is_some()
             && addresses_changed(&mut self.interface_addresses, interfaces)
         {
+            tracing::debug!("local interface address set changed");
             desk.core_node().network_changed();
         }
     }
