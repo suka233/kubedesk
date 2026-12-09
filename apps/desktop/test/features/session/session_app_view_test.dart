@@ -33,6 +33,7 @@ class _AppMac extends MockRemoteSession {
        );
 
   final started = <(int, MatchWindowSize)>[];
+  final startedSeamless = <bool>[];
   final tookOver = <(int, MatchWindowSize)>[];
   final resized = <MatchWindowSize>[];
   final focus = <int?>[];
@@ -49,17 +50,22 @@ class _AppMac extends MockRemoteSession {
   }
 
   @override
-  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size) {
+  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size, {bool seamless = false}) {
     started.add((appId, size));
+    startedSeamless.add(seamless);
     final error = startError;
     if (error != null) return Future.error(error);
-    return super.startAppView(appId, size);
+    return super.startAppView(appId, size, seamless: seamless);
   }
 
   @override
-  Future<AppViewDisplay> takeOverAppView(int appId, MatchWindowSize size) {
+  Future<AppViewDisplay> takeOverAppView(
+    int appId,
+    MatchWindowSize size, {
+    bool seamless = false,
+  }) {
     tookOver.add((appId, size));
-    return super.takeOverAppView(appId, size);
+    return super.takeOverAppView(appId, size, seamless: seamless);
   }
 
   @override
@@ -1639,9 +1645,13 @@ class _SlowMac extends _AppMac {
   int endedCount = 0;
 
   @override
-  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size) async {
+  Future<AppViewDisplay> startAppView(
+    int appId,
+    MatchWindowSize size, {
+    bool seamless = false,
+  }) async {
     await gate.future;
-    return super.startAppView(appId, size);
+    return super.startAppView(appId, size, seamless: seamless);
   }
 
   @override

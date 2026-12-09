@@ -11,6 +11,7 @@ import '../shared_annotation_store.dart';
 import 'generated/api.dart' as rust;
 import 'native_annotation.dart';
 import 'native_app_view.dart';
+import 'native_app_view_windows.dart';
 import 'native_assistance.dart' show nativeMatchedDisplay;
 import 'native_chat.dart';
 import 'native_collaboration.dart';
@@ -62,7 +63,8 @@ class NativeRemoteSession
         SessionVideoCodecAccess,
         SessionDisplayAccess,
         MatchWindowAccess,
-        AppViewAccess {
+        AppViewAccess,
+        AppViewWindowsAccess {
   NativeRemoteSession(
     this.info, {
     required bool viewOnly,
@@ -339,11 +341,17 @@ class NativeRemoteSession
   @override
   Future<List<WorkspaceApp>> listAppViewApps() => _appView.listApps();
   @override
-  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size) =>
-      _appView.start('start_app_view', appId, size);
+  Future<AppViewDisplay> startAppView(
+    int appId,
+    MatchWindowSize size, {
+    bool seamless = false,
+  }) => _appView.start('start_app_view', appId, size, seamless: seamless);
   @override
-  Future<AppViewDisplay> takeOverAppView(int appId, MatchWindowSize size) =>
-      _appView.start('take_over_app_view', appId, size);
+  Future<AppViewDisplay> takeOverAppView(
+    int appId,
+    MatchWindowSize size, {
+    bool seamless = false,
+  }) => _appView.start('take_over_app_view', appId, size, seamless: seamless);
   @override
   Future<AppViewDisplay> resizeAppView(MatchWindowSize size) => _appView.resize(size);
   @override
@@ -352,6 +360,27 @@ class NativeRemoteSession
   Future<void> focusAppViewDisplay(int? displayId) => _appView.focus(displayId);
   @override
   Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled) => _appView.setKeyMapping(enabled);
+
+  late final NativeAppViewWindows _appWindows = NativeAppViewWindows(_feature);
+  @override
+  AppViewWindows? get appViewWindows => _appWindows.current;
+  @override
+  Stream<AppViewWindows?> get appViewWindowChanges => _appWindows.changes;
+  @override
+  Stream<AppViewDrag> get appViewDrags => _appWindows.drags;
+  @override
+  Future<AppViewWindow?> operateAppViewWindow(
+    int windowId,
+    AppViewWindowAction action, {
+    int? widthPx,
+    int? heightPx,
+  }) => _appWindows.operate(windowId, action, widthPx: widthPx, heightPx: heightPx);
+  @override
+  Future<bool> probeAppViewDrag(int streamId, int x, int y) =>
+      _appWindows.probeDrag(streamId, x, y);
+  @override
+  Future<void> sendAppViewPointer(int streamId, int x, int y, AppViewPointerEvent event) =>
+      _appWindows.sendPointer(streamId, x, y, event);
 
   void _setVirtualDisplayAvailable(bool value) {
     if (_canAddVirtualDisplay == value) return;
@@ -572,6 +601,7 @@ class NativeRemoteSession
       3 => RemoteDisplayKind.remoteVirtual,
       4 => RemoteDisplayKind.workspace,
       5 => RemoteDisplayKind.appView,
+      6 => RemoteDisplayKind.appViewWindow,
       _ => null,
     },
     virtualOrdinal: display.virtualOrdinal,
@@ -755,6 +785,7 @@ class NativeRemoteSession
         _setVirtualDisplayAvailable(info.canAddVirtualDisplay ?? false);
         _setMatchWindowState(const MatchWindowState());
         _appView.reset();
+        _appWindows.reset();
         _resetCursor();
         if (!_requestingElevation && _elevation.state.portable) {
           unawaited(refreshElevation());
@@ -833,6 +864,10 @@ class NativeRemoteSession
         );
       case 'app_view':
         _appView.receive(event.text);
+      case 'app_view_windows':
+        _appWindows.receive(event.text);
+      case 'app_view_drag':
+        _appWindows.receiveDrag(event.text);
       case 'chat':
         _chat.receive(event.text);
       case 'jobs':
@@ -1025,6 +1060,7 @@ class NativeRemoteSession
     _setRemoteInputSource(null);
     if (_matchWindowState.supported) _setMatchWindowState(const MatchWindowState());
     _appView.reset();
+    _appWindows.reset();
     _state = SessionState(SessionStateKind.closed, closeReason: reason);
     _states.add(_state);
   }
@@ -1354,6 +1390,7 @@ class NativeRemoteSession
       _virtualDisplayAvailability.close(),
       _matchWindowEvents.close(),
       _appView.dispose(),
+      _appWindows.dispose(),
       _activeEvents.close(),
       _viewOnlyEvents.close(),
       _assistanceEvents.close(),

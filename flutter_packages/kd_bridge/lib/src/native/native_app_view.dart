@@ -24,6 +24,7 @@ class NativeAppView {
     _set(
       AppViewState(
         supported: value['supported'] as bool? ?? false,
+        windowsSupported: value['windows_supported'] as bool? ?? false,
         available: value['available'] as bool? ?? false,
         display: nativeAppViewDisplay(value['display']),
         unavailableCode: value['unavailable_code'] as String?,
@@ -110,10 +111,19 @@ class NativeAppView {
     ];
   }
 
-  Future<AppViewDisplay> start(String kind, int appId, MatchWindowSize size) async =>
-      nativeAppViewDisplay(
-        await _call({'kind': kind, 'app_id': appId, 'size': _size(size)}),
-      )!;
+  Future<AppViewDisplay> start(
+    String kind,
+    int appId,
+    MatchWindowSize size, {
+    bool seamless = false,
+  }) async => nativeAppViewDisplay(
+    await _call({
+      'kind': kind,
+      'app_id': appId,
+      'size': _size(size),
+      if (seamless) 'seamless': true,
+    }),
+  )!;
 
   Future<AppViewDisplay> resize(MatchWindowSize size) async => nativeAppViewDisplay(
     await _call({'kind': 'resize_app_view', 'size': _size(size)}),

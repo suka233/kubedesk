@@ -44,6 +44,7 @@ AppViewDisplay? nativeAppViewDisplay(Object? value) {
     height: value['height'] as int,
     hiDpi: value['hi_dpi'] as bool? ?? false,
     appName: value['app_name'] as String? ?? '',
+    seamless: value['seamless'] as bool? ?? false,
   );
 }
 

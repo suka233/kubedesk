@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import '../api/app_view.dart';
+import '../api/app_view_windows.dart';
 import '../api/assistance.dart';
 import '../api/collaboration.dart';
 import '../api/display.dart';
@@ -15,6 +16,7 @@ import '../api/video_codec.dart';
 import '../api/windows_sessions.dart';
 import '../api/workspace.dart';
 import 'mock_annotation.dart';
+import 'mock_app_window.dart';
 import 'mock_assistance.dart';
 import 'mock_collaboration.dart';
 import 'mock_demo.dart';
@@ -49,7 +51,8 @@ class MockRemoteSession
         SessionWindowsAccess,
         SessionDisplayAccess,
         MatchWindowAccess,
-        AppViewAccess {
+        AppViewAccess,
+        AppViewWindowsAccess {
   final MockSessionCollaboration? _customCollaboration;
   late final mockCollaboration =
       _customCollaboration ??
@@ -1093,6 +1096,7 @@ class MockRemoteSession
   int? get appViewFocusedDisplay => _appViewFocus;
 
   bool get _appViewSupported => _virtualDisplaySupported && options.appView.supported;
+  bool get _appViewWindowsSupported => _appViewSupported && options.appView.windowsSupported;
 
   List<WorkspaceApp> get _appViewApps =>
       options.appView.apps ??
@@ -1159,6 +1163,7 @@ class MockRemoteSession
     final unavailable = _appViewUnavailable;
     return AppViewState(
       supported: _appViewSupported && !_closed,
+      windowsSupported: _appViewWindowsSupported && !_closed,
       available: !_closed && unavailable == null,
       display: _appViewDisplay,
       unavailableCode: unavailable,
@@ -1194,21 +1199,33 @@ class MockRemoteSession
   }
 
   @override
-  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size) async =>
-      _startAppView(appId, size);
+  Future<AppViewDisplay> startAppView(
+    int appId,
+    MatchWindowSize size, {
+    bool seamless = false,
+  }) async => _startAppView(appId, size, seamless: seamless);
 
   @override
-  Future<AppViewDisplay> takeOverAppView(int appId, MatchWindowSize size) async {
+  Future<AppViewDisplay> takeOverAppView(
+    int appId,
+    MatchWindowSize size, {
+    bool seamless = false,
+  }) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
     try {
       mockCollaboration.requireSharedAction();
     } on KdError catch (error) {
       _failAppView(error.code);
     }
-    return _startAppView(appId, size, takeOver: true);
+    return _startAppView(appId, size, takeOver: true, seamless: seamless);
   }
 
-  AppViewDisplay _startAppView(int appId, MatchWindowSize size, {bool takeOver = false}) {
+  AppViewDisplay _startAppView(
+    int appId,
+    MatchWindowSize size, {
+    bool takeOver = false,
+    bool seamless = false,
+  }) {
     final replacing = takeOver && _appViewOccupant != null;
     _checkAppView(size, replacing: replacing);
     final app = _appViewApps.where((app) => app.id == appId).firstOrNull;
@@ -1220,7 +1237,10 @@ class MockRemoteSession
     _appViewTakenOverBy = null;
     _appViewNotice = null;
     _appViewMode = size;
-    return _setAppViewDisplay(size, app.name, _nextVirtualDisplayId++);
+    final asWindows = seamless && _appViewWindowsSupported;
+    final shown = _setAppViewDisplay(size, app.name, _nextVirtualDisplayId++, seamless: asWindows);
+    if (asWindows) scheduleMicrotask(() => _startWindows(app.name, size));
+    return shown;
   }
 
   @override
@@ -1236,6 +1256,7 @@ class MockRemoteSession
       size,
       current.appName,
       rebuild ? _nextVirtualDisplayId++ : current.id,
+      seamless: current.seamless,
     );
   }
 
@@ -1258,7 +1279,12 @@ class MockRemoteSession
     if (options.appView.failureCode case final code?) _failAppView(code);
   }
 
-  AppViewDisplay _setAppViewDisplay(MatchWindowSize size, String appName, int id) {
+  AppViewDisplay _setAppViewDisplay(
+    MatchWindowSize size,
+    String appName,
+    int id, {
+    bool seamless = false,
+  }) {
     final oldId = _appViewDisplay?.id;
     _displayList.removeWhere((display) => display.id == oldId);
     final shown = AppViewDisplay(
@@ -1267,6 +1293,7 @@ class MockRemoteSession
       height: size.height,
       hiDpi: size.hiDpi,
       appName: appName,
+      seamless: seamless,
     );
     _appViewDisplay = shown;
     _appViewFailure = null;
@@ -1345,6 +1372,7 @@ class MockRemoteSession
     _appViewMode = null;
     _appViewNotice = null;
     _appViewEndReason = reason;
+    _endWindows();
     _displayList.removeWhere((display) => display.id == shown.id);
     final retained = _subscribed.where((id) => id != shown.id).toList();
     if (retained.isEmpty && _subscribed.isNotEmpty) retained.add(_displayList.first.id);
@@ -1377,6 +1405,246 @@ class MockRemoteSession
     _appViewKeyMappingTouched = true;
     _emitAppView();
     return _appViewKeyMapping;
+  }
+
+  // The windows of the application, each as a stream of its own -----------------
+
+  AppViewWindows? _appWindows;
+  final _appWindowEvents = StreamController<AppViewWindows?>.broadcast();
+  final _appDragEvents = StreamController<AppViewDrag>.broadcast();
+  final List<int> _windowStreams = [];
+
+  /// What the viewer asked of the windows, oldest first: for tests.
+  final List<String> appViewWindowLog = [];
+
+  /// Where the viewer put its input: stream, position and what it was. For tests.
+  final List<(int, int, int, AppViewPointerEvent)> appViewPointerLog = [];
+
+  MockAppWindowStyle get _windowStyle => MockAppWindowStyle(
+    fontFamily: options.appView.windowFontFamily,
+    chinese: options.appView.chinese,
+    cornerRadiusPoints: options.appView.windowCornerRadiusPoints,
+    dark: options.appView.windowsDark,
+  );
+
+  @override
+  AppViewWindows? get appViewWindows => _appWindows;
+  @override
+  Stream<AppViewWindows?> get appViewWindowChanges => _appWindowEvents.stream;
+  @override
+  Stream<AppViewDrag> get appViewDrags => _appDragEvents.stream;
+
+  void _startWindows(String appName, MatchWindowSize size) {
+    if (_closed || _appViewDisplay == null) return;
+    simulateAppViewWindows(
+      options.appView.initialWindows ??
+          [
+            AppViewWindow(
+              windowId: 1,
+              kind: AppViewWindowKind.normal,
+              title: appName,
+              widthPx: math.min(size.width, 1200),
+              heightPx: math.min(size.height, 800),
+              widthPoints: math.min(size.width, 1200) / 2,
+              heightPoints: math.min(size.height, 800) / 2,
+              xPoints: 40,
+              yPoints: 24,
+              active: true,
+              streamId: 0,
+            ),
+          ],
+    );
+  }
+
+  void _endWindows() {
+    if (_appWindows == null) return;
+    _appWindows = null;
+    _dropWindowStreams(const []);
+    if (!_appWindowEvents.isClosed) _appWindowEvents.add(null);
+  }
+
+  /// Makes the list of windows the host reports [windows], as the host would after
+  /// a window came, went or changed. A window of its own that names no stream
+  /// (`streamId` null) is one the host has paused; one whose `streamId` is 0 is given
+  /// a stream here. The pictures of the streams are drawn from the list.
+  void simulateAppViewWindows(List<AppViewWindow> windows) {
+    final stage = _appViewDisplay;
+    if (_closed || stage == null) return;
+    final solved = [
+      for (final w in windows)
+        if (w.parentWindowId == null && w.streamId == 0)
+          _withStream(w, _streamFor(w.windowId))
+        else
+          w,
+    ];
+    // A menu is on the stream of its window, and the picture shows both.
+    final streamOf = {for (final w in solved) if (w.parentWindowId == null) w.windowId: w.streamId};
+    final settled = [
+      for (final w in solved)
+        if (w.parentWindowId != null)
+          _withStream(w, streamOf[w.parentWindowId])
+        else
+          _withCapture(w, solved),
+    ];
+    final streams = [
+      for (final w in settled)
+        if (w.parentWindowId == null && w.streamId != null) w.streamId!,
+    ];
+    _dropWindowStreams(streams);
+    for (final w in settled) {
+      if (w.parentWindowId != null || w.streamId == null) continue;
+      final index = _displayList.indexWhere((d) => d.id == w.streamId);
+      final capture = w.captureRect;
+      final display = RemoteDisplay(
+        id: w.streamId!,
+        name: w.title,
+        width: capture.width.round(),
+        height: capture.height.round(),
+        isVirtual: true,
+        kind: RemoteDisplayKind.appViewWindow,
+      );
+      if (index < 0) {
+        _displayList.add(display);
+        _windowStreams.add(w.streamId!);
+      } else {
+        _displayList[index] = display;
+      }
+    }
+    _displaysController.add(currentDisplays);
+    final subscribed = [
+      ..._subscribed.where((id) => !_windowStreams.contains(id)),
+      ...streams,
+    ];
+    _setSubscriptions(subscribed);
+    for (final id in streams) {
+      _displayFrames[id]?.render();
+    }
+    _appWindows = AppViewWindows(
+      displayId: stage.id,
+      windows: settled,
+      subscribedDisplayIds: subscribed,
+      iconPng: _appWindows?.iconPng,
+    );
+    if (!_appWindowEvents.isClosed) _appWindowEvents.add(_appWindows);
+  }
+
+  final Map<int, int> _streamOfWindow = {};
+  int _streamFor(int windowId) =>
+      _streamOfWindow.putIfAbsent(windowId, () => _nextVirtualDisplayId++);
+
+  static AppViewWindow _withStream(AppViewWindow w, int? stream) =>
+      w.copyWith(streamId: () => stream);
+
+  /// The window with the rectangle of its picture: its content and every menu
+  /// that belongs to it, when the list did not say.
+  static AppViewWindow _withCapture(AppViewWindow w, List<AppViewWindow> all) {
+    if (w.captureWidthPx > 0 && w.captureHeightPx > 0) return w;
+    var rect = w.contentRect;
+    for (final child in all) {
+      if (child.parentWindowId == w.windowId) rect = rect.expandToInclude(w.contentRectOf(child));
+    }
+    return w.copyWith(
+      captureXPx: rect.left.floor(),
+      captureYPx: rect.top.floor(),
+      captureWidthPx: rect.width.ceil(),
+      captureHeightPx: rect.height.ceil(),
+    );
+  }
+
+  void _dropWindowStreams(List<int> keep) {
+    final gone = _windowStreams.where((id) => !keep.contains(id)).toList();
+    if (gone.isEmpty) return;
+    _windowStreams.removeWhere(gone.contains);
+    _displayList.removeWhere((d) => gone.contains(d.id));
+    for (final id in gone) {
+      _displayFrames.remove(id)?.close();
+    }
+    _displaysController.add(currentDisplays);
+    if (keep.isEmpty) {
+      final retained = _subscribed.where((id) => !gone.contains(id)).toList();
+      if (retained.isNotEmpty) _setSubscriptions(retained);
+    }
+  }
+
+  /// Simulates the host dragging a window of its own: the viewer moves its own.
+  void simulateAppViewDrag(AppViewDrag drag) {
+    if (!_closed && !_appDragEvents.isClosed) _appDragEvents.add(drag);
+  }
+
+  @override
+  Future<AppViewWindow?> operateAppViewWindow(
+    int windowId,
+    AppViewWindowAction action, {
+    int? widthPx,
+    int? heightPx,
+  }) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    final snapshot = _appWindows;
+    if (snapshot == null) throw const KdError('app_view_not_active', 'No application');
+    final window = snapshot.byId(windowId);
+    if (window == null) throw const KdError('app_view_window_not_found', 'No such window');
+    appViewWindowLog.add(
+      '${action.name} $windowId${widthPx == null ? '' : ' ${widthPx}x$heightPx'}',
+    );
+    if (options.appView.failureCode case final code?) {
+      throw KdError(code, 'Window request failed');
+    }
+    switch (action) {
+      case AppViewWindowAction.close:
+        simulateAppViewWindows([
+          for (final w in snapshot.windows)
+            if (w.windowId != windowId && w.parentWindowId != windowId) _resetCapture(w),
+        ]);
+        return null;
+      case AppViewWindowAction.activate:
+        simulateAppViewWindows([
+          for (final w in snapshot.windows)
+            if (w.parentWindowId == null)
+              _resetCapture(w.copyWith(active: w.windowId == windowId))
+            else
+              _resetCapture(w),
+        ]);
+      case AppViewWindowAction.resize || AppViewWindowAction.zoom:
+        final scale = window.pixelsPerPoint;
+        final wide = math.max(160, widthPx ?? window.widthPx);
+        final high = math.max(120, heightPx ?? window.heightPx);
+        simulateAppViewWindows([
+          for (final w in snapshot.windows)
+            if (w.windowId == windowId)
+              _resetCapture(
+                w.copyWith(
+                  widthPx: wide,
+                  heightPx: high,
+                  widthPoints: wide / scale,
+                  heightPoints: high / scale,
+                ),
+              )
+            else
+              _resetCapture(w),
+        ]);
+      case AppViewWindowAction.minimize:
+        break;
+    }
+    return _appWindows?.byId(windowId);
+  }
+
+  /// The window with its capture rectangle recomputed on the next list.
+  static AppViewWindow _resetCapture(AppViewWindow w) => w.parentWindowId != null
+      ? w
+      : w.copyWith(captureXPx: 0, captureYPx: 0, captureWidthPx: 0, captureHeightPx: 0);
+
+  @override
+  Future<bool> probeAppViewDrag(int streamId, int x, int y) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    final band = options.appView.nativeTitleBarPx;
+    return _acceptsInput && band > 0 && y >= 0 && y < band;
+  }
+
+  @override
+  Future<void> sendAppViewPointer(int streamId, int x, int y, AppViewPointerEvent event) async {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (!_acceptsInput) return;
+    appViewPointerLog.add((streamId, x, y, event));
   }
 
   @override
@@ -1499,6 +1767,13 @@ class MockRemoteSession
   }
 
   ui.Image _renderScene(RemoteDisplay display, DesktopScene scene, int index) {
+    if (display.kind == RemoteDisplayKind.appViewWindow) {
+      final snapshot = _appWindows;
+      final top = snapshot?.topLevel.where((w) => w.streamId == display.id).firstOrNull;
+      if (snapshot != null && top != null) {
+        return paintMockAppWindow(top, snapshot.childrenOf(top.windowId), _windowStyle);
+      }
+    }
     scene
       ..size = ui.Size(display.width.toDouble(), display.height.toDouble())
       ..matched = display.name == 'Window Match' || display.kind == RemoteDisplayKind.appView
@@ -2143,6 +2418,8 @@ class MockRemoteSession
       _displayRecoveries,
       _matchWindowEvents,
       _appViewEvents,
+      _appWindowEvents,
+      _appDragEvents,
       _frames,
       _cursorController,
       _viewOnlyController,
