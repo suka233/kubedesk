@@ -1,6 +1,7 @@
 //! Combines AX top-level window identities and titles with Quartz's live stacking order.
 
 use super::*;
+use crate::workspace::match_window::overlaps;
 use kd_a11y::workspace::AppWindow;
 use kd_capture::DisplayInfo;
 use wire::{AppViewWindow as WindowInfo, AppViewWindowKind as Kind};
@@ -9,11 +10,50 @@ pub(super) fn supported() -> bool {
     native::app_window_identity_supported()
 }
 
-pub(super) fn top_level(owner: Process, dialogs: bool) -> kd_a11y::Result<Vec<Window>> {
-    Ok(native::app_windows(owner, dialogs)?
-        .into_iter()
-        .map(|item| item.window)
-        .collect())
+pub(super) fn top_level(
+    owner: Process,
+    seamless: bool,
+    ignored: &mut HashSet<u64>,
+) -> Outcome<Vec<AppWindow>> {
+    let ax = native::app_windows(owner, seamless).map_err(window_error)?;
+    let quartz = kd_capture::macos_all_desktop_windows().map_err(display_error)?;
+    let candidates = placement_candidates(ax, &quartz);
+    if !seamless {
+        log_ignored(
+            ignored,
+            quartz.iter().filter(|window| {
+                window.owner.pid == owner.pid
+                    && !candidates.iter().any(|item| item.window.id.0 == window.id)
+            }),
+        );
+    }
+    Ok(candidates)
+}
+
+fn placement_candidates(mut ax: Vec<AppWindow>, quartz: &[DesktopWindow]) -> Vec<AppWindow> {
+    ax.retain(|item| {
+        quartz.iter().any(|window| {
+            window.layer == 0
+                && window.id == item.window.id.0
+                && window.owner.pid == item.window.owner.pid
+        })
+    });
+    ax
+}
+
+fn log_ignored<'a>(ignored: &mut HashSet<u64>, windows: impl Iterator<Item = &'a DesktopWindow>) {
+    let mut current = HashSet::new();
+    for window in windows {
+        if current.insert(window.id) && !ignored.contains(&window.id) {
+            tracing::debug!(
+                window_id = window.id,
+                pid = window.owner.pid,
+                layer = window.layer,
+                "ignoring app view auxiliary window"
+            );
+        }
+    }
+    *ignored = current;
 }
 
 pub(super) fn frame(window: &DesktopWindow) -> LogicalRect {
@@ -41,6 +81,7 @@ pub(super) fn inventory(
     pid: u32,
     foreground: bool,
     placed: impl Fn(Window) -> bool,
+    ignored: &mut HashSet<u64>,
 ) -> Vec<WindowInfo> {
     let (x, y) = (stage.position_points.x, stage.position_points.y);
     let scale = stage.scale_factor;
@@ -50,17 +91,10 @@ pub(super) fn inventory(
         width: f64::from(stage.width) / scale,
         height: f64::from(stage.height) / scale,
     };
-    let surfaces: Vec<_> = quartz
+    let surfaces = quartz
         .iter()
         .enumerate()
-        .filter(|(_, window)| {
-            window.owner.pid == pid
-                && window.origin.x < x + stage_bounds.width
-                && window.origin.y < y + stage_bounds.height
-                && window.origin.x + window.size.0 > x
-                && window.origin.y + window.size.1 > y
-        })
-        .collect();
+        .filter(|(_, window)| window.owner.pid == pid);
     let metadata = |z: usize, window: &DesktopWindow, kind: Kind, parent, title: &str, active| {
         let mut title_end = title.len().min(1024);
         while !title.is_char_boundary(title_end) {
@@ -84,12 +118,12 @@ pub(super) fn inventory(
         }
     };
     let mut roots = Vec::new();
-    for &(z, window) in &surfaces {
-        if frame_fits(frame(window), stage_bounds)
+    for (z, window) in surfaces.clone() {
+        if window.layer == 0
+            && frame_fits(frame(window), stage_bounds)
             && let Some(item) = ax
                 .iter()
                 .find(|item| item.window.id.0 == window.id && placed(item.window))
-            && !ax.iter().any(|owner| owner.sheets.contains(&window.id))
         {
             let kind = if item.dialog {
                 Kind::Dialog
@@ -107,24 +141,30 @@ pub(super) fn inventory(
             ));
         }
     }
-    let focused = roots.iter().find(|(_, item)| item.active).or(roots.first());
     let mut popups = Vec::new();
+    let mut auxiliary = Vec::new();
     for (z, window) in surfaces {
-        let sheet_owner = ax.iter().find(|item| item.sheets.contains(&window.id));
-        if sheet_owner.is_none()
-            && (window.layer <= 0 || ax.iter().any(|item| item.window.id.0 == window.id))
-        {
+        if window.layer == 0 && ax.iter().any(|item| item.window.id.0 == window.id) {
             continue;
         }
-        let parent = if let Some(owner) = sheet_owner {
+        let sheet_owner = ax.iter().find(|item| item.sheets.contains(&window.id));
+        let parent = if !overlaps(frame(window), stage_bounds) {
+            None
+        } else if let Some(owner) = sheet_owner {
             roots
                 .iter()
                 .find(|(_, item)| item.window_id == owner.window.id.0)
-        } else {
-            roots
+        } else if window.layer != 0 {
+            let mut overlapping = roots
                 .iter()
+                .filter(|(root, _)| overlaps(frame(root), frame(window)));
+            overlapping
+                .clone()
                 .find(|(root, _)| root.contains(window.origin))
-                .or(focused)
+                .or_else(|| overlapping.clone().find(|(_, item)| item.active))
+                .or_else(|| overlapping.next())
+        } else {
+            None
         };
         if let Some((_, parent)) = parent {
             let kind = if sheet_owner.is_some() {
@@ -140,8 +180,11 @@ pub(super) fn inventory(
                 &window.title,
                 false,
             ));
+        } else {
+            auxiliary.push(window);
         }
     }
+    log_ignored(ignored, auxiliary.into_iter());
     roots
         .into_iter()
         .map(|(_, item)| item)
@@ -155,7 +198,7 @@ mod tests {
     use kd_capture::Point;
 
     #[test]
-    fn attaches_only_stage_popups_and_keeps_an_ax_sheet_with_its_owner() {
+    fn places_only_ax_roots_and_composites_overlapping_popups_and_sheets() {
         let stage = DisplayInfo {
             id: "stage".into(),
             name: "Remote App".into(),
@@ -191,11 +234,15 @@ mod tests {
             focused,
             sheets,
         };
-        let ax = [
+        let ax = vec![
             ax_window(3, false, false, vec![1]),
             ax_window(4, true, true, Vec::new()),
+            ax_window(5, false, false, Vec::new()),
             ax_window(7, false, false, Vec::new()),
+            ax_window(9, true, false, Vec::new()),
         ];
+        let mut auxiliary = surface(8, 50, 0, 805.0);
+        auxiliary.size = (66.0, 20.0);
         let quartz = [
             surface(1, 50, 0, 996.0),
             surface(2, 50, 8, 805.0),
@@ -204,9 +251,18 @@ mod tests {
             surface(5, 52, 10, 800.0),
             surface(6, 50, 10, 300.0),
             surface(7, 50, 0, 1380.0),
+            auxiliary,
+            surface(9, 50, 8, 940.0),
+            surface(10, 50, 8, 1200.0),
+            surface(11, 50, -1, 970.0),
         ];
-        let inventory = inventory(&ax, &quartz, &stage, 50, true, |_| true);
-        assert_eq!(inventory.len(), 4);
+        let placed = placement_candidates(ax, &quartz);
+        let placement_ids: Vec<_> = placed.iter().map(|item| item.window.id.0).collect();
+        assert_eq!(placement_ids, [3, 4, 7]);
+        let mut ignored = HashSet::new();
+        let inventory = inventory(&placed, &quartz, &stage, 50, true, |_| true, &mut ignored);
+        assert_eq!(inventory.len(), 6);
+        assert_eq!(ignored, HashSet::from([6, 8, 10]));
         let find = |id| {
             inventory
                 .iter()
@@ -217,6 +273,10 @@ mod tests {
         assert_eq!(find(1).kind(), Kind::Sheet);
         assert_eq!(find(2).parent_window_id, Some(4));
         assert_eq!(find(2).kind(), Kind::Popup);
+        // The elevated AX dialog overlaps window 3 with its edge, despite starting outside it.
+        assert_eq!(find(9).parent_window_id, Some(3));
+        assert_eq!(find(9).kind(), Kind::Popup);
+        assert_eq!(find(11).parent_window_id, Some(3));
         assert_eq!(find(3).x_points, 160.0);
         assert_eq!(find(3).width_px, 240);
         assert!(find(4).active);

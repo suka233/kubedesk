@@ -1,4 +1,4 @@
-use std::{fs::File, sync::mpsc, thread, time::Instant};
+use std::{collections::HashSet, fs::File, sync::mpsc, thread, time::Instant};
 
 use async_trait::async_trait;
 use kd_a11y::{PermissionStatus, WindowId};
@@ -162,8 +162,15 @@ impl AppViewBackend for Backend {
                         Code::LaunchFailed
                     })?;
                 }
-                let initial =
-                    wait_for_windows(was_running, &mut process, &key, &security, seamless)?;
+                let mut ignored_windows = HashSet::new();
+                let initial = wait_for_windows(
+                    was_running,
+                    &mut process,
+                    &key,
+                    &security,
+                    seamless,
+                    &mut ignored_windows,
+                )?;
                 let process = process.ok_or(Code::AppNotFound)?;
                 let mut desktop = DesktopApp {
                     registry,
@@ -176,6 +183,7 @@ impl AppViewBackend for Backend {
                     windows: HashMap::new(),
                     window_updates: seamless.then(|| watch::channel(Vec::new()).0),
                     ax_windows: Vec::new(),
+                    ignored_windows,
                 };
                 desktop.activate(size, initial, &security)?;
                 let primary = physical_primary(&desktop.registry)
@@ -221,10 +229,10 @@ impl AppViewBackend for Backend {
         kd_capture::with_platform_context(|| kd_capture::macos_activate_application(pid))
     }
 
-    fn activate_target(&self, target: &AppViewTarget) -> bool {
+    fn activate_target(&self, target: &AppViewTarget, deadline: Instant) -> bool {
         app_process(target).is_some_and(|process| {
             kd_capture::with_platform_context(|| {
-                native::activate_application(process, None).is_ok()
+                native::activate_application(process, None, deadline).is_ok()
             })
         })
     }
@@ -261,10 +269,10 @@ impl AppViewBackend for Backend {
             .is_some_and(|window| native::native_titlebar(window, point.x, point.y))
     }
 
-    fn raise_app_window(&self, target: &AppViewTarget, id: u64) -> bool {
+    fn raise_app_window(&self, target: &AppViewTarget, id: u64, deadline: Instant) -> bool {
         app_window(target, id).is_some_and(|window| {
             kd_capture::with_platform_context(|| {
-                native::activate_application(window.owner, Some(window.id)).is_ok()
+                native::activate_application(window.owner, Some(window.id), deadline).is_ok()
             })
         })
     }
@@ -307,6 +315,7 @@ fn wait_for_windows(
     key: &Path,
     security: &watch::Receiver<HostSecuritySettings>,
     seamless: bool,
+    ignored_windows: &mut HashSet<u64>,
 ) -> Outcome<Vec<native::AppWindow>> {
     let deadline = Instant::now() + WINDOW_WAIT;
     let mut requested_window = false;
@@ -325,7 +334,7 @@ fn wait_for_windows(
             if !running(owner) {
                 return Err(Code::NoWindow);
             }
-            match native::app_windows(owner, seamless) {
+            match windows::top_level(owner, seamless, ignored_windows) {
                 Ok(windows) if !windows.is_empty() => return Ok(windows),
                 Ok(_) if was_running && !requested_window => {
                     requested_window = true;
@@ -333,11 +342,9 @@ fn wait_for_windows(
                         tracing::debug!(%error, "app view is waiting for a new window");
                     }
                 }
-                Err(error @ kd_a11y::Error::PermissionDenied(_)) => {
-                    return Err(window_error(error));
-                }
-                Err(error) => {
-                    tracing::debug!(%error, "app view is waiting for accessibility windows")
+                Err(Code::AccessibilityDenied) => return Err(Code::AccessibilityDenied),
+                Err(status) => {
+                    tracing::debug!(?status, "app view is waiting for top-level windows")
                 }
                 Ok(_) => {}
             }
@@ -545,6 +552,7 @@ struct DesktopApp {
     windows: HashMap<Window, SavedWindow>,
     window_updates: Option<watch::Sender<Vec<wire::AppViewWindow>>>,
     ax_windows: Vec<native::AppWindow>,
+    ignored_windows: HashSet<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -731,7 +739,7 @@ impl DesktopApp {
                 .window_moves
                 .lock()
                 .expect("window placement changes");
-            self.ax_windows = native::app_windows(self.process, true).map_err(window_error)?;
+            self.ax_windows = windows::top_level(self.process, true, &mut self.ignored_windows)?;
             DisplayArrangement::position_app_views().map_err(display_error)?;
             let largest = self
                 .ax_windows
@@ -749,11 +757,11 @@ impl DesktopApp {
         self.publish_windows()
     }
 
-    fn publish_windows(&self) -> Outcome<()> {
+    fn publish_windows(&mut self) -> Outcome<()> {
         self.publish_window_frames(None)
     }
 
-    fn publish_window_frames(&self, resized: Option<(WindowId, LogicalRect)>) -> Outcome<()> {
+    fn publish_window_frames(&mut self, resized: Option<(WindowId, LogicalRect)>) -> Outcome<()> {
         let Some(updates) = &self.window_updates else {
             return Ok(());
         };
@@ -784,6 +792,7 @@ impl DesktopApp {
             self.process.pid,
             foreground,
             |window| self.windows.get(&window).is_some_and(|saved| saved.placed),
+            &mut self.ignored_windows,
         );
         updates.send_if_modified(|current| {
             if *current == next {
@@ -868,8 +877,12 @@ impl DesktopApp {
                 Some((window.id, LogicalRect { x, y, ..frame }))
             }
             Action::Activate => {
-                native::activate_application(window.owner, Some(window.id))
-                    .map_err(window_error)?;
+                native::activate_application(
+                    window.owner,
+                    Some(window.id),
+                    Instant::now() + Duration::from_millis(300),
+                )
+                .map_err(window_error)?;
                 None
             }
             Action::Close => {
@@ -878,16 +891,22 @@ impl DesktopApp {
             }
             _ => return Err(Code::InvalidRequest),
         };
-        self.ax_windows = native::app_windows(self.process, true).map_err(window_error)?;
+        self.ax_windows = windows::top_level(self.process, true, &mut self.ignored_windows)?;
         self.publish_window_frames(resized)
     }
 
     fn move_windows(&mut self, retile: bool) -> Outcome<()> {
         let seamless = self.window_updates.is_some();
+        if seamless && retile {
+            self.ax_windows = windows::top_level(self.process, true, &mut self.ignored_windows)?;
+        }
         let windows = if seamless {
             self.ax_windows.iter().map(|item| item.window).collect()
         } else {
-            windows::top_level(self.process, false).map_err(window_error)?
+            windows::top_level(self.process, false, &mut self.ignored_windows)?
+                .into_iter()
+                .map(|item| item.window)
+                .collect::<Vec<_>>()
         };
         let display = self
             .replacement

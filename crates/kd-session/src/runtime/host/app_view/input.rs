@@ -5,6 +5,10 @@ use crate::core::is_app_view_input;
 
 const NOTICE_INTERVAL: Duration = Duration::from_secs(1);
 const FOREGROUND_DEBOUNCE: Duration = Duration::from_secs(1);
+const ACTIVATION_ATTEMPTS: u8 = 3;
+const ACTIVATION_BUDGET: Duration = Duration::from_millis(300);
+const ACTIVATION_ATTEMPT_BUDGET: Duration = Duration::from_millis(85);
+const ACTIVATION_RETRY_DELAY: Duration = Duration::from_millis(10);
 const NOTIFICATION_CENTER: &str = "UserNotificationCenter";
 const SYSTEM_DIALOG_OWNERS: &[&str] = &[
     "SecurityAgent",
@@ -15,6 +19,10 @@ const SYSTEM_DIALOG_OWNERS: &[&str] = &[
     "OpenAndSavePanelService",
     "com.apple.appkit.xpc.openAndSavePanelService",
 ];
+
+fn input_blocked(event: &str, display_id: Option<u64>, reason: &str) {
+    tracing::debug!(event, ?display_id, reason, "app view input blocked");
+}
 
 fn system_window(window: &DesktopWindow) -> bool {
     match window.owner.name.as_str() {
@@ -341,6 +349,7 @@ impl HostSession {
         if display_id.is_some_and(|id| self.displays.get(id).is_none())
             && self.owned_window_app().is_some()
         {
+            input_blocked("focus", display_id, "unknown_display");
             return;
         }
         let display_id = display_id.filter(|&id| self.displays.get(id).is_some());
@@ -371,7 +380,15 @@ impl HostSession {
             input.pointer = Pointer::Unknown;
         }
         tracing::debug!(?display_id, "app view input focus changed");
-        if allowed && let Some(app) = app.filter(|app| !app.paused.get()) {
+        if let Some(app) = app {
+            if !allowed {
+                input_blocked("focus", display_id, "input_unavailable");
+                return;
+            }
+            if app.paused.get() {
+                input_blocked("focus", display_id, "app_view_paused");
+                return;
+            }
             let backend = self.app_view_backend.as_ref().expect("app view backend");
             remember_foreground(&mut input, backend.as_ref(), previous);
             self.restore_app_view_focus(&mut input, &app, backend.as_ref());
@@ -398,7 +415,7 @@ impl HostSession {
             self.restore_app_view_focus(&mut input, app, backend.as_ref());
         } else {
             // Controllers predating focus reports expect the app to be active after opening it.
-            self.ensure_app_foreground(&mut input, app, backend.as_ref(), None, true);
+            self.ensure_app_foreground(&mut input, app, backend.as_ref(), None, true, "focus");
         }
     }
 
@@ -410,7 +427,7 @@ impl HostSession {
     ) {
         if input.focus.app_view {
             if self.focuses_app_view(input.focus, app) {
-                self.ensure_app_foreground(input, app, backend, input.focus.display, true);
+                self.ensure_app_foreground(input, app, backend, input.focus.display, true, "focus");
             }
         } else if let Some(pid) = input.focus.display.and_then(|id| input.frontmost.get(&id)) {
             let foreground = backend.foreground();
@@ -437,6 +454,44 @@ impl HostSession {
             })
     }
 
+    fn app_view_input_target(
+        &self,
+        can_view: bool,
+        display_id: Option<u64>,
+        event: &str,
+    ) -> Option<Rc<PublishedAppView>> {
+        if !can_view {
+            input_blocked(event, display_id, "view_denied");
+            return None;
+        }
+        let Some(app) = self.published_app_view() else {
+            input_blocked(event, display_id, "app_view_inactive");
+            return None;
+        };
+        if app.paused.get() {
+            input_blocked(event, display_id, "app_view_paused");
+            return None;
+        }
+        Some(app)
+    }
+
+    fn app_view_keyboard_target(
+        &self,
+        input: &mut AppViewInput,
+        can_view: bool,
+        event: &str,
+    ) -> Option<Rc<PublishedAppView>> {
+        let display_id = input.focus.display;
+        let app = self.app_view_input_target(can_view, display_id, event)?;
+        if !self.focuses_app_view(input.focus, &app) {
+            input_blocked(event, display_id, "stale_focus");
+            return None;
+        }
+        let backend = self.app_view_backend.as_ref().expect("app view backend");
+        self.ensure_app_foreground(input, &app, backend.as_ref(), display_id, false, event)
+            .then_some(app)
+    }
+
     fn ensure_app_foreground(
         &self,
         input: &mut AppViewInput,
@@ -444,54 +499,92 @@ impl HostSession {
         backend: &dyn AppViewBackend,
         display_id: Option<u64>,
         switching_focus: bool,
+        event: &str,
     ) -> bool {
-        let foreground = backend.foreground();
-        let Ok(windows) = backend.desktop_windows() else {
-            return false;
+        let mut foreground = backend.foreground();
+        let windows = match backend.desktop_windows() {
+            Ok(windows) => windows,
+            Err(error) => {
+                tracing::debug!(
+                    event, ?display_id, %error, reason = "desktop_windows_unavailable",
+                    "app view input blocked"
+                );
+                return false;
+            }
         };
         app.establish_system_window_baseline(backend);
         if let Some(blocker) = keyboard_blocker(&windows, foreground.as_ref(), app, backend) {
+            tracing::debug!(
+                event, ?display_id, window_id = blocker.id, blocker_pid = blocker.owner.pid,
+                owner = %blocker.owner.name, reason = "system_window", "app view input blocked"
+            );
             self.report_system_window(input, app, backend, blocker);
             return false;
         }
         if !switching_focus {
             self.report_foreground(input, app, backend, foreground.as_ref(), &windows);
         }
-        if let Some(owner) = &foreground {
-            if owner.pid == app.target.pid && !switching_focus {
-                return true;
-            }
-            if system_foreground(&owner.name) {
-                return false;
-            }
+        if !switching_focus
+            && foreground
+                .as_ref()
+                .is_some_and(|owner| owner.pid == app.target.pid)
+        {
+            return true;
         }
         let window_id = display_id
             .and_then(|id| self.window_for_stream(id))
             .map(|(_, id)| id);
-        let activated = window_id.map_or_else(
-            || backend.activate_target(&app.target),
-            |id| backend.raise_app_window(&app.target, id),
-        );
-        let current = backend.foreground();
-        if activated
-            && current
+        let deadline = Instant::now() + ACTIVATION_BUDGET;
+        let mut attempts = 0;
+        while attempts < ACTIVATION_ATTEMPTS {
+            if let Some(owner) = foreground
                 .as_ref()
-                .is_some_and(|owner| owner.pid == app.target.pid)
-        {
-            input.foreign_foreground = None;
-            return true;
+                .filter(|owner| system_foreground(&owner.name))
+            {
+                tracing::debug!(
+                    event, ?display_id, foreground_pid = owner.pid, owner = %owner.name,
+                    reason = "system_foreground", "app view input blocked"
+                );
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            attempts += 1;
+            let attempt_deadline = (now + ACTIVATION_ATTEMPT_BUDGET).min(deadline);
+            let activated = window_id.map_or_else(
+                || backend.activate_target(&app.target, attempt_deadline),
+                |id| backend.raise_app_window(&app.target, id, attempt_deadline),
+            );
+            foreground = backend.foreground();
+            if activated
+                && foreground
+                    .as_ref()
+                    .is_some_and(|owner| owner.pid == app.target.pid)
+            {
+                input.foreign_foreground = None;
+                return true;
+            }
+            if attempts < ACTIVATION_ATTEMPTS {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(remaining.min(ACTIVATION_RETRY_DELAY));
+                foreground = backend.foreground();
+            }
         }
-        let owner = current
-            .or(foreground)
-            .unwrap_or_else(|| DesktopApplication {
-                pid: 0,
-                name: String::new(),
-            });
-        tracing::warn!(
+        let owner = foreground.unwrap_or_else(|| DesktopApplication {
+            pid: 0,
+            name: String::new(),
+        });
+        tracing::debug!(
+            event,
+            ?display_id,
             pid = app.target.pid,
             foreground_pid = owner.pid,
             ?window_id,
-            "could not activate app view application"
+            attempts,
+            reason = "activation_failed",
+            "app view input blocked"
         );
         let window = windows.iter().find(|window| window.owner.pid == owner.pid);
         input.notify(
@@ -520,11 +613,19 @@ impl HostSession {
                 }
             }
             input.pointer = Pointer::App(*mouse, None);
-            if can_view && let Some((point, local)) = self.app_view_pointer(mouse) {
-                injector.mouse_move_workspace(point.x, point.y)?;
-                input.pointer = Pointer::App(*mouse, Some(point));
-                if let Some(cursor) = cursor {
-                    cursor.injected(mouse.display_id, local, tokio::time::Instant::now());
+            let display_id = Some(mouse.display_id);
+            if self
+                .app_view_input_target(can_view, display_id, "motion")
+                .is_some()
+            {
+                if let Some((point, local)) = self.app_view_pointer(mouse) {
+                    injector.mouse_move_workspace(point.x, point.y)?;
+                    input.pointer = Pointer::App(*mouse, Some(point));
+                    if let Some(cursor) = cursor {
+                        cursor.injected(mouse.display_id, local, tokio::time::Instant::now());
+                    }
+                } else {
+                    input_blocked("motion", display_id, "unavailable_pointer_position");
                 }
             }
             self.observe_window_drag(false);
@@ -545,9 +646,15 @@ impl HostSession {
     ) -> Result<()> {
         use wire::app_view_pointer::Action;
         let Some(mouse) = pointer.position else {
+            input_blocked("window_pointer", None, "missing_pointer_position");
             return Ok(());
         };
         if self.window_for_stream(mouse.display_id).is_none() {
+            input_blocked(
+                "window_pointer",
+                Some(mouse.display_id),
+                "stale_window_stream",
+            );
             if matches!(pointer.action, Some(Action::Button(event)) if event.state() == wire::KeyState::Up)
             {
                 self.app_view_input.borrow_mut().release(injector)?;
@@ -582,6 +689,9 @@ impl HostSession {
         match payload {
             Payload::KeyEvent(event) => {
                 let Some((key, down)) = Key::parse(event)? else {
+                    if input.focus.app_view {
+                        input_blocked("key", focused_display, "unsupported_key");
+                    }
                     return Ok(true);
                 };
                 if !input.focus.app_view {
@@ -590,19 +700,7 @@ impl HostSession {
                     }
                     return Ok(true);
                 }
-                if can_view
-                    && let Some(app) = self
-                        .published_app_view()
-                        .filter(|app| !app.paused.get() && self.focuses_app_view(input.focus, app))
-                    && let Some(backend) = &self.app_view_backend
-                    && self.ensure_app_foreground(
-                        &mut input,
-                        &app,
-                        backend.as_ref(),
-                        focused_display,
-                        false,
-                    )
-                {
+                if let Some(app) = self.app_view_keyboard_target(&mut input, can_view, "key") {
                     let mapping = self
                         .app_view_mapping_applies()
                         .then(|| app.key_mapping_enabled.get());
@@ -615,36 +713,32 @@ impl HostSession {
                 input.keys.suppress(key, down);
                 Ok(true)
             }
-            Payload::TextInput(_) if input.focus.app_view => {
-                if can_view
-                    && let Some(app) = self
-                        .published_app_view()
-                        .filter(|app| !app.paused.get() && self.focuses_app_view(input.focus, app))
-                    && let Some(backend) = &self.app_view_backend
-                    && self.ensure_app_foreground(
-                        &mut input,
-                        &app,
-                        backend.as_ref(),
-                        focused_display,
-                        false,
-                    )
-                {
-                    Ok(false)
-                } else {
-                    Ok(true)
-                }
-            }
+            Payload::TextInput(_) if input.focus.app_view => Ok(self
+                .app_view_keyboard_target(&mut input, can_view, "text")
+                .is_none()),
             Payload::MouseButton(event) => {
                 let button = mouse_button(event.button())?;
                 let down = down(event.state)?;
+                let action = if down { "button_down" } else { "button_up" };
+                let display = match input.pointer {
+                    Pointer::App(mouse, _) => Some(mouse.display_id),
+                    _ => focused_display,
+                };
                 let prior = input.buttons.get(&event.button()).copied();
                 if prior == Some(Button::Blocked) {
+                    input_blocked(action, display, "press_blocked");
                     if !down {
                         input.buttons.remove(&event.button());
                     }
                     return Ok(true);
                 }
-                let hit = self.app_view_hit(&mut input, injector, can_view)?;
+                let hit = self.app_view_hit(
+                    &mut input,
+                    injector,
+                    can_view,
+                    action,
+                    down && prior.is_none(),
+                )?;
                 match (hit, prior) {
                     (PointerHit::Desktop, None | Some(Button::Desktop)) => {
                         if down {
@@ -658,30 +752,6 @@ impl HostSession {
                         let Pointer::App(mouse, _) = input.pointer else {
                             unreachable!("app view hit requires an app view pointer");
                         };
-                        let backend = self.app_view_backend.as_ref().expect("app view backend");
-                        if backend
-                            .foreground()
-                            .is_none_or(|owner| owner.pid != app.target.pid)
-                        {
-                            let activated = self.ensure_app_foreground(
-                                &mut input,
-                                &app,
-                                backend.as_ref(),
-                                Some(mouse.display_id),
-                                false,
-                            );
-                            // Raising an application can change its window and cursor position.
-                            input.pointer = Pointer::App(mouse, None);
-                            if !activated
-                                || !matches!(
-                                    self.app_view_hit(&mut input, injector, can_view)?,
-                                    PointerHit::App(_)
-                                )
-                            {
-                                input.buttons.insert(event.button(), Button::Blocked);
-                                return Ok(true);
-                            }
-                        }
                         if self.focuses_app_view(input.focus, &app)
                             && self.app_view_mapping_applies()
                         {
@@ -718,10 +788,20 @@ impl HostSession {
                             if event.button() == wire::MouseButtonKind::Left {
                                 self.schedule_window_drag_end();
                             }
+                        } else {
+                            input_blocked(action, display, "button_already_down");
                         }
                         Ok(true)
                     }
-                    (_, prior) => {
+                    (hit, prior) => {
+                        if !matches!(hit, PointerHit::Blocked) {
+                            let reason = if prior.is_none() {
+                                "press_missing"
+                            } else {
+                                "button_target_changed"
+                            };
+                            input_blocked(action, display, reason);
+                        }
                         match prior {
                             Some(Button::App(pid)) => {
                                 injector.cancel_app_view_button(button, pid)?
@@ -742,7 +822,7 @@ impl HostSession {
                 }
             }
             Payload::MouseWheel(_) => Ok(matches!(
-                self.app_view_hit(&mut input, injector, can_view)?,
+                self.app_view_hit(&mut input, injector, can_view, "wheel", false)?,
                 PointerHit::Blocked
             )),
             _ => Ok(false),
@@ -754,36 +834,87 @@ impl HostSession {
         input: &mut AppViewInput,
         injector: &mut dyn InputInjector,
         can_view: bool,
+        event: &str,
+        activate: bool,
     ) -> Result<PointerHit> {
-        let (mouse, positioned) = match &input.pointer {
-            Pointer::App(mouse, point) => (mouse, *point),
-            Pointer::Unknown if input.focus.app_view => return Ok(PointerHit::Blocked),
+        let (mouse, mut positioned) = match input.pointer {
+            Pointer::App(mouse, point) => (mouse, point),
+            Pointer::Unknown if input.focus.app_view => {
+                input_blocked(event, input.focus.display, "missing_pointer_position");
+                return Ok(PointerHit::Blocked);
+            }
             _ => return Ok(PointerHit::Desktop),
         };
-        let display_id = mouse.display_id;
-        let Some(app) = self.published_app_view().filter(|_| can_view) else {
+        let display_id = Some(mouse.display_id);
+        let Some(app) = self.app_view_input_target(can_view, display_id, event) else {
             return Ok(PointerHit::Blocked);
         };
-        let Some((point, _)) = self.app_view_pointer(mouse) else {
+        let Some((mut point, _)) = self.app_view_pointer(&mouse) else {
+            input_blocked(event, display_id, "unavailable_pointer_position");
             return Ok(PointerHit::Blocked);
         };
         input.track_app(&app);
         let backend = self.app_view_backend.as_ref().expect("app view backend");
+        if activate
+            && backend
+                .foreground()
+                .is_none_or(|owner| owner.pid != app.target.pid)
+        {
+            if !self.ensure_app_foreground(input, &app, backend.as_ref(), display_id, false, event)
+            {
+                return Ok(PointerHit::Blocked);
+            }
+            // Raising a window can change the mapping from stream pixels to the desktop.
+            let Some((raised_point, _)) = self.app_view_pointer(&mouse) else {
+                input_blocked(
+                    event,
+                    display_id,
+                    "pointer_position_unavailable_after_activation",
+                );
+                return Ok(PointerHit::Blocked);
+            };
+            point = raised_point;
+            positioned = None;
+        }
         if let Some(owner) = backend.application_at_position(point)
             && owner.pid != app.target.pid
         {
+            let reason = if system_foreground(&owner.name) || owner.name == NOTIFICATION_CENTER {
+                "system_window_at_pointer"
+            } else {
+                "foreign_process_at_pointer"
+            };
+            tracing::debug!(
+                event, ?display_id, reason, target_pid = app.target.pid, hit_pid = owner.pid,
+                owner = %owner.name, "app view input blocked"
+            );
             input.notify(
                 &app,
                 NoticeKind::InputBlocked,
                 &owner,
-                Some(display_id),
+                display_id,
                 Instant::now(),
             );
             return Ok(PointerHit::Blocked);
         }
-        if let Some((_, id)) = self.window_for_stream(display_id)
+        if let Some((_, id)) = self.window_for_stream(mouse.display_id)
             && !self.window_accepts_hit(&app, id, point)
         {
+            tracing::debug!(
+                event,
+                ?display_id,
+                window_id = id,
+                reason = "window_not_hit",
+                "app view input blocked"
+            );
+            return Ok(PointerHit::Blocked);
+        }
+        if activate
+            && backend
+                .foreground()
+                .is_none_or(|owner| owner.pid != app.target.pid)
+        {
+            input_blocked(event, display_id, "foreground_changed_during_hit_test");
             return Ok(PointerHit::Blocked);
         }
         if Some(point) != positioned {

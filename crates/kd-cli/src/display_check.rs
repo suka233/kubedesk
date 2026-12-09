@@ -449,6 +449,11 @@ async fn wait_for_frame(
 
 fn save_frame(path: &Path, frame: &VideoFrame) -> Result<()> {
     super::validation::snapshot(path, frame)?;
+    print_saved_frame(path, frame);
+    Ok(())
+}
+
+fn print_saved_frame(path: &Path, frame: &VideoFrame) {
     println!(
         "Display {} {}x{} saved to {}",
         frame.display_id,
@@ -456,7 +461,6 @@ fn save_frame(path: &Path, frame: &VideoFrame) -> Result<()> {
         frame.height,
         path.display()
     );
-    Ok(())
 }
 
 #[cfg(test)]

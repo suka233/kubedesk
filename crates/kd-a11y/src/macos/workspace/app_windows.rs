@@ -84,67 +84,92 @@ fn elements(app: &Element) -> Result<Vec<Element>> {
     app.elements("AXWindows", app.count("AXWindows")?.min(256))
 }
 
-/// Activates an application and raises the requested window, or its main window.
-pub fn activate_application(owner: Process, window_id: Option<WindowId>) -> Result<()> {
-    const AX_TIMEOUT: f32 = 0.05;
+/// Activates an application and raises its window within the supplied deadline.
+pub fn activate_application(
+    owner: Process,
+    window_id: Option<WindowId>,
+    deadline: Instant,
+) -> Result<()> {
     reject_own_window(owner.pid)?;
     let app = application(owner)?;
     if app.isHidden() {
         app.unhide();
     }
+    // Keep part of the attempt available for AppKit activation and foreground confirmation.
+    let now = Instant::now();
+    let ax_deadline = now + deadline.saturating_duration_since(now) / 2;
+    let limit_ax = |element: &Element| {
+        let remaining = ax_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::CannotComplete);
+        }
+        element.set_messaging_timeout(remaining.as_secs_f32())
+    };
     let accessibility = (|| {
         let app = Element::application(owner.pid)?;
-        app.set_messaging_timeout(AX_TIMEOUT)?;
+        limit_ax(&app)?;
         let value = CFBoolean::true_value();
         let frontmost = app.set("AXFrontmost", &value);
+        limit_ax(&app)?;
         let window = match window_id {
-            Some(wanted) => elements(&app)?
-                .into_iter()
-                .find(|window| id(window) == Some(wanted.0))
-                .ok_or(Error::WindowNotFound)?,
+            Some(wanted) => {
+                let count = app.count("AXWindows")?.min(256);
+                limit_ax(&app)?;
+                let mut selected = None;
+                for window in app.elements("AXWindows", count)? {
+                    limit_ax(&window)?;
+                    if id(&window) == Some(wanted.0) {
+                        selected = Some(window);
+                        break;
+                    }
+                }
+                selected.ok_or(Error::WindowNotFound)?
+            }
             None => app
                 .attribute("AXMainWindow")
                 .ok()
                 .flatten()
-                .or_else(|| app.attribute("AXFocusedWindow").ok().flatten())
+                .or_else(|| {
+                    limit_ax(&app).ok()?;
+                    app.attribute("AXFocusedWindow").ok().flatten()
+                })
                 .and_then(Element::from_value)
-                .or_else(|| app.elements("AXWindows", 1).ok()?.into_iter().next())
+                .or_else(|| {
+                    limit_ax(&app).ok()?;
+                    app.elements("AXWindows", 1).ok()?.into_iter().next()
+                })
                 .ok_or(Error::WindowNotFound)?,
         };
-        window.set_messaging_timeout(AX_TIMEOUT)?;
+        limit_ax(&window)?;
         if window.boolean("AXMinimized") == Some(true) {
+            limit_ax(&window)?;
             window.set("AXMinimized", &CFBoolean::false_value())?;
         }
+        limit_ax(&window)?;
         let main = window.set("AXMain", &value);
+        limit_ax(&window)?;
         window.perform("AXRaise").and(main).and(frontmost)
     })();
     if let Err(error) = &accessibility {
         tracing::debug!(pid = owner.pid, ?window_id, %error, "accessibility activation incomplete");
     }
 
-    let wait_for_foreground = |timeout| {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if NSWorkspace::sharedWorkspace()
-                .frontmostApplication()
-                .is_some_and(|current| current.processIdentifier() == app.processIdentifier())
-            {
-                return true;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return false;
-            }
-            thread::sleep(remaining.min(Duration::from_millis(4)));
-        }
+    let is_foreground = || {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .is_some_and(|current| current.processIdentifier() == app.processIdentifier())
     };
-    if !wait_for_foreground(Duration::from_millis(150)) {
+    if !is_foreground() && Instant::now() < deadline {
         app.activateWithOptions(NSApplicationActivationOptions::empty());
-        if !wait_for_foreground(Duration::from_millis(80)) {
+    }
+    while !is_foreground() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(accessibility
                 .err()
                 .unwrap_or_else(|| Error::Platform("application denied activation".into())));
         }
+        thread::sleep(remaining.min(Duration::from_millis(4)));
     }
     if window_id.is_some() && matches!(accessibility, Err(Error::WindowNotFound)) {
         return accessibility;
@@ -168,6 +193,9 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
         .and_then(|window| id(&window));
     let mut results = Vec::new();
     for element in elements(&app)? {
+        if element.text("AXRole").as_deref() != Some("AXWindow") {
+            continue;
+        }
         let Some(number) = id(&element) else { continue };
         let subrole = element.text("AXSubrole");
         let dialog = matches!(
