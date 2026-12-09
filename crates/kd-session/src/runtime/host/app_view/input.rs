@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
-use kd_capture::LogicalPoint;
 use wire::AppViewNoticeKind as NoticeKind;
 
 use super::{keys::Keys, *};
 use crate::core::is_app_view_input;
 
-const HIGH_WINDOW_LEVEL: i32 = 1_000;
+const NOTICE_INTERVAL: Duration = Duration::from_secs(1);
+const FOREGROUND_DEBOUNCE: Duration = Duration::from_secs(1);
 const SYSTEM_DIALOG_OWNERS: &[&str] = &[
     "SecurityAgent",
     "coreautha",
@@ -19,19 +19,26 @@ const SYSTEM_DIALOG_OWNERS: &[&str] = &[
 
 fn system_window(window: &DesktopWindow) -> bool {
     match window.owner.name.as_str() {
-        "NotificationCenter" | "Notification Center" => false,
         "UserNotificationCenter" => window.size.0 >= 200.0 && window.size.1 >= 96.0,
-        // The window server also reports invisible-to-input surfaces at high levels.
-        "WindowServer" | "Window Server" => false,
-        name => SYSTEM_DIALOG_OWNERS.contains(&name) || window.layer >= HIGH_WINDOW_LEVEL,
+        name => SYSTEM_DIALOG_OWNERS.contains(&name),
     }
 }
 
 fn system_foreground(owner: &str) -> bool {
-    SYSTEM_DIALOG_OWNERS.contains(&owner)
-        || matches!(
-            owner,
-            "UserNotificationCenter" | "Spotlight" | "loginwindow"
+    SYSTEM_DIALOG_OWNERS.contains(&owner) || matches!(owner, "Spotlight" | "loginwindow")
+}
+
+fn foreign_foreground(owner: &DesktopApplication, target_pid: u32) -> bool {
+    owner.pid != target_pid
+        && owner.pid != std::process::id()
+        && !system_foreground(&owner.name)
+        && !matches!(
+            owner.name.as_str(),
+            "UserNotificationCenter"
+                | "Notification Center"
+                | "NotificationCenter"
+                | "Window Server"
+                | "WindowServer"
         )
 }
 
@@ -40,6 +47,7 @@ fn keyboard_blocker<'a>(
     foreground: Option<&DesktopApplication>,
     app_pid: u32,
 ) -> Option<&'a DesktopWindow> {
+    const HIGH_WINDOW_LEVEL: i32 = 1_000;
     let foreground_pid = foreground.map(|owner| owner.pid);
     let foreground_window = windows
         .iter()
@@ -47,15 +55,12 @@ fn keyboard_blocker<'a>(
     windows.iter().enumerate().find_map(|(index, window)| {
         (window.owner.pid != app_pid
             && system_window(window)
+            // A high layer only affects precedence among recognized system dialogs.
             && (window.layer >= HIGH_WINDOW_LEVEL
                 || Some(window.owner.pid) == foreground_pid
                 || foreground_window.is_some_and(|front| index < front)))
         .then_some(window)
     })
-}
-
-fn window_at(windows: &[DesktopWindow], point: LogicalPoint) -> Option<&DesktopWindow> {
-    windows.iter().find(|window| window.contains(point))
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -85,6 +90,12 @@ enum Button {
     Blocked,
 }
 
+struct ForegroundCandidate {
+    pid: u32,
+    since: Instant,
+    reported: bool,
+}
+
 #[derive(Default)]
 pub(in crate::runtime::host) struct AppViewInput {
     focus: Focus,
@@ -96,8 +107,8 @@ pub(in crate::runtime::host) struct AppViewInput {
     keys: Keys,
     notice_app: Option<(u64, u64)>,
     seen_windows: HashSet<(u32, u64)>,
-    foreign_foreground: Option<u32>,
-    blocked_at: Option<Instant>,
+    foreign_foreground: Option<ForegroundCandidate>,
+    notice_logged_at: HashMap<NoticeKind, Instant>,
     notice_seq: u64,
     notices: Vec<wire::AppViewNotice>,
 }
@@ -147,43 +158,53 @@ impl AppViewInput {
         &mut self,
         app: &PublishedAppView,
         kind: NoticeKind,
-        owner: &str,
+        owner: &DesktopApplication,
         display_id: Option<u64>,
+        now: Instant,
     ) {
-        if !self.notices_enabled {
+        let log = self
+            .notice_logged_at
+            .get(&kind)
+            .is_none_or(|last| now.duration_since(*last) >= NOTICE_INTERVAL);
+        if log {
+            self.notice_logged_at.insert(kind, now);
+            tracing::info!(?kind, owner = %owner.name, pid = owner.pid, ?display_id, "app view notice");
+        }
+        if !self.notices_enabled || (kind == NoticeKind::InputBlocked && !log) {
             return;
         }
         self.notice_seq += 1;
-        tracing::debug!(
-            ?kind,
-            owner,
-            ?display_id,
-            seq = self.notice_seq,
-            "app view notice"
-        );
         self.notices.push(wire::AppViewNotice {
             kind: kind as i32,
             app_name: app.target.app_name.clone(),
-            owner: owner.into(),
+            owner: owner.name.clone(),
             seq: self.notice_seq,
             display_id,
         });
     }
 
-    fn input_blocked(
-        &mut self,
-        app: &PublishedAppView,
-        owner: &str,
-        display_id: Option<u64>,
-        now: Instant,
-    ) {
-        if self
-            .blocked_at
-            .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1))
-        {
-            self.blocked_at = Some(now);
-            self.notify(app, NoticeKind::InputBlocked, owner, display_id);
+    fn observe_foreground(&mut self, pid: Option<u32>, now: Instant) -> bool {
+        let Some(pid) = pid else {
+            self.foreign_foreground = None;
+            return false;
+        };
+        let candidate = self.foreign_foreground.get_or_insert(ForegroundCandidate {
+            pid,
+            since: now,
+            reported: false,
+        });
+        if candidate.pid != pid {
+            *candidate = ForegroundCandidate {
+                pid,
+                since: now,
+                reported: false,
+            };
         }
+        if candidate.reported || now.duration_since(candidate.since) < FOREGROUND_DEBOUNCE {
+            return false;
+        }
+        candidate.reported = true;
+        true
     }
 }
 
@@ -559,34 +580,38 @@ impl HostSession {
         can_view: bool,
     ) -> Result<PointerHit> {
         let (mouse, positioned) = match &input.pointer {
-            Pointer::App(mouse, point) => (Some(mouse), *point),
-            Pointer::Unknown if input.focus.app_view => (None, None),
+            Pointer::App(mouse, point) => (mouse, *point),
+            Pointer::Unknown if input.focus.app_view => return Ok(PointerHit::Blocked),
             _ => return Ok(PointerHit::Desktop),
         };
-        let display_id = mouse.map(|mouse| mouse.display_id).or(input.focus.display);
+        let display_id = mouse.display_id;
         let Some(app) = self.published_app_view().filter(|_| can_view) else {
             return Ok(PointerHit::Blocked);
         };
-        let backend = self.app_view_backend.as_ref().expect("app view backend");
-        let point = mouse.and_then(|mouse| self.app_view_pointer(mouse).map(|(point, _)| point));
+        let Some((point, _)) = self.app_view_pointer(mouse) else {
+            return Ok(PointerHit::Blocked);
+        };
         input.track_app(&app);
-        let windows = point.and_then(|_| backend.desktop_windows().ok());
-        let top = point
-            .zip(windows.as_deref())
-            .and_then(|(point, windows)| window_at(windows, point));
-        if top.is_some_and(|window| window.owner.pid == app.target.pid) {
-            if let Some(point) = point.filter(|point| Some(*point) != positioned) {
-                injector.mouse_move_workspace(point.x, point.y)?;
-                if let Pointer::App(_, position) = &mut input.pointer {
-                    *position = Some(point);
-                }
-            }
-            Ok(PointerHit::App(app))
-        } else {
-            let owner = top.map_or("", |window| window.owner.name.as_str());
-            input.input_blocked(&app, owner, display_id, Instant::now());
-            Ok(PointerHit::Blocked)
+        let backend = self.app_view_backend.as_ref().expect("app view backend");
+        if let Some(owner) = backend.application_at_position(point)
+            && owner.pid != app.target.pid
+        {
+            input.notify(
+                &app,
+                NoticeKind::InputBlocked,
+                &owner,
+                Some(display_id),
+                Instant::now(),
+            );
+            return Ok(PointerHit::Blocked);
         }
+        if Some(point) != positioned {
+            injector.mouse_move_workspace(point.x, point.y)?;
+            if let Pointer::App(_, position) = &mut input.pointer {
+                *position = Some(point);
+            }
+        }
+        Ok(PointerHit::App(app))
     }
 
     pub(in crate::runtime::host) async fn poll_app_view_notices(
@@ -602,24 +627,26 @@ impl HostSession {
             let focused = self.focuses_app_view(input.focus, &app);
             if input.notices_enabled && (app.owner == self.collaboration().peer().id() || focused) {
                 input.track_app(&app);
-                if let Ok(windows) = backend.desktop_windows() {
-                    for window in windows.iter().filter(|window| {
-                        window.owner.pid != app.target.pid && system_window(window)
-                    }) {
-                        self.report_system_window(&mut input, &app, backend.as_ref(), window);
-                    }
-                    if focused {
-                        let foreground = backend.foreground();
-                        self.report_foreground(
-                            &mut input,
-                            &app,
-                            backend.as_ref(),
-                            foreground.as_ref(),
-                            &windows,
-                        );
-                    }
+                let windows = backend.desktop_windows().unwrap_or_default();
+                for window in windows
+                    .iter()
+                    .filter(|window| window.owner.pid != app.target.pid && system_window(window))
+                {
+                    self.report_system_window(&mut input, &app, backend.as_ref(), window);
+                }
+                if focused {
+                    let foreground = backend.foreground();
+                    self.report_foreground(
+                        &mut input,
+                        &app,
+                        backend.as_ref(),
+                        foreground.as_ref(),
+                        &windows,
+                    );
                 }
             }
+        } else {
+            self.app_view_input.borrow_mut().foreign_foreground = None;
         }
         self.send_app_view_notices().await
     }
@@ -650,8 +677,9 @@ impl HostSession {
             input.notify(
                 app,
                 NoticeKind::SystemWindow,
-                &window.owner.name,
+                &window.owner,
                 self.notice_display(backend, Some(window)),
+                Instant::now(),
             );
         }
     }
@@ -664,17 +692,18 @@ impl HostSession {
         foreground: Option<&DesktopApplication>,
         windows: &[DesktopWindow],
     ) {
-        let foreign = foreground.filter(|owner| owner.pid != app.target.pid);
-        let pid = foreign.map(|owner| owner.pid);
-        if std::mem::replace(&mut input.foreign_foreground, pid) != pid
-            && let Some(owner) = foreign
+        let foreground = foreground.filter(|owner| foreign_foreground(owner, app.target.pid));
+        let now = Instant::now();
+        if input.observe_foreground(foreground.map(|owner| owner.pid), now)
+            && let Some(owner) = foreground
         {
             let window = windows.iter().find(|window| window.owner.pid == owner.pid);
             input.notify(
                 app,
                 NoticeKind::ForegroundChanged,
-                &owner.name,
+                owner,
                 self.notice_display(backend, window),
+                now,
             );
         }
     }
@@ -699,9 +728,9 @@ impl HostSession {
 fn remember_foreground(input: &mut AppViewInput, backend: &dyn AppViewBackend, focus: Focus) {
     if !focus.app_view
         && let Some(id) = focus.display
-        && let Some(owner) = backend
-            .foreground()
-            .filter(|owner| !system_foreground(&owner.name))
+        && let Some(owner) = backend.foreground().filter(|owner| {
+            !system_foreground(&owner.name) && owner.name != "UserNotificationCenter"
+        })
     {
         input.frontmost.insert(id, owner.pid);
     }
@@ -736,15 +765,23 @@ mod tests {
             stream: RefCell::default(),
         };
         let start = Instant::now();
-        input.input_blocked(&app, "Editor", Some(4), start);
-        input.input_blocked(
-            &app,
-            "Terminal",
-            Some(4),
-            start + Duration::from_millis(999),
-        );
-        input.notify(&app, NoticeKind::SystemWindow, "SecurityAgent", Some(1));
-        input.input_blocked(&app, "Terminal", Some(4), start + Duration::from_secs(1));
+        for (kind, pid, name, millis) in [
+            (NoticeKind::InputBlocked, 20, "Editor", 0),
+            (NoticeKind::InputBlocked, 21, "Terminal", 999),
+            (NoticeKind::SystemWindow, 22, "SecurityAgent", 999),
+            (NoticeKind::InputBlocked, 21, "Terminal", 1000),
+        ] {
+            input.notify(
+                &app,
+                kind,
+                &DesktopApplication {
+                    pid,
+                    name: name.into(),
+                },
+                Some(4),
+                start + Duration::from_millis(millis),
+            );
+        }
         let observed: Vec<_> = input
             .notices
             .iter()
@@ -758,5 +795,29 @@ mod tests {
                 (NoticeKind::InputBlocked, 3, "Terminal"),
             ]
         );
+    }
+
+    #[test]
+    fn foreground_debounce_requires_the_same_foreign_pid_for_a_full_second() {
+        let mut input = AppViewInput::default();
+        let start = Instant::now();
+        for (pid, millis, should_report) in [
+            (Some(20), 0, false),
+            (Some(20), 999, false),
+            (Some(21), 1000, false),
+            (None, 1200, false),
+            (Some(21), 1300, false),
+            (Some(21), 2299, false),
+            (Some(21), 2300, true),
+            (Some(21), 4000, false),
+            (None, 4100, false),
+            (Some(21), 4200, false),
+            (Some(21), 5200, true),
+        ] {
+            assert_eq!(
+                input.observe_foreground(pid, start + Duration::from_millis(millis)),
+                should_report
+            );
+        }
     }
 }

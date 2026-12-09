@@ -155,7 +155,7 @@ impl Registry {
             .name("workspace.recovery".into())
             .spawn(move || {
                 if let Err(error) = kd_capture::with_platform_context(|| {
-                    journal::recover(&*journal, restore_native, |window| {
+                    journal::recover(&*journal, recover_native, |window| {
                         native::rect(window).map(drop)
                     })
                 }) {
@@ -1014,44 +1014,46 @@ impl Drop for Desktop {
 
 fn restore_native(record: Record, placement: Placement) -> kd_a11y::Result<()> {
     #[cfg(target_os = "macos")]
-    if record.app_view.is_some() {
-        let layout = kd_capture::DisplayArrangement::capture().map_err(restore_display_error)?;
+    if record.display.is_some() || record.app_view.is_some() {
         let physical = kd_capture::macos_physical_bounds().map_err(restore_display_error)?;
-        let primary = physical
-            .first()
-            .ok_or_else(|| kd_a11y::Error::Unavailable("physical display".into()))?
-            .1;
-        return restore_app_view_native(
-            record.window,
-            app_view_restore_placement(record, placement, layout.displays(), primary),
+        return restore_virtual_native(record, placement, &physical);
+    }
+    native::restore(record.window, placement)
+}
+
+fn recover_native(record: Record, placement: Placement) -> kd_a11y::Result<()> {
+    #[cfg(target_os = "macos")]
+    if record.display.is_some() || record.app_view.is_some() {
+        let physical = kd_capture::macos_physical_bounds().map_err(restore_display_error)?;
+        return recover_virtual_placement(
+            record,
+            placement,
+            &physical,
+            native::rect,
+            |record, placement| restore_virtual_native(record, placement, &physical),
         );
     }
-    #[cfg(target_os = "macos")]
-    let placement = if let Some(display) = record.display
-        && let Some((_, rect)) = kd_capture::macos_physical_bounds()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|(id, _)| *id == display.id)
-    {
-        let shift = |bounds: LogicalRect| LogicalRect {
-            x: bounds.x + f64::from(rect.x) - display.x,
-            y: bounds.y + f64::from(rect.y) - display.y,
-            ..bounds
-        };
-        Placement {
-            bounds: shift(placement.bounds),
-            normal_bounds: placement.normal_bounds.map(shift),
-            ..placement
-        }
-    } else {
-        placement
-    };
-    native::restore(record.window, placement)
+    restore_native(record, placement)
 }
 
 #[cfg(target_os = "macos")]
 fn restore_display_error(error: kd_capture::CaptureError) -> kd_a11y::Error {
     kd_a11y::Error::Platform(error.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn restore_virtual_native(
+    record: Record,
+    placement: Placement,
+    physical: &[(u32, kd_capture::Rect)],
+) -> kd_a11y::Result<()> {
+    let ((_, area), placement) = virtual_restore_placement(record, placement, physical)?;
+    let restore = if record.app_view.is_some() {
+        restore_app_view_native
+    } else {
+        native::restore
+    };
+    restore_within_display(record.window, placement, area, restore, native::rect)
 }
 
 #[cfg(target_os = "macos")]
@@ -1088,19 +1090,108 @@ fn place_on_display(placement: Placement, area: LogicalRect, clamp: bool) -> Pla
 }
 
 #[cfg(target_os = "macos")]
-fn app_view_restore_placement(
+fn virtual_restore_placement(
     record: Record,
     placement: Placement,
     displays: &[(u32, kd_capture::Rect)],
-    primary: kd_capture::Rect,
-) -> Placement {
-    if record.app_view == Some(journal::AppViewPlacement::OriginalDisplay)
+) -> kd_a11y::Result<((u32, kd_capture::Rect), Placement)> {
+    let saved_display = record
+        .display
+        .filter(|_| record.app_view != Some(journal::AppViewPlacement::NewWindow))
+        .and_then(|original| displays.iter().find(|(id, _)| *id == original.id));
+    let display = saved_display
+        .or_else(|| displays.first())
+        .copied()
+        .ok_or_else(|| kd_a11y::Error::Unavailable("physical display".into()))?;
+    let mut relative = placement;
+    if record.app_view.is_none()
         && let Some(original) = record.display
-        && let Some((_, area)) = displays.iter().find(|(id, _)| *id == original.id)
     {
-        return place_on_display(placement, as_logical(*area), false);
+        // Older records contain absolute coordinates in the saved desktop arrangement.
+        relative = map_placement(placement, |bounds| LogicalRect {
+            x: bounds.x - original.x,
+            y: bounds.y - original.y,
+            ..bounds
+        });
     }
-    place_on_display(placement, as_logical(primary), true)
+    Ok((
+        display,
+        place_on_display(relative, as_logical(display.1), saved_display.is_none()),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn window_on_display(bounds: LogicalRect, area: kd_capture::Rect) -> bool {
+    let area = as_logical(area);
+    let x = bounds.x + bounds.width.min(area.width) / 2.0;
+    let title_y = bounds.y + bounds.height.min(24.0) / 2.0;
+    let center_y = bounds.y + bounds.height.min(area.height) / 2.0;
+    let vertical = area.y..area.y + area.height;
+    bounds.width > 0.0
+        && bounds.height > 0.0
+        && (area.x..area.x + area.width).contains(&x)
+        && vertical.contains(&title_y)
+        && vertical.contains(&center_y)
+}
+
+#[cfg(target_os = "macos")]
+fn recover_virtual_placement(
+    record: Record,
+    placement: Placement,
+    physical: &[(u32, kd_capture::Rect)],
+    rect: impl FnOnce(Window) -> kd_a11y::Result<LogicalRect>,
+    restore: impl FnOnce(Record, Placement) -> kd_a11y::Result<()>,
+) -> kd_a11y::Result<()> {
+    let bounds = rect(record.window)?;
+    if let Some((display_id, _)) = physical
+        .iter()
+        .find(|(_, area)| window_on_display(bounds, *area))
+    {
+        tracing::info!(
+            window_id = record.window.id.0,
+            pid = record.window.owner.pid,
+            display_id,
+            "workspace window already on a physical display"
+        );
+        return Ok(());
+    }
+    restore(record, placement)
+}
+
+#[cfg(target_os = "macos")]
+fn restore_within_display(
+    window: Window,
+    placement: Placement,
+    area: kd_capture::Rect,
+    restore: impl FnOnce(Window, Placement) -> kd_a11y::Result<()>,
+    rect: impl FnOnce(Window) -> kd_a11y::Result<LogicalRect>,
+) -> kd_a11y::Result<()> {
+    let Err(error) = restore(window, placement) else {
+        return Ok(());
+    };
+    if placement.mode == WindowMode::Normal
+        && matches!(
+            error,
+            kd_a11y::Error::Platform(_)
+                | kd_a11y::Error::Unavailable(_)
+                | kd_a11y::Error::Unsupported(_)
+                | kd_a11y::Error::StaleElement
+        )
+    {
+        match rect(window) {
+            Ok(bounds) if window_on_display(bounds, area) => {
+                tracing::warn!(
+                    window_id = window.id.0, pid = window.owner.pid, %error,
+                    requested = ?placement.bounds, ?bounds,
+                    "workspace window restored with a constrained frame"
+                );
+                return Ok(());
+            }
+            Err(kd_a11y::Error::WindowNotFound) => return Err(kd_a11y::Error::WindowNotFound),
+            _ => {}
+        }
+    }
+    Err(error)
 }
 
 #[cfg(target_os = "macos")]

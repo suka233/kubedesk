@@ -2,7 +2,9 @@ use std::rc::Weak;
 
 use async_trait::async_trait;
 use futures::future::LocalBoxFuture;
-use kd_capture::{CaptureError, DesktopApplication, DesktopWindow, DisplayInfo, FrameReceiver};
+use kd_capture::{
+    CaptureError, DesktopApplication, DesktopWindow, DisplayInfo, FrameReceiver, LogicalPoint,
+};
 use prost::Message;
 use wire::{AppViewAction as Action, AppViewEndReason as Reason, AppViewStatus as Status};
 
@@ -127,6 +129,10 @@ pub trait AppViewBackend {
     /// Visible desktop windows in front-to-back order, excluding this host's windows.
     fn desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
         Err(CaptureError::Unsupported)
+    }
+    /// Returns the native input hit owner at a global desktop point, if available.
+    fn application_at_position(&self, _point: LogicalPoint) -> Option<DesktopApplication> {
+        None
     }
     /// Returns the process receiving keyboard input.
     fn foreground(&self) -> Option<DesktopApplication> {
@@ -403,7 +409,7 @@ impl HostSession {
     pub(super) fn app_view_pointer(
         &self,
         mouse: &wire::MouseMove,
-    ) -> Option<(kd_capture::LogicalPoint, kd_capture::Point)> {
+    ) -> Option<(LogicalPoint, kd_capture::Point)> {
         let published = self.published_app_view()?;
         if published.paused.get()
             || self.displays.id(&published.snapshot.id) != Some(mouse.display_id)

@@ -11,7 +11,70 @@ use objc2_app_kit::{
     NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication,
     NSWorkspace,
 };
-use std::{ffi::c_char, path::Path, sync::OnceLock, time::Duration};
+use std::{
+    ffi::c_char,
+    path::Path,
+    sync::{OnceLock, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const HIT_TEST_WAIT: Duration = Duration::from_millis(16);
+
+struct HitTest {
+    x: f32,
+    y: f32,
+    deadline: Instant,
+    result: mpsc::Sender<Option<(u32, String)>>,
+}
+
+/// Looks up the AX hit owner in global desktop points, within a short input latency budget.
+pub fn application_at_position(x: f64, y: f64) -> Option<(u32, String)> {
+    static WORKER: OnceLock<Option<mpsc::SyncSender<HitTest>>> = OnceLock::new();
+    let deadline = Instant::now() + HIT_TEST_WAIT;
+    let worker = WORKER.get_or_init(|| {
+        // A busy AX connection can outlast the input deadline. Bound its queue and
+        // leave the process-wide AX messaging timeout used by other operations alone.
+        let (sender, requests) = mpsc::sync_channel::<HitTest>(1);
+        thread::Builder::new()
+            .name("accessibility-hit-test".into())
+            .spawn(move || {
+                let system = Element::system_wide();
+                for request in requests {
+                    if Instant::now() >= request.deadline {
+                        continue;
+                    }
+                    let owner = objc2::rc::autoreleasepool(|_| {
+                        let pid = system.as_ref()?.pid_at_position(request.x, request.y)?;
+                        let name =
+                            NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+                                .and_then(|app| {
+                                    app.localizedName().or_else(|| app.bundleIdentifier())
+                                })
+                                .map_or_else(|| format!("PID {pid}"), |name| name.to_string());
+                        Some((pid as u32, name))
+                    });
+                    let _ = request.result.send(owner);
+                }
+            })
+            .ok()?;
+        Some(sender)
+    });
+    let (result, response) = mpsc::channel();
+    worker
+        .as_ref()?
+        .try_send(HitTest {
+            x: x as f32,
+            y: y as f32,
+            deadline,
+            result,
+        })
+        .ok()?;
+    response
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+        .flatten()
+}
 
 type GetWindowId = unsafe extern "C" fn(CFTypeRef, *mut window::CGWindowID) -> i32;
 

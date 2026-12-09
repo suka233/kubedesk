@@ -3,12 +3,12 @@
 use crate::{LogicalRect, WindowId, WindowInfo};
 use std::path::{Path, PathBuf};
 
-#[cfg(target_os = "macos")]
-pub use crate::platform::workspace::move_and_resize;
 pub use crate::platform::workspace::{
     activate, close, exit_special, installed_apps, launch, new_window, placement, process, quit,
     rect, resize, restore, running_apps, zoom_step,
 };
+#[cfg(target_os = "macos")]
+pub use crate::platform::workspace::{application_at_position, move_and_resize};
 #[cfg(target_os = "windows")]
 pub use crate::platform::workspace::{icon, launch_in_user_shell};
 

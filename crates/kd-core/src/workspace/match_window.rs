@@ -567,31 +567,47 @@ impl SavedWindows {
             if !self.registry.owns_match(record.window, &self.owner) {
                 continue;
             }
-            match restore(record, record.placement.expect("original window placement")) {
-                Ok(()) if layout_restored => {
-                    if let Err(error) = record.clear_placement(&*self.registry.journal) {
-                        status = Err(journal_error(error));
+            let window_id = record.window.id.0;
+            let pid = record.window.owner.pid;
+            let result = restore(record, record.placement.expect("original window placement"));
+            let clear = match result {
+                Err(AccessibilityError::WindowNotFound) => {
+                    record.zoom = 0;
+                    true
+                }
+                Ok(()) => {
+                    if !layout_restored {
+                        tracing::warn!(
+                            window_id,
+                            pid,
+                            stage = "display_layout",
+                            "window match restoration deferred until startup"
+                        );
                     }
+                    layout_restored
                 }
-                // When layout restoration failed, startup can retry with the original record.
-                Ok(()) => {}
-                Err(error)
-                    if saved.move_failed
-                        || matches!(
-                            error,
-                            AccessibilityError::Unavailable(_)
-                                | AccessibilityError::WindowNotFound
-                                | AccessibilityError::StaleElement
-                        ) =>
-                {
+                Err(error) => {
                     tracing::warn!(
-                        window_id = record.window.id.0,
-                        pid = record.window.owner.pid,
-                        %error,
-                        "window match restoration deferred until startup"
+                        window_id, pid, stage = "window_placement",
+                        %error, "window match restoration deferred until startup"
                     );
+                    if !saved.move_failed
+                        && !matches!(
+                            error,
+                            AccessibilityError::Unavailable(_) | AccessibilityError::StaleElement
+                        )
+                    {
+                        status = Err(window_error(error));
+                    }
+                    false
                 }
-                Err(error) => status = Err(window_error(error)),
+            };
+            if clear && let Err(error) = record.clear_placement(&*self.registry.journal) {
+                tracing::warn!(
+                    window_id, pid, stage = "journal", %error,
+                    "window match restoration deferred until startup"
+                );
+                status = Err(journal_error(error));
             }
             self.registry.release_match(record.window, &self.owner);
         }
@@ -724,6 +740,7 @@ fn journal_error(error: journal::Error) -> MatchStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::app_view::{RestoreGeometry, SavedWindow as AppWindow, finish_windows};
     use std::{cell::Cell, sync::mpsc, thread};
 
     const SOURCE: LogicalRect = LogicalRect {
@@ -1168,7 +1185,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_and_unmatched_windows_keep_their_records_until_startup() {
+    fn closed_windows_clear_immediately_and_unmatched_windows_retry_at_startup() {
         let directory = tempfile::tempdir().unwrap();
         let mut saved = saved_windows(directory.path());
         saved
@@ -1188,7 +1205,7 @@ mod tests {
             })
             .unwrap();
         let store = &*saved.registry.journal;
-        assert!(store.load(window(1)).unwrap().is_some());
+        assert!(store.load(window(1)).unwrap().is_none());
         assert!(store.load(window(2)).unwrap().is_some());
         assert!(store.load(window(3)).unwrap().is_none());
 
@@ -1201,12 +1218,7 @@ mod tests {
                 restored.set(true);
                 Ok(())
             },
-            |candidate| {
-                if candidate == window(1) {
-                    return Err(AccessibilityError::WindowNotFound);
-                }
-                Ok(())
-            },
+            |_| Ok(()),
         )
         .unwrap();
         assert!(restored.get());
@@ -1321,7 +1333,7 @@ mod tests {
                 if match_first {
                     start_match(&mut matching, &mut frame);
                 }
-                let mut app = crate::workspace::app_view::SavedWindow::save(
+                let mut app = AppWindow::save(
                     &registry,
                     window(1),
                     &[(ORIGIN.id, physical), (20, matched)],
@@ -1334,6 +1346,8 @@ mod tests {
                     },
                 )
                 .unwrap();
+                let record = registry.journal.load(window(1)).unwrap().unwrap();
+                assert_eq!(record.app_view.is_none(), match_first);
                 app.moved = true;
                 frame = LogicalRect {
                     x: -1600.0,
@@ -1355,18 +1369,34 @@ mod tests {
                 } else {
                     matching.owner.set_display(21);
                 }
-                let mut restored = app
-                    .restore(
-                        &registry,
-                        &[(ORIGIN.id, physical), (21, rebuilt)],
-                        physical,
-                        |_, placement| {
-                            frame = placement.bounds;
-                            Ok(())
-                        },
-                    )
-                    .unwrap();
-                if match_first && !match_ends_first {
+                let returning_to_match = match_first && !match_ends_first;
+                let removed = Cell::new(false);
+                finish_windows(
+                    &registry,
+                    [app],
+                    || {
+                        Ok(RestoreGeometry {
+                            displays: vec![(ORIGIN.id, physical), (21, rebuilt)],
+                            physical: vec![(ORIGIN.id, physical)],
+                        })
+                    },
+                    |_, placement, _| {
+                        if returning_to_match && !removed.get() {
+                            return Err(AccessibilityError::Platform(
+                                "window cannot move while the app display is present".into(),
+                            ));
+                        }
+                        frame = placement.bounds;
+                        Ok(())
+                    },
+                    || {
+                        assert!(registry.journal.load(window(1)).unwrap().is_some());
+                        removed.set(true);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                if returning_to_match {
                     assert_eq!(
                         frame,
                         LogicalRect {
@@ -1375,8 +1405,16 @@ mod tests {
                             ..PLACEMENT.bounds
                         }
                     );
-                    assert!(restored.is_none());
                     assert!(registry.owns_match(window(1), &matching.owner));
+                    assert!(
+                        registry
+                            .journal
+                            .load(window(1))
+                            .unwrap()
+                            .unwrap()
+                            .app_view
+                            .is_none()
+                    );
                     matching
                         .restore_windows(true, |_, placement| {
                             frame = placement.bounds;
@@ -1384,9 +1422,7 @@ mod tests {
                         })
                         .unwrap();
                 } else {
-                    let restored = restored.as_mut().unwrap();
-                    restored.clear_placement(&*registry.journal).unwrap();
-                    registry.release_app_view(restored.window, None);
+                    assert!(registry.journal.records().unwrap().is_empty());
                     matching
                         .restore_windows(true, |_, _| panic!("window already restored"))
                         .unwrap();
@@ -1396,5 +1432,71 @@ mod tests {
                 assert!(registry.owners.lock().unwrap().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn matching_can_finish_restoration_if_app_view_cannot_return_the_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut matching = saved_windows(directory.path());
+        let registry = matching.registry.clone();
+        let physical = kd_capture::Rect {
+            x: 0,
+            y: 0,
+            width: 1600,
+            height: 900,
+        };
+        let matched = kd_capture::Rect {
+            x: 1600,
+            y: 0,
+            width: 1200,
+            height: 800,
+        };
+        matching.owner.set_display(20);
+        matching
+            .save_windows(ORIGIN, listed_windows(1), |_| {
+                Ok(Some((window(1), PLACEMENT)))
+            })
+            .unwrap();
+        let mut app = AppWindow::save(
+            &registry,
+            window(1),
+            &[(ORIGIN.id, physical), (20, matched)],
+            false,
+            |_| {
+                Ok(Placement {
+                    bounds: LogicalRect {
+                        x: 1680.0,
+                        ..PLACEMENT.bounds
+                    },
+                    ..PLACEMENT
+                })
+            },
+        )
+        .unwrap();
+        app.moved = true;
+        assert_eq!(
+            finish_windows(
+                &registry,
+                [app],
+                || Ok(RestoreGeometry {
+                    displays: vec![(ORIGIN.id, physical), (20, matched)],
+                    physical: vec![(ORIGIN.id, physical)],
+                }),
+                |_, _, _| Err(AccessibilityError::Platform("window did not move".into())),
+                || Ok(()),
+            ),
+            Err(kd_session::runtime::AppViewStatus::MoveFailed)
+        );
+        assert!(registry.owns_match(window(1), &matching.owner));
+        matching.owner.set_display(0);
+        matching
+            .restore_windows(true, |record, placement| {
+                assert_eq!(record.window, window(1));
+                assert_eq!(placement.bounds, PLACEMENT.bounds);
+                Ok(())
+            })
+            .unwrap();
+        assert!(registry.journal.records().unwrap().is_empty());
+        assert!(registry.owners.lock().unwrap().is_empty());
     }
 }

@@ -26,6 +26,14 @@ pub(crate) use input::{watch_input, watch_native_input};
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+    fn AXUIElementCreateSystemWide() -> CFTypeRef;
+    fn AXUIElementCopyElementAtPosition(
+        application: CFTypeRef,
+        x: f32,
+        y: f32,
+        element: *mut CFTypeRef,
+    ) -> i32;
+    fn AXUIElementGetPid(element: CFTypeRef, pid: *mut i32) -> i32;
     fn AXUIElementGetTypeID() -> CFTypeID;
     fn AXUIElementCopyAttributeValue(
         element: CFTypeRef,
@@ -108,6 +116,30 @@ fn reject_own_window(pid: u32) -> Result<()> {
 struct Element(CFType);
 
 impl Element {
+    fn system_wide() -> Option<Self> {
+        // SAFETY: The create-rule reference belongs to the caller.
+        let raw = unsafe { AXUIElementCreateSystemWide() };
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: The non-null reference is transferred once.
+        Some(Self(unsafe { CFType::wrap_under_create_rule(raw) }))
+    }
+
+    fn pid_at_position(&self, x: f32, y: f32) -> Option<i32> {
+        let mut element = ptr::null();
+        // SAFETY: self is live and the output is a writable AXUIElementRef.
+        let status = unsafe { AXUIElementCopyElementAtPosition(self.raw(), x, y, &mut element) };
+        if status != 0 || element.is_null() {
+            return None;
+        }
+        // SAFETY: The successful copy returned an owned reference.
+        let element = Self(unsafe { CFType::wrap_under_create_rule(element) });
+        let mut pid = 0;
+        // SAFETY: The returned AX element is live and the PID output is writable.
+        (unsafe { AXUIElementGetPid(element.raw(), &mut pid) } == 0 && pid > 0).then_some(pid)
+    }
+
     fn from_value(value: CFType) -> Option<Self> {
         // SAFETY: Only a type identifier is queried; value owns a live CF reference.
         (value.type_of() == unsafe { AXUIElementGetTypeID() }).then_some(Self(value))

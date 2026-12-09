@@ -239,12 +239,21 @@ pub(super) fn recover(
     for mut record in store.records()? {
         // Zoom is restored on the next authorized selection of this window.
         let result = if matches!(exists(record.window), Err(kd_a11y::Error::WindowNotFound)) {
-            store.remove(record.window)
+            store.remove(record.window).inspect(|()| {
+                tracing::info!(
+                    window_id = record.window.id.0,
+                    pid = record.window.owner.pid,
+                    "discarded stale workspace window record"
+                );
+            })
         } else {
             restore_placement(store, &mut record, &restore)
         };
         if let Err(error) = result {
-            tracing::warn!(%error, "workspace window restoration remains pending");
+            tracing::warn!(
+                window_id = record.window.id.0, pid = record.window.owner.pid, %error,
+                "workspace window restoration remains pending"
+            );
         }
     }
     Ok(())

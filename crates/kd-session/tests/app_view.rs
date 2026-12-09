@@ -65,6 +65,7 @@ struct Desktop {
     fail_capture: bool,
     panel: Vec<Option<AppViewDisplay>>,
     windows: Vec<DesktopWindow>,
+    hit: Option<u32>,
     foreground: Option<DesktopApplication>,
     activations: Vec<u32>,
     second_screen: bool,
@@ -152,6 +153,10 @@ impl AppViewBackend for Backend {
 
     fn desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
         Ok(self.0.lock().unwrap().windows.clone())
+    }
+
+    fn application_at_position(&self, _point: LogicalPoint) -> Option<DesktopApplication> {
+        self.0.lock().unwrap().hit.map(application)
     }
 
     fn foreground(&self) -> Option<DesktopApplication> {
@@ -686,6 +691,14 @@ async fn enforces_occupancy_and_control_and_shares_only_filtered_capture_with_ne
             .clone();
         assert!(ended.display.is_none());
         assert_eq!(ended.taken_over_by_participant_id, Some(other.participant));
+        wait_for(|| {
+            lab.state
+                .lock()
+                .unwrap()
+                .steps
+                .contains(&Step::CaptureStarted(2))
+        })
+        .await;
         assert_eq!(
             lab.state.lock().unwrap().steps,
             [
@@ -778,6 +791,7 @@ fn application(pid: u32) -> DesktopApplication {
         TERMINAL => "Terminal",
         AUTH => "SecurityAgent",
         PID => "Browser",
+        pid if pid == std::process::id() => "Host",
         _ => "Notification Center",
     };
     DesktopApplication {
@@ -846,10 +860,14 @@ async fn filters_covered_clicks_and_wheel_steps_and_keeps_button_edges_paired() 
             .focus_app_view_display(Some(app.id))
             .await
             .unwrap();
-        lab.state.lock().unwrap().windows = vec![
-            visible_window(10, EDITOR, 0, 0.0),
-            visible_window(11, PID, 0, 0.0),
-        ];
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.hit = Some(EDITOR);
+            desktop.windows = vec![
+                visible_window(10, EDITOR, i32::MAX - 18, 0.0),
+                visible_window(11, PID, 0, 0.0),
+            ];
+        }
         peer.input.lock().unwrap().clear();
         peer.viewer
             .send_input(Payload::MouseMove(wire::MouseMove {
@@ -880,8 +898,9 @@ async fn filters_covered_clicks_and_wheel_steps_and_keeps_button_edges_paired() 
             [Action::MoveGlobal(10.0, 10.0)]
         );
 
-        // Even after the occluder disappears, there is no matching injected down.
-        lab.state.lock().unwrap().windows.remove(0);
+        // The listed overlay remains, but AX now hits the target through it.
+        // The blocked press still has no matching injected release.
+        lab.state.lock().unwrap().hit = Some(PID);
         button(&peer.viewer, wire::KeyState::Up).await;
         peer.viewer.send_input(wheel).await.unwrap();
         peer.viewer
@@ -902,11 +921,7 @@ async fn filters_covered_clicks_and_wheel_steps_and_keeps_button_edges_paired() 
             .focus_app_view_display(Some(app.id))
             .await
             .unwrap();
-        lab.state
-            .lock()
-            .unwrap()
-            .windows
-            .insert(0, visible_window(10, EDITOR, 0, 0.0));
+        lab.state.lock().unwrap().hit = Some(EDITOR);
         button(&peer.viewer, wire::KeyState::Up).await;
         peer.viewer
             .focus_app_view_display(Some(app.id))
@@ -919,9 +934,10 @@ async fn filters_covered_clicks_and_wheel_steps_and_keeps_button_edges_paired() 
                 .ends_with(&[Action::Button(Left, true), Action::CancelButton(Left, PID)])
         );
 
-        // Moving the virtual screen between motion and a click uses its live geometry.
+        // When AX fails, the press and release still use the app screen's live geometry.
         {
             let mut desktop = lab.state.lock().unwrap();
+            desktop.hit = None;
             desktop.info.as_mut().unwrap().position_points.x = -500.0;
             desktop.windows = vec![visible_window(11, PID, 0, -500.0)];
         }
@@ -1018,7 +1034,16 @@ async fn remembers_foreground_by_display_and_guards_keys_and_committed_text() {
             .focus_app_view_display(Some(app.id))
             .await
             .unwrap();
-        lab.state.lock().unwrap().foreground = Some(application(EDITOR));
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.foreground = Some(application(std::process::id()));
+            desktop.windows = vec![visible_window(20, TERMINAL, i32::MAX - 18, 0.0)];
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1600), next_notice(&mut events))
+                .await
+                .is_err()
+        );
         text(&peer.viewer, "你好").await;
         peer.viewer
             .focus_app_view_display(Some(app.id))
@@ -1031,9 +1056,20 @@ async fn remembers_foreground_by_display_and_guards_keys_and_committed_text() {
                 .unwrap()
                 .contains(&Action::Text("你好".into()))
         );
+        lab.state.lock().unwrap().foreground = Some(application(EDITOR));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(850), next_notice(&mut events))
+                .await
+                .is_err()
+        );
         let changed = next_notice(&mut events).await;
         assert_eq!(changed.kind, AppViewNoticeKind::ForegroundChanged);
         assert_eq!(changed.owner, "Editor");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(650), next_notice(&mut events))
+                .await
+                .is_err()
+        );
 
         {
             let mut desktop = lab.state.lock().unwrap();
@@ -1115,14 +1151,14 @@ async fn polls_all_displays_and_delivers_each_system_window_once() {
         let main = peer.viewer.wait_displays().await.unwrap().displays[0].id;
         let app = peer.start().await;
         let mut events = peer.viewer.subscribe();
-        let mut small_banner = visible_window(32, 90, 100, 0.0);
+        let mut small_banner = visible_window(32, 90, i32::MAX - 18, 0.0);
         small_banner.owner.name = "UserNotificationCenter".into();
         small_banner.size.1 = 55.0;
         lab.state.lock().unwrap().windows = vec![
             visible_window(30, AUTH, 1000, 0.0),
             visible_window(31, AUTH, 1000, -352.0),
             small_banner,
-            visible_window(33, 91, 1000, 0.0),
+            visible_window(33, EDITOR, i32::MAX - 18, 0.0),
         ];
         let first = next_notice(&mut events).await;
         let second = next_notice(&mut events).await;

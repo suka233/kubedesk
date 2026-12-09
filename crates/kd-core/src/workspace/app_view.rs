@@ -3,8 +3,8 @@ use std::{fs::File, sync::mpsc, thread, time::Instant};
 use async_trait::async_trait;
 use kd_a11y::PermissionStatus;
 use kd_capture::{
-    CaptureError, DesktopApplication, DesktopWindow, DisplayArrangement, MatchRecoveryControls,
-    Rect, VirtualDisplay,
+    CaptureError, DesktopApplication, DesktopWindow, DisplayArrangement, LogicalPoint,
+    MatchRecoveryControls, Rect, VirtualDisplay,
 };
 use kd_session::runtime::{
     AppViewBackend, AppViewDisplay, AppViewLease, AppViewReservation, AppViewStatus, AppViewTarget,
@@ -186,6 +186,11 @@ impl AppViewBackend for Backend {
 
     fn desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
         kd_capture::with_platform_context(kd_capture::macos_desktop_windows)
+    }
+
+    fn application_at_position(&self, point: LogicalPoint) -> Option<DesktopApplication> {
+        let (pid, name) = native::application_at_position(point.x, point.y)?;
+        Some(DesktopApplication { pid, name })
     }
 
     fn foreground(&self) -> Option<DesktopApplication> {
@@ -404,6 +409,11 @@ struct DesktopApp {
     windows: HashMap<Window, SavedWindow>,
 }
 
+pub(super) struct RestoreGeometry {
+    pub(super) displays: Vec<(u32, Rect)>,
+    pub(super) physical: Vec<(u32, Rect)>,
+}
+
 pub(super) struct SavedWindow {
     original: Record,
     matched: Option<(Arc<MatchScreen>, Placement)>,
@@ -580,51 +590,36 @@ impl DesktopApp {
             .window_moves
             .lock()
             .expect("window placement changes");
-        let windows = std::mem::take(&mut self.windows);
-        let mut clear = Vec::new();
-        let mut restored = Ok(());
-        let geometry = if windows.is_empty() {
-            None
-        } else {
-            restore_geometry(&registry).ok()
-        };
-        for (_, saved) in windows {
-            let record = saved.original;
-            if let Some((layout, primary)) = &geometry {
-                match saved.restore(
-                    &registry,
-                    layout.displays(),
-                    *primary,
-                    restore_app_view_native,
-                ) {
-                    Ok(Some(record)) => clear.push(record),
-                    Ok(None) => {}
-                    Err(error) => restored = Err(error),
-                }
-            } else {
-                registry.release_app_view(record.window, None);
-                restored = Err(Code::MoveFailed);
-            }
-        }
-        let mut displays_released = true;
-        for display in self
+        let displays = self
             .replacement
             .take()
             .into_iter()
-            .chain(self.display.take())
-        {
-            if let Err(error) = display.release_and_wait(RELEASE_WAIT) {
-                restored = Err(display_error(error));
-                displays_released = false;
-            }
-        }
-        // Keep the journal until both the windows and the temporary display have been restored.
-        for mut record in clear {
-            if displays_released && let Err(error) = record.clear_placement(&*registry.journal) {
-                restored = Err(journal_error(error));
-            }
-            registry.release_app_view(record.window, None);
-        }
+            .chain(self.display.take());
+        let restored = finish_windows(
+            &registry,
+            std::mem::take(&mut self.windows).into_values(),
+            || restore_geometry(&registry),
+            |window, placement, area| {
+                restore_within_display(
+                    window,
+                    placement,
+                    area,
+                    restore_app_view_native,
+                    native::rect,
+                )
+            },
+            || {
+                let mut result = Ok(());
+                for display in displays {
+                    let display_id = display.id();
+                    if let Err(error) = display.release_and_wait(RELEASE_WAIT) {
+                        tracing::warn!(display_id, %error, "could not remove app view display");
+                        result = Err(display_error(error));
+                    }
+                }
+                result
+            },
+        );
         self.reservation
             .mark_restored(restored.err().unwrap_or(Code::Success));
         tracing::info!(pid = self.process.pid, result = ?restored, "app view desktop restored");
@@ -638,6 +633,82 @@ impl Drop for DesktopApp {
             let _ = self.finish();
         }
     }
+}
+
+pub(super) fn finish_windows(
+    registry: &Registry,
+    windows: impl IntoIterator<Item = SavedWindow>,
+    geometry: impl Fn() -> kd_capture::Result<RestoreGeometry>,
+    mut restore: impl FnMut(Window, Placement, Rect) -> kd_a11y::Result<()>,
+    release_displays: impl FnOnce() -> Outcome<()>,
+) -> Outcome<()> {
+    let mut pending: Vec<_> = windows.into_iter().collect();
+    let mut clear = Vec::new();
+    let mut restore_pending = |pending: &mut Vec<SavedWindow>| {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let geometry = geometry();
+        let mut result = Ok(());
+        pending.retain(|saved| {
+            let window = saved.original.window;
+            let restored = match &geometry {
+                Ok(geometry) => saved.restore(registry, geometry, &mut restore),
+                Err(error) => {
+                    tracing::warn!(
+                        window_id = window.id.0, pid = window.owner.pid, stage = "display_geometry",
+                        %error, "could not restore app view window"
+                    );
+                    Err(Code::MoveFailed)
+                }
+            };
+            match restored {
+                Ok(record) => {
+                    clear.extend(record);
+                    false
+                }
+                Err(error) => {
+                    result = Err(error);
+                    true
+                }
+            }
+        });
+        result
+    };
+
+    let _ = restore_pending(&mut pending);
+    // Removing the app display can release a window the OS would not move while it existed.
+    let released = release_displays();
+    let mut result = released.and_then(|()| restore_pending(&mut pending));
+    for saved in pending {
+        // Matching still has a physical placement for this window and can retry when it ends.
+        let matched = saved
+            .matched
+            .map(|(screen, _)| screen)
+            .filter(|screen| screen.display() != 0);
+        registry.release_app_view(saved.original.window, matched);
+    }
+    // Keep the journal until both the windows and the temporary display have been restored.
+    for mut record in clear {
+        let window = record.window;
+        if let Err(error) = released {
+            tracing::warn!(
+                window_id = window.id.0,
+                pid = window.owner.pid,
+                stage = "display_removal",
+                ?error,
+                "app view window record remains pending"
+            );
+        } else if let Err(error) = record.clear_placement(&*registry.journal) {
+            tracing::warn!(
+                window_id = window.id.0, pid = window.owner.pid, stage = "journal",
+                %error, "app view window record remains pending"
+            );
+            result = Err(Code::MoveFailed);
+        }
+        registry.release_app_view(window, None);
+    }
+    result
 }
 
 impl SavedWindow {
@@ -660,12 +731,10 @@ impl SavedWindow {
                 .map_err(journal_error)?
                 .unwrap_or_else(|| Record::new(window));
             let return_to = if let Some(screen) = &matched {
-                let origin = original.display.ok_or(Code::MoveFailed)?;
-                let placement = original.placement.ok_or(Code::MoveFailed)?;
-                if original.app_view.is_none() {
-                    original.placement = Some(relative(placement, origin.x, origin.y));
-                    original.app_view = Some(AppViewPlacement::OriginalDisplay);
+                if original.display.is_none() || original.placement.is_none() {
+                    return Err(Code::MoveFailed);
                 }
+                // Matching already saved the physical placement. Keep that record through the loan.
                 let target_area = layout
                     .iter()
                     .find(|(id, _)| *id == screen.display())
@@ -689,9 +758,9 @@ impl SavedWindow {
                 } else {
                     AppViewPlacement::OriginalDisplay
                 });
+                registry.journal.write(&original).map_err(journal_error)?;
                 None
             };
-            registry.journal.write(&original).map_err(journal_error)?;
             Ok(Self {
                 original,
                 matched: return_to,
@@ -775,48 +844,67 @@ impl SavedWindow {
         Ok(())
     }
 
-    pub(super) fn restore(
-        self,
+    fn restore(
+        &self,
         registry: &Registry,
-        layout: &[(u32, Rect)],
-        primary: Rect,
-        restore: impl FnOnce(Window, Placement) -> kd_a11y::Result<()>,
+        geometry: &RestoreGeometry,
+        restore: impl FnOnce(Window, Placement, Rect) -> kd_a11y::Result<()>,
     ) -> Outcome<Option<Record>> {
         let mut record = self.original;
-        let matched = self.matched.and_then(|(screen, placement)| {
-            let rect = layout.iter().find(|(id, _)| *id == screen.display())?.1;
-            Some((screen, place_on_display(placement, as_logical(rect), true)))
+        let window = record.window;
+        let matched = self.matched.as_ref().and_then(|(screen, placement)| {
+            let &(id, area) = geometry
+                .displays
+                .iter()
+                .find(|(id, _)| *id == screen.display())?;
+            Some((
+                screen,
+                (id, area),
+                place_on_display(*placement, as_logical(area), true),
+            ))
         });
-        let destination = matched
-            .as_ref()
-            .map(|(_, placement)| *placement)
-            .unwrap_or_else(|| {
-                app_view_restore_placement(
-                    record,
-                    record.placement.expect("saved app placement"),
-                    layout,
-                    primary,
-                )
-            });
+        let ((display_id, area), destination) = match matched {
+            Some((_, display, placement)) => (display, placement),
+            None => virtual_restore_placement(
+                record,
+                record.placement.expect("saved app placement"),
+                &geometry.physical,
+            )
+            .map_err(|error| {
+                tracing::warn!(
+                    window_id = window.id.0, pid = window.owner.pid, stage = "destination_display",
+                    %error, "could not restore app view window"
+                );
+                window_error(error)
+            })?,
+        };
         let result = if self.moved {
-            restore(record.window, destination)
+            restore(window, destination, area)
         } else {
             Ok(())
         };
-        let (owner, outcome) = match result {
-            Ok(()) if matched.is_some() => (matched.map(|(screen, _)| screen), Ok(None)),
-            Ok(()) => (None, Ok(Some(record))),
+        match result {
+            Ok(()) => {
+                if let Some((owner, _, _)) = matched {
+                    registry.release_app_view(window, Some(owner.clone()));
+                    Ok(None)
+                } else {
+                    Ok(Some(record))
+                }
+            }
             Err(kd_a11y::Error::WindowNotFound) => {
                 record.zoom = 0;
-                (None, Ok(Some(record)))
+                Ok(Some(record))
             }
-            Err(error) => (None, Err(window_error(error))),
-        };
-        // Retain ownership for records the caller still has to clear after display teardown.
-        if !matches!(outcome, Ok(Some(_))) {
-            registry.release_app_view(record.window, owner);
+            Err(error) => {
+                tracing::warn!(
+                    window_id = window.id.0, pid = window.owner.pid, stage = "window_placement",
+                    display_id, matched = matched.is_some(), requested = ?destination.bounds, %error,
+                    "could not restore app view window"
+                );
+                Err(window_error(error))
+            }
         }
-        outcome
     }
 }
 
@@ -838,28 +926,33 @@ fn relative(placement: Placement, x: f64, y: f64) -> Placement {
     })
 }
 
-fn restore_geometry(registry: &Registry) -> Outcome<(DisplayArrangement, Rect)> {
-    let layout = DisplayArrangement::capture().map_err(display_error)?;
-    Ok((layout, physical_primary(registry)?.1))
+fn restore_geometry(registry: &Registry) -> kd_capture::Result<RestoreGeometry> {
+    Ok(RestoreGeometry {
+        displays: DisplayArrangement::capture()?.displays().to_vec(),
+        physical: physical_displays(registry)?,
+    })
 }
 
 fn physical_primary(registry: &Registry) -> Outcome<(u32, Rect)> {
-    let physical = kd_capture::macos_physical_bounds().map_err(display_error)?;
+    physical_displays(registry)
+        .map_err(display_error)?
+        .first()
+        .copied()
+        .ok_or(Code::MoveFailed)
+}
+
+fn physical_displays(registry: &Registry) -> kd_capture::Result<Vec<(u32, Rect)>> {
+    let mut physical = kd_capture::macos_physical_bounds()?;
     let matched = registry
         .match_screen
         .lock()
         .expect("match screen")
         .upgrade()
         .filter(|screen| screen.display() != 0);
-    matched
-        .and_then(|screen| {
-            physical
-                .iter()
-                .find(|(id, _)| *id == screen.original_primary)
-        })
-        .or_else(|| physical.first())
-        .copied()
-        .ok_or(Code::MoveFailed)
+    if let Some(screen) = matched {
+        physical.sort_by_key(|&(id, _)| id != screen.original_primary);
+    }
+    Ok(physical)
 }
 
 fn new_display(size: MatchWindowSize) -> Outcome<VirtualDisplay> {
@@ -903,6 +996,10 @@ fn journal_error(error: journal::Error) -> Code {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use kd_a11y::WindowId;
+
     use super::*;
 
     #[test]
@@ -922,8 +1019,6 @@ mod tests {
         assert!(default_key_mapping(Some("com.example.browser")));
         assert!(default_key_mapping(None));
     }
-    use kd_a11y::WindowId;
-
     const SCREEN: Rect = Rect {
         x: -1400,
         y: 50,
@@ -981,9 +1076,18 @@ mod tests {
         assert_eq!(record.placement.unwrap().bounds.x, 100.0);
         assert_eq!(record.placement.unwrap().bounds.y, 60.0);
         saved.moved = true;
-        let mut restored = saved
-            .restore(&registry, &[(7, MOVED)], PRIMARY, |window, actual| {
+        finish_windows(
+            &registry,
+            [saved],
+            || {
+                Ok(RestoreGeometry {
+                    displays: vec![(7, MOVED)],
+                    physical: vec![(1, PRIMARY), (7, MOVED)],
+                })
+            },
+            |window, actual, area| {
                 assert!(journal.load(window).unwrap().is_some());
+                assert_eq!(area, MOVED);
                 assert_eq!(actual.mode, WindowMode::Fullscreen);
                 assert_eq!(
                     actual.bounds,
@@ -994,24 +1098,47 @@ mod tests {
                     }
                 );
                 Ok(())
-            })
-            .unwrap()
-            .unwrap();
-        restored.clear_placement(&*journal).unwrap();
-        registry.release_app_view(restored.window, None);
+            },
+            || {
+                assert!(journal.load(window(1)).unwrap().is_some());
+                Ok(())
+            },
+        )
+        .unwrap();
         assert!(journal.load(window(1)).unwrap().is_none());
     }
 
     #[test]
-    fn startup_uses_the_saved_screen_or_physical_primary_and_retains_failed_records() {
+    fn startup_keeps_usable_positions_and_only_restores_windows_that_need_it() {
         let root = tempfile::tempdir().unwrap();
         {
             let registry = Registry::new(Arc::new(journal::Journal::new(root.path().into())));
-            for (id, screen, is_new) in [(1, 7, false), (2, 8, false), (3, 7, true), (4, 7, true)] {
+            for (id, screen, is_new) in [
+                (1, 7, false),
+                (2, 8, false),
+                (3, 7, true),
+                (4, 7, true),
+                (5, 7, false),
+            ] {
                 SavedWindow::save(&registry, window(id), &[(screen, SCREEN)], is_new, |_| {
                     Ok(placement())
                 })
                 .unwrap();
+            }
+            for id in [6, 7] {
+                registry
+                    .journal
+                    .write(&Record {
+                        window: window(id),
+                        placement: Some(placement()),
+                        display: Some(journal::OriginalDisplay {
+                            id: 7,
+                            x: f64::from(SCREEN.x),
+                            y: f64::from(SCREEN.y),
+                        }),
+                        ..Record::new(window(id))
+                    })
+                    .unwrap();
             }
         }
         // Reopening only the durable store simulates losing all in-memory leases.
@@ -1020,22 +1147,48 @@ mod tests {
             journal.load(window(3)).unwrap().unwrap().app_view,
             Some(AppViewPlacement::NewWindow)
         );
+        let restored = RefCell::new(Vec::new());
+        let physical = [(1, PRIMARY), (7, MOVED)];
         journal::recover(
             &journal,
             |record, placement| {
-                let chosen = app_view_restore_placement(record, placement, &[(7, MOVED)], PRIMARY);
-                let expected = if record.window == window(1) {
-                    (1500.0, 360.0)
-                } else {
-                    (100.0, 60.0)
-                };
-                assert_eq!((chosen.bounds.x, chosen.bounds.y), expected);
-                assert_eq!(chosen.mode, WindowMode::Fullscreen);
-                if record.window == window(4) {
-                    Err(kd_a11y::Error::PermissionDenied("macOS accessibility"))
-                } else {
-                    Ok(())
-                }
+                recover_virtual_placement(
+                    record,
+                    placement,
+                    &physical,
+                    |window| {
+                        let x = match window.id.0 {
+                            // These positions differ from the saved placements but are usable.
+                            5 => 240.0,
+                            6 => 1550.0,
+                            // Still on a temporary display, or too far right to use.
+                            3 => 2600.0,
+                            _ => FRAME.x,
+                        };
+                        Ok(LogicalRect {
+                            x,
+                            y: 380.0,
+                            ..FRAME
+                        })
+                    },
+                    |record, placement| {
+                        let id = record.window.id.0;
+                        let (_, chosen) = virtual_restore_placement(record, placement, &physical)?;
+                        let expected = if matches!(id, 1 | 7) {
+                            (1500.0, 360.0)
+                        } else {
+                            (100.0, 60.0)
+                        };
+                        assert_eq!((chosen.bounds.x, chosen.bounds.y), expected);
+                        assert_eq!(chosen.mode, WindowMode::Fullscreen);
+                        restored.borrow_mut().push(id);
+                        if id == 4 {
+                            Err(kd_a11y::Error::PermissionDenied("macOS accessibility"))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
             },
             |_| Ok(()),
         )
@@ -1043,5 +1196,72 @@ mod tests {
         let remaining = journal.records().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].window, window(4));
+        let mut restored = restored.into_inner();
+        restored.sort_unstable();
+        assert_eq!(restored, [1, 2, 3, 4, 7]);
+    }
+
+    #[test]
+    fn retries_failed_restoration_after_removing_the_display() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = Arc::new(journal::Journal::new(root.path().into()));
+        let registry = Registry::new(journal.clone());
+        let mut saved = SavedWindow::save(&registry, window(1), &[(7, SCREEN)], false, |_| {
+            Ok(Placement {
+                mode: WindowMode::Normal,
+                ..placement()
+            })
+        })
+        .unwrap();
+        saved.moved = true;
+        let removed = Cell::new(false);
+        let attempts = Cell::new(0);
+        finish_windows(
+            &registry,
+            [saved],
+            || {
+                let area = if removed.get() { MOVED } else { SCREEN };
+                Ok(RestoreGeometry {
+                    displays: vec![(7, area)],
+                    physical: vec![(7, area)],
+                })
+            },
+            |window, placement, area| {
+                attempts.set(attempts.get() + 1);
+                assert!(journal.load(window).unwrap().is_some());
+                restore_within_display(
+                    window,
+                    placement,
+                    area,
+                    |_, _| {
+                        Err(kd_a11y::Error::Platform(
+                            "window did not accept the saved frame".into(),
+                        ))
+                    },
+                    |_| {
+                        if removed.get() {
+                            assert_eq!(area, MOVED);
+                            Ok(LogicalRect {
+                                height: placement.bounds.height - 30.0,
+                                ..placement.bounds
+                            })
+                        } else {
+                            Ok(LogicalRect {
+                                x: 3000.0,
+                                ..placement.bounds
+                            })
+                        }
+                    },
+                )
+            },
+            || {
+                assert!(journal.load(window(1)).unwrap().is_some());
+                removed.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts.get(), 2);
+        assert!(journal.records().unwrap().is_empty());
     }
 }
