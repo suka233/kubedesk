@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 
-import 'remote_app_windows_contract.dart';
+import '../../../windowing/remote_app_windows.dart';
 
 /// Where the native window layer of the remote apps is, and what each of their
 /// views shows.

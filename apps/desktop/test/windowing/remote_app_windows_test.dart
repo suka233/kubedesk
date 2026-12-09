@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/mock.dart';
+import 'package:kubedesk_desktop/features/session/app_windows/app_window_registry.dart';
 import 'package:kubedesk_desktop/shell/settings_controller.dart';
 import 'package:kubedesk_desktop/windowing/multi_view_app.dart';
 import 'package:kubedesk_desktop/windowing/remote_app_windows.dart';
@@ -130,7 +131,7 @@ void main() {
     ]);
   });
 
-  test('parses combined updates, scale-only changes, state, focus and close', () async {
+  test('parses remote geometry, drag completion, state, focus and closure', () async {
     final host = NativeWindowHost();
     final windows = RemoteAppWindows(host);
     final events = <RemoteAppWindowEvent>[];
@@ -155,18 +156,36 @@ void main() {
     });
     await send('windowGeometryChanged', {'viewId': 42, 'width': 701, 'height': 517, 'scale': 2});
     await send('windowGeometryChanged', {'viewId': 99, 'x': 18, 'y': 7});
+    await send('windowDragEnded', {'viewId': 99});
+    await send('windowDragEnded', {'viewId': 'invalid'});
     for (final state in RemoteAppWindowState.values) {
       await send('windowStateChanged', {'viewId': 42, 'state': state.name});
     }
     await send('windowCloseRequested', {'viewId': 2});
     await send('windowCloseRequested', {'viewId': 42, 'remoteApp': true});
     await send('windowFocusChanged', {'viewId': 42, 'focused': false, 'remoteApp': true});
+    await send('windowClosed', {'viewId': 2});
+    await send('windowClosed', {'viewId': 42, 'remoteApp': true});
     await send('windowGeometryChanged', {'viewId': 42, 'x': 0, 'y': double.nan, 'width': -5});
     await send('windowGeometryChanged', {'x': 0, 'y': 0});
     await send('windowStateChanged', {'viewId': 42, 'state': 'unknown'});
     await Future<void>.delayed(Duration.zero);
 
-    expect(events.map((event) => event.viewId), [42, 42, 42, 42, 99, 42, 42, 42, 42, 42, 42]);
+    expect(events.map((event) => event.viewId), [
+      42,
+      42,
+      42,
+      42,
+      99,
+      99,
+      42,
+      42,
+      42,
+      42,
+      42,
+      42,
+      42,
+    ]);
     expect(events, [
       isA<RemoteAppWindowActivated>().having((e) => e.active, 'active', true),
       isA<RemoteAppWindowMoved>().having(
@@ -183,10 +202,12 @@ void main() {
         'position',
         const Offset(18, 7),
       ),
+      isA<RemoteAppWindowDragEnded>(),
       for (final state in RemoteAppWindowState.values)
         isA<RemoteAppWindowStateChanged>().having((e) => e.state, 'state', state),
       isA<RemoteAppWindowCloseRequested>(),
       isA<RemoteAppWindowActivated>().having((e) => e.active, 'active', false),
+      isA<RemoteAppWindowClosed>(),
     ]);
   });
 
@@ -207,24 +228,37 @@ void main() {
       ),
     );
     final closeRequest = windows.events.where((e) => e is RemoteAppWindowCloseRequested).first;
-    host.emit(WindowCloseRequested(owner, remoteApp: true));
+    host.closeRequested(owner);
     expect((await closeRequest).viewId, owner);
     expect(host.remoteAppSpecs[owner], isNotNull);
+    expect(workspace.focusedWindow, same(workspace.mainWindow));
 
-    Widget builder(BuildContext context) => const SizedBox();
-    workspace.registerRemoteAppView(owner, builder);
-    workspace.registerRemoteAppView(popup, builder);
-    expect(workspace.remoteAppViewBuilder(owner), builder);
-    expect(workspace.remoteAppViewBuilder(popup), builder);
+    host.emit(WindowFocusChanged(workspace.mainWindow.viewId, false));
+    await Future<void>.delayed(Duration.zero);
+    expect(workspace.focusedWindow, isNull);
+    final focusEvents = <RemoteAppWindowActivated>[];
+    final focusSubscription = windows.events.listen((event) {
+      if (event is RemoteAppWindowActivated) focusEvents.add(event);
+    });
+    addTearDown(focusSubscription.cancel);
     await windows.activate(popup);
-    await windows.moveBy(popup, const Offset(-7, 17));
+    await windows.update(
+      popup,
+      RemoteAppWindowSpec(
+        role: RemoteAppWindowRole.popup,
+        title: 'Menu',
+        ownerViewId: owner,
+        screenPositionPx: const Offset(93, 47),
+        contentSizePx: const Size(150, 40),
+      ),
+    );
     expect((await host.snapshot()).byViewId(popup)?.content.topLeft, const Offset(93, 47));
-    expect(host.calls, isNot(contains('focus:$popup')));
+    expect(host.remoteViewsOf(WindowKind.remoteAppPopup), [popup]);
+    expect(focusEvents, isEmpty);
     await windows.close(owner);
     await Future<void>.delayed(Duration.zero);
-    expect(workspace.remoteAppViewBuilder(owner), isNull);
-    expect(workspace.remoteAppViewBuilder(popup), isNull);
     expect(host.remoteAppSpecs, isEmpty);
+    expect(workspace.windows, [workspace.mainWindow]);
   });
 
   testWidgets('renders the registered content in its Flutter view without the tab shell', (
@@ -237,20 +271,23 @@ void main() {
     );
     final client = MockKubeDeskClient(options: const MockOptions.test());
     final settings = SettingsController.instance = SettingsController(client);
+    final previous = RemoteAppViewRegistry.instance;
+    final registry = RemoteAppViewRegistry.instance = RemoteAppViewRegistry();
+    addTearDown(() => RemoteAppViewRegistry.instance = previous);
     addTearDown(workspace.dispose);
     addTearDown(settings.dispose);
     await workspace.init();
 
     await tester.pumpWidget(MultiViewApp(workspace: workspace), wrapWithView: false);
     final id = tester.view.viewId;
-    workspace.registerRemoteAppView(id + 1, (_) => const Text('Another view'));
-    workspace.registerRemoteAppView(id, (_) => const Text('Remote window content'));
+    registry.register(id + 1, (_) => const Text('Another view'));
+    registry.register(id, (_) => const Text('Remote window content'));
     await tester.pumpAndSettle();
     expect(find.text('Remote window content'), findsOneWidget);
     expect(find.text('Another view'), findsNothing);
     expect(find.byType(WindowShell), findsNothing);
 
-    workspace.unregisterRemoteAppView(id);
+    registry.unregister(id);
     await tester.pump();
     expect(find.text('Remote window content'), findsNothing);
     await tester.pumpWidget(const ViewCollection(views: []), wrapWithView: false);

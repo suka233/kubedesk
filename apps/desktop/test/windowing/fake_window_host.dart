@@ -9,7 +9,8 @@ import 'package:kubedesk_desktop/windowing/window_host.dart';
 class FakeWindowHost implements WindowHost {
   FakeWindowHost({
     this.caps = const WindowCapabilities(platform: 'windows', multiView: true),
-  });
+    int firstViewId = 1,
+  }) : _nextViewId = firstViewId;
 
   final WindowCapabilities caps;
   final _events = StreamController<WindowEvent>.broadcast();
@@ -17,7 +18,7 @@ class FakeWindowHost implements WindowHost {
   /// Windows front to back.
   final List<ScreenWindow> windows = [];
   Offset pointer = Offset.zero;
-  int _nextViewId = 1;
+  int _nextViewId;
 
   final List<String> calls = [];
   bool ghostVisible = false;
@@ -28,6 +29,32 @@ class FakeWindowHost implements WindowHost {
   int? _focusedRemoteApp;
 
   void emit(WindowEvent e) => _events.add(e);
+
+  Iterable<int> remoteViewsOf(WindowKind kind) => [
+    for (final entry in remoteAppSpecs.entries)
+      if (entry.value.kind == kind) entry.key,
+  ];
+
+  void moved(int viewId, Offset position) => _remoteGeometry(viewId, position: position);
+
+  void resized(int viewId, Size size, {double scale = 2}) =>
+      _remoteGeometry(viewId, size: size, scale: scale);
+
+  void stateChanged(int viewId, RemoteAppWindowState state) {
+    if (remoteAppSpecs[viewId]?.kind != WindowKind.remoteApp || remoteAppStates[viewId] == state) {
+      return;
+    }
+    remoteAppStates[viewId] = state;
+    emit(WindowStateChanged(viewId, state));
+  }
+
+  void activatedBy(int viewId, {bool active = true}) {
+    if (remoteAppSpecs[viewId]?.kind == WindowKind.remoteApp) {
+      _focusRemoteApp(active ? viewId : null);
+    }
+  }
+
+  void closeRequested(int viewId) => emit(WindowCloseRequested(viewId, remoteApp: true));
 
   @override
   Stream<WindowEvent> get events => _events.stream;
@@ -55,7 +82,7 @@ class FakeWindowHost implements WindowHost {
       remoteAppStates[id] = RemoteAppWindowState.normal;
       titles[id] = spec.title;
       icons[id] = spec.iconPng;
-      if (spec.kind == WindowKind.remoteApp) _focusRemoteApp(id);
+      if (spec.kind == WindowKind.remoteApp && spec.activate) _focusRemoteApp(id);
       emit(
         WindowGeometryChanged(
           id,
@@ -78,7 +105,7 @@ class FakeWindowHost implements WindowHost {
       }
       if (_focusedRemoteApp == viewId) _focusRemoteApp(null);
       remoteAppStates.remove(viewId);
-      emit(WindowClosed(viewId));
+      emit(WindowClosed(viewId, remoteApp: true));
     }
     windows.removeWhere((w) => w.viewId == viewId);
     calls.add('close:$viewId');
@@ -155,28 +182,41 @@ class FakeWindowHost implements WindowHost {
   @override
   Future<void> updateRemoteAppWindow(int viewId, CreateWindowSpec spec) async {
     if (!remoteAppSpecs.containsKey(viewId)) return;
+    calls.add('update:$viewId');
     remoteAppSpecs[viewId] = spec;
     titles[viewId] = spec.title;
     icons[viewId] = spec.iconPng;
     if (remoteAppStates[viewId] != RemoteAppWindowState.normal) return;
+    _remoteGeometry(viewId, position: spec.topLeft, size: spec.size);
+  }
+
+  void _remoteGeometry(int viewId, {Offset? position, Size? size, double? scale}) {
     final index = windows.indexWhere((w) => w.viewId == viewId);
+    if (index < 0) return;
     final previous = windows[index];
-    final position = spec.topLeft ?? previous.content.topLeft;
-    final bounds = position & spec.size;
+    final origin = position ?? previous.content.topLeft;
+    final contentSize = size ?? previous.content.size;
+    final ratio = scale ?? previous.scale;
+    if (origin == previous.content.topLeft &&
+        contentSize == previous.content.size &&
+        ratio == previous.scale) {
+      return;
+    }
+    final bounds = origin & contentSize;
     windows[index] = ScreenWindow(
       viewId: viewId,
-      kind: spec.kind,
+      kind: previous.kind,
       frame: bounds,
       content: bounds,
-      scale: previous.scale,
+      scale: ratio,
     );
     emit(
       WindowGeometryChanged(
         viewId,
-        screenPositionPx: position == previous.content.topLeft ? null : position,
-        resize: spec.size == previous.content.size
+        screenPositionPx: origin == previous.content.topLeft ? null : origin,
+        resize: contentSize == previous.content.size && ratio == previous.scale
             ? null
-            : (contentSizePx: spec.size, scale: previous.scale),
+            : (contentSizePx: contentSize, scale: ratio),
       ),
     );
   }
@@ -186,18 +226,13 @@ class FakeWindowHost implements WindowHost {
     if (remoteAppStates[viewId] != RemoteAppWindowState.normal) return;
     final window = windows.firstWhere((w) => w.viewId == viewId);
     final position = window.content.topLeft + deltaPx;
-    unawaited(moveWindow(viewId, position));
-    emit(WindowGeometryChanged(viewId, screenPositionPx: position));
+    calls.add('moveBy:$viewId:${deltaPx.dx.round()},${deltaPx.dy.round()}');
+    moved(viewId, position);
   }
 
   @override
-  Future<void> setRemoteAppWindowState(int viewId, RemoteAppWindowState state) async {
-    if (remoteAppSpecs[viewId]?.kind != WindowKind.remoteApp || remoteAppStates[viewId] == state) {
-      return;
-    }
-    remoteAppStates[viewId] = state;
-    emit(WindowStateChanged(viewId, state));
-  }
+  Future<void> setRemoteAppWindowState(int viewId, RemoteAppWindowState state) async =>
+      stateChanged(viewId, state);
 
   @override
   Future<ScreenSnapshot> snapshot() async =>

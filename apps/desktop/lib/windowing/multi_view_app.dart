@@ -7,6 +7,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import '../features/camera/camera_page.dart';
 import '../features/connect/guest_link_route.dart';
 import '../features/home/home_page.dart';
+import '../features/session/app_windows/app_window_registry.dart';
 import '../features/session/session_page.dart';
 import '../shell/kd_app.dart';
 import '../shell/settings_controller.dart';
@@ -19,7 +20,7 @@ import 'workspace.dart';
 /// same isolate, each with its own [KdApp].
 ///
 /// Pass it to `runWidget`. Views that the native layer created but the
-/// [Workspace] does not know yet render nothing until they are registered.
+/// workspace or the remote app registry does not know yet render nothing.
 class MultiViewApp extends StatefulWidget {
   const MultiViewApp({
     super.key,
@@ -104,14 +105,14 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     final ws = widget.workspace;
+    final appViews = RemoteAppViewRegistry.instance;
     return ListenableBuilder(
-      listenable: ws,
+      listenable: Listenable.merge([ws, appViews]),
       builder: (context, _) {
         final views = <Widget>[];
         for (final FlutterView view in WidgetsBinding.instance.platformDispatcher.views) {
           final window = ws.windowByView(view.viewId);
-          final content =
-              ws.auxWindows[view.viewId]?.builder ?? ws.remoteAppViewBuilder(view.viewId);
+          final content = ws.auxWindows[view.viewId]?.builder ?? appViews.builderFor(view.viewId);
           if (window != null) {
             views.add(
               View(

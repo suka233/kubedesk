@@ -126,6 +126,7 @@ class AppWindowPress {
 
   void _drag() {
     _route = _Route.dragging;
+    _clickTime = null;
     _host.startNativeDrag();
   }
 
@@ -142,17 +143,18 @@ class AppWindowPress {
       case _Route.forwarding:
         _route = _Route.idle;
         _host.sendButton(at, down: false);
-      case _Route.dragging:
-        _route = _Route.idle;
-      case _Route.idle:
+      case _Route.dragging || _Route.idle:
         break;
     }
   }
 
-  /// The pointer moved with no button down: whatever the system dragged is over (it
-  /// does not say so).
+  /// The runner finished handling the gesture handed over for a native drag.
+  void nativeDragEnded() {
+    if (_route == _Route.dragging) _route = _Route.idle;
+  }
+
+  /// The pointer moved with no button down.
   void hover(Offset at) {
-    if (_route == _Route.dragging || _route == _Route.waiting) _route = _Route.idle;
     _last = at;
     if (_route == _Route.idle) _host.sendMove(at);
   }

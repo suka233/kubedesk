@@ -84,6 +84,8 @@ void main() {
           ..up(const Offset(300, 300));
         // The press was never sent, nor was anything else of it.
         expect(host.log, ['probe 100,20', 'drag']);
+        expect(press.dragging, isTrue);
+        press.nativeDragEnded();
         expect(press.dragging, isFalse);
       },
     );
@@ -189,14 +191,19 @@ void main() {
       expect(host.log.last, 'move 1,1');
     });
 
-    test('and a drag the system had is over when the pointer is seen without a button', () async {
+    test('a drag waits for the native signal and resumes hover input afterward', () async {
       press.down(const Offset(100, 20), maybeTitle: true, viewOnly: false);
       host.answer!.complete(true);
       await _flush();
       press.move(const Offset(200, 40));
       expect(press.dragging, isTrue);
       press.hover(const Offset(250, 90));
+      expect(press.dragging, isTrue);
+      expect(host.log.last, 'drag');
+      press.nativeDragEnded();
       expect(press.dragging, isFalse);
+      press.hover(const Offset(250, 90));
+      expect(host.log.last, 'move 250,90');
     });
   });
 
@@ -205,7 +212,7 @@ void main() {
       press.down(const Offset(100, 20), maybeTitle: true, viewOnly: true);
       press.move(const Offset(120, 30));
       expect(host.log, ['drag']);
-      press.up(const Offset(120, 30));
+      press.nativeDragEnded();
       expect(host.log, ['drag']);
       expect(host.probes, 0);
     });

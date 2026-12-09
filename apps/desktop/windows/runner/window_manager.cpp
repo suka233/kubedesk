@@ -652,9 +652,11 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       }
       [[fallthrough]];
     case WM_MOVE:
-    case WM_EXITSIZEMOVE:
     case WM_DPICHANGED:
       if (remote) QueueRemoteGeometry(*entry);
+      return false;
+    case WM_EXITSIZEMOVE:
+      if (remote) SendRemoteGeometry(*entry);
       return false;
     case WM_TIMER:
       if (remote && wparam == kRemoteGeometryTimer) {
@@ -696,7 +698,8 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
         const int64_t id = entry->view_id;
         if (entry->window) zombies_.push_back(std::move(entry->window));
         entries_.erase(id);
-        Send("windowClosed", {{Value("viewId"), Value(id)}});
+        Send("windowClosed", {{Value("viewId"), Value(id)},
+                              {Value("remoteApp"), Value(remote)}});
       }
       return false;
   }
@@ -761,7 +764,8 @@ void WindowManager::ApplyRemoteCorners(Entry& entry) {
   }
   const SIZE size = {client.right, client.bottom};
   if (size.cx <= 0 || size.cy <= 0) return;
-  const double radius = entry.remote.corner_radius;
+  const bool round = !entry.fullscreen && !entry.positioning_fullscreen && !IsZoomed(hwnd);
+  const double radius = round ? entry.remote.corner_radius : 0;
   const int diameter = static_cast<int>(std::lround(
       std::min(radius * 2, static_cast<double>(std::min(size.cx, size.cy)))));
   // Regions are relative to the outer window, which can extend beyond the
@@ -774,8 +778,7 @@ void WindowManager::ApplyRemoteCorners(Entry& entry) {
   constexpr auto kCornerPreference = static_cast<DWMWINDOWATTRIBUTE>(33);
   const double scale = ScaleOf(hwnd);
   DWORD preference = 1;  // DWMWCP_DONOTROUND
-  if (!entry.fullscreen && !entry.positioning_fullscreen && !IsZoomed(hwnd) &&
-      diameter > 0 && radius * 2 <= std::min(size.cx, size.cy)) {
+  if (diameter > 0 && radius * 2 <= std::min(size.cx, size.cy)) {
     if (radius == std::round(4 * scale)) preference = 3;  // DWMWCP_ROUNDSMALL
     if (radius == std::round(8 * scale)) preference = 2;  // DWMWCP_ROUND
   }
@@ -958,15 +961,33 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
     }
     result->Success();
   } else if (method == "startWindowDrag") {
-    if (entry && entry->kind != WindowKind::kRemoteAppPopup && !entry->fullscreen) {
+    if (entry && entry->kind != WindowKind::kRemoteAppPopup) {
+      const auto id = entry->view_id;
+      const bool remote = entry->kind == WindowKind::kRemoteApp;
       POINT mouse = {};
       const int primary_button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-      if (GetCursorPos(&mouse) &&
-          (!IsRemoteApp(entry->kind) || (GetAsyncKeyState(primary_button) & 0x8000))) {
+      if (!entry->fullscreen && GetCursorPos(&mouse) &&
+          (!remote || (!IsIconic(entry->hwnd) && (GetAsyncKeyState(primary_button) & 0x8000)))) {
         const HWND hwnd = entry->hwnd;
         ReleaseCapture();
+        if (remote) {
+          // The system move loop can consume the release. End the Flutter
+          // pointer sequence before handing the mouse over to that loop.
+          POINT local = mouse;
+          if (ScreenToClient(entry->view_hwnd, &local)) {
+            SendMessageW(entry->view_hwnd, WM_LBUTTONUP, 0,
+                         MAKELPARAM(static_cast<WORD>(local.x), static_cast<WORD>(local.y)));
+          }
+        }
         SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION,
                     MAKELPARAM(static_cast<WORD>(mouse.x), static_cast<WORD>(mouse.y)));
+      }
+      // The synchronous move loop can close the window or decline the drag.
+      if (remote) {
+        if (Entry* dragged = FindByViewId(id)) {
+          SendRemoteGeometry(*dragged);
+          Send("windowDragEnded", {{Value("viewId"), Value(id)}});
+        }
       }
     }
     result->Success();
@@ -1161,10 +1182,11 @@ void WindowManager::CreateRemoteWindow(const Map& args, WindowKind kind,
   ApplyRemoteCorners(created);
   SetIcon(created, Bytes(args, "png"));
   if (!popup) SetRemoteTaskbarIdentity(hwnd, id);
-  ShowWindow(hwnd, popup ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
-  if (!popup) SetForegroundWindow(hwnd);
-  QueueRemoteGeometry(created);
+  const bool activate = !popup && Bool(args, "activate", true);
+  ShowWindow(hwnd, activate ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+  if (activate) SetForegroundWindow(hwnd);
   result.Success(Value(Map{{Value("viewId"), Value(id)}}));
+  SendRemoteGeometry(created);
 }
 
 void WindowManager::UpdateRemoteWindow(const Map& args, Entry& entry,
@@ -1188,11 +1210,17 @@ void WindowManager::UpdateRemoteWindow(const Map& args, Entry& entry,
       return;
     }
   }
-  if (!entry.fullscreen && !IsIconic(hwnd) && !IsZoomed(hwnd) &&
-      !SetRemoteBounds(entry, spec->origin.value_or(POINT{}), spec->size,
-                       spec->origin ? 0 : SWP_NOMOVE)) {
-    result.Error("window_bounds", "Could not place the remote app window.");
-    return;
+  if (!entry.fullscreen && !entry.positioning_fullscreen && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
+    UINT flags = spec->origin ? 0 : SWP_NOMOVE;
+    RECT client;
+    if (popup && GetClientRect(hwnd, &client) &&
+        client.right == spec->size.cx && client.bottom == spec->size.cy) {
+      flags |= SWP_NOSIZE;
+    }
+    if (!SetRemoteBounds(entry, spec->origin.value_or(POINT{}), spec->size, flags)) {
+      result.Error("window_bounds", "Could not place the remote app window.");
+      return;
+    }
   }
   entry.remote.corner_radius = spec->radius;
   ApplyRemoteCorners(entry);

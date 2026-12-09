@@ -5,7 +5,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 
 /// The radius the corners of a window get where the other computer reports none: a
 /// window of a Mac as it is drawn, in points of the other computer's screen.
-const double kAppWindowCornerPoints = 12;
+const double kAppWindowCornerPoints = 16;
 
 /// The same for a menu or a drop-down list.
 const double kAppPopupCornerPoints = 8;

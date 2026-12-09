@@ -6,11 +6,12 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/mock.dart' show MockAppViewOptions;
 import 'package:kubedesk_desktop/features/session/app_view_cards.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_view.dart';
-import 'package:kubedesk_desktop/features/session/app_windows/remote_app_windows_contract.dart';
 import 'package:kubedesk_desktop/features/session/display_picture.dart';
 import 'package:kubedesk_desktop/features/session/session_page.dart';
+import 'package:kubedesk_desktop/windowing/window_host.dart';
 
 import '../_harness.dart';
 import '_seamless_harness.dart';
@@ -118,12 +119,17 @@ void main() {
     seamlessTest('has no black in the corners of the window, and none at the top', (
       tester,
     ) async {
-      final rig = await _rig(tester, [window(1, active: true)]);
+      final rig = await _rig(
+        tester,
+        [window(1, active: true)],
+        session: SeamlessMac(
+          appView: const MockAppViewOptions(initialWindows: [], windowCornerRadiusPoints: 20),
+        ),
+      );
       await _pump(tester, rig, 1);
-      // The window the host draws has corners of 16 points (32 pixels), black outside
-      // them; it is cut to 12 points (24 pixels). Where the first is rounder than the
-      // second, the corner is painted over: no black is left inside the cut.
-      for (final (x, y) in const [(6, 12), (12, 6), (5, 13), (800 - 7, 12), (6, 600 - 13)]) {
+      // The capture is rounded to 20 points. These pixels are inside the 16-point
+      // local clip and outside the capture's rounded corners.
+      for (final (x, y) in const [(7, 13), (13, 7), (792, 13), (7, 586), (792, 586)]) {
         final c = await _pixel(tester, x, y);
         expect(c.r + c.g + c.b, greaterThan(1.5), reason: 'pixel $x,$y is $c');
       }
@@ -138,7 +144,7 @@ void main() {
       final rig = await _rig(tester, [window(1, active: true)]);
       await _pump(tester, rig, 1);
       final clip = tester.widget<ClipRRect>(find.byType(ClipRRect).first);
-      expect(clip.borderRadius, BorderRadius.circular(12));
+      expect(clip.borderRadius, BorderRadius.circular(16));
       // The very corner is cut away: nothing is drawn there, not the black of the stage.
       final corner = await _pixel(tester, 1, 1);
       expect(corner.a, 0);
@@ -151,6 +157,12 @@ void main() {
       await settle(tester);
       final clip = tester.widget<ClipRRect>(find.byType(ClipRRect).first);
       expect(clip.borderRadius, BorderRadius.zero);
+      rig.host.stateChanged(rig.view(1), RemoteAppWindowState.normal);
+      await settle(tester);
+      expect(
+        tester.widget<ClipRRect>(find.byType(ClipRRect).first).borderRadius,
+        BorderRadius.circular(16),
+      );
     });
 
     seamlessTest('a window that is paused says so, and sends nothing', (tester) async {
@@ -225,7 +237,7 @@ void main() {
       await mouse.up();
       await settle(tester);
       expect(_input(rig), ['left down 200,20', 'move 220,20', 'left up 220,20']);
-      expect(rig.host.nativeDrags, isEmpty);
+      expect(rig.host.calls, isNot(contains('drag:${rig.view(1)}')));
     });
 
     seamlessTest('the system\'s title bar is dragged by the system, and no press goes', (
@@ -240,12 +252,13 @@ void main() {
       await settle(tester);
       await mouse.moveTo(const Offset(101, 10));
       await settle(tester);
-      expect(rig.host.nativeDrags, isEmpty, reason: 'not yet a drag');
+      expect(rig.host.calls, isNot(contains('drag:${rig.view(1)}')), reason: 'not yet a drag');
       await mouse.moveTo(const Offset(140, 30));
       await settle(tester);
-      expect(rig.host.nativeDrags, [rig.view(1)]);
+      expect(rig.host.calls, contains('drag:${rig.view(1)}'));
       await mouse.moveTo(const Offset(400, 300));
       await mouse.up();
+      rig.host.emit(WindowDragEnded(rig.view(1)));
       await settle(tester);
       expect(rig.session.appViewPointerLog, isEmpty);
     });
@@ -282,7 +295,7 @@ void main() {
           ),
         );
       await settle(tester);
-      expect(rig.host.moves, [(rig.view(1), const Offset(20, 0))]);
+      expect(rig.host.calls, contains('moveBy:${rig.view(1)}:20,0'));
       // The window is under the pointer again, so the pointer is at the same place in it;
       // the other computer is told where it is by where the window was when it began.
       rig.session.appViewPointerLog.clear();
@@ -307,8 +320,9 @@ void main() {
       await mouse.down(const Offset(100, 10));
       await mouse.moveTo(const Offset(150, 30));
       await settle(tester);
-      expect(rig.host.nativeDrags, [rig.view(1)]);
+      expect(rig.host.calls, contains('drag:${rig.view(1)}'));
       await mouse.up();
+      rig.host.emit(WindowDragEnded(rig.view(1)));
     });
   });
 
@@ -349,12 +363,14 @@ void main() {
       await settle(tester);
       expect(_input(rig), ['left down 220,600', 'left up 220,600']);
       expect(rig.session.appViewPointerLog.first.$1, owner.info.streamId);
+      expect(owner.focused, isTrue);
+      expect(rig.host.calls, isNot(contains('focus:${menu.viewId}')));
     });
   });
 
   group('the keyboard', () {
     seamlessTest('is the window\'s once it is the one the user is in', (tester) async {
-      final rig = await _rig(tester, [window(1, active: true)]);
+      final rig = await _rig(tester, [window(1)]);
       await _pump(tester, rig, 1);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       expect(rig.session.keys, isEmpty, reason: 'the window has not the keyboard');
@@ -384,7 +400,7 @@ void main() {
     seamlessTest('are in the window the user is in, and not in the one they are not', (
       tester,
     ) async {
-      final rig = await _rig(tester, [window(1, active: true)]);
+      final rig = await _rig(tester, [window(1)]);
       await _pump(tester, rig, 1);
       expect(find.byKey(const ValueKey('app-view-reveal-zone')), findsNothing);
       rig.host.activatedBy(rig.view(1));

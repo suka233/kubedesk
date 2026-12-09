@@ -130,8 +130,8 @@ void main() {
   });
 
   group('the corners', () {
-    test('are 12 points where the other computer says nothing, and its own where it does', () {
-      expect(appWindowCornerPx(window(1)), 24);
+    test('use 16 points when the other computer does not report a radius', () {
+      expect(appWindowCornerPx(window(1)), 32);
       expect(appWindowCornerPx(window(1, radius: 10)), 20);
       expect(appPopupCornerPx(window(1)), 16);
     });

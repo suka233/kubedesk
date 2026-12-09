@@ -46,7 +46,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     var allowsRemotePlacement: Bool {
-      state == .normal && !fullScreenTransition
+      kind == .remoteAppPopup ||
+        (!fullScreenTransition && !window.isMiniaturized && !window.isZoomed &&
+          !window.styleMask.contains(.fullScreen))
     }
   }
 
@@ -293,8 +295,15 @@ final class WindowManager: NSObject, NSWindowDelegate {
     case "startWindowDrag":
       if let id = viewId(), let e = entries[id] {
         if let window = e.window as? RemoteAppWindow {
+          let ended = { [weak self, weak e] in
+            guard let self, let e, !e.closing else { return }
+            self.sendRemoteGeometry(id: id, entry: e)
+            self.send("windowDragEnded", ["viewId": id])
+          }
           if !e.fullScreenTransition && !window.styleMask.contains(.fullScreen) {
-            window.startNativeDrag()
+            window.startNativeDrag(onEnded: ended)
+          } else {
+            ended()
           }
         } else if e.kind != .remoteAppPopup, let event = NSApp.currentEvent {
           e.window.performDrag(with: event)
@@ -491,13 +500,15 @@ final class WindowManager: NSObject, NSWindowDelegate {
       if owner.isVisible && !owner.isMiniaturized {
         window.order(.above, relativeTo: owner.windowNumber)
       }
-    } else {
+    } else if args["activate"] as? Bool ?? true {
       window.makeKeyAndOrderFront(nil)
       NSApp.activate(ignoringOtherApps: true)
+    } else {
+      window.orderFrontRegardless()
     }
     setRemoteFrame(entry, size: spec.size, position: spec.position)
-    queueRemoteGeometry(id: id, entry: entry)
     result(["viewId": id])
+    sendRemoteGeometry(id: id, entry: entry)
   }
 
   private func updateRemoteWindow(_ entry: Entry, args: [String: Any], result: FlutterResult) {
@@ -542,7 +553,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
   private func applyRemoteCorners(_ entry: Entry) {
     let window = entry.window
     guard let content = window.contentView else { return }
-    let radius = min(entry.cornerRadiusPx / window.backingScaleFactor,
+    let round = entry.kind == .remoteAppPopup ||
+      (!entry.fullScreenTransition && !window.styleMask.contains(.fullScreen) && !window.isZoomed)
+    let radius = min(round ? entry.cornerRadiusPx / window.backingScaleFactor : 0,
                      min(content.bounds.width, content.bounds.height) / 2)
     content.wantsLayer = true
     if let layer = content.layer, layer.cornerRadius != radius || layer.masksToBounds != (radius > 0) {
@@ -781,13 +794,14 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
     entry.closing = true
     entry.geometryTimer?.invalidate()
+    (window as? RemoteAppWindow)?.finishNativeDrag()
     if entry.kind == .remoteApp {
       for child in window.childWindows ?? [] { child.close() }
       NSApp.removeWindowsItem(window)
     } else if entry.kind == .remoteAppPopup {
       window.parent?.removeChildWindow(window)
     }
-    send("windowClosed", ["viewId": id])
+    send("windowClosed", ["viewId": id, "remoteApp": entry.kind.isRemoteApp])
     // Release the controller after the close finished so the engine can drop the view.
     DispatchQueue.main.async { [weak self] in
       self?.entries.removeValue(forKey: id)
@@ -970,19 +984,52 @@ private final class RemoteAppWindow: NSWindow {
   override var canBecomeMain: Bool { true }
 
   private var mouseDown: NSEvent?
+  private var dragReleaseTimer: Timer?
+  private var dragEnded: (() -> Void)?
 
   override func sendEvent(_ event: NSEvent) {
-    if event.type == .leftMouseDown { mouseDown = event }
-    if event.type == .leftMouseUp { mouseDown = nil }
+    if event.type == .leftMouseDown || event.type == .leftMouseUp {
+      finishNativeDrag()
+      mouseDown = event.type == .leftMouseDown ? event : nil
+    }
     super.sendEvent(event)
   }
 
-  func startNativeDrag() {
+  func startNativeDrag(onEnded: @escaping () -> Void) {
     // AppKit needs the original mouse-down even when Flutter asks after an
     // asynchronous hit test or after mouse movement has already begun.
-    guard isKeyWindow, NSEvent.pressedMouseButtons & 1 != 0, let event = mouseDown else { return }
+    guard isKeyWindow, NSEvent.pressedMouseButtons & 1 != 0, let event = mouseDown else {
+      onEnded()
+      return
+    }
     mouseDown = nil
+    dragEnded = onEnded
+    // The window server may consume mouse-up. Balance the press in Flutter now
+    // so the next click can start a fresh Flutter pointer sequence.
+    if let release = NSEvent.mouseEvent(
+      with: .leftMouseUp, location: mouseLocationOutsideOfEventStream,
+      modifierFlags: event.modifierFlags, timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: windowNumber, context: nil, eventNumber: event.eventNumber,
+      clickCount: event.clickCount, pressure: 0)
+    {
+      contentViewController?.mouseUp(with: release)
+    }
     performDrag(with: event)
+    guard dragEnded != nil else { return }
+    let timer = Timer(timeInterval: 0.016, repeats: true) { [weak self] timer in
+      guard let self else { timer.invalidate(); return }
+      if NSEvent.pressedMouseButtons & 1 == 0 { self.finishNativeDrag() }
+    }
+    dragReleaseTimer = timer
+    RunLoop.main.add(timer, forMode: .common)
+  }
+
+  func finishNativeDrag() {
+    dragReleaseTimer?.invalidate()
+    dragReleaseTimer = nil
+    let ended = dragEnded
+    dragEnded = nil
+    ended?()
   }
 
   override func performClose(_ sender: Any?) {

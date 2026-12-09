@@ -10,6 +10,7 @@ import 'package:kd_bridge/native.dart';
 import 'brand.dart';
 import 'features/host/host_banner.dart';
 import 'features/host/host_coordinator.dart';
+import 'features/session/app_windows/app_window_registry.dart';
 import 'features/settings/maintenance_notice.dart';
 import 'shell/app_view_memory.dart';
 import 'shell/clipboard_memory.dart';
@@ -21,6 +22,7 @@ import 'shell/tab_pin_memory.dart';
 import 'shell/toolbar_memory.dart';
 import 'windowing/e2e_driver.dart';
 import 'windowing/multi_view_app.dart';
+import 'windowing/remote_app_windows.dart';
 import 'windowing/workspace.dart';
 
 Future<void> main(List<String> arguments) => launchDesktop(arguments: arguments);
@@ -88,6 +90,10 @@ Future<void> launchDesktop({
       );
       await applyE2eSettings(settings);
       await workspace.init();
+      final caps = workspace.capabilities;
+      RemoteAppViewRegistry.instance.windows = caps.multiView && (caps.isMac || caps.isWindows)
+          ? RemoteAppWindows(workspace.host)
+          : null;
       HostCoordinator(client: client, workspace: workspace).start();
       debugPrint('stage=dart_local elapsed_ms=${elapsed.elapsedMilliseconds}');
     } on Object catch (error) {

@@ -7,9 +7,10 @@ import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_registry.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/session_app_windows.dart';
 import 'package:kubedesk_desktop/features/session/session_app_view.dart';
+import 'package:kubedesk_desktop/windowing/remote_app_windows.dart';
 
+import '../../../windowing/fake_window_host.dart';
 import '../_harness.dart';
-import 'fake_remote_app_windows.dart';
 
 const browser = WorkspaceApp(
   id: 2,
@@ -155,7 +156,7 @@ class SeamlessRig {
   SeamlessRig._(this.session, this.host, this.controls, this.registry, this.app);
 
   final SeamlessMac session;
-  final FakeRemoteAppWindows host;
+  final FakeWindowHost host;
   final FakeWindowControls controls;
   final RemoteAppViewRegistry registry;
   final SessionAppView app;
@@ -166,17 +167,17 @@ class SeamlessRig {
   int view(int windowId) => windows.windowById(windowId)!.viewId!;
 
   /// A rig with the native layer in place; the app is not opened yet.
-  static SeamlessRig create({SeamlessMac? session, bool withHost = true}) {
+  static SeamlessRig create({SeamlessMac? session, FakeWindowHost? host, bool withHost = true}) {
     final s = session ?? SeamlessMac();
     addTearDown(s.close);
-    final host = FakeRemoteAppWindows();
+    final windowHost = host ?? FakeWindowHost(firstViewId: 40);
     final registry = RemoteAppViewRegistry();
-    if (withHost) registry.windows = host;
+    if (withHost) registry.windows = RemoteAppWindows(windowHost);
     final before = RemoteAppViewRegistry.instance;
     RemoteAppViewRegistry.instance = registry;
     addTearDown(() => RemoteAppViewRegistry.instance = before);
     final app = SessionAppView.of(s)!;
-    return SeamlessRig._(s, host, FakeWindowControls(), registry, app);
+    return SeamlessRig._(s, windowHost, FakeWindowControls(), registry, app);
   }
 
   /// Opens the browser as windows, and lets the other computer answer.

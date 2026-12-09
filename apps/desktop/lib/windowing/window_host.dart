@@ -212,8 +212,9 @@ class WindowCloseRequested extends WindowEvent {
 }
 
 class WindowClosed extends WindowEvent {
-  const WindowClosed(this.viewId);
+  const WindowClosed(this.viewId, {this.remoteApp = false});
   final int viewId;
+  final bool remoteApp;
 }
 
 class WindowFullscreenChanged extends WindowEvent {
@@ -228,6 +229,12 @@ class WindowGeometryChanged extends WindowEvent {
   final int viewId;
   final Offset? screenPositionPx;
   final ({Size contentSizePx, double scale})? resize;
+}
+
+/// The native runner has finished handling a remote app window drag.
+class WindowDragEnded extends WindowEvent {
+  const WindowDragEnded(this.viewId);
+  final int viewId;
 }
 
 /// A native presentation state change for a remote app window.
@@ -333,7 +340,7 @@ class NativeWindowHost implements WindowHost {
       case 'windowCloseRequested' when id != null:
         _events.add(WindowCloseRequested(id, remoteApp: remoteApp));
       case 'windowClosed' when id != null:
-        _events.add(WindowClosed(id));
+        _events.add(WindowClosed(id, remoteApp: remoteApp));
       case 'fullscreenChanged' when id != null && args['value'] is bool:
         _events.add(WindowFullscreenChanged(id, args['value'] as bool));
       case 'windowGeometryChanged' when id != null:
@@ -350,6 +357,8 @@ class NativeWindowHost implements WindowHost {
         if (position != null || resize != null) {
           _events.add(WindowGeometryChanged(id, screenPositionPx: position, resize: resize));
         }
+      case 'windowDragEnded' when id != null:
+        _events.add(WindowDragEnded(id));
       case 'windowStateChanged' when id != null:
         final state = switch (args['state']) {
           'normal' => RemoteAppWindowState.normal,

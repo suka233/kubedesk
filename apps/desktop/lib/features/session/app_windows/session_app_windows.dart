@@ -4,12 +4,12 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
+import '../../../windowing/remote_app_windows.dart';
 import '../session_app_view.dart';
 import 'app_pointer_sender.dart';
 import 'app_window_geometry.dart';
 import 'app_window_registry.dart';
 import 'app_window_view.dart';
-import 'remote_app_windows_contract.dart';
 
 /// How long after the last change of the size of a window the other computer is asked
 /// for it: a drag of the edge is one request, not a hundred.
@@ -66,6 +66,7 @@ class AppLocalWindow extends ChangeNotifier {
   bool sizing = false;
   Timer? _resizeTimer;
   bool _closing = false;
+  bool _nativeDragging = false;
 
   AppViewWindow get info => _info;
 
@@ -75,6 +76,9 @@ class AppLocalWindow extends ChangeNotifier {
   /// The picture of the window is not there: the other computer has no stream for it
   /// now.
   bool get paused => _info.paused;
+
+  /// Whether the runner still owns the primary-button gesture.
+  bool get nativeDragging => _nativeDragging;
 
   bool get maximized =>
       state == RemoteAppWindowState.maximized || state == RemoteAppWindowState.fullscreen;
@@ -145,6 +149,7 @@ class SessionAppWindows extends ChangeNotifier {
   final Map<int, AppLocalPopup> _popupsByView = {};
   RemoteAppWindows? _host;
   StreamSubscription<RemoteAppWindowEvent>? _hostEvents;
+  List<RemoteAppWindowEvent>? _openingEvents;
   bool _syncing = false;
   bool _again = false;
   bool _disposed = false;
@@ -254,7 +259,7 @@ class SessionAppWindows extends ChangeNotifier {
         _follow(host, known, top, children, snapshot);
       }
     }
-    await _syncPopups(host, snapshot);
+    await _syncPopups(host);
     _hadWindows = _hadWindows || tops.isNotEmpty;
     if (tops.isNotEmpty) _firstTimer?.cancel();
     _watchEmpty(tops.isEmpty);
@@ -293,7 +298,8 @@ class SessionAppWindows extends ChangeNotifier {
       title: info.title.isEmpty ? (appView.appName ?? '') : info.title,
       iconPng: window.icon,
       contentSizePx: size ?? window.localSize ?? appWindowSizePx(info),
-      cornerRadiusPx: window.maximized ? 0 : appWindowCornerPx(info),
+      cornerRadiusPx: appWindowCornerPx(info),
+      activate: false,
     );
   }
 
@@ -311,6 +317,8 @@ class SessionAppWindows extends ChangeNotifier {
     window.applied = spec;
     window.setSize = spec.contentSizePx;
     _windows[window.id] = window;
+    // Native events can arrive before the create reply identifies this view.
+    final openingEvents = _openingEvents = [];
     try {
       final viewId = await host.open(spec);
       if (_disposed || window._closing) {
@@ -323,10 +331,15 @@ class SessionAppWindows extends ChangeNotifier {
         viewId,
         (context) => AppWindowView(windows: this, window: window),
       );
-      if (window.info.active) unawaited(_safe(host.activate(viewId)));
+      for (final event in openingEvents) {
+        if (event.viewId == viewId) _onHostEvent(event);
+      }
+      if (!window._closing && window.info.active) unawaited(_safe(host.activate(viewId)));
     } on Object catch (error) {
       _windows.remove(window.id);
       if (kDebugMode) debugPrint('remote app window not opened: $error');
+    } finally {
+      _openingEvents = null;
     }
   }
 
@@ -353,7 +366,10 @@ class SessionAppWindows extends ChangeNotifier {
     // The size the other computer made of the window is the window's, unless the user
     // is changing it just now: that is asked for when they stop.
     Size? size;
-    if (hostChanged && !window.sizing && !sameWindowSize(window.localSize ?? hostSize, hostSize)) {
+    if (hostChanged &&
+        window.state == RemoteAppWindowState.normal &&
+        !window.sizing &&
+        !sameWindowSize(window.localSize ?? hostSize, hostSize)) {
       size = hostSize;
     }
     final spec = _spec(window, size: size);
@@ -371,19 +387,24 @@ class SessionAppWindows extends ChangeNotifier {
     unawaited(_safe(host.update(viewId, spec)));
   }
 
-  Future<void> _closeWindow(RemoteAppWindows host, AppLocalWindow window) async {
+  Future<void> _closeWindow(
+    RemoteAppWindows host,
+    AppLocalWindow window, {
+    bool nativeClosed = false,
+  }) async {
     window._closing = true;
     window._resizeTimer?.cancel();
     _windows.remove(window.id);
     appView.forgetFocus(window);
+    final viewId = window.viewId;
+    if (viewId != null) {
+      _byView.remove(viewId);
+      RemoteAppViewRegistry.instance.unregister(viewId);
+    }
     for (final popup in _popups.values.where((p) => p.parent.windowId == window.id).toList()) {
       await _closePopup(host, popup);
     }
-    final viewId = window.viewId;
-    if (viewId == null) return;
-    _byView.remove(viewId);
-    RemoteAppViewRegistry.instance.unregister(viewId);
-    await _safe(host.close(viewId));
+    if (viewId != null && !nativeClosed) await _safe(host.close(viewId));
   }
 
   Future<void> _safe(Future<void> work) async {
@@ -396,7 +417,7 @@ class SessionAppWindows extends ChangeNotifier {
 
   // Menus that reach out ---------------------------------------------------------
 
-  Future<void> _syncPopups(RemoteAppWindows host, AppViewWindows snapshot) async {
+  Future<void> _syncPopups(RemoteAppWindows host) async {
     final wanted = <int, (AppLocalWindow, AppViewWindow)>{};
     for (final window in _windows.values) {
       for (final popup in popupsReachingOut(window.info, window.children)) {
@@ -442,30 +463,46 @@ class SessionAppWindows extends ChangeNotifier {
           if (kDebugMode) debugPrint('remote app popup not opened: $error');
         }
       } else {
-        final moved =
-            known.screenPosition != at || known.info != info || known.parent != window.info;
+        final changed =
+            known.screenPosition != at ||
+            known.parent.windowId != window.id ||
+            appWindowSizePx(known.info) != spec.contentSizePx ||
+            appPopupCornerPx(known.parent) != spec.cornerRadiusPx;
         known.set(info, window.info);
         known.screenPosition = at;
         final popupView = known.viewId;
-        if (moved && popupView != null) unawaited(_safe(host.update(popupView, spec)));
+        if (changed && popupView != null) unawaited(_safe(host.update(popupView, spec)));
       }
     }
   }
 
-  Future<void> _closePopup(RemoteAppWindows host, AppLocalPopup popup) async {
+  Future<void> _closePopup(
+    RemoteAppWindows host,
+    AppLocalPopup popup, {
+    bool nativeClosed = false,
+  }) async {
     _popups.remove(popup.id);
     final viewId = popup.viewId;
     if (viewId == null) return;
     _popupsByView.remove(viewId);
     RemoteAppViewRegistry.instance.unregister(viewId);
-    await _safe(host.close(viewId));
+    if (!nativeClosed) await _safe(host.close(viewId));
   }
 
   // What happens to the native windows -------------------------------------------
 
   void _onHostEvent(RemoteAppWindowEvent event) {
-    final window = _byView[event.viewId];
-    if (window == null) return;
+    final viewId = event.viewId;
+    final window = _byView[viewId];
+    if (window == null) {
+      final popup = _popupsByView[viewId];
+      if (popup == null) {
+        _openingEvents?.add(event);
+      } else if (_host case final host? when event is RemoteAppWindowClosed) {
+        unawaited(_closePopup(host, popup, nativeClosed: true));
+      }
+      return;
+    }
     switch (event) {
       case RemoteAppWindowMoved(:final screenPositionPx):
         final first = window.screenPosition == null;
@@ -475,12 +512,19 @@ class SessionAppWindows extends ChangeNotifier {
         if (first || _popups.values.any((p) => p.parent.windowId == window.id)) _requestSync();
       case RemoteAppWindowResized(:final contentSizePx):
         _onResized(window, contentSizePx);
+      case RemoteAppWindowDragEnded():
+        _finishNativeDrag(window);
       case RemoteAppWindowStateChanged(:final state):
         _onState(window, state);
       case RemoteAppWindowActivated(:final active):
         _setFocused(window, active);
       case RemoteAppWindowCloseRequested():
         unawaited(closeRemote(window));
+      case RemoteAppWindowClosed():
+        if (_host case final host?) {
+          unawaited(_closeWindow(host, window, nativeClosed: true));
+          notifyListeners();
+        }
     }
   }
 
@@ -498,7 +542,10 @@ class SessionAppWindows extends ChangeNotifier {
   Future<void> _commitSize(AppLocalWindow window) async {
     window._resizeTimer = null;
     final size = window.localSize;
-    if (_disposed || window._closing || size == null) {
+    if (_disposed ||
+        window._closing ||
+        window.state == RemoteAppWindowState.minimized ||
+        size == null) {
       window.sizing = false;
       return;
     }
@@ -541,7 +588,14 @@ class SessionAppWindows extends ChangeNotifier {
     final actual = appWindowSizePx(reply);
     window.hostSize = actual;
     final viewId = window.viewId;
-    if (viewId == null || sameWindowSize(actual, asked) || window._resizeTimer != null) return;
+    if (viewId == null ||
+        _disposed ||
+        window._closing ||
+        window.state != RemoteAppWindowState.normal ||
+        sameWindowSize(actual, asked) ||
+        window._resizeTimer != null) {
+      return;
+    }
     final host = _host;
     if (host == null) return;
     window.localSize = actual;
@@ -569,20 +623,11 @@ class SessionAppWindows extends ChangeNotifier {
     }
     // The size that goes with the new state follows in a moment; asked for even where
     // it does not.
-    if (state != RemoteAppWindowState.minimized) {
-      window.sizing = true;
-      window._resizeTimer?.cancel();
-      window._resizeTimer = Timer(kAppWindowResizeDebounce, () => unawaited(_commitSize(window)));
-    }
-    // Corners are square where the window fills the screen.
-    final host = _host;
-    final viewId = window.viewId;
-    if (host != null && viewId != null && (before.index >= 2 || state.index >= 2)) {
-      final spec = _spec(window);
-      window.applied = spec;
-      window.setSize = spec.contentSizePx;
-      unawaited(_safe(host.update(viewId, spec)));
-    }
+    window._resizeTimer?.cancel();
+    window.sizing = state != RemoteAppWindowState.minimized;
+    window._resizeTimer = window.sizing
+        ? Timer(kAppWindowResizeDebounce, () => unawaited(_commitSize(window)))
+        : null;
   }
 
   Future<void> _operate(AppLocalWindow window, AppViewWindowAction action) async {
@@ -655,7 +700,25 @@ class SessionAppWindows extends ChangeNotifier {
   void startNativeDrag(AppLocalWindow window) {
     final viewId = window.viewId;
     final host = _host;
-    if (viewId != null && host != null) unawaited(_safe(host.startNativeDrag(viewId)));
+    if (viewId == null || host == null || window._nativeDragging) return;
+    window._nativeDragging = true;
+    unawaited(
+      host
+          .startNativeDrag(viewId)
+          .then<void>(
+            (_) {},
+            onError: (Object error) {
+              if (kDebugMode) debugPrint('remote app window drag failed: $error');
+              if (!window._closing) _finishNativeDrag(window);
+            },
+          ),
+    );
+  }
+
+  void _finishNativeDrag(AppLocalWindow window) {
+    if (!window._nativeDragging) return;
+    window._nativeDragging = false;
+    window.touch();
   }
 
   /// A double click on the title bar.

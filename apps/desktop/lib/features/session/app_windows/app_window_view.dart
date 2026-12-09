@@ -9,6 +9,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../shell/app_view_memory.dart';
+import '../../../windowing/remote_app_windows.dart';
 import '../../../windowing/window_controls.dart';
 import '../../../windowing/workspace.dart' show Workspace;
 import '../app_view_cards.dart';
@@ -25,7 +26,6 @@ import 'app_window_geometry.dart';
 import 'app_window_keys.dart';
 import 'app_window_picture.dart';
 import 'app_window_press.dart';
-import 'remote_app_windows_contract.dart';
 import 'session_app_windows.dart';
 
 /// What a window of a remote app asks of its native window: the keyboard and the
@@ -137,6 +137,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _focus.addListener(_syncLive);
     _toolbarScope.addListener(_onToolbarFocus);
     _syncControls();
+    _introduceToolbar();
   }
 
   @override
@@ -177,6 +178,10 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
 
   void _onWindowChanged() {
     _syncControls();
+    if (_press.dragging && !_window.nativeDragging) {
+      _press.nativeDragEnded();
+      _held &= ~kPrimaryButton;
+    }
     if (!_window.focused) {
       _reveal.dismiss();
       _press.cancel();
@@ -460,83 +465,86 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       controls: _controls,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(radius),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Focus(
-              focusNode: _focus,
-              autofocus: true,
-              onKeyEvent: _onKey,
-              child: Listener(
-                key: _surface,
-                behavior: HitTestBehavior.opaque,
-                onPointerDown: _onPointer,
-                onPointerMove: _onPointer,
-                onPointerUp: _onPointer,
-                onPointerHover: _onPointer,
-                onPointerCancel: _onPointer,
-                onPointerSignal: _onPointer,
-                onPointerPanZoomUpdate: _onPointer,
-                child: MouseRegion(
-                  onEnter: (_) {
-                    _inside = true;
-                    _syncCursor();
-                  },
-                  onExit: (_) {
-                    _inside = false;
-                    _syncCursor();
-                  },
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      picture,
-                      if (_window.paused) _PausedCover(title: info.title),
-                    ],
+        child: Material(
+          type: MaterialType.transparency,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Focus(
+                focusNode: _focus,
+                autofocus: true,
+                onKeyEvent: _onKey,
+                child: Listener(
+                  key: _surface,
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: _onPointer,
+                  onPointerMove: _onPointer,
+                  onPointerUp: _onPointer,
+                  onPointerHover: _onPointer,
+                  onPointerCancel: _onPointer,
+                  onPointerSignal: _onPointer,
+                  onPointerPanZoomUpdate: _onPointer,
+                  child: MouseRegion(
+                    onEnter: (_) {
+                      _inside = true;
+                      _syncCursor();
+                    },
+                    onExit: (_) {
+                      _inside = false;
+                      _syncCursor();
+                    },
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        picture,
+                        if (_window.paused) _PausedCover(title: info.title),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (!_connected)
-              Positioned.fill(
-                child: SessionStateOverlay(
-                  state: _live.state.value,
-                  peerName: _session.peerName,
-                  hasPicture: true,
-                ),
-              ),
-            if (focused && _app.active)
-              AppViewToolbarLayer(
-                reveal: _reveal,
-                session: _session,
-                appView: _app,
-                stats: _live.stats,
-                onFullDesktop: () => unawaited(_app.showFullDesktop(_controls)),
-                onEnd: () => unawaited(_app.endNow()),
-                onActionDone: _focusPicture,
-                scopeNode: _toolbarScope,
-              ),
-            if (first)
-              Positioned(
-                left: 16,
-                right: 16,
-                bottom: 16,
-                child: Align(
-                  alignment: Alignment.bottomRight,
-                  child: AppViewToasts(
-                    notice: _app.notice,
-                    resizing: false,
-                    onFullDesktop: () {
-                      _app.dismissNotice();
-                      unawaited(_app.showFullDesktop(_controls));
-                    },
-                    onDismiss: () {
-                      _app.dismissNotice();
-                      _focusPicture();
-                    },
+              if (!_connected)
+                Positioned.fill(
+                  child: SessionStateOverlay(
+                    state: _live.state.value,
+                    peerName: _session.peerName,
+                    hasPicture: true,
                   ),
                 ),
-              ),
-          ],
+              if (focused && _app.active)
+                AppViewToolbarLayer(
+                  reveal: _reveal,
+                  session: _session,
+                  appView: _app,
+                  stats: _live.stats,
+                  onFullDesktop: () => unawaited(_app.showFullDesktop(_controls)),
+                  onEnd: () => unawaited(_app.endNow()),
+                  onActionDone: _focusPicture,
+                  scopeNode: _toolbarScope,
+                ),
+              if (first)
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 16,
+                  child: Align(
+                    alignment: Alignment.bottomRight,
+                    child: AppViewToasts(
+                      notice: _app.notice,
+                      resizing: false,
+                      onFullDesktop: () {
+                        _app.dismissNotice();
+                        unawaited(_app.showFullDesktop(_controls));
+                      },
+                      onDismiss: () {
+                        _app.dismissNotice();
+                        _focusPicture();
+                      },
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

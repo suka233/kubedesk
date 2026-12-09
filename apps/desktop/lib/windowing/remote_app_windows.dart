@@ -19,12 +19,17 @@ class RemoteAppWindowSpec {
     this.cornerRadiusPx = 0,
     this.ownerViewId,
     this.screenPositionPx,
+    this.activate = true,
   });
 
   final RemoteAppWindowRole role;
   final String title;
   final Uint8List? iconPng;
+
+  /// Content size in physical pixels.
   final Size contentSizePx;
+
+  /// Radius in physical pixels when the window is in its normal state.
   final double cornerRadiusPx;
 
   /// Required for popups. Identifies a live top-level remote app view.
@@ -35,6 +40,9 @@ class RemoteAppWindowSpec {
   /// alone when updating it.
   final Offset? screenPositionPx;
 
+  /// Whether opening a top-level window gives it keyboard focus.
+  final bool activate;
+
   CreateWindowSpec _toHostSpec() {
     final popup = role == RemoteAppWindowRole.popup;
     return CreateWindowSpec(
@@ -44,7 +52,7 @@ class RemoteAppWindowSpec {
       title: title,
       resizable: !popup,
       minimizable: !popup,
-      activate: !popup,
+      activate: !popup && activate,
       cornerRadiusPx: cornerRadiusPx,
       ownerViewId: ownerViewId,
       iconPng: iconPng,
@@ -71,6 +79,11 @@ class RemoteAppWindowResized extends RemoteAppWindowEvent {
   final double scale;
 }
 
+/// The native runner released the gesture handed to [RemoteAppWindows.startNativeDrag].
+class RemoteAppWindowDragEnded extends RemoteAppWindowEvent {
+  const RemoteAppWindowDragEnded(super.viewId);
+}
+
 /// A change in the native window's presentation state.
 class RemoteAppWindowStateChanged extends RemoteAppWindowEvent {
   const RemoteAppWindowStateChanged(super.viewId, this.state);
@@ -86,6 +99,11 @@ class RemoteAppWindowActivated extends RemoteAppWindowEvent {
 /// The user asked to close the window. Call [RemoteAppWindows.close] when ready.
 class RemoteAppWindowCloseRequested extends RemoteAppWindowEvent {
   const RemoteAppWindowCloseRequested(super.viewId);
+}
+
+/// The native view has been destroyed, including by closure of its owner.
+class RemoteAppWindowClosed extends RemoteAppWindowEvent {
+  const RemoteAppWindowClosed(super.viewId);
 }
 
 /// Native remote app windows on the same engine as the rest of the workspace.
@@ -105,6 +123,7 @@ abstract class RemoteAppWindows {
   Future<void> setState(int viewId, RemoteAppWindowState state);
 
   /// Hands the current primary-button gesture to the native window manager.
+  /// [RemoteAppWindowDragEnded] is sent when the gesture is released or declined.
   Future<void> startNativeDrag(int viewId);
 
   Future<void> activate(int viewId);
@@ -151,12 +170,16 @@ class _HostedRemoteAppWindows implements RemoteAppWindows {
         if (resize != null) {
           yield RemoteAppWindowResized(viewId, resize.contentSizePx, resize.scale);
         }
+      case WindowDragEnded(:final viewId):
+        yield RemoteAppWindowDragEnded(viewId);
       case WindowStateChanged(:final viewId, :final state):
         yield RemoteAppWindowStateChanged(viewId, state);
       case WindowFocusChanged(:final viewId, :final focused, remoteApp: true):
         yield RemoteAppWindowActivated(viewId, focused);
       case WindowCloseRequested(:final viewId, remoteApp: true):
         yield RemoteAppWindowCloseRequested(viewId);
+      case WindowClosed(:final viewId, remoteApp: true):
+        yield RemoteAppWindowClosed(viewId);
       default:
         break;
     }
