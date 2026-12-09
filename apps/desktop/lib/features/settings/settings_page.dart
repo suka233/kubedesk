@@ -22,6 +22,7 @@ import 'settings_accept.dart';
 import 'settings_assist.dart';
 import 'settings_background.dart';
 import 'settings_display.dart';
+import 'settings_drm_capture.dart';
 import 'settings_errors.dart';
 import 'settings_fraud_note.dart';
 import 'settings_host_security.dart';
@@ -404,6 +405,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                       owned(_FixedPasswordTile(client: _client)),
                       if (hasUnattended) const UnattendedSettingTile(),
+                      // Only a Linux desktop with the background service offers it.
+                      if (hasUnattended) const DrmCaptureTile(),
                     ],
                   ),
                 if (hostSupport.canHost) owned(const HostSecuritySection()),

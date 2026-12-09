@@ -96,6 +96,57 @@ ConnectErrorInfo describeConnectError(
         hint: l.connectRejectedHint,
         retryable: true,
       );
+    case KdErrorCode.linuxWaylandSignIn:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.login_rounded,
+        title: l.connectLinuxWaylandSignInTitle,
+        body: l.connectLinuxWaylandSignInBody,
+        hint: l.connectLinuxWaylandSignInHint,
+        retryable: true,
+      );
+    case KdErrorCode.linuxTextConsole:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.terminal_rounded,
+        title: l.connectLinuxTextConsoleTitle,
+        body: l.connectLinuxTextConsoleBody,
+        hint: l.connectLinuxTextConsoleHint,
+        retryable: true,
+      );
+    case KdErrorCode.linuxNoGraphicalSession:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.desktop_access_disabled_outlined,
+        title: l.connectLinuxNoGraphicalSessionTitle,
+        body: l.connectLinuxNoGraphicalSessionBody,
+        hint: l.connectLinuxNoGraphicalSessionHint,
+        retryable: true,
+      );
+    case KdErrorCode.linuxDesktopHelperPending:
+      // Nothing is wrong: the other side only needs a moment.
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.accent,
+        icon: Icons.hourglass_top_rounded,
+        title: l.connectLinuxDesktopHelperPendingTitle,
+        body: l.connectLinuxDesktopHelperPendingBody,
+        hint: l.connectLinuxDesktopHelperPendingHint,
+        retryable: true,
+      );
+    case KdErrorCode.linuxDesktopConfirmationUnavailable:
+      return ConnectErrorInfo(
+        code: error.code,
+        tone: KdTone.warning,
+        icon: Icons.lock_clock_outlined,
+        title: l.connectLinuxConfirmationUnavailableTitle,
+        body: l.connectLinuxConfirmationUnavailableBody,
+        hint: l.connectLinuxConfirmationUnavailableHint,
+        retryable: true,
+      );
     case KdErrorCode.pendingApproval:
       return ConnectErrorInfo(
         code: error.code,

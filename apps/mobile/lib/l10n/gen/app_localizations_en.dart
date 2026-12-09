@@ -1328,6 +1328,60 @@ class AppLocalizationsEn extends AppLocalizations {
   String get forgetPasswordFailed => 'Could not forget the password. Try again.';
 
   @override
+  String get connectLinuxWaylandSignInTitle => 'The sign-in screen can’t be controlled';
+
+  @override
+  String get connectLinuxWaylandSignInBody =>
+      'The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.';
+
+  @override
+  String get connectLinuxWaylandSignInHint =>
+      'Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.';
+
+  @override
+  String get connectLinuxTextConsoleTitle => 'The computer is at a text console';
+
+  @override
+  String get connectLinuxTextConsoleBody =>
+      'The other computer is on a text console (TTY), not a graphical desktop.';
+
+  @override
+  String get connectLinuxTextConsoleHint =>
+      'Switch it back to the graphical desktop, then try again.';
+
+  @override
+  String get connectLinuxNoGraphicalSessionTitle => 'There is no desktop to control';
+
+  @override
+  String get connectLinuxNoGraphicalSessionBody =>
+      'The other computer has no graphical desktop available.';
+
+  @override
+  String get connectLinuxNoGraphicalSessionHint =>
+      'Sign in to a desktop on that computer, then try again.';
+
+  @override
+  String get connectLinuxDesktopHelperPendingTitle => 'The desktop is getting ready';
+
+  @override
+  String get connectLinuxDesktopHelperPendingBody =>
+      'The desktop of the other computer is still getting ready and can’t be controlled yet.';
+
+  @override
+  String get connectLinuxDesktopHelperPendingHint => 'Wait a moment, then try again.';
+
+  @override
+  String get connectLinuxConfirmationUnavailableTitle => 'No one can confirm this connection';
+
+  @override
+  String get connectLinuxConfirmationUnavailableBody =>
+      'The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.';
+
+  @override
+  String get connectLinuxConfirmationUnavailableHint =>
+      'Connect with its fixed password instead, or ask them to unlock the computer, then try again.';
+
+  @override
   String targetsCandCount(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,

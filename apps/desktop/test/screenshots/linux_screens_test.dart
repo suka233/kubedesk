@@ -3,18 +3,22 @@
 // background service) and where it does not (a Wayland session without the portal, no display),
 // the update notice and the update section when a new version has to be downloaded by hand, and
 // the settings with what a Linux desktop does not have left out or has because of the service,
-// also for a sign-in that is not an administrator. Each in both languages and both
-// brightnesses. Only runs when KD_SHOT_DIR names a folder to write them to (see
+// also for a sign-in that is not an administrator, the switch for capturing the sign-in and lock
+// screens, and the errors shown for a Linux computer that refuses a connection. Each in both
+// languages and both brightnesses. Only runs when KD_SHOT_DIR names a folder to write them to (see
 // _shot_support.dart).
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
+import 'package:kubedesk_desktop/features/connect/connect_dialogs.dart';
+import 'package:kubedesk_desktop/features/connect/connect_errors.dart';
 import 'package:kubedesk_desktop/features/home/home_page.dart';
 import 'package:kubedesk_desktop/features/settings/maintenance_notice.dart';
 import 'package:kubedesk_desktop/features/settings/maintenance_settings.dart';
 import 'package:kubedesk_desktop/features/settings/settings_accept.dart';
 import 'package:kubedesk_desktop/features/settings/settings_page.dart';
+import 'package:kubedesk_desktop/l10n/l10n.dart';
 
 import '../features/home/_harness.dart' show SpyClient, createEnv;
 import '../features/onboarding/_harness.dart' as onboarding;
@@ -183,6 +187,7 @@ void main() {
       required Finder scrollTo,
       double alignment = 0.02,
       MockManualUpdateMaintenance? maintenance,
+      bool drmOn = false,
     }) async {
       final update = maintenance ?? await manualUpdate();
       final env = await onboarding.TestEnv.create(
@@ -194,6 +199,7 @@ void main() {
       if (maintenance is MockLinuxServiceMaintenance && maintenance.running) {
         env.client.setHostBackend(HostBackend.service);
       }
+      if (drmOn) await env.client.connectTargets.setDrmCapture(true);
       await tester.runAsync(update.checkForUpdates);
       shotSize(tester, size);
       await tester.pumpWidget(
@@ -316,6 +322,97 @@ void main() {
       );
       await saveShot(tester, 'linux-settings-service-stopped-system-$look');
     }, skip: !canShoot);
+
+    // The switch for reading the sign-in and lock screens from the graphics card: off, on, and as
+    // a sign-in that may only look sees it.
+    for (final (name, readOnly, drmOn) in [
+      ('off', false, false),
+      ('on', false, true),
+      ('read-only', true, true),
+    ]) {
+      testWidgets('settings, capture of the sign-in and lock screens, $name ($look)', (
+        tester,
+      ) async {
+        await settings(
+          tester,
+          support: _x11,
+          size: const Size(860, 640),
+          scrollTo: find.byKey(const ValueKey('settings-drm-capture')),
+          alignment: 0.5,
+          maintenance: _service(readOnly: readOnly),
+          drmOn: drmOn,
+        );
+        await saveShot(tester, 'linux-settings-drm-$name-$look');
+      }, skip: !canShoot);
+    }
+
+    testWidgets('settings, capture of the sign-in and lock screens, in a narrow window ($look)', (
+      tester,
+    ) async {
+      await settings(
+        tester,
+        support: _x11,
+        size: const Size(420, 760),
+        scrollTo: find.byKey(const ValueKey('settings-drm-capture')),
+        alignment: 0.5,
+        maintenance: _service(),
+        drmOn: true,
+      );
+      await saveShot(tester, 'linux-settings-drm-narrow-$look');
+    }, skip: !canShoot);
+
+    testWidgets('setup guide, the sleep reminder, with the service ($look)', (tester) async {
+      await settings(
+        tester,
+        support: _x11,
+        size: const Size(860, 900),
+        scrollTo: find.byKey(const ValueKey('settings-unattended-open')),
+        alignment: 0.5,
+        maintenance: _service(),
+      );
+      await tester.tap(find.byKey(const ValueKey('settings-unattended-open')));
+      await tester.pumpAndSettle();
+      await saveShot(tester, 'linux-wizard-sleep-$look');
+    }, skip: !canShoot);
+
+    // The error a person gets for a Linux computer that refuses the connection.
+    for (final (name, code) in [
+      ('wayland-sign-in', KdErrorCode.linuxWaylandSignIn),
+      ('text-console', KdErrorCode.linuxTextConsole),
+      ('no-graphical-session', KdErrorCode.linuxNoGraphicalSession),
+      ('desktop-helper-pending', KdErrorCode.linuxDesktopHelperPending),
+      ('confirmation-unavailable', KdErrorCode.linuxDesktopConfirmationUnavailable),
+    ]) {
+      testWidgets('connect error, $name ($look)', (tester) async {
+        shotSize(tester, const Size(720, 460));
+        await tester.pumpWidget(
+          shotApp(
+            Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => ConnectErrorDialog(
+                      info: describeConnectError(
+                        context.l10n,
+                        KdError(code),
+                        peerId: 'a40552016',
+                      ),
+                    ),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+            brightness: brightness,
+            locale: locale,
+          ),
+        );
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        await saveShot(tester, 'linux-connect-error-$name-$look');
+      }, skip: !canShoot);
+    }
 
     testWidgets('settings, a Linux desktop in a Wayland session without the portal ($look)', (
       tester,

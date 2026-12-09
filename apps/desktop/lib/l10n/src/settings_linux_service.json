@@ -15,9 +15,9 @@
     "desc": "Setup guide, Linux: why the background item is not met. The command and the unit name stay as they are."
   },
   "settingsUnattendedSleepBodyLinux": {
-    "en": "In your system settings, turn automatic sleep off or set it much longer.",
-    "zh": "请在系统设置里把自动睡眠调长或关闭。",
-    "desc": "Setup guide, Linux: the reminder about sleep. There is no switch to keep the computer awake there."
+    "en": "While someone is connected, KubeDesk keeps this computer from going to sleep, and lets it sleep again once everyone has disconnected. With nobody connected, a sleeping computer can’t be reached, so in your system settings turn automatic sleep off or set it much longer.",
+    "zh": "有人连接期间，KubeDesk 会自动阻止电脑休眠，连接全部断开后恢复。没有人连接时，电脑一旦睡着就连不上，请在系统设置里把自动睡眠调长或关闭。",
+    "desc": "Setup guide, Linux: the reminder about sleep. The service blocks sleep while a connection is open and releases it after the last one ends; with no connection a sleeping computer is unreachable. There is no switch for this on Linux."
   },
   "settingsUnattendedFixedAdminOnly": {
     "en": "Not set yet. Only an administrator of this computer can set it.",
@@ -43,5 +43,15 @@
     "en": "Only an administrator can change this.",
     "zh": "只有管理员可以修改。",
     "desc": "Short line on the home card, after the state of a setting, where the background service of a Linux desktop lets only administrators change it and this sign-in is not one."
+  },
+  "settingsDrmTitle": {
+    "en": "Screen capture at sign-in and lock screens (DRM)",
+    "zh": "登录界面和锁屏的屏幕采集（DRM）",
+    "desc": "Title of the switch in the security settings of a Linux desktop with the background service. DRM is the Linux graphics interface the service reads the screen from."
+  },
+  "settingsDrmHint": {
+    "en": "When on, the service reads the screen straight from the graphics card on the Wayland sign-in screen, on the lock screen, and whenever the desktop portal has not given permission, and it types with a virtual keyboard and mouse. This lets you sign in and unlock this computer remotely.",
+    "zh": "开启后，Wayland 的登录界面、锁屏，以及没有桌面门户授权时，服务会直接从显卡读取画面，并用虚拟键盘鼠标输入，这样就能远程登录和解锁。",
+    "desc": "Hint under the DRM capture switch. Says what the switch changes."
   }
 }

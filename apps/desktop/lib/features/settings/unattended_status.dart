@@ -53,6 +53,7 @@ class UnattendedReadiness {
     required this.backgroundEnabled,
     required this.platform,
     this.readOnly = false,
+    this.drmCapture,
   });
 
   factory UnattendedReadiness.from(
@@ -104,6 +105,7 @@ class UnattendedReadiness {
       backgroundEnabled: status.backgroundEnabled,
       platform: platform,
       readOnly: readOnly,
+      drmCapture: status.drmCapture,
     );
   }
 
@@ -125,6 +127,10 @@ class UnattendedReadiness {
   /// Whether the service lets this sign-in only look (Linux, not an administrator).
   final bool readOnly;
 
+  /// Whether the Linux service captures the sign-in and lock screens straight from the graphics
+  /// card (an experimental setting). Null when this service does not offer it.
+  final bool? drmCapture;
+
   int get missing => items.where((i) => !i.met).length;
   bool get ready => missing == 0;
 }
@@ -137,10 +143,12 @@ Future<UnattendedReadiness?> loadUnattendedReadiness() async {
     final managed =
         client.hostSecurityAccess?.hostSecurity.managed.contains('approvalMode') ?? false;
     final platform = client.localDevice.platform;
-    // Whether the service lets this sign-in change anything is on the Linux service only.
+    // Whether the service lets this sign-in change anything is on the Linux service only, and
+    // either of its two reports says it.
     final readOnly =
         platform == DevicePlatform.linux &&
-        ((await client.desktopMaintenance?.hostServiceStatus())?.readOnly ?? false);
+        (status.readOnly ||
+            ((await client.desktopMaintenance?.hostServiceStatus())?.readOnly ?? false));
     return UnattendedReadiness.from(
       status,
       platform: platform,

@@ -900,6 +900,39 @@
   "forgetPasswordBody": "Next time you will have to enter the password again or ask the other side to confirm.",
   "forgetPasswordDone": "Password forgotten",
   "forgetPasswordFailed": "Could not forget the password. Try again.",
+  "connectLinuxWaylandSignInTitle": "The sign-in screen can’t be controlled",
+  "@connectLinuxWaylandSignInTitle": {
+    "description": "Connection error title: the Linux computer is at the Wayland sign-in screen, which the service cannot capture unless DRM capture is on."
+  },
+  "connectLinuxWaylandSignInBody": "The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.",
+  "connectLinuxWaylandSignInHint": "Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.",
+  "@connectLinuxWaylandSignInHint": {
+    "description": "Hint for the Wayland sign-in screen error. The quoted name is the title of the DRM switch in the settings of that computer."
+  },
+  "connectLinuxTextConsoleTitle": "The computer is at a text console",
+  "@connectLinuxTextConsoleTitle": {
+    "description": "Connection error title: the Linux computer shows a text console (TTY)."
+  },
+  "connectLinuxTextConsoleBody": "The other computer is on a text console (TTY), not a graphical desktop.",
+  "connectLinuxTextConsoleHint": "Switch it back to the graphical desktop, then try again.",
+  "connectLinuxNoGraphicalSessionTitle": "There is no desktop to control",
+  "@connectLinuxNoGraphicalSessionTitle": {
+    "description": "Connection error title: the Linux computer has no graphical session."
+  },
+  "connectLinuxNoGraphicalSessionBody": "The other computer has no graphical desktop available.",
+  "connectLinuxNoGraphicalSessionHint": "Sign in to a desktop on that computer, then try again.",
+  "connectLinuxDesktopHelperPendingTitle": "The desktop is getting ready",
+  "@connectLinuxDesktopHelperPendingTitle": {
+    "description": "Connection error title: the Linux service is still starting the desktop helper."
+  },
+  "connectLinuxDesktopHelperPendingBody": "The desktop of the other computer is still getting ready and can’t be controlled yet.",
+  "connectLinuxDesktopHelperPendingHint": "Wait a moment, then try again.",
+  "connectLinuxConfirmationUnavailableTitle": "No one can confirm this connection",
+  "@connectLinuxConfirmationUnavailableTitle": {
+    "description": "Connection error title: the Linux computer is locked or at the sign-in screen, so a connection that needs local approval cannot be confirmed."
+  },
+  "connectLinuxConfirmationUnavailableBody": "The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.",
+  "connectLinuxConfirmationUnavailableHint": "Connect with its fixed password instead, or ask them to unlock the computer, then try again.",
   "targetsCandCount": "{count, plural, =1{1 matching device} other{{count} matching devices}}",
   "@targetsCandCount": {
     "description": "Caption above the suggestions under the connect field.",
