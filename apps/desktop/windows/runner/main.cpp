@@ -1,11 +1,17 @@
 #include <flutter/dart_project.h>
+#include <roapi.h>
+#include <shobjidl.h>
 #include <windows.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <memory>
+#include <optional>
 
+#include "desktop_shortcuts.h"
+#include "desktop_toast.h"
 #include "flutter_window.h"
 #include "utils.h"
 #include "window_manager.h"
@@ -17,6 +23,16 @@ bool IsGuestLink(std::string_view link) {
 }
 
 namespace {
+
+class DesktopApartment {
+ public:
+  DesktopApartment() : initialized_(SUCCEEDED(RoInitialize(RO_INIT_SINGLETHREADED))) {}
+  ~DesktopApartment() { if (initialized_) RoUninitialize(); }
+  bool initialized() const { return initialized_; }
+
+ private:
+  const bool initialized_;
+};
 
 HWND FindPrimaryWindow() {
   HWND result = nullptr;
@@ -30,12 +46,11 @@ HWND FindPrimaryWindow() {
   return result;
 }
 
-bool ForwardToPrimary(HWND hwnd, std::string_view link) {
+bool ForwardToPrimary(HWND hwnd, ULONG_PTR message, std::string_view value) {
   DWORD pid = 0;
   ::GetWindowThreadProcessId(hwnd, &pid);
   if (pid) ::AllowSetForegroundWindow(pid);
-  COPYDATASTRUCT data{kGuestLinkMessage, static_cast<DWORD>(link.size()),
-                      const_cast<char*>(link.data())};
+  COPYDATASTRUCT data{message, static_cast<DWORD>(value.size()), const_cast<char*>(value.data())};
   DWORD_PTR handled = 0;
   return ::SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
                                reinterpret_cast<LPARAM>(&data),
@@ -43,11 +58,64 @@ bool ForwardToPrimary(HWND hwnd, std::string_view link) {
          handled == TRUE;
 }
 
+// A secondary COM launch can race the first instance's class registration.
+// Serve that activation and deliver it to the instance that owns the engine.
+int RelayToastActivation() {
+  DesktopApartment apartment;
+  if (!apartment.initialized()) return EXIT_FAILURE;
+  std::optional<std::string> clicked;
+  ToastActivator activator;
+  if (FAILED(activator.Start([&](std::string id) { clicked = std::move(id); }))) return EXIT_FAILURE;
+  const auto deadline = GetTickCount64() + 10000;
+  while (GetTickCount64() < deadline) {
+    MSG message;
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&message);
+      DispatchMessageW(&message);
+    }
+    if (clicked) {
+      if (const auto hwnd = FindPrimaryWindow()) {
+        return ForwardToPrimary(hwnd, kNotificationClickMessage, *clicked) ? EXIT_SUCCESS : EXIT_FAILURE;
+      }
+    }
+    MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+  }
+  return EXIT_FAILURE;
+}
+
+bool IsUrlArgument(std::string_view argument) {
+  constexpr std::string_view scheme = "kubedesk:";
+  return argument.size() >= scheme.size() && _strnicmp(argument.data(), scheme.data(), scheme.size()) == 0;
+}
+
 }  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   auto arguments = GetCommandLineArguments();
+  if (!arguments.empty() && (arguments.front() == "--register-notification-shortcut" ||
+                             arguments.front() == "--unregister-toast-activator")) {
+    DesktopApartment apartment;
+    if (!apartment.initialized()) return EXIT_FAILURE;
+    HRESULT hr = E_INVALIDARG;
+    if (arguments.front() == "--unregister-toast-activator" && arguments.size() == 1) {
+      hr = RemoveToastRegistration();
+    } else if (arguments.size() == 2 && arguments.front() == "--register-notification-shortcut") {
+      hr = InstallToastRegistration(DesktopWide(arguments.back()));
+    }
+    return SUCCEEDED(hr) ? EXIT_SUCCESS : EXIT_FAILURE;
+  }
+  const bool toast_launch = std::find(arguments.begin(), arguments.end(), "--toast-activated") != arguments.end();
+  std::optional<std::string> app_link;
+  std::string_view guest_link;
+  const auto open = std::find(arguments.begin(), arguments.end(), "--open");
+  if (open != arguments.end() && std::next(open) == arguments.end()) return EXIT_SUCCESS;
+  const auto url = open == arguments.end() ? std::find_if(arguments.begin(), arguments.end(), IsUrlArgument)
+                                            : std::next(open);
+  if (url != arguments.end()) {
+    if (IsGuestLink(*url)) guest_link = *url;
+    else if (!(app_link = CanonicalAppLink(*url))) return EXIT_SUCCESS;
+  }
   const std::unique_ptr<void, decltype(&::CloseHandle)> mutex(
       ::CreateMutexW(nullptr, TRUE, kInstanceMutex), &::CloseHandle);
   const bool already_running = ::GetLastError() == ERROR_ALREADY_EXISTS;
@@ -62,13 +130,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       if (state != WAIT_OBJECT_0 && state != WAIT_ABANDONED) return EXIT_FAILURE;
     }
   } else if (already_running) {
-    const auto link = std::find_if(arguments.begin(), arguments.end(), IsGuestLink);
+    if (toast_launch) return RelayToastActivation();
     const auto deadline = ::GetTickCount64() + 5000;
     // The first instance may still be creating its main window.
     for (;;) {
       if (HWND hwnd = FindPrimaryWindow()) {
-        const std::string_view target = link == arguments.end() ? std::string_view() : *link;
-        return ForwardToPrimary(hwnd, target) ? EXIT_SUCCESS : EXIT_FAILURE;
+        const bool sent = app_link ? ForwardToPrimary(hwnd, kAppLinkMessage, *app_link)
+                                   : ForwardToPrimary(hwnd, kGuestLinkMessage, guest_link);
+        return sent ? EXIT_SUCCESS : EXIT_FAILURE;
       }
       const DWORD state = ::WaitForSingleObject(mutex.get(), 50);
       if (state == WAIT_OBJECT_0 || state == WAIT_ABANDONED) break;
@@ -86,9 +155,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::SetEnvironmentVariableW(L"KD_FLUTTER_DEBUG_STDERR", L"0");
 #endif
 
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  DesktopApartment apartment;
+  if (!apartment.initialized()) return EXIT_FAILURE;
+  SetCurrentProcessExplicitAppUserModelID(kDesktopAppId);
+  auto& desktop = WindowManager::Instance().desktop();
+  if (app_link) desktop.ReceiveAppLink(*app_link);
+  ToastActivator activator;
+  const HRESULT activation = activator.Start([&desktop](std::string id) {
+    desktop.ReceiveNotificationClick(std::move(id));
+  });
+  desktop.set_toast_available(SUCCEEDED(activation));
+  if (toast_launch && FAILED(activation)) return EXIT_FAILURE;
 
   const auto directory = ExecutablePath().parent_path();
   if (directory.empty() || !::SetCurrentDirectoryW(directory.c_str())) {
@@ -101,7 +178,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   int exit_code = EXIT_FAILURE;
   {
-    FlutterWindow window(project, /*activate_on_show=*/handoff);
+    FlutterWindow window(project, /*activate_on_show=*/handoff,
+                         /*show_on_startup=*/!app_link && !toast_launch);
     Win32Window::Point origin(10, 10);
     Win32Window::Size size(1100, 720);
     if (window.Create(L"" KD_PRODUCT_NAME, origin, size)) {
@@ -123,7 +201,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       if (status != -1) exit_code = EXIT_SUCCESS;
     }
   }
-  ::CoUninitialize();
   ::ReleaseMutex(mutex.get());
   return exit_code;
 }

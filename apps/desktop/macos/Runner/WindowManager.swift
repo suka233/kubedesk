@@ -60,6 +60,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
   private var entries: [Int64: Entry] = [:]
   private var mainViewId: Int64 = 0
   private var forceQuit = false
+  private var showMainOnAttach = false
   private let ghost = GhostPanel()
 
   /// Development aid (debug builds only): when the process is started with
@@ -103,6 +104,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
     self.channel = channel
     self.maintenance = DesktopMaintenancePlugin(messenger: engine.binaryMessenger)
+    DesktopShell.shared.attach(engine.binaryMessenger)
     receiveGuestLinks(CommandLine.arguments.dropFirst().compactMap { URL(string: $0) })
     let guestLinkChannel = FlutterMethodChannel(
       name: "kubedesk/guest-links", binaryMessenger: engine.binaryMessenger)
@@ -128,10 +130,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     guard !links.isEmpty else { return }
     guestLinks.append(contentsOf: links)
     guestLinkChannel?.invokeMethod("pending", arguments: nil)
-    if let window = entries[mainViewId]?.window {
-      if window.isMiniaturized { window.deminiaturize(nil) }
-      window.makeKeyAndOrderFront(nil)
-    }
+    showMainWindow()
   }
 
   func attachMain(window: NSWindow, controller: FlutterViewController) {
@@ -144,6 +143,24 @@ final class WindowManager: NSObject, NSWindowDelegate {
     window.setContentSize(NSSize(width: 1100, height: 720))
     window.contentMinSize = NSSize(width: 940, height: 620)
     window.center()
+    if showMainOnAttach { showMainWindow() }
+  }
+
+  func showMainWindow(activate: Bool = false) {
+    guard let window = entries[mainViewId]?.window else { showMainOnAttach = true; return }
+    showMainOnAttach = false
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    if activate { NSApp.activate(ignoringOtherApps: true) }
+    window.makeKeyAndOrderFront(nil)
+  }
+
+  func hasDesktopWindow(_ viewId: Int64) -> Bool {
+    guard let entry = entries[viewId] else { return false }
+    return !entry.closing && entry.kind != .remoteAppPopup && entry.kind != .aux
+  }
+
+  func setDesktopIcon(_ png: FlutterStandardTypedData, viewId: Int64) {
+    if hasDesktopWindow(viewId), let entry = entries[viewId] { setIcon(png, entry: entry) }
   }
 
   private func applyTabChrome(_ window: NSWindow) {
@@ -235,7 +252,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
       }
       result(nil)
     case "closeWindow":
-      if let id = viewId(), let e = entries[id], !e.closing { e.window.close() }
+      if let id = viewId(), let e = entries[id], !e.closing {
+        if e.kind == .main && DesktopShell.shared.keepInTray { e.window.orderOut(nil) }
+        else { e.window.close() }
+      }
       result(nil)
     case "focusWindow":
       if let id = viewId(), let e = entries[id], e.kind != .remoteAppPopup, !e.closing {
@@ -783,7 +803,11 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     if let (id, entry) = entry(for: sender) {
-      send("windowCloseRequested", ["viewId": id, "remoteApp": entry.kind.isRemoteApp])
+      if entry.kind == .main && DesktopShell.shared.keepInTray {
+        sender.orderOut(nil)
+      } else {
+        send("windowCloseRequested", ["viewId": id, "remoteApp": entry.kind.isRemoteApp])
+      }
     }
     return false
   }
@@ -793,6 +817,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
       return
     }
     entry.closing = true
+    DesktopShell.shared.forgetBadge(for: id)
     entry.geometryTimer?.invalidate()
     (window as? RemoteAppWindow)?.finishNativeDrag()
     if entry.kind == .remoteApp {
@@ -804,8 +829,17 @@ final class WindowManager: NSObject, NSWindowDelegate {
     send("windowClosed", ["viewId": id, "remoteApp": entry.kind.isRemoteApp])
     // Release the controller after the close finished so the engine can drop the view.
     DispatchQueue.main.async { [weak self] in
-      self?.entries.removeValue(forKey: id)
+      guard let self else { return }
+      self.entries.removeValue(forKey: id)
       window.contentViewController = nil
+      // A link can open an app window while leaving the main view hidden.
+      if entry.kind != .main && entry.kind != .remoteAppPopup && !DesktopShell.shared.keepInTray,
+         self.entries[self.mainViewId] != nil,
+         !self.entries.values.contains(where: {
+           $0.kind != .remoteAppPopup && ($0.closing || $0.window.isVisible || $0.window.isMiniaturized)
+         }) {
+        self.send("quitRequested", [:])
+      }
     }
   }
 

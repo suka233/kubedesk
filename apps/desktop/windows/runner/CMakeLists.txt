@@ -4,6 +4,9 @@ project(runner LANGUAGES CXX)
 set(RUNNER_SOURCES
   "accessibility_gate.cpp"
   "accessibility_gate.h"
+  "desktop_integration.cpp"
+  "desktop_shortcuts.cpp"
+  "desktop_toast.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -14,6 +17,8 @@ set(RUNNER_SOURCES
 
 function(configure_runner TARGET_NAME INSTANCE_NAME)
   apply_standard_settings(${TARGET_NAME})
+  # Current C++/WinRT SDK headers require coroutine support.
+  target_compile_features(${TARGET_NAME} PRIVATE cxx_std_20)
   target_compile_definitions(${TARGET_NAME} PRIVATE
     "FLUTTER_VERSION=\"${FLUTTER_VERSION}\""
     "FLUTTER_VERSION_MAJOR=${FLUTTER_VERSION_MAJOR}"
@@ -23,12 +28,14 @@ function(configure_runner TARGET_NAME INSTANCE_NAME)
     "KD_PRODUCT_NAME=\"${KD_PRODUCT_NAME}\""
     "KD_COMPANY_NAME=\"${KD_COMPANY_NAME}\""
     "KD_BINARY_NAME=\"${INSTANCE_NAME}\""
+    "KD_APPLICATION_ID=\"${KD_APPLICATION_ID}\""
     "NOMINMAX"
   )
   target_link_libraries(${TARGET_NAME} PRIVATE
     flutter flutter_wrapper_app flutter_wrapper_plugin
     "comctl32.lib" "dwmapi.lib" "imm32.lib"
     "advapi32.lib" "ole32.lib" "shell32.lib" "version.lib"
+    "bcrypt.lib" "gdiplus.lib" "propsys.lib" "runtimeobject.lib" "shlwapi.lib" "uuid.lib"
   )
   target_include_directories(${TARGET_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
   add_dependencies(${TARGET_NAME} flutter_assemble)

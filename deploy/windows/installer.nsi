@@ -13,7 +13,8 @@ Target x86-unicode
 !define KD_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${KD_APP_ID}"
 !define KD_URL_KEY "Software\Classes\kubedesk"
 !define KD_APP_EXE "$INSTDIR\desktop\${KD_DESKTOP_EXE}"
-!define KD_URL_COMMAND '$\"${KD_APP_EXE}$\" $\"%1$\"'
+!define KD_URL_COMMAND '$\"${KD_APP_EXE}$\" --open $\"%1$\"'
+!define KD_URL_LEGACY_COMMAND '$\"${KD_APP_EXE}$\" $\"%1$\"'
 !define KD_FIREWALL '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\firewall.ps1"'
 !define KD_AGENT '"$INSTDIR\kubedesk-agent.exe"'
 ${Using:StrFunc} StrStr
@@ -271,6 +272,12 @@ runtime_ready:
   ${If} ${Errors}
     !insertmacro Fail "" "shortcuts" "Unable to create shortcuts."
   ${EndIf}
+  ClearErrors
+  ExecWait '$\"${KD_APP_EXE}$\" --register-notification-shortcut $\"$SMPROGRAMS\${KD_PRODUCT_NAME}\${KD_PRODUCT_NAME}.lnk$\"' $0
+  ${If} ${Errors}
+  ${OrIf} $0 != 0
+    !insertmacro Fail "" "shortcuts" "Unable to register the Start menu notification shortcut."
+  ${EndIf}
   WriteRegDWORD HKLM "${KD_UNINSTALL_KEY}" "InstallComplete" 1
   ${If} ${Errors}
     !insertmacro Fail "" "registry" "Unable to complete the installation registration."
@@ -387,6 +394,14 @@ Section "Uninstall"
   ${EndIf}
   !insertmacro CheckExit "un." "service_remove" "Service removal or policy restoration failed. Files are retained for retry."
 cleanup:
+  ${If} ${FileExists} "${KD_APP_EXE}"
+    ClearErrors
+    ExecWait '$\"${KD_APP_EXE}$\" --unregister-toast-activator' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+      !insertmacro Fail "un." "shortcuts" "Unable to unregister desktop notification activation."
+    ${EndIf}
+  ${EndIf}
   RMDir /r "$INSTDIR\desktop"
   ${If} ${FileExists} "$INSTDIR\desktop\*.*"
     !insertmacro Fail "un." "files_in_use" "Close the installed app and retry removal."
@@ -397,10 +412,12 @@ cleanup:
   RMDir "$SMPROGRAMS\${KD_PRODUCT_NAME}"
   ReadRegStr $0 HKCU "${KD_URL_KEY}\shell\open\command" ""
   ${If} $0 == '${KD_URL_COMMAND}'
+  ${OrIf} $0 == '${KD_URL_LEGACY_COMMAND}'
     DeleteRegKey HKCU "${KD_URL_KEY}"
   ${EndIf}
   ReadRegStr $0 HKLM "${KD_URL_KEY}\shell\open\command" ""
   ${If} $0 == '${KD_URL_COMMAND}'
+  ${OrIf} $0 == '${KD_URL_LEGACY_COMMAND}'
     DeleteRegKey HKLM "${KD_URL_KEY}"
   ${EndIf}
 

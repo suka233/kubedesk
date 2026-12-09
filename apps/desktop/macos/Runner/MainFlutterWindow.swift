@@ -7,6 +7,8 @@ class MainFlutterWindow: NSWindow {
     let engine = WindowManager.shared.prepareEngine()
     let flutterViewController = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
     let windowFrame = self.frame
+    // An explicit URL launch can keep this view off screen.
+    self.isRestorable = false
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
 
