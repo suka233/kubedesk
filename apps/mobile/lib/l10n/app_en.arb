@@ -46,7 +46,11 @@
   "accountSection": "Account",
   "accountRestoring": "Restoring your account…",
   "accountNotSignedIn": "Not signed in",
-  "accountNotSignedInHint": "Sign in to see your devices and create guest links.",
+  "accountNotSignedInHint": "Accounts are created by the server administrator. Sign in to see your devices and create guest links.",
+  "signInNoAccountNote": "Don't have an account? KubeDesk servers don't offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.",
+  "@signInNoAccountNote": {
+    "description": "Note under the sign-in form: signing in is optional and there is no self-service sign-up."
+  },
   "accountUsername": "@{username}",
   "@accountUsername": {
     "placeholders": {
@@ -70,8 +74,14 @@
     }
   },
   "myDevicesTitle": "My devices",
-  "myDevicesSignedOutTitle": "See your devices here",
-  "myDevicesSignedOutBody": "Sign in to list the computers on your account and connect with one tap.",
+  "myDevicesSignedOutLead": "You can connect by ID without signing in.",
+  "@myDevicesSignedOutLead": {
+    "description": "First line of the quiet note on the home page while signed out: signing in is optional."
+  },
+  "myDevicesSignedOutNote": "Accounts are created by the server administrator. Sign in to sync your device list.",
+  "@myDevicesSignedOutNote": {
+    "description": "Second line of the quiet note on the home page while signed out, next to the Sign in text button."
+  },
   "myDevicesLoading": "Loading your devices…",
   "myDevicesEmptyTitle": "No devices yet",
   "myDevicesEmptyBody": "Devices that use this account show up here.",

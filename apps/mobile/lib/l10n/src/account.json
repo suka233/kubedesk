@@ -109,8 +109,13 @@
     "zh": "未登录"
   },
   "accountNotSignedInHint": {
-    "en": "Sign in to see your devices and create guest links.",
-    "zh": "登录后可查看你的设备，并创建访客链接。"
+    "en": "Accounts are created by the server administrator. Sign in to see your devices and create guest links.",
+    "zh": "账号由服务器管理员创建。登录后可查看你的设备，并创建访客链接。"
+  },
+  "signInNoAccountNote": {
+    "en": "Don't have an account? KubeDesk servers don't offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.",
+    "zh": "没有账号？KubeDesk 服务器不提供自助注册，账号由服务器管理员创建。不登录也能用 ID 和密码连接。",
+    "desc": "Note under the sign-in form: signing in is optional and there is no self-service sign-up."
   },
   "accountUsername": {
     "en": "@{username}",
@@ -154,13 +159,15 @@
     "en": "My devices",
     "zh": "我的设备"
   },
-  "myDevicesSignedOutTitle": {
-    "en": "See your devices here",
-    "zh": "在这里查看你的设备"
+  "myDevicesSignedOutLead": {
+    "en": "You can connect by ID without signing in.",
+    "zh": "不登录也能用 ID 连接。",
+    "desc": "First line of the quiet note on the home page while signed out: signing in is optional."
   },
-  "myDevicesSignedOutBody": {
-    "en": "Sign in to list the computers on your account and connect with one tap.",
-    "zh": "登录后，这里会列出账号下的电脑，一点即可连接。"
+  "myDevicesSignedOutNote": {
+    "en": "Accounts are created by the server administrator. Sign in to sync your device list.",
+    "zh": "账号由服务器管理员创建，登录后同步设备列表。",
+    "desc": "Second line of the quiet note on the home page while signed out, next to the Sign in text button."
   },
   "myDevicesLoading": {
     "en": "Loading your devices…",
