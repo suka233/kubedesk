@@ -505,7 +505,10 @@ def probe(path):
     entry = Gtk.Entry()
     entry.set_size_request(278, 34)
     fixed.put(entry, 40, 88)
-    entry.connect('button-press-event', lambda *_: record(clicked=True) or False)
+    # Each remote tap starts a fresh line, so text typed in an earlier step
+    # cannot move the caret into the middle of the next one.
+    entry.connect('button-press-event',
+                  lambda entry, _event: record(clicked=True) or entry.set_text('') or False)
     entry.connect('changed', lambda entry: record(text=entry.get_text()))
     colors = Gtk.CssProvider()
     colors.load_from_data(b'window { background-color: #12d6a1; }')
