@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "accessibility_gate.h"
+#include "desktop_shortcuts.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "window_manager.h"
 
@@ -30,9 +31,10 @@ class EngineRegistry : public flutter::PluginRegistry {
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project,
-                             bool activate_on_show)
+                             bool activate_on_show, bool show_on_startup)
     : dart_arguments_(project.dart_entrypoint_arguments()),
-      activate_on_show_(activate_on_show) {}
+      activate_on_show_(activate_on_show),
+      show_on_startup_(show_on_startup) {}
 
 FlutterWindow::~FlutterWindow() {
   // Extra views must go before the controller that owns their engine.
@@ -101,16 +103,18 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
-  FlutterDesktopEngineSetNextFrameCallback(
-      engine_,
-      [](void* data) {
-        auto* window = static_cast<FlutterWindow*>(data);
-        window->Show();
-        if (window->activate_on_show_) {
-          ::SetForegroundWindow(window->GetHandle());
-        }
-      },
-      this);
+  if (show_on_startup_) {
+    FlutterDesktopEngineSetNextFrameCallback(
+        engine_,
+        [](void* data) {
+          auto* window = static_cast<FlutterWindow*>(data);
+          window->Show();
+          if (window->activate_on_show_) {
+            ::SetForegroundWindow(window->GetHandle());
+          }
+        },
+        this);
+  }
 
   // Flutter can complete the first frame before the "show window" callback is
   // registered. The following call ensures a frame is pending to ensure the
@@ -136,6 +140,20 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   if (message == WM_COPYDATA) {
     const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+    if (data && (data->dwData == kAppLinkMessage || data->dwData == kNotificationClickMessage)) {
+      if (!data->lpData || !data->cbData || data->cbData > kMaxAppLinkLength) return FALSE;
+      std::string value(static_cast<const char*>(data->lpData), data->cbData);
+      auto& desktop = WindowManager::Instance().desktop();
+      if (data->dwData == kAppLinkMessage) {
+        auto link = CanonicalAppLink(value);
+        if (!link) return FALSE;
+        desktop.ReceiveAppLink(std::move(*link));
+      } else {
+        if (value.find('\0') != std::string::npos || DesktopWide(value).empty()) return FALSE;
+        desktop.ReceiveNotificationClick(std::move(value));
+      }
+      return TRUE;
+    }
     if (data && data->dwData == kGuestLinkMessage) {
       if (data->cbData > kMaxGuestLinkLength) return FALSE;
       if (data->cbData != 0) {
@@ -145,6 +163,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         WindowManager::Instance().ReceiveGuestLink(std::move(link));
       }
       if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+      else if (!::IsWindowVisible(hwnd)) ::ShowWindow(hwnd, SW_SHOW);
       ::SetForegroundWindow(hwnd);
       return TRUE;
     }

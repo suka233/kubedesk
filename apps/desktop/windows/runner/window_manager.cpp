@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "accessibility_gate.h"
+#include "desktop_shortcuts.h"
 
 namespace {
 
@@ -94,25 +95,18 @@ LRESULT CALLBACK RemoteViewProc(HWND hwnd, UINT message, WPARAM wparam,
   return DefSubclassProc(hwnd, message, wparam, lparam);
 }
 
-void SetRemoteTaskbarIdentity(HWND hwnd, std::optional<int64_t> view_id) {
+void SetRemoteTaskbarIdentity(HWND hwnd, int64_t view_id) {
   IPropertyStore* store = nullptr;
   if (FAILED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store)))) return;
   PROPVARIANT prevent_pinning = {};
   PROPVARIANT identity = {};
-  if (!view_id) {
-    // The window property store requires callers to remove their properties.
-    store->SetValue(PKEY_AppUserModel_ID, identity);
-    store->SetValue(PKEY_AppUserModel_PreventPinning, prevent_pinning);
-    store->Release();
-    return;
-  }
   prevent_pinning.vt = VT_BOOL;
   prevent_pinning.boolVal = VARIANT_TRUE;
   store->SetValue(PKEY_AppUserModel_PreventPinning, prevent_pinning);
-  // Each hosted window has its own taskbar entry and no relaunch shortcut.
+  // Dart supplies the stable identity and relaunch metadata once it knows the app.
   std::wstring id = L"KubeDesk.RemoteApp." +
                     std::to_wstring(GetCurrentProcessId()) + L"." +
-                    std::to_wstring(*view_id);
+                    std::to_wstring(view_id);
   identity.vt = VT_LPWSTR;
   identity.pwszVal = id.data();
   store->SetValue(PKEY_AppUserModel_ID, identity);
@@ -508,6 +502,7 @@ void WindowManager::Initialize(FlutterDesktopEngineRef engine) {
   registrar_ = std::make_unique<flutter::PluginRegistrarWindows>(
       FlutterDesktopEngineGetPluginRegistrar(engine, "KubeDeskWindowManager"));
   installation_ = std::make_unique<WindowsInstall>(registrar_->messenger());
+  desktop_.Initialize(registrar_->messenger(), this);
   channel_ = std::make_unique<flutter::MethodChannel<Value>>(
       registrar_->messenger(), "kubedesk/windows",
       &flutter::StandardMethodCodec::GetInstance());
@@ -535,6 +530,7 @@ void WindowManager::ReceiveGuestLink(std::string link) {
 
 void WindowManager::AttachMain(FlutterDesktopViewControllerRef controller,
                                HWND hwnd) {
+  desktop_.AttachMain(hwnd);
   main_view_id_ = FlutterDesktopViewControllerGetViewId(controller);
   Entry entry;
   entry.view_id = main_view_id_;
@@ -550,14 +546,13 @@ void WindowManager::DestroyAll() {
   std::vector<int64_t> ids;
   for (auto& [id, entry] : entries_) {
     SetImeSuppression(entry, std::nullopt);
+    if (entry.kind == WindowKind::kRemoteApp || entry.shell_grouped) ClearRemoteWindowGroup(entry.hwnd);
     if (entry.window) ids.push_back(id);
   }
   for (int64_t id : ids) {
     auto it = entries_.find(id);
     if (it == entries_.end()) continue;
-    if (it->second.kind == WindowKind::kRemoteApp) {
-      SetRemoteTaskbarIdentity(it->second.hwnd, std::nullopt);
-    }
+    desktop_.ForgetWindow(it->second.hwnd);
     ReleaseIcons(it->second);
     std::unique_ptr<ViewWindow> window = std::move(it->second.window);
     entries_.erase(it);
@@ -568,6 +563,7 @@ void WindowManager::DestroyAll() {
     DestroyWindow(ghost_hwnd_);
     ghost_hwnd_ = nullptr;
   }
+  desktop_.Shutdown();
   channel_.reset();
   guest_link_channel_.reset();
   installation_.reset();
@@ -618,14 +614,23 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
     return true;
   }
 
+  if (desktop_.HandleMessage(hwnd, message, wparam, lparam)) {
+    *result = 0;
+    return true;
+  }
+
   Entry* entry = FindByHwnd(hwnd);
   if (!entry) return false;
   const bool remote = IsRemoteApp(entry->kind);
   switch (message) {
     case WM_CLOSE:
       // Dart decides (it may ask first) and then calls closeWindow or quit.
-      Send("windowCloseRequested", {{Value("viewId"), Value(entry->view_id)},
-                                    {Value("remoteApp"), Value(remote)}});
+      if (entry->kind == WindowKind::kMain && desktop_.keep_in_tray()) {
+        ShowWindow(hwnd, SW_HIDE);
+      } else {
+        Send("windowCloseRequested", {{Value("viewId"), Value(entry->view_id)},
+                                      {Value("remoteApp"), Value(remote)}});
+      }
       *result = 0;
       return true;
     case WM_ACTIVATE: {
@@ -688,18 +693,25 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
     }
     case WM_DESTROY:
       SetImeSuppression(*entry, std::nullopt);
-      if (entry->kind == WindowKind::kRemoteApp) {
-        SetRemoteTaskbarIdentity(hwnd, std::nullopt);
-      }
+      if (entry->kind == WindowKind::kRemoteApp || entry->shell_grouped) ClearRemoteWindowGroup(hwnd);
+      desktop_.ForgetWindow(hwnd);
       ReleaseIcons(*entry);
       if (entry->kind == WindowKind::kMain) {
         entries_.erase(entry->view_id);
       } else {
         const int64_t id = entry->view_id;
+        const bool was_popup = entry->kind == WindowKind::kRemoteAppPopup;
         if (entry->window) zombies_.push_back(std::move(entry->window));
         entries_.erase(id);
         Send("windowClosed", {{Value("viewId"), Value(id)},
                               {Value("remoteApp"), Value(remote)}});
+        // A direct launch can have a hidden main view and a single app window.
+        if (!was_popup && !desktop_.keep_in_tray() && FindByViewId(main_view_id_) &&
+            std::none_of(entries_.begin(), entries_.end(), [](const auto& item) {
+              return item.second.kind != WindowKind::kRemoteAppPopup && IsWindowVisible(item.second.hwnd);
+            })) {
+          Send("quitRequested", {});
+        }
       }
       return false;
   }
@@ -888,12 +900,14 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
       SetImeSuppression(*entry, std::nullopt);
       entry->window->Destroy();
     } else if (entry && entry->kind == WindowKind::kMain) {
-      RequestQuit();
+      if (desktop_.keep_in_tray()) ShowWindow(entry->hwnd, SW_HIDE);
+      else RequestQuit();
     }
     result->Success();
   } else if (method == "focusWindow") {
     if (entry && entry->kind != WindowKind::kRemoteAppPopup) {
       if (IsIconic(entry->hwnd)) ShowWindow(entry->hwnd, SW_RESTORE);
+      else if (!IsWindowVisible(entry->hwnd)) ShowWindow(entry->hwnd, SW_SHOW);
       BringWindowToTop(entry->hwnd);
       SetForegroundWindow(entry->hwnd);
     }

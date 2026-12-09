@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "desktop_integration.h"
 #include "win32_window.h"
 #include "windows_install.h"
 
@@ -62,6 +63,7 @@ class WindowManager {
 
   // Queues a URL until the Dart navigator takes it.
   void ReceiveGuestLink(std::string link);
+  DesktopIntegration& desktop() { return desktop_; }
 
   // Hook for every window procedure. Returns true if the message was fully
   // handled and |result| holds the value to return.
@@ -93,6 +95,7 @@ class WindowManager {
     // Icons made from a picture Dart gave the window; owned by the entry.
     HICON icon_big = nullptr;
     HICON icon_small = nullptr;
+    bool shell_grouped = false;
 
     struct {
       bool geometry_pending = false;
@@ -143,12 +146,14 @@ class WindowManager {
   std::unique_ptr<flutter::MethodChannel<Value>> guest_link_channel_;
   std::unique_ptr<WindowsInstall> installation_;
   flutter::EncodableList guest_links_;
+  DesktopIntegration desktop_;
   std::map<int64_t, Entry> entries_;
   // Closed windows are deleted later, never from inside their own window
   // procedure.
   std::vector<std::unique_ptr<ViewWindow>> zombies_;
 
   friend class ViewWindow;
+  friend class DesktopIntegration;
 };
 
 #endif  // RUNNER_WINDOW_MANAGER_H_

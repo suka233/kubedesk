@@ -21,8 +21,9 @@ bool IsGuestLink(std::string_view link);
 // host additional views of the same engine.
 class FlutterWindow : public Win32Window {
  public:
-  // Runs |project| and optionally activates the window on its first frame.
-  FlutterWindow(const flutter::DartProject& project, bool activate_on_show);
+  // Runs |project| with a main view that can stay hidden until Dart shows it.
+  FlutterWindow(const flutter::DartProject& project, bool activate_on_show,
+                bool show_on_startup);
   virtual ~FlutterWindow();
 
  protected:
@@ -36,6 +37,7 @@ class FlutterWindow : public Win32Window {
   // Command line arguments passed to the Dart entrypoint.
   std::vector<std::string> dart_arguments_;
   const bool activate_on_show_;
+  const bool show_on_startup_;
 
   // Owns the engine until the outer message loop exits. |engine_| is cleared
   // when the native window stops forwarding messages to Flutter.
