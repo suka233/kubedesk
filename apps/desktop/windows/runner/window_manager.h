@@ -89,6 +89,9 @@ class WindowManager {
     bool positioning_fullscreen = false;
     WINDOWPLACEMENT placement = {};
     LONG_PTR style = 0;
+    // Icons made from a picture Dart gave the window; owned by the entry.
+    HICON icon_big = nullptr;
+    HICON icon_small = nullptr;
   };
 
   using Value = flutter::EncodableValue;
@@ -102,6 +105,8 @@ class WindowManager {
   Value Snapshot();
   Value Capabilities();
   bool SetImeSuppression(Entry& entry, std::optional<int64_t> owner);
+  void SetIcon(Entry& entry, const std::vector<uint8_t>* png);
+  void ReleaseIcons(Entry& entry);
   void SetFullscreen(Entry& entry, bool value);
   bool SetFullscreenBounds(Entry& entry, HMONITOR monitor,
                            bool frame_changed = false);
