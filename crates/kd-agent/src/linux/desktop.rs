@@ -5,7 +5,11 @@ use nix::unistd::{Group, Uid, User, getgrouplist};
 use std::{
     ffi::{CString, OsStr, OsString},
     fs, io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::Command,
 };
@@ -226,8 +230,10 @@ fn find_display(
         }
     }
     if login.kind == Kind::Wayland {
-        // Desktop components started by the user manager can leave the session
-        // scope. Accept their values only when they identify this exact login.
+        // Desktop components started by the user manager leave the session
+        // scope, and GNOME does not give them XDG_SESSION_ID. Accept a value
+        // that names another login only when it names this one, and only for a
+        // socket that exists in the user's runtime directory.
         return processes
             .iter()
             .find_map(|process| {
@@ -235,11 +241,18 @@ fn find_display(
                     return None;
                 }
                 let environment = fs::read(process.join("environ")).ok()?;
-                if environment_value(&environment, b"XDG_SESSION_ID")? != login.id.as_str() {
+                if environment_value(&environment, b"XDG_SESSION_ID")
+                    .is_some_and(|id| id != login.id.as_str())
+                {
                     return None;
                 }
                 let display = environment_value(&environment, b"WAYLAND_DISPLAY")?;
-                Some((Display::Wayland(display.to_owned()), false))
+                let socket = Path::new("/run/user")
+                    .join(login.uid.to_string())
+                    .join(display);
+                fs::metadata(&socket)
+                    .is_ok_and(|metadata| metadata.file_type().is_socket())
+                    .then(|| (Display::Wayland(display.to_owned()), false))
             })
             .ok_or("The active session's Wayland display is unavailable");
     }
