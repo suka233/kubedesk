@@ -15,24 +15,52 @@ import '../home/_harness.dart' show pumpApp;
 import '_account_harness.dart';
 import '_card_harness.dart';
 
+/// First line of the note the card shows while signed out.
+const _signedOutLead = 'You can connect by ID without signing in.';
+
 int _deviceCalls(AccountEnv env) => env.client.mockAccountCalls.where((c) => c == 'devices').length;
 
 void main() {
   group('signed out', () {
-    testWidgets('invites a sign-in and opens the dialog', (tester) async {
+    testWidgets('says signing in is optional and opens the dialog from a text button', (
+      tester,
+    ) async {
       await pumpAccountCard(tester, signedIn: false);
 
-      expect(find.text('Sign in to use your devices'), findsOneWidget);
+      expect(find.text(_signedOutLead), findsOneWidget);
       expect(
-        find.text('Your devices and address books appear here once you sign in.'),
+        find.text(
+          'Accounts are created by the server administrator. Sign in to sync your device list.',
+        ),
         findsOneWidget,
       );
       expect(find.byType(KdSegmented<Object?>), findsNothing);
       expect(find.text('My devices'), findsNothing);
+      // A quiet note: no card around it, no filled button in it.
+      expect(find.byType(KdCard), findsNothing);
+      expect(find.byType(FilledButton), findsNothing);
+      expect(find.widgetWithText(TextButton, 'Sign in'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+      await tester.tap(find.widgetWithText(TextButton, 'Sign in'));
       await settleCard(tester);
       expect(find.byType(SignInDialog), findsOneWidget);
+    });
+
+    testWidgets('a narrow card wraps the note instead of overflowing', (tester) async {
+      await pumpAccountCard(tester, signedIn: false, width: 300);
+      expect(find.text(_signedOutLead), findsOneWidget);
+      expect(find.widgetWithText(TextButton, 'Sign in'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the note is in Chinese too', (tester) async {
+      final (env, _) = await pumpAccountCard(tester, signedIn: false);
+      await env.useChineseAndDark(tester);
+      await settleCard(tester);
+      expect(find.text('不登录也能用 ID 连接。'), findsOneWidget);
+      expect(find.text('账号由服务器管理员创建，登录后同步设备列表。'), findsOneWidget);
+      expect(find.widgetWithText(TextButton, '登录'), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
     });
 
     testWidgets('signing in and out switches the card', (tester) async {
@@ -41,14 +69,14 @@ void main() {
 
       env.client.signedInAccount = MockAccounts.plain;
       await settleCard(tester);
-      expect(find.text('Sign in to use your devices'), findsNothing);
+      expect(find.text(_signedOutLead), findsNothing);
       expect(find.text('Office PC'), findsOneWidget);
       expect(find.text('My devices'), findsOneWidget);
       expect(find.text('Address books'), findsOneWidget);
 
       env.client.signedInAccount = null;
       await settleCard(tester);
-      expect(find.text('Sign in to use your devices'), findsOneWidget);
+      expect(find.text(_signedOutLead), findsOneWidget);
       expect(find.text('Office PC'), findsNothing);
     });
 
@@ -76,8 +104,8 @@ void main() {
       final env = await pumpRestoring(tester);
       expect(find.text('Loading your devices…'), findsOneWidget);
       expect(find.byType(KdProgressBar), findsOneWidget);
-      expect(find.text('Sign in to use your devices'), findsNothing);
-      expect(find.widgetWithText(FilledButton, 'Sign in'), findsNothing);
+      expect(find.text(_signedOutLead), findsNothing);
+      expect(find.widgetWithText(TextButton, 'Sign in'), findsNothing);
       expect(find.byType(KdSegmented<Object?>), findsNothing);
       expect(_deviceCalls(env), 0);
     });
@@ -87,7 +115,7 @@ void main() {
       env.client.signedInAccount = MockAccounts.plain;
       await settleCard(tester);
       expect(find.text('Loading your devices…'), findsNothing);
-      expect(find.text('Sign in to use your devices'), findsNothing);
+      expect(find.text(_signedOutLead), findsNothing);
       expect(find.text('Office PC'), findsOneWidget);
       expect(find.text('My devices'), findsOneWidget);
       expect(_deviceCalls(env), 1);
@@ -98,8 +126,8 @@ void main() {
       env.client.signedInAccount = null;
       await settleCard(tester);
       expect(find.text('Loading your devices…'), findsNothing);
-      expect(find.text('Sign in to use your devices'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
+      expect(find.text(_signedOutLead), findsOneWidget);
+      expect(find.widgetWithText(TextButton, 'Sign in'), findsOneWidget);
       expect(_deviceCalls(env), 0);
     });
   });
@@ -300,7 +328,7 @@ void main() {
         tester,
         prepare: (env) => env.client.failNext('devices', const KdError(KdErrorCode.notSignedIn)),
       );
-      expect(find.text('Sign in to use your devices'), findsOneWidget);
+      expect(find.text(_signedOutLead), findsOneWidget);
       expect(find.text("Couldn't load your devices"), findsNothing);
     });
   });

@@ -5,6 +5,10 @@
   "signInBusy": "Signing in…",
   "signInServerLabel": "Server",
   "signInServerNote": "This is the server from Settings. Change it there if it is not yours.",
+  "signInNoAccountNote": "Don't have an account? KubeDesk servers don't offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.",
+  "@signInNoAccountNote": {
+    "description": "Note under the sign-in form: signing in is optional and there is no self-service sign-up."
+  },
   "signInNoServerTitle": "Set up a server first",
   "signInNoServerBody": "Signing in needs the address of your server.",
   "signInOpenSettings": "Open settings",
@@ -47,7 +51,7 @@
   "accountSectionTitle": "Account",
   "accountRestoring": "Restoring your account…",
   "accountSignedOutTitle": "Not signed in",
-  "accountSignedOutHint": "Sign in to see your devices and address books on the home page, and to create guest links.",
+  "accountSignedOutHint": "Accounts are created by the server administrator. Sign in to see your devices and address books on the home page, and to create guest links.",
   "accountAdminPill": "Administrator",
   "accountTotpPill": "Two-step verification on",
   "accountSignOutAction": "Sign out",
@@ -194,9 +198,14 @@
   },
   "myDevicesTab": "My devices",
   "addressBookTab": "Address books",
-  "myDevicesSignedOutTitle": "Sign in to use your devices",
-  "myDevicesSignedOutBody": "Your devices and address books appear here once you sign in.",
-  "myDevicesSignIn": "Sign in",
+  "myDevicesSignedOutLead": "You can connect by ID without signing in.",
+  "@myDevicesSignedOutLead": {
+    "description": "First line of the quiet note on the home page while signed out: signing in is optional."
+  },
+  "myDevicesSignedOutNote": "Accounts are created by the server administrator. Sign in to sync your device list.",
+  "@myDevicesSignedOutNote": {
+    "description": "Second line of the quiet note on the home page while signed out, next to the Sign in text button."
+  },
   "myDevicesRefreshing": "Refreshing…",
   "myDevicesLoading": "Loading your devices…",
   "myDevicesErrorTitle": "Couldn't load your devices",

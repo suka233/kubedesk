@@ -46,11 +46,19 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('signed out: an invitation with a Sign in button', (tester) async {
+  testWidgets('signed out: who makes accounts, what signing in gives, and a Sign in button', (
+    tester,
+  ) async {
     await _pump(tester, signedIn: false);
     expect(find.text('Account'), findsOneWidget);
     expect(find.text('Not signed in'), findsOneWidget);
-    expect(find.textContaining('create guest links'), findsOneWidget);
+    expect(
+      find.text(
+        'Accounts are created by the server administrator. Sign in to see your devices and '
+        'address books on the home page, and to create guest links.',
+      ),
+      findsOneWidget,
+    );
     expect(find.byKey(_signIn), findsOneWidget);
     expect(find.byKey(_signOut), findsNothing);
   });
@@ -189,6 +197,10 @@ void main() {
     );
     expect(find.text('账号'), findsOneWidget);
     expect(find.text('未登录'), findsOneWidget);
+    expect(
+      find.text('账号由服务器管理员创建。登录后可以在主页看到你的设备和地址簿，也可以创建访客链接。'),
+      findsOneWidget,
+    );
     expect(find.text('登录'), findsOneWidget);
     env.client.signedInAccount = MockAccounts.admin;
     await tester.pump();

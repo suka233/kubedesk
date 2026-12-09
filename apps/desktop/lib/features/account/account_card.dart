@@ -18,10 +18,10 @@ const Duration kDevicesRefreshInterval = Duration(seconds: 30);
 
 enum _Tab { devices, books }
 
-/// Home card with the account's devices and address books, or a sign-in
-/// invitation. While the account of the previous run is being restored it
-/// shows a loading state instead of the invitation. Renders nothing when the
-/// client has no accounts.
+/// Home card with the account's devices and address books, or, when signed
+/// out, a quiet note that signing in is optional with a small button to do it.
+/// While the account of the previous run is being restored it shows a loading
+/// state instead of the note. Renders nothing when the client has no accounts.
 class AccountCard extends StatefulWidget {
   const AccountCard({super.key, required this.gap, required this.onConnect});
 
@@ -183,14 +183,21 @@ class _AccountCardState extends State<AccountCard> {
     final l = context.l10n;
     final devices = _devices;
     final books = _books;
+    // Signed out is a plain note, not a card: signing in is optional, so it stays below the
+    // connect card in weight.
+    if (!_restoring && (!_signedIn || devices == null || books == null)) {
+      return Padding(
+        padding: EdgeInsets.only(top: widget.gap),
+        child: _SignedOut(onSignIn: () => unawaited(_signIn())),
+      );
+    }
     return Padding(
       padding: EdgeInsets.only(top: widget.gap),
       child: KdCard(
         padding: const EdgeInsets.fromLTRB(KdTokens.s8, KdTokens.s16, KdTokens.s8, KdTokens.s8),
-        child: _restoring
+        // Past the check above, the controllers are missing only while the account is restored.
+        child: _restoring || devices == null || books == null
             ? const _Restoring()
-            : !_signedIn || devices == null || books == null
-            ? _SignedOut(onSignIn: () => unawaited(_signIn()))
             : Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -300,6 +307,8 @@ class _Restoring extends StatelessWidget {
   }
 }
 
+/// What signed out shows instead of the lists: a short note that signing in is optional and who
+/// makes accounts, with a small text button. Deliberately lighter than the connect card above it.
 class _SignedOut extends StatelessWidget {
   const _SignedOut({required this.onSignIn});
 
@@ -308,11 +317,32 @@ class _SignedOut extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    return KdEmptyState(
-      icon: Icons.account_circle_outlined,
-      title: l.myDevicesSignedOutTitle,
-      message: l.myDevicesSignedOutBody,
-      action: FilledButton(onPressed: onSignIn, child: Text(l.myDevicesSignIn)),
+    final t = context.kd;
+    final small = Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textSecondary);
+    return Padding(
+      // The text lines up with the text inside the connect card; the button's own padding
+      // puts its label on the card's right inner edge.
+      padding: const EdgeInsets.only(left: KdTokens.s24, right: KdTokens.s12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(l.myDevicesSignedOutLead, style: small.copyWith(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 2),
+                Text(l.myDevicesSignedOutNote, style: small),
+              ],
+            ),
+          ),
+          const SizedBox(width: KdTokens.s8),
+          TextButton(
+            key: const ValueKey('account-card-sign-in'),
+            onPressed: onSignIn,
+            child: Text(l.signInAction),
+          ),
+        ],
+      ),
     );
   }
 }

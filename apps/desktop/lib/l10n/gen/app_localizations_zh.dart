@@ -24,6 +24,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get signInServerNote => '这是设置里的服务器。如果不是你的服务器，请到设置里更换。';
 
   @override
+  String get signInNoAccountNote => '没有账号？KubeDesk 服务器不提供自助注册，账号由服务器管理员创建。不登录也能用 ID 和密码连接。';
+
+  @override
   String get signInNoServerTitle => '请先设置服务器';
 
   @override
@@ -112,7 +115,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountSignedOutTitle => '未登录';
 
   @override
-  String get accountSignedOutHint => '登录后可以在主页看到你的设备和地址簿，也可以创建访客链接。';
+  String get accountSignedOutHint => '账号由服务器管理员创建。登录后可以在主页看到你的设备和地址簿，也可以创建访客链接。';
 
   @override
   String get accountAdminPill => '管理员';
@@ -431,13 +434,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get addressBookTab => '地址簿';
 
   @override
-  String get myDevicesSignedOutTitle => '登录后使用你的设备';
+  String get myDevicesSignedOutLead => '不登录也能用 ID 连接。';
 
   @override
-  String get myDevicesSignedOutBody => '登录后，你的设备和地址簿会显示在这里。';
-
-  @override
-  String get myDevicesSignIn => '登录';
+  String get myDevicesSignedOutNote => '账号由服务器管理员创建，登录后同步设备列表。';
 
   @override
   String get myDevicesRefreshing => '正在刷新…';

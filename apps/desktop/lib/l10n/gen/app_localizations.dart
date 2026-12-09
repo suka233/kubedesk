@@ -123,6 +123,12 @@ abstract class AppLocalizations {
   /// **'This is the server from Settings. Change it there if it is not yours.'**
   String get signInServerNote;
 
+  /// Note under the sign-in form: signing in is optional and there is no self-service sign-up.
+  ///
+  /// In en, this message translates to:
+  /// **'Don\'t have an account? KubeDesk servers don\'t offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.'**
+  String get signInNoAccountNote;
+
   /// No description provided for @signInNoServerTitle.
   ///
   /// In en, this message translates to:
@@ -294,7 +300,7 @@ abstract class AppLocalizations {
   /// No description provided for @accountSignedOutHint.
   ///
   /// In en, this message translates to:
-  /// **'Sign in to see your devices and address books on the home page, and to create guest links.'**
+  /// **'Accounts are created by the server administrator. Sign in to see your devices and address books on the home page, and to create guest links.'**
   String get accountSignedOutHint;
 
   /// No description provided for @accountAdminPill.
@@ -903,23 +909,17 @@ abstract class AppLocalizations {
   /// **'Address books'**
   String get addressBookTab;
 
-  /// No description provided for @myDevicesSignedOutTitle.
+  /// First line of the quiet note on the home page while signed out: signing in is optional.
   ///
   /// In en, this message translates to:
-  /// **'Sign in to use your devices'**
-  String get myDevicesSignedOutTitle;
+  /// **'You can connect by ID without signing in.'**
+  String get myDevicesSignedOutLead;
 
-  /// No description provided for @myDevicesSignedOutBody.
+  /// Second line of the quiet note on the home page while signed out, next to the Sign in text button.
   ///
   /// In en, this message translates to:
-  /// **'Your devices and address books appear here once you sign in.'**
-  String get myDevicesSignedOutBody;
-
-  /// No description provided for @myDevicesSignIn.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign in'**
-  String get myDevicesSignIn;
+  /// **'Accounts are created by the server administrator. Sign in to sync your device list.'**
+  String get myDevicesSignedOutNote;
 
   /// No description provided for @myDevicesRefreshing.
   ///
