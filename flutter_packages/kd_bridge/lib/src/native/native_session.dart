@@ -72,6 +72,7 @@ class NativeRemoteSession
   NativeRemoteSession(
     this.info, {
     required bool viewOnly,
+    bool deferDisplaySelection = false,
     required KeyboardMode keyboardMode,
     Future<void> Function({required String sessionId, required String payload})? assistanceCall,
   }) : _id = info.sessionId,
@@ -82,8 +83,11 @@ class NativeRemoteSession
     _grants = info.permissions.map(SessionPermission.values.byName).toSet();
     _keyboardMode = keyboardMode;
     _displays = info.displays.map(_display).toList(growable: false);
-    _active =
-        _displays.where((display) => display.primary).firstOrNull?.id ?? _displays.firstOrNull?.id;
+    if (!deferDisplaySelection) {
+      _active =
+          _displays.where((display) => display.primary).firstOrNull?.id ??
+          _displays.firstOrNull?.id;
+    }
     _displayIds = [?_active];
     _canAddVirtualDisplay = info.canAddVirtualDisplay ?? false;
     _stats = _initialStats(info);

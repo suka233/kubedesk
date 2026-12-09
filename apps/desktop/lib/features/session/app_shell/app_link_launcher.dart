@@ -450,7 +450,11 @@ class AppLinkLauncher extends ChangeNotifier {
     AppOpeningPresenter presenter,
   ) async {
     final request = ConnectFlow.withSavedCodec(
-      ConnectRequest(peerId: peerId, onStage: progress.connectStage),
+      ConnectRequest(
+        peerId: peerId,
+        deferDisplaySelection: true,
+        onStage: progress.connectStage,
+      ),
     );
     final attempt = client.beginConnect(request);
     progress.onCancel = () => unawaited(attempt.cancel());
@@ -469,7 +473,7 @@ class AppLinkLauncher extends ChangeNotifier {
       if (!context.mounted) rethrow;
       final session = await ConnectFlow.run(
         context,
-        ConnectRequest(peerId: peerId),
+        ConnectRequest(peerId: peerId, deferDisplaySelection: true),
         openTab: false,
         afterError: error,
       );

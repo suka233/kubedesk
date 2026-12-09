@@ -470,6 +470,7 @@ fn wire__crate__api__connect_impl(
             let api_connect_code = <String>::sse_decode(&mut deserializer);
             let api_cursor_follow = <bool>::sse_decode(&mut deserializer);
             let api_preferred_video_codec = <Option<String>>::sse_decode(&mut deserializer);
+            let api_defer_display_selection = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::BridgeError>(
@@ -485,6 +486,7 @@ fn wire__crate__api__connect_impl(
                             api_connect_code,
                             api_cursor_follow,
                             api_preferred_video_codec,
+                            api_defer_display_selection,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)

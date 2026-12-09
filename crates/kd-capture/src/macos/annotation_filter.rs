@@ -56,15 +56,18 @@ impl Registry {
         app: Retained<SCRunningApplication>,
         pid: u32,
         windows: &NSArray<SCWindow>,
+        excluded: &[u64],
     ) -> Retained<SCContentFilter> {
         // SAFETY: The display, application and windows are retained snapshot objects.
         unsafe {
             let exceptions = windows
                 .iter()
                 .filter(|window| {
-                    self.windows
-                        .get(&window.windowID())
-                        .is_some_and(|window| window.applies_to(display))
+                    (excluded.contains(&u64::from(window.windowID()))
+                        || self
+                            .windows
+                            .get(&window.windowID())
+                            .is_some_and(|window| window.applies_to(display)))
                         && is_application_exception(
                             pid,
                             window.owningApplication().as_deref().map(application_pid),

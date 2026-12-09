@@ -418,9 +418,14 @@ void main() {
     );
     await client.start(dataDir: directory.path);
     final session = await client.connect(
-      const ConnectRequest(peerId: 'example-device', preferredVideoCodec: VideoCodec.hevc),
+      const ConnectRequest(
+        peerId: 'example-device',
+        preferredVideoCodec: VideoCodec.hevc,
+        deferDisplaySelection: true,
+      ),
     );
     expect(api.connectPreferredVideoCodec, 'hevc');
+    expect(api.connectDeferredDisplay, isTrue);
     expect(session.availableVideoCodecs, [VideoCodec.hevc, VideoCodec.vp9]);
     expect(session.preferredVideoCodec, VideoCodec.hevc);
     expect(session.supportsVideoCodecSwitch, isTrue);
@@ -430,7 +435,8 @@ void main() {
     addTearDown(displays.displayTextureChanges.listen(maps.add).cancel);
     addTearDown(displays.displayFailures.listen(failures.add).cancel);
     final recoveries = expectLater(displays.displayRecoveries, emitsInOrder([10, emitsDone]));
-    expect(displays.textureIdForDisplay(9), 41);
+    expect(displays.subscribedDisplayIds, isEmpty);
+    expect(displays.textureIdForDisplay(9), isNull);
     expect(displays.textureIdForDisplay(10), isNull);
 
     api.emit('display_textures', '{"ids":[9,10],"textures":{"9":42,"10":43}}', sessionId: 'viewer');

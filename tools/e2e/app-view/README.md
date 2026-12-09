@@ -130,11 +130,16 @@ done
 ```
 
 Each policy runs twelve seconds per case on a fresh session. The still window
-changes once every two seconds, the scroll window continuously moves fine text,
-and the drag window moves rapidly between pauses. The JSON reports window FPS,
+changes once every two seconds. The cadence window updates its timecode on each
+display-link tick. The scroll window continuously moves fine text, and the drag
+window moves rapidly between pauses. The JSON reports window FPS,
 encoded payload bitrate, and p50, p95, and p99 for the first decoded instance of
 each changed timecode. The raw and decoded reference files use the same video
-timestamp and checked timecode. Text-region luma PSNR is in each case's result.
+timestamp and checked timecode. Text-region luma PSNR and the fixture's draw rate
+are in each case's result.
+
+The seamless scenario times the first frame containing the fixture's menu marker
+from the controller's click to completed decoding. It requires under 100 ms.
 
 ## Run the host separately
 

@@ -47,7 +47,7 @@ pub(crate) struct DisplayOptions {
     match_window_hold: Option<u64>,
     /// Open a remote app by catalog name, numeric ID, or bundle:IDENTIFIER for a running app.
     #[arg(long, value_name = "SELECTOR", requires = "app_view_size", conflicts_with_all = ["view", "add_virtual_display", "display_snapshots", "match_window"])]
-    app_view: Option<String>,
+    pub(crate) app_view: Option<String>,
     /// Initial app display mode, SIZE/LIMIT[+hidpi].
     #[arg(long, value_parser = match_size, requires = "app_view")]
     app_view_size: Option<MatchWindowSize>,

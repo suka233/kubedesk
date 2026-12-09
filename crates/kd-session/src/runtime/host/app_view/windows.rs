@@ -217,6 +217,13 @@ impl SeamlessHost {
         for window in &mut region.windows {
             window.owner_pid = target.pid;
         }
+        region.excluded_windows = layout
+            .windows
+            .iter()
+            .filter(|window| window.parent_window_id.is_none() && window.window_id != id)
+            .map(|window| window.window_id)
+            .collect();
+        region.excluded_windows.sort_unstable();
         Some(region)
     }
 
@@ -465,6 +472,11 @@ impl HostSession {
                 &region,
                 CaptureOptions {
                     target_fps: 60,
+                    preferred_format: if LatencyReferences::baseline_requested() {
+                        kd_capture::PixelFormat::Bgra
+                    } else {
+                        kd_capture::PixelFormat::Nv12
+                    },
                     ..Default::default()
                 },
             )

@@ -1,13 +1,12 @@
 use super::*;
 use objc2_core_foundation::{CFArray, CFBoolean};
-use std::thread;
+use std::{sync::atomic::AtomicBool, thread};
 
-const UPDATE_WAIT: Duration = Duration::from_millis(100);
-const UPDATE_TIMEOUT: &str = "updating app view window capture";
+const UPDATE_WAIT: Duration = Duration::from_millis(1500);
 const START_CONTENT_WAIT: Duration = Duration::from_secs(3);
-const UPDATE_CONTENT_WAIT: Duration = Duration::from_millis(350);
-const RETRY_WAIT: Duration = Duration::from_millis(20);
-const RETRY_BUDGET: Duration = Duration::from_secs(2);
+const UPDATE_CONTENT_WAIT: Duration = Duration::from_secs(2);
+const RETRY_WAIT: Duration = Duration::from_millis(100);
+const STOP_CHECK: Duration = Duration::from_millis(25);
 
 unsafe extern "C" {
     fn mach_absolute_time() -> u64;
@@ -35,6 +34,7 @@ pub(super) struct Regions {
     pending: Option<Update>,
     requested: u64,
     applied: Option<Applied>,
+    ambiguous_crop: bool,
 }
 
 impl Regions {
@@ -47,32 +47,33 @@ impl Regions {
         });
     }
 
-    fn confirm(&mut self, update: &Update, after: u64) {
-        if update.generation == self.requested && !self.is_applied(update) {
-            self.applied = Some(Applied {
-                update: update.clone(),
-                after,
-            });
-        }
+    fn begin_crop(&mut self, region: &AppWindowCapture) {
+        // A moved crop of the same size is indistinguishable until its callback.
+        self.ambiguous_crop = self
+            .applied
+            .as_ref()
+            .is_some_and(|applied| applied.update.region.pixels == region.pixels);
     }
 
-    fn is_applied(&self, update: &Update) -> bool {
-        self.applied
-            .as_ref()
-            .is_some_and(|applied| applied.update.generation == update.generation)
+    fn confirm(&mut self, update: &Update, after: Option<u64>) {
+        let previous = self.applied.as_ref().map_or(0, |applied| applied.after);
+        self.applied = Some(Applied {
+            update: update.clone(),
+            after: after.unwrap_or(previous),
+        });
     }
 
     fn for_sample(&self, display_time: u64) -> Option<&Update> {
         let applied = self.applied.as_ref()?;
         // ScreenCaptureKit can deliver queued samples after the configuration callback.
-        (applied.update.generation == self.requested && display_time > applied.after)
-            .then_some(&applied.update)
+        (!self.ambiguous_crop && display_time > applied.after).then_some(&applied.update)
     }
 }
 
 pub(super) struct Worker {
     wake: Option<mpsc::SyncSender<()>>,
     regions: Arc<Mutex<Regions>>,
+    stopping: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<Result<()>>>,
 }
 
@@ -85,6 +86,8 @@ impl Worker {
         let (wake, updates) = mpsc::sync_channel(1);
         let regions = Arc::new(Mutex::new(Regions::default()));
         let shared = regions.clone();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stopped = stopping.clone();
         let thread = thread::Builder::new()
             .name("capture.app-window".into())
             .spawn(move || {
@@ -97,43 +100,48 @@ impl Worker {
                 let started = with_platform_context(|| {
                     capturer.start_window_region(&initial, options, sender, shared.clone())
                 });
-                let mut update = match started {
-                    Err(error) => {
-                        let window_id = initial.region.windows.first().map(|window| window.id);
-                        tracing::warn!(?window_id, %error, "could not start app view window capture");
-                        return Ok(());
-                    }
-                    Ok(retry_filter) => retry_filter.then_some(initial),
-                };
+                if let Err(error) = started {
+                    let window_id = initial.region.windows.first().map(|window| window.id);
+                    tracing::warn!(?window_id, %error, "could not start app view window capture");
+                    return Ok(());
+                }
+                let mut update = None;
                 loop {
                     let signal = if update.is_some() {
                         updates.recv_timeout(RETRY_WAIT)
                     } else {
-                        updates.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                        updates
+                            .recv()
+                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                     };
                     if signal == Err(mpsc::RecvTimeoutError::Disconnected) {
                         break;
                     }
-                    if let Some(next) = shared.lock().expect("window capture regions").pending.take() {
+                    if let Some(next) = shared
+                        .lock()
+                        .expect("window capture regions")
+                        .pending
+                        .take()
+                    {
                         update = Some(next);
                     }
                     if let Some(next) = update.take()
                         && let Err(error) = with_platform_context(|| {
-                            capturer.update_window_region(&next, &shared)
+                            capturer.update_window_region(&next, &shared, &stopped)
                         })
                     {
-                        // A timed-out native update may still take effect later. Retire
-                        // this stream before attempting any further updates.
-                        let timed_out = matches!(error, CaptureError::Timeout(UPDATE_TIMEOUT));
-                        if !timed_out && next.observed.elapsed() < RETRY_BUDGET {
-                            update = Some(next);
-                        } else {
-                            tracing::warn!(%error, "could not apply app view window capture update");
-                            let regions = shared.lock().expect("window capture regions");
-                            if timed_out || (regions.requested == next.generation && !regions.is_applied(&next)) {
-                                break;
-                            }
+                        if stopped.load(Ordering::Acquire)
+                            || capturer
+                                .session
+                                .as_ref()
+                                .is_none_or(|session| !session.output.is_open())
+                        {
+                            break;
                         }
+                        let window_id = next.region.windows.first().map(|window| window.id);
+                        tracing::debug!(%error, ?window_id,
+                            "retrying app view window capture update");
+                        update = Some(next);
                     }
                 }
                 with_platform_context(|| capturer.stop())
@@ -142,6 +150,7 @@ impl Worker {
         let worker = Self {
             wake: Some(wake),
             regions,
+            stopping,
             thread: Some(thread),
         };
         Ok((worker, frames))
@@ -159,6 +168,7 @@ impl Worker {
     }
 
     fn finish(&mut self) -> Result<()> {
+        self.stopping.store(true, Ordering::Release);
         self.wake.take();
         self.thread.take().map_or(Ok(()), |thread| {
             thread
@@ -183,40 +193,6 @@ impl Drop for Worker {
 pub(super) struct Capture {
     region: AppWindowCapture,
     options: CaptureOptions,
-}
-
-pub(super) struct PopupMeasurement {
-    observed: Instant,
-    applied: Instant,
-    window: u64,
-    popups: usize,
-    pixels: (u32, u32),
-}
-
-pub(super) fn record_popup_frame(pending: &Mutex<Option<PopupMeasurement>>, frame: &Frame) {
-    let Ok(mut pending) = pending.lock() else {
-        return;
-    };
-    if pending.as_ref().is_some_and(|measurement| {
-        measurement.pixels == (frame.width, frame.height) && frame.timestamp >= measurement.applied
-    }) && let Some(measurement) = pending.take()
-    {
-        tracing::info!(
-            window_id = measurement.window,
-            popups = measurement.popups,
-            filter_ms = measurement
-                .applied
-                .duration_since(measurement.observed)
-                .as_secs_f64()
-                * 1000.0,
-            first_frame_ms = frame
-                .timestamp
-                .duration_since(measurement.observed)
-                .as_secs_f64()
-                * 1000.0,
-            "app view popup frame"
-        );
-    }
 }
 
 fn same_crop(a: &AppWindowCapture, b: &AppWindowCapture) -> bool {
@@ -308,6 +284,8 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     let Some(display_time) = display_time(sample) else {
         return;
     };
+    tracing::trace!(display_time, status = ?attachments(sample).as_deref().and_then(frame_status),
+        "received app view window sample");
     let Some(update) = regions
         .lock()
         .expect("window capture regions")
@@ -341,6 +319,11 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     {
         // An intervening sample may have been discarded. Its damage can't be used as our baseline.
         frame.dirty_rects = None;
+        tracing::trace!(
+            window_id = update.region.windows[0].id,
+            display_time,
+            "published app view window sample"
+        );
         output.publish(frame);
     }
 }
@@ -373,28 +356,30 @@ fn filter_from_content(
             .into_iter()
             .find(|d| d.displayID() == region.display)
             .ok_or_else(|| CaptureError::DisplayNotFound(region.display.to_string()))?;
-        let available = content.windows();
-        let mut windows = Vec::with_capacity(region.windows.len());
-        for &target in &region.windows {
-            if annotation_filter::is_excluded(target.id) {
-                return Err(CaptureError::WindowNotFound);
-            }
-            windows.push(
-                available
+        let root = region.windows[0];
+        let windows = content.windows();
+        if annotation_filter::is_excluded(root.id)
+            || !windows.iter().any(|window| matches_window(&window, root))
+            || region.excluded_windows.iter().any(|&id| {
+                !windows
                     .iter()
-                    .find(|window| matches_window(window, target))
-                    .ok_or(CaptureError::WindowNotFound)?,
-            );
+                    .any(|window| matches_window(&window, WindowTarget { id, ..root }))
+            })
+        {
+            return Err(CaptureError::WindowNotFound);
         }
-        let filter = SCContentFilter::initWithDisplay_includingWindows(
-            SCContentFilter::alloc(),
+        let app = content
+            .applications()
+            .into_iter()
+            .find(|app| application_pid(app) == root.owner_pid)
+            .ok_or(CaptureError::WindowNotFound)?;
+        Ok(annotation_filter::registry().application_filter(
             &display,
-            &NSArray::from_retained_slice(&windows),
-        );
-        if objc2::available!(macos = 14.2) {
-            filter.setIncludeMenuBar(false);
-        }
-        Ok(filter)
+            app,
+            root.owner_pid,
+            &windows,
+            &region.excluded_windows,
+        ))
     }
 }
 
@@ -417,7 +402,40 @@ fn configuration(
     config
 }
 
-fn update(submit: impl FnOnce(&block2::Block<dyn Fn(*mut NSError)>)) -> Result<u64> {
+fn await_update(
+    receiver: mpsc::Receiver<Result<u64>>,
+    warn_after: Duration,
+    is_open: impl Fn() -> bool,
+    on_slow: impl FnOnce(),
+) -> Result<u64> {
+    let start = Instant::now();
+    let mut on_slow = Some(on_slow);
+    while is_open() {
+        match receiver.recv_timeout(STOP_CHECK) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(CaptureError::Platform(
+                    "app view update callback was released".into(),
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if start.elapsed() >= warn_after
+                    && let Some(on_slow) = on_slow.take()
+                {
+                    on_slow();
+                }
+            }
+        }
+    }
+    Err(CaptureError::WindowNotFound)
+}
+
+fn update(
+    window_id: u64,
+    operation: &'static str,
+    is_open: impl Fn() -> bool,
+    submit: impl FnOnce(&block2::Block<dyn Fn(*mut NSError)>),
+) -> Result<u64> {
     let (sender, receiver) = mpsc::sync_channel(1);
     let callback = RcBlock::new(move |error: *mut NSError| {
         // SAFETY: The framework owns the error for the duration of the callback.
@@ -426,9 +444,15 @@ fn update(submit: impl FnOnce(&block2::Block<dyn Fn(*mut NSError)>)) -> Result<u
         let _ = sender.send(error.map_or_else(|| Ok(display_clock()), Err));
     });
     submit(&callback);
-    receiver
-        .recv_timeout(UPDATE_WAIT)
-        .map_err(|_| CaptureError::Timeout(UPDATE_TIMEOUT))?
+    // The framework may still apply a slow operation. Wait on this worker to
+    // serialize updates while the stream keeps delivering samples.
+    await_update(receiver, UPDATE_WAIT, is_open, || {
+        tracing::warn!(
+            window_id,
+            operation,
+            "app view window capture update still pending"
+        );
+    })
 }
 
 impl MacCapturer {
@@ -438,7 +462,7 @@ impl MacCapturer {
         options: CaptureOptions,
         sender: FrameSender,
         regions: Arc<Mutex<Regions>>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let region = &initial.region;
         options.validate()?;
         if permission_status() != PermissionStatus::Granted {
@@ -447,36 +471,31 @@ impl MacCapturer {
         if region.windows.is_empty() || !virtual_display::is_app_view_display(region.display) {
             return Err(CaptureError::WindowNotFound);
         }
-        let mut configured = region.as_ref().clone();
-        // The native shareable-content snapshot can lag behind Quartz at window creation.
-        let filter = match filter(&configured, START_CONTENT_WAIT) {
-            Ok(filter) => filter,
-            Err(CaptureError::WindowNotFound) if configured.windows.len() > 1 => {
-                configured.windows.truncate(1);
-                filter(&configured, UPDATE_CONTENT_WAIT)?
-            }
-            Err(error) => return Err(error),
-        };
+        let filter = filter(region, START_CONTENT_WAIT)?;
         let config = configuration(region, options);
         // No frames can use an older configuration on this new stream.
         regions
             .lock()
             .expect("window capture regions")
-            .confirm(initial, display_clock());
+            .confirm(initial, Some(display_clock()));
         self.start_stream(
             &filter,
             &config,
             Output::new(sender, options.preferred_format, None, Some(regions)),
         )?;
-        let retry_filter = configured.windows != region.windows;
         self.session.as_mut().expect("started capture").app_window = Some(Capture {
-            region: configured,
+            region: region.as_ref().clone(),
             options,
         });
-        Ok(retry_filter)
+        Ok(())
     }
 
-    fn update_window_region(&mut self, next: &Update, regions: &Mutex<Regions>) -> Result<()> {
+    fn update_window_region(
+        &mut self,
+        next: &Update,
+        regions: &Mutex<Regions>,
+        stopping: &AtomicBool,
+    ) -> Result<()> {
         let region = &next.region;
         let observed = next.observed;
         let session = self.session.as_mut().ok_or(CaptureError::WindowNotFound)?;
@@ -489,73 +508,66 @@ impl MacCapturer {
         {
             return Err(CaptureError::WindowNotFound);
         }
-        let confirmed = if !same_crop(&capture.region, region) {
+        let window_id = region.windows[0].id;
+        let is_open = || !stopping.load(Ordering::Acquire) && session.output.is_open();
+        if !same_crop(&capture.region, region) {
             let config = configuration(region, capture.options);
+            regions
+                .lock()
+                .expect("window capture regions")
+                .begin_crop(region);
             // SAFETY: ScreenCaptureKit copies the completion block and retains the configuration.
-            let completed = update(|callback| unsafe {
+            let completed = update(window_id, "configuration", is_open, |callback| unsafe {
                 session
                     .stream
                     .updateConfiguration_completionHandler(&config, Some(callback))
-            })?;
+            });
+            let mut regions = regions.lock().expect("window capture regions");
+            regions.ambiguous_crop = false;
+            let completed = completed?;
+            regions.confirm(next, Some(completed));
+            drop(regions);
             capture.region.origin = region.origin;
             capture.region.size = region.size;
             capture.region.pixels = region.pixels;
             tracing::debug!(
-                window_id = region.windows[0].id,
+                window_id,
                 generation = next.generation,
                 origin = ?region.origin,
                 size = ?region.size,
                 elapsed_ms = observed.elapsed().as_secs_f64() * 1000.0,
                 "app view window capture crop applied"
             );
-            completed
         } else {
-            display_clock()
-        };
-        regions
-            .lock()
-            .expect("window capture regions")
-            .confirm(next, confirmed);
-        if capture.region.windows == region.windows {
+            regions
+                .lock()
+                .expect("window capture regions")
+                .confirm(next, None);
+        }
+        capture.region.windows.clone_from(&region.windows);
+        if !filter_changed(&capture.region, region) {
             return Ok(());
         }
 
-        // Apply the crop even when shareable-content enumeration for a popup is still pending.
-        let added_popups = region
-            .windows
-            .iter()
-            .skip(1)
-            .filter(|window| !capture.region.windows.contains(window))
-            .count();
+        // Popup windows are already included by the process filter. Only a
+        // change to the other top-level windows requires a new exception list.
         let filter = filter(region, UPDATE_CONTENT_WAIT)?;
         // SAFETY: ScreenCaptureKit copies the completion block and retains the filter.
-        update(|callback| unsafe {
+        update(window_id, "filter", is_open, |callback| unsafe {
             session
                 .stream
                 .updateContentFilter_completionHandler(&filter, Some(callback))
         })?;
-        capture.region.windows.clone_from(&region.windows);
-        if added_popups > 0
-            && let Ok(mut pending) = session.output.ivars().popup_measurement.lock()
-        {
-            let applied = Instant::now();
-            let window = region.windows[0].id;
-            *pending = Some(PopupMeasurement {
-                observed,
-                applied,
-                window,
-                popups: added_popups,
-                pixels: region.pixels,
-            });
-            tracing::info!(
-                window_id = window,
-                popups = added_popups,
-                elapsed_ms = observed.elapsed().as_secs_f64() * 1000.0,
-                "app view popup filter applied"
-            );
-        }
+        capture
+            .region
+            .excluded_windows
+            .clone_from(&region.excluded_windows);
         Ok(())
     }
+}
+
+fn filter_changed(before: &AppWindowCapture, after: &AppWindowCapture) -> bool {
+    before.excluded_windows != after.excluded_windows
 }
 
 #[cfg(test)]
@@ -580,29 +592,88 @@ mod tests {
     }
 
     #[test]
-    fn queued_samples_and_superseded_configurations_are_discarded() {
+    fn same_size_moves_reject_ambiguous_and_queued_samples() {
         let mut regions = Regions::default();
         let original = region_at(0.0, 30.0);
         regions.request(original.clone());
         let first = regions.pending.take().unwrap();
-        regions.confirm(&first, 10);
+        regions.confirm(&first, Some(10));
         assert!(regions.for_sample(11).is_some());
 
         regions.request(region_at(70.0, 92.0));
         let moved = regions.pending.take().unwrap();
+        assert!(regions.for_sample(12).is_some());
+        regions.begin_crop(&moved.region);
         assert!(regions.for_sample(12).is_none());
         regions.request(original);
         let restored = regions.pending.take().unwrap();
-        regions.confirm(&moved, 20);
-        assert!(regions.for_sample(21).is_none());
+        regions.ambiguous_crop = false;
+        regions.confirm(&moved, Some(20));
+        assert!(regions.for_sample(20).is_none());
+        assert!(!aligned(
+            &regions.for_sample(21).unwrap().region,
+            moved.region.pixels,
+            |_| Some(restored.region.as_ref().clone())
+        ));
 
-        regions.confirm(&restored, 30);
+        regions.confirm(&restored, Some(30));
         assert!(regions.for_sample(29).is_none());
         assert!(regions.for_sample(30).is_none());
         assert_eq!(
             regions.for_sample(31).unwrap().generation,
             restored.generation
         );
+    }
+
+    #[test]
+    fn late_update_keeps_the_existing_samples_and_can_still_complete() {
+        let mut regions = Regions::default();
+        let original = region_at(10.0, 30.0);
+        regions.request(original.clone());
+        let first = regions.pending.take().unwrap();
+        regions.confirm(&first, Some(10));
+        let mut resized = original;
+        resized.size.0 += 20.0;
+        resized.pixels.0 += 20;
+        regions.request(resized);
+        let next = regions.pending.take().unwrap();
+        regions.begin_crop(&next.region);
+
+        let (completion, receiver) = mpsc::channel();
+        let confirmed = await_update(
+            receiver,
+            Duration::ZERO,
+            || true,
+            || {
+                assert_eq!(regions.for_sample(20).unwrap().generation, first.generation);
+                completion.send(Ok(25)).unwrap();
+            },
+        )
+        .unwrap();
+        regions.confirm(&next, Some(confirmed));
+        assert!(regions.for_sample(25).is_none());
+        assert_eq!(regions.for_sample(26).unwrap().generation, next.generation);
+    }
+
+    #[test]
+    fn popup_in_current_crop_needs_no_native_update() {
+        let mut root = region_at(10.0, 30.0);
+        root.excluded_windows.push(42);
+        let mut popup = root.clone();
+        popup.windows.push(WindowTarget {
+            id: 43,
+            owner_pid: 85,
+        });
+        assert!(same_crop(&root, &popup));
+        assert!(!filter_changed(&root, &popup));
+
+        popup.size.1 += 20.0;
+        popup.pixels.1 += 20;
+        assert!(!same_crop(&root, &popup));
+        assert!(!filter_changed(&root, &popup));
+
+        popup.excluded_windows.push(44);
+        assert!(filter_changed(&root, &popup));
     }
 
     #[test]

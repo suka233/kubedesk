@@ -509,7 +509,6 @@ struct OutputState {
     format: PixelFormat,
     match_diagnostics: Option<match_capture::Diagnostics>,
     app_window: Option<Arc<Mutex<app_window::Regions>>>,
-    popup_measurement: Mutex<Option<app_window::PopupMeasurement>>,
 }
 
 define_class!(
@@ -575,19 +574,24 @@ impl Output {
             format,
             match_diagnostics,
             app_window,
-            popup_measurement: Mutex::new(None),
         });
         // SAFETY: NSObject init is called once after initializing Rust ivars.
         unsafe { msg_send![super(this), init] }
     }
 
     fn publish(&self, frame: Frame) {
-        app_window::record_popup_frame(&self.ivars().popup_measurement, &frame);
         if let Ok(sender) = self.ivars().sender.lock()
             && let Some(sender) = sender.as_ref()
         {
             sender.send(frame);
         }
+    }
+
+    fn is_open(&self) -> bool {
+        self.ivars()
+            .sender
+            .lock()
+            .is_ok_and(|sender| sender.is_some())
     }
 
     fn close(&self) -> bool {
@@ -819,7 +823,8 @@ impl Capturer for MacCapturer {
             (display, app, content.windows())
         };
         let info = display_info(display_id)?;
-        let filter = annotation_filter::registry().application_filter(&display, app, pid, &windows);
+        let filter =
+            annotation_filter::registry().application_filter(&display, app, pid, &windows, &[]);
         self.start_filter(
             &filter,
             info.width as usize,

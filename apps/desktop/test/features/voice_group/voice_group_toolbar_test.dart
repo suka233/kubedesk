@@ -4,6 +4,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kubedesk_desktop/features/collaboration/participant_style.dart';
 import 'package:kubedesk_desktop/features/collaboration/voice_marks.dart';
 import 'package:kubedesk_desktop/features/session/session_view_state.dart';
+import 'package:kubedesk_desktop/util/second_clock.dart';
 
 import '../collaboration/_collab_harness.dart';
 import '../voice/_voice_fakes.dart';
@@ -240,6 +241,12 @@ void main() {
   });
 
   group('the badge in the corner of the picture', () {
+    setUp(() {
+      final now = DateTime(2026, 11, 20, 10);
+      SecondClock.source = () => now;
+    });
+    tearDown(() => SecondClock.source = DateTime.now);
+
     /// The toolbar slides away and leaves its handle.
     Future<void> tuckAway(WidgetTester tester, CollabSession session) async {
       SessionViewState.of(session)

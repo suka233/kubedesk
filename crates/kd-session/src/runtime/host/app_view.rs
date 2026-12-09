@@ -388,7 +388,6 @@ pub(super) struct OwnedAppView {
     pub(super) display: Option<AppViewDisplay>,
     pub(super) lease: Box<dyn AppViewLease>,
     prior: Vec<u64>,
-    displaced: Option<u64>,
     initial_system_windows: Arc<OnceLock<HashSet<(u32, u64)>>>,
     key_mapping_override: Option<bool>,
     activity: activity::AppViewActivity,
@@ -684,7 +683,11 @@ impl HostSession {
                     let start = Start {
                         app_id: request.app_id,
                         size,
-                        prior: video.selection(),
+                        prior: self
+                            .app_views
+                            .values()
+                            .next()
+                            .map_or_else(|| video.selection(), |app| app.prior.clone()),
                         seamless: request.seamless
                             && self
                                 .session
@@ -778,7 +781,6 @@ impl HostSession {
                     display: None,
                     lease,
                     prior: start.prior,
-                    displaced: None,
                     initial_system_windows,
                     key_mapping_override: None,
                     activity: activity::AppViewActivity::new(start.app_id),
@@ -878,8 +880,8 @@ impl HostSession {
         }
         self.pause_app_view(target, video);
         let mut selection = video.selection();
-        let fallback =
-            selection.iter().any(|id| removed.contains(id)) || end.status == Status::CaptureFailed;
+        let restore_selection = self.app_views.is_empty()
+            && (selection.is_empty() || selection.iter().all(|id| removed.contains(id)));
         selection.retain(|id| !removed.contains(id));
         if video
             .capture
@@ -893,19 +895,9 @@ impl HostSession {
             .retain(|capture| !removed.contains(&capture.id));
         video.outputs.retain(|id, _| !removed.contains(id));
         self.display_codecs.retain(|id, _| !removed.contains(id));
+        let fallback = restore_selection && !active.prior.is_empty();
         if fallback {
-            if selection.is_empty() {
-                selection.extend(active.prior.iter().filter(|id| !removed.contains(id)));
-            }
-            if let Some(displaced) = active.displaced.filter(|id| !selection.contains(id))
-                && selection
-                    .iter()
-                    .filter(|&&id| !self.displays.is_app_view_window(id))
-                    .count()
-                    < super::super::media::MAX_SUBSCRIBED_DISPLAYS
-            {
-                selection.push(displaced);
-            }
+            selection.extend(active.prior.iter().filter(|id| !removed.contains(id)));
         }
         self.run_app_view_job(request_id, async move {
             let status = tokio::task::spawn_blocking(move || active.lease.restore())
@@ -1264,6 +1256,13 @@ impl HostSession {
             .id(&published.snapshot.id)
             .ok_or(Error::AppView(Status::CreationFailed))?;
         let mut selection = video.selection();
+        if old.is_none() {
+            let matched = self
+                .matched_display
+                .as_ref()
+                .map(|view| view.display.display_id);
+            selection.retain(|&id| self.displays.is_app_view(id) || matched == Some(id));
+        }
         self.extend_app_window_selection(&previous, &mut selection);
         let single = !self.multi_display()
             || self
@@ -1285,19 +1284,13 @@ impl HostSession {
             if single {
                 selection = vec![id];
             } else {
-                if selection
-                    .iter()
-                    .filter(|&&id| !self.displays.is_app_view_window(id))
-                    .count()
-                    == super::super::media::MAX_SUBSCRIBED_DISPLAYS
-                    && let Some(index) = selection
-                        .iter()
-                        .rposition(|&id| !self.displays.is_app_view(id))
-                {
-                    state.displaced = Some(selection.remove(index));
-                }
                 selection.push(id);
             }
+        }
+        if !super::super::media::valid_display_subscription(&selection, |id| {
+            self.displays.is_app_view_window(id)
+        }) {
+            return Err(Error::AppView(Status::LimitReached));
         }
         state.display = Some(AppViewDisplay {
             id,
@@ -1333,13 +1326,8 @@ impl HostSession {
             self.resources.capturer.stop()?;
         }
         if self.multi_display() {
-            self.subscribe_displays(
-                selection,
-                video.concurrent,
-                video.outputs,
-                &video.congestion.sample(),
-            )
-            .await?;
+            self.subscribe_displays(selection, video.concurrent, video.outputs, video.congestion)
+                .await?;
         } else if let Some(&id) = selection.first() {
             *video.capture = Some(
                 self.select_display(id, video.outputs, video.congestion)

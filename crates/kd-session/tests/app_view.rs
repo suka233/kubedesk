@@ -17,6 +17,7 @@ use kd_capture::{
     AppWindowCapture, CaptureError, CaptureOptions, Capturer, DesktopApplication, DesktopWindow,
     DisplayInfo, FrameReceiver, FrameSender, LogicalPoint, frame_channel,
 };
+use kd_codec::{CodecKind, EncodedPacket, EncoderConfig, RawFrame, VideoEncoder};
 use kd_proto::v1::{
     self as wire, CloseReason, Feature, Permission, Platform, session_message::Payload,
 };
@@ -26,11 +27,12 @@ use kd_session::{
         AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewCaretRead,
         AppViewDisplay, AppViewEndReason as End, AppViewLease, AppViewNotice, AppViewNoticeKind,
         AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewStatus as Status,
-        AppViewTarget, CollaborationHost, FeatureHandle, FeatureOptions, HostCollaborationHandle,
-        HostControl, HostHandle, MatchWindowSize, MessageSender, SessionEvent, ViewerHandle,
-        advertise_app_view, advertise_app_view_input_details, advertise_app_view_multi,
-        advertise_app_view_notifications, advertise_app_view_window_visibility,
-        advertise_app_view_windows, advertise_multi_display, host_hello, viewer_hello,
+        AppViewTarget, CollaborationHost, EncoderFactory, FeatureHandle, FeatureOptions,
+        HostCollaborationHandle, HostControl, HostHandle, MatchWindowSize, MessageSender,
+        SessionEvent, ViewerHandle, advertise_app_view, advertise_app_view_input_details,
+        advertise_app_view_multi, advertise_app_view_notifications,
+        advertise_app_view_window_visibility, advertise_app_view_windows, advertise_multi_display,
+        host_hello, viewer_hello,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
@@ -74,6 +76,8 @@ struct Desktop {
     stage_origin: Option<LogicalPoint>,
     next_id: u32,
     steps: Vec<Step>,
+    physical_captures: usize,
+    physical_frames_encoded: usize,
     unavailable: Option<Status>,
     fail_capture: bool,
     fail_window_capture: bool,
@@ -532,6 +536,7 @@ struct Displays {
     state: State,
     pattern: PatternCapturer,
     app_capture: Option<u32>,
+    physical_capture: bool,
     window_frames: Option<FrameSender>,
 }
 
@@ -541,8 +546,15 @@ impl Displays {
             state,
             pattern: PatternCapturer::new(320, 180).unwrap(),
             app_capture: None,
+            physical_capture: false,
             window_frames: None,
         }
+    }
+}
+
+impl Drop for Displays {
+    fn drop(&mut self) {
+        let _ = self.stop();
     }
 }
 
@@ -583,7 +595,10 @@ impl Capturer for Displays {
             !display.starts_with("app-"),
             "unfiltered capture for application display"
         );
-        self.pattern.start(display, options)
+        let frames = self.pattern.start(display, options)?;
+        self.physical_capture = true;
+        self.state.lock().unwrap().physical_captures += 1;
+        Ok(frames)
     }
 
     fn start_application_on_display(
@@ -610,6 +625,9 @@ impl Capturer for Displays {
 
     fn stop(&mut self) -> kd_capture::Result<()> {
         self.window_frames.take();
+        if std::mem::take(&mut self.physical_capture) {
+            self.state.lock().unwrap().physical_captures -= 1;
+        }
         if let Some(display) = self.app_capture.take() {
             let mut state = self.state.lock().unwrap();
             let view = state
@@ -653,11 +671,62 @@ impl Capturer for Displays {
     }
 }
 
+struct DesktopEncoders {
+    inner: Box<dyn EncoderFactory>,
+    state: State,
+}
+
+impl EncoderFactory for DesktopEncoders {
+    fn available(&self) -> &[CodecKind] {
+        self.inner.available()
+    }
+
+    fn create(
+        &self,
+        kind: CodecKind,
+        config: EncoderConfig,
+    ) -> kd_codec::Result<Box<dyn VideoEncoder>> {
+        let physical = (config.width, config.height) == (320, 180);
+        let mut encoder = self.inner.create(kind, config)?;
+        if physical {
+            encoder = Box::new(DesktopEncoder(encoder, self.state.clone()));
+        }
+        Ok(encoder)
+    }
+}
+
+struct DesktopEncoder(Box<dyn VideoEncoder>, State);
+
+impl VideoEncoder for DesktopEncoder {
+    fn encode(
+        &mut self,
+        frame: &RawFrame<'_>,
+        force: bool,
+    ) -> kd_codec::Result<Vec<EncodedPacket>> {
+        let result = self.0.encode(frame, force);
+        self.1.lock().unwrap().physical_frames_encoded += 1;
+        result
+    }
+
+    fn set_bitrate(&mut self, kbps: u32) -> kd_codec::Result<()> {
+        self.0.set_bitrate(kbps)
+    }
+
+    fn set_framerate(&mut self, fps: u32) -> kd_codec::Result<()> {
+        self.0.set_framerate(fps)
+    }
+
+    fn request_keyframe(&mut self) {
+        self.0.request_keyframe();
+    }
+}
+
 struct Lab {
     state: State,
     collaboration: CollaborationHost,
     control: HostCollaborationHandle,
     input_details: (bool, bool),
+    track_desktop_encoding: bool,
     clipboards: Option<(Arc<FakeClipboard>, Arc<FakeClipboard>)>,
     #[cfg(feature = "assist")]
     system: Option<Arc<ScreenLockBackend>>,
@@ -691,6 +760,7 @@ impl Lab {
             collaboration,
             control,
             input_details: (false, false),
+            track_desktop_encoding: false,
             clipboards: None,
             #[cfg(feature = "assist")]
             system: None,
@@ -750,6 +820,12 @@ impl Lab {
         let actions = Arc::default();
         let mut resources = resources(Arc::clone(&actions), 320, 180);
         resources.capturer = Box::new(Displays::new(self.state.clone()));
+        if self.track_desktop_encoding {
+            resources.encoders = Box::new(DesktopEncoders {
+                inner: resources.encoders,
+                state: self.state.clone(),
+            });
+        }
         let mut host = host_hello(&*resources.encoders);
         host.platform = Platform::Macos as i32;
         if multi {
@@ -1407,6 +1483,73 @@ async fn app_view_activity_reaches_only_its_owner_and_stops_when_view_is_revoked
 }
 
 #[tokio::test]
+async fn app_views_release_the_physical_capture_and_encoder() {
+    app_lab(async {
+        for seamless in [false, true] {
+            let mut lab = Lab::new();
+            lab.track_desktop_encoding = true;
+            lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 30.0, 200.0, 120.0)];
+            let peer = lab
+                .join_with_seamless("owner", true, true, true, Platform::Macos, (true, true))
+                .await;
+            let physical = peer.viewer.wait_displays().await.unwrap().displays[0].id;
+            peer.viewer
+                .subscribe_displays(vec![physical])
+                .await
+                .unwrap();
+            peer.viewer
+                .frames_for_display(physical)
+                .recv()
+                .await
+                .unwrap();
+            assert_eq!(lab.state.lock().unwrap().physical_captures, 1);
+
+            let stream = if seamless {
+                assert_eq!(
+                    peer.viewer.list_app_view_apps().await.unwrap()[0].id,
+                    APP_ID
+                );
+                peer.viewer
+                    .start_app_view_windows(APP_ID, MODE)
+                    .await
+                    .unwrap();
+                peer.viewer
+                    .app_view_windows_changes()
+                    .wait_for(Option::is_some)
+                    .await
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .windows[0]
+                    .stream_id
+                    .unwrap()
+            } else {
+                peer.start().await.id
+            };
+            peer.viewer.frames_for_display(stream).recv().await.unwrap();
+            assert_eq!(peer.viewer.subscribed_displays(), [stream]);
+            assert_eq!(lab.state.lock().unwrap().physical_captures, 0);
+            let encoded = lab.state.lock().unwrap().physical_frames_encoded;
+            assert!(encoded > 0);
+
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            assert_eq!(lab.state.lock().unwrap().physical_frames_encoded, encoded);
+
+            peer.viewer.end_app_view().await.unwrap();
+            assert_eq!(peer.viewer.subscribed_displays(), [physical]);
+            peer.viewer
+                .frames_for_display(physical)
+                .recv()
+                .await
+                .unwrap();
+            assert!(lab.state.lock().unwrap().physical_frames_encoded > encoded);
+            peer.close().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn opens_resizes_and_rebuilds_a_filtered_app_display_and_uses_live_pointer_origin() {
     app_lab(async {
         let lab = Lab::new();
@@ -1417,7 +1560,7 @@ async fn opens_resizes_and_rebuilds_a_filtered_app_display_and_uses_live_pointer
             .await
             .unwrap();
         let display = peer.start().await;
-        assert_eq!(peer.viewer.subscribed_displays(), [original, display.id]);
+        assert_eq!(peer.viewer.subscribed_displays(), [display.id]);
         let inventory = peer.viewer.wait_displays().await.unwrap();
         let app = inventory
             .displays
@@ -1453,7 +1596,7 @@ async fn opens_resizes_and_rebuilds_a_filtered_app_display_and_uses_live_pointer
             .unwrap();
         assert_ne!(rebuilt.id, display.id);
         assert!(rebuilt.hi_dpi);
-        assert_eq!(peer.viewer.subscribed_displays(), [original, rebuilt.id]);
+        assert_eq!(peer.viewer.subscribed_displays(), [rebuilt.id]);
         peer.frame(&rebuilt).await;
         lab.state
             .lock()
@@ -2910,7 +3053,7 @@ async fn seamless_capture_timeout_keeps_the_subscription_and_recovers() {
                 break;
             }
         }
-        assert_eq!(peer.viewer.subscribed_displays(), [desktop, stream_id]);
+        assert_eq!(peer.viewer.subscribed_displays(), [stream_id]);
         assert!(peer.viewer.app_view_changes().borrow().display.is_some());
 
         loop {
@@ -3604,9 +3747,13 @@ async fn two_apps_share_one_connection_but_other_sessions_stay_occupied() {
         assert!(viewer.app_view_changes().borrow().multi_supported);
         assert_eq!(viewer.list_app_view_apps().await.unwrap()[1].id, SECOND_APP);
         other.viewer.list_app_view_apps().await.unwrap();
+        let desktop = viewer.wait_displays().await.unwrap().displays[0].id;
+        viewer.subscribe_displays(vec![desktop]).await.unwrap();
 
         let first = viewer.start_app_view(APP_ID, MODE).await.unwrap();
+        assert_eq!(viewer.subscribed_displays(), [first.id]);
         let second = viewer.start_app_view(SECOND_APP, MODE).await.unwrap();
+        assert_eq!(viewer.subscribed_displays(), [first.id, second.id]);
         assert_ne!(first.app_view_id, 0);
         assert_ne!(first.app_view_id, second.app_view_id);
         assert_ne!(first.id, second.id);
@@ -3647,6 +3794,7 @@ async fn two_apps_share_one_connection_but_other_sessions_stay_occupied() {
         }
 
         viewer.end_app_view_for(first.app_view_id).await.unwrap();
+        assert_eq!(viewer.subscribed_displays(), [second.id]);
         let state = viewer.app_view_changes().borrow().clone();
         assert_eq!(state.views[&first.app_view_id].end_reason, End::Requested);
         assert_eq!(
@@ -3680,6 +3828,7 @@ async fn two_apps_share_one_connection_but_other_sessions_stay_occupied() {
             .wait_for(|state| state.views[&second.app_view_id].end_reason == End::AppExited)
             .await
             .unwrap();
+        assert_eq!(viewer.subscribed_displays(), [desktop]);
         assert!(lab.state.lock().unwrap().views.is_empty());
         lab.transfer(&other).await;
         other.start().await;

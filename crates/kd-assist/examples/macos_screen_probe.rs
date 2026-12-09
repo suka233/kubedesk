@@ -152,6 +152,7 @@ mod probe {
         let window_id = build_marker(display.id(), true);
         let info = display.info().unwrap();
         let region = AppWindowCapture {
+            excluded_windows: Vec::new(),
             display: display.id(),
             windows: vec![WindowTarget {
                 id: window_id,

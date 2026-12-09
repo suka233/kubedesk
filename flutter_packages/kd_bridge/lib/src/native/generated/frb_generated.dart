@@ -130,6 +130,7 @@ abstract class KdRustApi extends BaseApi {
     required String connectCode,
     required bool cursorFollow,
     String? preferredVideoCodec,
+    required bool deferDisplaySelection,
   });
 
   Future<SessionInfo> crateApiConnectAssistance({
@@ -550,6 +551,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     required String connectCode,
     required bool cursorFollow,
     String? preferredVideoCodec,
+    required bool deferDisplaySelection,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -565,6 +567,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           sse_encode_String(connectCode, serializer);
           sse_encode_bool(cursorFollow, serializer);
           sse_encode_opt_String(preferredVideoCodec, serializer);
+          sse_encode_bool(deferDisplaySelection, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -588,6 +591,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           connectCode,
           cursorFollow,
           preferredVideoCodec,
+          deferDisplaySelection,
         ],
         apiImpl: this,
       ),
@@ -607,6 +611,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       "connectCode",
       "cursorFollow",
       "preferredVideoCodec",
+      "deferDisplaySelection",
     ],
   );
 

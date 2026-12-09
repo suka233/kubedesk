@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use futures::FutureExt;
 use kd_capture::{Frame, FrameReceiver};
 use tokio::time::{Instant, sleep_until};
 
@@ -129,7 +130,6 @@ impl WindowVideo {
             let deadline = self.deadline(keyframe, Instant::now());
             tokio::select! {
                 biased;
-                frame = frames.recv() => self.observe(frame?, Instant::now()),
                 () = async {
                     let deadline = deadline.expect("active deadline");
                     if deadline > Instant::now() {
@@ -137,8 +137,12 @@ impl WindowVideo {
                     }
                     output.wait_for_video_queue(1).await;
                 }, if deadline.is_some() => {
+                    if let Some(frame) = frames.recv().now_or_never() {
+                        self.observe(frame?, Instant::now());
+                    }
                     return Some(self.submit(keyframe, Instant::now()));
-                }
+                },
+                frame = frames.recv() => self.observe(frame?, Instant::now()),
             }
         }
     }
@@ -170,6 +174,22 @@ mod tests {
         assert!(video.submit(true, now).1);
         video.observe(pixels(1, now + QUIET), now + QUIET);
         assert_eq!(video.deadline(false, now + QUIET), None);
+    }
+
+    #[test]
+    fn motion_in_one_pixel_is_eligible_on_every_capture_at_full_rate() {
+        let mut video = WindowVideo::new(true);
+        let start = Instant::now();
+        for tick in 0..60 {
+            let now = start + Duration::from_micros(tick * 16_666);
+            let mut frame = pixels(0, now);
+            let mut data = [0; 16];
+            data[12] = tick as u8;
+            frame.data = data.to_vec().into();
+            video.observe(frame, now);
+            assert_eq!(video.deadline(tick == 0, now), Some(now));
+            assert_eq!(video.submit(tick == 0, now).0.data[12], tick as u8);
+        }
     }
 
     #[test]

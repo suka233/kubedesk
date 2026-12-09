@@ -253,6 +253,7 @@ enum Command {
         connect_code: String,
         cursor_follow: bool,
         preferred_video_codec: Option<kd_sdk::VideoCodec>,
+        defer_display_selection: bool,
         reply: Reply<SessionInfo>,
     },
     HasSavedPassword(String, Reply<bool>),
@@ -312,6 +313,7 @@ pub(crate) async fn connect(
     connect_code: String,
     cursor_follow: bool,
     preferred_video_codec: Option<String>,
+    defer_display_selection: bool,
 ) -> Result<SessionInfo, BridgeError> {
     let (reply, received) = oneshot::channel();
     dispatch(Command::Connect {
@@ -327,6 +329,7 @@ pub(crate) async fn connect(
         preferred_video_codec: display_controls::parse_video_codec(
             preferred_video_codec.as_deref().unwrap_or("auto"),
         )?,
+        defer_display_selection,
         reply,
     })?;
     receive(received).await
@@ -3063,6 +3066,7 @@ impl Root {
                 connect_code,
                 cursor_follow,
                 preferred_video_codec,
+                defer_display_selection,
                 reply,
             } => {
                 let options = connect_options(
@@ -3076,16 +3080,19 @@ impl Root {
                     preferred_video_codec,
                 );
                 match options {
-                    Ok(options) => self.spawn_connect(
-                        operation,
-                        Target::Peer {
-                            id: peer,
-                            password,
-                            remember_password,
-                        },
-                        options,
-                        reply,
-                    ),
+                    Ok(mut options) => {
+                        options.defer_display_selection = defer_display_selection;
+                        self.spawn_connect(
+                            operation,
+                            Target::Peer {
+                                id: peer,
+                                password,
+                                remember_password,
+                            },
+                            options,
+                            reply,
+                        );
+                    }
                     Err(error) => {
                         let _ = reply.send(Err(error));
                     }

@@ -792,6 +792,7 @@ async fn connect_headless(config: ClientConfig, mut connect: Connect) -> Result<
     let mut options = options(&mut connect.connection);
     options.legacy_presence = connect.legacy_presence;
     options.view_only = connect.view_only;
+    options.defer_display_selection = connect.headless.display_check.app_view.is_some();
     if let Some(output) = connect.voice_output {
         if !options.permissions.contains(&kd_sdk::Permission::Voice) {
             options.permissions.push(kd_sdk::Permission::Voice);

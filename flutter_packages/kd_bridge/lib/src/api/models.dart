@@ -148,6 +148,7 @@ class ConnectRequest {
     this.viewOnly = false,
     this.acceptNewPeerKey = false,
     this.preferredVideoCodec = VideoCodec.auto,
+    this.deferDisplaySelection = false,
     this.onStage,
   });
 
@@ -167,6 +168,9 @@ class ConnectRequest {
 
   /// Preferred codec for this connection when both endpoints support it.
   final VideoCodec preferredVideoCodec;
+
+  /// Leaves the main display unsubscribed until a video source is selected.
+  final bool deferDisplaySelection;
 
   /// Called as the handshake progresses (connecting, authenticating,
   /// waitingApproval, connected) so the interface can show what is going on
@@ -190,6 +194,7 @@ class ConnectRequest {
     viewOnly: viewOnly ?? this.viewOnly,
     acceptNewPeerKey: acceptNewPeerKey ?? this.acceptNewPeerKey,
     preferredVideoCodec: preferredVideoCodec ?? this.preferredVideoCodec,
+    deferDisplaySelection: deferDisplaySelection,
     onStage: onStage ?? this.onStage,
   );
 }

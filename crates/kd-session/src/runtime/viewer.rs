@@ -1414,6 +1414,13 @@ impl ViewerSession {
                                 continue;
                             }
                             let pending = app_requests.remove(&result.request_id);
+                            if result.display.is_some() && matches!(pending, Some((wire::AppViewAction::Start | wire::AppViewAction::TakeOver, _))) {
+                                for command in selection_after_match.drain(..) {
+                                    if let Command::Select(_, reply) | Command::Subscribe(_, reply) = command {
+                                        let _ = reply.send(Ok(()));
+                                    }
+                                }
+                            }
                             if !matches!(pending, Some((wire::AppViewAction::FocusDisplay | wire::AppViewAction::Window | wire::AppViewAction::ProbeDrag, _))) {
                                 let previous = self.app_view_display(result.app_view_id).map(|display| display.id);
                                 self.update_app_view(&result, &sender).await?;
@@ -1430,7 +1437,9 @@ impl ViewerSession {
                             }
                         }
                         Some(Payload::AppViewWindows(snapshot)) if ready.negotiated.app_view_windows => {
-                            self.update_app_windows(snapshot)?;
+                            if let Some(display_ids) = self.update_app_windows(snapshot)? {
+                                sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids }))).await?;
+                            }
                         }
                         Some(Payload::AppViewDrag(drag)) if ready.negotiated.app_view_windows => {
                             if drag.window_id == 0 || drag.stream_id == 0

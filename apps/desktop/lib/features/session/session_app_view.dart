@@ -185,7 +185,7 @@ class SessionAppView extends ChangeNotifier {
 
   void _setAppDisplay(AppViewDisplay? display) {
     _views.setAppDisplay(
-      display?.seamless == true && display!.appViewId != 0 ? null : display?.id,
+      display?.seamless == true ? null : display?.id,
       owner: this,
     );
   }

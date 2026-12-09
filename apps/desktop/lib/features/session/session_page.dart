@@ -509,7 +509,12 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final app = _app;
     if (app == null || !mounted) return;
     final focused = (_windowFocused?.value ?? true) && TabScope.isActive(context);
-    final id = widget.appView ? app.display?.id : (widget.displayId ?? _live.currentDisplay?.id);
+    final id = widget.appView
+        ? app.display?.id
+        : widget.displayId ??
+              (_views?.desktopPaused(null) == true
+                  ? _views?.mainDisplayId
+                  : _live.currentDisplay?.id);
     app.reportFocus(this, focused: focused, displayId: id);
   }
 
@@ -1467,6 +1472,18 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                   action: FilledButton(
                     onPressed: _closeTabAction(context),
                     child: Text(context.l10n.sessionDisplayGoneClose),
+                  ),
+                )
+              : _views?.desktopPaused(widget.displayId) == true
+              ? ColoredBox(
+                  color: context.kd.videoBackdrop,
+                  child: Center(
+                    child: FilledButton.icon(
+                      key: const ValueKey('app-view-resume-desktop'),
+                      onPressed: _showFullDesktop,
+                      icon: const Icon(Icons.desktop_windows_outlined),
+                      label: Text(context.l10n.appViewFullDesktopAction),
+                    ),
                   ),
                 )
               : RemoteVideoView(

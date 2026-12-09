@@ -765,19 +765,31 @@ void main() {
       expect(find.byKey(const ValueKey('app-view-end-entry')), findsOneWidget);
     });
 
-    appTest('what the window shows stays subscribed whatever the tab does', (tester) async {
+    appTest('only the app is subscribed until the app view ends', (tester) async {
       final s = _AppMac();
       addTearDown(s.close);
       final (appView, _, _) = await _openBoth(tester, s);
       final id = appView.display!.id;
       final views = SessionDisplayViews.of(s)!;
-      await views.selectMain(2);
+      expect(find.byKey(const ValueKey('app-view-resume-desktop')), findsOneWidget);
+      await views.followMain(2);
       await _settle(tester);
-      expect(s.subscribedDisplayIds, containsAll([2, id]));
-      await views.selectMain(1);
+      expect(s.subscribedDisplayIds, [id]);
+      await appView.endNow();
       await _settle(tester);
-      expect(s.subscribedDisplayIds, containsAll([1, id]));
-      expect(s.subscribedDisplayIds, isNot(contains(2)));
+      expect(s.subscribedDisplayIds, [1]);
+    });
+
+    appTest('a matched display stays subscribed beside an app', (tester) async {
+      final s = _AppMac();
+      addTearDown(s.close);
+      final matched = await s.startMatchWindow(_size);
+      final (appView, _, _) = await _openBoth(tester, s);
+      await _settle(tester);
+      expect(s.subscribedDisplayIds, unorderedEquals([matched.id, appView.display!.id]));
+      await s.endMatchWindow();
+      await _settle(tester);
+      expect(s.subscribedDisplayIds, [appView.display!.id]);
     });
   });
 

@@ -315,7 +315,12 @@ impl StreamDecoder {
             kind,
             hardware: false,
         };
-        if !uses_media_foundation(kind) {
+        let apple = cfg!(target_os = "macos")
+            && matches!(
+                kind,
+                kd_codec::CodecKind::H264 | kd_codec::CodecKind::H265 | kd_codec::CodecKind::Av1
+            );
+        if !uses_media_foundation(kind) && !apple {
             let decoder = if software_only {
                 kd_codec::create_decoder_with_info(software)?
             } else {
@@ -563,7 +568,11 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                     active.submit(frame).await
                 } else {
                     match create_decoder(codec, codecs.software_only(frame.display_id)).await {
-                        Ok(created) => decoder.insert(created).submit(frame).await,
+                        Ok(created) => {
+                            tracing::debug!(display_id = frame.display_id, ?codec,
+                                hardware = created.hardware, "video decoder started");
+                            decoder.insert(created).submit(frame).await
+                        }
                         Err(error) => Err(error),
                     }
                 }

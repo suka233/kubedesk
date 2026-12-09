@@ -399,7 +399,25 @@ impl Encoder {
 impl VideoEncoder for Encoder {
     fn encode(&mut self, frame: &RawFrame<'_>, force_keyframe: bool) -> Result<Vec<EncodedPacket>> {
         let (relative, force) = self.state.prepare(frame, force_keyframe)?;
-        let bytes = native::nv12(frame)?;
+        let width = frame.width as usize;
+        let height = frame.height as usize;
+        let converted;
+        let source = if frame.format == PixelFormat::Nv12 {
+            [frame.planes[0], frame.planes[1]]
+        } else {
+            converted = native::nv12(frame)?;
+            let (luma, chroma) = converted.split_at(width * height);
+            [
+                Plane {
+                    data: luma,
+                    stride: width,
+                },
+                Plane {
+                    data: chroma,
+                    stride: width,
+                },
+            ]
+        };
         let mut image = ptr::null_mut();
         // SAFETY: the output pointer is writable; dimensions and NV12 data were
         // validated. Pixel storage is allocated by CoreVideo and copied under a lock.
@@ -419,18 +437,8 @@ impl VideoEncoder for Encoder {
         // SAFETY: successful Create returns a +1 pixel buffer.
         let image = unsafe { owned(image, "create input pixels")? };
         let locked = PixelLock::new(&image, false)?;
-        let width = frame.width as usize;
-        for plane in 0..2 {
-            let rows = if plane == 0 {
-                frame.height as usize
-            } else {
-                frame.height as usize / 2
-            };
-            let offset = if plane == 0 {
-                0
-            } else {
-                width * frame.height as usize
-            };
+        for (plane, source) in source.into_iter().enumerate() {
+            let rows = if plane == 0 { height } else { height / 2 };
             let stride = CVPixelBufferGetBytesPerRowOfPlane(&image, plane);
             let base = CVPixelBufferGetBaseAddressOfPlane(&image, plane).cast::<u8>();
             if base.is_null() || stride < width {
@@ -438,10 +446,10 @@ impl VideoEncoder for Encoder {
             }
             for row in 0..rows {
                 // SAFETY: this locked, owned NV12 buffer has the validated rows
-                // and stride; the source is a packed NV12 frame of matching size.
+                // and stride; the source plane has the validated rows and stride.
                 unsafe {
                     ptr::copy_nonoverlapping(
-                        bytes.as_ptr().add(offset + row * width),
+                        source.data.as_ptr().add(row * source.stride),
                         base.add(row * stride),
                         width,
                     );
@@ -940,8 +948,7 @@ impl VideoDecoder for Decoder {
         }
         // SAFETY: the Create call returned a +1 block buffer.
         let buffer = unsafe { owned(buffer, "compressed buffer")? };
-        // SAFETY: slices/timing live through Create and are copied. Wait completes
-        // callbacks before collecting output; the pixel callback copies its frame.
+        // SAFETY: slices/timing live through Create and are copied.
         unsafe {
             status(
                 "copy compressed bytes",
@@ -975,14 +982,14 @@ impl VideoDecoder for Decoder {
         // SAFETY: Create returned a +1 sample buffer.
         let sample = unsafe { owned(sample, "decode sample")? };
         // SAFETY: session and sample are valid and callbacks use a stable Box.
-        let (decode_status, wait_status) = unsafe {
-            let decode_status = session.decode_frame(
+        // With both async and temporal flags clear, the callback completes before return.
+        let decode_status = unsafe {
+            session.decode_frame(
                 &sample,
                 VTDecodeFrameFlags(0),
                 ptr::null_mut(),
                 ptr::null_mut(),
-            );
-            (decode_status, session.wait_for_asynchronous_frames())
+            )
         };
         let mut frames = self
             .output
@@ -993,7 +1000,6 @@ impl VideoDecoder for Decoder {
         // access unit cannot leave an old error queued for the next keyframe.
         let output: Result<Vec<_>> = frames.drain(..).collect();
         status("decode", decode_status)?;
-        status("wait for decode", wait_status)?;
         let mut output = output?;
         if output.len() > 1 {
             return Err(Error::InvalidPacket(

@@ -220,18 +220,21 @@ final class ClockView: NSView {
     }
 }
 
-enum LatencyMode: String { case still, scroll, drag }
+enum LatencyMode: String { case still, cadence, scroll, drag }
 
 final class LatencyView: NSView {
     static let size = NSSize(width: 640, height: 360)
     private let mode: LatencyMode
     private let startFile: String
+    private let events: EventLog
     private let updates = DispatchSource.makeUserDataAddSource(queue: .main)
     private var link: CVDisplayLink?
     private var started: UInt64?
     private var stillPhase: UInt64?
     private var stamp: UInt64?
     private var redrawClock = true
+    private var draws: UInt64 = 0
+    private var lastDrawReport: UInt64?
     private var elapsed: CGFloat = 0
     private var dragOrigin: NSPoint?
     private let lines: [NSAttributedString] = (0..<24).map { line in
@@ -244,9 +247,10 @@ final class LatencyView: NSView {
         )
     }
 
-    init(mode: LatencyMode, startFile: String) {
+    init(mode: LatencyMode, startFile: String, events: EventLog) {
         self.mode = mode
         self.startFile = startFile
+        self.events = events
         super.init(frame: NSRect(origin: .zero, size: Self.size))
         updates.setEventHandler { [weak self] in self?.tick() }
         updates.activate()
@@ -320,8 +324,19 @@ final class LatencyView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         if stamp == nil || redrawClock {
-            stamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000
+            let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000
+            stamp = now
             redrawClock = false
+            if started != nil {
+                let previous = lastDrawReport ?? now
+                lastDrawReport = previous
+                draws += 1
+                if now - previous >= 1_000 {
+                    events.write("latency_draws", ["count": draws, "elapsed_ms": now - previous])
+                    draws = 0
+                    lastDrawReport = now
+                }
+            }
         }
         NSColor.white.setFill()
         bounds.fill()
@@ -364,6 +379,16 @@ final class LatencyView: NSView {
                 NSRect(x: 24 + 8 * (index * 8 + bit), y: 24, width: 8, height: 8).fill()
             }
         }
+    }
+}
+
+final class MenuMarker: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let width = bounds.width / 2
+        NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1).setFill()
+        NSRect(x: 0, y: 3, width: width, height: bounds.height - 6).fill()
+        NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1).setFill()
+        NSRect(x: width, y: 3, width: width, height: bounds.height - 6).fill()
     }
 }
 
@@ -422,7 +447,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             window.isRestorable = false
             window.isReleasedWhenClosed = false
             window.delegate = self
-            window.contentView = LatencyView(mode: mode, startFile: startFile)
+            window.contentView = LatencyView(mode: mode, startFile: startFile, events: events)
             mainWindow = window
         } else {
             let (window, targets) = makeMainWindow()
@@ -537,6 +562,9 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         let animation = ClockView()
         let choices = NSPopUpButton()
         choices.addItems(withTitles: ["First choice", "Second choice", "Third choice"])
+        let marker = NSMenuItem(title: "Capture marker", action: nil, keyEquivalent: "")
+        marker.view = MenuMarker(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+        choices.menu?.addItem(marker)
         choices.target = self
         choices.action = #selector(selectChoice(_:))
         let second = NSButton(title: "Second window", target: self, action: #selector(showSecond))
@@ -743,7 +771,7 @@ enum Application {
         } else if arguments.count == 3 {
             latency = nil
         } else {
-            FileHandle.standardError.write(Data("Usage: TestWindows --events FILE [--latency still|scroll|drag START_FILE]\n".utf8))
+            FileHandle.standardError.write(Data("Usage: TestWindows --events FILE [--latency still|cadence|scroll|drag START_FILE]\n".utf8))
             exit(2)
         }
         guard arguments[1] == "--events" else {

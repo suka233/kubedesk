@@ -86,6 +86,8 @@ pub struct ConnectConfig {
     pub switch_control: bool,
     /// The viewer draws a local pointer and can receive filtered remote positions.
     pub cursor_follow: bool,
+    /// Leave the main display unsubscribed until the viewer selects a video source.
+    pub defer_display_selection: bool,
 }
 impl Default for ConnectConfig {
     fn default() -> Self {
@@ -115,6 +117,7 @@ impl Default for ConnectConfig {
             windows_session: None,
             switch_control: false,
             cursor_follow: false,
+            defer_display_selection: false,
         }
     }
 }
@@ -823,6 +826,7 @@ impl Node {
                 }
                 if viewer.permissions().contains(&Permission::View)
                     && !viewer.permissions().contains(&Permission::Agent)
+                    && !config.defer_display_selection
                 {
                     let displays = viewer.wait_displays().await?;
                     if let Some(display) = displays

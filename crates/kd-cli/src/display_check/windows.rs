@@ -49,6 +49,10 @@ pub(super) enum Step {
         window: Target,
         control: String,
     },
+    MeasurePopup {
+        window: Target,
+        control: String,
+    },
     Key {
         window: Target,
         code: String,
@@ -223,6 +227,7 @@ async fn perform(
         | Step::Close { window }
         | Step::Click { window, .. }
         | Step::ClickTarget { window, .. }
+        | Step::MeasurePopup { window, .. }
         | Step::Key { window, .. }
         | Step::Text { window, .. }
         | Step::Drag { window, .. }
@@ -314,6 +319,33 @@ async fn perform(
                     let [x, y] = layout::click_point(layouts, &control, None).await?;
                     click(session, stream, x, y).await?;
                 }
+                Step::MeasurePopup { control, .. } => {
+                    let layouts =
+                        layouts.context("measure_popup needs --app-view-layout-events")?;
+                    let [x, y] = layout::click_point(layouts, &control, None).await?;
+                    let mut frames = session.decoded_video_frames();
+                    let started = std::time::Instant::now();
+                    click(session, stream, x, y).await?;
+                    loop {
+                        let frame = frames.recv().await?;
+                        if frame.display_id == stream
+                            && frame.decoded_at() >= started
+                            && has_popup_marker(
+                                frame.width.div_ceil(2) as usize,
+                                frame.i420_planes(),
+                                frame.strides(),
+                            )
+                        {
+                            let elapsed_ms =
+                                frame.decoded_at().duration_since(started).as_secs_f64() * 1000.0;
+                            println!(
+                                "App view popup decoded {}",
+                                json!({"window_id": id, "first_frame_ms": elapsed_ms})
+                            );
+                            break;
+                        }
+                    }
+                }
                 Step::Key { code, .. } => {
                     session
                         .send_input(InputEvent::Key {
@@ -380,6 +412,23 @@ async fn perform(
         print_windows(snapshot);
     }
     Ok(())
+}
+
+fn has_popup_marker(
+    width: usize,
+    [_y, u, v]: [&[u8]; 3],
+    [_y_stride, u_stride, v_stride]: [usize; 3],
+) -> bool {
+    // The fixture draws adjoining magenta and green rectangles inside its menu.
+    u.chunks_exact(u_stride)
+        .zip(v.chunks_exact(v_stride))
+        .step_by(2)
+        .any(|(u, v)| {
+            (0..width.saturating_sub(16)).step_by(2).any(|x| {
+                [x, x + 4].into_iter().all(|i| u[i] > 170 && v[i] > 170)
+                    && [x + 12, x + 16].into_iter().all(|i| u[i] < 95 && v[i] < 80)
+            })
+        })
 }
 
 fn find_window<'a>(snapshot: &'a AppViewWindows, target: &Target) -> Result<&'a AppViewWindow> {
@@ -487,4 +536,20 @@ async fn snapshots(
         print_saved_frame(&path, &frame);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_popup_marker;
+
+    #[test]
+    fn popup_marker_requires_both_colors_in_the_same_frame() {
+        let (mut u, mut v) = ([128; 48], [128; 48]);
+        u[8..24].fill(210);
+        v[8..24].fill(220);
+        assert!(!has_popup_marker(40, [&[], &u, &v], [0, 48, 48]));
+        u[24..40].fill(43);
+        v[24..40].fill(32);
+        assert!(has_popup_marker(40, [&[], &u, &v], [0, 48, 48]));
+    }
 }

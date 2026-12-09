@@ -324,6 +324,25 @@ impl HostSession {
                         }
                         Action::Start | Action::TakeOver => {
                             let previous = video.selection();
+                            if previous
+                                .iter()
+                                .filter(|&&id| {
+                                    self.displays.is_app_view(id)
+                                        && !self.displays.is_app_view_window(id)
+                                })
+                                .count()
+                                >= super::super::media::MAX_SUBSCRIBED_DISPLAYS
+                            {
+                                return self
+                                    .publish_match_window_result(
+                                        request_id,
+                                        Status::SessionLimit,
+                                        false,
+                                        grants,
+                                        &video,
+                                    )
+                                    .await;
+                            }
                             match self.match_window_source(&previous, can_replace) {
                                 Some(source) => {
                                     #[cfg(feature = "workspace")]
@@ -699,20 +718,19 @@ impl HostSession {
                     .filter(|(_, id)| !self.displays.is_app_view_window(**id))
                     .map(|(index, _)| index)
                     .collect();
-                if regular.len() == super::super::media::MAX_SUBSCRIBED_DISPLAYS {
-                    selected.remove(regular[0]);
+                if regular.len() == super::super::media::MAX_SUBSCRIBED_DISPLAYS
+                    && let Some(index) = regular
+                        .into_iter()
+                        .find(|&index| !self.displays.is_app_view(selected[index]))
+                {
+                    selected.remove(index);
                 }
                 selected.insert(0, id);
             }
             selected.retain(|&id| self.displays.get(id).is_some());
             video.concurrent.retain(|active| active.id != old_id);
-            self.subscribe_displays(
-                &selected,
-                video.concurrent,
-                video.outputs,
-                &video.congestion.sample(),
-            )
-            .await?;
+            self.subscribe_displays(&selected, video.concurrent, video.outputs, video.congestion)
+                .await?;
             if selected.contains(&id) && !video.concurrent.iter().any(|active| active.id == id) {
                 return Err(Error::VirtualDisplay(Status::CreationFailed));
             }
@@ -769,7 +787,7 @@ impl HostSession {
             return Ok(());
         }
         selected.retain(|&id| self.displays.get(id).is_some());
-        if selected.is_empty() && fallback {
+        if selected.is_empty() && fallback && self.app_views.is_empty() {
             let entries = self.displays.entries();
             if let Some((id, _)) = entries
                 .iter()
@@ -781,13 +799,8 @@ impl HostSession {
         }
         video.stop_single(&mut self.resources);
         if self.multi_display() {
-            self.subscribe_displays(
-                &selected,
-                video.concurrent,
-                video.outputs,
-                &video.congestion.sample(),
-            )
-            .await?;
+            self.subscribe_displays(&selected, video.concurrent, video.outputs, video.congestion)
+                .await?;
         } else if let Some(id) = selected.first().copied() {
             match self
                 .select_display(id, video.outputs, video.congestion)

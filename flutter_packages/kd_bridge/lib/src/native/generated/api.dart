@@ -87,6 +87,7 @@ Future<SessionInfo> connect({
   required String connectCode,
   required bool cursorFollow,
   String? preferredVideoCodec,
+  required bool deferDisplaySelection,
 }) => KdRust.instance.api.crateApiConnect(
   operationId: operationId,
   peerId: peerId,
@@ -98,6 +99,7 @@ Future<SessionInfo> connect({
   connectCode: connectCode,
   cursorFollow: cursorFollow,
   preferredVideoCodec: preferredVideoCodec,
+  deferDisplaySelection: deferDisplaySelection,
 );
 
 /// Checks for a locally saved fixed password on the active server.

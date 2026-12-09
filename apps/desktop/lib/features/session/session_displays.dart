@@ -39,6 +39,11 @@ class SessionDisplayViews extends ChangeNotifier {
     _seenMatch = _matchedId;
     _matchOnMain = _seenMatch != null && access.subscribedDisplayIds.firstOrNull == _seenMatch;
     access.matchWindow?.matchWindowChanges.listen((_) => _onMatchChanged());
+    final appView = session.appViewAccess;
+    if (appView != null) {
+      _onAppViewChanged(appView.appViewState);
+      appView.appViewChanges.listen(_onAppViewChanged);
+    }
   }
 
   static final Expando<SessionDisplayViews> _all = Expando('SessionDisplayViews');
@@ -62,6 +67,9 @@ class SessionDisplayViews extends ChangeNotifier {
   /// The screen that shows an application, as the one who asked for it knows it
   /// (the other computer's news of it can come later than its answer).
   final _appDisplays = <Object, int>{};
+  Set<int> _openApps = {};
+  Set<int> _seamlessStages = {};
+  bool _desktopAlongsideApps = false;
 
   /// The screen that matches the window is what the tab shows, whatever
   /// [_mainId] is: that is the display the tab goes back to when it ends.
@@ -90,7 +98,7 @@ class SessionDisplayViews extends ChangeNotifier {
   }
 
   /// The tab shows all displays in one picture.
-  bool get tiled => _tiled && multi && !matchOnly;
+  bool get tiled => _tiled && multi && !matchOnly && !_appOnly;
 
   /// Displays that have a window of their own.
   Set<int> get windowDisplays => Set.unmodifiable(_windows);
@@ -147,6 +155,31 @@ class SessionDisplayViews extends ChangeNotifier {
       (_appDisplays.containsValue(id) ||
           session.currentDisplays.any((d) => d.id == id && _isAppKind(d.kind)));
 
+  bool get _appsActive =>
+      _appDisplays.isNotEmpty || (session.appViewAccess?.appViewState.active ?? false);
+
+  bool get _appOnly => _appsActive && !_desktopAlongsideApps;
+
+  /// Whether the tab or a detached display is paused while the app windows have video.
+  bool desktopPaused(int? id) => _appOnly && (_matchedId == null || id != null && id != _matchedId);
+
+  /// The desktop display the tab is set to show.
+  int? get mainDisplayId => _mainShown();
+
+  void _onAppViewChanged(AppViewState state) {
+    final active = state.multiSupported
+        ? state.views.values.map((v) => v.display).nonNulls.toList()
+        : [state.display].nonNulls.toList();
+    final ids = active.map((display) => display.appViewId).toSet();
+    if (!_openApps.containsAll(ids) || ids.isEmpty) _desktopAlongsideApps = false;
+    _openApps = ids;
+    _seamlessStages = {
+      for (final display in active)
+        if (display.seamless) display.id,
+    };
+    _scheduleSync();
+  }
+
   /// Told by the tab of the session when it is built and when it is gone.
   void attachMain() {
     _mainViews++;
@@ -182,6 +215,16 @@ class SessionDisplayViews extends ChangeNotifier {
     }
     for (final id in _appDisplays.values) {
       if (!ids.contains(id) && (known.isEmpty || known.any((d) => d.id == id))) ids.add(id);
+    }
+    ids.removeWhere(_seamlessStages.contains);
+    if (_appOnly) {
+      final matched = _matchedId;
+      ids.removeWhere((id) => !_isAppScreen(id) && id != matched && !_isMatchScreen(id));
+      if (matched != null &&
+          access.subscribedDisplayIds.contains(matched) &&
+          !ids.contains(matched)) {
+        ids.insert(0, matched);
+      }
     }
     if (session.appViewAccess?.appViewState.multiSupported ?? false) {
       final merged = ids
@@ -235,8 +278,7 @@ class SessionDisplayViews extends ChangeNotifier {
   Future<void> _applyNow() async {
     if (session.currentState.isClosed) return;
     final ids = _wanted();
-    // Nobody looks: the session is about to end, which stops the video.
-    if (ids.isEmpty || listEquals(ids, access.subscribedDisplayIds)) return;
+    if ((ids.isEmpty && !_appsActive) || listEquals(ids, access.subscribedDisplayIds)) return;
     _applying = true;
     try {
       if (!multi) {
@@ -284,6 +326,7 @@ class SessionDisplayViews extends ChangeNotifier {
   Future<void> selectMain(int id) async {
     final shown = pickCurrentDisplay(session.currentDisplays, session.activeDisplayId)?.id;
     if (id != shown || _tiled) _manual.add(null);
+    if (_appsActive && id != _matchedId && !_isAppScreen(id)) _desktopAlongsideApps = true;
     await _show(id);
   }
 
@@ -308,9 +351,12 @@ class SessionDisplayViews extends ChangeNotifier {
   Future<void> setTiled(bool on) async {
     if (on == _tiled) return;
     if (on && (!multi || matchOnly)) return;
+    final desktop = _desktopAlongsideApps;
+    if (on && _appsActive) _desktopAlongsideApps = true;
     _tiled = on;
     if (_wanted().length > maxDisplays) {
       _tiled = false;
+      _desktopAlongsideApps = desktop;
       throw const DisplayLimitReached();
     }
     notifyListeners();
@@ -318,6 +364,7 @@ class SessionDisplayViews extends ChangeNotifier {
       await _apply();
     } on Object {
       _tiled = !on;
+      _desktopAlongsideApps = desktop;
       notifyListeners();
       rethrow;
     }
@@ -333,14 +380,20 @@ class SessionDisplayViews extends ChangeNotifier {
     if (!multi || matchOnly) return false;
     final added = _windows.add(displayId);
     if (added) {
+      final desktop = _desktopAlongsideApps;
+      if (_appsActive && displayId != _matchedId && !_isAppScreen(displayId)) {
+        _desktopAlongsideApps = true;
+      }
       if (_wanted().length > maxDisplays) {
         _windows.remove(displayId);
+        _desktopAlongsideApps = desktop;
         throw const DisplayLimitReached();
       }
       try {
         await _apply();
       } on Object {
         _windows.remove(displayId);
+        _desktopAlongsideApps = desktop;
         rethrow;
       }
     }

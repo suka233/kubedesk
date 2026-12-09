@@ -227,6 +227,7 @@ void main() {
     });
 
     testWidgets('mute switches the microphone off and says so', (tester) async {
+      _Clock();
       final env = await _pump(tester);
       env.voice.active();
       await _settle(tester);
@@ -248,6 +249,7 @@ void main() {
     });
 
     testWidgets('the other side muting is told in the badge', (tester) async {
+      _Clock();
       final env = await _pump(tester);
       env.voice.active(peerMuted: true);
       await _settle(tester);
@@ -721,6 +723,7 @@ void main() {
     }
 
     testWidgets('the words come in Chinese too', (tester) async {
+      _Clock();
       final env = await _pump(tester, locale: const Locale('zh'));
       env.voice.ring();
       await _settle(tester);

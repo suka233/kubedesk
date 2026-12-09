@@ -1138,12 +1138,14 @@ class NativeKubeDeskClient
             preferredVideoCodec: request.preferredVideoCodec == VideoCodec.auto
                 ? null
                 : request.preferredVideoCodec.name,
+            deferDisplaySelection: request.deferDisplaySelection,
           ),
         );
         final session = await _acceptSession(
           info,
           viewOnly: request.viewOnly,
           recentId: request.peerId,
+          deferDisplaySelection: request.deferDisplaySelection,
         );
         request.onStage?.call(SessionStateKind.connected);
         return session;
@@ -1186,8 +1188,13 @@ class NativeKubeDeskClient
     rust.SessionInfo info, {
     required bool viewOnly,
     required String recentId,
+    bool deferDisplaySelection = false,
   }) async {
-    final session = await _registerSession(info, viewOnly: viewOnly);
+    final session = await _registerSession(
+      info,
+      viewOnly: viewOnly,
+      deferDisplaySelection: deferDisplaySelection,
+    );
     await session.refreshWindowsSessions();
     await _rememberSession(info, recentId);
     return session;
@@ -1196,10 +1203,12 @@ class NativeKubeDeskClient
   Future<NativeRemoteSession> _registerSession(
     rust.SessionInfo info, {
     required bool viewOnly,
+    bool deferDisplaySelection = false,
   }) async {
     final session = NativeRemoteSession(
       info,
       viewOnly: viewOnly,
+      deferDisplaySelection: deferDisplaySelection,
       keyboardMode: _store.settings.keyboardMode,
     );
     _sessions[session.sessionId] = session;

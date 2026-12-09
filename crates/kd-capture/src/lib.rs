@@ -253,8 +253,10 @@ pub struct WindowTarget {
 pub struct AppWindowCapture {
     /// Native ID of the application's virtual display.
     pub display: u32,
-    /// Main window first, followed by the popup surfaces belonging to it.
+    /// Main window first, followed by the popup surfaces that determine its crop.
     pub windows: Vec<WindowTarget>,
+    /// Other top-level windows of the same process to omit from this stream.
+    pub excluded_windows: Vec<u64>,
     /// Crop origin in display-local logical points.
     pub origin: LogicalPoint,
     /// Crop extent in display-local logical points.
@@ -296,6 +298,7 @@ impl AppWindowCapture {
         Some(Self {
             display,
             windows: targets,
+            excluded_windows: Vec::new(),
             origin: LogicalPoint {
                 x: f64::from(left.min(stage_width - width)) / scale,
                 y: f64::from(top.min(stage_height - height)) / scale,

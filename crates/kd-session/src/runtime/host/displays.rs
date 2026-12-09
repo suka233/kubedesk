@@ -29,7 +29,7 @@ impl HostSession {
         requested: &[u64],
         captures: &mut Vec<Capture>,
         outputs: &mut HashMap<u64, VideoOutput>,
-        target: &CongestionSample,
+        congestion: &CongestionController,
     ) -> Result<()> {
         captures.retain(|active| {
             requested.contains(&active.id)
@@ -69,8 +69,10 @@ impl HostSession {
             };
             let dimensions = (display.width, display.height);
             let app_window = self.displays.is_app_view_window(id);
+            let text = app_window && !LatencyReferences::baseline_requested();
+            let congestion = congestion.for_display(id, text);
             let rate = display_rate(
-                target,
+                &congestion.sample,
                 u64::from(display.width) * u64::from(display.height),
                 total_area,
             );
@@ -125,6 +127,7 @@ impl HostSession {
                 codec,
                 frames,
                 encoder,
+                congestion,
                 dimensions,
                 last_pts: -1,
                 need_keyframe: true,
@@ -138,9 +141,9 @@ impl HostSession {
                 _source: source,
                 shared,
                 _app_view: app_view,
-                app_window_state: app_window.then(|| AppWindowCaptureState::starting(false)),
-                window_video: (app_window && !LatencyReferences::baseline_requested())
-                    .then(|| WindowVideo::new(self.app_window_visible(id))),
+                app_window_state: app_window
+                    .then_some(AppWindowCaptureState::Starting { retrying: false }),
+                window_video: text.then(|| WindowVideo::new(self.app_window_visible(id))),
                 latency_references: app_window
                     .then(LatencyReferences::from_environment)
                     .flatten(),
@@ -149,7 +152,7 @@ impl HostSession {
             });
         }
         captures.sort_by_key(|capture| requested.iter().position(|id| *id == capture.id));
-        apply_display_rates(captures, target);
+        apply_display_rates(captures);
         Ok(())
     }
 
@@ -162,7 +165,8 @@ impl HostSession {
                     Ok(stream) => {
                         capture.frames = stream.frames.subscribe();
                         capture._app_view = Some(stream);
-                        capture.app_window_state = Some(AppWindowCaptureState::starting(true));
+                        capture.app_window_state =
+                            Some(AppWindowCaptureState::Starting { retrying: true });
                         capture.request_keyframe();
                         return Ok(());
                     }
@@ -195,10 +199,10 @@ impl HostSession {
     }
 }
 
-pub(super) fn apply_display_rates(captures: &mut [Capture], target: &CongestionSample) {
+pub(super) fn apply_display_rates(captures: &mut [Capture]) {
     let total_area = captures.iter().map(Capture::area).sum();
     for capture in captures {
-        capture.set_rate(&display_rate(target, capture.area(), total_area));
+        capture.set_rate(&capture.rate(total_area));
     }
 }
 

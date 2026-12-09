@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/mock.dart';
 import 'package:kd_ui/kd_ui.dart';
 import 'package:kubedesk_desktop/features/chat/chat_feed.dart';
 import 'package:kubedesk_desktop/features/collaboration/participant_avatar.dart';
@@ -19,6 +20,21 @@ final _beforeJoin = find.byKey(const ValueKey('chat-before-join'));
 Finder _face(int id) => find.byKey(ValueKey('chat-face-$id'));
 Finder _author(int id) => find.byKey(ValueKey('chat-author-$id'));
 
+class _ChatSession extends CollabSession {
+  _ChatSession(this._now);
+
+  final DateTime Function() _now;
+
+  late final _chat = MockGroupChat(
+    () => mockCollaboration.state,
+    granted: grantedPermissions.contains(SessionPermission.chat),
+    now: _now,
+  );
+
+  @override
+  MockGroupChat get mockGroupChat => _chat;
+}
+
 /// A session with [names] already in it (the viewer is the first person), its
 /// chat open unless [chatOpen] is false, and the page drawn.
 Future<(CollabSession, List<int>)> _open(
@@ -29,7 +45,7 @@ Future<(CollabSession, List<int>)> _open(
   Brightness brightness = Brightness.light,
   Size size = const Size(1100, 720),
 }) async {
-  final s = CollabSession();
+  final s = _ChatSession(tester.binding.clock.now);
   final ids = [for (final name in names) s.mockCollaboration.simulateJoin(name)];
   SessionViewState.of(s).chatOpen = chatOpen;
   await pumpCollabPage(tester, session: s, locale: locale, brightness: brightness, size: size);
@@ -313,7 +329,7 @@ void main() {
       await _said(tester);
       expect(find.byKey(const ValueKey('chat-rate-note')), findsOneWidget);
       // The second has passed: the box is open again and the same words go.
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1100)));
+      await tester.pump(const Duration(milliseconds: 1100));
       await tester.tap(_send);
       await _said(tester);
       expect(find.byKey(const ValueKey('chat-rate-note')), findsNothing);

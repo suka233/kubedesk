@@ -190,7 +190,9 @@ class RunnerTests(unittest.TestCase):
         steps = [json.loads(value) for flag, value in zip(seamless, seamless[1:])
                  if flag == "--app-view-window-step"]
         self.assertEqual([step["control"] for step in steps if step["action"] == "click_target"],
-                         ["editor", "second", "popup"])
+                         ["editor", "second"])
+        self.assertEqual([step["control"] for step in steps if step["action"] == "measure_popup"],
+                         ["popup"])
         self.assertFalse(any(step["action"] == "click" for step in steps))
 
     def test_latency_selects_only_the_primary_fixture(self):
@@ -253,14 +255,14 @@ class RunnerTests(unittest.TestCase):
         controller.write_text(
             "App view windows " + json.dumps({"windows": [main, custom, popup]}) + "\n"
             + "\n".join(drag) + "\n"
+            + 'App view popup decoded {"window_id":42,"first_frame_ms":12}\n'
+            + 'App view popup decoded {"window_id":41,"first_frame_ms":81.25}\n'
         )
         host = self.output / "host"
         host.mkdir()
         host_log = host / "host.log"
         host_log.write_text(
             "app view popup discovered after input window_id=41 popup_id=43 elapsed_ms=42.5\n"
-            "app view popup frame window_id=42 first_frame_ms=12\n"
-            "app view popup frame window_id=41 first_frame_ms=31.25\n"
         )
         records = [
             {"event": "mouse", "type": 1, "window_x": 3660, "window_y": 400},
@@ -279,16 +281,18 @@ class RunnerTests(unittest.TestCase):
         checks, errors = {}, []
         check_seamless(self.output, events, checks, errors)
         self.assertEqual(errors, [])
-        self.assertEqual(checks["popup"], {"discovery_ms": 42.5, "first_frame_ms": 31.25})
+        self.assertEqual(checks["popup"], {"discovery_ms": 42.5, "first_frame_ms": 81.25})
         self.assertTrue(checks["drag"]["restored"])
         self.assertEqual(len(checks["frames"]), 2)
         self.assertNotIn("black_corners", checks["frames"][custom_frame.name])
 
         fixture_png(custom_frame, defects=True)
         events.write_text("".join(json.dumps(dict(record, window="custom")) + "\n" for record in records[:-1]))
+        controller.write_text(controller.read_text().replace("81.25", "100"))
         check_seamless(self.output, events, {}, errors)
         self.assertTrue(any("black top band" in error for error in errors))
         self.assertTrue(any("pre-drag origin" in error for error in errors))
+        self.assertTrue(any("expected under 100 ms" in error for error in errors))
 
     def test_stop_authority_requires_both_executable_and_stdout(self):
         app = self.output / "Test.app"

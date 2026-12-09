@@ -390,6 +390,8 @@ pub struct ConnectOptions {
     pub switch_control: bool,
     /// Use a local pointer with separate updates for movement on the remote device.
     pub cursor_follow: bool,
+    /// Leave the main display unsubscribed until the viewer selects a video source.
+    pub defer_display_selection: bool,
 }
 impl Default for ConnectOptions {
     fn default() -> Self {
@@ -416,6 +418,7 @@ impl Default for ConnectOptions {
             windows_session: config.windows_session,
             switch_control: config.switch_control,
             cursor_follow: config.cursor_follow,
+            defer_display_selection: config.defer_display_selection,
         }
     }
 }
@@ -443,6 +446,7 @@ impl From<ConnectOptions> for kd_core::ConnectConfig {
             windows_session: options.windows_session,
             switch_control: options.switch_control,
             cursor_follow: options.cursor_follow,
+            defer_display_selection: options.defer_display_selection,
         }
     }
 }

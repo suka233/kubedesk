@@ -81,6 +81,8 @@ fn two_displays() -> HostResources {
 struct EncodingLog {
     created: RefCell<Vec<(CodecKind, u32, u32)>>,
     corrupt_primary: bool,
+    slow_primary: bool,
+    rates: Arc<Mutex<Vec<(u32, u32)>>>,
 }
 
 struct Encoders(Rc<EncodingLog>);
@@ -101,9 +103,49 @@ impl EncoderFactory for Encoders {
             .push((kind, config.width, config.bitrate_kbps));
         if self.0.corrupt_primary && config.width == 320 && kind == CodecKind::Vp9 {
             Ok(Box::new(Corrupt))
+        } else if self.0.slow_primary {
+            let width = config.width;
+            self.0.rates.lock().unwrap().push((width, config.framerate));
+            Ok(Box::new(RateProbe {
+                width,
+                rates: self.0.rates.clone(),
+                encoder: kd_codec::create_encoder(kind, config)?,
+            }))
         } else {
             kd_codec::create_encoder(kind, config)
         }
+    }
+}
+
+struct RateProbe {
+    width: u32,
+    rates: Arc<Mutex<Vec<(u32, u32)>>>,
+    encoder: Box<dyn VideoEncoder>,
+}
+
+impl VideoEncoder for RateProbe {
+    fn encode(
+        &mut self,
+        frame: &RawFrame<'_>,
+        force: bool,
+    ) -> kd_codec::Result<Vec<EncodedPacket>> {
+        if self.width == 320 {
+            std::thread::sleep(Duration::from_millis(45));
+        }
+        self.encoder.encode(frame, force)
+    }
+
+    fn set_bitrate(&mut self, kbps: u32) -> kd_codec::Result<()> {
+        self.encoder.set_bitrate(kbps)
+    }
+
+    fn set_framerate(&mut self, fps: u32) -> kd_codec::Result<()> {
+        self.rates.lock().unwrap().push((self.width, fps));
+        self.encoder.set_framerate(fps)
+    }
+
+    fn request_keyframe(&mut self) {
+        self.encoder.request_keyframe();
     }
 }
 
@@ -123,6 +165,56 @@ impl VideoEncoder for Corrupt {
         Ok(())
     }
     fn request_keyframe(&mut self) {}
+}
+
+#[tokio::test]
+async fn a_slow_encoder_lowers_only_its_own_stream_rate() {
+    let mut resources = two_displays();
+    let log = Rc::new(EncodingLog {
+        slow_primary: true,
+        ..Default::default()
+    });
+    resources.encoders = Box::new(Encoders(log.clone()));
+    let (host, _, viewer, handle) = connect(resources, false, false).await;
+    let exercise = async {
+        let displays = handle.wait_displays().await.unwrap();
+        handle
+            .request_quality(wire::QualityRequest {
+                preset: wire::QualityPreset::High.into(),
+                automatic: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        handle
+            .subscribe_displays(displays.displays.iter().map(|display| display.id).collect())
+            .await
+            .unwrap();
+        let secondary = displays.displays[1].id;
+        handle.frames_for_display(secondary).recv().await.unwrap();
+        support::wait_for(|| {
+            log.rates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|&(width, fps)| width == 320 && fps < 60)
+        })
+        .await;
+        let rates = log.rates.lock().unwrap().clone();
+        assert!(rates.contains(&(160, 60)), "{rates:?}");
+        assert!(
+            rates.iter().all(|&(width, fps)| width != 160 || fps == 60),
+            "{rates:?}"
+        );
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    tokio::time::timeout(TIMEOUT, async {
+        let (host, viewer, ()) = tokio::join!(host.run(), viewer.run(), exercise);
+        host.unwrap();
+        viewer.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

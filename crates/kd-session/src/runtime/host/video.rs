@@ -52,7 +52,8 @@ impl CaptureEncoder {
     }
 
     pub(super) fn set_rate(&mut self, bitrate_kbps: u32, fps: u32) {
-        self.next_rate = Some((bitrate_kbps, fps));
+        let rate = (bitrate_kbps, fps);
+        self.next_rate = (rate != self.rate).then_some(rate);
     }
 
     pub(super) fn encode(
@@ -99,12 +100,18 @@ impl CaptureEncoder {
         if self.pending.is_none()
             && let Some((bitrate, fps)) = self.next_rate.take()
         {
-            self.rate = (bitrate, fps);
+            let (previous_bitrate, previous_fps) =
+                std::mem::replace(&mut self.rate, (bitrate, fps));
             let reply = self
                 .codec
                 .submit("update video encoder rate", move |encoder| {
-                    encoder.set_bitrate(bitrate)?;
-                    encoder.set_framerate(fps)
+                    if bitrate != previous_bitrate {
+                        encoder.set_bitrate(bitrate)?;
+                    }
+                    if fps != previous_fps {
+                        encoder.set_framerate(fps)?;
+                    }
+                    Ok(())
                 });
             self.pending = Some(EncoderWork::Rate(reply));
         }

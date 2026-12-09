@@ -96,7 +96,7 @@ impl HostSession {
                 &requested,
                 &mut replacements,
                 video.outputs,
-                &video.congestion.sample(),
+                video.congestion,
             )
             .await?;
             for mut replacement in replacements {

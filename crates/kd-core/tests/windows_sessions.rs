@@ -20,6 +20,7 @@ use kd_core::{
     WindowsSessionKind, WindowsSessionPhase, WindowsSessionProvider, WindowsSessionSelection,
     WindowsSessionSelector, WindowsSessions, pattern_resources,
 };
+use kd_proto::v1::{QualityPreset, QualityRequest};
 use kd_session::runtime::{EncoderFactory, FeatureAvailability, FeatureLease, WindowsDesktop};
 use kd_testkit::pattern::PatternCapturer;
 use tokio::{
@@ -390,6 +391,14 @@ async fn connections_choose_independently_switch_and_follow_their_selected_login
             check_user(&second, &directory, &windows, &[2, 7]).await;
 
             fail_rate.store(true, Ordering::Relaxed);
+            second
+                .request_quality(QualityRequest {
+                    preset: QualityPreset::Low.into(),
+                    max_bitrate_bps: 600_000,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
             let interrupted = phase(&mut second_state, WindowsSessionPhase::Unavailable).await;
             assert_eq!(interrupted.current(), Some(&rdp));
 

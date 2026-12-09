@@ -166,6 +166,7 @@ impl TargetChangeLog {
 
 /// Congestion control sampled every 500 ms, with a separate text profile for window video.
 pub struct CongestionController {
+    display_id: u64,
     sample: CongestionSample,
     max_bitrate: u64,
     max_fps: u32,
@@ -185,6 +186,7 @@ pub struct CongestionController {
 impl Default for CongestionController {
     fn default() -> Self {
         Self {
+            display_id: 0,
             sample: CongestionSample {
                 bitrate_bps: 4_000_000,
                 fps: 30,
@@ -210,6 +212,22 @@ impl Default for CongestionController {
 }
 
 impl CongestionController {
+    fn for_display(&self, display_id: u64, text: bool) -> Self {
+        let mut controller = Self {
+            display_id,
+            ..Self::default()
+        };
+        controller.use_text_profile(text);
+        controller.copy_quality(self);
+        controller
+    }
+
+    fn copy_quality(&mut self, source: &Self) {
+        if let Some(limits) = source.requested_limits {
+            self.set_quality(limits, source.automatic);
+        }
+    }
+
     /// Applies a bounded viewer quality target, retaining safety queue drops in manual mode.
     pub fn quality(&mut self, request: &wire::QualityRequest) -> Result<()> {
         let preset = wire::QualityPreset::try_from(request.preset)
@@ -222,22 +240,26 @@ impl CongestionController {
             wire::QualityPreset::High => (60, 8_000_000),
             _ => (30, 4_000_000),
         };
-        self.max_fps = if request.target_fps == 0 {
+        let fps = if request.target_fps == 0 {
             fps
         } else {
             request.target_fps
         };
-        self.max_bitrate = if request.max_bitrate_bps == 0 {
+        let bitrate = if request.max_bitrate_bps == 0 {
             bitrate
         } else {
             request.max_bitrate_bps.max(1000)
         };
-        self.sample.fps = self.max_fps;
-        self.sample.bitrate_bps = self.max_bitrate;
-        self.requested_limits = Some((self.max_fps, self.max_bitrate));
-        self.automatic = request.automatic;
-        self.reset_streaks();
+        self.set_quality((fps, bitrate), request.automatic);
         Ok(())
+    }
+
+    fn set_quality(&mut self, (fps, bitrate): (u32, u64), automatic: bool) {
+        (self.max_fps, self.max_bitrate) = (fps, bitrate);
+        (self.sample.fps, self.sample.bitrate_bps) = (fps, bitrate);
+        self.requested_limits = Some((fps, bitrate));
+        self.automatic = automatic;
+        self.reset_streaks();
     }
     /// Confirms queue or RTT pressure across two samples and applies bandwidth estimates immediately.
     /// Preserves the bits per frame in text mode and uses bitrate first otherwise.
@@ -340,6 +362,7 @@ impl CongestionController {
             });
         if let Some((change, merged_changes)) = self.target_log.update(Instant::now(), change) {
             tracing::info!(
+                display_id = self.display_id,
                 reason = change.reason,
                 fps = change.sample.fps,
                 bitrate_bps = change.sample.bitrate_bps,
@@ -350,6 +373,7 @@ impl CongestionController {
             );
         }
         tracing::debug!(
+            display_id = self.display_id,
             queue,
             rtt = ?self.sample.rtt,
             ?threshold,
@@ -550,21 +574,8 @@ struct VideoOutput {
 
 #[derive(Clone, Copy)]
 enum AppWindowCaptureState {
-    Starting {
-        deadline: tokio::time::Instant,
-        retrying: bool,
-    },
+    Starting { retrying: bool },
     RetryAt(tokio::time::Instant),
-}
-
-impl AppWindowCaptureState {
-    fn starting(retrying: bool) -> Self {
-        const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(15);
-        Self::Starting {
-            deadline: tokio::time::Instant::now() + FIRST_FRAME_TIMEOUT,
-            retrying,
-        }
-    }
 }
 
 struct Capture {
@@ -572,6 +583,7 @@ struct Capture {
     codec: wire::Codec,
     frames: kd_capture::FrameReceiver,
     encoder: CaptureEncoder,
+    congestion: CongestionController,
     dimensions: (u32, u32),
     last_pts: i64,
     need_keyframe: bool,
@@ -594,6 +606,15 @@ struct Capture {
 impl Capture {
     fn area(&self) -> u64 {
         u64::from(self.dimensions.0) * u64::from(self.dimensions.1)
+    }
+
+    fn rate(&self, total_area: u64) -> CongestionSample {
+        displays::display_rate(&self.congestion.sample, self.area(), total_area)
+    }
+
+    fn record_drop(&mut self, session: &mut CongestionController) {
+        self.congestion.dropped();
+        session.dropped();
     }
 
     fn set_rate(&mut self, sample: &CongestionSample) {
@@ -660,19 +681,9 @@ impl Capture {
             };
             frame.map(|frame| (frame, false))
         };
-        let frame = if let Some(state) = self.app_window_state {
-            match state {
-                AppWindowCaptureState::Starting { deadline, .. } => {
-                    tokio::time::timeout_at(deadline, receive)
-                        .await
-                        .ok()
-                        .flatten()
-                }
-                AppWindowCaptureState::RetryAt(deadline) => {
-                    tokio::time::sleep_until(deadline).await;
-                    None
-                }
-            }
+        let frame = if let Some(AppWindowCaptureState::RetryAt(deadline)) = self.app_window_state {
+            tokio::time::sleep_until(deadline).await;
+            None
         } else {
             receive.await
         };
@@ -1037,6 +1048,7 @@ impl HostSession {
             .ok_or(Error::Protocol("unknown display"))?
             .clone();
         let dimensions = (display.width, display.height);
+        let congestion = congestion.for_display(id, false);
         let (codec, encoder) = self
             .create_display_encoder(id, dimensions, &congestion.sample())
             .await?;
@@ -1064,6 +1076,7 @@ impl HostSession {
             codec,
             frames,
             encoder,
+            congestion,
             dimensions: (display.width, display.height),
             last_pts: -1,
             need_keyframe: true,
@@ -1270,7 +1283,6 @@ impl HostSession {
         preferred: wire::Codec,
         capture: &mut Option<Capture>,
         concurrent: &mut [Capture],
-        target: &CongestionSample,
     ) {
         let ready = self.session.ready().expect("authenticated constructor");
         let codec = match preferred {
@@ -1298,7 +1310,7 @@ impl HostSession {
         // Prepare all replacement encoders before changing any active stream.
         let mut encoders = Vec::with_capacity(changing.len());
         for active in &changing {
-            let rate = displays::display_rate(target, active.area(), area);
+            let rate = active.rate(area);
             match self
                 .create_encoder_for(
                     codec,
@@ -1370,6 +1382,7 @@ impl HostSession {
         outputs: &mut HashMap<u64, VideoOutput>,
         congestion: &CongestionController,
     ) -> Result<Capture> {
+        let congestion = congestion.for_display(id, false);
         let (codec, encoder) = self
             .create_display_encoder(id, dimensions, &congestion.sample())
             .await?;
@@ -1379,6 +1392,7 @@ impl HostSession {
             codec,
             frames,
             encoder,
+            congestion,
             dimensions,
             last_pts: -1,
             need_keyframe: true,
@@ -1589,17 +1603,6 @@ impl HostSession {
             if *ended.borrow() != SessionEnd::Open {
                 return Ok(());
             }
-            if congestion.use_text_profile(
-                concurrent
-                    .iter()
-                    .any(|active| active.window_video.is_some()),
-            ) {
-                let sample = congestion.sample();
-                if let Some(active) = &mut capture {
-                    active.set_rate(&sample);
-                }
-                displays::apply_display_rates(&mut concurrent, &sample);
-            }
             let report_lock = !agent_session
                 && (grants.contains(&Permission::View) || grants.contains(&Permission::Input));
             if report_lock && Instant::now() >= next_lock_poll {
@@ -1802,6 +1805,7 @@ impl HostSession {
                         congestion.reset_path();
                         outputs.clear();
                         for active in capture.iter_mut().chain(&mut concurrent) {
+                            active.congestion.reset_path();
                             self.video_output(active.id, &mut outputs).await?;
                             active.request_keyframe();
                         }
@@ -1811,7 +1815,14 @@ impl HostSession {
                     self.finish_match_window(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
                 }
                 (request_id, cancelled, effect) = Self::next_app_view(&mut self.app_view_operation), if app_view_pending => {
+                    let opening = match &effect {
+                        app_view::AppViewEffect::Started(Ok(view), _) => Some(view.id),
+                        _ => None,
+                    };
                     self.finish_app_view(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
+                    if opening.is_some_and(|id| self.app_views.get(&id).is_some_and(|view| view.display.is_some())) {
+                        selection_after_match = None;
+                    }
                 }
                 _ = Self::next_app_window_update(window_updates) => {
                     self.refresh_app_windows(&grants, &mut match_video!()).await?;
@@ -1883,7 +1894,7 @@ impl HostSession {
                                     self.leave_workspace(&mut capture, None).await?;
                                 }
                                 if capture.take().is_some() { self.resources.capturer.stop()?; }
-                                self.subscribe_displays(&[select.display_id], &mut concurrent, &mut outputs, &congestion.sample()).await?;
+                                self.subscribe_displays(&[select.display_id], &mut concurrent, &mut outputs, &congestion).await?;
                                 continue;
                             }
                             // The display may have disappeared since the viewer saw the inventory.
@@ -1934,7 +1945,7 @@ impl HostSession {
                             }
                             if capture.take().is_some() { self.resources.capturer.stop()?; }
                             retry_display = None;
-                            self.subscribe_displays(&request.display_ids, &mut concurrent, &mut outputs, &congestion.sample()).await?;
+                            self.subscribe_displays(&request.display_ids, &mut concurrent, &mut outputs, &congestion).await?;
                         }
                         Some(Payload::AddVirtualDisplay(request)) if self.virtual_display_negotiated() => {
                             if request.request_id == 0 { return Err(Error::Protocol("invalid virtual display request ID")); }
@@ -1971,6 +1982,7 @@ impl HostSession {
                             app_view_requests.push_back(request);
                         }
                         Some(Payload::AppViewWindowVisibility(update)) => {
+                            let area = concurrent.iter().map(Capture::area).sum();
                             if app_view_window_visibility && grants.contains(&Permission::View) && self.update_app_window_visibility(&update)
                                 && let Some(active) = concurrent.iter_mut().find(|active| active.id == update.stream_id)
                                 && let Some(window) = &mut active.window_video
@@ -1978,7 +1990,8 @@ impl HostSession {
                                 if window.set_visible(update.visible) {
                                     active.request_keyframe();
                                 }
-                                displays::apply_display_rates(&mut concurrent, &congestion.sample());
+                                let rate = active.rate(area);
+                                active.set_rate(&rate);
                             }
                         }
                         Some(Payload::AppViewFiles(selection)) if app_view_input_details => {
@@ -1997,11 +2010,11 @@ impl HostSession {
                         Some(Payload::QualityRequest(request)) => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
                             congestion.quality(&request)?;
-                            let sample = congestion.sample();
-                            if let Some(active) = &mut capture {
-                                active.set_rate(&sample);
+                            let area = concurrent.iter().map(Capture::area).sum();
+                            for active in capture.iter_mut().chain(&mut concurrent) {
+                                active.congestion.copy_quality(&congestion);
+                                active.set_rate(&active.rate(area));
                             }
-                            displays::apply_display_rates(&mut concurrent, &sample);
                         }
                         Some(Payload::VideoFeedback(feedback)) => {
                             if grants.contains(&Permission::View) && !agent_session {
@@ -2015,7 +2028,7 @@ impl HostSession {
                                         } else {
                                             automatic_codec = automatic_followup.take() == Some(preferred);
                                         }
-                                        self.prefer_video_codec(preferred, &mut capture, &mut concurrent, &congestion.sample()).await;
+                                        self.prefer_video_codec(preferred, &mut capture, &mut concurrent).await;
                                     }
                                     continue;
                                 }
@@ -2023,7 +2036,7 @@ impl HostSession {
                                 if let Some(active) = capture.iter_mut().chain(&mut concurrent).find(|capture| {
                                     capture.id == feedback.display_id || !multi_display && !supports_video_codec_switch
                                 }) {
-                                    let target = displays::display_rate(&congestion.sample(), active.area(), area);
+                                    let target = active.rate(area);
                                     if let Some(rejected) = feedback.rejected_codec.and_then(|codec| wire::Codec::try_from(codec).ok()) {
                                         self.fallback_video_codec(rejected, active, &target).await;
                                     } else if active.id == feedback.display_id {
@@ -2345,12 +2358,12 @@ impl HostSession {
                             if retain_capture || active.shared.is_some() { active.last_frame = Some(frame.clone()); }
                             let output = &outputs[&display_id];
                             let pts = frame.timestamp.saturating_duration_since(started).as_micros().min(i64::MAX as u128) as i64;
-                            let target = displays::display_rate(&congestion.sample(), active.area(), total_area);
+                            let target = active.rate(total_area);
                             if active.window_video.is_none()
                                 && active.last_pts >= 0 && pts - active.last_pts < i64::from(1_000_000 / target.fps)
                                 && !active.need_keyframe { continue; }
                             if output.sender.queue_depth() >= 3 || (active.need_keyframe && output.sender.queue_depth() > 1) {
-                                congestion.dropped(); active.need_keyframe = true; continue;
+                                active.record_drop(&mut congestion); active.need_keyframe = true; continue;
                             }
                             let pts = pts.max(active.last_pts + 1).max(output.last_pts + 1);
                             active.need_keyframe |= refresh;
@@ -2429,7 +2442,7 @@ impl HostSession {
                     #[cfg(feature = "recording")]
                     let record = index.is_none_or(|index| index == 0);
                     for packet in encoded.packets {
-                        if active.need_keyframe && !packet.keyframe { congestion.dropped(); continue; }
+                        if active.need_keyframe && !packet.keyframe { active.record_drop(&mut congestion); continue; }
                         let keyframe = packet.keyframe;
                         let pts = packet.pts;
                         let video = wire::VideoFrame { display_id: active.id,
@@ -2443,7 +2456,7 @@ impl HostSession {
                                 output.last_pts = pts;
                                 if keyframe { active.need_keyframe = false; }
                             }
-                            Err(Error::QueueFull) => { congestion.dropped(); active.need_keyframe = true; }
+                            Err(Error::QueueFull) => { active.record_drop(&mut congestion); active.need_keyframe = true; }
                             Err(Error::Closed) if migration.as_ref().is_some_and(|status| status.borrow().generation != video_generation) => {},
                             Err(error) => return Err(error),
                         }
@@ -2468,28 +2481,30 @@ impl HostSession {
                     #[cfg(feature = "recording")]
                     self.recording.checkpoint()?;
                     self.report_input(&mut input_monitor, &mut reported_input, desktop_ready && grants.contains(&Permission::Input) && !agent_session, report_lock).await?;
-                    let queue = capture.iter().chain(&concurrent)
-                        .map(|active| outputs[&active.id].sender.queue_depth()).max().unwrap_or(0);
-                    let encode_time = capture.iter().chain(&concurrent)
-                        .map(|active| active.encoder.sustained_time(now)).max().unwrap_or_default();
-                    let frame_interval = Duration::from_secs(1) / congestion.sample.fps;
-                    let sample = congestion.observe_sample(
-                        queue, take_rtt(rtt, video_generation), self.session.metrics().estimated_bandwidth,
-                        self.session.quic_path_stats(), encode_time,
-                    );
-                    if automatic_codec && capture_frames && encode_time > frame_interval {
-                        let area = concurrent.iter().map(Capture::area).sum();
-                        for active in capture.iter_mut().chain(&mut concurrent).filter(|active| {
-                            !active.tried_overload_switch && active.encoder.sustained_time(now) > frame_interval
-                        }) {
-                            let target = displays::display_rate(&sample, active.area(), area);
+                    let path_rtt = take_rtt(rtt, video_generation);
+                    if let Some(rtt) = path_rtt { congestion.sample.rtt = rtt; }
+                    let bandwidth = self.session.metrics().estimated_bandwidth;
+                    let quic = self.session.quic_path_stats();
+                    let area = concurrent.iter().map(Capture::area).sum();
+                    let mut sample = congestion.sample();
+                    let mut first = true;
+                    for active in capture.iter_mut().chain(&mut concurrent) {
+                        let queue = outputs[&active.id].sender.queue_depth();
+                        let encode_time = active.encoder.sustained_time(now);
+                        let frame_interval = Duration::from_secs(1) / active.congestion.sample.fps;
+                        active.congestion.observe_sample(queue, path_rtt, bandwidth, quic, encode_time);
+                        let target = active.rate(area);
+                        if automatic_codec && capture_frames && !active.tried_overload_switch && encode_time > frame_interval {
                             self.switch_overloaded_encoder(active, &target).await;
                         }
+                        active.set_rate(&target);
+                        if std::mem::take(&mut first) {
+                            sample.fps = target.fps;
+                            sample.bitrate_bps = 0;
+                        }
+                        sample.bitrate_bps += target.bitrate_bps;
+                        sample.queue_depth = sample.queue_depth.max(queue);
                     }
-                    if let Some(active) = &mut capture {
-                        active.set_rate(&sample);
-                    }
-                    displays::apply_display_rates(&mut concurrent, &sample);
                     if last_diagnostics.elapsed() >= DIAGNOSTICS_INTERVAL {
                         let pending_encode = capture.iter().chain(&concurrent)
                             .map(|active| active.encoder.pending_encode_time(now)).max().unwrap_or_default();
@@ -2672,7 +2687,7 @@ impl HostSession {
                         let requested: Vec<_> = concurrent.iter().filter(|capture| self.displays.get(capture.id).is_some())
                             .map(|capture| capture.id).collect();
                         if changed || requested.len() != concurrent.len() || concurrent.iter().any(|active| active.ended) {
-                            self.subscribe_displays(&requested, &mut concurrent, &mut outputs, &congestion.sample()).await?;
+                            self.subscribe_displays(&requested, &mut concurrent, &mut outputs, &congestion).await?;
                         }
                         if retry_display.is_none() { continue; }
                     }

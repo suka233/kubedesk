@@ -606,6 +606,9 @@ impl ViewerSession {
             }
             let current = self.selected.borrow().clone().unwrap_or_default();
             let mut selected = ids.clone();
+            if display.is_some() && previous.is_none() {
+                selected.retain(|&id| is_app_view_subscription(list.as_ref(), id));
+            }
             if !multi
                 && result.request_id == 0
                 && display.is_none()
@@ -744,7 +747,10 @@ impl ViewerSession {
         });
     }
 
-    pub(super) fn update_app_windows(&self, mut snapshot: wire::AppViewWindows) -> Result<()> {
+    pub(super) fn update_app_windows(
+        &self,
+        mut snapshot: wire::AppViewWindows,
+    ) -> Result<Option<Vec<u64>>> {
         if !self
             .app_view_display(snapshot.app_view_id)
             .is_some_and(|display| display.seamless && display.id == snapshot.display_id)
@@ -801,8 +807,9 @@ impl ViewerSession {
                 return Err(Error::Protocol("invalid app view window metadata"));
             }
         }
+        let mut replacement = None;
         if let Some(subscription) = snapshot.subscription.take() {
-            let ids = subscription.display_ids;
+            let mut ids = subscription.display_ids;
             if !super::super::media::valid_display_subscription(&ids, |id| {
                 is_window_display(Some(list), id)
             }) || !ids
@@ -810,6 +817,18 @@ impl ViewerSession {
                 .all(|id| list.displays.iter().any(|display| display.id == *id))
             {
                 return Err(Error::Protocol("invalid app view window subscription"));
+            }
+            let len = ids.len();
+            let selected = self.selected.borrow();
+            ids.retain(|&id| {
+                is_app_view_subscription(Some(list), id)
+                    || selected
+                        .as_ref()
+                        .is_some_and(|current| current.contains(&id))
+            });
+            drop(selected);
+            if ids.len() != len {
+                replacement = Some(ids.clone());
             }
             if self.selected.borrow().as_ref().and_then(|ids| ids.first()) != ids.first() {
                 self.frames.send_replace(None);
@@ -832,6 +851,20 @@ impl ViewerSession {
             *current = primary;
             true
         });
-        Ok(())
+        Ok(replacement)
     }
+}
+
+fn is_app_view_subscription(list: Option<&wire::DisplayList>, id: u64) -> bool {
+    list.is_some_and(|list| {
+        list.displays.iter().any(|display| {
+            display.id == id
+                && matches!(
+                    display.kind(),
+                    wire::DisplayKind::AppView
+                        | wire::DisplayKind::AppViewWindow
+                        | wire::DisplayKind::WindowMatch
+                )
+        })
+    })
 }

@@ -28,7 +28,7 @@ LOOPBACK = "127.0.0.1:0"
 APP_MODE = "800x600/800x600"
 SEAMLESS_MODE = "1280x800/1280x800"
 LATENCY_SIZE = "1600x1000/1600x1000"
-LATENCY_MODES = ("still", "scroll", "drag")
+LATENCY_MODES = ("still", "cadence", "scroll", "drag")
 MAIN_WINDOW = "TestWindows"
 CUSTOM_WINDOW = "Custom title bar"
 HOST_LISTEN = re.compile(r"^Hosting ID=\S+ fingerprint=\S+ listen=(\S+)$", re.MULTILINE)
@@ -348,7 +348,7 @@ def seamless_steps():
         {"action": "wait", "window": CUSTOM_WINDOW},
         {"action": "snapshot"},
         {"action": "drag", "window": CUSTOM_WINDOW, "x": 210, "y": 20, "to_x": 280, "to_y": 82},
-        click("popup"),
+        {"action": "measure_popup", "window": MAIN_WINDOW, "control": "popup"},
     ]
 
 
@@ -401,7 +401,10 @@ def run_controller(host, status, fixture, output, guard, scenario, events, secon
     command, limit = controller_command(host, status, fixture, output, scenario, events, second)
     fixtures = [fixture, second] if second else [fixture]
     guard.check()
-    environment = dict(process_environment(), KD_DATA_DIR=str(output / "controller-data"))
+    environment = dict(
+        process_environment(), KD_DATA_DIR=str(output / "controller-data"),
+        RUST_LOG=os.environ.get("KD_E2E_CONTROLLER_LOG") or "info",
+    )
     with (output / "controller.log").open("xb") as log, subprocess.Popen(
         command, env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
     ) as controller:
@@ -506,23 +509,23 @@ def check_drag(controller_log, events, window):
     }
 
 
-def popup_timings(log, window_id):
+def popup_timings(host_log, controller_log, window_id):
     timings = {"discovery_ms": None, "first_frame_ms": None}
-    for line in log.splitlines():
+    for line in host_log.splitlines():
         if not re.search(rf"\bwindow_id={window_id}\b", line):
             continue
-        if "app view popup discovered after input" in line:
-            key, field = "discovery_ms", "elapsed_ms"
-        elif timings["discovery_ms"] is not None and "app view popup frame" in line:
-            key = field = "first_frame_ms"
-        else:
+        if "app view popup discovered after input" not in line:
             continue
-        if match := re.search(rf"\b{field}=([^\s]+)", line):
+        if match := re.search(r"\belapsed_ms=([^\s]+)", line):
             value = float(match[1])
             if math.isfinite(value) and value >= 0:
-                timings[key] = value
-                if key == "first_frame_ms":
-                    break
+                timings["discovery_ms"] = value
+                break
+    for record in controller_records(controller_log, "App view popup decoded "):
+        value = record.get("first_frame_ms")
+        if record.get("window_id") == window_id and isinstance(value, (float, int)) and math.isfinite(value) and value >= 0:
+            timings["first_frame_ms"] = value
+            break
     return timings
 
 
@@ -569,11 +572,12 @@ def check_seamless(output, events, checks, errors):
             errors.append("Custom title bar window did not return to its pre-drag origin after release.")
     if main is not None:
         popup = checks["popup"] = popup_timings(
-            read_if_present(output / "host/host.log"), main["window_id"]
+            read_if_present(output / "host/host.log"), controller_log, main["window_id"]
         )
-        for key, value in popup.items():
-            if value is None:
-                errors.append(f"Missing host popup timing for the main window: {key}.")
+        if popup["first_frame_ms"] is None:
+            errors.append("No decoded frame showed the main window's menu marker.")
+        elif popup["first_frame_ms"] >= 100:
+            errors.append(f"The main window's menu took {popup['first_frame_ms']:.1f} ms to decode, expected under 100 ms.")
 
 
 def clean_up(actions, errors):
@@ -693,6 +697,10 @@ def scenario(args, latency_mode=None):
             measurement = json.loads((output / "measurement.json").read_text())
             checks["latency"] = measurement
             measurement["quality"] = latency_quality(output, measurement["references"])
+            measurement["fixture_draw_fps"] = [
+                1000 * record["count"] / record["elapsed_ms"]
+                for record in event_records(events) if record["event"] == "latency_draws"
+            ]
         except (OSError, ValueError, KeyError) as error:
             errors.append(f"Could not verify latency artifacts: {error}")
     elif controller_attempted and args.scenario == "multi-app":

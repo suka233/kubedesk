@@ -481,6 +481,7 @@ pub async fn connect(
     connect_code: String,
     cursor_follow: bool,
     preferred_video_codec: Option<String>,
+    defer_display_selection: bool,
 ) -> Result<SessionInfo, BridgeError> {
     runtime::connect(
         operation_id,
@@ -493,6 +494,7 @@ pub async fn connect(
         connect_code,
         cursor_follow,
         preferred_video_codec,
+        defer_display_selection,
     )
     .await
 }

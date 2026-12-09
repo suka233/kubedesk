@@ -26,7 +26,6 @@ impl LatencyReferences {
     pub(super) fn capture(&mut self, stream: u64, frame: &Frame, pts: i64, keyframe: bool) {
         let spacing_us = if keyframe { 200_000 } else { 1_000_000 };
         if self.saved == 32
-            || frame.format != PixelFormat::Bgra
             || self
                 .previous_pts
                 .is_some_and(|previous| pts - previous < spacing_us)
@@ -46,8 +45,12 @@ impl LatencyReferences {
         self.previous_pts = Some(pts);
         let frame = frame.clone();
         tokio::task::spawn_blocking(move || {
-            let result = writeln!(file, "{} {} {}", frame.width, frame.height, frame.stride)
-                .and_then(|()| file.write_all(&frame.data));
+            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                let frame = frame.converted(PixelFormat::Bgra)?;
+                writeln!(file, "{} {} {}", frame.width, frame.height, frame.stride)?;
+                file.write_all(&frame.data)?;
+                Ok(())
+            })();
             if let Err(error) = result {
                 tracing::warn!(%error, "could not save raw window reference");
             }
