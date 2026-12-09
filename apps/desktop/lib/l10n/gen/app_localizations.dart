@@ -6579,6 +6579,198 @@ abstract class AppLocalizations {
   /// **'The setup program stopped for a reason it didn’t name.'**
   String get installReasonUnknown;
 
+  /// Title of the dialog shown when an installer of a newer version is opened while the app is installed.
+  ///
+  /// In en, this message translates to:
+  /// **'Install {product} {version}?'**
+  String installerOfferNewerTitle(String product, String version);
+
+  /// Small label above the installed version number in the installer dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed'**
+  String get installerOfferInstalledLabel;
+
+  /// Small label above the version number of the newer installer.
+  ///
+  /// In en, this message translates to:
+  /// **'New version'**
+  String get installerOfferNewLabel;
+
+  /// Small label above the version number of an installer that is older than the installed version.
+  ///
+  /// In en, this message translates to:
+  /// **'This installer'**
+  String get installerOfferThisInstallerLabel;
+
+  /// Screen reader text of the installed to new version picture.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed {installed}, new version {version}'**
+  String installerOfferVersionsNewer(String installed, String version);
+
+  /// Screen reader text of the installed to older version picture.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed {installed}, this installer {version}'**
+  String installerOfferVersionsOlder(String installed, String version);
+
+  /// No description provided for @installerOfferStepAdmin.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs administrator approval. Windows will ask you to confirm.'**
+  String get installerOfferStepAdmin;
+
+  /// No description provided for @installerOfferStepClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Closes {product} for everyone using this computer, and restarts the background service briefly.'**
+  String installerOfferStepClose(String product);
+
+  /// No description provided for @installerOfferStepReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Opens again by itself when it’s done.'**
+  String get installerOfferStepReopen;
+
+  /// No description provided for @installerOfferFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Installer file: {name}'**
+  String installerOfferFile(String name);
+
+  /// No description provided for @installerOfferLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Later'**
+  String get installerOfferLater;
+
+  /// No description provided for @installerOfferInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get installerOfferInstall;
+
+  /// No description provided for @installerOfferRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get installerOfferRetry;
+
+  /// No description provided for @installerOfferPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Getting ready to install…'**
+  String get installerOfferPreparing;
+
+  /// No description provided for @installerOfferBusyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'End your remote sessions first'**
+  String get installerOfferBusyTitle;
+
+  /// No description provided for @installerOfferBusyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing closes {product} and cuts any session that’s running. End them, then choose Install.'**
+  String installerOfferBusyBody(String product);
+
+  /// No description provided for @installerOfferFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t start the install'**
+  String get installerOfferFailedTitle;
+
+  /// No description provided for @installerOfferFailedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again. If it keeps failing, open the installer again later.'**
+  String get installerOfferFailedBody;
+
+  /// No description provided for @installerOfferFailedWith.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t start the install: {error}'**
+  String installerOfferFailedWith(String error);
+
+  /// No description provided for @installerOfferOlderTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Go back to an older version?'**
+  String get installerOfferOlderTitle;
+
+  /// No description provided for @installerOfferOlderLead.
+  ///
+  /// In en, this message translates to:
+  /// **'This installer ({version}) is older than the installed version ({installed}).'**
+  String installerOfferOlderLead(String version, String installed);
+
+  /// No description provided for @installerOfferOlderNote.
+  ///
+  /// In en, this message translates to:
+  /// **'An older version may not be able to read settings saved by a newer one. Automatic updates will also offer the newer version again.'**
+  String get installerOfferOlderNote;
+
+  /// No description provided for @installerOfferKeep.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep current version'**
+  String get installerOfferKeep;
+
+  /// No description provided for @installerOfferInstallOlder.
+  ///
+  /// In en, this message translates to:
+  /// **'Install older version'**
+  String get installerOfferInstallOlder;
+
+  /// Quiet notice when the opened installer is the version that is already installed.
+  ///
+  /// In en, this message translates to:
+  /// **'This version ({version}) is already installed'**
+  String installerOfferSame(String version);
+
+  /// Action on that notice; repairs a damaged installation.
+  ///
+  /// In en, this message translates to:
+  /// **'Reinstall'**
+  String get installerOfferReinstall;
+
+  /// No description provided for @installerOfferReinstallBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'End your remote sessions first, then reinstall.'**
+  String get installerOfferReinstallBusy;
+
+  /// Quiet notice when the opened file is not a readable installer of this product.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t recognize this installer'**
+  String get installerOfferUnrecognized;
+
+  /// Quiet notice after the app opened again once the installer finished.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated to {product} {version}'**
+  String installerOutcomeSucceeded(String product, String version);
+
+  /// No description provided for @installerOutcomeCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'{version} wasn’t installed: administrator approval was cancelled. Open the installer again whenever you want to install it.'**
+  String installerOutcomeCancelled(String version);
+
+  /// No description provided for @installerOutcomeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'{version} wasn’t installed'**
+  String installerOutcomeFailed(String version);
+
+  /// No description provided for @installerOutcomeFailedWith.
+  ///
+  /// In en, this message translates to:
+  /// **'{version} wasn’t installed: {error}'**
+  String installerOutcomeFailedWith(String version, String error);
+
   /// No description provided for @hostServiceTitle.
   ///
   /// In en, this message translates to:
