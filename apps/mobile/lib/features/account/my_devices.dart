@@ -19,9 +19,9 @@ import 'stale_notice.dart';
 /// How many devices the list shows before "Show all".
 const int kMyDevicesCollapsedCount = 6;
 
-/// The devices of the signed-in account, or an invitation to sign in. While
-/// the account of the previous run is being restored it shows the loading
-/// state instead of the invitation. Tapping a device connects to it; this
+/// The devices of the signed-in account, or a quiet note that signing in is optional, with a
+/// small button to do it. While the account of the previous run is being restored it shows the
+/// loading state instead of the note. Tapping a device connects to it; this
 /// phone comes first and cannot be connected to, nor can an iPhone or iPad, and a device the
 /// user owns can be taken out of the list from its "..." menu. When the list cannot be read
 /// again it stays as it was, with a line that says so. While this phone is not in it, a line
@@ -272,7 +272,7 @@ class _MyDevicesSectionState extends State<MyDevicesSection> {
           if (_restoring)
             const _LoadingCard()
           else if (!signedIn)
-            _SignedOutCard(onSignIn: () => unawaited(showSignInSheet(context))),
+            _SignedOutNote(onSignIn: () => unawaited(showSignInSheet(context))),
           if (signedIn) ..._signedInBody(context),
         ],
       ),
@@ -400,60 +400,41 @@ class _LoadingCard extends StatelessWidget {
   );
 }
 
-class _SignedOutCard extends StatelessWidget {
-  const _SignedOutCard({required this.onSignIn});
+/// What signed out shows instead of the list: a short note that signing in is optional and who
+/// makes accounts, with a small text button. Deliberately lighter than the connect card above it.
+class _SignedOutNote extends StatelessWidget {
+  const _SignedOutNote({required this.onSignIn});
 
   final VoidCallback onSignIn;
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final t = context.kd;
-    final text = Theme.of(context).textTheme;
-    return KdCard(
-      padding: const EdgeInsets.all(KdTokens.s16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+    final small = Theme.of(context).textTheme.bodySmall!.copyWith(color: context.kd.textSecondary);
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: t.accentSoft,
-                  borderRadius: BorderRadius.circular(KdTokens.rControl),
-                ),
-                child: Icon(Icons.devices_other_rounded, size: 20, color: t.accent),
-              ),
-              const SizedBox(width: KdTokens.s12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      l.myDevicesSignedOutTitle,
-                      style: text.bodyLarge!.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      l.myDevicesSignedOutBody,
-                      style: text.bodyMedium!.copyWith(color: t.textSecondary),
-                    ),
-                  ],
-                ),
-              ),
+              Text(l.myDevicesSignedOutLead, style: small.copyWith(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              Text(l.myDevicesSignedOutNote, style: small),
             ],
           ),
-          const SizedBox(height: KdTokens.s16),
-          FilledButton(
-            key: const ValueKey('my-devices-sign-in'),
-            onPressed: onSignIn,
-            child: Text(l.signInAction),
+        ),
+        const SizedBox(width: KdTokens.s4),
+        TextButton(
+          key: const ValueKey('my-devices-sign-in'),
+          style: TextButton.styleFrom(
+            minimumSize: const Size(0, kdMinTouchTarget),
+            padding: const EdgeInsets.symmetric(horizontal: KdTokens.s12),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
-        ],
-      ),
+          onPressed: onSignIn,
+          child: Text(l.signInAction),
+        ),
+      ],
     );
   }
 }

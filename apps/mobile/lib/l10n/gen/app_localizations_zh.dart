@@ -90,7 +90,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountNotSignedIn => '未登录';
 
   @override
-  String get accountNotSignedInHint => '登录后可查看你的设备，并创建访客链接。';
+  String get accountNotSignedInHint => '账号由服务器管理员创建。登录后可查看你的设备，并创建访客链接。';
+
+  @override
+  String get signInNoAccountNote => '没有账号？KubeDesk 服务器不提供自助注册，账号由服务器管理员创建。不登录也能用 ID 和密码连接。';
 
   @override
   String accountUsername(String username) {
@@ -124,10 +127,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get myDevicesTitle => '我的设备';
 
   @override
-  String get myDevicesSignedOutTitle => '在这里查看你的设备';
+  String get myDevicesSignedOutLead => '不登录也能用 ID 连接。';
 
   @override
-  String get myDevicesSignedOutBody => '登录后，这里会列出账号下的电脑，一点即可连接。';
+  String get myDevicesSignedOutNote => '账号由服务器管理员创建，登录后同步设备列表。';
 
   @override
   String get myDevicesLoading => '正在加载设备…';
