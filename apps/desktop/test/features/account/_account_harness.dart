@@ -220,11 +220,15 @@ class AccountEnv {
     WidgetTester tester, {
     bool signedIn = true,
     String serverAddress = 'https://example.com',
+    DevicePlatform platform = DevicePlatform.macos,
+    HostPlatformSupport hostPlatformSupport = const HostPlatformSupport.supported(),
   }) async {
     final client = AccountSpyClient(
       options: MockOptions.test(
+        platform: platform,
         initialSettings: AppSettings(serverAddress: serverAddress),
         initialAccount: signedIn ? MockAccounts.plain : null,
+        hostPlatformSupport: hostPlatformSupport,
       ),
     );
     KubeDeskClient.instance = client;

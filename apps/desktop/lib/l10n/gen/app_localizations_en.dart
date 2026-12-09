@@ -3503,6 +3503,32 @@ class AppLocalizationsEn extends AppLocalizations {
       'After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.';
 
   @override
+  String get hostSupportExperimentalTag => 'Experimental';
+
+  @override
+  String get hostSupportExperimentalBody =>
+      'Others can connect only while this app is open. Unattended access, the lock screen and the login screen are not supported.';
+
+  @override
+  String get hostSupportUnavailableTitle => 'This computer can’t be controlled for now';
+
+  @override
+  String get hostSupportWaylandBody =>
+      'This is a Wayland session. Sharing its screen needs the desktop portal, which isn’t supported yet. You can still control other devices.';
+
+  @override
+  String get hostSupportWaylandHow =>
+      'To be controlled: sign out, then choose the X11 (Xorg) session on the login screen.';
+
+  @override
+  String get hostSupportNoDisplayBody =>
+      'No display was found. You can still control other devices.';
+
+  @override
+  String get hostSupportSettingsNote =>
+      'Settings for being controlled, such as passwords and approval, appear here once this computer can be controlled.';
+
+  @override
   String get settingsHostSecRemoteVirtualTitle =>
       'Allow controllers to use virtual displays (experimental)';
 
@@ -3952,6 +3978,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String updateManualAvailable(String version) {
+    return 'Version $version is available. The Linux app needs the new package downloaded and installed by hand.';
+  }
+
+  @override
   String get updateDownloading => 'Downloading and verifying the installer…';
 
   @override
@@ -3967,6 +3998,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updateDownload => 'Download update';
+
+  @override
+  String get updateDownloadNew => 'Download new version';
+
+  @override
+  String updateDownloadOpenFailed(String url) {
+    return 'Couldn’t open the browser. Download it from $url';
+  }
 
   @override
   String get updateInstall => 'Install and restart';

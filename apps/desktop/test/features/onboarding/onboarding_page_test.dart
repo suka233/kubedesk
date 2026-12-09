@@ -75,6 +75,19 @@ void main() {
     expect(find.text('Screen recording'), findsNothing);
   });
 
+  testWidgets('a Linux desktop has no permission step, whatever the system reports', (
+    tester,
+  ) async {
+    final env = await TestEnv.create(platform: DevicePlatform.linux);
+    env.client.setSystemPermissions(const SystemPermissionStatus(applicable: true));
+    var finished = 0;
+    await _pumpWizard(tester, onFinished: () => finished++);
+    expect(find.text('Permissions'), findsNothing);
+    await _trustExample(tester);
+    expect(finished, 1);
+    expect(find.text('Screen recording'), findsNothing);
+  });
+
   testWidgets('with every permission already granted the wizard finishes after trust', (
     tester,
   ) async {

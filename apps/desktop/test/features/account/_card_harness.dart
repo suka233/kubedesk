@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kubedesk_desktop/features/account/account_card.dart';
 
 import '../home/_harness.dart' show pumpApp;
@@ -18,8 +19,15 @@ Future<(AccountEnv, ConnectLog)> pumpAccountCard(
   double? width,
   Size size = const Size(1100, 1400),
   void Function(AccountEnv env)? prepare,
+  DevicePlatform platform = DevicePlatform.macos,
+  HostPlatformSupport hostPlatformSupport = const HostPlatformSupport.supported(),
 }) async {
-  final env = await AccountEnv.create(tester, signedIn: signedIn);
+  final env = await AccountEnv.create(
+    tester,
+    signedIn: signedIn,
+    platform: platform,
+    hostPlatformSupport: hostPlatformSupport,
+  );
   prepare?.call(env);
   final log = ConnectLog();
   Widget card = AccountCard(gap: 0, onConnect: log.ids.add);

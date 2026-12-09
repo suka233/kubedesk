@@ -3265,6 +3265,27 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostServiceInfoSession => '别人连进来并通过验证后，可以选择进入哪个已登录的会话：电脑前的桌面，或者某个远程桌面会话。';
 
   @override
+  String get hostSupportExperimentalTag => '实验性';
+
+  @override
+  String get hostSupportExperimentalBody => '只有 App 开着时才能被连接。不支持无人值守，也不能操作锁屏和登录界面。';
+
+  @override
+  String get hostSupportUnavailableTitle => '这台电脑暂时不能被远程控制';
+
+  @override
+  String get hostSupportWaylandBody => '当前是 Wayland 会话，共享屏幕需要桌面门户，目前还不支持。仍然可以控制其他设备。';
+
+  @override
+  String get hostSupportWaylandHow => '想被控制：注销后，在登录界面选择 X11（Xorg）会话。';
+
+  @override
+  String get hostSupportNoDisplayBody => '没有找到显示器。仍然可以控制其他设备。';
+
+  @override
+  String get hostSupportSettingsNote => '密码、确认方式等被控制相关的设置，等这台电脑可以被控制后再显示在这里。';
+
+  @override
   String get settingsHostSecRemoteVirtualTitle => '允许控制端使用虚拟显示器（实验性）';
 
   @override
@@ -3674,6 +3695,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String updateManualAvailable(String version) {
+    return '有新版本 $version。Linux 版需要下载后手动安装。';
+  }
+
+  @override
   String get updateDownloading => '正在下载并校验安装包…';
 
   @override
@@ -3689,6 +3715,14 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get updateDownload => '下载更新';
+
+  @override
+  String get updateDownloadNew => '下载新版本';
+
+  @override
+  String updateDownloadOpenFailed(String url) {
+    return '没能打开浏览器。请手动打开下载地址：$url';
+  }
 
   @override
   String get updateInstall => '安装并重启';

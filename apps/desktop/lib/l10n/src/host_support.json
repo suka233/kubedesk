@@ -1,0 +1,31 @@
+{
+  "hostSupportExperimentalTag": {
+    "en": "Experimental",
+    "zh": "实验性",
+    "desc": "Small tag on the home card of a Linux X11 session, where this computer can be controlled with limits."
+  },
+  "hostSupportExperimentalBody": {
+    "en": "Others can connect only while this app is open. Unattended access, the lock screen and the login screen are not supported.",
+    "zh": "只有 App 开着时才能被连接。不支持无人值守，也不能操作锁屏和登录界面。"
+  },
+  "hostSupportUnavailableTitle": {
+    "en": "This computer can’t be controlled for now",
+    "zh": "这台电脑暂时不能被远程控制"
+  },
+  "hostSupportWaylandBody": {
+    "en": "This is a Wayland session. Sharing its screen needs the desktop portal, which isn’t supported yet. You can still control other devices.",
+    "zh": "当前是 Wayland 会话，共享屏幕需要桌面门户，目前还不支持。仍然可以控制其他设备。"
+  },
+  "hostSupportWaylandHow": {
+    "en": "To be controlled: sign out, then choose the X11 (Xorg) session on the login screen.",
+    "zh": "想被控制：注销后，在登录界面选择 X11（Xorg）会话。"
+  },
+  "hostSupportNoDisplayBody": {
+    "en": "No display was found. You can still control other devices.",
+    "zh": "没有找到显示器。仍然可以控制其他设备。"
+  },
+  "hostSupportSettingsNote": {
+    "en": "Settings for being controlled, such as passwords and approval, appear here once this computer can be controlled.",
+    "zh": "密码、确认方式等被控制相关的设置，等这台电脑可以被控制后再显示在这里。"
+  }
+}

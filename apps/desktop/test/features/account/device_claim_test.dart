@@ -456,6 +456,33 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
+    testWidgets('a computer that cannot be controlled is not offered to My devices', (
+      tester,
+    ) async {
+      await pumpAccountCard(
+        tester,
+        platform: DevicePlatform.linux,
+        hostPlatformSupport: const HostPlatformSupport(
+          level: HostSupportLevel.unavailable,
+          reason: HostUnavailableReason.waylandSession,
+        ),
+        prepare: (env) => env.client.mockAccountDevices = _others,
+      );
+      expect(find.text('Office PC'), findsOneWidget);
+      expect(find.byKey(_add), findsNothing);
+      expect(find.byKey(_row), findsNothing);
+    });
+
+    testWidgets('a Linux computer that can be controlled is offered as usual', (tester) async {
+      await pumpAccountCard(
+        tester,
+        platform: DevicePlatform.linux,
+        hostPlatformSupport: const HostPlatformSupport(level: HostSupportLevel.experimental),
+        prepare: (env) => env.client.mockAccountDevices = _others,
+      );
+      expect(find.byKey(_add), findsOneWidget);
+    });
+
     testWidgets('the menu keeps the forget-password entry of a saved password', (tester) async {
       await pumpAccountCard(
         tester,
