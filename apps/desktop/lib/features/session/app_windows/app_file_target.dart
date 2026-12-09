@@ -379,12 +379,26 @@ class AppFileTarget extends ChangeNotifier {
     }
   }
 
+  /// Why the files cannot be dropped: which of the permissions that a drop needs the other
+  /// computer has not given, where that is known.
+  String _deniedText(AppLocalizations strings) {
+    final granted = assistanceOf(session)?.grantedPermissions;
+    final missing = [
+      if (granted != null && !granted.contains(SessionPermission.input)) strings.permissionInput,
+      if (granted != null && !granted.contains(SessionPermission.fileWrite)) strings.permissionFile,
+      if (granted != null && !granted.contains(SessionPermission.clipboardWrite))
+        strings.permissionClipboard,
+    ];
+    if (missing.isEmpty) return strings.appFilesDropDenied;
+    return strings.appFilesDropMissing(missing.join(strings.appFilesDropJoin));
+  }
+
   Widget hint(BuildContext context) {
     final strings = context.l10n;
     final hover = _hover;
     final text = switch (_phase) {
       _DropPhase.hover when hover?.allowed == true => strings.appFilesDropCount(hover!.count),
-      _DropPhase.hover => strings.appFilesDropDenied,
+      _DropPhase.hover => _deniedText(strings),
       _DropPhase.uploading => strings.appFilesUploading,
       _DropPhase.done => strings.appFilesPasted,
       _DropPhase.failed => strings.appFilesDropFailed,

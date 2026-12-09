@@ -98,3 +98,30 @@ Future<void> saveShot(WidgetTester tester, String name) async {
       ..writeAsBytesSync(data!.buffer.asUint8List());
   });
 }
+
+/// Writes a part of the frame as `$shotDir/[name].png`, blown up [scale] times with no
+/// smoothing so that single pixels can be seen. [crop] is in the pixels of the screen.
+Future<void> saveCrop(WidgetTester tester, String name, Rect crop, {int scale = 4}) async {
+  await tester.pump();
+  await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+  await tester.pump();
+  await tester.runAsync(() async {
+    final boundary = _boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final image = await boundary.toImage(pixelRatio: tester.view.devicePixelRatio);
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawImageRect(
+      image,
+      crop,
+      Rect.fromLTWH(0, 0, crop.width * scale, crop.height * scale),
+      Paint()..filterQuality = FilterQuality.none,
+    );
+    final blown = await recorder.endRecording().toImage(
+      (crop.width * scale).round(),
+      (crop.height * scale).round(),
+    );
+    final data = await blown.toByteData(format: ui.ImageByteFormat.png);
+    File('$shotDir/$name.png')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(data!.buffer.asUint8List());
+  });
+}

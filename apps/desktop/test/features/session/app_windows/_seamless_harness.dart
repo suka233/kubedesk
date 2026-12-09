@@ -23,6 +23,8 @@ const browser = WorkspaceApp(
 /// A window of the remote app as the other computer lists it. Sizes are given in
 /// physical pixels of a screen with two pixels to the point; [stream] is 0 where the
 /// mock host is to give the window a stream, null for a window that has none.
+/// [titleBar] and [buttons] are the regions of the system's title bar and window buttons, in
+/// points from the corner of the window.
 AppViewWindow window(
   int id, {
   AppViewWindowKind kind = AppViewWindowKind.normal,
@@ -36,6 +38,8 @@ AppViewWindow window(
   bool active = false,
   int? stream = 0,
   double radius = 0,
+  Rect? titleBar,
+  Rect? buttons,
 }) => AppViewWindow(
   windowId: id,
   kind: kind,
@@ -51,6 +55,8 @@ AppViewWindow window(
   active: active,
   cornerRadiusPoints: radius,
   streamId: stream,
+  titleBar: titleBar,
+  windowButtons: buttons,
 );
 
 /// A menu that belongs to window [parent]: [x] and [y] are points on the stage.

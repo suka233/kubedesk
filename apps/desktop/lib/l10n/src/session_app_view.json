@@ -336,8 +336,8 @@
     "zh": "结束远程应用。应用本身继续在对方电脑上运行，它的窗口会回到对方的屏幕上。"
   },
   "appViewToolbarHowTo": {
-    "en": "Move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, to bring this toolbar out.",
-    "zh": "把鼠标移到窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出这个工具条。",
+    "en": "Rest the pointer in the top middle of the window for a moment, or press Ctrl+Alt+Shift+T, to bring this toolbar out.",
+    "zh": "把鼠标在窗口顶部中间停一会儿，或按 Ctrl+Alt+Shift+T，可以呼出这个工具条。",
     "desc": "Tooltip of the connection chip on the floating toolbar of a remote app: how to bring the toolbar out"
   },
   "appViewToolbarEscHint": {
@@ -454,6 +454,26 @@
   "appWindowPausedHint": {
     "en": "Click this window and it picks up again.",
     "zh": "点一下这个窗口，会自动恢复显示。"
+  },
+  "appWindowButtonClose": {
+    "en": "Close window",
+    "zh": "关闭窗口",
+    "desc": "Spoken name of the red window button drawn over the picture of a remote app's window"
+  },
+  "appWindowButtonMinimize": {
+    "en": "Minimize window",
+    "zh": "最小化窗口",
+    "desc": "Spoken name of the yellow window button drawn over the picture of a remote app's window"
+  },
+  "appWindowButtonMaximize": {
+    "en": "Maximize window",
+    "zh": "最大化窗口",
+    "desc": "Spoken name of the green window button while the window is not maximized"
+  },
+  "appWindowButtonRestore": {
+    "en": "Restore window size",
+    "zh": "还原窗口大小",
+    "desc": "Spoken name of the green window button while the window is maximized"
   },
   "appViewStartFailedBecause": {
     "en": "{app} could not be opened: {reason}",
