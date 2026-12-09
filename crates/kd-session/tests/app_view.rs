@@ -2176,6 +2176,63 @@ async fn negotiates_seamless_and_falls_back_in_both_legacy_directions() {
 }
 
 #[tokio::test]
+async fn seamless_capture_starts_at_the_observed_frame_and_follows_moves() {
+    app_lab(async {
+        let lab = Lab::new();
+        let placed = LogicalPoint { x: 112.0, y: 74.0 };
+        let moved = LogicalPoint { x: 70.0, y: 92.0 };
+        lab.state.lock().unwrap().windows = vec![window_at(41, placed.x, placed.y, 200.0, 120.0)];
+        let peer = seamless_peer(&lab).await;
+        assert!(open_seamless(&peer).await.seamless);
+        let mut windows = peer.viewer.app_view_windows_changes();
+        let stream_id = windows
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .windows[0]
+            .stream_id
+            .unwrap();
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows[0].origin = moved;
+            desktop.publish_windows();
+        }
+        let snapshot = windows
+            .wait_for(|snapshot| {
+                snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.windows[0].x_points == moved.x)
+            })
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(snapshot.windows[0].stream_id, Some(stream_id));
+        assert_eq!(snapshot.windows[0].y_points, moved.y);
+        let regions: Vec<_> = lab
+            .state
+            .lock()
+            .unwrap()
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::WindowCapture(region) => Some((true, region.origin, region.pixels)),
+                Step::WindowFilter(region) => Some((false, region.origin, region.pixels)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            regions,
+            [(true, placed, (200, 120)), (false, moved, (200, 120))]
+        );
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn pushes_window_changes_and_updates_the_parent_filter_without_a_new_stream() {
     use wire::AppViewWindowKind as Kind;
     app_lab(async {

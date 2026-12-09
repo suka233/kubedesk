@@ -508,6 +508,7 @@ struct OutputState {
     sender: Mutex<Option<FrameSender>>,
     format: PixelFormat,
     match_diagnostics: Option<match_capture::Diagnostics>,
+    app_window: Option<Arc<Mutex<app_window::Regions>>>,
     popup_measurement: Mutex<Option<app_window::PopupMeasurement>>,
 }
 
@@ -533,19 +534,16 @@ define_class!(
             if kind != SCStreamOutputType::Screen {
                 return;
             }
+            if let Some(regions) = &self.ivars().app_window {
+                app_window::publish_frame(self, regions, sample);
+                return;
+            }
             let frame = copy_frame(sample, self.ivars().format);
             if let Some(diagnostics) = &self.ivars().match_diagnostics {
                 diagnostics.record(sample, frame.as_ref().ok().and_then(Option::as_ref));
             }
             match frame {
-                Ok(Some(frame)) => {
-                    app_window::record_popup_frame(&self.ivars().popup_measurement, &frame);
-                    if let Ok(sender) = self.ivars().sender.lock()
-                        && let Some(sender) = sender.as_ref()
-                    {
-                        sender.send(frame);
-                    }
-                }
+                Ok(Some(frame)) => self.publish(frame),
                 Ok(None) => {}
                 Err(error) => {
                     tracing::error!(%error, "screen frame processing failed");
@@ -570,15 +568,26 @@ impl Output {
         sender: FrameSender,
         format: PixelFormat,
         match_diagnostics: Option<match_capture::Diagnostics>,
+        app_window: Option<Arc<Mutex<app_window::Regions>>>,
     ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(OutputState {
             sender: Mutex::new(Some(sender)),
             format,
             match_diagnostics,
+            app_window,
             popup_measurement: Mutex::new(None),
         });
         // SAFETY: NSObject init is called once after initializing Rust ivars.
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn publish(&self, frame: Frame) {
+        app_window::record_popup_frame(&self.ivars().popup_measurement, &frame);
+        if let Ok(sender) = self.ivars().sender.lock()
+            && let Some(sender) = sender.as_ref()
+        {
+            sender.send(frame);
+        }
     }
 
     fn close(&self) -> bool {
@@ -956,7 +965,7 @@ impl MacCapturer {
         self.start_stream(
             filter,
             config,
-            Output::new(sender, format, match_diagnostics),
+            Output::new(sender, format, match_diagnostics, None),
         )?;
         Ok(receiver)
     }
