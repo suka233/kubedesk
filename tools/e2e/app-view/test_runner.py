@@ -1,0 +1,141 @@
+"""Offline checks using synthetic logs, PNGs and process records."""
+
+from pathlib import Path
+import struct
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import zlib
+
+from pixels import check_frame
+from runner import AppProcess, Host, ProductionGuard, check_input
+
+
+def png_chunk(kind, payload):
+    return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+
+def fixture_png(path, *, defects):
+    width, height = 200, 160
+    rows = bytearray()
+    for y in range(height):
+        # Use the PNG Sub filter to exercise unfiltering. Input PNGs from the
+        # controller may use a different filter for each row.
+        rows.append(1)
+        left = (0, 0, 0, 0)
+        for x in range(width):
+            pixel = (245, 245, 245, 255)
+            if 45 < x < 155 and 65 < y < 115:
+                pixel = (52, 210, 225, 255)
+            if defects and (y < 12 or (y > height - 7 and min(x, width - 1 - x) < 6)):
+                pixel = (0, 0, 0, 255)
+            rows.extend((value - prior) & 255 for value, prior in zip(pixel, left))
+            left = pixel
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + png_chunk(b"IDAT", zlib.compress(rows))
+        + png_chunk(b"IEND", b"")
+    )
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.output = Path(temporary.name).resolve()
+
+    def test_sessions_stay_busy_until_their_own_end(self):
+        log = self.output / "host.log"
+        now = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+        log.with_suffix(".log.1").write_text(
+            f"{now}Z INFO kd_core::host: local host prepared\n"
+            f"{now}Z INFO kd_core::host: connection approved session_id=a peer=p1\n"
+            f"{now}Z INFO kd_core::host: connection approved session_id=b peer=p2\n"
+        )
+        log.write_text(f"{now}Z INFO kd_flutter::runtime: host session ended session_id=b\n")
+        guard = ProductionGuard([log])
+        with self.assertRaisesRegex(RuntimeError, "1 remote session"):
+            guard.check()
+        with log.open("a") as file:
+            file.write(f"{now}Z INFO kd_flutter::runtime: host session ended session_id=a\n")
+        guard.check()
+        with log.open("a") as file:
+            file.write("WARN diagnostic log queue full, dropped 1 lines\n")
+        with self.assertRaisesRegex(RuntimeError, "records were lost"):
+            guard.check()
+
+    def test_session_without_end_record_is_idle_after_heartbeats_stop(self):
+        log = self.output / "host.log"
+        old = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 600))
+        log.write_text(
+            f"{old}Z INFO kd_core::host: local host prepared\n"
+            f"{old}Z INFO kd_core::host: connection approved session_id=a peer=p1\n"
+            f"{old}Z INFO kd_session::runtime::host: host session transport peer=p1 local_addr=None\n"
+        )
+        ProductionGuard([log]).check()
+        recent = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+        with log.open("a") as file:
+            file.write(f"{recent}Z INFO kd_session::runtime::host: host session transport peer=p1 local_addr=None\n")
+        with self.assertRaisesRegex(RuntimeError, "1 remote session"):
+            ProductionGuard([log]).check()
+
+    def test_unreadable_and_empty_logs_cannot_establish_idle(self):
+        log = self.output / "host.log"
+        guard = ProductionGuard([log])
+        with self.assertRaisesRegex(RuntimeError, "Cannot read"):
+            guard.check()
+        log.touch()
+        with self.assertRaisesRegex(RuntimeError, "No host startup"):
+            guard.check()
+
+    def test_renderer_distinguishes_clean_pixels_from_band_and_corners(self):
+        frame = self.output / "frame.png"
+        fixture_png(frame, defects=False)
+        result = check_frame(frame)
+        self.assertTrue(result["test_window_visible"])
+        self.assertFalse(result["black_top_band"])
+        self.assertEqual(result["black_corners"], [])
+        fixture_png(frame, defects=True)
+        result = check_frame(frame)
+        self.assertTrue(result["test_window_visible"])
+        self.assertEqual(result["top_band_rows"], 12)
+        self.assertEqual(len(result["black_corners"]), 4)
+
+    def test_notices_text_committed_after_the_editor_mouse_down(self):
+        events = self.output / "events.jsonl"
+        events.write_text(
+            '{"event":"committed_text","text":"outside","value":"outside"}\n'
+            '{"event":"editor_click"}\n'
+            '{"event":"committed_text","text":"Hello ","value":"Hello "}\n'
+            '{"event":"committed_text","text":"中","value":"Hello 中"}\n'
+            '{"event":"committed_text","text":"文","value":"Hello 中文"}\n',
+            encoding="utf-8",
+        )
+        self.assertTrue(all(check_input(events).values()))
+
+    def test_stop_authority_requires_both_executable_and_stdout(self):
+        app = self.output / "Test.app"
+        stdout = self.output / "stdout.log"
+        with patch("runner.application_details", return_value=(app, "com.example.test")):
+            process = AppProcess(app, "TestWindows", self.output)
+        with patch("runner.lsof", return_value=["p200", "ftxt", f"n{app}", "f1", f"n{stdout}"]):
+            self.assertTrue(process.owns(200))
+            self.assertFalse(process.owns(-1))
+        with patch("runner.lsof", return_value=["p200", "ftxt", f"n{app}", "f2", f"n{stdout}"]):
+            self.assertFalse(process.owns(200))
+
+    def test_host_uses_a_private_password_file(self):
+        app = self.output / "TestHost.app"
+        with patch("runner.application_details", return_value=(app, "com.example.test")):
+            host = Host(app, self.output / "host")
+        host.prepare()
+        self.assertEqual(host.password.stat().st_mode & 0o777, 0o600)
+        password = host.password.read_text().strip()
+        self.assertTrue(password)
+        self.assertNotIn(password, host.manifest.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

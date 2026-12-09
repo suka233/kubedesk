@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""Run the remote application smoke test against an isolated host."""
+
+import argparse
+import calendar
+import collections
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import secrets
+import signal
+import subprocess
+import time
+
+from pixels import check_frame
+
+ENGLISH = "Hello "
+CHINESE = "中文"
+LOOPBACK = "127.0.0.1:0"
+APP_MODE = "800x600/800x600"
+HOST_LISTEN = re.compile(r"^Hosting ID=\S+ fingerprint=\S+ listen=(\S+)$", re.MULTILINE)
+HOST_PERMISSIONS = re.compile(
+    r"host permissions pid=\d+ accessibility=(true|false) screen_recording=(true|false)"
+)
+TRACE = re.compile(
+    r"^\S+\s+(?:INFO|WARN)\s+(?:kd_core::host|kd_flutter::runtime|kd_agent::\S+): (.+)$"
+)
+SESSION_ID = re.compile(r'(?:^|\s)session_id=(?:"([^"]+)"|(\S+))')
+CLI_START = re.compile(r"^Session started id=(\S+) peer=(\S+)")
+CLI_END = re.compile(r"^Session ended peer=(\S+)")
+
+
+QUIET_SECONDS = 60
+STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)")
+
+
+def quiet_for(path, session):
+    """Seconds since the last approval or transport heartbeat of the session's peer."""
+    peer = None
+    last = None
+    for source in [path.with_name(path.name + ".1"), path]:
+        if not source.exists():
+            continue
+        with source.open(encoding="utf-8", errors="replace") as file:
+            for line in file:
+                stamp = STAMP.match(line)
+                if not stamp:
+                    continue
+                if f"session_id={session}" in line and "connection approved" in line:
+                    found = re.search(r"\speer=(\S+)", line)
+                    peer = found[1] if found else None
+                    last = stamp[1]
+                elif peer and "host session transport" in line and f"peer={peer} " in line:
+                    last = stamp[1]
+    if last is None:
+        return 0
+    seen = calendar.timegm(time.strptime(last, "%Y-%m-%dT%H:%M:%S"))
+    return time.time() - seen
+
+
+def fail_if_host_busy(paths):
+    # Read the rotated file before the current one. In an INFO trace, "connection
+    # approved" precedes host startup and counts as busy until the same session_id
+    # ends or the host reports that it failed. A CLI stdout log ends sessions by
+    # peer, so track distinct starts and remove one per end for that peer.
+    # An unreadable source, lost records or missing lifecycle evidence cannot
+    # establish that a host is idle. Never copy the production logs into the run.
+    for path in paths:
+        active = set()
+        cli_active = collections.defaultdict(set)
+        saw_startup = False
+        rotated = path.with_name(path.name + ".1")
+        for source in ([rotated] if rotated.exists() else []) + [path]:
+            try:
+                with source.open(encoding="utf-8", errors="replace") as file:
+                    for line in file:
+                        if line.startswith("WARN diagnostic log queue full, dropped "):
+                            raise RuntimeError(f"Cannot confirm the production host is idle. Log records were lost in {source}.")
+                        if match := TRACE.match(line):
+                            message = match[1]
+                            if message.startswith("local host prepared"):
+                                saw_startup = True
+                            starts = message.startswith(("connection approved ", "host session started ", "session started "))
+                            ends = message.startswith(("host session ended ", "host session failed ", "session ended "))
+                            if starts or ends:
+                                field = SESSION_ID.search(message)
+                                if not field:
+                                    raise RuntimeError(f"A session record has no ID in {source}.")
+                                session = field[1] or field[2]
+                                if starts:
+                                    active.add(session)
+                                else:
+                                    active.discard(session)
+                        elif match := CLI_START.match(line):
+                            cli_active[match[2]].add(match[1])
+                        elif match := CLI_END.match(line):
+                            if cli_active[match[1]]:
+                                cli_active[match[1]].pop()
+                        elif line.startswith("Hosting ID="):
+                            saw_startup = True
+            except OSError as error:
+                raise RuntimeError(f"Cannot read the production host log {source}: {error.strerror}") from error
+        # Some session teardown paths do not log an end record. The host logs a
+        # transport heartbeat about every 10 s per live session, so a session
+        # whose peer has been silent for a minute is treated as gone.
+        active = {session for session in active if quiet_for(path, session) < QUIET_SECONDS}
+        count = len(active) + sum(map(len, cli_active.values()))
+        if count:
+            raise RuntimeError(f"Production host has {count} remote session(s) without an end record in {path}.")
+        if not saw_startup:
+            raise RuntimeError(f"No host startup record in {path}. Supply the active production host's complete INFO log.")
+
+
+def log_stamps(paths):
+    stamps = []
+    for path in paths:
+        for source in (path.with_name(path.name + ".1"), path):
+            try:
+                info = source.stat()
+                stamps.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+            except FileNotFoundError:
+                stamps.append(None)
+    return stamps
+
+
+class ProductionGuard:
+    def __init__(self, logs):
+        self.logs = [path.resolve() for path in logs]
+        self.stamps = None
+
+    def check(self):
+        stamps = log_stamps(self.logs)
+        if stamps != self.stamps:
+            fail_if_host_busy(self.logs)
+            self.stamps = stamps
+
+
+def application_details(app, name):
+    with (app / "Contents/Info.plist").open("rb") as file:
+        info = plistlib.load(file)
+    path = app / "Contents/MacOS" / name
+    if info.get("CFBundleExecutable") != name or not path.is_file() or not os.access(path, os.X_OK):
+        raise RuntimeError(f"Cannot find the {name} executable in {app}.")
+    if name == "kubedesk" and (info.get("LSUIElement") is not True or "CFBundleURLTypes" in info):
+        raise RuntimeError("Use the background bundle created by make-host.sh.")
+    identifier = info["CFBundleIdentifier"]
+    if name == "TestWindows" and not identifier.endswith(".e2e.testwindows"):
+        raise RuntimeError("Use the fixture bundle created by make-test-windows.sh.")
+    return path.resolve(), identifier
+
+
+def process_environment():
+    names = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR")
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
+def lsof(*args):
+    # -b avoids file-system calls that can block on unrelated mounted volumes.
+    result = subprocess.run(
+        ["/usr/sbin/lsof", "-bnP", "-w", "-a", *args],
+        capture_output=True, text=True, errors="replace", timeout=5,
+    )
+    if result.returncode not in (0, 1) or result.stderr:
+        raise RuntimeError("lsof could not determine which process owns the test logs.")
+    return result.stdout.splitlines()
+
+
+class AppProcess:
+    def __init__(self, app, binary, output, *, resume=False):
+        self.app = app
+        self.executable, self.identifier = application_details(app, binary)
+        self.stdout = output / "stdout.log"
+        self.stderr = output / "stderr.log"
+        self.pid_file = output / "pid"
+        self.pid = int(self.pid_file.read_text()) if resume and self.pid_file.exists() else None
+        self.launch_requested = resume and self.stdout.exists()
+
+    def start(self, arguments, *, background=False, environment=None):
+        self.stdout.touch(mode=0o600, exist_ok=False)
+        self.stderr.touch(mode=0o600, exist_ok=False)
+        self.launch_requested = True
+        command = ["/usr/bin/open", "-n"]
+        if background:
+            command.append("-g")
+        for name, value in (environment or {}).items():
+            command.extend(["--env", f"{name}={value}"])
+        command.extend(["--stdin", "/dev/null", "--stdout", self.stdout,
+                        "--stderr", self.stderr, self.app, "--args", *arguments])
+        result = subprocess.run(command, env=process_environment(), timeout=15)
+        if result.returncode:
+            raise RuntimeError(f"LaunchServices could not start {self.app.name}.")
+
+    def owns(self, pid):
+        if pid <= 1:
+            return False
+        files = lsof("-p", str(pid), "-u", str(os.getuid()), "-d", "1,txt", "-Fn")
+        descriptors = set(zip(files, files[1:]))
+        return ("f1", f"n{self.stdout}") in descriptors and ("ftxt", f"n{self.executable}") in descriptors
+
+    def running_pid(self):
+        if not self.launch_requested:
+            return None
+        if self.pid is not None:
+            return self.pid if self.owns(self.pid) else None
+        pid = None
+        for field in lsof("-u", str(os.getuid()), "-d", "1", "-Fpn"):
+            if field.startswith("p") and field[1:].isdigit():
+                pid = int(field[1:])
+            elif field == f"n{self.stdout}" and pid is not None and self.owns(pid):
+                self.pid = pid
+                self.pid_file.write_text(f"{pid}\n")
+                return pid
+        return None
+
+    def stop(self, graceful=signal.SIGTERM):
+        pid = self.running_pid()
+        if pid is None and self.launch_requested and self.pid is None:
+            # open may have handed the launch off just before being interrupted.
+            deadline = time.monotonic() + 3
+            while pid is None and time.monotonic() < deadline:
+                time.sleep(0.2)
+                pid = self.running_pid()
+        if pid is None:
+            return
+        signals = [(graceful, 10), (signal.SIGKILL, 4)]
+        for action, seconds in signals:
+            if not self.owns(pid):
+                return
+            try:
+                os.kill(pid, action)
+            except ProcessLookupError:
+                return
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                if not self.owns(pid):
+                    return
+                time.sleep(0.2)
+        if self.owns(pid):
+            raise RuntimeError(f"Test process {pid} is still running after cleanup.")
+
+
+def wait_for(value, seconds, message, guard):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        guard.check()
+        if result := value():
+            return result
+        time.sleep(0.25)
+    raise RuntimeError(message)
+
+
+def read_if_present(path):
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def endpoint(value):
+    address, separator, port = value.rpartition(":")
+    try:
+        if not separator or not port.isascii() or not port.isdecimal() or not 0 <= int(port) <= 65535:
+            raise ValueError
+        ip = ipaddress.IPv4Address(address)
+        if ip.is_unspecified or ip.is_multicast or int(ip) == 0xFFFFFFFF:
+            raise ValueError
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Choose one IPv4 interface and a UDP port (0 for automatic).") from error
+    return f"{ip}:{int(port)}"
+
+
+class Host:
+    def __init__(self, app, output, *, resume=False):
+        self.output = output
+        self.data = output / "data"
+        self.password = self.data / "password"
+        self.log = output / "host.log"
+        self.manifest = output / "launch.json"
+        self.process = AppProcess(app, "kubedesk", output, resume=resume)
+
+    def prepare(self):
+        self.output.mkdir(mode=0o700, parents=True)
+        self.data.mkdir(mode=0o700)
+        test_id = f"app-view-{secrets.token_hex(8)}"
+        with os.fdopen(os.open(self.password, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
+            file.write(secrets.token_urlsafe(24) + "\n")
+        self.manifest.write_text(json.dumps({"app": str(self.process.app), "test_id": test_id}) + "\n")
+        return test_id
+
+    def start(self, listen, guard):
+        test_id = self.prepare()
+        self.process.start(
+            ["--log-file", self.log, "serve", "--server", "", "--id", test_id, "--listen", listen,
+             "--password-file", self.password, "--approve", "auto", "--permissions", "view,input",
+             "--allow-remote-virtual-displays"],
+            background=True, environment={"KD_DATA_DIR": self.data, "RUST_LOG": "info"},
+        )
+
+        def ready():
+            status = self.status()
+            return status if status["pid"] and status["listen"] and status["screen_recording"] is not None else None
+
+        return wait_for(ready, 20, f"Test host did not become ready. See {self.output}.", guard)
+
+    def status(self):
+        pid = self.process.running_pid()
+        listen = HOST_LISTEN.search(read_if_present(self.process.stdout))
+        grants = HOST_PERMISSIONS.search(read_if_present(self.log))
+        return {
+            "running": pid is not None,
+            "pid": pid,
+            "listen": listen[1] if pid and listen else None,
+            "accessibility": grants[1] == "true" if pid and grants else None,
+            "screen_recording": grants[2] == "true" if pid and grants else None,
+        }
+
+    def stop(self):
+        self.process.stop(signal.SIGINT)
+
+
+def run_controller(host, status, fixture, output, guard):
+    address = status["listen"]
+    if not address.startswith("127.0.0.1:"):
+        raise RuntimeError("The test host is not listening on loopback.")
+    test_id = json.loads(host.manifest.read_text())["test_id"]
+    controller_data = output / "controller-data"
+    command = [
+        host.process.executable, "--data-dir", controller_data,
+        "connect", test_id, "--direct", address, "--server", "", "--password-file", host.password,
+        "--app-view", f"bundle:{fixture.identifier}", "--app-view-size", APP_MODE,
+        "--app-view-snapshot", output / "frame.png",
+        "--app-view-input", "400", "318", ENGLISH, CHINESE,
+        "--app-view-hold", "2", "--duration", "15",
+    ]
+    guard.check()
+    environment = dict(process_environment(), KD_DATA_DIR=str(controller_data))
+    with (output / "controller.log").open("xb") as log, subprocess.Popen(
+        command, env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
+    ) as controller:
+        try:
+            deadline = time.monotonic() + 45
+            while controller.poll() is None:
+                guard.check()
+                if not fixture.running_pid():
+                    raise RuntimeError("TestWindows exited before the controller finished.")
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Controller did not finish within 45 seconds.")
+                time.sleep(0.25)
+            if controller.returncode != 0:
+                raise RuntimeError(f"Controller exited with status {controller.returncode}. See controller.log.")
+        finally:
+            if controller.poll() is None:
+                controller.terminate()
+                try:
+                    controller.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    controller.kill()
+
+
+def event_records(path):
+    if path.exists():
+        with path.open(encoding="utf-8") as file:
+            for line in file:
+                if line.endswith("\n"):
+                    yield json.loads(line)
+
+
+def check_input(path):
+    clicked = False
+    commits = []
+    for record in event_records(path):
+        if record["event"] == "editor_click":
+            clicked = True
+        if clicked and record["event"] == "committed_text":
+            commits.append(record)
+    text = "".join(event["text"] for event in commits)
+    return {
+        "clicked_editor": clicked,
+        "english_committed": text.startswith(ENGLISH),
+        "chinese_committed_after_english": text == ENGLISH + CHINESE
+        and commits[-1]["value"] == ENGLISH + CHINESE,
+    }
+
+
+def clean_up(actions, errors):
+    # Give host shutdown a chance to restore the windows before the fixture exits.
+    handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        for action in actions:
+            try:
+                action()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                errors.append(f"Cleanup: {error}")
+    finally:
+        for sig, previous in handlers.items():
+            signal.signal(sig, previous)
+
+
+def scenario(args):
+    output = args.output.resolve()
+    output.mkdir(mode=0o700, parents=True)
+    errors, cleanup = [], []
+    checks = {}
+    controller_attempted = False
+    events = output / "events.jsonl"
+    guard = ProductionGuard(args.production_log)
+    try:
+        guard.check()
+        host = Host(args.host_app.resolve(), output / "host")
+        fixture_output = output / "test-windows"
+        fixture_output.mkdir()
+        fixture = AppProcess(args.test_app.resolve(), "TestWindows", fixture_output)
+        # Local runners using the same fixture bundle must take turns.
+        with fixture.executable.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                cleanup.append(host.stop)
+                status = host.start(LOOPBACK, guard)
+                if not (status["accessibility"] and status["screen_recording"]):
+                    raise RuntimeError("Test host lacks accessibility or screen recording permission. See host/host.log.")
+                guard.check()
+                cleanup.append(fixture.stop)
+                fixture.start(["--events", events])
+
+                def fixture_ready():
+                    return fixture.running_pid() and any(record["event"] == "ready" for record in event_records(events))
+
+                wait_for(fixture_ready, 15, "TestWindows did not become ready. See test-windows/stderr.log.", guard)
+                controller_attempted = True
+                run_controller(host, status, fixture, output, guard)
+            finally:
+                clean_up(cleanup, errors)
+    except KeyboardInterrupt:
+        errors.append("Scenario interrupted.")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        errors.append(str(error))
+
+    if controller_attempted:
+        try:
+            checks["input"] = check_input(events)
+            for name, passed in checks["input"].items():
+                if not passed:
+                    errors.append(f"Input check failed: {name}.")
+        except (OSError, ValueError, KeyError) as error:
+            errors.append(f"Could not read input events: {error}")
+        try:
+            frame = checks["frame"] = check_frame(output / "frame.png")
+            if not frame["test_window_visible"]:
+                errors.append("Controller frame does not show the TestWindows editor.")
+            if frame["black_top_band"]:
+                errors.append(f"Black top band: {frame['top_band_rows']} consecutive rows.")
+            if frame["black_corners"]:
+                errors.append(f"Black corners: {', '.join(frame['black_corners'])}.")
+        except (OSError, ValueError) as error:
+            errors.append(f"Frame check failed: {error}")
+    result = {"scenario": args.scenario, "passed": not errors, "checks": checks, "errors": errors}
+    (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    for message in errors:
+        print(f"FAIL {message}")
+    print(f"{'PASS' if result['passed'] else 'FAIL'} {args.scenario}. Results in {output}.")
+    return int(not result["passed"])
+
+
+def host_command(args):
+    output = args.output.resolve()
+    if args.action == "start":
+        guard = ProductionGuard(args.production_log)
+        guard.check()
+        host = Host(args.app.resolve(), output)
+        try:
+            status = host.start(args.listen, guard)
+        except BaseException:
+            errors = []
+            clean_up([host.stop], errors)
+            for error in errors:
+                print(error)
+            raise
+        print(json.dumps(status))
+    else:
+        manifest = json.loads((output / "launch.json").read_text())
+        host = Host(Path(manifest["app"]), output, resume=True)
+        if args.action == "stop":
+            host.stop()
+        print(json.dumps(host.status()))
+    return 0
+
+
+def interrupt(_signal, _frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, interrupt)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run")
+    run.add_argument("scenario", choices=["single-window"])
+    run.add_argument("--host-app", type=Path, required=True)
+    run.add_argument("--test-app", type=Path, required=True)
+    run.add_argument("--output", type=Path, required=True)
+    run.add_argument("--production-log", type=Path, action="append", required=True)
+    host = commands.add_parser("host")
+    actions = host.add_subparsers(dest="action", required=True)
+    for action in ("start", "stop", "status"):
+        step = actions.add_parser(action)
+        step.add_argument("--output", type=Path, required=True)
+        if action == "start":
+            step.add_argument("--app", type=Path, required=True)
+            step.add_argument("--listen", type=endpoint, default=LOOPBACK)
+            step.add_argument("--production-log", type=Path, action="append", required=True)
+    args = parser.parse_args()
+    try:
+        return scenario(args) if args.command == "run" else host_command(args)
+    except KeyboardInterrupt:
+        parser.exit(130, "Interrupted.\n")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
