@@ -17,7 +17,7 @@ import '../../windowing/fake_window_host.dart';
 
 /// Mock client that remembers every request and can hold `connect` back.
 class SpyClient extends MockKubeDeskClient {
-  SpyClient({super.options});
+  SpyClient({super.options, super.maintenance});
 
   final List<ConnectRequest> requests = [];
 

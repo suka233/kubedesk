@@ -143,11 +143,16 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
           initialData: maintenance.currentUpdate,
           builder: (context, snapshot) {
             final status = snapshot.data!;
+            // A build that cannot install an update itself only points to the download.
+            final manual = maintenance.manualUpdateDownload;
             final description = switch (status.phase) {
               UpdatePhase.disabled => l.updateDisabled,
               UpdatePhase.idle => l.updateCurrent,
               UpdatePhase.checking => l.updateChecking,
-              UpdatePhase.available => l.updateAvailable(status.version),
+              UpdatePhase.available =>
+                manual != null
+                    ? l.updateManualAvailable(status.version)
+                    : l.updateAvailable(status.version),
               UpdatePhase.downloading => l.updateDownloading,
               UpdatePhase.ready => l.updateReady(status.version),
               UpdatePhase.installing => l.updateInstalling,
@@ -173,12 +178,18 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
                             onPressed: () => unawaited(_run(maintenance.checkForUpdates)),
                             child: Text(l.updateCheck),
                           ),
-                        if (status.phase == UpdatePhase.available)
+                        if (status.phase == UpdatePhase.available && manual != null)
+                          ManualDownloadButton(
+                            key: const ValueKey('settings-update-download-manual'),
+                            download: manual,
+                            onError: (message) => setState(() => _error = message),
+                          )
+                        else if (status.phase == UpdatePhase.available)
                           FilledButton(
                             onPressed: () => unawaited(_run(maintenance.downloadUpdate)),
                             child: Text(l.updateDownload),
                           ),
-                        if (status.phase == UpdatePhase.ready)
+                        if (status.phase == UpdatePhase.ready && manual == null)
                           FilledButton(
                             onPressed: () => unawaited(_run(maintenance.installUpdate)),
                             child: Text(l.updateInstall),
@@ -240,6 +251,67 @@ class _AutoCheckTile extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// "Download new version": opens the package address in the browser. When no
+/// browser starts, [onError] gets a line that says where to download it.
+class ManualDownloadButton extends StatefulWidget {
+  const ManualDownloadButton({
+    super.key,
+    required this.download,
+    this.onError,
+    this.compact = false,
+  });
+
+  final ManualUpdateDownload download;
+
+  /// A text button, for the thin notice bar, instead of the filled one.
+  final bool compact;
+
+  /// Called with the text to show when the browser could not be started.
+  final ValueChanged<String>? onError;
+
+  @override
+  State<ManualDownloadButton> createState() => _ManualDownloadButtonState();
+}
+
+class _ManualDownloadButtonState extends State<ManualDownloadButton> {
+  bool _opening = false;
+
+  Future<void> _open() async {
+    if (_opening) return;
+    final l = context.l10n;
+    final url = widget.download.updateDownloadUrl;
+    setState(() => _opening = true);
+    try {
+      await widget.download.openUpdateDownload();
+    } on Object {
+      if (mounted) {
+        final message = l.updateDownloadOpenFailed(url);
+        final report = widget.onError;
+        if (report != null) {
+          report(message);
+        } else {
+          showKdToast(context, message, tone: KdTone.danger);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final onPressed = _opening ? null : () => unawaited(_open());
+    const icon = Icon(Icons.open_in_new_rounded, size: 18);
+    final label = Text(context.l10n.updateDownloadNew);
+    return Tooltip(
+      message: widget.download.updateDownloadUrl,
+      child: widget.compact
+          ? TextButton.icon(onPressed: onPressed, icon: icon, label: label)
+          : FilledButton.icon(onPressed: onPressed, icon: icon, label: label),
     );
   }
 }

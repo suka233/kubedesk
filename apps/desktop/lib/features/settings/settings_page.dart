@@ -10,6 +10,7 @@ import '../../shell/settings_controller.dart';
 import '../../util/labels.dart';
 import '../account/account_settings.dart';
 import '../home/home_styles.dart' show Reveal;
+import '../home/host_support.dart';
 import '../install/install_entries.dart';
 import '../install/windows_install.dart';
 import '../onboarding/server_setup.dart';
@@ -29,6 +30,7 @@ import 'settings_lock_section.dart';
 import 'settings_proxy.dart';
 import 'settings_server_tile.dart';
 import 'settings_widgets.dart';
+import 'unattended_status.dart';
 import 'unattended_wizard.dart';
 
 /// Application settings. Every change is saved immediately.
@@ -158,7 +160,9 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildBody(BuildContext context, AppSettings s) {
     final l = context.l10n;
     final device = _client.localDevice;
-    final hasUnattended = _client is ConnectTargets;
+    final hostSupport = _client.hostSupport;
+    final hasUnattended =
+        _client is ConnectTargets && UnattendedReadiness.appliesTo(device.platform);
     return Scrollbar(
       controller: _scroll,
       child: SingleChildScrollView(
@@ -298,87 +302,97 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
                 const SizedBox(height: KdTokens.s24),
-                SettingsSection(
-                  title: l.settingsSectionSecurity,
-                  trailing: const ProtectedMark(),
-                  children: [
-                    SettingTile(
-                      title: l.settingsAcceptTitle,
-                      hint: l.settingsAcceptHint,
-                      block: true,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          ApprovalManagedBuilder(
-                            builder: (context, managed) => AcceptModeOptions(
-                              value: s.approvalMode,
-                              managed: managed,
-                              onChanged: (m) {
-                                setState(() => _acceptNote = m == ApprovalMode.passwordDirect);
-                                _update((s) => s.copyWith(approvalMode: m));
-                              },
-                            ),
-                          ),
-                          Reveal(
-                            show: _acceptNote && s.approvalMode == ApprovalMode.passwordDirect,
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: KdTokens.s12),
-                              child: FraudNote(
-                                key: const ValueKey('settings-fraud-note-accept'),
-                                message: l.settingsFraudNoteAccept,
+                if (!hostSupport.canHost)
+                  SettingsSection(
+                    title: l.settingsSectionSecurity,
+                    children: [HostUnavailableNote(support: hostSupport, framed: false)],
+                  )
+                else
+                  SettingsSection(
+                    title: l.settingsSectionSecurity,
+                    trailing: const ProtectedMark(),
+                    children: [
+                      SettingTile(
+                        title: l.settingsAcceptTitle,
+                        hint: l.settingsAcceptHint,
+                        block: true,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            ApprovalManagedBuilder(
+                              builder: (context, managed) => AcceptModeOptions(
+                                value: s.approvalMode,
+                                managed: managed,
+                                onChanged: (m) {
+                                  setState(() => _acceptNote = m == ApprovalMode.passwordDirect);
+                                  _update((s) => s.copyWith(approvalMode: m));
+                                },
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    SettingTile(
-                      title: l.settingsDefaultPermissions,
-                      hint: l.settingsDefaultPermissionsHint,
-                      block: true,
-                      child: Wrap(
-                        spacing: KdTokens.s8,
-                        runSpacing: KdTokens.s8,
-                        children: [
-                          for (final p in Permission.values)
-                            PermissionToggleChip(
-                              icon: permissionIcon(p),
-                              label: permissionLabel(context, p),
-                              selected: p == Permission.view || s.defaultPermissions.contains(p),
-                              locked: p == Permission.view,
-                              lockedTooltip: l.settingsPermissionLocked,
-                              onChanged: (on) => _update(
-                                (s) => s.copyWith(
-                                  defaultPermissions: {
-                                    for (final q in Permission.values)
-                                      if (q == Permission.view ||
-                                          (q == p ? on : s.defaultPermissions.contains(q)))
-                                        q,
-                                  },
+                            Reveal(
+                              show: _acceptNote && s.approvalMode == ApprovalMode.passwordDirect,
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: KdTokens.s12),
+                                child: FraudNote(
+                                  key: const ValueKey('settings-fraud-note-accept'),
+                                  message: l.settingsFraudNoteAccept,
                                 ),
                               ),
                             ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                    SettingTile(
-                      title: l.settingsOtpLength,
-                      hint: l.settingsOtpLengthHint,
-                      child: SettingsSegmented<int>(
-                        key: const ValueKey('settings-otp-length'),
-                        label: l.settingsOtpLength,
-                        value: s.otpLength,
-                        onChanged: (v) => _update((s) => s.copyWith(otpLength: v)),
-                        options: const [KdSegment(6, '6'), KdSegment(8, '8'), KdSegment(10, '10')],
+                      SettingTile(
+                        title: l.settingsDefaultPermissions,
+                        hint: l.settingsDefaultPermissionsHint,
+                        block: true,
+                        child: Wrap(
+                          spacing: KdTokens.s8,
+                          runSpacing: KdTokens.s8,
+                          children: [
+                            for (final p in Permission.values)
+                              PermissionToggleChip(
+                                icon: permissionIcon(p),
+                                label: permissionLabel(context, p),
+                                selected: p == Permission.view || s.defaultPermissions.contains(p),
+                                locked: p == Permission.view,
+                                lockedTooltip: l.settingsPermissionLocked,
+                                onChanged: (on) => _update(
+                                  (s) => s.copyWith(
+                                    defaultPermissions: {
+                                      for (final q in Permission.values)
+                                        if (q == Permission.view ||
+                                            (q == p ? on : s.defaultPermissions.contains(q)))
+                                          q,
+                                    },
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
-                    ),
-                    _FixedPasswordTile(client: _client),
-                    if (hasUnattended) const UnattendedSettingTile(),
-                  ],
-                ),
-                const HostSecuritySection(),
+                      SettingTile(
+                        title: l.settingsOtpLength,
+                        hint: l.settingsOtpLengthHint,
+                        child: SettingsSegmented<int>(
+                          key: const ValueKey('settings-otp-length'),
+                          label: l.settingsOtpLength,
+                          value: s.otpLength,
+                          onChanged: (v) => _update((s) => s.copyWith(otpLength: v)),
+                          options: const [
+                            KdSegment(6, '6'),
+                            KdSegment(8, '8'),
+                            KdSegment(10, '10'),
+                          ],
+                        ),
+                      ),
+                      _FixedPasswordTile(client: _client),
+                      if (hasUnattended) const UnattendedSettingTile(),
+                    ],
+                  ),
+                if (hostSupport.canHost) const HostSecuritySection(),
                 const SettingsLockSection(),
-                const AssistSettingsSection(),
+                if (hostSupport.canHost) const AssistSettingsSection(),
                 const SizedBox(height: KdTokens.s24),
                 SettingsSection(
                   title: l.settingsSectionSystem,

@@ -2252,6 +2252,16 @@
   "hostServiceInfoPassword": "The one-time and fixed passwords are shown only to the account signed in at the computer itself (the console). While nobody is signed in there, only a local administrator can see them.",
   "hostServiceInfoSessionHeading": "How others choose a session",
   "hostServiceInfoSession": "After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.",
+  "hostSupportExperimentalTag": "Experimental",
+  "@hostSupportExperimentalTag": {
+    "description": "Small tag on the home card of a Linux X11 session, where this computer can be controlled with limits."
+  },
+  "hostSupportExperimentalBody": "Others can connect only while this app is open. Unattended access, the lock screen and the login screen are not supported.",
+  "hostSupportUnavailableTitle": "This computer can’t be controlled for now",
+  "hostSupportWaylandBody": "This is a Wayland session. Sharing its screen needs the desktop portal, which isn’t supported yet. You can still control other devices.",
+  "hostSupportWaylandHow": "To be controlled: sign out, then choose the X11 (Xorg) session on the login screen.",
+  "hostSupportNoDisplayBody": "No display was found. You can still control other devices.",
+  "hostSupportSettingsNote": "Settings for being controlled, such as passwords and approval, appear here once this computer can be controlled.",
   "settingsHostSecRemoteVirtualTitle": "Allow controllers to use virtual displays (experimental)",
   "@settingsHostSecRemoteVirtualTitle": {
     "description": "macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window"
@@ -2550,6 +2560,14 @@
       }
     }
   },
+  "updateManualAvailable": "Version {version} is available. The Linux app needs the new package downloaded and installed by hand.",
+  "@updateManualAvailable": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
   "updateDownloading": "Downloading and verifying the installer…",
   "updateReady": "Version {version} is verified. End all sessions before installing.",
   "@updateReady": {
@@ -2562,6 +2580,15 @@
   "updateInstalling": "Preparing installation and restart…",
   "updateCheck": "Check for updates",
   "updateDownload": "Download update",
+  "updateDownloadNew": "Download new version",
+  "updateDownloadOpenFailed": "Couldn’t open the browser. Download it from {url}",
+  "@updateDownloadOpenFailed": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
   "updateInstall": "Install and restart",
   "permissionGuideHelperHint": "Grant permissions to {product} Agent. Without Accessibility, it shares the screen in view-only mode and ignores remote input.",
   "@permissionGuideHelperHint": {

@@ -89,7 +89,8 @@
 | macOS（Apple 芯片） | 桌面 App | 桌面 App；虚拟显示器和“画面匹配窗口”是实验性功能 |
 | Android | App | 实验性 |
 | iOS | 即将推出 | 不支持 |
-| Linux | 命令行 | X11 桌面和命令行 |
+| Linux 桌面 App（x86_64） | 桌面 App，X11 和 Wayland 会话都能用 | X11 会话，实验性；Wayland 会话暂不支持 |
+| Linux 命令行 | 命令行 | X11 桌面和命令行 |
 | 浏览器 | 网页控制端，不用安装 | 不支持 |
 
 ## 下载
@@ -99,6 +100,33 @@
 桌面版 0.1.0 需要手动安装 0.1.1，之后客户端会自动检查更新。
 
 <!-- GitHub Releases：首个版本发布后，在这里放发布页链接。 -->
+
+### Linux 桌面 App
+
+在 [GitHub Releases](https://github.com/suka233/kubedesk/releases) 页面下载下面两个文件之一，`<版本>` 是版本号：
+
+- `KubeDesk-<版本>-linux-x86_64.deb`
+- `KubeDesk-<版本>-linux-x86_64.AppImage`
+
+用同一个发布里的 `SHA256SUMS` 核对 SHA-256，然后安装：
+
+```bash
+# .deb 包
+sudo apt install ./KubeDesk-<版本>-linux-x86_64.deb
+
+# AppImage：加上可执行权限，直接运行
+chmod +x KubeDesk-<版本>-linux-x86_64.AppImage
+./KubeDesk-<版本>-linux-x86_64.AppImage
+```
+
+支持 x86_64 架构，Ubuntu 22.04 及以上、deepin 25 等较新的发行版。
+
+- **控制别人的电脑：** X11 和 Wayland 会话都能用。
+- **被控制（实验性）：** X11 会话下可以。App 开着时别人才能连接，不支持无人值守，也不能操作锁屏和登录界面。
+- **Wayland 会话：** 这台电脑暂时不能被控制，App 首页会说明。想被控制，注销后在登录界面选择 X11（Xorg）会话；有些较新的发行版已经不再提供这个会话，那里的 App 只能控制别的电脑。
+- **更新：** Linux 版不会自己安装更新。有新版本时，App 会提示，并在浏览器里打开下载页；新包的安装方式和第一次一样。
+
+Linux 命令行是另一个程序 `kubedesk`，见[命令行 README](crates/kd-cli/README.md)。
 
 ## 自建服务器
 
@@ -218,7 +246,7 @@ docker exec "$CONTAINER" kubedesk-server --data-dir /data --public-url "$PUBLIC_
 | 目录 | 内容 |
 | --- | --- |
 | `crates/` | Rust 核心：协议、加密、传输、会话功能、SDK，以及服务器（`kd-server`）、命令行（`kd-cli`）和 App 用的原生桥接（`kd-flutter`） |
-| `apps/desktop/` | macOS 和 Windows 的 Flutter 桌面 App |
+| `apps/desktop/` | macOS、Windows 和 Linux 的 Flutter 桌面 App |
 | `apps/mobile/` | Android 和 iOS 的 Flutter App |
 | `apps/web-client/` | 浏览器网页控制端 |
 | `apps/web-admin/` | 服务器管理后台 |

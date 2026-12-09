@@ -8,6 +8,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../home/home_styles.dart';
+import '../home/host_support.dart' show isLinuxDesktop;
 import 'settings_errors.dart';
 import 'settings_lock.dart';
 import 'settings_widgets.dart';
@@ -95,6 +96,8 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
         builder: (context, snapshot) {
           final s = snapshot.data ?? access.hostSecurity;
           final l = context.l10n;
+          // A Linux desktop cannot keep the computer awake or share its camera.
+          final linux = isLinuxDesktop(KubeDeskClient.instance);
           return SettingsSection(
             title: l.settingsHostSecTitle,
             trailing: const ProtectedMark(),
@@ -119,14 +122,15 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
                 managed: s.managed.contains('lockOnSessionEnd'),
                 onChanged: (v) => _apply((s) => s.copyWith(lockOnSessionEnd: v)),
               ),
-              _SwitchTile(
-                switchKey: const ValueKey('settings-keep-awake'),
-                title: l.settingsHostSecAwakeTitle,
-                hint: l.settingsHostSecAwakeHint,
-                value: s.keepAwake,
-                managed: s.managed.contains('keepAwake'),
-                onChanged: (v) => _apply((s) => s.copyWith(keepAwake: v)),
-              ),
+              if (!linux)
+                _SwitchTile(
+                  switchKey: const ValueKey('settings-keep-awake'),
+                  title: l.settingsHostSecAwakeTitle,
+                  hint: l.settingsHostSecAwakeHint,
+                  value: s.keepAwake,
+                  managed: s.managed.contains('keepAwake'),
+                  onChanged: (v) => _apply((s) => s.copyWith(keepAwake: v)),
+                ),
               _SwitchTile(
                 switchKey: const ValueKey('settings-auto-record'),
                 title: l.settingsHostSecRecordTitle,
@@ -137,14 +141,15 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
               ),
               if (s.autoRecord || s.recordingDirectory.isNotEmpty)
                 _DirectoryTile(settings: s, apply: _apply),
-              _SwitchTile(
-                switchKey: const ValueKey('settings-unattended-camera'),
-                title: l.settingsHostSecCameraTitle,
-                hint: l.settingsHostSecCameraHint,
-                value: s.allowUnattendedCamera,
-                managed: s.managed.contains('allowUnattendedCamera'),
-                onChanged: (v) => _apply((s) => s.copyWith(allowUnattendedCamera: v)),
-              ),
+              if (!linux)
+                _SwitchTile(
+                  switchKey: const ValueKey('settings-unattended-camera'),
+                  title: l.settingsHostSecCameraTitle,
+                  hint: l.settingsHostSecCameraHint,
+                  value: s.allowUnattendedCamera,
+                  managed: s.managed.contains('allowUnattendedCamera'),
+                  onChanged: (v) => _apply((s) => s.copyWith(allowUnattendedCamera: v)),
+                ),
               // The virtual display exists on macOS only, and the host is this computer.
               if (defaultTargetPlatform == TargetPlatform.macOS) ...[
                 _SwitchTile(

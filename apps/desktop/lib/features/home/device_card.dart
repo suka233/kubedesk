@@ -11,10 +11,12 @@ import '../host/share_dialog.dart';
 import '../install/install_entries.dart';
 import '../onboarding/permission_guide.dart';
 import '../settings/fixed_password_dialog.dart';
+import '../settings/unattended_status.dart' show UnattendedReadiness;
 import '../settings/unattended_wizard.dart';
 import 'device_card_service.dart';
 import 'device_identity.dart';
 import 'home_styles.dart';
+import 'host_support.dart';
 import 'server_error_note.dart';
 import 'server_retry_note.dart';
 
@@ -95,6 +97,10 @@ class _DeviceCardState extends State<DeviceCard> with SingleTickerProviderStateM
   Widget build(BuildContext context) => _card(context, _connection);
 
   Widget _card(BuildContext context, HostServiceConnection connection) {
+    final support = _client.hostSupport;
+    // This computer only controls others: no ID, password or sharing to show,
+    // only who it is, the state of the server and why it cannot be controlled.
+    if (!support.canHost) return _controlOnlyCard(support);
     // While the service gives this sign-in less than the full panel, the ID and
     // password are not this app's to show; each case says what it can.
     if (connection.controllerOnly) {
@@ -159,6 +165,7 @@ class _DeviceCardState extends State<DeviceCard> with SingleTickerProviderStateM
                   _Identity(
                     client: _client,
                     status: status,
+                    support: support,
                     onCopyId: _copy,
                     onRenamed: () => setState(() {}),
                   ),
@@ -200,7 +207,10 @@ class _DeviceCardState extends State<DeviceCard> with SingleTickerProviderStateM
             ),
           ),
           const Divider(),
-          if (_client is ConnectTargets) const UnattendedHomeRow(),
+          // Unattended access is for the desktops that keep hosting with the window closed.
+          if (_client is ConnectTargets &&
+              UnattendedReadiness.appliesTo(_client.localDevice.platform))
+            const UnattendedHomeRow(),
           if (_client is ClientAssistance) ...[
             KdSettingRow(
               title: context.l10n.hostShareRowTitle,
@@ -225,19 +235,39 @@ class _DeviceCardState extends State<DeviceCard> with SingleTickerProviderStateM
       ),
     );
   }
+
+  /// The card of a computer that cannot be controlled: it keeps the name, the
+  /// state of the server connection and the notes about that connection.
+  Widget _controlOnlyCard(HostPlatformSupport support) => KdCard(
+    padding: const EdgeInsets.all(KdTokens.s24),
+    child: StreamBuilder<ServerStatus>(
+      initialData: _client.currentServerStatus,
+      stream: _client.serverStatus,
+      builder: (context, snapshot) => _Identity(
+        client: _client,
+        status: snapshot.data ?? const ServerStatus.offline(),
+        support: support,
+        onCopyId: _copy,
+        onRenamed: () => setState(() {}),
+      ),
+    ),
+  );
 }
 
-/// Device name, platform, server status pill and the big ID.
+/// Device name, platform, server status pill and the big ID. Where this
+/// computer cannot be controlled there is no ID, and a note says why.
 class _Identity extends StatelessWidget {
   const _Identity({
     required this.client,
     required this.status,
+    required this.support,
     required this.onCopyId,
     required this.onRenamed,
   });
 
   final KubeDeskClient client;
   final ServerStatus status;
+  final HostPlatformSupport support;
   final Future<void> Function(String text, String message) onCopyId;
   final VoidCallback onRenamed;
 
@@ -259,6 +289,10 @@ class _Identity extends StatelessWidget {
           retryScheduled: status.retryAt != null,
         ),
         if (client.hostPanel case final panel?) _HostBackendNote(panel: panel),
+        if (support.level == HostSupportLevel.experimental) ...[
+          const SizedBox(height: KdTokens.s12),
+          const ExperimentalHostNote(),
+        ],
         const PortableInstallNote(),
         if (hasServer && status.kind == ServerStatusKind.error) ...[
           const SizedBox(height: KdTokens.s8),
@@ -269,8 +303,13 @@ class _Identity extends StatelessWidget {
           const SizedBox(height: KdTokens.s8),
           ServerRetryNote(reason: retryReason),
         ],
-        const SizedBox(height: KdTokens.s24),
-        DeviceIdBlock(id: id, registering: registering, onCopy: onCopyId),
+        if (support.canHost) ...[
+          const SizedBox(height: KdTokens.s24),
+          DeviceIdBlock(id: id, registering: registering, onCopy: onCopyId),
+        ] else ...[
+          const SizedBox(height: KdTokens.s20),
+          HostUnavailableNote(support: support),
+        ],
       ],
     );
   }

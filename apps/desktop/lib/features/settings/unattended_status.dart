@@ -79,6 +79,10 @@ class UnattendedReadiness {
     );
   }
 
+  /// Whether [platform] has unattended access at all. A Linux desktop is
+  /// reachable only while its app is open, so it has no such thing to set up.
+  static bool appliesTo(DevicePlatform platform) => platform != DevicePlatform.linux;
+
   final List<UnattendedItem> items;
 
   /// Whether the background process runs now (selects whose permissions to show).

@@ -5931,6 +5931,48 @@ abstract class AppLocalizations {
   /// **'After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.'**
   String get hostServiceInfoSession;
 
+  /// Small tag on the home card of a Linux X11 session, where this computer can be controlled with limits.
+  ///
+  /// In en, this message translates to:
+  /// **'Experimental'**
+  String get hostSupportExperimentalTag;
+
+  /// No description provided for @hostSupportExperimentalBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Others can connect only while this app is open. Unattended access, the lock screen and the login screen are not supported.'**
+  String get hostSupportExperimentalBody;
+
+  /// No description provided for @hostSupportUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer can’t be controlled for now'**
+  String get hostSupportUnavailableTitle;
+
+  /// No description provided for @hostSupportWaylandBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This is a Wayland session. Sharing its screen needs the desktop portal, which isn’t supported yet. You can still control other devices.'**
+  String get hostSupportWaylandBody;
+
+  /// No description provided for @hostSupportWaylandHow.
+  ///
+  /// In en, this message translates to:
+  /// **'To be controlled: sign out, then choose the X11 (Xorg) session on the login screen.'**
+  String get hostSupportWaylandHow;
+
+  /// No description provided for @hostSupportNoDisplayBody.
+  ///
+  /// In en, this message translates to:
+  /// **'No display was found. You can still control other devices.'**
+  String get hostSupportNoDisplayBody;
+
+  /// No description provided for @hostSupportSettingsNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings for being controlled, such as passwords and approval, appear here once this computer can be controlled.'**
+  String get hostSupportSettingsNote;
+
   /// macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window
   ///
   /// In en, this message translates to:
@@ -6669,6 +6711,12 @@ abstract class AppLocalizations {
   /// **'Version {version} is available'**
   String updateAvailable(String version);
 
+  /// No description provided for @updateManualAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version} is available. The Linux app needs the new package downloaded and installed by hand.'**
+  String updateManualAvailable(String version);
+
   /// No description provided for @updateDownloading.
   ///
   /// In en, this message translates to:
@@ -6698,6 +6746,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Download update'**
   String get updateDownload;
+
+  /// No description provided for @updateDownloadNew.
+  ///
+  /// In en, this message translates to:
+  /// **'Download new version'**
+  String get updateDownloadNew;
+
+  /// No description provided for @updateDownloadOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t open the browser. Download it from {url}'**
+  String updateDownloadOpenFailed(String url);
 
   /// No description provided for @updateInstall.
   ///
