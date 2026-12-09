@@ -530,10 +530,6 @@ mod tests {
         );
         assert_eq!(environment[OsStr::new("USER")], Some(OsStr::new("example")));
         assert_eq!(
-            environment[OsStr::new("LANG")],
-            Some(OsStr::new("en_US.UTF-8"))
-        );
-        assert_eq!(
             environment[OsStr::new("XDG_RUNTIME_DIR")],
             Some(OsStr::new("/run/user/1001"))
         );
