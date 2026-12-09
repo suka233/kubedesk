@@ -1335,6 +1335,9 @@ impl Root {
         if server.trim_end_matches('/') != self.app_server.trim_end_matches('/') {
             return ClaimTarget::unavailable(DeviceClaimResult::DifferentServer);
         }
+        if !host_platform::can_host() {
+            return ClaimTarget::unavailable(DeviceClaimResult::Unsupported);
+        }
         if let Some(service) = &self.service {
             return if service.same_server(server, self.app_pin) {
                 service.claim_target()

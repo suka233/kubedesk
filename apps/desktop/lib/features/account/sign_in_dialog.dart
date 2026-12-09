@@ -74,6 +74,9 @@ class _SignInDialogState extends State<SignInDialog> {
   // Whether signing in also adds this computer to My devices; every try uses the same choice.
   bool _claim = true;
 
+  // A computer that others cannot control has nothing to add to My devices.
+  final bool _canClaim = KubeDeskClient.instance.hostSupport.canHost;
+
   // After several failed attempts the server wants an image answered with every try.
   bool _captchaOn = false;
   AccountCaptcha? _captcha;
@@ -201,7 +204,7 @@ class _SignInDialogState extends State<SignInDialog> {
         totp: verifying ? _code.text : null,
         captchaId: image?.captchaId,
         captchaAnswer: image == null ? null : _answer.text.trim(),
-        claimThisDevice: _claim,
+        claimThisDevice: _claim && _canClaim,
       );
       if (mounted) Navigator.of(context).pop(true);
     } on Object catch (e) {
@@ -390,8 +393,10 @@ class _SignInDialogState extends State<SignInDialog> {
             const SizedBox(height: KdTokens.s16),
             _captchaField(),
           ],
-          const SizedBox(height: KdTokens.s8),
-          _claimOption(context),
+          if (_canClaim) ...[
+            const SizedBox(height: KdTokens.s8),
+            _claimOption(context),
+          ],
         ],
         _errorBanner(context),
       ],

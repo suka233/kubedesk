@@ -136,6 +136,36 @@ void main() {
       expect(env.client.signInClaims, isEmpty);
     });
 
+    testWidgets('is not offered on a computer that others cannot control', (tester) async {
+      final env = await AccountEnv.create(
+        tester,
+        signedIn: false,
+        platform: DevicePlatform.linux,
+        hostPlatformSupport: const HostPlatformSupport(
+          level: HostSupportLevel.unavailable,
+          reason: HostUnavailableReason.waylandSession,
+        ),
+      );
+      setTestSize(tester, const Size(900, 900));
+      await tester.pumpWidget(
+        harness(
+          Builder(
+            builder: (context) => FilledButton(
+              onPressed: () => showSignInDialog(context),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_claimBox), findsNothing);
+
+      await _signInAs(tester, MockAccounts.plain);
+      expect(env.client.signInClaims, [false]);
+      expect(env.client.mockDeviceClaimAttempts, 0);
+    });
+
     testWidgets('reads in Chinese', (tester) async {
       await _openSignIn(tester, locale: const Locale('zh'));
       expect(find.text('把这台电脑加入我的设备'), findsOneWidget);

@@ -110,6 +110,7 @@ class NativeKubeDeskClient
   );
   late final NativeAccount _account = NativeAccount(
     call: (payload) => rust.accountCall(payload: payload),
+    canClaimDevice: () => hostPlatformSupport.canHost,
     server: () => _store.settings.serverAddress.isEmpty
         ? ''
         : _normalize(_store.settings.serverAddress).toString(),

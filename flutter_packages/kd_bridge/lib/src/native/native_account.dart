@@ -7,7 +7,9 @@ import 'native_session.dart';
 
 /// Metadata adapter; credentials and refresh persistence belong to the SDK.
 class NativeAccount implements AccountService {
-  NativeAccount({required this.call, required this.server});
+  NativeAccount({required this.call, required this.server, this.canClaimDevice});
+
+  final bool Function()? canClaimDevice;
 
   final Future<String> Function(String) call;
   final String Function() server;
@@ -204,7 +206,7 @@ class NativeAccount implements AccountService {
     _setUser(value);
     final user = _user!;
     _lastClaim = null;
-    if (claimThisDevice) {
+    if (claimThisDevice && (canClaimDevice?.call() ?? true)) {
       await _claim(user, fromSignIn: true);
     }
     return user;

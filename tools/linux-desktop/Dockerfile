@@ -1,4 +1,4 @@
-FROM ubuntu:22.04
+FROM ubuntu:22.04 AS builder
 
 ARG TARGETARCH
 ARG FLUTTER_VERSION=3.44.9
@@ -18,10 +18,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git wget unzip xz-utils zip \
     build-essential clang cmake ninja-build pkg-config \
-    libgtk-3-dev libasound2-dev \
-    libgl1-mesa-dri libegl-mesa0 fonts-dejavu-core \
-    dbus-x11 imagemagick openbox python3-gi python3-pil \
-    weston xwayland xclip xdotool x11-utils xvfb xauth \
+    libgtk-3-dev libasound2-dev meson nasm \
     && rm -rf /var/lib/apt/lists/*
 
 RUN case "$TARGETARCH" in arm64) rust_arch=aarch64;; amd64) rust_arch=x86_64;; *) exit 1;; esac \
@@ -37,29 +34,16 @@ RUN git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/f
     && flutter precache --linux \
     && flutter --version
 
+WORKDIR /workspace
+
+FROM builder AS package
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    meson nasm tesseract-ocr-eng tesseract-ocr \
+    desktop-file-utils dpkg-dev file lintian python3-tomli \
     && rm -rf /var/lib/apt/lists/*
 
-# Jammy ships older codec headers than the SDK requires. Build shared codecs
-# on the same glibc baseline and make them available as system libraries.
-RUN mkdir -p /tmp/vpx /tmp/dav1d \
-    && wget -q https://storage.googleapis.com/downloads.webmproject.org/releases/webm/libvpx-1.15.2.tar.gz -O /tmp/vpx.tar.gz \
-    && tar -xzf /tmp/vpx.tar.gz --strip-components=1 -C /tmp/vpx \
-    && cd /tmp/vpx \
-    && ./configure --prefix=/opt/codecs --enable-shared --disable-static --disable-examples --disable-tools --disable-docs --disable-unit-tests \
-    && make -j3 && make install \
-    && wget -q https://github.com/videolan/dav1d/archive/refs/tags/1.5.1.tar.gz -O /tmp/dav1d.tar.gz \
-    && tar -xzf /tmp/dav1d.tar.gz --strip-components=1 -C /tmp/dav1d \
-    && meson setup /tmp/dav1d/build /tmp/dav1d --prefix=/opt/codecs --libdir=lib --default-library=shared -Denable_tests=false -Denable_tools=false \
-    && ninja -C /tmp/dav1d/build -j3 install \
-    && printf '%s\n' /opt/codecs/lib > /etc/ld.so.conf.d/kubedesk-codecs.conf \
-    && ldconfig \
-    && rm -rf /tmp/vpx /tmp/dav1d /tmp/vpx.tar.gz /tmp/dav1d.tar.gz
-
-ENV KD_VPX_LIB_DIR=/opt/codecs/lib \
-    KD_VPX_INCLUDE_DIR=/opt/codecs/include \
-    KD_DAV1D_LIB_DIR=/opt/codecs/lib \
-    KD_DAV1D_INCLUDE_DIR=/opt/codecs/include
-
-WORKDIR /workspace
+FROM builder AS test
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    dbus-x11 desktop-file-utils fonts-dejavu-core imagemagick libegl-mesa0 \
+    libgl1-mesa-dri openbox python3-gi python3-pil python3-tomli tesseract-ocr \
+    tesseract-ocr-eng weston xwayland xclip xdg-utils xdotool x11-utils xvfb xauth \
+    && rm -rf /var/lib/apt/lists/*

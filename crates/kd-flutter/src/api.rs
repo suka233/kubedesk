@@ -396,6 +396,10 @@ pub struct DesktopUpdater(kd_sdk::updates::KdUpdater);
 
 /// Creates an updater on a native worker thread.
 pub fn create_desktop_updater() -> Result<DesktopUpdater, BridgeError> {
+    #[cfg(target_os = "linux")]
+    if let Ok(platform) = kd_sdk::updates::platform() {
+        tracing::info!(platform, "desktop update platform");
+    }
     kd_sdk::updates::KdUpdater::new()
         .map(DesktopUpdater)
         .map_err(update_error)

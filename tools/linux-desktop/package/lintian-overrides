@@ -1,0 +1,6 @@
+# The standalone desktop application installs its private bundle under /opt.
+kubedesk: dir-or-file-in-opt opt/kubedesk/*
+
+# The pinned Flutter engine includes these Skia dependencies.
+kubedesk: embedded-library freetype opt/kubedesk/lib/libflutter_linux_gtk.so
+kubedesk: embedded-library libjpeg opt/kubedesk/lib/libflutter_linux_gtk.so

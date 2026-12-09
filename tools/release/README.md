@@ -22,6 +22,16 @@ The JSON format is:
       "url": "https://example.com/releases/KubeDesk-0.2.0-setup.exe",
       "size": 123456,
       "sha256": "replace with the 64 hexadecimal SHA-256 characters"
+    },
+    "linux-x86_64-deb": {
+      "url": "https://example.com/releases/KubeDesk-0.2.0-linux-x86_64.deb",
+      "size": 123456,
+      "sha256": "replace with the 64 hexadecimal SHA-256 characters"
+    },
+    "linux-x86_64-appimage": {
+      "url": "https://example.com/releases/KubeDesk-0.2.0-linux-x86_64.AppImage",
+      "size": 123456,
+      "sha256": "replace with the 64 hexadecimal SHA-256 characters"
     }
   }
 }
@@ -44,10 +54,17 @@ can use numeric loopback HTTP, including redirects between numeric loopback
 HTTP URLs. HTTPS downloads cannot redirect to HTTP.
 
 Desktop users on 0.1.0 must install 0.1.1 manually to enable update checks.
-Clients check at startup and every six hours, notify the UI, and install only
-on an explicit action after all sessions end.
+Clients check at startup and every six hours and show available updates in the
+app. On macOS and Windows, installation starts on an explicit action after all
+sessions end. Linux opens the download URL from the signed channel in the
+default browser.
 
 macOS artifacts are DMG images containing the branded app at the root.
 Windows artifacts are the product's NSIS installer supporting `/S`, service
 restart and `/D=` for the existing installation directory. Windows elevation
 uses the normal system consent dialog when required.
+
+Linux desktop artifacts use the release filenames shown in the channel
+example. The version tag must match the workspace version. Publish the draft
+only after the Linux desktop packages and their `.sha256` files appear, then use
+the exact byte counts and hashes of the attached packages in the signed channel.

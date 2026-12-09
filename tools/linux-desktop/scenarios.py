@@ -22,6 +22,7 @@ from PIL import Image
 BIN = Path('/target/release')
 SERVER = 'http://127.0.0.1:31119'
 APP_ID = 'com.usekube.kubedesk.dev'
+APP_NAME = 'KubeDesk Dev'
 PASSWORD = 'example-test-password'
 PROBE_COLOR = (18, 214, 161)
 
@@ -161,12 +162,13 @@ class Screen:
         process.stdin.close()
 
 
-def app_data(scope, name):
+def app_data(scope, name, **settings):
     data = scope.folder / name
     data.mkdir()
     (data / 'desktop.json').write_text(json.dumps({'settings': {
         'serverAddress': SERVER, 'language': 'en', 'theme': 'light',
         'approvalMode': 'fixedPasswordDirect', 'permissions': ['view', 'input', 'clipboard', 'file'],
+        **settings,
     }}))
     return data
 
@@ -194,6 +196,7 @@ def device_id(data):
 
 
 def record_ldd(app, artifacts):
+    app = app.resolve()
     files = [app, *sorted((app.parent / 'lib').glob('*.so'))]
     with (artifacts / 'ldd.txt').open('w') as output:
         elf = run('readelf', '-d', app, capture_output=True, text=True).stdout
@@ -202,6 +205,8 @@ def record_ldd(app, artifacts):
             result = run('ldd', path, capture_output=True, text=True).stdout
             output.write(f'\n{path.name}\n{result}')
             assert 'not found' not in result, f'Missing runtime library for {path.name}'
+            if path.name == 'libkd_flutter.so':
+                assert not re.search(r'lib(vpx|dav1d|opus)\.so', result), result
 
 
 def pattern_box(image):
@@ -219,12 +224,12 @@ def pattern_box(image):
 
 
 def connect_from_ui(screen, peer, use_pointer):
-    x, y = screen.label('Connect to a remote device')
+    width, height = screen.image().size
+    x, y = screen.label('Connect to a remote device', left=width // 3, bottom=height // 2)
     if use_pointer:
         screen.click((x, y + 76 * int(screen.env['GDK_SCALE'])))
     screen.type(peer)
     screen.keys('Return')
-    width, height = screen.image().size
     screen.label('Password required', left=width // 3, right=width * 2 // 3,
                  top=height // 4, bottom=height * 3 // 4)
     screen.type(PASSWORD)
@@ -235,6 +240,70 @@ def read_events(path):
     return [json.loads(line) for line in read(path).splitlines() if line.endswith('}')]
 
 
+def settings_screens(screen, window, artifacts):
+    geometry = screen.geometry(window)
+    _, y = screen.label('Sign in', bottom=170)
+    screen.click((geometry['X'] + geometry['Width'] - 38, y))
+    screen.label('Settings', bottom=180)
+    remaining = {'security of this device': 'settings-security.png',
+                 'check for updates automatically': 'settings-system.png'}
+    for _ in range(26):
+        frame = screen.image()
+        buffer = io.BytesIO()
+        frame.save(buffer, format='PNG')
+        visible = run('tesseract', 'stdin', 'stdout', '--psm', '11',
+                      env=os.environ | {'OMP_THREAD_LIMIT': '1'},
+                      input=buffer.getvalue(), capture_output=True).stdout.decode().casefold()
+        for unsupported in ('run in the background', 'unattended access'):
+            assert unsupported not in visible, visible
+        for heading, name in list(remaining.items()):
+            if heading in visible:
+                frame.save(artifacts / name)
+                del remaining[heading]
+        if not remaining:
+            break
+        screen.x('mousemove', geometry['X'] + geometry['Width'] // 2,
+                 geometry['Y'] + 360, 'click', '--repeat', 3, '5')
+        time.sleep(0.3)
+    assert not remaining, f'Missing settings sections: {list(remaining)}'
+    screen.keys('Escape')
+    screen.label('Connect to a remote device')
+
+
+def expect_wayland_toolbar(screen):
+    width, height = screen.image().size
+
+    def layout():
+        image = screen.image()
+        middle_band = range(width // 4, width * 3 // 4, 16)
+        needed = len(middle_band) * 0.9
+        strip_bottom = next((y for y in range(20, height // 3)
+                             if sum(min(image.getpixel((x, y - 1))) > 180 for x in middle_band) >= needed
+                             and sum(max(image.getpixel((x, y))) < 55 for x in middle_band) >= needed), None)
+        if strip_bottom is None:
+            return None
+        strip_pixels = [x for x in range(width)
+                        if min(image.getpixel((x, strip_bottom - 5))) > 180]
+        if len(strip_pixels) < width // 2:
+            return None
+        middle = (strip_pixels[0] + strip_pixels[-1]) // 2
+        bright = []
+        for y in range(strip_bottom, strip_bottom + 65):
+            row = [image.getpixel((x, y)) for x in range(middle - 130, middle + 130, 4)]
+            if sum(min(pixel) > 190 for pixel in row) >= len(row) * 0.75:
+                bright.append(y)
+        # The toolbar starts ten logical pixels below the strip. The light
+        # capsule is at least 40 pixels tall when its top is not covered.
+        picture = image.getpixel((middle + 320, strip_bottom + 3))
+        strip = image.getpixel((middle + 320, strip_bottom - 5))
+        if (len(bright) >= 39 and 6 <= bright[0] - strip_bottom <= 15
+                and max(picture) < 55 and min(strip) > 180):
+            return image
+        return None
+
+    return until(layout, 'full session toolbar and picture below the Wayland tab strip', 8)
+
+
 def controller(scope, screen, app, key, artifacts, index, wayland=None):
     peer = f'example-pattern-{index}'
     recording = scope.folder / 'input.jsonl'
@@ -243,15 +312,17 @@ def controller(scope, screen, app, key, artifacts, index, wayland=None):
                               '--approve', 'auto', '--permissions', 'view,input', '--pattern',
                               '--record-input', recording, env=screen.env)
     until(lambda: f'Hosting ID={peer}' in read(host_log), 'pattern host registration')
-    data = app_data(scope, 'desktop-state')
+    data = app_data(scope, 'desktop-state', toolbarPinned=bool(wayland))
     process, log = start_app(scope, app, wayland or screen.env, data, key)
     window = None
     if not wayland:
         window = until(screen.apps, 'branded desktop window')[0]
         wm_class = screen.command('xprop', '-id', window, 'WM_CLASS').stdout.decode()
         assert wm_class.count(f'"{APP_ID}"') == 2, wm_class
-    screen.label('Connect to a remote device')
+    width, height = screen.image().size
+    screen.label('Connect to a remote device', left=width // 3, bottom=height // 2)
     if index == 1:
+        screen.label('Experimental', right=500)
         home = screen.image()
         home.save(artifacts / 'home.png')
         screen.click(screen.label('Sign in', bottom=155))
@@ -259,11 +330,18 @@ def controller(scope, screen, app, key, artifacts, index, wayland=None):
         screen.keys('Escape')
         screen.label('Connect to a remote device')
         home = screen.image()
-        run(app, 'kubedesk://guest?id=example', env=screen.env | {'KD_DATA_DIR': str(data)})
+        launcher = [app]
+        if app == Path('/usr/bin/kubedesk-desktop'):
+            launcher = ['gio', 'launch', f'/usr/share/applications/{APP_ID}.desktop']
+        run(*launcher, 'kubedesk://guest?id=example', env=screen.env | {'KD_DATA_DIR': str(data)})
         modal_image(screen, home)
         assert screen.apps() == [window], 'A second instance opened another main window'
         screen.keys('Escape')
         screen.label('Connect to a remote device')
+        settings_screens(screen, window, artifacts)
+    elif index == 'wayland':
+        screen.label('Wayland session', right=560)
+        screen.image().save(artifacts / 'home-wayland.png')
     # The remote-ID field is autofocused. Keep the Weston smoke test on
     # keyboard navigation so Xvfb pointer warps cannot blur that field.
     connect_from_ui(screen, peer, use_pointer=not wayland)
@@ -278,13 +356,16 @@ def controller(scope, screen, app, key, artifacts, index, wayland=None):
         newest = frame()
         return newest if newest and newest[1] != first else None
     image, _ = until(moving_frame, 'moving decoded frames')
-    image.save(artifacts / f'controller-{index}.png')
+
     def increasing_submissions():
         values = [int(value) for value in re.findall(
             r'native texture presentation .*?submitted_frames=(\d+)',
             read(data / 'core/logs/kubedesk.log'))]
         return len(values) >= 2 and values[-1] > values[0] > 0
     until(increasing_submissions, 'increasing native texture submissions')
+    if wayland:
+        image = expect_wayland_toolbar(screen)
+    image.save(artifacts / f'controller-{index}.png')
 
     assert process.poll() is None, read(log)
     if not window:
@@ -324,7 +405,7 @@ def controller(scope, screen, app, key, artifacts, index, wayland=None):
         screen.keys('alt+F4')
     else:
         screen.keys('alt+F4')
-        screen.label('Quit KubeDesk Dev')
+        screen.label(f'Quit {APP_NAME}')
         screen.keys('Return')
     assert process.wait(timeout=12) == 0, read(log)
 
@@ -341,7 +422,7 @@ def prepare_password(scope, data, env):
 def controlled(scope, screen, clip_screen, app, key, artifacts, index):
     data = app_data(scope, 'desktop-state')
     prepare_password(scope, data, screen.env)
-    start_app(scope, app, screen.env, data, key)
+    desktop, desktop_log = start_app(scope, app, screen.env, data, key)
     until(screen.apps, 'host app window')
     peer = until(lambda: device_id(data), 'host device ID')
     native_log = data / 'core/logs/kubedesk.log'
@@ -369,7 +450,11 @@ def controlled(scope, screen, clip_screen, app, key, artifacts, index):
     time.sleep(5.2)  # The first-contact warning delays approval for five seconds.
     screen.click(action)
     until(lambda: approval not in screen.apps(), 'approval window closed')
-    until(lambda: any(event.get('text') == expected for event in read_events(ledger)), 'typed text in GTK entry')
+    def input_received():
+        assert desktop.poll() is None, read(desktop_log)
+        return any(event.get('text') == expected for event in read_events(ledger))
+
+    until(input_received, 'typed text in GTK entry')
     assert any(event.get('clicked') for event in read_events(ledger)), 'GTK target did not receive the click'
     assert viewer.poll() is None, read(viewer_log)
     until(lambda: screen.command('xdotool', 'search', '--onlyvisible', '--name', '^Remote control active$')
@@ -427,7 +512,7 @@ def wayland_smoke(scope, screen, app, key, artifacts, database):
     width, height = screen.image().size
     _, log = scope.start('weston', 'weston', '--backend=x11-backend.so',
                          '--xwayland', '--fullscreen', f'--width={width}', f'--height={height}',
-                         f'--socket={socket}', '--shell=kiosk-shell.so',
+                         f'--socket={socket}', '--shell=desktop-shell.so',
                          env=screen.env | {'XDG_RUNTIME_DIR': str(runtime)})
     until(lambda: (runtime / socket).is_socket(), 'Weston Wayland socket')
     match = until(lambda: re.search(r'xserver listening on display (:\d+)', read(log)), 'XWayland display')
@@ -465,11 +550,19 @@ def scenario(job, root, name, artifacts, screen):
             return False
 
 
-def main(artifacts):
+def main(artifacts, installed=False):
     if 'DBUS_SESSION_BUS_ADDRESS' not in os.environ:
-        os.execvp('dbus-run-session', ['dbus-run-session', '--', sys.executable, __file__, str(artifacts)])
-    app, = Path('/workspace/apps/desktop/build/linux').glob('*/release/bundle/kubedesk-desktop')
-    assert (app.parent / 'lib/libapp.so').is_file(), 'Flutter release AOT library missing'
+        os.execvp('dbus-run-session', ['dbus-run-session', '--', sys.executable, *sys.argv])
+    if installed:
+        global APP_ID, APP_NAME
+        app = Path('/usr/bin/kubedesk-desktop')
+        package_files = run('dpkg-query', '-L', 'kubedesk', text=True, capture_output=True).stdout
+        entry, = (Path(line) for line in package_files.splitlines() if line.endswith('.desktop'))
+        APP_ID = entry.stem
+        APP_NAME = re.search(r'(?m)^Name=(.*)$', read(entry)).group(1)
+    else:
+        app, = Path('/workspace/apps/desktop/build/linux').glob('*/release/bundle/kubedesk-desktop')
+    assert (app.resolve().parent / 'lib/libapp.so').is_file(), 'Flutter release AOT library missing'
     record_ldd(app, artifacts)
     with tempfile.TemporaryDirectory(prefix='desktop-tests-') as directory, Scope(Path(directory)) as lab:
         server_dir = lab.folder / 'server'
@@ -483,6 +576,11 @@ def main(artifacts):
                           text=True, capture_output=True).stdout
         key = re.search(r'(?m)^Public key: (\S+)', server_info).group(1)
         x11 = Screen(lab, ':93', '1280x800')
+        if installed:
+            if not scenario(lambda scope: controller(scope, x11, app, key, artifacts, 1),
+                            lab.folder, 'installed-controller', artifacts, x11):
+                raise SystemExit(1)
+            return
         clip = Screen(lab, ':94', '1280x800')
         scaled = Screen(lab, ':95', '2560x1660', scale=2)
         host = Screen(lab, ':96', '1280x1000')
@@ -493,9 +591,11 @@ def main(artifacts):
                                     lab.folder, f'controller-{index}', artifacts, screen))
             results.append(scenario(lambda scope: controlled(scope, host, clip, app, key, artifacts, index),
                                     lab.folder, f'host-{index}', artifacts, host))
+        wayland = Screen(lab, ':97', '1440x1000')
         results.append(scenario(
-            lambda scope: wayland_smoke(scope, x11, app, key, artifacts, server_dir / 'devices.sqlite3'),
-            lab.folder, 'wayland', artifacts, x11))
+            lambda scope: wayland_smoke(scope, wayland, app, key, artifacts,
+                                        server_dir / 'devices.sqlite3'),
+            lab.folder, 'wayland', artifacts, wayland))
         if not all(results):
             raise SystemExit(1)
 
@@ -504,4 +604,4 @@ if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--probe':
         probe(Path(sys.argv[2]))
     else:
-        main(Path(sys.argv[1]))
+        main(Path(sys.argv[1]), '--installed' in sys.argv[2:])

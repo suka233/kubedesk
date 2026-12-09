@@ -17,6 +17,12 @@ env:
   RUST_TEST_THREADS: "2"
 
 jobs:
+  linux-desktop:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    uses: ./.github/workflows/linux-desktop.yml
+    with:
+      revision: ${{ github.sha }}
+
   checks:
     name: Checks (${{ matrix.os }})
     strategy:
