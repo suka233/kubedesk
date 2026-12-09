@@ -132,6 +132,12 @@ class WindowState extends ChangeNotifier {
 
   Iterable<TabState> get sessionTabs => tabs.where((t) => t.kind == TabKind.session);
 
+  /// The window holds one remote app and nothing else. Such a window is meant to
+  /// feel like the window of a local app: it has no tab strip, and takes no tab
+  /// dragged to it. (Should another tab get in all the same, the strip is there
+  /// again, so that tab can be reached.)
+  bool get immersive => !isMain && tabs.length == 1 && tabs.first.appView;
+
   void touch() => notifyListeners();
 }
 
@@ -287,7 +293,9 @@ class Workspace extends ChangeNotifier {
   /// Opens [session] in a new tab of the main window (or of [viewId]) and
   /// activates it.
   TabState openSession(RemoteSession session, {int? viewId, String? title}) {
-    final window = (viewId != null ? windowByView(viewId) : null) ?? mainWindow;
+    final asked = viewId != null ? windowByView(viewId) : null;
+    // The window of a remote app is not the place for another tab.
+    final window = asked == null || asked.immersive ? mainWindow : asked;
     final tab = TabState(
       id: sessionTabId(session),
       kind: TabKind.session,
@@ -407,9 +415,9 @@ class Workspace extends ChangeNotifier {
   /// Opens a window that shows one application of the other computer and nothing
   /// else. Like [openDisplayWindow], it shares the session with the tab that is
   /// open already, and ends it only when it was the last view of it. The window
-  /// is a tab too, so it can be dragged into another window; which display it
-  /// shows is up to the application's screen, which changes when the other
-  /// computer has to rebuild it.
+  /// has no tab strip (see [WindowState.immersive]); which display it shows is up
+  /// to the application's screen, which changes when the other computer has to
+  /// rebuild it. Where [icon] is a picture, the window wears it in the task bar.
   Future<bool> openAppViewWindow(
     RemoteSession session, {
     required String title,
@@ -438,6 +446,7 @@ class Workspace extends ChangeNotifier {
         minimizable: true,
       ),
     );
+    if (icon != null) unawaited(host.setIcon(viewId, icon));
     final window = WindowState(viewId: viewId, isMain: false, host: host);
     final tab = TabState(
       id: id,
@@ -532,6 +541,8 @@ class Workspace extends ChangeNotifier {
       if (index != null) reorderTab(tabId, index);
       return;
     }
+    // A window that is one remote app takes no other tab.
+    if (dst.immersive) return;
     final tab = src.tabs.firstWhere((t) => t.id == tabId);
     if (tab.isHome) return;
     _removeFromWindow(src, tab);

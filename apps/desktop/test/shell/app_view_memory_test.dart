@@ -49,6 +49,25 @@ void main() {
     expect((await AppViewMemory.open(directory.path)).keyMapping('a', 'b'), isFalse);
   });
 
+  test('that the toolbar of a remote app window was shown is there after a restart', () async {
+    final first = await AppViewMemory.open(directory.path);
+    expect(first.toolbarIntroduced, isFalse);
+    var heard = 0;
+    first.addListener(() => heard++);
+    first
+      ..rememberKeyMapping('office-mac', 'com.google.Chrome', false)
+      ..markToolbarIntroduced()
+      ..markToolbarIntroduced();
+    expect(heard, 2, reason: 'saying it twice changes nothing');
+    await first.saved;
+
+    final second = await AppViewMemory.open(directory.path);
+    expect(second.toolbarIntroduced, isTrue);
+    // It does not get in the way of what was chosen for the apps.
+    expect(second.keyMapping('office-mac', 'com.google.Chrome'), isFalse);
+    expect(second.keyMapping('@window', 'toolbarIntroduced'), isNull);
+  });
+
   test('a choice that cannot be saved is kept for as long as the app runs', () async {
     final memory = AppViewMemory(
       file: File('${directory.path}/missing/dir/${AppViewMemory.fileName}'),

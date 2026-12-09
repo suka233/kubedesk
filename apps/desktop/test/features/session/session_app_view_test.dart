@@ -1,15 +1,18 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/session/app_view_picker.dart';
+import 'package:kubedesk_desktop/features/session/app_view_toolbar.dart' show kAppViewIntroTime;
 import 'package:kubedesk_desktop/features/session/remote_video_view.dart';
 import 'package:kubedesk_desktop/features/session/session_app_view.dart';
 import 'package:kubedesk_desktop/features/session/session_displays.dart';
 import 'package:kubedesk_desktop/features/session/session_page.dart';
+import 'package:kubedesk_desktop/features/session/session_status.dart' show SessionStatChip;
 import 'package:kubedesk_desktop/features/session/session_toolbar.dart';
 import 'package:kubedesk_desktop/features/session/session_view_state.dart';
 import 'package:kubedesk_desktop/shell/app_view_memory.dart';
@@ -81,6 +84,17 @@ class _AppMac extends MockRemoteSession {
   Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled) {
     mapping.add(enabled);
     return super.setAppViewKeyMapping(enabled);
+  }
+}
+
+/// A mock Mac whose answer to a new size waits for the test, once [resizeGate] is set.
+class _GatedMac extends _AppMac {
+  Completer<void>? resizeGate;
+
+  @override
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size) async {
+    await resizeGate?.future;
+    return super.resizeAppView(size);
   }
 }
 
@@ -225,6 +239,25 @@ Future<(SessionAppView, FakeWindowControls, FakeWindowControls)> _openBoth(
   await tester.pump(const Duration(milliseconds: 50));
   await _settle(tester);
   return (appView, tab, window);
+}
+
+/// The pointer rests in the middle of the top edge of the window: the toolbar of
+/// the remote app comes out, and stays out while the pointer is there.
+Future<TestGesture> _revealToolbar(WidgetTester tester) async {
+  final zone = tester.getCenter(find.byKey(const ValueKey('app-view-reveal-zone')));
+  final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  await mouse.addPointer(location: const Offset(400, 300));
+  addTearDown(mouse.removePointer);
+  await mouse.moveTo(zone);
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pump(const Duration(milliseconds: 400));
+  return mouse;
+}
+
+/// A reminder has come in and settled (it slides in first).
+Future<void> _settleNotice(WidgetTester tester) async {
+  await _settle(tester);
+  await tester.pump(const Duration(milliseconds: 400));
 }
 
 Future<void> _openDisplayMenu(WidgetTester tester) async {
@@ -421,7 +454,7 @@ void main() {
       await tester.pump();
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
-      expect(controls.appViewWindows.single.$2, 'Safari (remote app)');
+      expect(controls.appViewWindows.single.$2, 'Safari · Remote');
       expect(s.started, isEmpty, reason: 'nothing is asked before the window has an area');
     });
 
@@ -487,7 +520,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('app-picker-row-2')));
       await tester.pumpAndSettle();
-      expect(controls.appViewWindows.single.$2, 'Google Chrome (remote app)');
+      expect(controls.appViewWindows.single.$2, 'Google Chrome · Remote');
       expect(controls.displayWindows, isEmpty);
       expect(s.started, isEmpty);
 
@@ -529,6 +562,14 @@ void main() {
       expect(find.byKey(const ValueKey('app-view-opening')), findsOneWidget);
       expect(find.text('Opening Google Chrome on Office Mac…'), findsOneWidget);
       expect(find.byType(RemoteVideoView), findsNothing);
+      // While it opens, the card says where the toolbar of the window will be.
+      expect(
+        find.text(
+          'Once it is open, move the pointer to the top middle of the window, or press '
+          'Ctrl+Alt+Shift+T, for the toolbar.',
+        ),
+        findsOneWidget,
+      );
       started.complete();
       await _settle(tester);
       expect(s.started, isEmpty);
@@ -566,6 +607,43 @@ void main() {
         expect(tester.widget<RemoteVideoView>(find.byType(RemoteVideoView)).holdSize, isNull);
       },
     );
+
+    appTest('while the other computer follows a new size the old picture stays, and says so', (
+      tester,
+    ) async {
+      final s = _GatedMac();
+      addTearDown(s.close);
+      final (_, controls) = await _pumpMain(tester, session: s);
+      final appView = await _openWindow(tester, s, controls);
+      s.resizeGate = Completer<void>();
+      tester.view.physicalSize = const Size(900, 600);
+      await _settle(tester);
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump();
+      // The request is out, and not answered: the picture is the old one, in its shape.
+      expect(appView.resizing, isTrue);
+      expect(find.byType(RemoteVideoView), findsOneWidget);
+      expect(
+        tester.widget<RemoteVideoView>(find.byType(RemoteVideoView)).holdSize,
+        const Size(1000, 600),
+      );
+      final note = find.byKey(const ValueKey('app-view-resizing'));
+      expect(note, findsOneWidget);
+      final rect = tester.getRect(note);
+      expect(rect.bottom, lessThanOrEqualTo(600));
+      expect(rect.right, lessThanOrEqualTo(900));
+      expect(rect.left, greaterThan(450), reason: 'in the corner, not over the app');
+      // A reminder at the same time sits above it, and covers nothing of it.
+      s.simulateAppViewNotice(AppViewNoticeKind.foregroundChanged, owner: 'Finder');
+      await _settleNotice(tester);
+      final card = tester.getRect(find.byKey(const ValueKey('app-view-notice-medium')));
+      expect(card.overlaps(tester.getRect(note)), isFalse);
+      expect(card.bottom, lessThanOrEqualTo(tester.getRect(note).top));
+      s.resizeGate!.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(kAppViewSettleTime + const Duration(milliseconds: 20));
+      expect(find.byKey(const ValueKey('app-view-resizing')), findsNothing);
+    });
 
     appTest('goes by the ID the other computer gave the screen after it rebuilt it', (
       tester,
@@ -698,19 +776,134 @@ void main() {
   });
 
   group('the toolbar of the window', () {
-    appTest('has what the app needs: the full desktop, ending it, and the full screen', (
+    final toolbar = find.byKey(const ValueKey('app-view-toolbar'));
+
+    /// Whether the toolbar is in the window (it slides out above the top edge).
+    bool shown(WidgetTester tester) => tester.getRect(toolbar).top >= 0;
+
+    appTest('is away until the pointer rests in the middle of the top edge', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(tester, s, controls);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(shown(tester), isFalse);
+      // Nothing of it is in the way of the app: no handle, no bar, no pin.
+      expect(find.byKey(const ValueKey('session-toolbar-handle')), findsNothing);
+      expect(find.byKey(const ValueKey('session-toolbar-pin')), findsNothing);
+      expect(find.byKey(const ValueKey('session-toolbar-grip')), findsNothing);
+      expect(find.byType(SessionStatChip), findsNothing);
+
+      // Passing by does nothing.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(100, 300));
+      addTearDown(mouse.removePointer);
+      final zone = tester.getCenter(find.byKey(const ValueKey('app-view-reveal-zone')));
+      await mouse.moveTo(zone);
+      await tester.pump(const Duration(milliseconds: 100));
+      await mouse.moveTo(const Offset(100, 300));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(shown(tester), isFalse);
+
+      // Resting there brings it out, and it stays while the pointer is on it.
+      await mouse.moveTo(zone);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(shown(tester), isTrue);
+      await mouse.moveTo(tester.getCenter(toolbar));
+      await tester.pump(const Duration(seconds: 2));
+      expect(shown(tester), isTrue);
+
+      // And it goes back a moment after the pointer left it.
+      await mouse.moveTo(const Offset(100, 300));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(shown(tester), isTrue, reason: 'it is not snatched away at once');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(shown(tester), isFalse);
+    });
+
+    appTest('is not where the pointer cannot reach while it is away', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(tester, s, controls);
+      await tester.pump(const Duration(milliseconds: 400));
+      // The buttons of a toolbar that is away take no tap, and no keyboard.
+      await tester.tap(find.byKey(const ValueKey('app-view-end')), warnIfMissed: false);
+      await _settle(tester);
+      expect(s.ended, 0);
+    });
+
+    appTest('has the link, the full desktop, the key mapping, full screen and the end', (
       tester,
     ) async {
       final (s, controls) = await _pumpMain(tester);
       await _openWindow(tester, s, controls);
-      expect(find.byKey(const ValueKey('app-view-toolbar')), findsOneWidget);
-      expect(find.text('Google Chrome'), findsWidgets);
+      await _revealToolbar(tester);
+      expect(shown(tester), isTrue);
+      expect(find.byKey(const ValueKey('app-view-link')), findsOneWidget);
+      expect(find.byKey(const ValueKey('app-view-key-mapping')), findsOneWidget);
       expect(find.byKey(const ValueKey('app-view-full-desktop')), findsOneWidget);
-      expect(find.byKey(const ValueKey('app-view-end')), findsOneWidget);
       expect(find.byKey(const ValueKey('app-view-fullscreen')), findsOneWidget);
-      // None of the rest of the session's toolbar.
+      expect(find.byKey(const ValueKey('app-view-end')), findsOneWidget);
+      // None of the rest of the session's toolbar, and nothing that moves or pins it.
       expect(find.byIcon(Icons.folder_open_rounded), findsNothing);
-      expect(find.byIcon(Icons.desktop_windows_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.drag_indicator_rounded), findsNothing);
+      expect(find.byIcon(Icons.push_pin_outlined), findsNothing);
+      // The delay and the rate of pictures are in it, not on the picture.
+      expect(find.textContaining(' ms'), findsOneWidget);
+      expect(find.textContaining('fps'), findsOneWidget);
+    });
+
+    appTest('says how to bring it out, in the tooltip of the link', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(tester, s, controls);
+      await _revealToolbar(tester);
+      final tip = tester
+          .widget<Tooltip>(
+            find
+                .ancestor(
+                  of: find.byKey(const ValueKey('app-view-link')),
+                  matching: find.byType(Tooltip),
+                )
+                .first,
+          )
+          .message!;
+      expect(tip, contains('Google Chrome, from Office Mac'));
+      expect(tip, contains('Ctrl+Alt+Shift+T'));
+      expect(tip, contains('top middle of the window'));
+      expect(tip, contains('Esc'));
+    });
+
+    appTest('comes out at the shortcut, takes the keyboard, and Esc puts it away', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(tester, s, controls);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(shown(tester), isFalse);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyT, physicalKey: PhysicalKeyboardKey.keyT);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyT, physicalKey: PhysicalKeyboardKey.keyT);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(shown(tester), isTrue);
+      // The keyboard is in the toolbar: Esc puts it away again, at once.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(shown(tester), isFalse);
+    });
+
+    appTest('goes when the window is not the one the person is in', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(tester, s, controls);
+      await _revealToolbar(tester);
+      expect(shown(tester), isTrue);
+      controls.focusedValue.value = false;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(shown(tester), isFalse);
     });
 
     appTest('the full desktop shows the main display and brings the session tab forward', (
@@ -723,6 +916,7 @@ void main() {
       await SessionDisplayViews.of(s)!.selectMain(2);
       await _settle(tester);
       expect(s.activeDisplayId, 2);
+      await _revealToolbar(tester);
       await tester.tap(find.byKey(const ValueKey('app-view-full-desktop')));
       await _settle(tester);
       // The window asks its own controls to bring the session's tab forward.
@@ -738,11 +932,25 @@ void main() {
     ) async {
       final (s, controls) = await _pumpMain(tester);
       final appView = await _openWindow(tester, s, controls);
+      await _revealToolbar(tester);
       await tester.tap(find.byKey(const ValueKey('app-view-end')));
       await _settle(tester);
       expect(s.ended, 1);
       expect(appView.active, isFalse);
       expect(controls.closedTabs, [Workspace.appViewTabId(s)]);
+    });
+
+    appTest('is not there before the app is, nor after it is gone', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await pumpSession(tester, SessionPage(session: s, appView: true), controls: controls);
+      expect(toolbar, findsNothing);
+      expect(find.byKey(const ValueKey('app-view-reveal-zone')), findsNothing);
+      await _openWindow(tester, s, controls);
+      expect(toolbar, findsOneWidget);
+      s.simulateAppViewEnd(AppViewEndReason.appExited);
+      await _settle(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(toolbar, findsNothing);
     });
 
     appTest('shows the key mapping switch only where it applies', (tester) async {
@@ -768,35 +976,18 @@ void main() {
     appTest('explains the key mapping, and turns it off and on', (tester) async {
       final (s, controls) = await _pumpMain(tester);
       await _openWindow(tester, s, controls);
+      await _revealToolbar(tester);
       final switchFinder = find.byKey(const ValueKey('app-view-key-mapping'));
       expect(find.text('Ctrl → ⌘'), findsOneWidget);
-      expect(
-        tester
-            .widget<Tooltip>(
-              find.descendant(of: switchFinder, matching: find.byType(Tooltip)).first,
-            )
-            .message,
-        contains('Ctrl is sent as ⌘'),
-      );
-      expect(
-        tester
-            .widget<Tooltip>(
-              find.descendant(of: switchFinder, matching: find.byType(Tooltip)).first,
-            )
-            .message,
-        contains('key as Ctrl'),
-      );
+      String tip() => tester
+          .widget<Tooltip>(find.descendant(of: switchFinder, matching: find.byType(Tooltip)).first)
+          .message!;
+      expect(tip(), contains('Ctrl is sent as ⌘'));
+      expect(tip(), contains('key as Ctrl'));
       await tester.tap(switchFinder);
       await _settle(tester);
       expect(s.mapping, [false]);
-      expect(
-        tester
-            .widget<Tooltip>(
-              find.descendant(of: switchFinder, matching: find.byType(Tooltip)).first,
-            )
-            .message,
-        contains('Key mapping is off'),
-      );
+      expect(tip(), contains('Key mapping is off'));
       await tester.tap(switchFinder);
       await _settle(tester);
       expect(s.mapping, [false, true]);
@@ -806,6 +997,7 @@ void main() {
       final (s, controls) = await _pumpMain(tester);
       await _openWindow(tester, s, controls, locale: const Locale('zh'));
       expect(find.text('切到完整桌面'), findsOneWidget);
+      expect(find.text('结束'), findsOneWidget);
       expect(find.text('Ctrl → ⌘'), findsOneWidget);
       final tip = tester
           .widget<Tooltip>(
@@ -819,6 +1011,51 @@ void main() {
           .message!;
       expect(tip, contains('把 Ctrl 当作 ⌘ 发送'));
       expect(tester.takeException(), isNull);
+    });
+
+    appTest('fits a narrow window, in the dark', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(
+        tester,
+        s,
+        controls,
+        size: const Size(640, 420),
+        locale: const Locale('zh'),
+        brightness: Brightness.dark,
+      );
+      await _revealToolbar(tester);
+      expect(tester.getRect(toolbar).right, lessThanOrEqualTo(640));
+      expect(tester.getRect(toolbar).left, greaterThanOrEqualTo(0));
+      expect(tester.takeException(), isNull);
+    });
+
+    group('the first time', () {
+      appTest('comes out for a moment, and the person is not shown it again', (tester) async {
+        final memory = AppViewMemory();
+        AppViewMemory.instance = memory;
+        final (s, controls) = await _pumpMain(tester);
+        await _openWindow(tester, s, controls);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(shown(tester), isTrue);
+        expect(memory.toolbarIntroduced, isTrue);
+        await tester.pump(kAppViewIntroTime);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(shown(tester), isFalse);
+
+        // The next window of the same person has it away from the start.
+        final next = _AppMac(peerId: 'other-mac');
+        final controls2 = FakeWindowControls();
+        await _openWindow(tester, next, controls2);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(shown(tester), isFalse);
+      });
+
+      appTest('is not shown where there is no way to remember it was', (tester) async {
+        final (s, controls) = await _pumpMain(tester);
+        await _openWindow(tester, s, controls);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(shown(tester), isFalse);
+      });
     });
   });
 
@@ -877,18 +1114,59 @@ void main() {
   });
 
   group('reminders of the other computer', () {
+    const window = Size(1000, 600);
+
+    /// Where a reminder is: in the lower half of the window, at the right, so that
+    /// the top of the picture (the app's own title and address bars) is left alone.
+    void expectInTheCorner(WidgetTester tester, Finder reminder) {
+      final rect = tester.getRect(reminder);
+      expect(rect.top, greaterThan(window.height / 2), reason: '$rect');
+      expect(rect.right, greaterThan(window.width * 0.6), reason: '$rect');
+      expect(rect.right, lessThanOrEqualTo(window.width), reason: '$rect');
+      expect(rect.bottom, lessThanOrEqualTo(window.height), reason: '$rect');
+    }
+
     appTest('a click that went outside the app is a light note that goes by itself', (
       tester,
     ) async {
       final (s, controls) = await _pumpMain(tester);
       await _openWindow(tester, s, controls);
       s.simulateAppViewNotice(AppViewNoticeKind.inputBlocked, appName: 'Finder');
-      await _settle(tester);
-      expect(find.text('That click was not on this app, so it was not sent'), findsOneWidget);
+      await _settleNotice(tester);
+      final note = find.text('That click was not on this app, so it was not sent');
+      expect(note, findsOneWidget);
+      expectInTheCorner(tester, note);
       expect(find.byKey(const ValueKey('app-view-notice-full-desktop')), findsNothing);
+      expect(find.byKey(const ValueKey('app-view-notice-dismiss')), findsNothing);
       await tester.pump(kAppViewLightNoticeTime + const Duration(milliseconds: 400));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('That click was not on this app, so it was not sent'), findsNothing);
+      expect(note, findsNothing);
+    });
+
+    appTest('the light note does not take the pointer', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(tester, s, controls);
+      s.simulateAppViewNotice(AppViewNoticeKind.inputBlocked);
+      await _settleNotice(tester);
+      final note = find.byKey(const ValueKey('app-view-light-text'));
+      expect(note, findsOneWidget);
+      // What is under it gets the click: the picture, not the note.
+      final blocking = tester
+          .widgetList<IgnorePointer>(find.ancestor(of: note, matching: find.byType(IgnorePointer)))
+          .where((w) => w.ignoring);
+      expect(blocking, isNotEmpty);
+    });
+
+    appTest('a click that landed on somebody else names who', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(tester, s, controls);
+      s.simulateAppViewNotice(
+        AppViewNoticeKind.inputBlocked,
+        appName: 'Google Chrome',
+        owner: 'Finder',
+      );
+      await _settleNotice(tester);
+      expect(find.text('That click landed on “Finder”, so it was not sent'), findsOneWidget);
     });
 
     appTest('a system dialog says which one, and has the way to the full desktop', (
@@ -896,14 +1174,18 @@ void main() {
     ) async {
       final (s, controls) = await _pumpMain(tester);
       await _openWindow(tester, s, controls);
-      s.simulateAppViewNotice(AppViewNoticeKind.systemWindow, owner: 'SecurityAgent');
-      await _settle(tester);
-      expect(
-        find.text(
-          'The other computer showed a “SecurityAgent” dialog that cannot be seen in the app\'s picture',
-        ),
-        findsOneWidget,
+      s.simulateAppViewNotice(
+        AppViewNoticeKind.systemWindow,
+        appName: 'Google Chrome',
+        owner: 'SecurityAgent',
       );
+      await _settleNotice(tester);
+      final text = find.text(
+        'The other computer showed a “SecurityAgent” dialog that cannot be seen in the app\'s picture',
+      );
+      expect(text, findsOneWidget);
+      expect(find.textContaining('Google Chrome” dialog'), findsNothing);
+      expectInTheCorner(tester, find.byKey(const ValueKey('app-view-notice-severe')));
       await tester.tap(find.byKey(const ValueKey('app-view-notice-full-desktop')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -914,31 +1196,83 @@ void main() {
     appTest('another app in front says which, and can be put away', (tester) async {
       final (s, controls) = await _pumpMain(tester);
       await _openWindow(tester, s, controls);
-      s.simulateAppViewNotice(AppViewNoticeKind.foregroundChanged, appName: 'Finder');
-      await _settle(tester);
+      s.simulateAppViewNotice(
+        AppViewNoticeKind.foregroundChanged,
+        appName: 'Google Chrome',
+        owner: 'Finder',
+      );
+      await _settleNotice(tester);
       expect(
         find.text(
           '“Finder” came to the front on the other computer, so keys cannot reach this app for now',
         ),
         findsOneWidget,
       );
+      expectInTheCorner(tester, find.byKey(const ValueKey('app-view-notice-medium')));
       await tester.tap(find.byKey(const ValueKey('app-view-notice-dismiss')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byKey(const ValueKey('app-view-notice-text')), findsNothing);
     });
 
+    appTest('the louder one is the more serious one', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(tester, s, controls);
+      s.simulateAppViewNotice(AppViewNoticeKind.foregroundChanged, owner: 'Finder');
+      await _settleNotice(tester);
+      final medium = tester.getSize(find.byKey(const ValueKey('app-view-notice-medium')));
+      final mediumFrame =
+          tester.widget<Container>(find.byKey(const ValueKey('app-view-notice-medium'))).decoration!
+              as BoxDecoration;
+      s.simulateAppViewNotice(AppViewNoticeKind.systemWindow, owner: 'SecurityAgent');
+      await _settleNotice(tester);
+      final severeFrame =
+          tester.widget<Container>(find.byKey(const ValueKey('app-view-notice-severe'))).decoration!
+              as BoxDecoration;
+      expect(
+        (severeFrame.border! as Border).top.width,
+        greaterThan((mediumFrame.border! as Border).top.width),
+      );
+      expect(medium.height, lessThan(200));
+      // A newer one takes the place of the older.
+      expect(find.byKey(const ValueKey('app-view-notice-medium')), findsNothing);
+    });
+
     appTest('a reminder without a name still says what it is about', (tester) async {
       final (s, controls) = await _pumpMain(tester);
       await _openWindow(tester, s, controls);
-      s.simulateAppViewNotice(AppViewNoticeKind.systemWindow);
-      await _settle(tester);
+      s.simulateAppViewNotice(AppViewNoticeKind.systemWindow, appName: 'Google Chrome');
+      await _settleNotice(tester);
       expect(
         find.text(
           "The other computer showed a system dialog that cannot be seen in the app's picture",
         ),
         findsOneWidget,
       );
+      s.simulateAppViewNotice(
+        AppViewNoticeKind.foregroundChanged,
+        appName: 'Google Chrome',
+        owner: '',
+      );
+      await _settleNotice(tester);
+      expect(
+        find.text(
+          'Another app came to the front on the other computer, so keys cannot reach this app for now',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    appTest('stay clear of the picture\'s top, where the toolbar is out too', (tester) async {
+      final (s, controls) = await _pumpMain(tester);
+      await _openWindow(tester, s, controls);
+      s.simulateAppViewNotice(AppViewNoticeKind.systemWindow, owner: 'SecurityAgent');
+      await _settleNotice(tester);
+      await _revealToolbar(tester);
+      final toast = tester.getRect(find.byKey(const ValueKey('app-view-notice-severe')));
+      final bar = tester.getRect(find.byKey(const ValueKey('app-view-toolbar')));
+      expect(toast.overlaps(bar), isFalse);
+      expect(toast.top, greaterThan(window.height / 2));
     });
 
     appTest('the same reminder is shown once, a newer one again', (tester) async {
@@ -974,8 +1308,12 @@ void main() {
         locale: const Locale('zh'),
         brightness: Brightness.dark,
       );
-      s.simulateAppViewNotice(AppViewNoticeKind.systemWindow, owner: 'SecurityAgent');
-      await _settle(tester);
+      s.simulateAppViewNotice(
+        AppViewNoticeKind.systemWindow,
+        appName: 'Google Chrome',
+        owner: 'SecurityAgent',
+      );
+      await _settleNotice(tester);
       expect(find.text('被控端弹出了「SecurityAgent」对话框，在应用画面里看不到'), findsOneWidget);
       expect(find.text('切到完整桌面'), findsWidgets);
       expect(tester.takeException(), isNull);
@@ -1011,7 +1349,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('app-picker-row-2')));
       await tester.pumpAndSettle();
-      expect(controls.appViewWindows.single.$2, 'Google Chrome (remote app)');
+      expect(controls.appViewWindows.single.$2, 'Google Chrome · Remote');
       await _openWindow(tester, s, controls, takeOver: true);
       expect(s.tookOver.single.$1, 2);
       expect(s.started, isEmpty);
@@ -1119,6 +1457,7 @@ void main() {
       final appView = await _openWindow(tester, s, controls);
       final events = <AppViewEvent>[];
       appView.events.listen(events.add);
+      await _revealToolbar(tester);
       await tester.tap(find.byKey(const ValueKey('app-view-end')));
       await _settle(tester);
       expect(events, isEmpty);

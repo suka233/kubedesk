@@ -209,6 +209,11 @@ abstract class WindowHost {
   Future<void> closeWindow(int viewId);
   Future<void> focusWindow(int viewId);
   Future<void> setTitle(int viewId, String title);
+
+  /// Gives the window the picture [png] as its icon (the one the task bar and the
+  /// window switcher show), or its usual icon again where [png] is null. A system
+  /// whose windows cannot have an icon of their own does nothing.
+  Future<void> setIcon(int viewId, Uint8List? png);
   Future<void> setFullscreen(int viewId, bool value);
   Future<void> setMinSize(int viewId, Size size);
 
@@ -339,6 +344,9 @@ class NativeWindowHost implements WindowHost {
   @override
   Future<void> setTitle(int viewId, String title) =>
       _call('setTitle', {'viewId': viewId, 'title': title});
+  @override
+  Future<void> setIcon(int viewId, Uint8List? png) =>
+      _call('setIcon', {'viewId': viewId, 'png': png});
   @override
   Future<void> setFullscreen(int viewId, bool value) =>
       _call('setFullscreen', {'viewId': viewId, 'value': value});

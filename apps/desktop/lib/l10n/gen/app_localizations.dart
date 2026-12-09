@@ -8115,10 +8115,10 @@ abstract class AppLocalizations {
   /// **'Take control first to take the remote app over.'**
   String get appPickerTakeOverNeedControl;
 
-  /// Title of the window that shows one application of the other computer
+  /// Title of the window that shows one application of the other computer: the app's name and a short mark that it runs on another computer
   ///
   /// In en, this message translates to:
-  /// **'{app} (remote app)'**
+  /// **'{app} · Remote'**
   String appViewWindowTitle(String app);
 
   /// No description provided for @appViewOpening.
@@ -8138,6 +8138,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The other computer moves the app\'s windows onto a screen of its own. This can take a few seconds.'**
   String get appViewOpeningHint;
+
+  /// Second line of the card shown while a remote app opens: where the toolbar is, as it is hidden by default
+  ///
+  /// In en, this message translates to:
+  /// **'Once it is open, move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, for the toolbar.'**
+  String get appViewOpeningToolbarHint;
 
   /// No description provided for @appViewStartFailed.
   ///
@@ -8229,11 +8235,29 @@ abstract class AppLocalizations {
   /// **'End remote app'**
   String get appViewEnd;
 
+  /// Short label of the end button on the floating toolbar of a remote app
+  ///
+  /// In en, this message translates to:
+  /// **'End'**
+  String get appViewEndShort;
+
   /// No description provided for @appViewEndTip.
   ///
   /// In en, this message translates to:
   /// **'End the remote app. The app keeps running on the other computer, and its windows go back to its screen.'**
   String get appViewEndTip;
+
+  /// Tooltip of the connection chip on the floating toolbar of a remote app: how to bring the toolbar out
+  ///
+  /// In en, this message translates to:
+  /// **'Move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, to bring this toolbar out.'**
+  String get appViewToolbarHowTo;
+
+  /// No description provided for @appViewToolbarEscHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Esc puts it away.'**
+  String get appViewToolbarEscHint;
 
   /// No description provided for @appViewEndFailed.
   ///
@@ -8252,6 +8276,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'That click was not on this app, so it was not sent'**
   String get appViewNoticeInputBlocked;
+
+  /// Light reminder of a remote app: the click hit a window of somebody else; {owner} is whose
+  ///
+  /// In en, this message translates to:
+  /// **'That click landed on “{owner}”, so it was not sent'**
+  String appViewNoticeInputBlockedBy(String owner);
 
   /// No description provided for @appViewNoticeForeground.
   ///

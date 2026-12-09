@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:kubedesk_desktop/windowing/window_host.dart';
@@ -21,6 +22,7 @@ class FakeWindowHost implements WindowHost {
   final List<String> calls = [];
   bool ghostVisible = false;
   final Map<int, String> titles = {};
+  final Map<int, Uint8List?> icons = {};
 
   void emit(WindowEvent e) => _events.add(e);
 
@@ -63,6 +65,8 @@ class FakeWindowHost implements WindowHost {
 
   @override
   Future<void> setTitle(int viewId, String title) async => titles[viewId] = title;
+  @override
+  Future<void> setIcon(int viewId, Uint8List? png) async => icons[viewId] = png;
   @override
   Future<void> setFullscreen(int viewId, bool value) async =>
       calls.add('fullscreen:$viewId:$value');

@@ -3102,9 +3102,9 @@
   },
   "appPickerTakeOverBannerUnknown": "Another connection is using a remote app. Opening one here ends theirs.",
   "appPickerTakeOverNeedControl": "Take control first to take the remote app over.",
-  "appViewWindowTitle": "{app} (remote app)",
+  "appViewWindowTitle": "{app} · Remote",
   "@appViewWindowTitle": {
-    "description": "Title of the window that shows one application of the other computer",
+    "description": "Title of the window that shows one application of the other computer: the app's name and a short mark that it runs on another computer",
     "placeholders": {
       "app": {
         "type": "String"
@@ -3131,6 +3131,10 @@
     }
   },
   "appViewOpeningHint": "The other computer moves the app's windows onto a screen of its own. This can take a few seconds.",
+  "appViewOpeningToolbarHint": "Once it is open, move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, for the toolbar.",
+  "@appViewOpeningToolbarHint": {
+    "description": "Second line of the card shown while a remote app opens: where the toolbar is, as it is hidden by default"
+  },
   "appViewStartFailed": "{app} could not be opened",
   "@appViewStartFailed": {
     "placeholders": {
@@ -3212,7 +3216,16 @@
     }
   },
   "appViewEnd": "End remote app",
+  "appViewEndShort": "End",
+  "@appViewEndShort": {
+    "description": "Short label of the end button on the floating toolbar of a remote app"
+  },
   "appViewEndTip": "End the remote app. The app keeps running on the other computer, and its windows go back to its screen.",
+  "appViewToolbarHowTo": "Move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, to bring this toolbar out.",
+  "@appViewToolbarHowTo": {
+    "description": "Tooltip of the connection chip on the floating toolbar of a remote app: how to bring the toolbar out"
+  },
+  "appViewToolbarEscHint": "Esc puts it away.",
   "appViewEndFailed": "Could not end the remote app: {reason}",
   "@appViewEndFailed": {
     "placeholders": {
@@ -3230,6 +3243,15 @@
     }
   },
   "appViewNoticeInputBlocked": "That click was not on this app, so it was not sent",
+  "appViewNoticeInputBlockedBy": "That click landed on “{owner}”, so it was not sent",
+  "@appViewNoticeInputBlockedBy": {
+    "description": "Light reminder of a remote app: the click hit a window of somebody else; {owner} is whose",
+    "placeholders": {
+      "owner": {
+        "type": "String"
+      }
+    }
+  },
   "appViewNoticeForeground": "“{name}” came to the front on the other computer, so keys cannot reach this app for now",
   "@appViewNoticeForeground": {
     "placeholders": {

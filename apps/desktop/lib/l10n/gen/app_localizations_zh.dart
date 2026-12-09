@@ -4481,7 +4481,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String appViewWindowTitle(String app) {
-    return '$app（远程应用）';
+    return '$app · 远程';
   }
 
   @override
@@ -4496,6 +4496,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appViewOpeningHint => '对方电脑正在把应用的窗口搬到单独的屏幕上，可能要几秒。';
+
+  @override
+  String get appViewOpeningToolbarHint => '打开后，把鼠标移到窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出工具条。';
 
   @override
   String appViewStartFailed(String app) {
@@ -4557,7 +4560,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appViewEnd => '结束远程应用';
 
   @override
+  String get appViewEndShort => '结束';
+
+  @override
   String get appViewEndTip => '结束远程应用。应用本身继续在对方电脑上运行，它的窗口会回到对方的屏幕上。';
+
+  @override
+  String get appViewToolbarHowTo => '把鼠标移到窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出这个工具条。';
+
+  @override
+  String get appViewToolbarEscHint => '按 Esc 收起。';
 
   @override
   String appViewEndFailed(String reason) {
@@ -4571,6 +4583,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appViewNoticeInputBlocked => '点到了不属于这个应用的地方，没有发出去';
+
+  @override
+  String appViewNoticeInputBlockedBy(String owner) {
+    return '点到了「$owner」的窗口，没有发出去';
+  }
 
   @override
   String appViewNoticeForeground(String name) {

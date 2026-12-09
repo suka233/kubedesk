@@ -7,7 +7,6 @@ import '../collaboration/participant_style.dart';
 import 'app_view_picker.dart';
 import 'app_view_text.dart';
 import 'session_app_view.dart';
-import 'session_notice.dart';
 
 /// What stands in the place of the picture while the remote app is not on: it is
 /// being opened, it could not be, or it ended. A card on the dark backdrop of
@@ -66,6 +65,7 @@ class AppViewStateCard extends StatelessWidget {
                 ? l.appViewOpeningTakeOver(name)
                 : l.appViewOpening(name, peerName),
             body: l.appViewOpeningHint,
+            hint: l.appViewOpeningToolbarHint,
             progress: true,
           ),
         ),
@@ -110,6 +110,7 @@ class _Card extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.body,
+    this.hint,
     this.badge,
     this.badgeTone = KdTone.neutral,
     this.progress = false,
@@ -119,6 +120,9 @@ class _Card extends StatelessWidget {
   final Widget icon;
   final String title;
   final String body;
+
+  /// A line of smaller print under the body: something to know for later.
+  final String? hint;
 
   /// A small mark over the app's picture that says what became of it.
   final IconData? badge;
@@ -183,6 +187,15 @@ class _Card extends StatelessWidget {
                   style: text.bodyMedium!.copyWith(color: t.textSecondary),
                   textAlign: TextAlign.center,
                 ),
+                if (hint != null) ...[
+                  const SizedBox(height: KdTokens.s12),
+                  Text(
+                    hint!,
+                    key: const ValueKey('app-view-opening-toolbar-hint'),
+                    style: text.bodySmall!.copyWith(color: t.textTertiary),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
                 if (progress) ...[
                   const SizedBox(height: KdTokens.s16),
                   const SizedBox(
@@ -209,81 +222,218 @@ class _Card extends StatelessWidget {
   }
 }
 
-/// The reminder of the other computer that something else has the keyboard or
-/// that a window of the system hides what the app shows: a card under the
-/// toolbar, with the way out (the full desktop). It goes by itself after a
-/// while, or when it is put away.
+/// What the window of a remote app says over the bottom right corner of the
+/// picture, where it hides the least of the app: the reminders of the other
+/// computer, and that the picture is following a new window size. One of each at
+/// most, the reminder on top.
+///
+/// A reminder is as loud as what it is about: a click that went nowhere is a
+/// small note that does not take the pointer; another app in front, so that keys
+/// do not arrive, is a card with the way out; a window of the system that the
+/// picture cannot show, which waits for the person, is a card with a frame in
+/// the colour of warnings and the way out as the main button.
+class AppViewToasts extends StatelessWidget {
+  const AppViewToasts({
+    super.key,
+    required this.notice,
+    required this.resizing,
+    required this.onFullDesktop,
+    required this.onDismiss,
+  });
+
+  final AppViewNotice? notice;
+
+  /// The picture is following a new window size.
+  final bool resizing;
+  final VoidCallback onFullDesktop;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = notice;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        AnimatedSwitcher(
+          duration: KdTokens.medium,
+          switchInCurve: KdTokens.curve,
+          layoutBuilder: (current, previous) => Stack(
+            alignment: Alignment.bottomRight,
+            children: [...previous, ?current],
+          ),
+          transitionBuilder: (child, animation) => FadeTransition(
+            opacity: animation,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.25),
+                end: Offset.zero,
+              ).animate(animation),
+              child: child,
+            ),
+          ),
+          child: switch (shown?.kind) {
+            null => const SizedBox.shrink(key: ValueKey('no-app-view-notice')),
+            AppViewNoticeKind.inputBlocked => IgnorePointer(
+              key: ValueKey('app-view-light-${shown!.seq}'),
+              child: AppViewLightNote(notice: shown),
+            ),
+            final kind => AppViewNoticeCard(
+              key: ValueKey('app-view-notice-${shown!.seq}'),
+              notice: shown,
+              severe: kind == AppViewNoticeKind.systemWindow,
+              onFullDesktop: onFullDesktop,
+              onDismiss: onDismiss,
+            ),
+          },
+        ),
+        if (resizing)
+          const Padding(
+            padding: EdgeInsets.only(top: KdTokens.s8),
+            child: IgnorePointer(child: AppViewResizingNote(key: ValueKey('app-view-resizing'))),
+          ),
+      ],
+    );
+  }
+}
+
+/// The reminder that asks for an answer: something else has the keyboard, or a
+/// window of the system hides what the app shows. It says it in a sentence, and
+/// has the way out (the full desktop) and a way to put it away. [severe] is for a
+/// window of the system, which waits for the person: the card is framed in the
+/// colour of warnings and the way out is the main button.
 class AppViewNoticeCard extends StatelessWidget {
   const AppViewNoticeCard({
     super.key,
     required this.notice,
     required this.onFullDesktop,
     required this.onDismiss,
+    this.severe = false,
   });
 
   final AppViewNotice notice;
   final VoidCallback onFullDesktop;
   final VoidCallback onDismiss;
+  final bool severe;
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final t = context.kd;
     final text = appViewNoticeText(l, notice);
+    final textTheme = Theme.of(context).textTheme;
+    final action = severe
+        ? FilledButton(
+            key: const ValueKey('app-view-notice-full-desktop'),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              textStyle: textTheme.labelLarge!.copyWith(fontWeight: FontWeight.w600),
+            ),
+            onPressed: onFullDesktop,
+            child: Text(l.appViewFullDesktopAction),
+          )
+        : TextButton(
+            key: const ValueKey('app-view-notice-full-desktop'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              // The words stand where the sentence above them does.
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              minimumSize: const Size(0, 30),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              alignment: AlignmentDirectional.centerStart,
+              textStyle: textTheme.labelLarge!.copyWith(fontWeight: FontWeight.w600),
+            ),
+            onPressed: onFullDesktop,
+            child: Text(l.appViewFullDesktopAction),
+          );
     return Semantics(
       container: true,
       liveRegion: true,
       label: text,
-      child: SessionNoticeCard(
-        tone: KdTone.warning,
-        maxWidth: 560,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.warning_amber_rounded, size: 20, color: t.warning),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Text(
-                  text,
-                  key: const ValueKey('app-view-notice-text'),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelLarge,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Container(
+          key: ValueKey(severe ? 'app-view-notice-severe' : 'app-view-notice-medium'),
+          padding: const EdgeInsetsDirectional.fromSTEB(12, 10, 4, 10),
+          decoration: BoxDecoration(
+            color: severe
+                ? Color.alphaBlend(
+                    t.warning.withValues(alpha: t.isDark ? 0.16 : 0.10),
+                    t.surfaceRaised,
+                  )
+                : t.surfaceRaised.withValues(alpha: 0.97),
+            borderRadius: BorderRadius.circular(KdTokens.rCard),
+            border: Border.all(
+              color: t.warning.withValues(alpha: severe ? 0.9 : 0.4),
+              width: severe ? 1.5 : 1,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: t.isDark ? 0.55 : (severe ? 0.22 : 0.16)),
+                blurRadius: severe ? 22 : 14,
+                offset: Offset(0, severe ? 8 : 4),
+              ),
+            ],
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: severe
+                    ? Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(color: t.warningSoft, shape: BoxShape.circle),
+                        child: Icon(Icons.priority_high_rounded, size: 18, color: t.warning),
+                      )
+                    : Padding(
+                        padding: const EdgeInsets.only(left: 2, top: 2),
+                        child: Icon(Icons.keyboard_alt_outlined, size: 20, color: t.warning),
+                      ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        text,
+                        key: const ValueKey('app-view-notice-text'),
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: severe
+                            ? textTheme.labelLarge!.copyWith(fontWeight: FontWeight.w600)
+                            : textTheme.labelLarge,
+                      ),
+                    ),
+                    SizedBox(height: severe ? 10 : 0),
+                    Align(alignment: AlignmentDirectional.centerStart, child: action),
+                  ],
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            FilledButton.tonal(
-              key: const ValueKey('app-view-notice-full-desktop'),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                backgroundColor: t.warning.withValues(alpha: 0.16),
-                foregroundColor: t.textPrimary,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                textStyle: Theme.of(
-                  context,
-                ).textTheme.labelLarge!.copyWith(fontWeight: FontWeight.w600),
+              KdIconButton(
+                key: const ValueKey('app-view-notice-dismiss'),
+                icon: Icons.close_rounded,
+                tooltip: l.actionClose,
+                size: 28,
+                iconSize: 16,
+                onPressed: onDismiss,
               ),
-              onPressed: onFullDesktop,
-              child: Text(l.appViewFullDesktopAction),
-            ),
-            KdIconButton(
-              key: const ValueKey('app-view-notice-dismiss'),
-              icon: Icons.close_rounded,
-              tooltip: l.actionClose,
-              onPressed: onDismiss,
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// The light reminder: a click went nowhere. A small pill at the bottom of the
-/// picture that does not take the pointer.
+/// The light reminder: a click went nowhere. A small note that says so, and who
+/// took the click where the other computer knows.
 class AppViewLightNote extends StatelessWidget {
   const AppViewLightNote({super.key, required this.notice});
 
@@ -296,35 +446,38 @@ class AppViewLightNote extends StatelessWidget {
     return Semantics(
       liveRegion: true,
       label: text,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: t.surfaceRaised.withValues(alpha: 0.96),
-          borderRadius: BorderRadius.circular(99),
-          border: Border.all(color: t.outline),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: t.isDark ? 0.5 : 0.16),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.ads_click_rounded, size: 16, color: t.textSecondary),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                text,
-                key: const ValueKey('app-view-light-text'),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelLarge,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: t.surfaceRaised.withValues(alpha: 0.94),
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: t.outline),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: t.isDark ? 0.45 : 0.12),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
               ),
-            ),
-          ],
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.ads_click_rounded, size: 15, color: t.textTertiary),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  text,
+                  key: const ValueKey('app-view-light-text'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium!.copyWith(color: t.textSecondary),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
