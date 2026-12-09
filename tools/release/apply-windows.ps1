@@ -66,7 +66,8 @@ try {
     Move-Item -LiteralPath $PendingResult -Destination $Result -Force
   } finally {
     try {
-      if (Test-Path -LiteralPath $Application) { Start-Process -FilePath $Application }
+      # Ask for the foreground: Windows flashes the taskbar button if it refuses.
+      if (Test-Path -LiteralPath $Application) { Start-Process -FilePath $Application -ArgumentList '--wait-for-instance' }
     } finally {
       Remove-Item -LiteralPath $Installer, $PendingResult, $PSCommandPath -Force -ErrorAction SilentlyContinue
     }
