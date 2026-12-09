@@ -272,7 +272,8 @@ runtime_ready:
   ${If} ${Errors}
     !insertmacro Fail "" "shortcuts" "Unable to create shortcuts."
   ${EndIf}
-  WriteRegDWORD HKLM "${KD_UNINSTALL_KEY}" "InstallerOffer" 1
+  # Names the version whose app accepts opened installers. Older setups leave it stale.
+  WriteRegStr HKLM "${KD_UNINSTALL_KEY}" "InstallerOffer" "${KD_VERSION}"
   ${IfNot} ${Errors}
     WriteRegDWORD HKLM "${KD_UNINSTALL_KEY}" "InstallComplete" 1
   ${EndIf}

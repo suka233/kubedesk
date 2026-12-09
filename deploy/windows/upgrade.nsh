@@ -28,8 +28,11 @@ Function OfferInteractiveUpgrade
   StrCmp $ArgumentCount 1 0 offer_dialog
   ReadRegDWORD $0 HKLM "${KD_UNINSTALL_KEY}" "InstallComplete"
   StrCmp $0 1 0 offer_dialog
-  ReadRegDWORD $0 HKLM "${KD_UNINSTALL_KEY}" "InstallerOffer"
-  StrCmp $0 1 0 offer_dialog
+  # An older setup may have reinstalled over a newer one and kept the marker.
+  ReadRegStr $0 HKLM "${KD_UNINSTALL_KEY}" "InstallerOffer"
+  StrCmp $0 "" offer_dialog
+  ReadRegStr $2 HKLM "${KD_UNINSTALL_KEY}" "DisplayVersion"
+  StrCmp $0 $2 0 offer_dialog
   ReadRegStr $0 HKLM "${KD_UNINSTALL_KEY}" "DesktopExecutable"
   IfFileExists "$0" 0 offer_dialog
   ClearErrors
