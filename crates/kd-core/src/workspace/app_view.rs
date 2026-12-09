@@ -27,6 +27,10 @@ use AppViewStatus as Code;
 const WINDOW_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(300);
 const WINDOW_POLL: Duration = Duration::from_millis(20);
+const WINDOW_SETTLE: Duration = Duration::from_millis(400);
+const AX_RETRY_WAIT: Duration = Duration::from_secs(3);
+const AX_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+const DEFAULT_STAGE_TOP_INSET: f64 = 32.0;
 const RELEASE_WAIT: Duration = Duration::from_secs(3);
 
 pub(crate) struct Backend {
@@ -298,7 +302,7 @@ fn wait_for_windows(
     key: &Path,
     security: &watch::Receiver<HostSecuritySettings>,
     seamless: bool,
-) -> Outcome<Vec<Window>> {
+) -> Outcome<Vec<native::AppWindow>> {
     let deadline = Instant::now() + WINDOW_WAIT;
     let mut requested_window = false;
     loop {
@@ -316,7 +320,7 @@ fn wait_for_windows(
             if !running(owner) {
                 return Err(Code::NoWindow);
             }
-            match windows::top_level(owner, seamless) {
+            match native::app_windows(owner, seamless) {
                 Ok(windows) if !windows.is_empty() => return Ok(windows),
                 Ok(_) if was_running && !requested_window => {
                     requested_window = true;
@@ -380,21 +384,29 @@ impl Lease {
         thread::Builder::new()
             .name("app-view.windows".into())
             .spawn(move || {
-                let mut observer = seamless
-                    .then(|| {
-                        kd_capture::with_platform_context(|| {
-                            native::AppWindowObserver::new(process).ok()
-                        })
-                    })
-                    .flatten();
+                let mut observer = if seamless {
+                    match native::AppWindowObserver::new(process) {
+                        Ok(observer) => Some(observer),
+                        Err(error) => {
+                            tracing::info!(pid = process.pid, %error, "app view AX observer failed");
+                            tracing::info!(pid = process.pid, "app view is polling for window changes");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 let mut next_ax = Instant::now();
                 loop {
-                    let notified = if let Some(observer) = &observer {
-                        let notified = observer.wait(WINDOW_POLL);
-                        if !matches!(stopped.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-                            break;
+                    let notified = if let Some(watcher) = &observer {
+                        match watcher.wait(WINDOW_POLL) {
+                            Ok(notified) => notified,
+                            Err(_) => {
+                                observer = None;
+                                tracing::info!(pid = process.pid, "app view is polling for window changes");
+                                false
+                            }
                         }
-                        notified
                     } else {
                         let interval = if seamless { WINDOW_POLL } else { POLL };
                         if !matches!(
@@ -405,6 +417,9 @@ impl Lease {
                         }
                         false
                     };
+                    if !matches!(stopped.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                        break;
+                    }
                     let Some(desktop) = observed.upgrade() else {
                         break;
                     };
@@ -415,9 +430,6 @@ impl Lease {
                     }
                     if refresh_ax {
                         next_ax = Instant::now() + POLL;
-                        if let Some(observer) = &mut observer {
-                            kd_capture::with_platform_context(|| observer.sync());
-                        }
                     }
                     match desktop.with_desktop(|desktop| {
                         kd_capture::with_platform_context(|| {
@@ -431,6 +443,9 @@ impl Lease {
                         Ok(()) => {}
                         Err(Code::NotActive) => break,
                         Err(status) => tracing::debug!(?status, "app view window scan will retry"),
+                    }
+                    if refresh_ax && let Some(observer) = &observer {
+                        observer.sync();
                     }
                 }
             })
@@ -523,6 +538,63 @@ struct DesktopApp {
     ax_windows: Vec<native::AppWindow>,
 }
 
+#[derive(Clone, Copy)]
+struct PlacementArea {
+    bounds: LogicalRect,
+    usable: Option<LogicalRect>,
+}
+
+impl PlacementArea {
+    fn read(display: &VirtualDisplay, seamless: bool) -> Outcome<Self> {
+        let bounds = as_logical(display.bounds().map_err(display_error)?);
+        if !seamless {
+            return Ok(Self {
+                bounds,
+                usable: None,
+            });
+        }
+        let display_id = display.id();
+        let usable = match display.work_area() {
+            Ok(area) => area.map(as_logical),
+            Err(error) => {
+                tracing::debug!(display_id, %error, "app view could not read stage work area");
+                None
+            }
+        };
+        Ok(Self::seamless(bounds, usable))
+    }
+
+    fn seamless(bounds: LogicalRect, usable: Option<LogicalRect>) -> Self {
+        let usable = usable
+            .filter(|&area| windows::frame_fits(area, bounds))
+            .unwrap_or_else(|| {
+                // AppKit may not list the new display until its screen inventory updates.
+                let inset = DEFAULT_STAGE_TOP_INSET.min((bounds.height - 1.0).max(0.0));
+                LogicalRect {
+                    y: bounds.y + inset,
+                    height: bounds.height - inset,
+                    ..bounds
+                }
+            });
+        Self {
+            bounds,
+            usable: Some(usable),
+        }
+    }
+
+    fn work_area(self) -> LogicalRect {
+        self.usable.unwrap_or(self.bounds)
+    }
+
+    fn pixels_for_content(self, (width, height): (f64, f64), scale: f64) -> (u32, u32) {
+        let usable = self.work_area();
+        (
+            window_pixels(width + self.bounds.width - usable.width, scale),
+            window_pixels(height + self.bounds.height - usable.height, scale),
+        )
+    }
+}
+
 pub(super) struct RestoreGeometry {
     pub(super) displays: Vec<(u32, Rect)>,
     pub(super) physical: Vec<(u32, Rect)>,
@@ -549,7 +621,7 @@ impl DesktopApp {
     fn activate(
         &mut self,
         mut size: MatchWindowSize,
-        windows: Vec<Window>,
+        windows: Vec<native::AppWindow>,
         security: &watch::Receiver<HostSecuritySettings>,
     ) -> Outcome<()> {
         let registry = self.registry.clone();
@@ -562,14 +634,16 @@ impl DesktopApp {
             return Err(status);
         }
         let layout = DisplayArrangement::capture().map_err(display_error)?;
-        for &window in &windows {
-            match SavedWindow::save(
-                &registry,
-                window,
-                layout.displays(),
-                false,
-                native::placement,
-            ) {
+        let seamless = self.window_updates.is_some();
+        let retry_until = seamless.then(|| Instant::now() + AX_RETRY_WAIT);
+        for window in windows.iter().map(|item| item.window) {
+            match SavedWindow::save(&registry, window, layout.displays(), false, |window| {
+                retry_ax(retry_until, || native::placement(window)).inspect_err(|error| {
+                    if !matches!(error, kd_a11y::Error::WindowNotFound | kd_a11y::Error::StaleElement) {
+                        tracing::warn!(window_id = window.id.0, pid = window.owner.pid, %error, "could not save app view window before placement");
+                    }
+                })
+            }) {
                 Ok(saved) => {
                     self.windows.insert(window, saved);
                 }
@@ -580,7 +654,7 @@ impl DesktopApp {
         if self.windows.is_empty() {
             return Err(Code::NoWindow);
         }
-        let seamless = self.window_updates.is_some();
+        let mut largest = (0.0_f64, 0.0_f64);
         if seamless {
             let scale = if size.hi_dpi { 2.0 } else { 1.0 };
             for frame in self
@@ -588,30 +662,43 @@ impl DesktopApp {
                 .values()
                 .filter_map(|saved| saved.original.placement)
             {
-                size.width = size
-                    .width
-                    .max(window_pixels(frame.bounds.width, scale))
-                    .min(size.max_width & !1);
-                size.height = size
-                    .height
-                    .max(window_pixels(frame.bounds.height, scale))
-                    .min(size.max_height & !1);
+                largest.0 = largest.0.max(frame.bounds.width);
+                largest.1 = largest.1.max(frame.bounds.height);
             }
+            size.width = size
+                .width
+                .max(window_pixels(largest.0, scale))
+                .min(size.max_width & !1);
+            size.height = size
+                .height
+                .max(window_pixels(largest.1, scale))
+                .min(size.max_height & !1);
         }
         self.display = Some(new_display(size)?);
+        let area = if seamless {
+            self.grow_stage(largest)?
+        } else {
+            PlacementArea::read(self.display.as_ref().expect("app display created"), false)?
+        };
         let display = self.display.as_ref().expect("app display created");
+        let retry_until = seamless.then(|| Instant::now() + AX_RETRY_WAIT);
         for saved in self.windows.values_mut() {
-            saved.move_to(&registry, display, seamless)?;
+            saved.move_to(&registry, area, retry_until)?;
+        }
+        if seamless && !self.windows.values().any(|saved| saved.placed) {
+            return Err(Code::NoWindow);
         }
         let display_id = display.id();
         tracing::info!(
             display_id,
             pid = self.process.pid,
             windows = self.windows.len(),
+            stage = ?area.bounds,
+            work_area = ?area.usable,
             "app view display created"
         );
         if seamless {
-            self.ax_windows = native::app_windows(self.process, true).map_err(window_error)?;
+            self.ax_windows = windows;
             self.publish_windows()?;
         }
         Ok(())
@@ -645,16 +732,9 @@ impl DesktopApp {
                 .fold((0.0_f64, 0.0_f64), |(width, height), frame| {
                     (width.max(frame.width), height.max(frame.height))
                 });
-            let stage = self
-                .display
-                .as_ref()
-                .ok_or(Code::NotActive)?
-                .info()
-                .map_err(display_error)?;
-            self.grow_stage(
-                window_pixels(largest.0, stage.scale_factor),
-                window_pixels(largest.1, stage.scale_factor),
-            )?;
+            if largest.0 > 0.0 && largest.1 > 0.0 {
+                self.grow_stage(largest)?;
+            }
             self.move_windows(retile)?;
         }
         self.publish_windows()
@@ -706,19 +786,31 @@ impl DesktopApp {
         Ok(())
     }
 
-    fn grow_stage(&mut self, width: u32, height: u32) -> Outcome<()> {
+    fn grow_stage(&mut self, content: (f64, f64)) -> Outcome<PlacementArea> {
         let display = self.display.as_mut().ok_or(Code::NotActive)?;
+        let display_id = display.id();
         let stage = display.info().map_err(display_error)?;
+        let area = PlacementArea::read(display, true)?;
+        let (width, height) = area.pixels_for_content(content, stage.scale_factor);
         let limit = display.maximum_size();
         let width = stage.width.max(width.min(limit.0 & !1));
         let height = stage.height.max(height.min(limit.1 & !1));
         if (width, height) != (stage.width, stage.height) {
-            display
-                .resize_app_view((width, height))
-                .map_err(display_error)?;
+            match display.resize_app_view((width, height)) {
+                Ok(()) => tracing::info!(
+                    display_id,
+                    width,
+                    height,
+                    "app view display grew to fit window"
+                ),
+                Err(error) => {
+                    tracing::info!(display_id, width, height, %error, "could not grow app view display")
+                }
+            }
             DisplayArrangement::position_app_views().map_err(display_error)?;
+            return PlacementArea::read(display, true);
         }
-        Ok(())
+        Ok(area)
     }
 
     fn operate_window(&mut self, operation: wire::AppViewWindowOperation) -> Outcome<()> {
@@ -737,21 +829,14 @@ impl DesktopApp {
             .expect("window placement changes");
         let resized = match operation.action() {
             Action::Resize | Action::Zoom => {
-                self.grow_stage(
-                    window_pixels(f64::from(operation.width_px), 1.0),
-                    window_pixels(f64::from(operation.height_px), 1.0),
-                )?;
-                let stage = self
-                    .display
-                    .as_ref()
-                    .ok_or(Code::NotActive)?
-                    .info()
-                    .map_err(display_error)?;
-                let scale = stage.scale_factor;
-                let desired = (
-                    f64::from(operation.width_px.min(stage.width)) / scale,
-                    f64::from(operation.height_px.min(stage.height)) / scale,
+                let display = self.display.as_ref().ok_or(Code::NotActive)?;
+                let scale = display.info().map_err(display_error)?.scale_factor;
+                let content = (
+                    f64::from(operation.width_px) / scale,
+                    f64::from(operation.height_px) / scale,
                 );
+                let area = self.grow_stage(content)?.work_area();
+                let desired = (content.0.min(area.width), content.1.min(area.height));
                 if let Err(error) = native::resize_window(window, desired.0, desired.1) {
                     tracing::debug!(%error, window_id = window.id.0, "app view window constrained its size");
                     // An application can reject a size outright. A live frame still gives the controller its actual size.
@@ -764,12 +849,10 @@ impl DesktopApp {
                     .map(|placement| placement.bounds)
                     .or_else(|_| native::rect(window))
                     .map_err(window_error)?;
-                let max_x = stage.position_points.x
-                    + (f64::from(stage.width) / scale - frame.width).max(0.0);
-                let max_y = stage.position_points.y
-                    + (f64::from(stage.height) / scale - frame.height).max(0.0);
-                let x = frame.x.clamp(stage.position_points.x, max_x);
-                let y = frame.y.clamp(stage.position_points.y, max_y);
+                let max_x = area.x + (area.width - frame.width).max(0.0);
+                let max_y = area.y + (area.height - frame.height).max(0.0);
+                let x = frame.x.clamp(area.x, max_x);
+                let y = frame.y.clamp(area.y, max_y);
                 if x != frame.x || y != frame.y {
                     native::move_window(window, x, y).map_err(window_error)?;
                 }
@@ -802,6 +885,7 @@ impl DesktopApp {
             .as_ref()
             .or(self.display.as_ref())
             .ok_or(Code::NotActive)?;
+        let mut area = None;
         let mut result = Ok(());
         for window in windows {
             let (saved, discovered) = match self.windows.entry(window) {
@@ -829,7 +913,11 @@ impl DesktopApp {
                 }
                 _ => continue,
             };
-            if let Err(error) = saved.move_to(&self.registry, display, seamless) {
+            let area = match area {
+                Some(area) => area,
+                None => *area.insert(PlacementArea::read(display, seamless)?),
+            };
+            if let Err(error) = saved.move_to(&self.registry, area, None) {
                 result = Err(error);
             } else if discovered && saved.placed {
                 tracing::info!(
@@ -1084,38 +1172,44 @@ impl SavedWindow {
     fn move_to(
         &mut self,
         registry: &Registry,
-        display: &VirtualDisplay,
-        seamless: bool,
+        area: PlacementArea,
+        retry_until: Option<Instant>,
     ) -> Outcome<()> {
-        let window = self.original.window;
         self.moved = true;
         self.placed = false;
-        let result = self.place(registry, display, seamless);
-        match result {
+        match self.place(registry, area, retry_until) {
             Ok(()) => {
                 self.placed = true;
                 Ok(())
             }
             Err(Code::NotActive) => Ok(()),
-            Err(error) => {
-                tracing::warn!(
-                    window_id = window.id.0,
-                    ?error,
-                    "could not move app view window"
-                );
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
     fn place(
         &mut self,
         registry: &Registry,
-        display: &VirtualDisplay,
-        seamless: bool,
+        area: PlacementArea,
+        retry_until: Option<Instant>,
     ) -> Outcome<()> {
         let window = self.original.window;
-        let normal = native::exit_special(window).map_err(window_error)?;
+        let report_ax = |step, error| {
+            if !matches!(
+                error,
+                kd_a11y::Error::WindowNotFound | kd_a11y::Error::StaleElement
+            ) {
+                placement_warning(
+                    window,
+                    area.bounds,
+                    None,
+                    format_args!("{step} failed ({error})"),
+                );
+            }
+            window_error(error)
+        };
+        let normal = retry_ax(retry_until, || native::exit_special(window))
+            .map_err(|error| report_ax("read the normal window frame", error))?;
         let mut original = self.original;
         let placement = original.placement.as_mut().expect("saved app placement");
         if placement.mode == WindowMode::Fullscreen
@@ -1140,39 +1234,92 @@ impl SavedWindow {
             registry.journal.write(&original).map_err(journal_error)?;
             self.original = original;
         }
-        let area = as_logical(display.bounds().map_err(display_error)?);
-        let wanted = if seamless {
-            LogicalRect {
-                width: normal.width.min(area.width),
-                height: normal.height.min(area.height),
-                ..area
+        let (actual, wanted) = if let Some(usable) = area.usable {
+            let wanted = LogicalRect {
+                width: normal.width.min(usable.width),
+                height: normal.height.min(usable.height),
+                ..usable
+            };
+            retry_ax(retry_until, || {
+                if normal.width <= usable.width && normal.height <= usable.height {
+                    native::move_window(window, wanted.x, wanted.y)
+                } else {
+                    native::move_and_resize(window, wanted).map(|_| ())
+                }
+            })
+            .map_err(|error| report_ax("set the window frame", error))?;
+            let visible = wait_for_capture_frame(area.bounds, WINDOW_SETTLE, || {
+                kd_capture::macos_desktop_windows().map(|windows| {
+                    windows
+                        .iter()
+                        .find(|candidate| {
+                            candidate.id == window.id.0 && candidate.owner.pid == window.owner.pid
+                        })
+                        .map(windows::frame)
+                })
+            })
+            .map_err(|error| {
+                placement_warning(
+                    window,
+                    area.bounds,
+                    None,
+                    format_args!("read visible windows failed ({error})"),
+                );
+                display_error(error)
+            })?;
+            let Some(actual) = visible else {
+                // A window may close while AppKit and Quartz are updating its position.
+                let actual = native::rect(window)
+                    .map_err(|error| report_ax("read the window frame for capture", error))?;
+                placement_warning(
+                    window,
+                    area.bounds,
+                    Some(actual),
+                    "window is not visible for capture",
+                );
+                return Err(Code::MoveFailed);
+            };
+            if !windows::frame_fits(actual, area.bounds) {
+                placement_warning(
+                    window,
+                    area.bounds,
+                    Some(actual),
+                    "window is not fully inside the stage",
+                );
+                return Err(Code::MoveFailed);
             }
+            (actual, wanted)
         } else {
-            area
+            let wanted = area.bounds;
+            let (actual, _) = native::move_and_resize(window, wanted)
+                .map_err(|error| report_ax("set the window frame", error))?;
+            // Single-window capture can still use the display if an oversized window is clipped.
+            let title_x = actual.x + actual.width.min(wanted.width) / 2.0;
+            let title_y = actual.y + actual.height.min(24.0) / 2.0;
+            if !(wanted.x..wanted.x + wanted.width).contains(&title_x)
+                || !(wanted.y..wanted.y + wanted.height).contains(&title_y)
+            {
+                placement_warning(
+                    window,
+                    wanted,
+                    Some(actual),
+                    "window title bar is outside the display",
+                );
+                return Err(Code::MoveFailed);
+            }
+            (actual, wanted)
         };
-        let actual = if seamless && normal.width <= area.width && normal.height <= area.height {
-            native::move_window(window, wanted.x, wanted.y).map_err(window_error)?;
-            native::rect(window).map_err(window_error)?
-        } else {
-            native::move_and_resize(window, wanted)
-                .map_err(window_error)?
-                .0
-        };
-        // Some applications impose a minimum or maximum frame size. Require the window to land on the screen.
-        let title_x = actual.x + actual.width.min(area.width) / 2.0;
-        let title_y = actual.y + actual.height.min(24.0) / 2.0;
-        if !(area.x..area.x + area.width).contains(&title_x)
-            || !(area.y..area.y + area.height).contains(&title_y)
-        {
-            return Err(Code::MoveFailed);
-        }
         if !same_rect(actual, wanted) {
             tracing::debug!(
                 window_id = window.id.0,
                 ?actual,
-                ?area,
+                ?wanted,
+                stage = ?area.bounds,
                 "app view window constrained its frame"
             );
+        }
+        if area.usable.is_some() {
+            tracing::debug!(window_id = window.id.0, ?actual, stage = ?area.bounds, "app view window is ready for capture");
         }
         Ok(())
     }
@@ -1303,6 +1450,53 @@ fn window_pixels(points: f64, scale: f64) -> u32 {
     ((points * scale).ceil().clamp(0.0, 16382.0) as u32 + 1) & !1
 }
 
+fn wait_for_capture_frame(
+    stage: LogicalRect,
+    timeout: Duration,
+    mut read: impl FnMut() -> kd_capture::Result<Option<LogicalRect>>,
+) -> kd_capture::Result<Option<LogicalRect>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let frame = read()?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if frame.is_some_and(|frame| windows::frame_fits(frame, stage)) || remaining.is_zero() {
+            return Ok(frame);
+        }
+        thread::sleep(remaining.min(WINDOW_POLL));
+    }
+}
+
+fn placement_warning(
+    window: Window,
+    stage: LogicalRect,
+    actual: Option<LogicalRect>,
+    reason: impl std::fmt::Display,
+) {
+    let actual = actual.or_else(|| native::rect(window).ok());
+    tracing::warn!(window_id = window.id.0, pid = window.owner.pid, ?actual, ?stage, %reason, "could not move app view window");
+}
+
+fn retry_ax<T>(
+    deadline: Option<Instant>,
+    mut operation: impl FnMut() -> kd_a11y::Result<T>,
+) -> kd_a11y::Result<T> {
+    loop {
+        let result = operation();
+        let remaining = deadline.map_or(Duration::ZERO, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        if !matches!(result, Err(kd_a11y::Error::CannotComplete)) || remaining <= AX_RETRY_INTERVAL
+        {
+            return result;
+        }
+        tracing::debug!("app view is retrying an accessibility operation after CannotComplete");
+        thread::sleep(AX_RETRY_INTERVAL);
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return result;
+        }
+    }
+}
+
 fn window_error(error: kd_a11y::Error) -> Code {
     tracing::debug!(%error, "app view accessibility operation failed");
     match error {
@@ -1338,6 +1532,103 @@ mod tests {
     use kd_a11y::WindowId;
 
     use super::*;
+
+    const STAGE: LogicalRect = LogicalRect {
+        x: 2400.0,
+        y: -100.0,
+        width: 1280.0,
+        height: 800.0,
+    };
+    const BELOW_MENU: LogicalRect = LogicalRect {
+        y: STAGE.y + 30.0,
+        height: STAGE.height - 30.0,
+        ..STAGE
+    };
+
+    #[test]
+    fn seamless_placement_accepts_a_menu_offset_and_requires_the_entire_window() {
+        assert!(windows::frame_fits(BELOW_MENU, STAGE));
+        assert!(!windows::frame_fits(
+            LogicalRect {
+                height: STAGE.height,
+                ..BELOW_MENU
+            },
+            STAGE
+        ));
+        assert!(!windows::frame_fits(
+            LogicalRect {
+                x: STAGE.x + 1.0,
+                ..BELOW_MENU
+            },
+            STAGE
+        ));
+        assert!(!windows::frame_fits(
+            LogicalRect {
+                width: 0.0,
+                ..BELOW_MENU
+            },
+            STAGE
+        ));
+    }
+
+    #[test]
+    fn seamless_stage_sizes_include_menu_bar_in_points_at_each_scale() {
+        let measured = PlacementArea::seamless(STAGE, Some(BELOW_MENU));
+        assert!(same_rect(measured.work_area(), BELOW_MENU));
+        assert_eq!(
+            measured.pixels_for_content((1280.0, 800.0), 1.0),
+            (1280, 830)
+        );
+        assert_eq!(
+            measured.pixels_for_content((1280.0, 800.0), 2.0),
+            (2560, 1660)
+        );
+
+        let fallback = PlacementArea::seamless(STAGE, None);
+        assert_eq!(fallback.work_area().y, STAGE.y + DEFAULT_STAGE_TOP_INSET);
+        assert_eq!(
+            fallback.pixels_for_content((1280.0, 800.0), 1.0),
+            (1280, 832)
+        );
+    }
+
+    #[test]
+    fn seamless_placement_waits_for_the_visible_frame_to_arrive() {
+        let old = LogicalRect {
+            x: 10.0,
+            ..BELOW_MENU
+        };
+        let fitted = LogicalRect {
+            width: 680.0,
+            height: 512.0,
+            ..BELOW_MENU
+        };
+        let mut frames = [Some(old), None, Some(fitted)].into_iter();
+        let actual = wait_for_capture_frame(STAGE, Duration::from_secs(5), || {
+            Ok(frames.next().expect("window became visible on the stage"))
+        })
+        .unwrap();
+        assert_eq!(actual, Some(fitted));
+        let invisible = wait_for_capture_frame(STAGE, Duration::ZERO, || Ok(None)).unwrap();
+        assert_eq!(invisible, None);
+    }
+
+    #[test]
+    fn startup_retries_cannot_complete_within_the_deadline() {
+        let mut attempts = [Err(kd_a11y::Error::CannotComplete), Ok(42)].into_iter();
+        let result = retry_ax(Some(Instant::now() + Duration::from_secs(5)), || {
+            attempts.next().expect("no extra accessibility requests")
+        });
+        assert_eq!(result.unwrap(), 42);
+
+        let calls = Cell::new(0);
+        let result = retry_ax(Some(Instant::now()), || {
+            calls.set(calls.get() + 1);
+            Err::<(), _>(kd_a11y::Error::CannotComplete)
+        });
+        assert!(matches!(result, Err(kd_a11y::Error::CannotComplete)));
+        assert_eq!(calls.get(), 1);
+    }
 
     #[test]
     fn terminal_bundle_identifiers_disable_shortcut_mapping_by_default() {

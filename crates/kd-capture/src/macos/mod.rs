@@ -386,9 +386,9 @@ fn session_inventory(
     Ok(displays)
 }
 
-pub(super) fn work_areas() -> Result<Vec<Rect>> {
+pub(super) fn work_areas(display: Option<u32>) -> Result<Vec<Rect>> {
     if let Some(main) = MainThreadMarker::new() {
-        return Ok(work_areas_on_main(main));
+        return Ok(work_areas_on_main(main, display));
     }
     const TIMEOUT: Duration = Duration::from_secs(1);
     let started = Instant::now();
@@ -397,14 +397,14 @@ pub(super) fn work_areas() -> Result<Vec<Rect>> {
         if started.elapsed() < TIMEOUT
             && let Some(main) = MainThreadMarker::new()
         {
-            let _ = tx.send(work_areas_on_main(main));
+            let _ = tx.send(work_areas_on_main(main, display));
         }
     });
     rx.recv_timeout(TIMEOUT)
         .map_err(|_| CaptureError::Timeout("reading macOS work areas"))
 }
 
-fn work_areas_on_main(main: MainThreadMarker) -> Vec<Rect> {
+fn work_areas_on_main(main: MainThreadMarker, display: Option<u32>) -> Vec<Rect> {
     let screens = NSScreen::screens(main);
     let key = NSString::from_str("NSScreenNumber");
     let primary_height = screens
@@ -413,7 +413,11 @@ fn work_areas_on_main(main: MainThreadMarker) -> Vec<Rect> {
     screens
         .iter()
         .filter(|screen| {
-            screen_number(screen, &key).is_none_or(|id| !virtual_display::is_hidden_display(id))
+            let id = screen_number(screen, &key);
+            match display {
+                Some(display) => id == Some(display),
+                None => id.is_none_or(|id| !virtual_display::is_hidden_display(id)),
+            }
         })
         .map(|screen| {
             let frame = screen.visibleFrame();

@@ -99,6 +99,7 @@ fn ax_result(code: i32) -> Result<()> {
         0 => Ok(()),
         -25211 => Err(Error::PermissionDenied("macOS accessibility")),
         -25202 => Err(Error::StaleElement),
+        -25204 => Err(Error::CannotComplete),
         -25205 | -25206 | -25208 => Err(Error::Unsupported("accessibility attribute or action")),
         code => Err(Error::Platform(format!("AXError {code}"))),
     }
@@ -245,8 +246,10 @@ impl Element {
             .collect())
     }
 
-    fn logical_position(&self) -> Option<CGPoint> {
-        let position = self.attribute("AXPosition").ok().flatten()?;
+    fn read_logical_position(&self) -> Result<CGPoint> {
+        let position = self
+            .attribute("AXPosition")?
+            .ok_or(Error::Unsupported("window geometry"))?;
         let mut point = CGPoint::new(0.0, 0.0);
         // SAFETY: The type is checked before decoding and point is writable.
         let valid = unsafe {
@@ -257,12 +260,20 @@ impl Element {
                     (&mut point as *mut CGPoint).cast(),
                 )
         };
-        valid.then_some(point)
+        valid
+            .then_some(point)
+            .ok_or(Error::Unsupported("window geometry"))
     }
 
     fn logical_bounds(&self) -> Option<LogicalRect> {
-        let point = self.logical_position()?;
-        let size = self.attribute("AXSize").ok().flatten()?;
+        self.read_logical_bounds().ok()
+    }
+
+    fn read_logical_bounds(&self) -> Result<LogicalRect> {
+        let point = self.read_logical_position()?;
+        let size = self
+            .attribute("AXSize")?
+            .ok_or(Error::Unsupported("window geometry"))?;
         let mut dimensions = CGSize::new(0.0, 0.0);
         // SAFETY: The type is checked before decoding and dimensions is writable.
         let valid = unsafe {
@@ -273,12 +284,14 @@ impl Element {
                     (&mut dimensions as *mut CGSize).cast(),
                 )
         };
-        valid.then_some(LogicalRect {
-            x: point.x,
-            y: point.y,
-            width: dimensions.width,
-            height: dimensions.height,
-        })
+        valid
+            .then_some(LogicalRect {
+                x: point.x,
+                y: point.y,
+                width: dimensions.width,
+                height: dimensions.height,
+            })
+            .ok_or(Error::Unsupported("window geometry"))
     }
 
     fn set(&self, name: &str, value: &impl TCFType) -> Result<()> {

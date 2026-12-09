@@ -328,7 +328,7 @@ pub fn window_capture_supported() -> bool {
 /// Usable display rectangles in Quartz points, excluding the Dock and menu bar.
 #[cfg(all(feature = "native", target_os = "macos"))]
 pub fn macos_work_areas() -> Result<Vec<Rect>> {
-    macos::work_areas()
+    macos::work_areas(None)
 }
 
 #[cfg(all(feature = "native", target_os = "macos"))]
