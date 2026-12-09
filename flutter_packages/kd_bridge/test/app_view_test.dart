@@ -51,8 +51,8 @@ void main() {
           'key_mapping': {'applies': true, 'enabled': true, 'default': false},
           'notice': {
             'kind': 'system_window',
-            'app_name': 'SecurityAgent',
-            'owner': null,
+            'app_name': 'Chrome',
+            'owner': 'SecurityAgent',
             'seq': 12,
           },
         }),
@@ -70,7 +70,29 @@ void main() {
       );
       expect(state.notice?.kind, AppViewNoticeKind.systemWindow);
       expect(state.notice?.seq, 12);
+      // The reminder is about whoever owns the window, not the app on the screen.
+      expect(state.notice?.appName, 'Chrome');
+      expect(state.notice?.owner, 'SecurityAgent');
       expect(state.notice?.subject, 'SecurityAgent');
+    });
+
+    test('a reminder is about its owner, and says nothing of the app of the screen', () {
+      const named = AppViewNotice(
+        kind: AppViewNoticeKind.foregroundChanged,
+        seq: 1,
+        appName: 'Google Chrome',
+        owner: 'Finder',
+      );
+      expect(named.subject, 'Finder');
+      for (final owner in <String?>[null, '']) {
+        final unnamed = AppViewNotice(
+          kind: AppViewNoticeKind.foregroundChanged,
+          seq: 2,
+          appName: 'Google Chrome',
+          owner: owner,
+        );
+        expect(unnamed.subject, isNull, reason: 'owner: $owner');
+      }
     });
 
     test('an older host leaves the new fields out', () {

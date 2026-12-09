@@ -92,15 +92,20 @@ class AppViewNotice {
   /// same state is told from the same one delivered twice.
   final int seq;
 
-  /// The application the reminder is about (the one in front, or the one that
-  /// owns the system window), where the other computer named it.
+  /// The application this screen shows, where the other computer named it. It is
+  /// the same for every reminder of the screen, so it says nothing about what
+  /// caused one.
   final String? appName;
 
-  /// The process that owns the window, where it is not an application.
+  /// Who the reminder is about: the owner of the window that took the click or the
+  /// system dialog, or the application that came to the front. Null or empty where
+  /// the other computer did not know.
   final String? owner;
 
-  /// What to call the one the reminder is about.
-  String? get subject => (appName?.isNotEmpty ?? false) ? appName : owner;
+  /// What to call the one the reminder is about: [owner], and null where there is
+  /// none (a caller then says it without a name). The application of the screen is
+  /// never the answer: the reminder is about something else than it.
+  String? get subject => (owner?.isNotEmpty ?? false) ? owner : null;
 
   @override
   bool operator ==(Object other) =>
