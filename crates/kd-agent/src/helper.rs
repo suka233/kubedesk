@@ -47,7 +47,10 @@ async fn read_frame(
                 blob: frame.data.to_vec(),
             })
         }
-        Ok(None) => bail!("capture stream ended"),
+        Ok(None) => match frames.terminal_error() {
+            Some(error) => Err(error.into()),
+            None => bail!("capture stream ended"),
+        },
         Err(_) => Ok(Packet::new(Response::Frame(None))),
     }
 }

@@ -134,6 +134,9 @@ mod tests {
         let command = Command::SetPassword { password: None };
         assert!(allowed(&command, true, false).is_ok());
         assert!(allowed(&command, false, true).is_err());
+        let drm_capture = Command::DrmCapture { enabled: true };
+        assert!(allowed(&drm_capture, true, false).is_ok());
+        assert!(allowed(&drm_capture, false, true).is_err());
         let approval = Command::Approve {
             id: "example".into(),
             permissions: None,

@@ -20,6 +20,9 @@ abstract interface class ConnectTargets {
 
   /// Reports the settings and platform conditions for unattended access.
   Future<UnattendedStatus> unattendedStatus();
+
+  /// Changes the Linux system service's experimental DRM capture setting.
+  Future<void> setDrmCapture(bool enabled);
 }
 
 extension KubeDeskConnectTargets on KubeDeskClient {
@@ -71,6 +74,8 @@ class UnattendedStatus {
     required this.backgroundEnabled,
     required this.permissionsGranted,
     required this.approvalMode,
+    this.drmCapture,
+    this.readOnly = false,
   });
 
   final bool hasFixedPassword;
@@ -78,4 +83,10 @@ class UnattendedStatus {
   final bool backgroundEnabled;
   final bool permissionsGranted;
   final ApprovalMode approvalMode;
+
+  /// The service setting, or null when the connected service does not expose it.
+  final bool? drmCapture;
+
+  /// The service panel does not allow this user to change administrator settings.
+  final bool readOnly;
 }

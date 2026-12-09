@@ -1076,17 +1076,27 @@ class NativeKubeDeskClient
     var available = Platform.isMacOS;
     var enabled = _serviceMode;
     var granted = true;
+    bool? drmCapture;
+    var readOnly = false;
     if (Platform.isWindows || Platform.isLinux) {
-      final state = jsonDecode(await _hostSetting('background_status')) as Map<String, dynamic>;
+      final state =
+          jsonDecode(await _hostSetting('background_status'))
+              as Map<String, dynamic>;
       available = state['available'] as bool;
       enabled = state['enabled'] as bool;
-      granted = state['permissionsGranted'] as bool? ?? (!Platform.isLinux || !enabled);
+      granted =
+          state['permissionsGranted'] as bool? ??
+          (!Platform.isLinux || !enabled);
+      drmCapture = state['drmCapture'] as bool?;
+      readOnly = state['readOnly'] as bool? ?? false;
     }
     if (Platform.isMacOS) {
       try {
         final maintenance = _maintenance;
         enabled =
-            _serviceMode && maintenance != null && (await maintenance.hostServiceStatus()).enabled;
+            _serviceMode &&
+            maintenance != null &&
+            (await maintenance.hostServiceStatus()).enabled;
         final permissions = enabled
             ? await maintenance.helperPermissions()
             : await _readSystemPermissions();
@@ -1102,7 +1112,20 @@ class NativeKubeDeskClient
       backgroundEnabled: enabled,
       permissionsGranted: granted,
       approvalMode: _hostApprovalMode ?? _store.settings.approvalMode,
+      drmCapture: drmCapture,
+      readOnly: readOnly,
     );
+  }
+
+  @override
+  Future<void> setDrmCapture(bool enabled) async {
+    if (!Platform.isLinux) {
+      throw const KdError(
+        'unsupported',
+        'DRM capture requires the Linux system service',
+      );
+    }
+    await _hostSetting('set_drm_capture', enabled.toString());
   }
 
   @override

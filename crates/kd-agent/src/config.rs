@@ -52,6 +52,8 @@ pub struct Settings {
     /// Administrator-owned incoming connection mode, including older boolean configurations.
     #[serde(default, deserialize_with = "deserialize_unattended")]
     pub unattended: Option<kd_core::ApprovalMode>,
+    /// Enables the experimental DRM and uinput helper on Linux.
+    pub drm_capture: bool,
 }
 
 fn deserialize_unattended<'de, D: serde::Deserializer<'de>>(
@@ -89,6 +91,36 @@ impl Settings {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error).context("read agent.toml"),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_drm_capture(directory: &Path, enabled: bool) -> Result<()> {
+        use std::io::{ErrorKind, Write};
+        let path = directory.join("agent.toml");
+        let mut settings = match std::fs::read_to_string(&path) {
+            Ok(text) => text
+                .parse::<toml_edit::DocumentMut>()
+                .context("parse agent.toml")?,
+            Err(error) if error.kind() == ErrorKind::NotFound => toml_edit::DocumentMut::new(),
+            Err(error) => return Err(error).context("read agent.toml"),
+        };
+        settings["drm_capture"] = toml_edit::value(enabled);
+        let mut pending =
+            tempfile::NamedTempFile::new_in(directory).context("create service settings file")?;
+        pending
+            .write_all(settings.to_string().as_bytes())
+            .context("write service settings")?;
+        pending
+            .as_file()
+            .sync_all()
+            .context("sync service settings")?;
+        pending.persist(path).context("replace service settings")?;
+        if let Err(error) =
+            std::fs::File::open(directory).and_then(|directory| directory.sync_all())
+        {
+            tracing::warn!(%error, "could not sync service settings directory");
+        }
+        Ok(())
     }
 }
 
@@ -214,6 +246,31 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn drm_capture_is_opt_in_and_saves_alongside_existing_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!Settings::load(dir.path()).unwrap().drm_capture);
+        let path = dir.path().join("agent.toml");
+        std::fs::write(&path, "# host settings\nunattended = true\n").unwrap();
+        Settings::set_drm_capture(dir.path(), true).unwrap();
+        let settings = Settings::load(dir.path()).unwrap();
+        assert!(settings.drm_capture);
+        assert_eq!(
+            settings.unattended,
+            Some(kd_core::ApprovalMode::FixedPasswordDirect)
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("# host settings")
+        );
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        Settings::set_drm_capture(dir.path(), false).unwrap();
+        assert!(!Settings::load(dir.path()).unwrap().drm_capture);
     }
 
     #[test]
