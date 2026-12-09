@@ -14,6 +14,7 @@ class AppViewDisplay {
     required this.height,
     required this.hiDpi,
     required this.appName,
+    this.seamless = false,
   });
 
   /// Display ID inside the session. It changes when the other computer has to
@@ -24,6 +25,11 @@ class AppViewDisplay {
   final bool hiDpi;
   final String appName;
 
+  /// The other computer shows each window of the application as a stream of its
+  /// own (see [AppViewWindowsAccess]), and this screen is only the stage they
+  /// stand on. False where it fell back to one screen that shows the application.
+  final bool seamless;
+
   @override
   bool operator ==(Object other) =>
       other is AppViewDisplay &&
@@ -31,10 +37,11 @@ class AppViewDisplay {
       other.width == width &&
       other.height == height &&
       other.hiDpi == hiDpi &&
-      other.appName == appName;
+      other.appName == appName &&
+      other.seamless == seamless;
 
   @override
-  int get hashCode => Object.hash(id, width, height, hiDpi, appName);
+  int get hashCode => Object.hash(id, width, height, hiDpi, appName, seamless);
 }
 
 /// Whether Ctrl is sent as Command for the application on the screen.
@@ -145,6 +152,7 @@ enum AppViewEndReason {
 class AppViewState {
   const AppViewState({
     this.supported = false,
+    this.windowsSupported = false,
     this.available = false,
     this.display,
     this.unavailableCode,
@@ -158,6 +166,10 @@ class AppViewState {
 
   /// The other computer can do it.
   final bool supported;
+
+  /// Both computers can also show each window of the application as a window of
+  /// its own ([AppViewDisplay.seamless]), not only the application on one screen.
+  final bool windowsSupported;
 
   /// It can be started now.
   final bool available;
@@ -199,11 +211,13 @@ abstract interface class AppViewAccess {
   /// local to this session.
   Future<List<WorkspaceApp>> listAppViewApps();
 
-  /// Opens [appId] on a new screen of this size, and returns the screen.
-  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size);
+  /// Opens [appId] on a new screen of this size, and returns the screen. With
+  /// [seamless] the other computer is asked to show each window of the app as a
+  /// stream of its own where it can; [AppViewDisplay.seamless] tells what it did.
+  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size, {bool seamless = false});
 
   /// The same, ending the screen another participant has first.
-  Future<AppViewDisplay> takeOverAppView(int appId, MatchWindowSize size);
+  Future<AppViewDisplay> takeOverAppView(int appId, MatchWindowSize size, {bool seamless = false});
 
   /// Gives the screen another size. The returned ID is the one to use from now
   /// on: it differs where the other computer had to rebuild the screen.

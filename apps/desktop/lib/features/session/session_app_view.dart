@@ -10,6 +10,8 @@ import '../../windowing/window_controls.dart';
 import '../../windowing/workspace.dart' show Workspace;
 import '../collaboration/collaboration_live.dart';
 import '../collaboration/participant_style.dart';
+import 'app_windows/app_window_registry.dart';
+import 'app_windows/session_app_windows.dart';
 import 'session_displays.dart';
 import 'session_match_window.dart';
 
@@ -81,15 +83,29 @@ class AppViewEnd {
 }
 
 /// Something about the remote app that is worth a message outside its window.
-enum AppViewEventKind { resizeFailed, endFailed, keyMappingFailed, ended }
+enum AppViewEventKind {
+  resizeFailed,
+  endFailed,
+  keyMappingFailed,
+  ended,
+
+  /// The app is being opened as windows of its own: there is no window to say so yet.
+  opening,
+
+  /// It could not be opened as windows of its own: there is no window to say so in.
+  openFailed,
+}
 
 @immutable
 class AppViewEvent {
-  const AppViewEvent(this.kind, {this.code, this.end});
+  const AppViewEvent(this.kind, {this.code, this.end, this.name});
 
   final AppViewEventKind kind;
   final String? code;
   final AppViewEnd? end;
+
+  /// The app the event is about, where it is a message of the session's tab.
+  final String? name;
 }
 
 /// Showing one application of the other computer in a window of its own.
@@ -105,6 +121,8 @@ class SessionAppView extends ChangeNotifier {
     _wasActive = state.active;
     _views.setAppDisplay(state.display?.id);
     access.appViewChanges.listen(_onState);
+    final windowsAccess = session.appViewWindowsAccess;
+    if (windowsAccess != null) windows = SessionAppWindows(session, windowsAccess, this);
     session.state.listen((s) {
       if (s.isClosed) {
         _timer?.cancel();
@@ -129,6 +147,9 @@ class SessionAppView extends ChangeNotifier {
   final AppViewAccess access;
   final SessionDisplayViews _views;
 
+  /// The windows of the app, where it is shown as windows of its own.
+  SessionAppWindows? windows;
+
   AppViewLaunch? _launch;
   AppViewPhase _phase = AppViewPhase.idle;
   String? _failureCode;
@@ -144,6 +165,9 @@ class SessionAppView extends ChangeNotifier {
   bool _again = false;
   bool _resizing = false;
   bool _mappingChecked = false;
+  bool _seamless = false;
+  WindowControls? _controls;
+  String Function(String name)? _titleOf;
   Size? _hold;
   Timer? _timer;
   Timer? _settleTimer;
@@ -168,6 +192,15 @@ class SessionAppView extends ChangeNotifier {
 
   /// The app is up.
   bool get active => state.active;
+
+  /// The app is shown as a window for each of its own, not as one screen in one
+  /// window.
+  bool get seamless => _seamless || (state.display?.seamless ?? false);
+
+  /// The other computer can show the app as windows of its own, and this computer
+  /// has what it takes to make them.
+  bool get canShowWindows =>
+      state.windowsSupported && windows != null && RemoteAppViewRegistry.instance.windows != null;
 
   /// What the window says the app is called: the screen's name once there is
   /// one, what was asked for before.
@@ -234,9 +267,16 @@ class SessionAppView extends ChangeNotifier {
     required WindowControls controls,
     required String Function(String name) title,
     bool takeOver = false,
+    FlutterView? view,
   }) async {
     if (_launch != null && (_phase == AppViewPhase.opening || _phase == AppViewPhase.active)) {
-      await _showWindow(controls, title(appName ?? app.name));
+      await showWindow(controls, title);
+      return;
+    }
+    _controls = controls;
+    _titleOf = title;
+    if (canShowWindows) {
+      await _openAsWindows(app, takeOver: takeOver, view: view);
       return;
     }
     _launch = AppViewLaunch(app: app, takeOver: takeOver);
@@ -258,6 +298,10 @@ class SessionAppView extends ChangeNotifier {
   /// Brings the window of the app forward.
   Future<void> showWindow(WindowControls controls, String Function(String name) title) async {
     if (_launch == null) return;
+    if (seamless) {
+      windows?.bringForward();
+      return;
+    }
     await _showWindow(controls, title(appName ?? _launch!.name));
   }
 
@@ -265,7 +309,7 @@ class SessionAppView extends ChangeNotifier {
   /// the app goes. Where ending did not work the window stays, and the event
   /// says why.
   Future<void> endAndClose(WindowControls controls) async {
-    if (await endNow()) controls.closeTab(Workspace.appViewTabId(session));
+    if (await endNow() && !seamless) controls.closeTab(Workspace.appViewTabId(session));
   }
 
   Future<bool> _showWindow(WindowControls controls, String title) async {
@@ -289,8 +333,85 @@ class SessionAppView extends ChangeNotifier {
     _closedWhileStarting = false;
     _userEnding = false;
     _mappingChecked = false;
+    _seamless = false;
     _clearNotice();
   }
+
+  /// Opens [app] as a window for each window of its own: there is no window of this
+  /// app to open first, so the size asked for is a common one for the screen of
+  /// [view]. The windows come as the other computer lists them.
+  Future<void> _openAsWindows(
+    WorkspaceApp app, {
+    required bool takeOver,
+    required FlutterView? view,
+  }) async {
+    _launch = AppViewLaunch(app: app, takeOver: takeOver);
+    _begin();
+    _windowOpen = true;
+    _events.add(AppViewEvent(AppViewEventKind.opening, name: app.name));
+    notifyListeners();
+    final ratio = view?.devicePixelRatio ?? 1;
+    final area = MatchArea(
+      size: kAppViewFirstSize / ratio,
+      pixelRatio: ratio,
+      screen: view == null ? Size.zero : screenSizeOf(view),
+    );
+    final size = matchWindowSizeFor(area, MatchHiDpi.auto);
+    if (size == null) {
+      _windowOpen = false;
+      _launch = null;
+      _phase = AppViewPhase.idle;
+      notifyListeners();
+      return;
+    }
+    _startAsked = true;
+    _busy = true;
+    try {
+      final shown = takeOver
+          ? await access.takeOverAppView(app.id, size, seamless: true)
+          : await access.startAppView(app.id, size, seamless: true);
+      _requested = size;
+      _views.setAppDisplay(shown.id);
+      _phase = AppViewPhase.active;
+      _seamless = shown.seamless;
+      if (!shown.seamless) {
+        // The other computer had only the one screen after all: the app is in one
+        // window, which then follows its size.
+        _windowOpen = false;
+        final controls = _controls;
+        if (controls != null) {
+          await _showWindow(controls, _titleOf?.call(shown.appName) ?? shown.appName);
+        }
+      }
+      _applyRememberedMapping();
+    } on Object catch (error) {
+      _phase = AppViewPhase.failed;
+      _failureCode = _codeOf(error);
+      _windowOpen = false;
+      _events.add(AppViewEvent(AppViewEventKind.openFailed, code: _failureCode, name: app.name));
+      _launch = null;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// The other computer did not show a window of the app in time, or the app has
+  /// none: it is ended, and said so.
+  void failOpening(String code) {
+    final launch = _launch;
+    if (launch == null || !active) return;
+    _userEnding = true;
+    _failureCode = code;
+    _phase = AppViewPhase.failed;
+    _events.add(AppViewEvent(AppViewEventKind.openFailed, code: code, name: launch.name));
+    unawaited(_endQuietly());
+    notifyListeners();
+  }
+
+  /// Something about a window that was asked for did not work.
+  void reportWindowFailure(String code) =>
+      _events.add(AppViewEvent(AppViewEventKind.resizeFailed, code: code));
 
   /// Opens the app again after it ended or did not open.
   void retry() {
@@ -556,6 +677,11 @@ class SessionAppView extends ChangeNotifier {
     _requested = null;
     _clearNotice();
     _views.setAppDisplay(null);
+    if (_seamless) {
+      // The windows went with it; there is no window of its own that stays.
+      _seamless = false;
+      _windowOpen = false;
+    }
     final launch = _launch;
     final by = next.takenOverByParticipantId;
     final reason =
@@ -685,6 +811,7 @@ class SessionAppView extends ChangeNotifier {
     _settleTimer?.cancel();
     _noticeTimer?.cancel();
     _focusTimer?.cancel();
+    windows?.dispose();
     unawaited(_events.close());
     super.dispose();
   }
@@ -692,3 +819,8 @@ class SessionAppView extends ChangeNotifier {
 
 /// What the other computer says while somebody else has the remote app.
 const String kAppViewOccupied = 'app_view_occupied';
+
+/// The size a remote app's windows are first made room for, in physical pixels. The
+/// windows keep the sizes they have; this is the stage they stand on before any is
+/// known.
+const Size kAppViewFirstSize = Size(1280, 800);

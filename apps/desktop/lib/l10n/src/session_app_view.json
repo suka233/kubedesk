@@ -445,5 +445,22 @@
   "appViewEndedBodyExited": {
     "en": "It was closed over there, so there is nothing left to show here.",
     "zh": "它在对方电脑上已经关闭，这里没有可显示的内容了。"
+  },
+  "appWindowPaused": {
+    "en": "Paused",
+    "zh": "已暂停",
+    "desc": "Shown over the window of a remote app whose picture the other computer has stopped sending (it keeps a limited number of windows running)"
+  },
+  "appWindowPausedHint": {
+    "en": "Click this window and it picks up again.",
+    "zh": "点一下这个窗口，会自动恢复显示。"
+  },
+  "appViewStartFailedBecause": {
+    "en": "{app} could not be opened: {reason}",
+    "zh": "没能打开 {app}：{reason}",
+    "placeholders": {
+      "app": "String",
+      "reason": "String"
+    }
   }
 }

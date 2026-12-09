@@ -751,6 +751,10 @@ enum RemoteDisplayKind {
 
   /// The screen that shows one application of the other computer.
   appView,
+
+  /// The picture of one window of an application (with the menus that belong to
+  /// it): a stream of its own, not a screen of the other computer.
+  appViewWindow,
 }
 
 @immutable

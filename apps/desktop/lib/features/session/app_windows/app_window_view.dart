@@ -1,0 +1,731 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_ui/kd_ui.dart';
+
+import '../../../l10n/l10n.dart';
+import '../../../shell/app_view_memory.dart';
+import '../../../windowing/window_controls.dart';
+import '../../../windowing/workspace.dart' show Workspace;
+import '../app_view_cards.dart';
+import '../app_view_toolbar.dart';
+import '../native_cursor.dart';
+import '../session_app_view.dart';
+import '../session_assist.dart';
+import '../session_health.dart';
+import '../session_input_state.dart';
+import '../session_state_overlay.dart';
+import '../session_streams.dart';
+import '../session_view_state.dart';
+import 'app_window_geometry.dart';
+import 'app_window_keys.dart';
+import 'app_window_picture.dart';
+import 'app_window_press.dart';
+import 'remote_app_windows_contract.dart';
+import 'session_app_windows.dart';
+
+/// What a window of a remote app asks of its native window: the keyboard and the
+/// state are the window's own; what belongs to the tab of a session is not there.
+class _AppWindowControls implements WindowControls {
+  _AppWindowControls(this._windows, this._window);
+
+  final SessionAppWindows _windows;
+  final AppLocalWindow _window;
+  final ValueNotifier<bool> focusedNotifier = ValueNotifier(false);
+  final ValueNotifier<bool> fullscreenNotifier = ValueNotifier(false);
+
+  @override
+  int get viewId => _window.viewId ?? -1;
+  @override
+  ValueListenable<bool> get focused => focusedNotifier;
+  @override
+  ValueListenable<bool> get fullscreen => fullscreenNotifier;
+  @override
+  Future<void> setFullscreen(bool value) => _windows.setWindowState(
+    _window,
+    value ? RemoteAppWindowState.fullscreen : RemoteAppWindowState.normal,
+  );
+  @override
+  void closeTab(String tabId) {}
+  @override
+  void openCameraTab(
+    RemoteSession session, {
+    required String title,
+    required FutureOr<void> Function() onClose,
+  }) {}
+  @override
+  Future<bool> openDisplayWindow(
+    RemoteSession session, {
+    required int displayId,
+    required String title,
+    required FutureOr<void> Function() onClose,
+  }) async => false;
+  @override
+  Future<bool> openAppViewWindow(
+    RemoteSession session, {
+    required String title,
+    Uint8List? icon,
+    required FutureOr<void> Function() onClose,
+  }) async => false;
+  @override
+  void showSessionTab(RemoteSession session) => Workspace.instance.showSessionTab(session);
+}
+
+/// The content of the native window that stands for one window of a remote app: its
+/// picture, at the size it was drawn, with the corners of a window; the pointer and
+/// the keyboard of this computer going to it; and, in the window that has the keyboard,
+/// the toolbar and the reminders of the other computer.
+class AppWindowView extends StatefulWidget {
+  const AppWindowView({super.key, required this.windows, required this.window});
+
+  final SessionAppWindows windows;
+  final AppLocalWindow window;
+
+  @override
+  State<AppWindowView> createState() => _AppWindowViewState();
+}
+
+class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
+  late final SessionLive _live;
+  SessionAssistLive? _assist;
+  SessionHealthLive? _health;
+  late final InputBlockLive _inputBlock;
+  late final SessionViewState _view;
+  late final AppWindowKeys _keys;
+  late final AppWindowPress _press;
+  late final _AppWindowControls _controls;
+  late final AppViewToolbarReveal _reveal;
+  final FocusNode _focus = FocusNode(debugLabel: 'remote app window');
+  final FocusScopeNode _toolbarScope = FocusScopeNode(debugLabel: 'remote app toolbar');
+  final GlobalKey _surface = GlobalKey();
+  final NativeCursorSync _cursor = NativeCursorSync();
+  double _ratio = 1;
+  int _held = 0;
+  Offset _lastLocal = Offset.zero;
+  bool _inside = false;
+  bool _introChecked = false;
+  bool _imeScheduled = false;
+
+  SessionAppWindows get _windows => widget.windows;
+  AppLocalWindow get _window => widget.window;
+  SessionAppView get _app => _windows.appView;
+  RemoteSession get _session => _windows.session;
+
+  @override
+  void initState() {
+    super.initState();
+    _live = SessionLive(_session);
+    final assistance = assistanceOf(_session);
+    _assist = assistance == null ? null : SessionAssistLive(assistance);
+    final health = _session.health;
+    _health = health == null ? null : SessionHealthLive(health);
+    _inputBlock = InputBlockLive(_live, _assist, _health);
+    _view = SessionViewState.of(_session);
+    _keys = AppWindowKeys(_session);
+    _press = AppWindowPress(this);
+    _controls = _AppWindowControls(_windows, _window);
+    _reveal = AppViewToolbarReveal()..addListener(_rebuild);
+    _window.addListener(_onWindowChanged);
+    _app.addListener(_onAppChanged);
+    _inputBlock.addListener(_syncLive);
+    _live.state.addListener(_syncLive);
+    _live.cursor.addListener(_syncCursor);
+    _focus.addListener(_syncLive);
+    _toolbarScope.addListener(_onToolbarFocus);
+    _syncControls();
+  }
+
+  @override
+  void dispose() {
+    _window.removeListener(_onWindowChanged);
+    _app.removeListener(_onAppChanged);
+    _inputBlock
+      ..removeListener(_syncLive)
+      ..dispose();
+    _live.state.removeListener(_syncLive);
+    _live.cursor.removeListener(_syncCursor);
+    _focus.removeListener(_syncLive);
+    _toolbarScope.removeListener(_onToolbarFocus);
+    _press.cancel();
+    _keys.dispose();
+    _cursor.release();
+    _reveal
+      ..removeListener(_rebuild)
+      ..dispose();
+    _health?.dispose();
+    _assist?.dispose();
+    _live.dispose();
+    _focus.dispose();
+    _toolbarScope.dispose();
+    _controls.focusedNotifier.dispose();
+    _controls.fullscreenNotifier.dispose();
+    super.dispose();
+  }
+
+  void _rebuild() {
+    if (mounted) setState(() {});
+  }
+
+  void _syncControls() {
+    _controls.focusedNotifier.value = _window.focused;
+    _controls.fullscreenNotifier.value = _window.state == RemoteAppWindowState.fullscreen;
+  }
+
+  void _onWindowChanged() {
+    _syncControls();
+    if (!_window.focused) {
+      _reveal.dismiss();
+      _press.cancel();
+      _held = 0;
+    } else if (!_focus.hasFocus && !_toolbarScope.hasFocus) {
+      _focus.requestFocus();
+    }
+    _syncLive();
+    _introduceToolbar();
+    _rebuild();
+  }
+
+  void _onAppChanged() {
+    _introduceToolbar();
+    _rebuild();
+  }
+
+  /// The first time a person has a remote app, the toolbar comes out for a moment so
+  /// that they know it is there.
+  void _introduceToolbar() {
+    if (_introChecked || !_window.focused || !_app.active) return;
+    _introChecked = true;
+    final memory = AppViewMemory.instance;
+    if (memory == null || memory.toolbarIntroduced) return;
+    memory.markToolbarIntroduced();
+    _reveal.introduce();
+  }
+
+  void _onToolbarFocus() => _reveal.focusChanged(_toolbarScope.hasFocus);
+
+  // Whether input is live ----------------------------------------------------
+
+  int? get _stream => _window.info.streamId;
+
+  bool get _connected => _live.connected;
+
+  bool get _inputAllowed =>
+      _connected && _inputBlock.value == InputBlock.none && _stream != null && !_window.paused;
+
+  bool get _viewOnly => _inputBlock.value == InputBlock.viewOnly;
+
+  void _syncLive() {
+    if (!mounted) return;
+    final live = _inputAllowed && _window.focused && _focus.hasFocus;
+    _keys.update(
+      live: live,
+      mode: _view.inputMethodMode,
+      viewId: View.of(context).viewId,
+    );
+    if (live) _scheduleIme();
+    _syncCursor();
+    if (!_inputAllowed) {
+      _press.cancel();
+      _held = 0;
+    }
+    _rebuild();
+  }
+
+  void _scheduleIme() {
+    if (_imeScheduled) return;
+    _imeScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _imeScheduled = false;
+      if (!mounted) return;
+      final box = _surface.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) return;
+      _keys.place(
+        size: box.size,
+        transform: box.getTransformTo(null),
+        caret: AppWindowKeys.caretAt(_lastLocal, box.size),
+      );
+    });
+  }
+
+  /// The pointer takes the shape of the other computer's cursor while it is over the
+  /// window, where the two computers agreed to it.
+  void _syncCursor() {
+    final c = _live.cursor.value;
+    final shape = c.shape;
+    if (_session.cursorFollow &&
+        _inside &&
+        _inputAllowed &&
+        _window.focused &&
+        c.visible &&
+        shape != null) {
+      final scale = _window.info.pixelsPerPoint;
+      _cursor.show(shape, c.hotspot, scale > 0 ? scale : 1);
+    } else {
+      _cursor.release();
+    }
+  }
+
+  // The pointer -------------------------------------------------------------
+
+  (int, int) _point(Offset local) => hostPoint(local, _ratio, shift: _window.dragShift);
+
+  Offset _at(Offset local) {
+    final (x, y) = _point(local);
+    return Offset(x.toDouble(), y.toDouble());
+  }
+
+  MouseButton _mapped(MouseButton button) {
+    if (!_view.swapMouseButtons) return button;
+    return switch (button) {
+      MouseButton.left => MouseButton.right,
+      MouseButton.right => MouseButton.left,
+      _ => button,
+    };
+  }
+
+  @override
+  Future<bool> probe(Offset at) => _windows.probeDrag(_window, at.dx.round(), at.dy.round());
+
+  @override
+  void sendButton(Offset at, {required bool down}) {
+    final stream = _stream;
+    if (stream == null || !_inputAllowed) return;
+    _windows.sender.button(
+      stream,
+      at.dx.round(),
+      at.dy.round(),
+      _mapped(MouseButton.left),
+      down: down,
+    );
+  }
+
+  @override
+  void sendMove(Offset at) {
+    final stream = _stream;
+    if (stream == null || !_inputAllowed) return;
+    _windows.sender.move(stream, at.dx.round(), at.dy.round());
+  }
+
+  @override
+  void startNativeDrag() => _windows.startNativeDrag(_window);
+
+  @override
+  void toggleMaximized() => _windows.toggleMaximized(_window);
+
+  static const _buttonBits = <int, MouseButton>{
+    kPrimaryButton: MouseButton.left,
+    kSecondaryButton: MouseButton.right,
+    kMiddleMouseButton: MouseButton.middle,
+    kBackMouseButton: MouseButton.back,
+    kForwardMouseButton: MouseButton.forward,
+  };
+
+  int _maskOf(PointerEvent e) {
+    if (e.kind == PointerDeviceKind.touch || e.kind == PointerDeviceKind.stylus) {
+      return e is PointerUpEvent || e is PointerCancelEvent ? 0 : kPrimaryButton;
+    }
+    // A press that reports no button is the main one.
+    return e is PointerDownEvent && e.buttons == 0 ? kPrimaryButton : e.buttons;
+  }
+
+  void _onPointer(PointerEvent e) {
+    _lastLocal = e.localPosition;
+    if (e is PointerDownEvent) _wantKeyboard();
+    switch (e) {
+      case PointerDownEvent() || PointerMoveEvent() || PointerUpEvent():
+        _buttons(e);
+      case PointerHoverEvent():
+        _press.hover(_at(e.localPosition));
+      case PointerCancelEvent():
+        _press.cancel();
+        _held = 0;
+      case PointerScrollEvent():
+        _wheel(e.localPosition, e.scrollDelta.dx, e.scrollDelta.dy);
+      case PointerPanZoomUpdateEvent():
+        _wheel(e.localPosition, -e.panDelta.dx, -e.panDelta.dy);
+      default:
+        break;
+    }
+    if (_keys.live) _scheduleIme();
+  }
+
+  void _wantKeyboard() {
+    if (!_focus.hasFocus && !_toolbarScope.hasFocus) _focus.requestFocus();
+  }
+
+  /// A press, a move with a button down, or a release: the buttons that changed go to
+  /// the other computer (the main one by what [AppWindowPress] decides), the move
+  /// after them.
+  void _buttons(PointerEvent e) {
+    final mask = _maskOf(e);
+    final changed = mask ^ _held;
+    // A new gesture is told in the window as it is now: what a drag of the other computer
+    // left of the last one (its end never came) is forgotten.
+    if (changed & mask & kPrimaryButton != 0) _window.dragShift = Offset.zero;
+    final at = _at(e.localPosition);
+    _held = mask;
+    for (final entry in _buttonBits.entries) {
+      if (changed & entry.key == 0) continue;
+      final down = mask & entry.key != 0;
+      if (entry.key == kPrimaryButton) {
+        if (down) {
+          final y = at.dy.round();
+          final maybeTitle = !_view.swapMouseButtons && mayBeTitleBar(_window.info, y);
+          if (_view.swapMouseButtons) {
+            if (_inputAllowed) sendButton(at, down: true);
+          } else {
+            _press.down(at, maybeTitle: maybeTitle, viewOnly: _viewOnly && maybeTitle);
+          }
+        } else if (_view.swapMouseButtons) {
+          if (_inputAllowed) sendButton(at, down: false);
+        } else {
+          _press.up(at);
+        }
+      } else if (_inputAllowed) {
+        final stream = _stream;
+        if (stream != null) {
+          _windows.sender.button(
+            stream,
+            at.dx.round(),
+            at.dy.round(),
+            _mapped(entry.value),
+            down: down,
+          );
+        }
+      }
+    }
+    if (changed == 0 || e is PointerMoveEvent) _press.move(at);
+  }
+
+  void _wheel(Offset local, double dx, double dy) {
+    final stream = _stream;
+    if (stream == null || !_inputAllowed) return;
+    final (x, y) = _point(local);
+    _windows.sender.wheel(stream, x, y, dx * _ratio, dy * _ratio);
+  }
+
+  // The keyboard ------------------------------------------------------------
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent) {
+      final keys = HardwareKeyboard.instance;
+      if (event.physicalKey == PhysicalKeyboardKey.keyT &&
+          keys.isControlPressed &&
+          keys.isAltPressed &&
+          keys.isShiftPressed) {
+        _reveal.force();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _toolbarScope.requestFocus();
+          _toolbarScope.nextFocus();
+          if (!_toolbarScope.hasFocus) _reveal.focusChanged(false);
+        });
+        return KeyEventResult.handled;
+      }
+    }
+    return _keys.handle(event);
+  }
+
+  void _focusPicture() {
+    if (mounted) _focus.requestFocus();
+  }
+
+  // Build -------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    _ratio = MediaQuery.devicePixelRatioOf(context);
+    final info = _window.info;
+    final stream = info.streamId;
+    final t = context.kd;
+    final focused = _window.focused;
+    final first = _windows.focusedWindow == _window;
+    final radius = _window.maximized ? 0.0 : appWindowCornerPx(info) / _ratio;
+    Widget picture = stream == null
+        ? const SizedBox.expand()
+        : AppWindowPicture(
+            session: _session,
+            streamId: stream,
+            picturePx: info.captureRect.size,
+            region: windowRegionInPicture(info),
+            pixelRatio: _ratio,
+            cornerPx: _window.maximized ? 0 : appWindowCornerPx(info),
+          );
+    picture = ColoredBox(color: t.surface, child: picture);
+    return WindowScope(
+      controls: _controls,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Focus(
+              focusNode: _focus,
+              autofocus: true,
+              onKeyEvent: _onKey,
+              child: Listener(
+                key: _surface,
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: _onPointer,
+                onPointerMove: _onPointer,
+                onPointerUp: _onPointer,
+                onPointerHover: _onPointer,
+                onPointerCancel: _onPointer,
+                onPointerSignal: _onPointer,
+                onPointerPanZoomUpdate: _onPointer,
+                child: MouseRegion(
+                  onEnter: (_) {
+                    _inside = true;
+                    _syncCursor();
+                  },
+                  onExit: (_) {
+                    _inside = false;
+                    _syncCursor();
+                  },
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      picture,
+                      if (_window.paused) _PausedCover(title: info.title),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (!_connected)
+              Positioned.fill(
+                child: SessionStateOverlay(
+                  state: _live.state.value,
+                  peerName: _session.peerName,
+                  hasPicture: true,
+                ),
+              ),
+            if (focused && _app.active)
+              AppViewToolbarLayer(
+                reveal: _reveal,
+                session: _session,
+                appView: _app,
+                stats: _live.stats,
+                onFullDesktop: () => unawaited(_app.showFullDesktop(_controls)),
+                onEnd: () => unawaited(_app.endNow()),
+                onActionDone: _focusPicture,
+                scopeNode: _toolbarScope,
+              ),
+            if (first)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 16,
+                child: Align(
+                  alignment: Alignment.bottomRight,
+                  child: AppViewToasts(
+                    notice: _app.notice,
+                    resizing: false,
+                    onFullDesktop: () {
+                      _app.dismissNotice();
+                      unawaited(_app.showFullDesktop(_controls));
+                    },
+                    onDismiss: () {
+                      _app.dismissNotice();
+                      _focusPicture();
+                    },
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// What stands in the place of a window's picture while the other computer has
+/// stopped sending it, as it keeps a limited number of windows running: calm, and it
+/// says how to get the window back.
+class _PausedCover extends StatelessWidget {
+  const _PausedCover({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.kd;
+    final l = context.l10n;
+    return Semantics(
+      container: true,
+      label: l.appWindowPaused,
+      child: ColoredBox(
+        key: const ValueKey('app-window-paused'),
+        color: t.surface.withValues(alpha: 0.92),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(KdTokens.s24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (title.isNotEmpty) ...[
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.labelMedium!.copyWith(color: t.textTertiary),
+                  ),
+                  const SizedBox(height: KdTokens.s12),
+                ],
+                Icon(Icons.pause_circle_outline_rounded, size: 28, color: t.textTertiary),
+                const SizedBox(height: KdTokens.s8),
+                Text(
+                  l.appWindowPaused,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall!.copyWith(color: t.textSecondary),
+                ),
+                const SizedBox(height: KdTokens.s4),
+                Text(
+                  l.appWindowPausedHint,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textTertiary),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The content of the native window of a menu or a drop-down list that reaches out of
+/// its window: the part of the window's picture the menu is. Its pointer is the
+/// window's, at the menu's place in it; it never has the keyboard.
+class AppPopupView extends StatefulWidget {
+  const AppPopupView({super.key, required this.windows, required this.popup});
+
+  final SessionAppWindows windows;
+  final AppLocalPopup popup;
+
+  @override
+  State<AppPopupView> createState() => _AppPopupViewState();
+}
+
+class _AppPopupViewState extends State<AppPopupView> {
+  double _ratio = 1;
+  int _held = 0;
+
+  SessionAppWindows get _windows => widget.windows;
+  AppLocalPopup get _popup => widget.popup;
+
+  @override
+  void initState() {
+    super.initState();
+    _popup.addListener(_rebuild);
+  }
+
+  @override
+  void dispose() {
+    _popup.removeListener(_rebuild);
+    if (_held != 0) _release();
+    super.dispose();
+  }
+
+  void _rebuild() {
+    if (mounted) setState(() {});
+  }
+
+  AppLocalWindow? get _owner => _windows.windowById(_popup.parent.windowId);
+
+  /// The menu's place in the window it belongs to.
+  Offset get _origin => _popup.parent.contentRectOf(_popup.info).topLeft;
+
+  bool get _allowed => _windows.session.currentState.kind == SessionStateKind.connected;
+
+  void _release() {
+    final stream = _popup.parent.streamId;
+    if (stream == null) return;
+    for (final entry in _bits.entries) {
+      if (_held & entry.key != 0) {
+        _windows.sender.button(
+          stream,
+          _origin.dx.round(),
+          _origin.dy.round(),
+          entry.value,
+          down: false,
+        );
+      }
+    }
+    _held = 0;
+  }
+
+  static const _bits = <int, MouseButton>{
+    kPrimaryButton: MouseButton.left,
+    kSecondaryButton: MouseButton.right,
+    kMiddleMouseButton: MouseButton.middle,
+    kBackMouseButton: MouseButton.back,
+    kForwardMouseButton: MouseButton.forward,
+  };
+
+  void _onPointer(PointerEvent e) {
+    final stream = _popup.parent.streamId;
+    if (stream == null || !_allowed || _owner == null) return;
+    final (x, y) = hostPoint(e.localPosition, _ratio, origin: _origin);
+    switch (e) {
+      case PointerDownEvent() || PointerMoveEvent() || PointerUpEvent():
+        final mask = e is PointerUpEvent && e.buttons == 0
+            ? 0
+            : (e.buttons == 0 ? kPrimaryButton : e.buttons);
+        final changed = mask ^ _held;
+        _held = mask;
+        for (final entry in _bits.entries) {
+          if (changed & entry.key != 0) {
+            _windows.sender.button(stream, x, y, entry.value, down: mask & entry.key != 0);
+          }
+        }
+        if (changed == 0) _windows.sender.move(stream, x, y);
+      case PointerHoverEvent():
+        _windows.sender.move(stream, x, y);
+      case PointerScrollEvent():
+        _windows.sender.wheel(stream, x, y, e.scrollDelta.dx * _ratio, e.scrollDelta.dy * _ratio);
+      case PointerCancelEvent():
+        _release();
+      default:
+        break;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _ratio = MediaQuery.devicePixelRatioOf(context);
+    final parent = _popup.parent;
+    final stream = parent.streamId;
+    final region = popupRegionInPicture(parent, _popup.info);
+    final radius = appPopupCornerPx(parent);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius / _ratio),
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: _onPointer,
+        onPointerMove: _onPointer,
+        onPointerUp: _onPointer,
+        onPointerHover: _onPointer,
+        onPointerCancel: _onPointer,
+        onPointerSignal: _onPointer,
+        child: stream == null
+            ? const SizedBox.expand()
+            : AppWindowPicture(
+                session: _windows.session,
+                streamId: stream,
+                picturePx: parent.captureRect.size,
+                region: region,
+                pixelRatio: _ratio,
+                cornerPx: radius,
+              ),
+      ),
+    );
+  }
+}

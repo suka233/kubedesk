@@ -3305,6 +3305,22 @@
     "description": "Button of the reminder of a remote app: shows the other computer's whole desktop in the session window"
   },
   "appViewEndedBodyExited": "It was closed over there, so there is nothing left to show here.",
+  "appWindowPaused": "Paused",
+  "@appWindowPaused": {
+    "description": "Shown over the window of a remote app whose picture the other computer has stopped sending (it keeps a limited number of windows running)"
+  },
+  "appWindowPausedHint": "Click this window and it picks up again.",
+  "appViewStartFailedBecause": "{app} could not be opened: {reason}",
+  "@appViewStartFailedBecause": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
   "sessionAssistNotAllowed": "Not allowed by the other side",
   "sessionAssistActionFailed": "That did not work. Try again.",
   "sessionAssistDenied": "The other side did not allow this.",

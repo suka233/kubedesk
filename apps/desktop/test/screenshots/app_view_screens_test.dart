@@ -454,8 +454,12 @@ class _SlowMac extends MockRemoteSession {
   final Completer<void> gate = Completer<void>();
 
   @override
-  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size) async {
+  Future<AppViewDisplay> startAppView(
+    int appId,
+    MatchWindowSize size, {
+    bool seamless = false,
+  }) async {
     await gate.future;
-    return super.startAppView(appId, size);
+    return super.startAppView(appId, size, seamless: seamless);
   }
 }

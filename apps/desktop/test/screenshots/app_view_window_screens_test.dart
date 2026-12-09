@@ -80,9 +80,13 @@ class _Mac extends MockRemoteSession {
   Completer<void>? openGate;
 
   @override
-  Future<AppViewDisplay> startAppView(int appId, MatchWindowSize size) async {
+  Future<AppViewDisplay> startAppView(
+    int appId,
+    MatchWindowSize size, {
+    bool seamless = false,
+  }) async {
     await openGate?.future;
-    return super.startAppView(appId, size);
+    return super.startAppView(appId, size, seamless: seamless);
   }
 
   @override

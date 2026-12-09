@@ -551,6 +551,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final app = _app;
     if (app == null) return;
     final controls = WindowScope.of(context);
+    final view = View.maybeOf(context);
     final peerName = nameOrId(widget.session.peerName, widget.session.peerId);
     _displaysController.close();
     final chosen = await showAppViewPicker(
@@ -560,7 +561,13 @@ class _SessionToolbarState extends State<SessionToolbar> {
       takeOver: takeOver,
     );
     if (chosen != null) {
-      await app.open(chosen, controls: controls, title: _appWindowTitle, takeOver: takeOver);
+      await app.open(
+        chosen,
+        controls: controls,
+        title: _appWindowTitle,
+        takeOver: takeOver,
+        view: view,
+      );
     }
     widget.onActionDone();
   }

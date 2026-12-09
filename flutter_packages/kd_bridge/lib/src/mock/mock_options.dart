@@ -1,3 +1,4 @@
+import '../api/app_view_windows.dart';
 import '../api/models.dart';
 import '../api/windows_install.dart';
 import '../api/workspace.dart';
@@ -34,6 +35,13 @@ class MockAppViewOptions {
     this.focusSupported = true,
     this.keyMappingApplies = true,
     this.keyMappingDefault = true,
+    this.windowsSupported = true,
+    this.initialWindows,
+    this.nativeTitleBarPx = 0,
+    this.windowFontFamily,
+    this.chinese = false,
+    this.windowCornerRadiusPoints = 16,
+    this.windowsDark = false,
   });
 
   /// Omits the capability, as an older host does.
@@ -61,6 +69,34 @@ class MockAppViewOptions {
 
   /// What the host picks for the key mapping on its own.
   final bool keyMappingDefault;
+
+  /// Whether the host can show each window of the application as a window of its
+  /// own, as a host of this version does; off, it only has the one screen.
+  final bool windowsSupported;
+
+  /// The windows the host reports when the application is started as windows of
+  /// its own. Null: one window of a common size. An empty list: none; a test then
+  /// sends its own with `MockRemoteSession.simulateAppViewWindows`.
+  final List<AppViewWindow>? initialWindows;
+
+  /// How tall the system title bar of the windows is, in physical pixels, for
+  /// `probeAppViewDrag`: a press above this line is on it. Zero: the windows draw
+  /// their own title bar, which the host cannot tell from the rest.
+  final int nativeTitleBarPx;
+
+  /// The font the pictures of the windows are drawn in; the default one where null.
+  final String? windowFontFamily;
+
+  /// The pictures of the windows are drawn in Chinese.
+  final bool chinese;
+
+  /// The radius of the corners the simulated windows really have, in points. The
+  /// host reports none, so what is outside them in a picture is black, as in a
+  /// capture of a real window.
+  final double windowCornerRadiusPoints;
+
+  /// The simulated windows are drawn in the dark appearance.
+  final bool windowsDark;
 }
 
 /// Tuning knobs of the mock implementation.

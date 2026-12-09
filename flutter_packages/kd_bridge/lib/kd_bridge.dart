@@ -7,6 +7,7 @@ export 'src/api/account.dart';
 export 'src/api/agent_access.dart';
 export 'src/api/annotation.dart';
 export 'src/api/app_view.dart';
+export 'src/api/app_view_windows.dart';
 export 'src/api/assistance.dart';
 export 'src/api/camera.dart';
 export 'src/api/channels.dart';

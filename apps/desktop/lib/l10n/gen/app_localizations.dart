@@ -8373,6 +8373,24 @@ abstract class AppLocalizations {
   /// **'It was closed over there, so there is nothing left to show here.'**
   String get appViewEndedBodyExited;
 
+  /// Shown over the window of a remote app whose picture the other computer has stopped sending (it keeps a limited number of windows running)
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get appWindowPaused;
+
+  /// No description provided for @appWindowPausedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Click this window and it picks up again.'**
+  String get appWindowPausedHint;
+
+  /// No description provided for @appViewStartFailedBecause.
+  ///
+  /// In en, this message translates to:
+  /// **'{app} could not be opened: {reason}'**
+  String appViewStartFailedBecause(String app, String reason);
+
   /// No description provided for @sessionAssistNotAllowed.
   ///
   /// In en, this message translates to:

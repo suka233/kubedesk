@@ -59,15 +59,24 @@ String appViewEndText(AppLocalizations l, AppViewEnd end, {String? who}) => swit
 
 /// Why a notice in a toast is worth a message: what went wrong outside the
 /// window, in one sentence.
-String appViewEventText(AppLocalizations l, AppViewEvent event, {String? who}) =>
-    switch (event.kind) {
-      AppViewEventKind.resizeFailed => l.appViewResizeFailed(appViewReasonText(l, event.code)),
-      AppViewEventKind.endFailed => l.appViewEndFailed(appViewReasonText(l, event.code)),
-      AppViewEventKind.keyMappingFailed => l.appViewKeyMappingFailed(
-        appViewReasonText(l, event.code),
-      ),
-      AppViewEventKind.ended => appViewEndText(l, event.end!, who: who),
-    };
+String appViewEventText(
+  AppLocalizations l,
+  AppViewEvent event, {
+  String? who,
+  String? device,
+}) => switch (event.kind) {
+  AppViewEventKind.resizeFailed => l.appViewResizeFailed(appViewReasonText(l, event.code)),
+  AppViewEventKind.endFailed => l.appViewEndFailed(appViewReasonText(l, event.code)),
+  AppViewEventKind.keyMappingFailed => l.appViewKeyMappingFailed(
+    appViewReasonText(l, event.code),
+  ),
+  AppViewEventKind.ended => appViewEndText(l, event.end!, who: who),
+  AppViewEventKind.opening => l.appViewOpening(event.name ?? '', device ?? ''),
+  AppViewEventKind.openFailed => l.appViewStartFailedBecause(
+    event.name ?? '',
+    appViewReasonText(l, event.code),
+  ),
+};
 
 /// Why the remote app cannot be used now, for the code the other computer
 /// reported ([AppViewState.unavailableCode]): the sentence of the menu.
