@@ -1463,14 +1463,9 @@ impl ViewerSession {
                             }
                         }
                         Some(Payload::AppViewCaret(caret)) if ready.negotiated.app_view_input_details => {
-                            if self.app_view_display(caret.app_view_id).is_some()
-                                && self.grants.borrow().contains(&Permission::View)
+                            if self.grants.borrow().contains(&Permission::View)
                                 && self.grants.borrow().contains(&Permission::Input)
-                                && caret.rect.as_ref().is_none_or(|rect| {
-                                    caret.display_id != 0 && caret.window_id != 0
-                                        && [rect.x, rect.y, rect.width, rect.height].into_iter().all(f64::is_finite)
-                                        && rect.width >= 0.0 && rect.height > 0.0
-                                })
+                                && self.app_view_caret_is_current(&caret)
                             {
                                 let _ = self.session.events.send(SessionEvent::AppViewCaret(caret));
                             }
@@ -1478,7 +1473,7 @@ impl ViewerSession {
                         Some(Payload::AppViewFiles(selection)) if ready.negotiated.app_view_input_details => {
                             #[cfg(feature = "files")]
                             if let Some(features) = &self.features
-                                && (selection.action() != wire::AppViewFilesAction::Offer || self.app_view.borrow().display.is_some())
+                                && (selection.action() != wire::AppViewFilesAction::Offer || self.app_file_display_is_current(selection.display_id))
                                 && features.app_files().update_app_files(&selection)
                             {
                                 let _ = self.session.events.send(SessionEvent::AppViewFiles(selection));

@@ -193,6 +193,26 @@ class RunnerTests(unittest.TestCase):
                          ["editor", "second", "popup"])
         self.assertFalse(any(step["action"] == "click" for step in steps))
 
+    def test_latency_selects_only_the_primary_fixture(self):
+        manifest = self.output / "launch.json"
+        manifest.write_text('{"test_id":"fixture"}')
+        host = SimpleNamespace(
+            manifest=manifest, process=SimpleNamespace(executable="test-host"), password="password-file"
+        )
+        fixture = SimpleNamespace(identifier="com.example.timing")
+        second = SimpleNamespace(identifier="com.example.second")
+        status = {"listen": "127.0.0.1:1234"}
+        events = self.output / "events.jsonl"
+        latency, _ = controller_command(host, status, fixture, self.output, "latency", events)
+        multi, _ = controller_command(host, status, fixture, self.output, "multi-app", events, second)
+
+        self.assertEqual(latency[latency.index("--app-view") + 1], "bundle:com.example.timing")
+        self.assertNotIn("--app-view-second", latency)
+        self.assertEqual(multi[multi.index("--app-view-second") + 1], "bundle:com.example.second")
+        self.assertEqual(multi[multi.index("--app-view-second-layout-events") + 1],
+                         self.output / "events-second.jsonl")
+        self.assertNotIn("--app-view-latency", multi)
+
     def test_multi_app_requires_distinct_views_and_isolated_editor_receipts(self):
         events = self.output / "events.jsonl"
         second = self.output / "events-second.jsonl"

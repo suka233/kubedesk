@@ -92,7 +92,7 @@ struct Desktop {
     parents: HashMap<u64, (u64, wire::AppViewWindowKind)>,
     current_window: Option<u64>,
     native_titlebar: bool,
-    activity: Option<TestActivity>,
+    activity: HashMap<u32, TestActivity>,
     caret: TestCaret,
 }
 
@@ -398,14 +398,15 @@ impl AppViewLease for Lease {
     }
 
     fn activity_reader(&self) -> Option<AppViewActivityRead> {
-        self.state.lock().unwrap().activity.as_ref()?;
+        let pid = self.pid;
+        self.state.lock().unwrap().activity.get(&pid)?;
         let state = self.state.clone();
         Some(Box::new(move |read_badge, allowed| {
             if !allowed() {
                 return AppViewActivitySnapshot::default();
             }
             let mut desktop = state.lock().unwrap();
-            let activity = desktop.activity.as_mut().unwrap();
+            let activity = desktop.activity.get_mut(&pid).unwrap();
             activity.reads += 1;
             AppViewActivitySnapshot {
                 notifications: Some(vec![AppViewNotificationSample {
@@ -1333,19 +1334,19 @@ async fn app_view_is_negotiated_only_when_both_peers_advertise_it() {
 async fn app_view_activity_reaches_only_its_owner_and_stops_when_view_is_revoked() {
     app_lab(async {
         let lab = Lab::new();
-        lab.state.lock().unwrap().activity = Some(TestActivity {
-            badge: "7".into(),
-            ..Default::default()
-        });
+        lab.state.lock().unwrap().activity.insert(
+            PID,
+            TestActivity {
+                badge: "7".into(),
+                ..Default::default()
+            },
+        );
         let owner = lab.join("owner", true, true, true).await;
         let other = lab.join("observer", true, false, true).await;
         lab.transfer(&owner).await;
         let mut owner_events = owner.viewer.subscribe();
         let mut other_events = other.viewer.subscribe();
-        assert_eq!(
-            lab.state.lock().unwrap().activity.as_ref().unwrap().reads,
-            0
-        );
+        assert_eq!(lab.state.lock().unwrap().activity[&PID].reads, 0);
 
         owner.start().await;
         let mut notification_seen = false;
@@ -1371,7 +1372,7 @@ async fn app_view_activity_reaches_only_its_owner_and_stops_when_view_is_revoked
             .lock()
             .unwrap()
             .activity
-            .as_mut()
+            .get_mut(&PID)
             .unwrap()
             .badge
             .clear();
@@ -1388,12 +1389,9 @@ async fn app_view_activity_reaches_only_its_owner_and_stops_when_view_is_revoked
         owner.panel.set_permissions(Vec::new()).await.unwrap();
         let mut app = owner.viewer.app_view_changes();
         app.wait_for(|s| s.display.is_none()).await.unwrap();
-        let reads = lab.state.lock().unwrap().activity.as_ref().unwrap().reads;
+        let reads = lab.state.lock().unwrap().activity[&PID].reads;
         tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(
-            lab.state.lock().unwrap().activity.as_ref().unwrap().reads,
-            reads
-        );
+        assert_eq!(lab.state.lock().unwrap().activity[&PID].reads, reads);
         for events in [&mut owner_events, &mut other_events] {
             while let Ok(event) = events.try_recv() {
                 assert!(!matches!(
@@ -2849,8 +2847,16 @@ async fn visibility_restores_a_still_window_from_cached_capture() {
             .report_app_view_window_visibility(41, stream, false)
             .await
             .unwrap();
-        peer.viewer
-            .report_app_view_window_visibility(42, stream, true)
+        peer.viewer_control
+            .send_wait(wire::SessionMessage {
+                payload: Some(Payload::AppViewWindowVisibility(
+                    wire::AppViewWindowVisibility {
+                        window_id: 42,
+                        stream_id: stream,
+                        visible: true,
+                    },
+                )),
+            })
             .await
             .unwrap();
         // The list response establishes that both updates arrived over Control.
@@ -3309,6 +3315,282 @@ async fn multi_app_peer(lab: &Lab, name: &str, multiple: (bool, bool)) -> Peer {
         },
     )
     .await
+}
+
+#[tokio::test]
+async fn visibility_restores_a_window_alongside_an_app_display() {
+    app_lab(async {
+        let lab = Lab::new();
+        lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 25.0, 200.0, 120.0)];
+        let peer = multi_app_peer(&lab, "Owner", (true, true)).await;
+        let viewer = &peer.viewer;
+        viewer.list_app_view_apps().await.unwrap();
+        let stage = viewer.start_app_view(SECOND_APP, MODE).await.unwrap();
+        let app = viewer.start_app_view_windows(APP_ID, MODE).await.unwrap();
+        let mut lists = viewer.app_view_window_lists();
+        let stream = lists
+            .wait_for(|lists| lists.contains_key(&app.app_view_id))
+            .await
+            .unwrap()[&app.app_view_id]
+            .windows[0]
+            .stream_id
+            .unwrap();
+        assert_eq!(
+            viewer.app_view_changes().borrow().display.as_ref(),
+            Some(&stage)
+        );
+        let mut frames = viewer.frames_for_display(stream);
+        let mut previous_pts = frames.recv().await.unwrap().pixels.pts;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(350), frames.recv()).await
+        {
+            previous_pts = frame.pixels.pts;
+        }
+        viewer
+            .report_app_view_window_visibility(41, stream, false)
+            .await
+            .unwrap();
+        viewer.list_app_view_apps().await.unwrap();
+        viewer
+            .report_app_view_window_visibility(41, stream, true)
+            .await
+            .unwrap();
+        let restored = tokio::time::timeout(Duration::from_secs(2), frames.recv())
+            .await
+            .expect("the restored window should send a cached frame")
+            .unwrap();
+        assert!(restored.pixels.pts > previous_pts);
+        peer.frame(&stage).await;
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn multi_app_caret_follows_focus_and_requires_matching_window_metadata() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        lab.input_details = (true, true);
+        lab.state.lock().unwrap().windows = vec![
+            window_at(41, 40.0, 25.0, 200.0, 120.0),
+            visible_window(51, SECOND_PID, 0, 60.0),
+        ];
+        let peer = multi_app_peer(&lab, "Owner", (true, true)).await;
+        let viewer = &peer.viewer;
+        let mut events = viewer.subscribe();
+        viewer.list_app_view_apps().await.unwrap();
+        let first = viewer.start_app_view_windows(APP_ID, MODE).await.unwrap();
+        let second = viewer
+            .start_app_view_windows(SECOND_APP, MODE)
+            .await
+            .unwrap();
+        let mut lists = viewer.app_view_window_lists();
+        let [first_stream, second_stream] = {
+            let lists = lists.wait_for(|lists| lists.len() == 2).await.unwrap();
+            [first.app_view_id, second.app_view_id]
+                .map(|id| lists[&id].windows[0].stream_id.unwrap())
+        };
+
+        viewer
+            .focus_app_view_display(Some(first_stream))
+            .await
+            .unwrap();
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.caret.sample = Some((41, LogicalPoint { x: 56.0, y: 42.0 }, (1.0, 16.0)));
+            desktop.caret.changed = true;
+        }
+        let caret = next_caret(&mut events).await;
+        assert_eq!(
+            (caret.app_view_id, caret.display_id, caret.window_id),
+            (first.app_view_id, first_stream, 41)
+        );
+        let rect = caret.rect.unwrap();
+        assert_eq!((rect.x, rect.y), (16.0, 17.0));
+
+        viewer
+            .focus_app_view_display(Some(second_stream))
+            .await
+            .unwrap();
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.caret.sample = Some((51, LogicalPoint { x: 72.0, y: 24.0 }, (1.0, 16.0)));
+            desktop.caret.changed = true;
+        }
+        assert_eq!(
+            next_caret(&mut events).await,
+            wire::AppViewCaret {
+                app_view_id: first.app_view_id,
+                ..Default::default()
+            }
+        );
+        let caret = next_caret(&mut events).await;
+        assert_eq!(
+            (caret.app_view_id, caret.display_id, caret.window_id),
+            (second.app_view_id, second_stream, 51)
+        );
+        let rect = caret.rect.as_ref().unwrap();
+        assert_eq!((rect.x, rect.y), (12.0, 24.0));
+
+        for wrong in [
+            wire::AppViewCaret {
+                app_view_id: first.app_view_id,
+                ..caret
+            },
+            wire::AppViewCaret {
+                window_id: 41,
+                ..caret
+            },
+            wire::AppViewCaret {
+                display_id: first_stream,
+                ..caret
+            },
+        ] {
+            peer.host_control
+                .send_wait(wire::SessionMessage {
+                    payload: Some(Payload::AppViewCaret(wrong)),
+                })
+                .await
+                .unwrap();
+        }
+        viewer.list_app_view_apps().await.unwrap();
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event, SessionEvent::AppViewCaret(_)),
+                "accepted a mismatched caret"
+            );
+        }
+        peer.close().await;
+    })
+    .await;
+}
+
+#[cfg(feature = "files")]
+#[tokio::test]
+async fn file_offers_require_a_current_application_display() {
+    use wire::AppViewFilesAction as FileAction;
+
+    app_lab(async {
+        let mut lab = Lab::new();
+        lab.input_details = (true, true);
+        lab.clipboards = Some((Arc::default(), Arc::default()));
+        lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 25.0, 200.0, 120.0)];
+        let peer = multi_app_peer(&lab, "Owner", (true, true)).await;
+        let viewer = &peer.viewer;
+        let desktop = viewer.wait_displays().await.unwrap().displays[0].id;
+        let mut events = viewer.subscribe();
+        viewer.list_app_view_apps().await.unwrap();
+        let stage = viewer.start_app_view(SECOND_APP, MODE).await.unwrap();
+        let app = viewer.start_app_view_windows(APP_ID, MODE).await.unwrap();
+        let mut lists = viewer.app_view_window_lists();
+        let stream = lists
+            .wait_for(|lists| lists.contains_key(&app.app_view_id))
+            .await
+            .unwrap()[&app.app_view_id]
+            .windows[0]
+            .stream_id
+            .unwrap();
+
+        for (id, display_id) in [(1, stage.id), (3, stream), (5, desktop), (7, app.id)] {
+            peer.host_control
+                .send_wait(wire::SessionMessage {
+                    payload: Some(Payload::AppViewFiles(wire::AppViewFiles {
+                        id,
+                        display_id,
+                        action: FileAction::Offer as i32,
+                        files: vec![wire::AppViewFile {
+                            name: "example.txt".into(),
+                            size: 1,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })),
+                })
+                .await
+                .unwrap();
+        }
+        viewer.list_app_view_apps().await.unwrap();
+        let mut accepted = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let SessionEvent::AppViewFiles(selection) = event {
+                accepted.push((selection.id, selection.display_id));
+            }
+        }
+        assert_eq!(accepted, [(1, stage.id), (3, stream)]);
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn notifications_and_badges_keep_their_application_when_one_view_closes() {
+    app_lab(async {
+        let lab = Lab::new();
+        for (pid, badge) in [(PID, "7"), (SECOND_PID, "12")] {
+            lab.state.lock().unwrap().activity.insert(
+                pid,
+                TestActivity {
+                    badge: badge.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let peer = multi_app_peer(&lab, "Owner", (true, true)).await;
+        let viewer = &peer.viewer;
+        let mut events = viewer.subscribe();
+        viewer.list_app_view_apps().await.unwrap();
+        let first = viewer.start_app_view(APP_ID, MODE).await.unwrap();
+        let second = viewer.start_app_view(SECOND_APP, MODE).await.unwrap();
+        let mut notifications = HashMap::new();
+        let mut badges = HashMap::new();
+        while notifications.len() < 2 || badges.len() < 2 {
+            match events.recv().await.unwrap() {
+                SessionEvent::AppViewNotification(notice) => {
+                    assert!(
+                        notifications
+                            .insert(notice.app_view_id, (notice.app_name, notice.sequence))
+                            .is_none()
+                    );
+                }
+                SessionEvent::AppViewBadge(badge) => {
+                    badges.insert(badge.app_view_id, badge.text);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(badges[&first.app_view_id], "7");
+        assert_eq!(badges[&second.app_view_id], "12");
+        assert_eq!(notifications[&first.app_view_id].0, first.app_name);
+        assert_eq!(notifications[&second.app_view_id].0, second.app_name);
+        assert_ne!(
+            notifications[&first.app_view_id].1,
+            notifications[&second.app_view_id].1
+        );
+
+        viewer.end_app_view_for(first.app_view_id).await.unwrap();
+        lab.state
+            .lock()
+            .unwrap()
+            .activity
+            .get_mut(&SECOND_PID)
+            .unwrap()
+            .badge = "13".into();
+        loop {
+            match events.recv().await.unwrap() {
+                SessionEvent::AppViewBadge(badge) => {
+                    assert_eq!(
+                        (badge.app_view_id, badge.text.as_str()),
+                        (second.app_view_id, "13")
+                    );
+                    break;
+                }
+                SessionEvent::AppViewNotification(_) => panic!("duplicate notification"),
+                _ => {}
+            }
+        }
+        peer.close().await;
+    })
+    .await;
 }
 
 #[tokio::test]

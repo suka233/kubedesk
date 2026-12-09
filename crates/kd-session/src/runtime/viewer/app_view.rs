@@ -445,11 +445,17 @@ impl ViewerHandle {
             .ready()
             .is_some_and(|ready| ready.negotiated.app_view_window_visibility)
             || !self
-                .app_view
+                .app_view_control
+                .all_windows
                 .borrow()
-                .display
-                .as_ref()
-                .is_some_and(|display| display.seamless)
+                .values()
+                .any(|snapshot| {
+                    snapshot.windows.iter().any(|window| {
+                        window.window_id == window_id
+                            && window.parent_window_id.is_none()
+                            && window.stream_id == Some(stream_id)
+                    })
+                })
         {
             return Ok(());
         }
@@ -489,6 +495,58 @@ impl ViewerSession {
         } else {
             state.display.clone()
         }
+    }
+
+    pub(super) fn app_view_caret_is_current(&self, caret: &wire::AppViewCaret) -> bool {
+        let Some(display) = self.app_view_display(caret.app_view_id) else {
+            return false;
+        };
+        if display.app_view_id != caret.app_view_id {
+            return false;
+        }
+        let Some(rect) = &caret.rect else {
+            return true;
+        };
+        caret.window_id != 0
+            && [rect.x, rect.y, rect.width, rect.height]
+                .into_iter()
+                .all(f64::is_finite)
+            && rect.width >= 0.0
+            && rect.height > 0.0
+            && if display.seamless {
+                self.app_window_lists
+                    .borrow()
+                    .get(&display.app_view_id)
+                    .is_some_and(|snapshot| {
+                        snapshot.windows.iter().any(|window| {
+                            window.window_id == caret.window_id
+                                && window.stream_id == Some(caret.display_id)
+                        })
+                    })
+            } else {
+                display.id == caret.display_id
+            }
+    }
+
+    #[cfg(feature = "files")]
+    pub(super) fn app_file_display_is_current(&self, display_id: u64) -> bool {
+        let state = self.app_view.borrow();
+        state
+            .display
+            .iter()
+            .chain(
+                state
+                    .views
+                    .values()
+                    .filter_map(|view| view.display.as_ref()),
+            )
+            .any(|display| !display.seamless && display.id == display_id)
+            || self.app_window_lists.borrow().values().any(|snapshot| {
+                snapshot
+                    .windows
+                    .iter()
+                    .any(|window| window.stream_id == Some(display_id))
+            })
     }
 
     fn remove_app_windows(&self, id: u64) {

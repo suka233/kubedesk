@@ -157,6 +157,7 @@ class AppFileTarget extends ChangeNotifier {
       if (_disposed ||
           !outside ||
           _view != view ||
+          _display != offer.displayId ||
           _pointer == null ||
           !_download ||
           !_live ||
@@ -169,7 +170,7 @@ class AppFileTarget extends ChangeNotifier {
       try {
         final drag = await api!.takeFileDrag(offer.id);
         _forgetPress();
-        if (!_disposed && _view == view) {
+        if (!_disposed && _view == view && _display == offer.displayId) {
           _promiseSources[view] = api!;
           await _invoke<bool>('startDrag', {
             'viewId': view,

@@ -89,10 +89,14 @@ class RemoteVideoView extends StatefulWidget {
     this.tiled = false,
     this.holdSize,
     this.remoteApp = false,
+    this.appViewId = 0,
   });
 
   final RemoteSession session;
   final bool remoteApp;
+
+  /// The application whose caret belongs to this picture. Legacy views use zero.
+  final int appViewId;
 
   /// While set, the picture is laid out as if the display had this size, whatever
   /// size it reports: the window of a remote app holds the shape of the picture
@@ -285,7 +289,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     _createInput();
     if (widget.remoteApp) {
       final files = _fileTarget = AppFileTarget(widget.session, _pointer.handoff, _fileDropPoint);
-      files.api?.caret.addListener(_scheduleImeGeometry);
+      files.api?.carets.addListener(_scheduleImeGeometry);
     }
     _data.state.addListener(_syncLive);
     _data.viewOnly.addListener(_syncLive);
@@ -393,6 +397,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
       _pointer.forgetPosition();
       _onDisplayChange();
     }
+    if (old.appViewId != widget.appViewId) _scheduleImeGeometry();
     if (old.scaleMode != widget.scaleMode || old.tiled != widget.tiled) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _followMoving = true;
@@ -426,7 +431,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     _externalAt.dispose();
     _pen.dispose();
     _pointer.dispose();
-    _fileTarget?.api?.caret.removeListener(_scheduleImeGeometry);
+    _fileTarget?.api?.carets.removeListener(_scheduleImeGeometry);
     _fileTarget?.dispose();
     _ime.detach();
     _syncWindowsIme(null);
@@ -1022,7 +1027,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     final anchor = layout == null ? visible.topLeft : layout.toCanvas(_caretAnchor) - scroll;
     final width = math.min(2.0, visible.width);
     final height = math.min(visible.height, (18.0 * (layout?.meanScale ?? 1.0)).clamp(14.0, 36.0));
-    final remote = _fileTarget?.api?.caret.value;
+    final remote = _fileTarget?.api?.carets.value[widget.appViewId];
     final display = _shownDisplay;
     final candidate =
         remote != null &&

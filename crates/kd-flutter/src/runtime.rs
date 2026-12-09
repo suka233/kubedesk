@@ -4319,9 +4319,21 @@ async fn session_loop(
                         display_controls::emit_app_view_notice(&id, &app_view.borrow(), session.subscribed_displays(), Some(notice));
                     }
                     Ok(SessionEvent::AppViewDrag(drag)) => display_controls::emit_app_view_drag(&id, drag),
-                    Ok(SessionEvent::AppViewNotification(notification)) => display_controls::emit_app_view_notification(&id, notification),
-                    Ok(SessionEvent::AppViewBadge(badge)) => display_controls::emit_app_view_badge(&id, badge),
-                    Ok(SessionEvent::AppViewCaret(caret)) => crate::app_view_input::emit_caret(&id, caret),
+                    Ok(SessionEvent::AppViewNotification(notification))
+                        if app_view_event_is_current(&app_view.borrow(), notification.app_view_id) =>
+                    {
+                        display_controls::emit_app_view_notification(&id, notification);
+                    }
+                    Ok(SessionEvent::AppViewBadge(badge))
+                        if app_view_event_is_current(&app_view.borrow(), badge.app_view_id) =>
+                    {
+                        display_controls::emit_app_view_badge(&id, badge);
+                    }
+                    Ok(SessionEvent::AppViewCaret(caret))
+                        if app_view_event_is_current(&app_view.borrow(), caret.app_view_id) =>
+                    {
+                        crate::app_view_input::emit_caret(&id, caret);
+                    }
                     Ok(SessionEvent::AppViewFiles(selection)) => crate::app_view_input::emit_files(&id, selection),
                     Ok(cursor @ (SessionEvent::CursorShape(_) | SessionEvent::CursorPosition(_) | SessionEvent::CursorHidden)) => {
                         emit_cursor(&id, cursor, session.cursor_follow());
@@ -4591,6 +4603,18 @@ fn button(code: u32) -> Result<kd_sdk::MouseButtonKind, BridgeError> {
         3 => Ok(kd_sdk::MouseButtonKind::Back),
         4 => Ok(kd_sdk::MouseButtonKind::Forward),
         _ => Err(BridgeError::new("invalid_argument", "Invalid mouse button")),
+    }
+}
+
+// The state watch can report an application end before its queued events are read.
+fn app_view_event_is_current(state: &kd_sdk::AppViewState, app_view_id: u64) -> bool {
+    if state.multi_supported {
+        state
+            .views
+            .get(&app_view_id)
+            .is_some_and(|view| view.display.is_some())
+    } else {
+        state.display.is_some()
     }
 }
 
@@ -4884,6 +4908,38 @@ fn emit_health(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    #[test]
+    fn queued_app_events_require_their_own_view_to_still_be_open() {
+        let display = kd_sdk::AppViewDisplay {
+            app_view_id: 2,
+            id: 4,
+            width: 640,
+            height: 480,
+            hi_dpi: false,
+            app_name: "Example".into(),
+            seamless: false,
+        };
+        let state = kd_sdk::AppViewState {
+            multi_supported: true,
+            display: Some(display.clone()),
+            views: [
+                (1, Default::default()),
+                (
+                    2,
+                    kd_sdk::AppViewInstanceState {
+                        display: Some(display),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert!(!app_view_event_is_current(&state, 1));
+        assert!(app_view_event_is_current(&state, 2));
+        assert!(!app_view_event_is_current(&state, 3));
+    }
 
     #[test]
     fn match_window_event_carries_the_negotiated_multi_display_flag() {

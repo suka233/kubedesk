@@ -24,7 +24,7 @@ class _NativeDrop {
     messenger.setMockMethodCallHandler(_channel, (call) async {
       calls.add(call);
       return switch (call.method) {
-        'pressedOutside' => outside,
+        'pressedOutside' => exiting?.future ?? outside,
         'startDrag' => endDrag.future,
         'configure' => true,
         _ => throw MissingPluginException(call.method),
@@ -39,6 +39,7 @@ class _NativeDrop {
   final calls = <MethodCall>[];
   final endDrag = Completer<bool>();
   bool outside = false;
+  Completer<bool>? exiting;
 
   Map<Object?, Object?> get configuration =>
       calls.lastWhere((call) => call.method == 'configure').arguments as Map<Object?, Object?>;
@@ -194,5 +195,33 @@ void main() {
     await tester.pump(const Duration(milliseconds: 48));
     expect(input.taken, [13]);
     expect(native.calls.where((call) => call.method == 'startDrag'), hasLength(1));
+  });
+
+  testWidgets('a pending drag check cannot claim an offer from a previous display', (tester) async {
+    final native = _NativeDrop(tester.binding.defaultBinaryMessenger)..exiting = Completer<bool>();
+    final session = _Session();
+    final input = session.appViewInput;
+    final target = _target(session);
+    await tester.pump();
+    input.files.value = (id: 11, displayId: _display);
+    target.pointer(
+      const PointerDownEvent(kind: PointerDeviceKind.mouse, pointer: 1, buttons: kPrimaryButton),
+    );
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(native.calls.map((call) => call.method), contains('pressedOutside'));
+
+    target.update(view: _view, display: _display + 1, live: true);
+    native.exiting!.complete(true);
+    await tester.pump();
+    expect(input.taken, isEmpty);
+    expect(native.calls.where((call) => call.method == 'startDrag'), isEmpty);
+
+    await native.send('drop', {
+      'x': 8,
+      'y': 12,
+      'paths': ['example/note.txt'],
+    });
+    expect(input.drops.single.$1, _display + 1);
+    await tester.pump(const Duration(seconds: 3));
   });
 }

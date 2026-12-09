@@ -1241,6 +1241,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     return RemoteVideoView(
       session: widget.session,
       remoteApp: true,
+      appViewId: shown.appViewId,
       live: _live,
       // The screen has the shape of the window, so the picture fits it; while the
       // other computer follows a new size the old picture keeps its shape.

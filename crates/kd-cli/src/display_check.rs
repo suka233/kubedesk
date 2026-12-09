@@ -71,7 +71,7 @@ pub(crate) struct DisplayOptions {
     app_view_window_snapshots: Option<PathBuf>,
     /// Measure the local timing fixture and write window video measurements to DIR.
     #[cfg(target_os = "macos")]
-    #[arg(long, value_name = "DIR", requires = "app_view_seamless", conflicts_with_all = ["app_view_window_snapshots", "app_view_window_step", "app_view_hold"])]
+    #[arg(long, value_name = "DIR", requires = "app_view_seamless", conflicts_with_all = ["app_view_window_snapshots", "app_view_window_step", "app_view_hold", "app_view_second"])]
     app_view_latency: Option<PathBuf>,
     /// Run an ordered window action specified as JSON. Repeat for multiple actions.
     #[arg(long, value_name = "JSON", requires = "app_view_seamless", value_parser = windows::parse)]
@@ -247,7 +247,8 @@ pub(crate) async fn run(
                     display.seamless,
                     "latency measurement requires window streams"
                 );
-                return latency::run(session, frames, &directory, timeout).await;
+                return latency::run(session, display.app_view_id, frames, &directory, timeout)
+                    .await;
             }
             if display.seamless {
                 windows::run(

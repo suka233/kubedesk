@@ -1,11 +1,12 @@
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
-use kd_sdk::{DecodedVideoFrames, RemoteSession, VideoFrame};
+use kd_sdk::{AppViewWindows, DecodedVideoFrames, RemoteSession, VideoFrame};
 use serde_json::json;
 use tokio::time::{timeout, timeout_at};
 
@@ -89,35 +90,32 @@ fn remember_reference(
     }
 }
 
+fn timing_window_stream(lists: &BTreeMap<u64, AppViewWindows>, app_view_id: u64) -> Option<u64> {
+    lists.get(&app_view_id)?.windows.iter().find_map(|window| {
+        if window.title == "Latency" && window.parent_window_id.is_none() {
+            window.stream_id
+        } else {
+            None
+        }
+    })
+}
+
 pub(super) async fn run(
     session: &RemoteSession,
+    app_view_id: u64,
     mut video: DecodedVideoFrames,
     directory: &Path,
     setup_timeout: Duration,
 ) -> Result<()> {
-    let mut windows = session.app_view_windows_changes();
-    let stream = timeout(
-        setup_timeout,
-        windows.wait_for(|snapshot| {
-            snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot.windows.iter().any(|window| {
-                    window.title == "Latency"
-                        && window.parent_window_id.is_none()
-                        && window.stream_id.is_some()
-                })
-            })
-        }),
-    )
-    .await??
-    .as_ref()
-    .and_then(|snapshot| {
-        snapshot
-            .windows
-            .iter()
-            .find(|window| window.title == "Latency" && window.parent_window_id.is_none())
-            .and_then(|window| window.stream_id)
-    })
-    .context("timing window has no stream")?;
+    let mut windows = session.app_view_window_lists();
+    let stream = {
+        let lists = timeout(
+            setup_timeout,
+            windows.wait_for(|lists| timing_window_stream(lists, app_view_id).is_some()),
+        )
+        .await??;
+        timing_window_stream(&lists, app_view_id).context("timing window has no stream")?
+    };
     let initial = timeout(setup_timeout, async {
         loop {
             match video.recv().await {
@@ -233,6 +231,34 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_stream_comes_from_the_requested_app_even_when_titles_match() {
+        let timing = |stream_id| kd_sdk::AppViewWindow {
+            title: "Latency".into(),
+            stream_id,
+            ..Default::default()
+        };
+        let lists = BTreeMap::from([
+            (
+                0,
+                AppViewWindows {
+                    windows: vec![timing(Some(14))],
+                    ..Default::default()
+                },
+            ),
+            (
+                2,
+                AppViewWindows {
+                    windows: vec![timing(None), timing(Some(21))],
+                    ..Default::default()
+                },
+            ),
+        ]);
+        assert_eq!(timing_window_stream(&lists, 0), Some(14));
+        assert_eq!(timing_window_stream(&lists, 2), Some(21));
+        assert_eq!(timing_window_stream(&lists, 3), None);
+    }
 
     #[test]
     fn timecode_works_at_both_backing_scales_and_rejects_corrupt_bits() {

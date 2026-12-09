@@ -95,7 +95,7 @@ pub(super) struct HostWorkspace {
 pub(super) struct Event(Completed);
 
 pub(super) enum WorkspaceInput {
-    Normal(wire::SessionMessage),
+    Normal,
     VirtualPointer(f64, f64),
 }
 
@@ -1118,13 +1118,13 @@ impl HostSession {
 
     pub(super) fn map_workspace_input(
         &self,
-        mut input: wire::SessionMessage,
+        input: &mut wire::SessionMessage,
     ) -> Option<WorkspaceInput> {
         let Some(workspace) = &self.workspace else {
-            return Some(WorkspaceInput::Normal(input));
+            return Some(WorkspaceInput::Normal);
         };
         let Some(target) = &workspace.target else {
-            return Some(WorkspaceInput::Normal(input));
+            return Some(WorkspaceInput::Normal);
         };
         if let Some(Payload::MouseMove(event)) = &mut input.payload {
             if event.display_id != target.input_id {
@@ -1155,7 +1155,7 @@ impl HostSession {
                 y,
             };
         }
-        Some(WorkspaceInput::Normal(input))
+        Some(WorkspaceInput::Normal)
     }
 }
 

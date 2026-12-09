@@ -2780,9 +2780,11 @@ impl HostSession {
         can_view: bool,
     ) -> Option<Result<()>> {
         #[cfg(feature = "workspace")]
-        let input = match self.map_workspace_input(input)? {
-            workspace::WorkspaceInput::Normal(input) => input,
-            workspace::WorkspaceInput::VirtualPointer(x, y) => {
+        let input = {
+            let mut input = input;
+            if let workspace::WorkspaceInput::VirtualPointer(x, y) =
+                self.map_workspace_input(&mut input)?
+            {
                 return match self.collaboration().input(CollaborationInput::Move(None)) {
                     Ok(InputDecision::Drop) => None,
                     Ok(InputDecision::Inject(_)) => Some(
@@ -2795,6 +2797,7 @@ impl HostSession {
                     Err(error) => Some(Err(error)),
                 };
             }
+            input
         };
         let action = match &input.payload {
             Some(Payload::AppViewPointer(pointer)) => {
