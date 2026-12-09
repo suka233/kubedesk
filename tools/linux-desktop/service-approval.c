@@ -56,6 +56,47 @@ static char *permission_labels(const char *keys) {
     return g_string_free(out, FALSE);
 }
 
+/* Asks the screen savers of GNOME, KDE and deepin whether the session is
+ * locked. Some desktops do not report the lock to logind. */
+static gboolean screen_saver_active(GDBusConnection *bus, const char *name, const char *path) {
+    GVariant *reply = g_dbus_connection_call_sync(bus, name, path, name, "GetActive", NULL,
+                                                  G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE,
+                                                  1000, NULL, NULL);
+    gboolean active = FALSE;
+    if (reply != NULL) {
+        g_variant_get(reply, "(b)", &active);
+        g_variant_unref(reply);
+    }
+    return active;
+}
+
+static gboolean session_locked(void) {
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (bus == NULL) {
+        return FALSE;
+    }
+    gboolean locked =
+        screen_saver_active(bus, "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver") ||
+        screen_saver_active(bus, "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver");
+    if (!locked) {
+        GVariant *reply = g_dbus_connection_call_sync(
+            bus, "org.deepin.dde.SessionManager1", "/org/deepin/dde/SessionManager1",
+            "org.freedesktop.DBus.Properties", "Get",
+            g_variant_new("(ss)", "org.deepin.dde.SessionManager1", "Locked"),
+            G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL);
+        if (reply != NULL) {
+            GVariant *value = NULL;
+            g_variant_get(reply, "(v)", &value);
+            locked = g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN) &&
+                     g_variant_get_boolean(value);
+            g_variant_unref(value);
+            g_variant_unref(reply);
+        }
+    }
+    g_object_unref(bus);
+    return locked;
+}
+
 static gboolean enable_approval(gpointer dialog) {
     gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, TRUE);
     return G_SOURCE_REMOVE;
@@ -63,6 +104,10 @@ static gboolean enable_approval(gpointer dialog) {
 
 int main(int argc, char **argv) {
     if (argc != 7 || !gtk_init_check(NULL, NULL)) {
+        return 1;
+    }
+    /* Nobody can answer behind a lock screen; deny at once instead of waiting. */
+    if (session_locked()) {
         return 1;
     }
     const char *lang = g_getenv("LANG");
