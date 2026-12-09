@@ -897,7 +897,10 @@ pub struct SecureSession {
 
 enum ControlReceive {
     Direct(Box<MessageReceiver>),
-    Running(mpsc::Receiver<Result<SessionMessage>>),
+    Running {
+        incoming: mpsc::Receiver<Result<SessionMessage>>,
+        samples: watch::Receiver<Option<RttSample>>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -1501,16 +1504,25 @@ impl SecureSession {
         }
     }
 
-    // Start after authentication and path selection, which read the wire directly.
-    // The network runtime can then answer heartbeats during capture, decode or UI work.
+    /// Starts control keepalives after authentication, including while the host prepares its desktop.
+    /// The session driver reuses this task when it starts.
+    pub async fn start_keepalive(&self) {
+        self.start_heartbeat().await;
+    }
+
     pub(super) async fn start_heartbeat(&self) -> watch::Receiver<Option<RttSample>> {
+        let mut receiver = self.control_receive.lock().await;
+        if let ControlReceive::Running { samples, .. } = &*receiver {
+            return samples.clone();
+        }
         let (control, incoming) = mpsc::channel(16);
         let (rtt, samples) = watch::channel(None);
-        let mut receiver = self.control_receive.lock().await;
-        let ControlReceive::Direct(mut stream) =
-            std::mem::replace(&mut *receiver, ControlReceive::Running(incoming))
-        else {
-            unreachable!("session control already started");
+        let running = ControlReceive::Running {
+            incoming,
+            samples: samples.clone(),
+        };
+        let ControlReceive::Direct(mut stream) = std::mem::replace(&mut *receiver, running) else {
+            unreachable!("control receiver was already checked");
         };
         self.tasks.spawn(async move {
             if let Err(error) = drive_control(&mut stream, &control, rtt).await {
@@ -1530,7 +1542,7 @@ impl SecureSession {
         loop {
             let envelope = match &mut *receiver {
                 ControlReceive::Direct(stream) => stream.recv().await?,
-                ControlReceive::Running(incoming) => {
+                ControlReceive::Running { incoming, .. } => {
                     incoming.recv().await.ok_or(Error::Closed)??
                 }
             };

@@ -27,6 +27,7 @@ APP_ID = 'com.usekube.kubedesk.dev'
 APP_NAME = 'KubeDesk Dev'
 PASSWORD = 'example-test-password'
 PROBE_COLOR = (18, 214, 161)
+PORTAL_CONSENT_DELAY = 22
 
 
 def run(*args, env=None, check=True, **kwargs):
@@ -514,7 +515,7 @@ def probe(path):
     colors.load_from_data(b'window { background-color: #12d6a1; }')
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), colors,
                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    if os.environ.get('GDK_BACKEND') == 'wayland':
+    if 'wayland' in (os.environ.get('XDG_SESSION_TYPE'), os.environ.get('GDK_BACKEND')):
         # Headless sway's screencopy waits for damage. Keep one small patch
         # changing while leaving the screenshot sample points static.
         marker = Gtk.Label(label='•')
@@ -568,13 +569,23 @@ def wayland_smoke(scope, screen, app, key, artifacts, database):
     assert refused.returncode and 'offline' in refused.stderr.lower(), refused.stderr
 
 
-def start_wayland_portal(scope, login_env=None, as_user=(), xwayland=False):
+def start_wayland_portal(scope, login_env=None, as_user=(), xwayland=False, delayed_consent=False):
     runtime = Path(login_env['XDG_RUNTIME_DIR']) if login_env else scope.folder / 'runtime'
     runtime.mkdir(mode=0o700, exist_ok=True)
     config_home = runtime / 'config'
     portal_config = config_home / 'xdg-desktop-portal-wlr'
     portal_config.mkdir(parents=True)
-    (portal_config / 'config').write_text('[screencast]\nchooser_type=none\noutput_name=HEADLESS-1\n')
+    config = '[screencast]\nchooser_type=none\noutput_name=HEADLESS-1\n'
+    if delayed_consent:
+        chooser = runtime / 'screen-chooser'
+        chooser.write_text(f'''#!/bin/sh
+touch "$XDG_RUNTIME_DIR/screen-chooser.started"
+sleep {PORTAL_CONSENT_DELAY}
+printf 'HEADLESS-1\\n'
+''')
+        chooser.chmod(0o755)
+        config = f'[screencast]\nchooser_type=simple\nchooser_cmd={chooser}\n'
+    (portal_config / 'config').write_text(config)
     sway_config = runtime / 'sway.conf'
     sway_config.write_text(f'''xwayland {'enable' if xwayland else 'disable'}
 output HEADLESS-1 mode 1280x1000
@@ -619,8 +630,27 @@ for_window [title="^Incoming connection$"] floating enable
     return env
 
 
+def wait_for_delayed_portal_frame(viewer, log, env):
+    def received_frame():
+        output = read(log)
+        assert viewer.poll() is None, output
+        return re.search(r'\breceived=[1-9]', output)
+
+    marker = Path(env['XDG_RUNTIME_DIR']) / 'screen-chooser.started'
+    until(marker.is_file, 'portal screen chooser')
+    started = time.monotonic()
+    # The CLI starts printing traffic statistics after the host sends its display list.
+    offset = len(read(log))
+    until(received_frame, 'decoded frames after delayed portal consent', timeout=45)
+    elapsed = time.monotonic() - started
+    output = read(log)[offset:]
+    assert elapsed >= 20, output
+    assert 'session path disconnected' not in output, output
+    print(f'Portal delivered frames after {elapsed:.1f}s without a path disconnect.', flush=True)
+
+
 def portal_host(scope, app, key):
-    env = start_wayland_portal(scope)
+    env = start_wayland_portal(scope, delayed_consent=True)
     pointer = scope.folder / 'wayland-test-pointer'
     run('cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-o', pointer,
         Path(__file__).with_name('wayland-test-pointer.c'), '-lwayland-client', env=env)
@@ -658,7 +688,7 @@ def portal_host(scope, app, key):
     snapshot = scope.folder / 'host-frame-wayland.png'
     connection = ['--server', SERVER, '--password', PASSWORD, peer]
     viewer_args = (BIN / 'kubedesk', '--data-dir', scope.folder / 'viewer', 'connect', *connection)
-    viewer, viewer_log = scope.start('viewer', *viewer_args, '--snapshot', snapshot, '--duration', '40', env=env)
+    viewer, viewer_log = scope.start('viewer', *viewer_args, '--snapshot', snapshot, '--duration', '55', env=env)
 
     def approval_window():
         # GTK's Wayland title bar may keep the application name as the window title.
@@ -678,7 +708,7 @@ def portal_host(scope, app, key):
     until(lambda: not window(lambda node: node['id'] == approval_node['id']),
           'Wayland app approval accepted')
     until(lambda: 'member=CreateSession' in read(portal_calls), 'portal session after approval')
-    until(lambda: re.search(r'\breceived=[1-9]', read(viewer_log)), 'decoded Wayland frames')
+    wait_for_delayed_portal_frame(viewer, viewer_log, env)
     assert re.search(r'grants=\[View[,\]]', read(native_log)), read(desktop_log)
     assert not re.search(r'grants=\[[^\]]*\bInput\b', read(native_log)), read(native_log)
     current = screenshot()
@@ -715,6 +745,11 @@ def portal_scenario(app, key, artifacts):
             source = Path(directory) / name
             if source.is_file():
                 shutil.copyfile(source, artifacts / name)
+        for source, name in [('viewer.log', 'wayland-viewer.log'),
+                             ('desktop-state/core/logs/kubedesk.log', 'wayland-host.log')]:
+            log = Path(directory) / source
+            if log.is_file():
+                shutil.copyfile(log, artifacts / name)
     print('PASS wayland-host' if result.returncode == 0 else 'FAIL wayland-host', flush=True)
     return result.returncode == 0
 

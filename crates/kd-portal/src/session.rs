@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     io,
     os::fd::OwnedFd,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, OnceLock},
     time::Duration,
 };
@@ -20,14 +20,14 @@ use tokio::{
     runtime::{Builder, Runtime},
     sync::{Mutex, oneshot, watch},
     task::AbortHandle,
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until, timeout, timeout_at},
 };
 
 use crate::token::TokenStore;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
-const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Screen sharing and input interfaces advertised by the session bus.
@@ -260,6 +260,9 @@ static SESSIONS: LazyLock<Mutex<HashMap<PathBuf, Arc<Active>>>> = LazyLock::new(
 pub struct PortalSession(Arc<Lease>);
 
 impl PortalSession {
+    /// Maximum time to obtain authorization when starting without a restore token.
+    pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
+
     /// Obtains or opens a session. Call only after approving the incoming connection.
     pub async fn acquire(data_dir: PathBuf) -> Result<Self> {
         on_worker(async move {
@@ -270,13 +273,7 @@ impl PortalSession {
             {
                 return Ok(active.lease());
             }
-            let active = Arc::new(
-                timeout(CONSENT_TIMEOUT, open(data_dir.clone()))
-                    .await
-                    .map_err(|_| {
-                        PortalError::Timeout("waiting for screen sharing authorization")
-                    })??,
-            );
+            let active = Arc::new(open(&data_dir).await?);
             let lease = active.lease();
             sessions.insert(data_dir.clone(), active.clone());
             tokio::spawn(retire(data_dir, active));
@@ -387,12 +384,57 @@ async fn retire(data_dir: PathBuf, active: Arc<Active>) {
     }
 }
 
-async fn open(data_dir: PathBuf) -> Result<Active> {
+async fn open(data_dir: &Path) -> Result<Active> {
+    let started = Instant::now();
+    let portals = timeout_at(started + RESTORE_TIMEOUT, Portals::connect())
+        .await
+        .map_err(|_| PortalError::Timeout("connecting to the desktop portal"))??;
+    let token_store = TokenStore::new(data_dir);
+    let token = if portals
+        .desktop
+        .as_ref()
+        .is_some_and(|desktop| desktop.version() >= 2)
+    {
+        token_store.take().map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                PortalError::RestoreRejected
+            } else {
+                error.into()
+            }
+        })?
+    } else {
+        None
+    };
+    let (wait, operation) = authorization_wait(token.as_deref());
+    timeout_at(
+        started + wait,
+        authorize(portals, token_store, token.as_deref()),
+    )
+    .await
+    .map_err(|_| PortalError::Timeout(operation))?
+}
+
+fn authorization_wait(token: Option<&str>) -> (Duration, &'static str) {
+    if token.is_some() {
+        (RESTORE_TIMEOUT, "restoring screen sharing authorization")
+    } else {
+        (
+            PortalSession::CONSENT_TIMEOUT,
+            "waiting for screen sharing authorization",
+        )
+    }
+}
+
+async fn authorize(
+    portals: Portals,
+    token_store: TokenStore,
+    token: Option<&str>,
+) -> Result<Active> {
     let Portals {
         connection,
         cast,
         desktop,
-    } = Portals::connect().await?;
+    } = portals;
     let connection = ConnectionGuard(connection);
     let modes = cast
         .available_cursor_modes()
@@ -430,22 +472,13 @@ async fn open(data_dir: PathBuf) -> Result<Active> {
 
     let (monitors, input) = match &*backend {
         Backend::Remote(desktop, session) => {
-            let token_store = TokenStore::new(&data_dir);
             let devices = DeviceType::Keyboard | DeviceType::Pointer;
             let mut options = SelectDevicesOptions::default().set_devices(devices);
-            let mut restored = false;
+            let restored = token.is_some();
             if desktop.version() >= 2 {
-                let token = token_store.take().map_err(|error| {
-                    if error.kind() == io::ErrorKind::InvalidData {
-                        PortalError::RestoreRejected
-                    } else {
-                        error.into()
-                    }
-                })?;
-                restored = token.is_some();
                 options = options
                     .set_persist_mode(PersistMode::ExplicitlyRevoked)
-                    .set_restore_token(token.as_deref());
+                    .set_restore_token(token);
             }
             desktop
                 .select_devices(session, options)
@@ -724,5 +757,34 @@ mod tests {
             authorization_error(ashpd::Error::Response(ResponseError::Other), true),
             PortalError::RestoreRejected
         ));
+    }
+
+    #[test]
+    fn a_saved_token_shortens_authorization_after_reopening_the_data_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = TokenStore::new(directory.path());
+        assert_eq!(
+            authorization_wait(first.take().unwrap().as_deref()).0,
+            Duration::from_secs(60)
+        );
+        first.write("first-grant").unwrap();
+
+        let reopened = TokenStore::new(directory.path());
+        let token = reopened.take().unwrap();
+        assert_eq!(token.as_deref(), Some("first-grant"));
+        assert_eq!(
+            authorization_wait(token.as_deref()).0,
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            authorization_wait(reopened.take().unwrap().as_deref()).0,
+            Duration::from_secs(60)
+        );
+
+        reopened.write("replacement-grant").unwrap();
+        assert_eq!(
+            TokenStore::new(directory.path()).take().unwrap().as_deref(),
+            Some("replacement-grant")
+        );
     }
 }

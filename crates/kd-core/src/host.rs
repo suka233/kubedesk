@@ -2580,6 +2580,10 @@ async fn run_host(
         candidate.session.shutdown().await;
         return Err(kd_session::Error::PermissionDenied.into());
     }
+    // The viewer starts its control driver after authentication. Answer its
+    // keepalives and accept replacement paths while desktop resources open.
+    candidate.session.start_keepalive().await;
+    let _paths = crate::paths::start(node, &candidate.session, std::mem::take(&mut candidate.probes), candidate.mode, &session_id, hosted.server_id.clone()).await?;
     #[cfg(target_os = "macos")]
     let _activity = activity::HostActivity::acquire();
     #[cfg(windows)]
@@ -2680,7 +2684,6 @@ async fn run_host(
     };
     #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
     let _sleep_inhibitor = kd_capture::portal::SleepInhibitor::acquire().await;
-    let _paths = crate::paths::start(node, &candidate.session, std::mem::take(&mut candidate.probes), candidate.mode, &session_id, hosted.server_id.clone()).await?;
     let initial_path = candidate.path;
     let mut path_status = candidate.session.recovery_handle().and_then(|recovery| recovery.subscribe());
     #[cfg(feature = "agent")]
@@ -3266,6 +3269,98 @@ mod tests {
                 host.stop().await.unwrap();
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn keeps_the_original_link_alive_during_desktop_setup() {
+        tokio::time::timeout(
+            Duration::from_secs(40),
+            tokio::task::LocalSet::new().run_until(async {
+                let root = tempfile::tempdir().unwrap();
+                let node = |directory| {
+                    Node::new(NodeConfig {
+                        data_dir: Some(root.path().join(directory)),
+                        server: Some(String::new()),
+                        listen: "127.0.0.1:0".parse().unwrap(),
+                        ..Default::default()
+                    })
+                    .unwrap()
+                };
+                let device = node("host");
+                let viewer = node("viewer");
+                let (release, ready) = watch::channel(false);
+                let desktop = ServiceDesktop {
+                    state: Rc::new(|| (1, ServiceDesktopAccess::Interactive)),
+                    open: Rc::new(move |epoch| {
+                        assert_eq!(epoch, 1);
+                        let mut ready = ready.clone();
+                        Box::pin(async move {
+                            ready.wait_for(|ready| *ready).await.unwrap();
+                            Ok(ServiceDesktopResources {
+                                desktop: pattern_resources()?,
+                                clipboard: None,
+                                #[cfg(feature = "audio")]
+                                audio: kd_session::runtime::FeatureOptions::default().audio,
+                                #[cfg(feature = "audio")]
+                                audio_available: false,
+                            })
+                        })
+                    }),
+                };
+                let mut host = device
+                    .start_service_host(
+                        HostConfig {
+                            approval: Approval::Prompt,
+                            pattern: true,
+                            ..Default::default()
+                        },
+                        desktop,
+                        12,
+                    )
+                    .await
+                    .unwrap();
+                let address = device.local_addr().unwrap();
+                let key = device.public_key();
+                let connecting = tokio::task::spawn_local(async move {
+                    viewer
+                        .connect_direct(
+                            address,
+                            Some(key),
+                            ConnectConfig {
+                                permissions: vec![Permission::Chat],
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                });
+                loop {
+                    if let HostEvent::ConnectionRequest(request) = host.next_event().await.unwrap()
+                    {
+                        assert!(host.approve(request.request_id, true));
+                        break;
+                    }
+                }
+                let mut remote = connecting.await.unwrap().unwrap();
+                let generation = remote.take_diagnostics().unwrap().path_generation;
+                let received = remote.statistics().bytes_received;
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    assert_eq!(remote.link_status().health, crate::LinkHealth::Good);
+                }
+                assert!(remote.statistics().bytes_received > received);
+                assert_eq!(
+                    remote.take_diagnostics().unwrap().path_generation,
+                    generation
+                );
+                release.send_replace(true);
+                remote.send_chat("desktop ready").await.unwrap();
+                assert_eq!(remote.recv_chat().await.unwrap(), "desktop ready");
+                remote.close().await.unwrap();
+                host.stop().await.unwrap();
+            }),
+        )
+        .await
+        .expect("desktop setup or link test timed out");
     }
 
     #[tokio::test]
