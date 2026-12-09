@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
+import 'package:kd_ui/kd_ui.dart';
 import 'package:kubedesk_mobile/features/account/my_devices.dart';
 import 'package:kubedesk_mobile/features/home/home_page.dart';
 import 'package:kubedesk_mobile/features/session/session_page.dart';
@@ -75,12 +76,36 @@ Future<AccountSpyClient> _pumpDevices(
 
 void main() {
   group('signed out', () {
-    testWidgets('invites to sign in and asks for nothing', (tester) async {
+    testWidgets('a quiet note that signing in is optional, and asks for nothing', (tester) async {
       final client = await _pumpDevices(tester, [], account: null);
       expect(find.text('My devices'), findsOneWidget);
-      expect(find.text('See your devices here'), findsOneWidget);
+      expect(find.text('You can connect by ID without signing in.'), findsOneWidget);
+      expect(
+        find.text(
+          'Accounts are created by the server administrator. Sign in to sync your device list.',
+        ),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('my-devices-refresh')), findsNothing);
       expect(client.deviceRequests, 0);
+    });
+
+    testWidgets('the way in is a small text button, not a card with a filled button', (
+      tester,
+    ) async {
+      await _pumpDevices(tester, [], account: null);
+      final signIn = find.byKey(const ValueKey('my-devices-sign-in'));
+      expect(tester.widget(signIn), isA<TextButton>());
+      expect(find.byType(FilledButton), findsNothing);
+      expect(find.byType(KdCard), findsNothing);
+      expect(tester.getSize(signIn).height, greaterThanOrEqualTo(44));
+    });
+
+    testWidgets('speaks Chinese', (tester) async {
+      await _pumpDevices(tester, [], account: null, language: LanguageSetting.zh);
+      expect(find.text('不登录也能用 ID 连接。'), findsOneWidget);
+      expect(find.text('账号由服务器管理员创建，登录后同步设备列表。'), findsOneWidget);
+      expect(find.widgetWithText(TextButton, '登录'), findsOneWidget);
     });
 
     testWidgets('signing in from the card brings the list', (tester) async {
@@ -92,7 +117,7 @@ void main() {
       await settle(tester);
       expect(client.deviceRequests, 1);
       expect(find.text('Signed in as Alex Morgan'), findsOneWidget);
-      expect(find.text('See your devices here'), findsNothing);
+      expect(find.text('You can connect by ID without signing in.'), findsNothing);
       expect(_row('office-pc'), findsOneWidget);
     });
   });
@@ -115,7 +140,7 @@ void main() {
       expect(find.text('My devices'), findsOneWidget);
       expect(find.text('Loading your devices…'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      expect(find.text('See your devices here'), findsNothing);
+      expect(find.text('You can connect by ID without signing in.'), findsNothing);
       expect(find.byKey(const ValueKey('my-devices-sign-in')), findsNothing);
       expect(find.byKey(const ValueKey('my-devices-refresh')), findsNothing);
       expect(client.deviceRequests, 0);
@@ -126,7 +151,7 @@ void main() {
       client.signedInAccount = MockAccounts.plain;
       await settle(tester);
       expect(find.text('Loading your devices…'), findsNothing);
-      expect(find.text('See your devices here'), findsNothing);
+      expect(find.text('You can connect by ID without signing in.'), findsNothing);
       expect(_row('office-pc'), findsOneWidget);
       expect(client.deviceRequests, 1);
     });
@@ -136,7 +161,7 @@ void main() {
       client.signedInAccount = null;
       await settle(tester);
       expect(find.text('Loading your devices…'), findsNothing);
-      expect(find.text('See your devices here'), findsOneWidget);
+      expect(find.text('You can connect by ID without signing in.'), findsOneWidget);
       expect(find.byKey(const ValueKey('my-devices-sign-in')), findsOneWidget);
       expect(client.deviceRequests, 0);
     });
@@ -150,7 +175,7 @@ void main() {
       await settle(tester);
       expect(find.text('Loading your devices…'), findsOneWidget);
       expect(_row('office-pc'), findsNothing);
-      expect(find.text('See your devices here'), findsNothing);
+      expect(find.text('You can connect by ID without signing in.'), findsNothing);
       client.signedInAccount = MockAccounts.plain;
       await settle(tester);
       expect(_row('office-pc'), findsOneWidget);
@@ -370,7 +395,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(_row('office-pc'), findsNothing);
-      expect(find.text('See your devices here'), findsOneWidget);
+      expect(find.text('You can connect by ID without signing in.'), findsOneWidget);
       client.signedInAccount = MockAccounts.admin;
       await tester.pump();
       await tester.pump();
@@ -395,7 +420,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(_row('office-pc'), findsNothing);
-      expect(find.text('See your devices here'), findsOneWidget);
+      expect(find.text('You can connect by ID without signing in.'), findsOneWidget);
     });
   });
 
@@ -426,9 +451,9 @@ void main() {
       expect(find.byKey(const ValueKey('my-devices-toggle')), findsOneWidget);
     });
 
-    testWidgets('signed out, the invitation shows between the cards', (tester) async {
+    testWidgets('signed out, the note shows between the cards', (tester) async {
       await pumpAccount(tester, const HomePage());
-      expect(find.text('See your devices here'), findsOneWidget);
+      expect(find.text('You can connect by ID without signing in.'), findsOneWidget);
       await tester.ensureVisible(find.byKey(const ValueKey('my-devices-sign-in')));
       await tester.tap(find.byKey(const ValueKey('my-devices-sign-in')));
       await settle(tester);
@@ -464,7 +489,7 @@ void main() {
         expect(tester.takeException(), isNull);
         if (language == LanguageSetting.zh) {
           expect(find.text('我的设备'), findsOneWidget);
-          expect(find.text('在这里查看你的设备'), findsOneWidget);
+          expect(find.text('不登录也能用 ID 连接。'), findsOneWidget);
         }
       });
     }

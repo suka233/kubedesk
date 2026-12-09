@@ -93,7 +93,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountNotSignedIn => 'Not signed in';
 
   @override
-  String get accountNotSignedInHint => 'Sign in to see your devices and create guest links.';
+  String get accountNotSignedInHint =>
+      'Accounts are created by the server administrator. Sign in to see your devices and create guest links.';
+
+  @override
+  String get signInNoAccountNote =>
+      'Don\'t have an account? KubeDesk servers don\'t offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.';
 
   @override
   String accountUsername(String username) {
@@ -127,11 +132,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get myDevicesTitle => 'My devices';
 
   @override
-  String get myDevicesSignedOutTitle => 'See your devices here';
+  String get myDevicesSignedOutLead => 'You can connect by ID without signing in.';
 
   @override
-  String get myDevicesSignedOutBody =>
-      'Sign in to list the computers on your account and connect with one tap.';
+  String get myDevicesSignedOutNote =>
+      'Accounts are created by the server administrator. Sign in to sync your device list.';
 
   @override
   String get myDevicesLoading => 'Loading your devices…';

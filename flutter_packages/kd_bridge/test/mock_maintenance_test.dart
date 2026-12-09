@@ -3,6 +3,39 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 
 void main() {
+  test('mock can seed a pending installer and a one-time outcome', () async {
+    final maintenance = MockDesktopMaintenance();
+    addTearDown(maintenance.dispose);
+    final changes = <InstallerOffer?>[];
+    final subscription = maintenance.installerOfferChanges.listen(changes.add);
+    addTearDown(subscription.cancel);
+
+    const first = InstallerOffer(
+      kind: InstallerOfferKind.same,
+      version: '1.0.0',
+      installedVersion: '1.0.0',
+      fileName: 'Setup.exe',
+    );
+    const next = InstallerOffer(
+      kind: InstallerOfferKind.newer,
+      version: '1.0.1',
+      installedVersion: '1.0.0',
+      fileName: 'New Setup.exe',
+    );
+    const outcome = InstallOutcome(succeeded: true, version: '1.0.0');
+    maintenance.simulateInstallerOffer(first);
+    maintenance.simulateInstallerOffer(next);
+    expect(maintenance.currentInstallerOffer, same(next));
+    await maintenance.installOffer();
+    expect(maintenance.currentInstallerOffer, isNull);
+    await Future<void>.delayed(Duration.zero);
+    expect(changes, [first, next, null]);
+
+    maintenance.simulateInstallOutcome(outcome);
+    expect(maintenance.takeInstallOutcome(), same(outcome));
+    expect(maintenance.takeInstallOutcome(), isNull);
+  });
+
   testWidgets('mock checks at startup and every six hours while enabled', (tester) async {
     final client = MockKubeDeskClient(
       options: const MockOptions.test(),

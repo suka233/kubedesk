@@ -16,8 +16,8 @@ use kd_crypto::{DeviceIdentity, JsonKnownPeers, PublicIdentity};
 use kd_overlay::InterfaceAddress;
 use kd_proto::v1::{AddressCandidate, Platform};
 use kd_rendezvous::{
-    ControlConnection, ReconnectTrigger, ServerPin, Transports, clear_websocket_preferences,
-    discover_for_control, discover_with_proxy,
+    ConnectionFailures, ControlConnection, ReconnectTrigger, ServerPin, Transports,
+    clear_websocket_preferences, discover_for_control, discover_with_proxy,
 };
 use kd_session::core::{AuthPolicy, SharedAuthPolicy};
 use kd_transport::{
@@ -102,6 +102,7 @@ pub struct Node {
     pub(crate) hosting: Arc<AtomicBool>,
     pub(crate) control: tokio::sync::Mutex<Option<Arc<ControlConnection>>>,
     pub(crate) reconnect: ReconnectTrigger,
+    pub(crate) connection_failures: Arc<ConnectionFailures>,
     registration_retry_reason: Mutex<Option<&'static str>>,
     registration: tokio::sync::Mutex<()>,
     controller_only: AtomicBool,
@@ -232,6 +233,7 @@ impl Node {
                 hosting,
                 control: tokio::sync::Mutex::new(None),
                 reconnect: ReconnectTrigger::default(),
+                connection_failures: Arc::default(),
                 registration_retry_reason: Mutex::new(None),
                 registration: tokio::sync::Mutex::new(()),
                 controller_only: AtomicBool::new(false),
@@ -550,6 +552,7 @@ impl Node {
             }
         };
         let mut changes = control.status_with_retry_reason();
+        self.connection_failures.clear();
         loop {
             let (update, reason) = changes.borrow_and_update().clone();
             self.publish_registration_status(&status, update.into(), reason);
@@ -597,7 +600,7 @@ impl Node {
         });
     }
 
-    /// Wakes automatic server retries when local interface addresses change.
+    /// Wakes the first server retry when local interface addresses change.
     pub fn network_changed(&self) {
         self.reconnect.network_changed();
         if let Ok(control) = self.control.try_lock()
@@ -647,18 +650,22 @@ impl Node {
         let name = self.name();
         let candidates = match candidates {
             Some(candidates) => candidates.to_vec(),
-            None => self.local_candidates()?,
+            None => self.local_candidates().inspect_err(|error| {
+                self.connection_failures.report("registration", error);
+            })?,
         };
         let candidates_ms = started.elapsed().as_millis() as u64;
         let controller_only = self.controller_only.load(Ordering::Acquire);
         let id = if controller_only {
             control
                 .register_controller(id, name, platform(), candidates)
-                .await?
+                .await
         } else {
-            control.register(id, name, platform(), candidates).await?
-        };
-        self.save_registration(id.clone())?;
+            control.register(id, name, platform(), candidates).await
+        }
+        .inspect_err(|error| self.connection_failures.report("registration", error))?;
+        self.save_registration(id.clone())
+            .inspect_err(|error| self.connection_failures.report("registration", error))?;
         tracing::info!(
             stage = "server_registered",
             transport = ?control.transport_kind(),
@@ -729,36 +736,45 @@ impl Node {
             .as_ref()
             .ok_or_else(|| Error::Configuration("a server address is required".into()))?;
         let (control, pin, status, self_signed_tls) = loop {
-            let mut pin = self.server_pin(embedded)?;
+            let mut pin = self
+                .server_pin(embedded)
+                .inspect_err(|error| self.connection_failures.report("discovery", error))?;
             let discovery_started = Instant::now();
             let mut info = if fresh_discovery {
-                discover_with_proxy(address, self.proxy()).await?.0
+                discover_with_proxy(address, self.proxy())
+                    .await
+                    .map(|(info, _)| info)
             } else {
-                discover_for_control(address, self.proxy()).await?
-            };
+                discover_for_control(address, self.proxy()).await
+            }
+            .inspect_err(|error| self.connection_failures.discovery(error))?;
             let status = match pin.verify(&mut info) {
                 Err(kd_rendezvous::Error::ServerKeyMismatch) if !fresh_discovery => {
                     fresh_discovery = true;
                     continue;
                 }
-                result => result?,
+                result => result.inspect_err(|error| self.connection_failures.discovery(error))?,
             };
-            tracing::info!(
+            tracing::debug!(
                 stage = "server_discovery",
                 elapsed_ms = discovery_started.elapsed().as_millis() as u64,
                 "server discovery ready"
             );
             let self_signed_tls = info.self_signed_tls();
-            let connection = if let Some(proxy) = self.proxy() {
-                ControlConnection::connect_with_proxy(info, self.identity.clone(), proxy.clone())
-                    .await
-            } else {
-                let mut transports = Transports::websocket_only();
-                if matches!(self.config.server_transport, ServerTransport::Auto) {
-                    transports.quic = self.endpoint.clone();
-                }
-                ControlConnection::connect(info, self.identity.clone(), transports).await
-            };
+            let mut transports = Transports::websocket_only();
+            if self.proxy().is_none()
+                && matches!(self.config.server_transport, ServerTransport::Auto)
+            {
+                transports.quic = self.endpoint.clone();
+            }
+            let connection = ControlConnection::connect_using(
+                info,
+                self.identity.clone(),
+                transports,
+                self.proxy().cloned(),
+                self.connection_failures.clone(),
+            )
+            .await;
             match connection {
                 Err(error) if !fresh_discovery && error.can_retry() => fresh_discovery = true,
                 result => break (Arc::new(result?), pin, status, self_signed_tls),
@@ -802,6 +818,7 @@ impl Node {
                     Some(key) => state.settings.server_pins.insert(address.clone(), key),
                     None => state.settings.server_pins.remove(address),
                 };
+                self.connection_failures.report("discovery", &error);
                 return Err(error);
             }
         }

@@ -10,6 +10,7 @@ import 'package:kd_bridge/native.dart';
 import 'brand.dart';
 import 'features/host/host_banner.dart';
 import 'features/host/host_coordinator.dart';
+import 'features/install/installer_offer_host.dart';
 import 'features/session/native_cursor.dart';
 import 'features/settings/maintenance_notice.dart';
 import 'shell/clipboard_memory.dart';
@@ -124,7 +125,15 @@ Future<void> launchDesktop({
         return MultiViewApp(
           workspace: workspace,
           launchArguments: arguments,
-          bannerBuilder: (context) => const Column(children: [HostBanner(), MaintenanceNotice()]),
+          bannerBuilder: (context) => Column(
+            children: [
+              const HostBanner(),
+              const MaintenanceNotice(),
+              // Questions about an opened installer are for the main window only.
+              if (workspace.windowByView(View.of(context).viewId)?.isMain ?? false)
+                const InstallerOfferHost(),
+            ],
+          ),
         );
       },
     ),

@@ -87,6 +87,7 @@ abstract class KdRustApi extends BaseApi {
     required int operation,
     required int activeSessions,
     String? proxy,
+    String? installerPath,
   });
 
   void crateApiDiscoveryProbeCancel({required DiscoveryProbe that});
@@ -239,6 +240,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     required int operation,
     required int activeSessions,
     String? proxy,
+    String? installerPath,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -251,6 +253,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           sse_encode_u_32(operation, serializer);
           sse_encode_u_32(activeSessions, serializer);
           sse_encode_opt_String(proxy, serializer);
+          sse_encode_opt_String(installerPath, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -263,7 +266,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDesktopUpdaterRequestConstMeta,
-        argValues: [that, operation, activeSessions, proxy],
+        argValues: [that, operation, activeSessions, proxy, installerPath],
         apiImpl: this,
       ),
     );
@@ -272,7 +275,13 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   TaskConstMeta get kCrateApiDesktopUpdaterRequestConstMeta =>
       const TaskConstMeta(
         debugName: "DesktopUpdater_request",
-        argNames: ["that", "operation", "activeSessions", "proxy"],
+        argNames: [
+          "that",
+          "operation",
+          "activeSessions",
+          "proxy",
+          "installerPath",
+        ],
       );
 
   @override
@@ -3511,16 +3520,18 @@ class DesktopUpdaterImpl extends RustOpaque implements DesktopUpdater {
         KdRust.instance.api.rust_arc_decrement_strong_count_DesktopUpdaterPtr,
   );
 
-  /// Checks, downloads or installs on a native worker thread.
+  /// Runs an update or installer offer operation on a native worker thread.
   Future<String> request({
     required int operation,
     required int activeSessions,
     String? proxy,
+    String? installerPath,
   }) => KdRust.instance.api.crateApiDesktopUpdaterRequest(
     that: this,
     operation: operation,
     activeSessions: activeSessions,
     proxy: proxy,
+    installerPath: installerPath,
   );
 }
 

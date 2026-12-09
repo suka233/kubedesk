@@ -22,7 +22,13 @@ void main() {
     await pumpAccount(tester, const SettingsPage(), size: _tall);
     expect(find.text('Account'), findsOneWidget);
     expect(find.text('Not signed in'), findsOneWidget);
-    expect(find.text('Sign in to see your devices and create guest links.'), findsOneWidget);
+    expect(
+      find.text(
+        'Accounts are created by the server administrator. '
+        'Sign in to see your devices and create guest links.',
+      ),
+      findsOneWidget,
+    );
     expect(_signOut, findsNothing);
     expect(_signIn, findsOneWidget);
   });

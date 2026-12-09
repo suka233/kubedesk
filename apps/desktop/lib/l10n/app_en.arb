@@ -5,6 +5,10 @@
   "signInBusy": "Signing in…",
   "signInServerLabel": "Server",
   "signInServerNote": "This is the server from Settings. Change it there if it is not yours.",
+  "signInNoAccountNote": "Don't have an account? KubeDesk servers don't offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.",
+  "@signInNoAccountNote": {
+    "description": "Note under the sign-in form: signing in is optional and there is no self-service sign-up."
+  },
   "signInNoServerTitle": "Set up a server first",
   "signInNoServerBody": "Signing in needs the address of your server.",
   "signInOpenSettings": "Open settings",
@@ -47,7 +51,7 @@
   "accountSectionTitle": "Account",
   "accountRestoring": "Restoring your account…",
   "accountSignedOutTitle": "Not signed in",
-  "accountSignedOutHint": "Sign in to see your devices and address books on the home page, and to create guest links.",
+  "accountSignedOutHint": "Accounts are created by the server administrator. Sign in to see your devices and address books on the home page, and to create guest links.",
   "accountAdminPill": "Administrator",
   "accountTotpPill": "Two-step verification on",
   "accountSignOutAction": "Sign out",
@@ -194,9 +198,14 @@
   },
   "myDevicesTab": "My devices",
   "addressBookTab": "Address books",
-  "myDevicesSignedOutTitle": "Sign in to use your devices",
-  "myDevicesSignedOutBody": "Your devices and address books appear here once you sign in.",
-  "myDevicesSignIn": "Sign in",
+  "myDevicesSignedOutLead": "You can connect by ID without signing in.",
+  "@myDevicesSignedOutLead": {
+    "description": "First line of the quiet note on the home page while signed out: signing in is optional."
+  },
+  "myDevicesSignedOutNote": "Accounts are created by the server administrator. Sign in to sync your device list.",
+  "@myDevicesSignedOutNote": {
+    "description": "Second line of the quiet note on the home page while signed out, next to the Sign in text button."
+  },
   "myDevicesRefreshing": "Refreshing…",
   "myDevicesLoading": "Loading your devices…",
   "myDevicesErrorTitle": "Couldn't load your devices",
@@ -2538,6 +2547,167 @@
   "installReasonBusy": "Another setup step is still running. Try again in a moment.",
   "installReasonAppExit": "The installed KubeDesk didn’t close in time. Close it yourself and try again.",
   "installReasonUnknown": "The setup program stopped for a reason it didn’t name.",
+  "installerOfferNewerTitle": "Install {product} {version}?",
+  "@installerOfferNewerTitle": {
+    "description": "Title of the dialog shown when an installer of a newer version is opened while the app is installed.",
+    "placeholders": {
+      "product": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferInstalledLabel": "Installed",
+  "@installerOfferInstalledLabel": {
+    "description": "Small label above the installed version number in the installer dialog."
+  },
+  "installerOfferNewLabel": "New version",
+  "@installerOfferNewLabel": {
+    "description": "Small label above the version number of the newer installer."
+  },
+  "installerOfferThisInstallerLabel": "This installer",
+  "@installerOfferThisInstallerLabel": {
+    "description": "Small label above the version number of an installer that is older than the installed version."
+  },
+  "installerOfferVersionsNewer": "Installed {installed}, new version {version}",
+  "@installerOfferVersionsNewer": {
+    "description": "Screen reader text of the installed to new version picture.",
+    "placeholders": {
+      "installed": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferVersionsOlder": "Installed {installed}, this installer {version}",
+  "@installerOfferVersionsOlder": {
+    "description": "Screen reader text of the installed to older version picture.",
+    "placeholders": {
+      "installed": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferStepAdmin": "Needs administrator approval. Windows will ask you to confirm.",
+  "installerOfferStepClose": "Closes {product} for everyone using this computer, and restarts the background service briefly.",
+  "@installerOfferStepClose": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferStepReopen": "Opens again by itself when it’s done.",
+  "installerOfferFile": "Installer file: {name}",
+  "@installerOfferFile": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferLater": "Later",
+  "installerOfferInstall": "Install",
+  "installerOfferRetry": "Try again",
+  "installerOfferPreparing": "Getting ready to install…",
+  "installerOfferBusyTitle": "End your remote sessions first",
+  "installerOfferBusyBody": "Installing closes {product} and cuts any session that’s running. End them, then choose Install.",
+  "@installerOfferBusyBody": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferFailedTitle": "Couldn’t start the install",
+  "installerOfferFailedBody": "Try again. If it keeps failing, open the installer again later.",
+  "installerOfferFailedWith": "Couldn’t start the install: {error}",
+  "@installerOfferFailedWith": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferOlderTitle": "Go back to an older version?",
+  "installerOfferOlderLead": "This installer ({version}) is older than the installed version ({installed}).",
+  "@installerOfferOlderLead": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "installed": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferOlderNote": "An older version may not be able to read settings saved by a newer one. Automatic updates will also offer the newer version again.",
+  "installerOfferKeep": "Keep current version",
+  "installerOfferInstallOlder": "Install older version",
+  "installerOfferSame": "This version ({version}) is already installed",
+  "@installerOfferSame": {
+    "description": "Quiet notice when the opened installer is the version that is already installed.",
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferReinstall": "Reinstall",
+  "@installerOfferReinstall": {
+    "description": "Action on that notice; repairs a damaged installation."
+  },
+  "installerOfferReinstallBusy": "End your remote sessions first, then reinstall.",
+  "installerOfferUnrecognized": "Couldn’t recognize this installer",
+  "@installerOfferUnrecognized": {
+    "description": "Quiet notice when the opened file is not a readable installer of this product."
+  },
+  "installerOutcomeSucceeded": "Updated to {product} {version}",
+  "@installerOutcomeSucceeded": {
+    "description": "Quiet notice after the app opened again once the installer finished.",
+    "placeholders": {
+      "product": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOutcomeCancelled": "{version} wasn’t installed: administrator approval was cancelled. Open the installer again whenever you want to install it.",
+  "@installerOutcomeCancelled": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOutcomeFailed": "{version} wasn’t installed",
+  "@installerOutcomeFailed": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOutcomeFailedWith": "{version} wasn’t installed: {error}",
+  "@installerOutcomeFailedWith": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "hostServiceTitle": "Background running: status and permissions",
   "hostServiceBody": "The background process needs its own Screen Recording and Accessibility permissions. Turn it on or off with “Run in the background” above.",
   "hostServiceRunning": "Running in the background",

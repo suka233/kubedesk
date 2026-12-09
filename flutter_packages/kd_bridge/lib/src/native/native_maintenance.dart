@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../../kd_bridge.dart';
@@ -10,7 +11,8 @@ import 'native_store.dart';
 import 'native_updater.dart';
 
 /// Owns the signed update workflow and the host handoff to the login item.
-class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSettings {
+class NativeDesktopMaintenance
+    implements DesktopMaintenance, AutomaticUpdateSettings, InstallerOffers {
   NativeDesktopMaintenance({
     required this.dataDir,
     required this._store,
@@ -36,9 +38,18 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
   final Future<void> Function() finishHostHandoff;
   final Future<void> Function() prepareToExit;
   static const _channel = MethodChannel('kubedesk/maintenance');
+  static const _installerOfferChannel = MethodChannel('kubedesk/installer-offers');
+  static const _sessionsBusy = KdError('busy', 'End active sessions before updating');
+  final _supportsInstallerOffers = defaultTargetPlatform == TargetPlatform.windows;
   final _updates = StreamController<UpdateStatus>.broadcast();
   final _autoCheckChanges = StreamController<bool>.broadcast();
+  final _installerOfferChanges = StreamController<InstallerOffer?>.broadcast();
+  final _pendingInstallerOfferFailures = <KdError>[];
+  late final _installerOfferFailures = StreamController<KdError>.broadcast(
+    onListen: _publishPendingInstallerOfferFailures,
+  );
   late final _autoChecks = UpdateCheckSchedule(checkForUpdates);
+  Future<void> _offerOperations = Future.value();
   NativeUpdater? _updater;
   Future<void>? _updaterSetup;
   Future<void>? _helperSetup;
@@ -46,11 +57,14 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
   bool _disposed = false;
   bool _updatesEnabled = false;
   bool _checking = false;
+  bool _installing = false;
   bool _checkAfterOperation = false;
   Map<String, dynamic> _brand = {};
   String _version = '';
   String _verifiedDownloadUrl = '';
   UpdateStatus _current = const UpdateStatus(phase: UpdatePhase.disabled);
+  InstallerOffer? _currentInstallerOffer;
+  InstallOutcome? _installOutcome;
 
   Future<void> start() {
     if (Platform.isMacOS) {
@@ -74,10 +88,124 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
       _publish(
         UpdateStatus(phase: _updatesEnabled ? UpdatePhase.idle : UpdatePhase.disabled),
       );
+      if (_supportsInstallerOffers) await _startInstallerOffers(updater);
       _refreshAutoChecks();
     } catch (error) {
       _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
     }
+  }
+
+  Future<void> _startInstallerOffers(NativeUpdater updater) async {
+    try {
+      final response = await updater.request(NativeUpdater.takeInstallOutcomeOperation);
+      if (response['outcome'] case final Map<String, dynamic> outcome) {
+        _installOutcome = InstallOutcome(
+          succeeded: outcome['succeeded'] as bool,
+          version: outcome['version'] as String,
+          cancelled: outcome['cancelled'] as bool,
+          error: outcome['error'] as String,
+        );
+      }
+    } on KdError catch (error) {
+      debugPrint('Unable to read the previous install outcome. $error');
+    }
+    if (_disposed) return;
+    _installerOfferChannel.setMethodCallHandler((call) async {
+      if (call.method == 'pending') await _runOfferOperation(_takePendingInstallerOffers);
+    });
+    await _runOfferOperation(_takePendingInstallerOffers);
+  }
+
+  Future<void> _takePendingInstallerOffers() async {
+    final List<String>? paths;
+    try {
+      paths = await _installerOfferChannel.invokeListMethod<String>('takePending');
+    } on MissingPluginException {
+      return;
+    }
+    for (final path in paths ?? const <String>[]) {
+      if (_disposed) return;
+      try {
+        final offer = await _updater!.request(
+          NativeUpdater.receiveInstallerOfferOperation,
+          installerPath: path,
+        );
+        _publishInstallerOffer(
+          InstallerOffer(
+            kind: InstallerOfferKind.values.byName(offer['kind'] as String),
+            version: offer['version'] as String,
+            installedVersion: offer['installed_version'] as String,
+            fileName: offer['file_name'] as String,
+          ),
+        );
+      } on KdError catch (error) {
+        if (_disposed) return;
+        if (_installerOfferFailures.hasListener) {
+          _installerOfferFailures.add(error);
+        } else {
+          _pendingInstallerOfferFailures.add(error);
+        }
+      }
+    }
+  }
+
+  void _publishPendingInstallerOfferFailures() {
+    for (final error in _pendingInstallerOfferFailures) {
+      _installerOfferFailures.add(error);
+    }
+    _pendingInstallerOfferFailures.clear();
+  }
+
+  Future<void> _runOfferOperation(Future<void> Function() operation) {
+    final next = _offerOperations.then((_) async {
+      if (!_disposed) await operation();
+    });
+    _offerOperations = next.catchError((Object _) {});
+    return next;
+  }
+
+  void _publishInstallerOffer(InstallerOffer? offer) {
+    _currentInstallerOffer = offer;
+    if (!_disposed) _installerOfferChanges.add(offer);
+  }
+
+  @override
+  InstallerOffer? get currentInstallerOffer => _currentInstallerOffer;
+
+  @override
+  Stream<InstallerOffer?> get installerOfferChanges => _installerOfferChanges.stream;
+
+  @override
+  Stream<KdError> get installerOfferFailures => _installerOfferFailures.stream;
+
+  @override
+  Future<void> installOffer() async {
+    if (!_supportsInstallerOffers) throw const KdError('unsupported');
+    final offer = _currentInstallerOffer;
+    if (offer == null) return;
+    await _runOfferOperation(() async {
+      if (!identical(offer, _currentInstallerOffer)) return;
+      await _handoffInstall(NativeUpdater.installInstallerOfferOperation);
+    });
+  }
+
+  @override
+  Future<void> dismissOffer() async {
+    if (!_supportsInstallerOffers) throw const KdError('unsupported');
+    final offer = _currentInstallerOffer;
+    if (offer == null) return;
+    await _runOfferOperation(() async {
+      if (!identical(offer, _currentInstallerOffer)) return;
+      await _updater!.request(NativeUpdater.dismissInstallerOfferOperation);
+      _publishInstallerOffer(null);
+    });
+  }
+
+  @override
+  InstallOutcome? takeInstallOutcome() {
+    final outcome = _installOutcome;
+    _installOutcome = null;
+    return outcome;
   }
 
   Future<void> _restoreConfiguredHelper() async {
@@ -132,7 +260,7 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
       return;
     }
     // A check in progress already covers this request. Let downloads and installs finish first.
-    _checkAfterOperation = _current.busy && _current.phase != UpdatePhase.checking;
+    _checkAfterOperation = _installing || _current.busy && _current.phase != UpdatePhase.checking;
     _autoChecks.start();
   }
 
@@ -140,7 +268,11 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
     _current = value;
     if (_disposed) return;
     _updates.add(value);
-    if (_checkAfterOperation && !value.busy) {
+    _runDeferredCheck();
+  }
+
+  void _runDeferredCheck() {
+    if (_checkAfterOperation && !_current.busy && !_installing) {
       _checkAfterOperation = false;
       unawaited(checkForUpdates());
     }
@@ -148,7 +280,7 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
 
   @override
   Future<void> checkForUpdates() async {
-    if (_disposed || !_updatesEnabled || _checking || _current.busy) {
+    if (_disposed || !_updatesEnabled || _checking || _current.busy || _installing) {
       return;
     }
     _checking = true;
@@ -183,7 +315,7 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
 
   @override
   Future<void> downloadUpdate() async {
-    if (_disposed || _current.phase != UpdatePhase.available) return;
+    if (_disposed || _installing || _current.phase != UpdatePhase.available) return;
     final previous = _current;
     _publish(
       UpdateStatus(
@@ -205,28 +337,37 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
   @override
   Future<void> installUpdate() async {
     if (_disposed || _current.phase != UpdatePhase.ready) return;
-    if (activeSessions() != 0) throw const KdError('busy', 'End active sessions before updating');
-    final previous = _current;
-    _publish(
-      UpdateStatus(phase: UpdatePhase.installing, version: previous.version, notes: previous.notes),
-    );
+    await _handoffInstall(NativeUpdater.installUpdateOperation, update: _current);
+  }
+
+  Future<void> _handoffInstall(int operation, {UpdateStatus? update}) async {
+    if (_installing || activeSessions() != 0) throw _sessionsBusy;
+    _installing = true;
+    if (update != null) {
+      _publish(
+        UpdateStatus(phase: UpdatePhase.installing, version: update.version, notes: update.notes),
+      );
+    }
+    final macUpdate = update != null && Platform.isMacOS;
     var locked = false;
     try {
       locked = await _updater!.lockSessions(true);
-      if (!locked) throw const KdError('busy', 'End active sessions before updating');
-      if (Platform.isMacOS) {
+      if (!locked) throw _sessionsBusy;
+      if (macUpdate) {
         await _rpc('prepareUpdate');
         await _rpc('shutdownForUpdate');
         _helperStart = null;
       }
-      if (activeSessions() != 0) throw const KdError('busy', 'End active sessions before updating');
-      await _updater!.request(3, activeSessions: activeSessions());
+      final sessions = activeSessions();
+      if (sessions != 0) throw _sessionsBusy;
+      await _updater!.request(operation, activeSessions: sessions);
+      if (update == null) _publishInstallerOffer(null);
       await prepareToExit();
       exit(0);
     } catch (error) {
       if (locked) await _updater!.lockSessions(false);
-      _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
-      if (Platform.isMacOS) {
+      if (update != null) _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
+      if (macUpdate) {
         try {
           await _ensureHelper();
         } catch (_) {
@@ -234,6 +375,9 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
         }
       }
       rethrow;
+    } finally {
+      _installing = false;
+      _runDeferredCheck();
     }
   }
 
@@ -407,15 +551,22 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
 
   Future<void> dispose() async {
     _disposed = true;
+    if (_supportsInstallerOffers) _installerOfferChannel.setMethodCallHandler(null);
     _autoChecks.stop();
     await _helperSetup;
     await _updaterSetup;
+    await _offerOperations;
     // An in-flight request owns the native pointer until it returns.
-    while (_current.busy) {
+    while (_current.busy || _installing) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     await _updater?.dispose();
-    await Future.wait([_updates.close(), _autoCheckChanges.close()]);
+    await Future.wait([
+      _updates.close(),
+      _autoCheckChanges.close(),
+      _installerOfferChanges.close(),
+      _installerOfferFailures.close(),
+    ]);
   }
 }
 

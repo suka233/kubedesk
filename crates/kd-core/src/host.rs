@@ -1005,7 +1005,7 @@ impl Node {
                     registration = Some(connected);
                 }
                 Err(error) if retry_server => {
-                    tracing::info!(%error, "server registration unavailable, serving locally");
+                    tracing::debug!(%error, "server registration unavailable, serving locally");
                     retry = Some((config.id.clone(), error));
                 }
                 Err(error) => return Err(error),
@@ -1886,9 +1886,16 @@ impl HostRegistration {
         fresh_discovery: bool,
     ) -> Result<Self> {
         let (control, invitations, id) = node.register_control(id, fresh_discovery).await?;
-        let policy = policy
-            .apply_server(&control.policy().await?.policy_json)
-            .map_err(|_| kd_rendezvous::Error::Protocol("invalid server host policy"))?;
+        let policy = control
+            .policy()
+            .await
+            .and_then(|update| {
+                policy
+                    .apply_server(&update.policy_json)
+                    .map_err(|_| kd_rendezvous::Error::Protocol("invalid server host policy"))
+            })
+            .inspect_err(|error| node.connection_failures.report("registration", error))?;
+        node.connection_failures.clear();
         Ok(Self {
             id,
             control,
@@ -1939,25 +1946,26 @@ pub(crate) async fn retry_registration<T>(
             Error::Rendezvous(error) => error.registration_retry_reason(),
             _ => None,
         };
-        let retry_at = code.is_none().then(|| {
-            backoff.next_attempt(matches!(
-                error,
-                Error::Rendezvous(ref cause) if cause.wait_for_policy()
-            ))
-        });
+        let waiting_for_policy =
+            matches!(error, Error::Rendezvous(ref cause) if cause.wait_for_policy());
         node.reconnect
-            .wait(retry_at, || {
-                let update = if let Some(code) = code {
-                    tracing::info!(code, %error, "automatic server registration stopped");
-                    HostServerStatus::Error {
-                        code,
-                        message: error.to_string(),
-                    }
-                } else {
-                    HostServerStatus::Connecting { retry_at }
-                };
-                node.publish_registration_status(status, update, reason);
-            })
+            .wait(
+                &mut backoff,
+                code.is_none(),
+                waiting_for_policy,
+                |retry_at| {
+                    let update = if let Some(code) = code {
+                        tracing::info!(code, %error, "automatic server registration stopped");
+                        HostServerStatus::Error {
+                            code,
+                            message: error.to_string(),
+                        }
+                    } else {
+                        HostServerStatus::Connecting { retry_at }
+                    };
+                    node.publish_registration_status(status, update, reason);
+                },
+            )
             .await;
         node.publish_registration_status(
             status,

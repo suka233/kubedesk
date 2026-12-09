@@ -42,6 +42,9 @@ DevicePlatform _platformOf(WidgetTester tester, String entryId) => tester
 Future<List<AddressBookEntry>> _entries(AccountEnv env, String bookId) =>
     env.client.account.entries(bookId);
 
+/// First line of the note the card shows while signed out.
+const _signedOutLead = 'You can connect by ID without signing in.';
+
 void main() {
   group('listing', () {
     testWidgets('shows the first book with alias, ID, tags and note', (tester) async {
@@ -396,7 +399,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Add'));
       await settleCard(tester);
       expect(find.byType(Dialog), findsNothing);
-      expect(find.text('Sign in to use your devices'), findsOneWidget);
+      expect(find.text(_signedOutLead), findsOneWidget);
     });
   });
 

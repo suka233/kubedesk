@@ -44,12 +44,15 @@ Future<void> _settle(WidgetTester tester) async {
 void main() {
   setUp(HomeNavigation.reset);
 
-  testWidgets('signed out: a Sign in button that opens the dialog', (tester) async {
+  testWidgets('signed out: a quiet Sign in text button that opens the dialog', (tester) async {
     await _pump(tester, signedIn: false);
-    expect(find.widgetWithText(OutlinedButton, 'Sign in'), findsOneWidget);
-    expect(tester.getSize(find.widgetWithText(OutlinedButton, 'Sign in')).height, 36);
+    expect(find.widgetWithText(TextButton, 'Sign in'), findsOneWidget);
+    // Signing in is optional, so no frame and no fill.
+    expect(find.byType(OutlinedButton), findsNothing);
+    expect(find.byType(FilledButton), findsNothing);
+    expect(tester.getSize(find.widgetWithText(TextButton, 'Sign in')).height, 36);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Sign in'));
+    await tester.tap(find.widgetWithText(TextButton, 'Sign in'));
     await tester.pumpAndSettle();
     expect(find.byType(SignInDialog), findsOneWidget);
   });
@@ -65,7 +68,7 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('header-restoring')), findsOneWidget);
     expect(find.bySemanticsLabel('Restoring your account…'), findsOneWidget);
-    expect(find.widgetWithText(OutlinedButton, 'Sign in'), findsNothing);
+    expect(find.widgetWithText(TextButton, 'Sign in'), findsNothing);
     expect(find.text('Alex Morgan'), findsNothing);
 
     env.client.signedInAccount = MockAccounts.plain;
@@ -77,7 +80,7 @@ void main() {
 
   testWidgets('signing in turns the button into the user, with a toast', (tester) async {
     await _pump(tester, signedIn: false);
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Sign in'));
+    await tester.tap(find.widgetWithText(TextButton, 'Sign in'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('sign-in-username')), 'alex');
     await tester.enterText(find.byKey(const ValueKey('sign-in-password')), MockAccounts.password);
@@ -86,7 +89,7 @@ void main() {
     await _settle(tester);
 
     expect(find.byType(SignInDialog), findsNothing);
-    expect(find.widgetWithText(OutlinedButton, 'Sign in'), findsNothing);
+    expect(find.widgetWithText(TextButton, 'Sign in'), findsNothing);
     expect(find.text('Alex Morgan'), findsOneWidget);
     expect(find.text('Signed in as Alex Morgan'), findsOneWidget);
   });
@@ -125,7 +128,7 @@ void main() {
     await _settle(tester);
     expect(env.client.account.currentUser, isNull);
     expect(find.text('Signed out'), findsOneWidget);
-    expect(find.widgetWithText(OutlinedButton, 'Sign in'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Sign in'), findsOneWidget);
   });
 
   testWidgets('a failed sign-out in the menu keeps the user and shows a toast', (tester) async {
@@ -160,7 +163,7 @@ void main() {
     KubeDeskClient.instance = _Bare();
     await tester.pumpWidget(harness(_header()));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(OutlinedButton, 'Sign in'), findsNothing);
+    expect(find.widgetWithText(TextButton, 'Sign in'), findsNothing);
     expect(tester.getSize(find.byType(AccountHeaderEntry)), Size.zero);
   });
 
@@ -171,7 +174,7 @@ void main() {
     env.client.signedInAccount = null;
     await tester.pump();
     await tester.pump();
-    expect(find.widgetWithText(OutlinedButton, 'Sign in'), findsNothing);
+    expect(find.widgetWithText(TextButton, 'Sign in'), findsNothing);
     expect(find.byTooltip('Sign in'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -192,7 +195,7 @@ void main() {
       brightness: Brightness.dark,
       locale: const Locale('zh'),
     );
-    expect(find.widgetWithText(OutlinedButton, '登录'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, '登录'), findsOneWidget);
 
     env.client.signedInAccount = MockAccounts.admin;
     await tester.pump();

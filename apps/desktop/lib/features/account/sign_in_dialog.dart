@@ -399,6 +399,29 @@ class _SignInDialogState extends State<SignInDialog> {
           ],
         ],
         _errorBanner(context),
+        if (_hasServer) ...[const SizedBox(height: KdTokens.s16), _noAccountNote(context)],
+      ],
+    );
+  }
+
+  /// Under the form: there is no sign-up here, and signing in is not needed to connect.
+  Widget _noAccountNote(BuildContext context) {
+    final t = context.kd;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Icon(Icons.info_outline_rounded, size: 16, color: t.textTertiary),
+        ),
+        const SizedBox(width: KdTokens.s8),
+        Expanded(
+          child: Text(
+            context.l10n.signInNoAccountNote,
+            key: const ValueKey('sign-in-no-account-note'),
+            style: Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textSecondary),
+          ),
+        ),
       ],
     );
   }
