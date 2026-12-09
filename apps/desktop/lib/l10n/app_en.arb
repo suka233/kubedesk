@@ -1095,6 +1095,39 @@
   "forgetPasswordBody": "Next time you will have to enter the password again or ask the other side to confirm.",
   "forgetPasswordDone": "Password forgotten",
   "forgetPasswordFailed": "Could not forget the password. Try again.",
+  "connectLinuxWaylandSignInTitle": "The sign-in screen can’t be controlled",
+  "@connectLinuxWaylandSignInTitle": {
+    "description": "Connection error title: the Linux computer is at the Wayland sign-in screen, which the service cannot capture unless DRM capture is on."
+  },
+  "connectLinuxWaylandSignInBody": "The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.",
+  "connectLinuxWaylandSignInHint": "Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.",
+  "@connectLinuxWaylandSignInHint": {
+    "description": "Hint for the Wayland sign-in screen error. The quoted name is the title of the DRM switch in the settings of that computer."
+  },
+  "connectLinuxTextConsoleTitle": "The computer is at a text console",
+  "@connectLinuxTextConsoleTitle": {
+    "description": "Connection error title: the Linux computer shows a text console (TTY)."
+  },
+  "connectLinuxTextConsoleBody": "The other computer is on a text console (TTY), not a graphical desktop.",
+  "connectLinuxTextConsoleHint": "Switch it back to the graphical desktop, then try again.",
+  "connectLinuxNoGraphicalSessionTitle": "There is no desktop to control",
+  "@connectLinuxNoGraphicalSessionTitle": {
+    "description": "Connection error title: the Linux computer has no graphical session."
+  },
+  "connectLinuxNoGraphicalSessionBody": "The other computer has no graphical desktop available.",
+  "connectLinuxNoGraphicalSessionHint": "Sign in to a desktop on that computer, then try again.",
+  "connectLinuxDesktopHelperPendingTitle": "The desktop is getting ready",
+  "@connectLinuxDesktopHelperPendingTitle": {
+    "description": "Connection error title: the Linux service is still starting the desktop helper."
+  },
+  "connectLinuxDesktopHelperPendingBody": "The desktop of the other computer is still getting ready and can’t be controlled yet.",
+  "connectLinuxDesktopHelperPendingHint": "Wait a moment, then try again.",
+  "connectLinuxConfirmationUnavailableTitle": "No one can confirm this connection",
+  "@connectLinuxConfirmationUnavailableTitle": {
+    "description": "Connection error title: the Linux computer is locked or at the sign-in screen, so a connection that needs local approval cannot be confirmed."
+  },
+  "connectLinuxConfirmationUnavailableBody": "The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.",
+  "connectLinuxConfirmationUnavailableHint": "Connect with its fixed password instead, or ask them to unlock the computer, then try again.",
   "connectBoxListLabel": "Matching devices",
   "connectBoxSourceId": "ID",
   "connectBoxSourceAlias": "Alias",
@@ -3940,9 +3973,9 @@
   "@settingsUnattendedBackgroundStoppedLinux": {
     "description": "Setup guide, Linux: why the background item is not met. The command and the unit name stay as they are."
   },
-  "settingsUnattendedSleepBodyLinux": "In your system settings, turn automatic sleep off or set it much longer.",
+  "settingsUnattendedSleepBodyLinux": "While someone is connected, KubeDesk keeps this computer from going to sleep, and lets it sleep again once everyone has disconnected. With nobody connected, a sleeping computer can’t be reached, so in your system settings turn automatic sleep off or set it much longer.",
   "@settingsUnattendedSleepBodyLinux": {
-    "description": "Setup guide, Linux: the reminder about sleep. There is no switch to keep the computer awake there."
+    "description": "Setup guide, Linux: the reminder about sleep. The service blocks sleep while a connection is open and releases it after the last one ends; with no connection a sleeping computer is unreachable. There is no switch for this on Linux."
   },
   "settingsUnattendedFixedAdminOnly": "Not set yet. Only an administrator of this computer can set it.",
   "@settingsUnattendedFixedAdminOnly": {
@@ -3963,6 +3996,14 @@
   "homeAdminOnly": "Only an administrator can change this.",
   "@homeAdminOnly": {
     "description": "Short line on the home card, after the state of a setting, where the background service of a Linux desktop lets only administrators change it and this sign-in is not one."
+  },
+  "settingsDrmTitle": "Screen capture at sign-in and lock screens (DRM)",
+  "@settingsDrmTitle": {
+    "description": "Title of the switch in the security settings of a Linux desktop with the background service. DRM is the Linux graphics interface the service reads the screen from."
+  },
+  "settingsDrmHint": "When on, the service reads the screen straight from the graphics card on the Wayland sign-in screen, on the lock screen, and whenever the desktop portal has not given permission, and it types with a virtual keyboard and mouse. This lets you sign in and unlock this computer remotely.",
+  "@settingsDrmHint": {
+    "description": "Hint under the DRM capture switch. Says what the switch changes."
   },
   "settingsProxyTitle": "Network proxy",
   "settingsProxyHint": "Reach the network through a SOCKS5 or HTTP proxy.",

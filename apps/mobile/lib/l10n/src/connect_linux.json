@@ -1,0 +1,68 @@
+{
+  "connectLinuxWaylandSignInTitle": {
+    "en": "The sign-in screen can’t be controlled",
+    "zh": "无法远控对方的登录界面",
+    "desc": "Connection error title: the Linux computer is at the Wayland sign-in screen, which the service cannot capture unless DRM capture is on."
+  },
+  "connectLinuxWaylandSignInBody": {
+    "en": "The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.",
+    "zh": "对方停在 Wayland 登录界面，现在无法远控。"
+  },
+  "connectLinuxWaylandSignInHint": {
+    "en": "Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.",
+    "zh": "请在对方电脑上登录后重试；或请对方管理员在 KubeDesk 设置里开启「登录界面和锁屏的屏幕采集」。",
+    "desc": "Hint for the Wayland sign-in screen error. The quoted name is the title of the DRM switch in the settings of that computer."
+  },
+  "connectLinuxTextConsoleTitle": {
+    "en": "The computer is at a text console",
+    "zh": "对方停在文本控制台",
+    "desc": "Connection error title: the Linux computer shows a text console (TTY)."
+  },
+  "connectLinuxTextConsoleBody": {
+    "en": "The other computer is on a text console (TTY), not a graphical desktop.",
+    "zh": "对方电脑处于文本控制台（TTY），不是图形桌面。"
+  },
+  "connectLinuxTextConsoleHint": {
+    "en": "Switch it back to the graphical desktop, then try again.",
+    "zh": "请切换回图形桌面后重试。"
+  },
+  "connectLinuxNoGraphicalSessionTitle": {
+    "en": "There is no desktop to control",
+    "zh": "对方没有可用的桌面",
+    "desc": "Connection error title: the Linux computer has no graphical session."
+  },
+  "connectLinuxNoGraphicalSessionBody": {
+    "en": "The other computer has no graphical desktop available.",
+    "zh": "对方电脑没有可用的图形桌面。"
+  },
+  "connectLinuxNoGraphicalSessionHint": {
+    "en": "Sign in to a desktop on that computer, then try again.",
+    "zh": "请在对方电脑上登录桌面后重试。"
+  },
+  "connectLinuxDesktopHelperPendingTitle": {
+    "en": "The desktop is getting ready",
+    "zh": "对方桌面正在准备",
+    "desc": "Connection error title: the Linux service is still starting the desktop helper."
+  },
+  "connectLinuxDesktopHelperPendingBody": {
+    "en": "The desktop of the other computer is still getting ready and can’t be controlled yet.",
+    "zh": "对方桌面正在准备，暂时还不能远控。"
+  },
+  "connectLinuxDesktopHelperPendingHint": {
+    "en": "Wait a moment, then try again.",
+    "zh": "请稍等片刻后重试。"
+  },
+  "connectLinuxConfirmationUnavailableTitle": {
+    "en": "No one can confirm this connection",
+    "zh": "没有人能确认这次连接",
+    "desc": "Connection error title: the Linux computer is locked or at the sign-in screen, so a connection that needs local approval cannot be confirmed."
+  },
+  "connectLinuxConfirmationUnavailableBody": {
+    "en": "The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.",
+    "zh": "对方电脑锁屏或停在登录界面，没有人能确认这次连接。"
+  },
+  "connectLinuxConfirmationUnavailableHint": {
+    "en": "Connect with its fixed password instead, or ask them to unlock the computer, then try again.",
+    "zh": "请用固定密码连接，或请对方解锁后重试。"
+  }
+}

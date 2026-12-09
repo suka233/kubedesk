@@ -27,6 +27,10 @@ const _runningHint =
 const _stoppedHint =
     'The background service is installed but not running. Start it with systemd. '
     'To remove it, use your package manager.';
+const _sleepBody =
+    'While someone is connected, KubeDesk keeps this computer from going to sleep, and lets it '
+    'sleep again once everyone has disconnected. With nobody connected, a sleeping computer '
+    'can’t be reached, so in your system settings turn automatic sleep off or set it much longer.';
 const _readOnlyNote =
     'You’re not an administrator of this computer, so you can only view these settings. '
     'A member of the sudo, admin or wheel group can change them.';
@@ -131,16 +135,42 @@ void main() {
       expect(_action('background'), findsNothing);
     });
 
-    testWidgets('the sleep reminder has no switch to keep the computer awake', (tester) async {
+    testWidgets('the sleep reminder says what is done while connected and what is not', (
+      tester,
+    ) async {
       await _linux(tester, service: _service());
       await _openWizard(tester);
 
       expect(find.byKey(const ValueKey('wizard-sleep-reminder')), findsOneWidget);
+      expect(find.text('A sleeping computer can’t be reached'), findsOneWidget);
+      // With someone connected the computer is kept awake by itself; with nobody connected it is not.
+      expect(find.text(_sleepBody), findsOneWidget);
+      // There is nothing to switch.
+      expect(find.byKey(const ValueKey('wizard-keep-awake')), findsNothing);
       expect(
-        find.text('In your system settings, turn automatic sleep off or set it much longer.'),
+        find.descendant(
+          of: find.byKey(const ValueKey('wizard-sleep-reminder')),
+          matching: find.byType(Switch),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets('the sleep reminder reads in Chinese, dark and narrow', (tester) async {
+      await _linux(
+        tester,
+        service: _service(),
+        brightness: Brightness.dark,
+        locale: const Locale('zh'),
+        size: const Size(440, 9000),
+      );
+      await _openWizard(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('电脑睡眠后无法连接'), findsOneWidget);
+      expect(
+        find.text('有人连接期间，KubeDesk 会自动阻止电脑休眠，连接全部断开后恢复。没有人连接时，电脑一旦睡着就连不上，请在系统设置里把自动睡眠调长或关闭。'),
         findsOneWidget,
       );
-      expect(find.byKey(const ValueKey('wizard-keep-awake')), findsNothing);
     });
 
     testWidgets('works the same under Wayland', (tester) async {

@@ -1651,6 +1651,51 @@ class AppLocalizationsZh extends AppLocalizations {
   String get forgetPasswordFailed => '没能忘记密码，请重试';
 
   @override
+  String get connectLinuxWaylandSignInTitle => '无法远控对方的登录界面';
+
+  @override
+  String get connectLinuxWaylandSignInBody => '对方停在 Wayland 登录界面，现在无法远控。';
+
+  @override
+  String get connectLinuxWaylandSignInHint => '请在对方电脑上登录后重试；或请对方管理员在 KubeDesk 设置里开启「登录界面和锁屏的屏幕采集」。';
+
+  @override
+  String get connectLinuxTextConsoleTitle => '对方停在文本控制台';
+
+  @override
+  String get connectLinuxTextConsoleBody => '对方电脑处于文本控制台（TTY），不是图形桌面。';
+
+  @override
+  String get connectLinuxTextConsoleHint => '请切换回图形桌面后重试。';
+
+  @override
+  String get connectLinuxNoGraphicalSessionTitle => '对方没有可用的桌面';
+
+  @override
+  String get connectLinuxNoGraphicalSessionBody => '对方电脑没有可用的图形桌面。';
+
+  @override
+  String get connectLinuxNoGraphicalSessionHint => '请在对方电脑上登录桌面后重试。';
+
+  @override
+  String get connectLinuxDesktopHelperPendingTitle => '对方桌面正在准备';
+
+  @override
+  String get connectLinuxDesktopHelperPendingBody => '对方桌面正在准备，暂时还不能远控。';
+
+  @override
+  String get connectLinuxDesktopHelperPendingHint => '请稍等片刻后重试。';
+
+  @override
+  String get connectLinuxConfirmationUnavailableTitle => '没有人能确认这次连接';
+
+  @override
+  String get connectLinuxConfirmationUnavailableBody => '对方电脑锁屏或停在登录界面，没有人能确认这次连接。';
+
+  @override
+  String get connectLinuxConfirmationUnavailableHint => '请用固定密码连接，或请对方解锁后重试。';
+
+  @override
   String get connectBoxListLabel => '匹配的设备';
 
   @override
@@ -5605,7 +5650,8 @@ class AppLocalizationsZh extends AppLocalizations {
       '服务已安装，但没有运行。请用 systemd 启动：sudo systemctl start kubedesk-agent。';
 
   @override
-  String get settingsUnattendedSleepBodyLinux => '请在系统设置里把自动睡眠调长或关闭。';
+  String get settingsUnattendedSleepBodyLinux =>
+      '有人连接期间，KubeDesk 会自动阻止电脑休眠，连接全部断开后恢复。没有人连接时，电脑一旦睡着就连不上，请在系统设置里把自动睡眠调长或关闭。';
 
   @override
   String get settingsUnattendedFixedAdminOnly => '还没有设置。只有这台电脑的管理员可以设置。';
@@ -5621,6 +5667,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get homeAdminOnly => '只有管理员可以修改。';
+
+  @override
+  String get settingsDrmTitle => '登录界面和锁屏的屏幕采集（DRM）';
+
+  @override
+  String get settingsDrmHint =>
+      '开启后，Wayland 的登录界面、锁屏，以及没有桌面门户授权时，服务会直接从显卡读取画面，并用虚拟键盘鼠标输入，这样就能远程登录和解锁。';
 
   @override
   String get settingsProxyTitle => '网络代理';
