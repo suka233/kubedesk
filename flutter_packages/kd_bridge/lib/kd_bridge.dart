@@ -19,6 +19,7 @@ export 'src/api/errors.dart';
 export 'src/api/files.dart';
 export 'src/api/group_chat.dart';
 export 'src/api/host_security.dart';
+export 'src/api/installer_offers.dart';
 export 'src/api/maintenance.dart';
 export 'src/api/models.dart';
 export 'src/api/proxy.dart' show proxyUrl;
