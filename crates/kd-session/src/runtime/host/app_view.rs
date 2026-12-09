@@ -296,7 +296,7 @@ pub(super) struct AppViewStream {
 }
 
 impl AppViewStream {
-    fn stop(&self) {
+    pub(super) fn stop(&self) {
         if let Some(mut capturer) = self.capturer.take() {
             if let Err(error) = kd_capture::with_platform_context(|| capturer.stop()) {
                 tracing::warn!(%error, "could not stop app view capture");
@@ -506,6 +506,8 @@ impl HostSession {
             available.status
         } else if self.collaboration().peer().shared_action().is_err() {
             Status::ControlRequired
+        } else if self.macos_locked() && action != Action::End {
+            Status::CaptureFailed
         } else if action == Action::Window {
             return self
                 .request_window_operation(id, request.window_operation)

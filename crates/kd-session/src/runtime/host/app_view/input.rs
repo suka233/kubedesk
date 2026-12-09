@@ -267,6 +267,8 @@ impl HostSession {
             && grants.contains(&Permission::Input)
             && self.collaboration().peer().can_inject()
             && self.windows_ready()
+            && !self.macos_locked()
+            && self.read_macos_screen_lock() != Some(true)
             && !self.elevation_preparing()
             && !self
                 .features

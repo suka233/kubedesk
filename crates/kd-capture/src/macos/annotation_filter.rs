@@ -8,9 +8,22 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
 });
 
 pub(super) struct Registry {
-    windows: BTreeMap<u32, Option<Shared<SCWindow>>>,
+    windows: BTreeMap<u32, ExcludedWindow>,
     streams: BTreeMap<u64, (Shared<SCDisplay>, Shared<SCStream>)>,
     next_stream: u64,
+}
+
+struct ExcludedWindow {
+    display: Option<u32>,
+    window: Option<Shared<SCWindow>>,
+}
+
+impl ExcludedWindow {
+    fn applies_to(&self, display: &SCDisplay) -> bool {
+        // SAFETY: The display is retained capture metadata.
+        self.display
+            .is_none_or(|id| id == unsafe { display.displayID() })
+    }
 }
 
 // SAFETY: SCWindow and SCDisplay are immutable capture metadata. SCStream's
@@ -25,7 +38,7 @@ unsafe impl Send for Shared<SCStream> {}
 pub(super) fn registry() -> std::sync::MutexGuard<'static, Registry> {
     REGISTRY
         .lock()
-        .expect("annotation capture registry poisoned")
+        .expect("capture exclusion registry poisoned")
 }
 
 pub(super) fn is_excluded(id: u64) -> bool {
@@ -34,7 +47,7 @@ pub(super) fn is_excluded(id: u64) -> bool {
 
 impl Registry {
     pub fn filter(&self, display: &SCDisplay) -> Retained<SCContentFilter> {
-        display_filter(display, self.exclusions())
+        display_filter(display, self.exclusions(display))
     }
 
     pub(super) fn application_filter(
@@ -49,7 +62,9 @@ impl Registry {
             let exceptions = windows
                 .iter()
                 .filter(|window| {
-                    self.windows.contains_key(&window.windowID())
+                    self.windows
+                        .get(&window.windowID())
+                        .is_some_and(|window| window.applies_to(display))
                         && is_application_exception(
                             pid,
                             window.owningApplication().as_deref().map(application_pid),
@@ -69,10 +84,14 @@ impl Registry {
         }
     }
 
-    pub(super) fn exclusions(&self) -> impl Iterator<Item = &Retained<SCWindow>> {
+    pub(super) fn exclusions<'a>(
+        &'a self,
+        display: &'a SCDisplay,
+    ) -> impl Iterator<Item = &'a Retained<SCWindow>> {
         self.windows
             .values()
-            .filter_map(|window| window.as_ref().map(|window| &window.0))
+            .filter(|window| window.applies_to(display))
+            .filter_map(|window| window.window.as_ref().map(|window| &window.0))
     }
 
     pub fn add(
@@ -127,7 +146,22 @@ impl Drop for AnnotationWindow {
 
 /// Registers an AppKit window before ordering it on screen.
 pub fn reserve_annotation_window(id: u32) -> AnnotationWindow {
-    registry().windows.insert(id, None);
+    reserve_window(id, None)
+}
+
+/// Registers an AppKit overlay contained within one Quartz display before ordering it on screen.
+pub fn reserve_display_overlay(id: u32, display: u32) -> AnnotationWindow {
+    reserve_window(id, Some(display))
+}
+
+fn reserve_window(id: u32, display: Option<u32>) -> AnnotationWindow {
+    registry().windows.insert(
+        id,
+        ExcludedWindow {
+            display,
+            window: None,
+        },
+    );
     AnnotationWindow(id)
 }
 
@@ -150,14 +184,24 @@ impl AnnotationWindow {
             }
         }
         let window = window.ok_or_else(|| {
-            CaptureError::Platform("annotation window absent from capture inventory".into())
+            CaptureError::Platform("overlay window absent from capture inventory".into())
         })?;
         let mut registry = registry();
+        let reserved = &registry.windows[&self.0];
         for (display, stream) in registry.streams.values() {
-            let filter = display_filter(&display.0, registry.exclusions().chain(Some(&window)));
-            update_filter(&stream.0, &filter)?;
+            if reserved.applies_to(&display.0) {
+                let filter = display_filter(
+                    &display.0,
+                    registry.exclusions(&display.0).chain(Some(&window)),
+                );
+                update_filter(&stream.0, &filter)?;
+            }
         }
-        registry.windows.insert(self.0, Some(Shared(window)));
+        registry
+            .windows
+            .get_mut(&self.0)
+            .expect("reserved window")
+            .window = Some(Shared(window));
         Ok(())
     }
 }
@@ -176,7 +220,7 @@ fn update_filter(stream: &SCStream, filter: &SCContentFilter) -> Result<()> {
     }
     receiver
         .recv_timeout(CALLBACK_TIMEOUT)
-        .map_err(|_| CaptureError::Timeout("excluding annotation from capture"))?
+        .map_err(|_| CaptureError::Timeout("excluding overlay from capture"))?
 }
 
 #[cfg(test)]
@@ -189,7 +233,7 @@ mod tests {
         assert!(!is_excluded(u64::from(id)));
         let reservation = reserve_annotation_window(id);
         assert!(is_excluded(u64::from(id)));
-        assert_eq!(registry().exclusions().count(), 0);
+        assert!(registry().windows[&id].window.is_none());
         drop(reservation);
         assert!(!is_excluded(u64::from(id)));
     }

@@ -9,12 +9,24 @@ publish.workspace = true
 [features]
 default = ["audio", "assist"]
 audio = ["dep:opus", "dep:cpal", "dep:pkg-config", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-media", "dep:objc2-core-audio-types", "dep:objc2-screen-capture-kit", "dep:block2", "dep:dispatch2", "dep:async-trait", "dep:cc", "dep:windows"]
-assist = ["dep:mdns-sd", "dep:mac_address", "dep:kd-input", "dep:windows-sys"]
+assist = [
+    "dep:mdns-sd", "dep:mac_address", "dep:kd-input", "dep:windows-sys",
+    "dep:kd-capture", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics",
+    "dep:objc2-foundation", "dep:dispatch2",
+    "objc2-app-kit/NSFont", "objc2-app-kit/NSTextField", "objc2-app-kit/NSText",
+    "objc2-app-kit/objc2-core-foundation",
+    "objc2-foundation/NSDistributedNotificationCenter",
+    "objc2-core-graphics/CGWindowLevel",
+]
 annotation = ["dep:tiny-skia", "dep:windows-sys", "dep:kd-capture", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics", "dep:objc2-core-foundation", "dep:dispatch2"]
 
 [[example]]
 name = "native_audio"
 required-features = ["audio"]
+
+[[example]]
+name = "macos_screen_probe"
+required-features = ["assist"]
 
 [dependencies]
 thiserror.workspace = true

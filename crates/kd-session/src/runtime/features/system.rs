@@ -162,8 +162,11 @@ pub(super) async fn serve(
                         .await
                         .map_err(|_| Error::Closed)??;
                 // A revocation while native setup was running must not install the overlay.
-                ctx.require(Permission::Privacy)?;
                 let mut privacy = ctx.privacy.lock().expect("privacy poisoned");
+                ctx.require(Permission::Privacy)?;
+                if ctx.tasks.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(Error::Closed);
+                }
                 if desktop
                     .as_ref()
                     .is_some_and(|desktop| !*desktop.available.borrow())

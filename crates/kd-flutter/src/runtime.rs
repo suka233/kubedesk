@@ -4324,6 +4324,9 @@ async fn session_loop(
                     Ok(SessionEvent::DisplayStreamRecovered { display_id }) => {
                         display_controls::emit_recovery(&id, display_id);
                     }
+                    Ok(SessionEvent::MacosScreenLocked(_)) => {
+                        emit_health(&id, session.link_status(), session.host_input_status(), session.macos_screen_locked());
+                    }
                     Ok(SessionEvent::Displays(list)) => {
                         let present = |id| list.displays.iter().any(|display| display.id == id);
                         if !present(active_display) {
@@ -4455,7 +4458,7 @@ async fn session_loop(
                 }
             }
             _ = tick.tick() => {
-                emit_health(&id, session.link_status(), session.host_input_status());
+                emit_health(&id, session.link_status(), session.host_input_status(), session.macos_screen_locked());
                 let inventory = session.displays().now_or_never().and_then(Result::ok).map(displays);
                 let stats = session.statistics();
                 let metrics = output.presentation();
@@ -4810,8 +4813,34 @@ fn emit_input_source(id: &str, source: Option<&kd_sdk::InputSource>) {
     });
 }
 
-fn emit_health(id: &str, link: kd_sdk::LinkStatus, input: kd_sdk::HostInputIssue) {
-    emit(NativeEvent { kind: "health".into(), session_id: id.into(), text: serde_json::json!({"link":match link.health { kd_sdk::LinkHealth::Good => "good", kd_sdk::LinkHealth::Stalled => "stalled", kd_sdk::LinkHealth::Reconnecting => "reconnecting" },"attempt":link.attempt,"input":match input { kd_sdk::HostInputIssue::Ok => "ok", kd_sdk::HostInputIssue::AccessibilityMissing => "accessibilityMissing", kd_sdk::HostInputIssue::SecureDesktop => "secureDesktop", kd_sdk::HostInputIssue::ElevatedWindow => "elevatedWindow", kd_sdk::HostInputIssue::InjectionFailed => "injectionFailed" }}).to_string(), ..Default::default() });
+fn emit_health(
+    id: &str,
+    link: kd_sdk::LinkStatus,
+    input: kd_sdk::HostInputIssue,
+    macos_screen_locked: Option<bool>,
+) {
+    emit(NativeEvent {
+        kind: "health".into(),
+        session_id: id.into(),
+        text: serde_json::json!({
+            "link": match link.health {
+                kd_sdk::LinkHealth::Good => "good",
+                kd_sdk::LinkHealth::Stalled => "stalled",
+                kd_sdk::LinkHealth::Reconnecting => "reconnecting",
+            },
+            "attempt": link.attempt,
+            "input": match input {
+                kd_sdk::HostInputIssue::Ok => "ok",
+                kd_sdk::HostInputIssue::AccessibilityMissing => "accessibilityMissing",
+                kd_sdk::HostInputIssue::SecureDesktop => "secureDesktop",
+                kd_sdk::HostInputIssue::ElevatedWindow => "elevatedWindow",
+                kd_sdk::HostInputIssue::InjectionFailed => "injectionFailed",
+            },
+            "macosScreenLocked": macos_screen_locked,
+        })
+        .to_string(),
+        ..Default::default()
+    });
 }
 
 #[cfg(test)]

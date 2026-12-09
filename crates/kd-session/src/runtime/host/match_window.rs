@@ -302,6 +302,7 @@ impl HostSession {
                     Status::NotFound
                 }
             }
+            _ if self.macos_locked() => Status::CreationFailed,
             action => {
                 let available = self.match_window_availability(grants);
                 let can_replace = takeover && available.occupant.is_some();

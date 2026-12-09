@@ -1,4 +1,4 @@
-use super::{annotation_filter, screen_number};
+use super::{annotation_filter, screen_lock::macos_screen_locked, screen_number};
 use crate::{CaptureError, Result};
 use dispatch2::DispatchQueue;
 use objc2::{
@@ -194,14 +194,18 @@ fn refresh() {
                 Some(NSApplicationDidChangeScreenParametersNotification),
                 None,
             );
-            NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                observer.as_ref(),
-                sel!(panelEnvironmentChanged:),
-                Some(&NSString::from_str(
-                    "AppleInterfaceThemeChangedNotification",
-                )),
-                None,
-            );
+            let distributed = NSDistributedNotificationCenter::defaultCenter();
+            for name in [
+                "AppleInterfaceThemeChangedNotification",
+                "com.apple.screenIsUnlocked",
+            ] {
+                distributed.addObserver_selector_name_object(
+                    observer.as_ref(),
+                    sel!(panelEnvironmentChanged:),
+                    Some(&NSString::from_str(name)),
+                    None,
+                );
+            }
         }
         *controls = Some(Controls {
             id,
@@ -259,6 +263,9 @@ fn recovery_actions(entries: &[Registration]) -> Vec<Action> {
 }
 
 fn reposition(id: u32) {
+    if macos_screen_locked() == Some(true) {
+        return;
+    }
     let main = MainThreadMarker::new().expect("AppKit queue");
     let recover = CONTROLS.with_borrow_mut(|controls| {
         let Some(state) = controls
@@ -293,7 +300,7 @@ fn reposition(id: u32) {
         }
         state.hot_key.is_none() && state.panel.is_none()
     });
-    if recover {
+    if recover && macos_screen_locked() != Some(true) {
         invoke(id);
     }
 }
@@ -458,7 +465,7 @@ fn finish_exclusion(id: u32, result: Result<()>) {
         }
         false
     });
-    if recover {
+    if recover && macos_screen_locked() != Some(true) {
         invoke(id);
     }
 }

@@ -129,6 +129,10 @@ abstract interface class SessionHealth {
   Stream<LinkStatus> get linkStatusChanges;
   HostInputStatus get hostInputStatus;
   Stream<HostInputStatus> get hostInputStatusChanges;
+
+  /// Whether the host's macOS login is locked. Null when the host has no report.
+  bool? get macosScreenLocked;
+  Stream<bool?> get macosScreenLockedChanges;
 }
 
 /// Optional capability of a desktop [KubeDeskClient]: the host-side panel.

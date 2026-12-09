@@ -1625,6 +1625,10 @@ class MockRemoteSession
   HostInputStatus get hostInputStatus => _hostInput;
   @override
   Stream<HostInputStatus> get hostInputStatusChanges => _hostInputController.stream;
+  @override
+  bool? get macosScreenLocked => null;
+  @override
+  Stream<bool?> get macosScreenLockedChanges => const Stream.empty();
 
   /// Sets the link health the interface sees.
   void simulateLinkStatus(LinkStatus status) {

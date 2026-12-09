@@ -1041,6 +1041,8 @@ enum HostInputIssue {
 }
 message HostInputStatus {
   HostInputIssue issue = 1;
+  // Absent when the interactive macOS screen lock state is unknown.
+  optional bool macos_screen_locked = 2;
 }
 
 // Terminates the session and its feature streams.

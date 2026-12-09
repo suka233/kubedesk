@@ -359,6 +359,11 @@ impl RemoteSession {
     pub fn host_input_status(&self) -> crate::HostInputIssue {
         self.inner.host_input_status()
     }
+
+    /// Whether the host's macOS login is locked, if reported.
+    pub fn macos_screen_locked(&self) -> Option<bool> {
+        self.inner.macos_screen_locked()
+    }
     /// Stable reason after the remote host or transport ends a session.
     pub fn close_reason(&self) -> Option<&'static str> {
         self.inner.close_reason()
