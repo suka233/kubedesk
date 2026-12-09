@@ -293,6 +293,8 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | MatchWindowResult(_)
             | AppViewRequest(_)
             | AppViewResult(_)
+            | AppViewMultiRequest(_)
+            | AppViewMultiResult(_)
             | AppViewWindows(_)
             | AppViewWindowVisibility(_)
             | AppViewDrag(_)

@@ -49,8 +49,8 @@ impl Kind {
             Self::Workspace => (&WORKSPACE_DISPLAYS, 1),
             Self::Remote => (&REMOTE_DISPLAYS, 2),
             Self::Matched => (&MATCHED_DISPLAYS, 2),
-            // A replacement may coexist with the current application display during a resize.
-            Self::AppView => (&APP_VIEW_DISPLAYS, 2),
+            // Four applications and one temporary replacement during a resize.
+            Self::AppView => (&APP_VIEW_DISPLAYS, 5),
         };
         slots
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
@@ -1571,8 +1571,7 @@ mod tests {
         let second = Kind::Remote.reserve().unwrap();
         let matched = Kind::Matched.reserve().unwrap();
         let replacement = Kind::Matched.reserve().unwrap();
-        let app_view = Kind::AppView.reserve().unwrap();
-        let app_replacement = Kind::AppView.reserve().unwrap();
+        let mut app_views: Vec<_> = (0..5).map(|_| Kind::AppView.reserve().unwrap()).collect();
         assert!(matches!(
             Kind::Workspace.reserve(),
             Err(CaptureError::VirtualDisplayLimit)
@@ -1589,9 +1588,9 @@ mod tests {
             Kind::AppView.reserve(),
             Err(CaptureError::VirtualDisplayLimit)
         ));
-        drop(app_view);
+        drop(app_views.pop());
         assert!(Kind::AppView.reserve().is_ok());
-        drop(app_replacement);
+        drop(app_views);
         drop(replacement);
         assert!(Kind::Matched.reserve().is_ok());
         drop(second);

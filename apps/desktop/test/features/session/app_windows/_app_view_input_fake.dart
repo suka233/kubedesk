@@ -7,6 +7,8 @@ class FakeAppViewInput implements AppViewInputDetails {
   @override
   final ValueNotifier<AppViewCaret?> caret = ValueNotifier(null);
   @override
+  final ValueNotifier<Map<int, AppViewCaret>> carets = ValueNotifier(const {});
+  @override
   final ValueNotifier<AppViewFileOffer?> files = ValueNotifier(null);
 
   var permissions = (upload: true, download: true);
@@ -42,6 +44,7 @@ class FakeAppViewInput implements AppViewInputDetails {
 
   void dispose() {
     caret.dispose();
+    carets.dispose();
     files.dispose();
   }
 }

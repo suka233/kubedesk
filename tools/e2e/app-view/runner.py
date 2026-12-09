@@ -4,6 +4,7 @@
 import argparse
 import calendar
 import collections
+from contextlib import ExitStack
 import fcntl
 import ipaddress
 import json
@@ -21,6 +22,8 @@ from pixels import check_frame, latency_quality
 
 ENGLISH = "Hello "
 CHINESE = "中文"
+FIRST_APP_TEXT = "First app 中文"
+SECOND_APP_TEXT = "Second app 中文 after close"
 LOOPBACK = "127.0.0.1:0"
 APP_MODE = "800x600/800x600"
 SEAMLESS_MODE = "1280x800/1280x800"
@@ -154,7 +157,7 @@ def application_details(app, name):
     if name == "kubedesk" and (info.get("LSUIElement") is not True or "CFBundleURLTypes" in info):
         raise RuntimeError("Use the background bundle created by make-host.sh.")
     identifier = info["CFBundleIdentifier"]
-    if name == "TestWindows" and not identifier.endswith(".e2e.testwindows"):
+    if name == "TestWindows" and not identifier.endswith((".e2e.testwindows", ".e2e.testwindows.second")):
         raise RuntimeError("Use the fixture bundle created by make-test-windows.sh.")
     return path.resolve(), identifier
 
@@ -349,7 +352,7 @@ def seamless_steps():
     ]
 
 
-def controller_command(host, status, fixture, output, scenario, events):
+def controller_command(host, status, fixture, output, scenario, events, second=None):
     address = status["listen"]
     if not address.startswith("127.0.0.1:"):
         raise RuntimeError("The test host is not listening on loopback.")
@@ -363,6 +366,16 @@ def controller_command(host, status, fixture, output, scenario, events):
         command += [
             "--app-view-size", LATENCY_SIZE, "--app-view-seamless",
             "--app-view-latency", output, "--duration", "30",
+        ]
+        limit = 120
+    elif scenario == "multi-app":
+        if second is None:
+            raise ValueError("The multi-app scenario needs a second fixture.")
+        command += [
+            "--app-view-size", SEAMLESS_MODE, "--app-view-seamless",
+            "--app-view-second", f"bundle:{second.identifier}",
+            "--app-view-second-layout-events", output / "events-second.jsonl",
+            "--duration", "30",
         ]
         limit = 120
     elif scenario == "seamless":
@@ -384,8 +397,9 @@ def controller_command(host, status, fixture, output, scenario, events):
     return command, limit
 
 
-def run_controller(host, status, fixture, output, guard, scenario, events):
-    command, limit = controller_command(host, status, fixture, output, scenario, events)
+def run_controller(host, status, fixture, output, guard, scenario, events, second=None):
+    command, limit = controller_command(host, status, fixture, output, scenario, events, second)
+    fixtures = [fixture, second] if second else [fixture]
     guard.check()
     environment = dict(process_environment(), KD_DATA_DIR=str(output / "controller-data"))
     with (output / "controller.log").open("xb") as log, subprocess.Popen(
@@ -395,8 +409,8 @@ def run_controller(host, status, fixture, output, guard, scenario, events):
             deadline = time.monotonic() + limit
             while controller.poll() is None:
                 guard.check()
-                if not fixture.running_pid():
-                    raise RuntimeError("TestWindows exited before the controller finished.")
+                if not all(app.running_pid() for app in fixtures):
+                    raise RuntimeError("A test application exited before the controller finished.")
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f"Controller did not finish within {limit} seconds.")
                 time.sleep(0.25)
@@ -576,6 +590,34 @@ def clean_up(actions, errors):
             signal.signal(sig, previous)
 
 
+def check_multi_app(output, events, checks, errors):
+    log = (output / "controller.log").read_text()
+    pairs = list(controller_records(log, "App view pair opened "))
+    closed = list(controller_records(log, "App view pair closed "))
+    # Count the open trace separately from the close trace.
+    paired = pairs[0] if len(pairs) == 1 else {}
+    views = paired.get("views", [])
+    streams = paired.get("streams", [])
+    checks["multi_app"] = {
+        "two_views": len(views) == 2 and all(views) and len(set(views)) == 2,
+        "two_window_streams": len(streams) == 2 and all(streams) and len(set(streams)) == 2,
+        "first_closed_with_second_active": len(views) == 2
+        and closed == [{"closed": views[0], "remaining": views[1]}],
+    }
+    for name, path, expected in [
+        ("first", events, FIRST_APP_TEXT),
+        ("second", output / "events-second.jsonl", SECOND_APP_TEXT),
+    ]:
+        records = list(event_records(path))
+        commits = [record for record in records if record["event"] == "committed_text"]
+        checks["multi_app"][f"{name}_received_only_its_text"] = (
+            any(record["event"] == "editor_click" for record in records)
+            and "".join(record["text"] for record in commits) == expected
+            and commits[-1]["value"] == expected
+        )
+    errors.extend(f"Multi-app check failed: {name}." for name, passed in checks["multi_app"].items() if not passed)
+
+
 def scenario(args, latency_mode=None):
     output = args.output.resolve()
     if latency_mode:
@@ -592,9 +634,22 @@ def scenario(args, latency_mode=None):
         fixture_output = output / "test-windows"
         fixture_output.mkdir()
         fixture = AppProcess(args.test_app.resolve(), "TestWindows", fixture_output)
-        # Local runners using the same fixture bundle must take turns.
-        with fixture.executable.open("rb") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fixtures = [(fixture, events)]
+        second = None
+        if args.scenario == "multi-app":
+            if args.second_test_app is None:
+                raise ValueError("Pass --second-test-app for the multi-app scenario.")
+            second_output = output / "test-windows-second"
+            second_output.mkdir()
+            second = AppProcess(args.second_test_app.resolve(), "TestWindows", second_output)
+            if fixture.identifier == second.identifier:
+                raise ValueError("Use two fixture bundles with distinct bundle identifiers.")
+            fixtures.append((second, output / "events-second.jsonl"))
+        # Local runners using a fixture bundle must take turns.
+        with ExitStack() as locks:
+            for app, _ in fixtures:
+                lock = locks.enter_context(app.executable.open("rb"))
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 cleanup.append(host.stop)
                 environment = None
@@ -610,19 +665,20 @@ def scenario(args, latency_mode=None):
                 status = host.start(LOOPBACK, guard, environment=environment)
                 if not (status["accessibility"] and status["screen_recording"]):
                     raise RuntimeError("Test host lacks accessibility or screen recording permission. See host/host.log.")
-                guard.check()
-                cleanup.append(fixture.stop)
-                fixture.start(fixture_args)
+                for app, path in fixtures:
+                    guard.check()
+                    cleanup.append(app.stop)
+                    app.start(fixture_args if app is fixture else ["--events", path])
 
-                def fixture_ready():
-                    pid = fixture.running_pid()
-                    if pid:
-                        return next((record for record in event_records(events)
-                                     if record["event"] == "ready" and record["pid"] == pid), None)
+                    def fixture_ready():
+                        pid = app.running_pid()
+                        if pid:
+                            return next((record for record in event_records(path)
+                                         if record["event"] == "ready" and record["pid"] == pid), None)
 
-                wait_for(fixture_ready, 15, "TestWindows did not become ready. See test-windows/stderr.log.", guard)
+                    wait_for(fixture_ready, 15, f"{app.identifier} did not become ready.", guard)
                 controller_attempted = True
-                run_controller(host, status, fixture, output, guard, args.scenario, events)
+                run_controller(host, status, fixture, output, guard, args.scenario, events, second)
             finally:
                 clean_up(cleanup, errors)
     except KeyboardInterrupt:
@@ -639,6 +695,11 @@ def scenario(args, latency_mode=None):
             measurement["quality"] = latency_quality(output, measurement["references"])
         except (OSError, ValueError, KeyError) as error:
             errors.append(f"Could not verify latency artifacts: {error}")
+    elif controller_attempted and args.scenario == "multi-app":
+        try:
+            check_multi_app(output, events, checks, errors)
+        except (OSError, ValueError, KeyError) as error:
+            errors.append(f"Could not check multi-app artifacts: {error}")
     elif controller_attempted:
         try:
             checks["input"] = check_input(events)
@@ -715,9 +776,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
-    run.add_argument("scenario", choices=["single-window", "seamless", "latency"])
+    run.add_argument("scenario", choices=["single-window", "seamless", "multi-app", "latency"])
     run.add_argument("--host-app", type=Path, required=True)
     run.add_argument("--test-app", type=Path, required=True)
+    run.add_argument("--second-test-app", type=Path)
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--production-log", type=Path, action="append", required=True)
     run.add_argument("--latency-policy", choices=["baseline", "optimized"], default="optimized")

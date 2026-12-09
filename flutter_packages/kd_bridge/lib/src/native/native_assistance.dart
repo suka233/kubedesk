@@ -39,6 +39,7 @@ HostVirtualDisplay? nativeHostVirtualDisplay(Object? value) {
 AppViewDisplay? nativeAppViewDisplay(Object? value) {
   if (value is! Map<String, dynamic>) return null;
   return AppViewDisplay(
+    appViewId: value['app_view_id'] as int? ?? 0,
     id: value['id'] as int,
     width: value['width'] as int,
     height: value['height'] as int,

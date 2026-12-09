@@ -318,7 +318,7 @@ impl HostSession {
                             Status::SessionLimit
                         }
                         Action::Start | Action::TakeOver
-                            if self.app_view.is_some() && !self.match_window_multi_display() =>
+                            if !self.app_views.is_empty() && !self.match_window_multi_display() =>
                         {
                             Status::SessionLimit
                         }

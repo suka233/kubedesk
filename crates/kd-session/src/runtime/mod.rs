@@ -94,10 +94,11 @@ pub(super) const MAX_APP_NOTIFICATION_BODY_BYTES: usize = 4096;
 pub(super) const MAX_APP_BADGE_BYTES: usize = 128;
 pub use media::{
     DisplayMap, EncoderFactory, MAX_SUBSCRIBED_DISPLAYS, RegistryEncoderFactory,
-    advertise_app_view, advertise_app_view_input_details, advertise_app_view_notifications,
-    advertise_app_view_window_visibility, advertise_app_view_windows, advertise_cursor_follow,
-    advertise_match_window, advertise_multi_display, advertise_virtual_display,
-    available_permissions, capture_frame, codec_kind, host_hello, prefer_video_codec, viewer_hello,
+    advertise_app_view, advertise_app_view_input_details, advertise_app_view_multi,
+    advertise_app_view_notifications, advertise_app_view_window_visibility,
+    advertise_app_view_windows, advertise_cursor_follow, advertise_match_window,
+    advertise_multi_display, advertise_virtual_display, available_permissions, capture_frame,
+    codec_kind, host_hello, prefer_video_codec, viewer_hello,
 };
 pub use secure::{
     Channel, ControllerHandoff, ExpectedPeer, MessageReceiver, MessageSender, SecureSession,
@@ -105,9 +106,9 @@ pub use secure::{
     SwitchChannel,
 };
 pub use viewer::{
-    AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState, CursorSnapshot,
-    DisplayFrameReceiver, FrameReceiver, MatchWindowState, PresentedFrame, SessionStats,
-    VideoCodecSwitchResult, ViewerHandle, ViewerSession,
+    AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,
+    CursorSnapshot, DisplayFrameReceiver, FrameReceiver, MatchWindowState, PresentedFrame,
+    SessionStats, VideoCodecSwitchResult, ViewerHandle, ViewerSession,
 };
 #[cfg(feature = "workspace")]
 pub use windows_sessions::WindowsWorkspace;

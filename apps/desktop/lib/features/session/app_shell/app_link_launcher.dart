@@ -133,6 +133,10 @@ class AppLinkLauncher extends ChangeNotifier {
     unawaited(_subscription?.cancel());
     if (identical(instance, this)) instance = null;
     if (shell.onOpenLink != null) shell.onOpenLink = null;
+    for (final entry in _ownedChecks.entries) {
+      SessionAppView.of(entry.key)?.removeListener(entry.value);
+    }
+    _ownedChecks.clear();
     super.dispose();
   }
 
@@ -187,6 +191,8 @@ class AppLinkLauncher extends ChangeNotifier {
     return work;
   }
 
+  final _openingSessions = <RemoteSession>{};
+
   Future<AppLinkResult> _open(Uri link, String peerId, String appKey) async {
     if (_disposed) return AppLinkResult.cancelled;
     if (shell.activate(peerId, appKey)) return AppLinkResult.activated;
@@ -211,8 +217,9 @@ class AppLinkLauncher extends ChangeNotifier {
           return AppLinkResult.cancelled;
         }
       }
-      final appView = SessionAppView.of(session);
-      if (appView == null || !await _supports(appView) || progress.cancelled) {
+      _openingSessions.add(session);
+      final root = SessionAppView.of(session);
+      if (root == null || !await _supports(root) || progress.cancelled) {
         if (progress.cancelled) {
           await _abandon(session, owned, progress);
           return AppLinkResult.cancelled;
@@ -222,7 +229,7 @@ class AppLinkLauncher extends ChangeNotifier {
       progress.setStep(AppOpeningStep.starting);
       final List<WorkspaceApp> apps;
       try {
-        apps = await appView.loadApps();
+        apps = await root.loadApps();
       } on Object catch (error) {
         return await _fail(
           link,
@@ -242,6 +249,7 @@ class AppLinkLauncher extends ChangeNotifier {
         return await _fail(link, progress, session, owned, 'app_view_app_not_found');
       }
       progress.setApp(app.name, app.iconPng);
+      final appView = root.forApp(app);
       await appView.open(
         app,
         controls: workspace.mainWindow.controls,
@@ -261,7 +269,7 @@ class AppLinkLauncher extends ChangeNotifier {
       if (!shown) {
         return await _fail(link, progress, session, owned, appView.failureCode ?? 'disconnected');
       }
-      if (owned) _keepWhileUp(session, appView);
+      if (owned) _keepWhileUp(session, root);
       progress.finish();
       await presenter.hide();
       return AppLinkResult.opened;
@@ -274,6 +282,11 @@ class AppLinkLauncher extends ChangeNotifier {
         _codeOf(error),
         error: error is KdError ? error : null,
       );
+    } finally {
+      if (session != null) {
+        _openingSessions.remove(session);
+        _ownedChecks[session]?.call();
+      }
     }
   }
 
@@ -301,23 +314,24 @@ class AppLinkLauncher extends ChangeNotifier {
     return peerId;
   }
 
-  /// A session to the computer that is up and has no remote app, so that the app
-  /// opens in it instead of in another connection.
+  /// Prefer the live connection that already carries apps for this device.
   RemoteSession? _liveSession(String peerId) {
-    for (final window in workspace.windows) {
-      for (final tab in window.tabs) {
-        final session = tab.session;
-        if (tab.kind != TabKind.session ||
-            session == null ||
-            session.currentState.isClosed ||
-            !samePeer(session.peerId, peerId)) {
-          continue;
-        }
-        final appView = SessionAppView.of(session);
-        if (appView != null && appView.supported && appView.launch == null) return session;
-      }
+    final sessions = <RemoteSession>{
+      ..._ownedChecks.keys,
+      ...shell.entries.map((entry) => entry.appView.session),
+      for (final window in workspace.windows)
+        for (final tab in window.tabs)
+          if (tab.kind == TabKind.session || tab.appView) ?tab.session,
+    };
+    RemoteSession? free;
+    for (final session in sessions) {
+      if (session.currentState.isClosed || !samePeer(session.peerId, peerId)) continue;
+      final appView = SessionAppView.of(session);
+      if (appView == null || !appView.supported) continue;
+      if (appView.state.multiSupported && appView.hasOpenApps) return session;
+      if (!appView.hasOpenApps && appView.launch == null) free ??= session;
     }
-    return null;
+    return free;
   }
 
   /// Whether the other computer can show remote apps. A connection that was just made
@@ -375,18 +389,21 @@ class AppLinkLauncher extends ChangeNotifier {
     });
   }
 
-  /// A session that this opened for the app is not kept once the app is over and
-  /// nothing else shows it: nobody could get to it.
-  void _keepWhileUp(RemoteSession session, SessionAppView appView) {
+  final _ownedChecks = <RemoteSession, VoidCallback>{};
+
+  /// A launcher connection stays open while any of its applications or desktop views need it.
+  void _keepWhileUp(RemoteSession session, SessionAppView root) {
     void check() {
-      if (appView.active || appView.phase == AppViewPhase.opening) return;
-      appView.removeListener(check);
+      if (root.hasOpenApps || _openingSessions.contains(session)) return;
+      root.removeListener(check);
+      _ownedChecks.remove(session);
       if (workspace.windowOfTab(Workspace.sessionTabId(session)) == null) {
         unawaited(session.close().then<void>((_) {}, onError: (Object _) {}));
       }
     }
 
-    appView.addListener(check);
+    _ownedChecks[session] = check;
+    root.addListener(check);
   }
 
   /// Puts away what an opening that stopped left: the card, and a connection that this

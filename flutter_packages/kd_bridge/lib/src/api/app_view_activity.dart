@@ -13,9 +13,11 @@ class AppViewNotification {
     required this.body,
     required this.timestampMs,
     required this.sequence,
+    this.appViewId = 0,
   });
 
   factory AppViewNotification.fromJson(Map<String, dynamic> json) => AppViewNotification(
+    appViewId: json['app_view_id'] as int? ?? 0,
     appName: json['app_name'] as String? ?? '',
     title: json['title'] as String? ?? '',
     body: json['body'] as String? ?? '',
@@ -25,6 +27,9 @@ class AppViewNotification {
 
   /// The application's name as the other computer calls it.
   final String appName;
+
+  /// Stable application view ID, or zero if the connection has only one view.
+  final int appViewId;
 
   /// Either of the two can be empty, not both.
   final String title;
@@ -42,6 +47,7 @@ class AppViewNotification {
   @override
   bool operator ==(Object other) =>
       other is AppViewNotification &&
+      other.appViewId == appViewId &&
       other.appName == appName &&
       other.title == title &&
       other.body == body &&
@@ -49,7 +55,7 @@ class AppViewNotification {
       other.sequence == sequence;
 
   @override
-  int get hashCode => Object.hash(appName, title, body, timestampMs, sequence);
+  int get hashCode => Object.hash(appName, title, body, timestampMs, sequence, appViewId);
 
   @override
   String toString() => 'AppViewNotification($sequence, $title)';
@@ -67,6 +73,10 @@ abstract interface class AppViewActivityAccess {
 
   /// Each change of [appViewBadge].
   Stream<String?> get appViewBadgeChanges;
+
+  /// Badge text for each view that currently has a badge.
+  Map<int, String> get appViewBadges;
+  Stream<Map<int, String>> get appViewBadgesChanges;
 }
 
 extension RemoteSessionAppViewActivity on RemoteSession {

@@ -42,6 +42,22 @@ pub(super) async fn click_point(
     .with_context(|| format!("no current layout for app view control {control:?}"))?
 }
 
+pub(super) async fn wait_for_editor_text(path: &Path, text: &str) -> Result<()> {
+    loop {
+        let events = std::fs::read(path).context("read app view editor events")?;
+        for line in events.rsplit(|&byte| byte == b'\n').skip(1) {
+            let record: serde_json::Value = serde_json::from_slice(line)?;
+            if record["event"] == "committed_text" {
+                if record["value"] == text {
+                    return Ok(());
+                }
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 fn latest_point(
     events: &[u8],
     control: &str,

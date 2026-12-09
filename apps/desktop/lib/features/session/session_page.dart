@@ -71,6 +71,7 @@ class SessionPage extends StatefulWidget {
     this.camera,
     this.displayId,
     this.appView = false,
+    this.appCatalogId,
   });
 
   final RemoteSession session;
@@ -81,6 +82,7 @@ class SessionPage extends StatefulWidget {
   /// which the other computer may rebuild under a new ID, so it follows
   /// [SessionAppView] rather than a fixed display.
   final bool appView;
+  final int? appCatalogId;
 
   /// Set for a window that shows only this display of the session, next to the
   /// session's own tab: it shares the session, and what it needs of the page
@@ -224,7 +226,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     }
     // The remote app belongs to the session too: its window and the tab both
     // follow it, and tell the other computer where the keyboard is.
-    _app = SessionAppView.of(widget.session)?..addListener(_onAppViewChanged);
+    _app = SessionAppView.of(widget.session, catalogId: widget.appCatalogId)
+      ?..addListener(_onAppViewChanged);
     _appEvents = _app?.events.listen(_onAppViewEvent);
     _appIntroChecked = false;
     _appReveal = widget.appView ? (AppViewToolbarReveal()..addListener(_onAppRevealChanged)) : null;
@@ -369,7 +372,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     super.didUpdateWidget(old);
     if (old.session != widget.session ||
         old.displayId != widget.displayId ||
-        old.appView != widget.appView) {
+        old.appView != widget.appView ||
+        old.appCatalogId != widget.appCatalogId) {
       _detach();
       _attach();
       // What the page is for changed: where its picture is drawn is asked again.

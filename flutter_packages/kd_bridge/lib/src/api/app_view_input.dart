@@ -15,6 +15,9 @@ typedef AppViewPromisedFile = ({String name, bool directory});
 
 abstract interface class AppViewInputDetails {
   ValueListenable<AppViewCaret?> get caret;
+
+  /// The current caret geometry indexed by application view ID.
+  ValueListenable<Map<int, AppViewCaret>> get carets;
   ValueListenable<AppViewFileOffer?> get files;
   Future<({bool upload, bool download})> filePermissions();
   Future<void> dropFiles(int displayId, (int, int) position, List<String> localPaths);

@@ -213,10 +213,20 @@ class RemoteAppShell extends ChangeNotifier {
     );
     final activity = session.appViewActivityAccess;
     if (activity != null) {
-      entry.badge = activity.appViewBadge;
+      final id = appView.appViewId ?? 0;
+      entry.badge = activity.appViewBadges[id];
       entry._subscriptions
-        ..add(activity.appViewNotifications.listen((n) => _onNotification(entry, n)))
-        ..add(activity.appViewBadgeChanges.listen((badge) => _onBadge(entry, badge)));
+        ..add(
+          activity.appViewNotifications
+              .where((notice) => notice.appViewId == id)
+              .listen((notice) => _onNotification(entry, notice)),
+        )
+        ..add(
+          activity.appViewBadgesChanges
+              .map((badges) => badges[id])
+              .distinct()
+              .listen((badge) => _onBadge(entry, badge)),
+        );
     }
     // The app is over when its screen is gone.
     entry._watch = () {
@@ -297,6 +307,7 @@ class RemoteAppShell extends ChangeNotifier {
   void windowClosed(SessionAppView appView, int viewId) {
     final entry = _entries[appView];
     if (entry == null || !entry.viewIds.remove(viewId)) return;
+    if (entry.badge != null) unawaited(_safe(integration.setBadge(viewId, null)));
     _syncKeepInTray();
   }
 
@@ -304,7 +315,9 @@ class RemoteAppShell extends ChangeNotifier {
   Iterable<int> _viewsOf(RemoteAppEntry entry) {
     if (entry.viewIds.isNotEmpty) return entry.viewIds.toList();
     if (entry.appView.seamless) return const [];
-    final window = workspace.windowOfTab(Workspace.appViewTabId(entry.appView.session));
+    final window = workspace.windowOfTab(
+      Workspace.appViewTabId(entry.appView.session, catalogId: entry.appView.catalogId),
+    );
     return window == null ? const [] : [window.viewId];
   }
 

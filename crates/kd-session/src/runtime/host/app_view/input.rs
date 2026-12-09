@@ -144,10 +144,7 @@ pub(in crate::runtime::host) struct AppViewInput {
     pointer: Pointer,
     buttons: HashMap<wire::MouseButtonKind, Button>,
     keys: Keys,
-    notice_app: Option<(u64, u64)>,
-    seen_windows: HashSet<(u32, u64)>,
-    foreign_foreground: Option<ForegroundCandidate>,
-    notice_logged_at: HashMap<NoticeKind, Instant>,
+    app_notices: HashMap<(u64, u64), NoticeState>,
     notice_seq: u64,
     notices: Vec<wire::AppViewNotice>,
     #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
@@ -207,12 +204,17 @@ impl AppViewInput {
         pressed.and(released).and(mouse_up)
     }
 
-    fn track_app(&mut self, app: &PublishedAppView) {
-        let instance = (app.owner, app.started_by_request);
-        if self.notice_app != Some(instance) {
-            self.notice_app = Some(instance);
-            self.seen_windows.clear();
-            self.foreign_foreground = None;
+    fn notices_for(&mut self, app: &PublishedAppView) -> &mut NoticeState {
+        self.app_notices.entry((app.owner, app.id)).or_default()
+    }
+
+    pub(super) fn forget_app(&mut self, owner: u64, id: u64) {
+        self.app_notices.remove(&(owner, id));
+    }
+
+    fn reset_foreground_notices(&mut self) {
+        for notices in self.app_notices.values_mut() {
+            notices.foreign_foreground = None;
         }
     }
 
@@ -224,12 +226,13 @@ impl AppViewInput {
         display_id: Option<u64>,
         now: Instant,
     ) {
-        let log = self
+        let notices = self.notices_for(app);
+        let log = notices
             .notice_logged_at
             .get(&kind)
             .is_none_or(|last| now.duration_since(*last) >= NOTICE_INTERVAL);
         if log {
-            self.notice_logged_at.insert(kind, now);
+            notices.notice_logged_at.insert(kind, now);
             tracing::info!(?kind, owner = %owner.name, pid = owner.pid, ?display_id, "app view notice");
         }
         if !self.notices_enabled || (kind == NoticeKind::InputBlocked && !log) {
@@ -242,9 +245,19 @@ impl AppViewInput {
             owner: owner.name.clone(),
             seq: self.notice_seq,
             display_id,
+            app_view_id: app.scoped_id,
         });
     }
+}
 
+#[derive(Default)]
+struct NoticeState {
+    seen_windows: HashSet<(u32, u64)>,
+    foreign_foreground: Option<ForegroundCandidate>,
+    notice_logged_at: HashMap<NoticeKind, Instant>,
+}
+
+impl NoticeState {
     fn observe_foreground(&mut self, pid: Option<u32>, now: Instant) -> bool {
         let Some(pid) = pid else {
             self.foreign_foreground = None;
@@ -276,13 +289,8 @@ impl HostSession {
             && self.session.ready().expect("authenticated").peer_platform != wire::Platform::Macos
     }
 
-    pub(super) fn app_view_key_mapping(&self) -> Option<wire::AppViewKeyMapping> {
-        let app = self.published_app_view()?;
-        if self.app_view.as_ref()?.display.is_none()
-            || app.owner != self.collaboration().peer().id()
-        {
-            return None;
-        }
+    pub(super) fn app_view_key_mapping(&self, id: u64) -> Option<wire::AppViewKeyMapping> {
+        let app = self.owned_app_view(id)?;
         Some(wire::AppViewKeyMapping {
             applies: self.app_view_mapping_applies(),
             enabled: app.key_mapping_enabled.get(),
@@ -325,7 +333,7 @@ impl HostSession {
                         .is_some_and(|backend| backend.native_drag(&app.target, id, point))
                 });
             return self
-                .send_window_result(request.request_id, Status::Success, None, native_drag)
+                .send_window_result(request.request_id, None, Status::Success, None, native_drag)
                 .await;
         }
         if request.action() == Action::FocusDisplay {
@@ -333,26 +341,27 @@ impl HostSession {
             return self
                 .session
                 .control_sender()
-                .send(message(Payload::AppViewResult(wire::AppViewResult {
+                .send(message(self.app_view_result_payload(wire::AppViewResult {
                     request_id: request.request_id,
                     status: Status::Success as i32,
                     ..Default::default()
                 })))
                 .await;
         }
-        let published = self.published_app_view();
+        let target = self.requested_app_view(request.app_view_id);
+        let published = target.and_then(|id| self.owned_app_view(id));
         let status = if !grants.contains(&Permission::View) {
             Status::ViewDenied
         } else if !grants.contains(&Permission::Input) {
             Status::InputDenied
         } else if let (Some(enabled), Some(active), Some(app)) = (
             request.key_mapping_enabled,
-            self.app_view.as_mut(),
+            target.and_then(|id| self.app_views.get_mut(&id)),
             published,
         ) {
             if app.key_mapping_enabled.replace(enabled) != enabled {
                 active.key_mapping_override = Some(enabled);
-                if self.app_view_input.borrow().focus.app_view {
+                if self.app_view_has_focus(&app) {
                     self.release_input()?;
                 }
             }
@@ -364,6 +373,7 @@ impl HostSession {
         };
         self.send_app_view_result(
             request.request_id,
+            target,
             AppViewEnd::new(Reason::Unspecified).with_status(status),
             None,
             Vec::new(),
@@ -374,7 +384,7 @@ impl HostSession {
 
     fn app_view_focus(&self, display_id: Option<u64>, allowed: bool) {
         if display_id.is_some_and(|id| self.displays.get(id).is_none())
-            && self.owned_window_app().is_some()
+            && (self.has_owned_window_app() || self.app_view_multi())
         {
             input_blocked("focus", display_id, "unknown_display");
             return;
@@ -390,8 +400,12 @@ impl HostSession {
         if previous == next {
             return;
         }
-        input.foreign_foreground = None;
-        let app = self.published_app_view();
+        input.reset_foreground_notices();
+        let app = if next.app_view {
+            display_id.and_then(|id| self.app_view_for_display(id))
+        } else {
+            self.published_app_views().into_iter().next()
+        };
         if app.is_none() && !previous.app_view {
             return;
         }
@@ -432,18 +446,46 @@ impl HostSession {
 
     pub(super) fn app_view_ready(&self, old: Option<u64>, id: u64, app: &PublishedAppView) {
         let mut input = self.app_view_input.borrow_mut();
-        input.track_app(app);
         if let Some(old) = old {
             input.remap_display(old, id);
             return;
         }
         let backend = self.app_view_backend.as_ref().expect("app view backend");
-        if input.focus_reported {
-            self.restore_app_view_focus(&mut input, app, backend.as_ref());
+        if self.app_view_multi() && !input.focus_reported && input.focus.display.is_none() {
+            input.focus = Focus {
+                display: Some(id),
+                app_view: true,
+            };
+        }
+        if input.focus_reported || self.app_view_multi() {
+            if let Some(focused) = input
+                .focus
+                .display
+                .and_then(|id| self.app_view_for_display(id))
+            {
+                self.restore_app_view_focus(&mut input, &focused, backend.as_ref());
+            } else {
+                self.restore_app_view_focus(&mut input, app, backend.as_ref());
+            }
         } else {
             // Controllers predating focus reports expect the app to be active after opening it.
             self.ensure_app_foreground(&mut input, app, backend.as_ref(), None, true, "focus");
         }
+    }
+
+    pub(super) fn focused_app_view(&self) -> Option<Rc<PublishedAppView>> {
+        let focus = self.app_view_input.borrow().focus;
+        if focus.app_view {
+            focus.display.and_then(|id| self.app_view_for_display(id))
+        } else if !self.app_view_multi() {
+            self.published_app_views().into_iter().next()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn app_view_has_focus(&self, app: &PublishedAppView) -> bool {
+        !self.app_view_multi() || self.focuses_app_view(self.app_view_input.borrow().focus, app)
     }
 
     fn restore_app_view_focus(
@@ -474,7 +516,9 @@ impl HostSession {
         focus.app_view
             && focus.display.is_some_and(|id| {
                 self.displays.id(&app.snapshot.id) == Some(id)
-                    || self.window_for_stream(id).is_some()
+                    || self
+                        .window_app_for_stream(id)
+                        .is_some_and(|(owner, _)| owner.id == app.id && owner.owner == app.owner)
             })
     }
 
@@ -488,7 +532,7 @@ impl HostSession {
             input_blocked(event, display_id, "view_denied");
             return None;
         }
-        let Some(app) = self.published_app_view() else {
+        let Some(app) = display_id.and_then(|id| self.app_view_for_display(id)) else {
             input_blocked(event, display_id, "app_view_inactive");
             return None;
         };
@@ -536,7 +580,6 @@ impl HostSession {
                 return ForegroundStatus::Blocked;
             }
         };
-        input.track_app(app);
         app.establish_system_window_baseline(backend);
         let foreground = backend.foreground();
         if !switching_focus {
@@ -573,7 +616,7 @@ impl HostSession {
                 && system_input_owner(backend, foreground.as_ref(), &windows, app.target.pid)
                     .is_none()
             {
-                input.foreign_foreground = None;
+                input.notices_for(app).foreign_foreground = None;
                 return ForegroundStatus::Activated;
             }
             if attempts < ACTIVATION_ATTEMPTS {
@@ -644,7 +687,9 @@ impl HostSession {
             let display_id = Some(mouse.display_id);
             if self
                 .app_view_input_target(can_view, display_id, "motion")
-                .is_some()
+                .is_some_and(|app| {
+                    !self.app_view_multi() || self.focuses_app_view(input.focus, &app)
+                })
             {
                 if let Some((point, local)) = self.app_view_pointer(mouse) {
                     injector.mouse_move_workspace(point.x, point.y)?;
@@ -662,7 +707,7 @@ impl HostSession {
         if self.displays.get(mouse.display_id).is_some() {
             input.pointer = Pointer::Desktop;
         }
-        Ok(false)
+        Ok(self.app_view_multi() && input.focus.app_view)
     }
 
     pub(in crate::runtime::host) fn inject_window_pointer(
@@ -677,17 +722,27 @@ impl HostSession {
             input_blocked("window_pointer", None, "missing_pointer_position");
             return Ok(());
         };
-        if self.window_for_stream(mouse.display_id).is_none() {
+        let Some((app, _)) = self.window_for_stream(mouse.display_id) else {
             input_blocked(
                 "window_pointer",
                 Some(mouse.display_id),
                 "stale_window_stream",
             );
             if matches!(pointer.action, Some(Action::Button(event)) if event.state() == wire::KeyState::Up)
+                && (!self.app_view_multi()
+                    || self.app_view_input.borrow().focus.display == Some(mouse.display_id))
             {
                 self.app_view_input.borrow_mut().release(injector)?;
                 self.observe_window_drag(true);
             }
+            return Ok(());
+        };
+        if self.app_view_multi() && !self.app_view_has_focus(&app) {
+            input_blocked(
+                "window_pointer",
+                Some(mouse.display_id),
+                "inactive_app_view",
+            );
             return Ok(());
         }
         let payload = match pointer.action {
@@ -714,6 +769,38 @@ impl HostSession {
     ) -> Result<bool> {
         let mut input = self.app_view_input.borrow_mut();
         let focused_display = input.focus.display;
+        if self.app_view_multi() && !self.app_views.is_empty() {
+            if focused_display.is_none() {
+                return Ok(true);
+            }
+            if !input.focus.app_view
+                && matches!(payload, Payload::KeyEvent(_) | Payload::TextInput(_))
+                && self
+                    .app_view_backend
+                    .as_ref()
+                    .and_then(|backend| backend.foreground())
+                    .is_some_and(|front| {
+                        self.published_app_views()
+                            .iter()
+                            .any(|app| app.target.pid == front.pid)
+                    })
+            {
+                input_blocked(
+                    "keyboard",
+                    focused_display,
+                    "app_view_foreground_on_desktop",
+                );
+                return Ok(true);
+            }
+            if matches!(payload, Payload::MouseButton(_) | Payload::MouseWheel(_))
+                && let Pointer::App(mouse, _) = &input.pointer
+                && self
+                    .app_view_for_display(mouse.display_id)
+                    .is_none_or(|app| !self.focuses_app_view(input.focus, &app))
+            {
+                return Ok(true);
+            }
+        }
         match payload {
             Payload::KeyEvent(event) => {
                 let Some((key, down)) = Key::parse(event)? else {
@@ -890,17 +977,23 @@ impl HostSession {
                 input_blocked(event, input.focus.display, "missing_pointer_position");
                 return Ok(PointerHit::Blocked);
             }
+            Pointer::Desktop if self.app_view_multi() && input.focus.app_view => {
+                return Ok(PointerHit::Blocked);
+            }
             _ => return Ok(PointerHit::Desktop),
         };
         let display_id = Some(mouse.display_id);
         let Some(app) = self.app_view_input_target(can_view, display_id, event) else {
             return Ok(PointerHit::Blocked);
         };
+        if self.app_view_multi() && !self.focuses_app_view(input.focus, &app) {
+            input_blocked(event, display_id, "inactive_app_view");
+            return Ok(PointerHit::Blocked);
+        }
         let Some((mut point, _)) = self.app_view_pointer(&mouse) else {
             input_blocked(event, display_id, "unavailable_pointer_position");
             return Ok(PointerHit::Blocked);
         };
-        input.track_app(&app);
         let backend = self.app_view_backend.as_ref().expect("app view backend");
         if activate {
             let status =
@@ -988,45 +1081,50 @@ impl HostSession {
         &self,
         grants: &[Permission],
     ) -> Result<()> {
-        if let Some(app) = self.published_app_view().filter(|app| !app.paused.get())
-            && let Some(backend) = &self.app_view_backend
+        if let Some(backend) = &self.app_view_backend
             && grants.contains(&Permission::View)
             && grants.contains(&Permission::Input)
         {
             let mut input = self.app_view_input.borrow_mut();
-            let focused = self.focuses_app_view(input.focus, &app);
             if input.notices_enabled
-                && (app.owner == self.collaboration().peer().id() || focused)
                 && let Ok(windows) = backend.desktop_windows()
             {
-                input.track_app(&app);
-                app.establish_system_window_baseline(backend.as_ref());
-                for window in windows
-                    .iter()
-                    .filter(|window| window.owner.pid != app.target.pid && system_window(window))
+                for app in self
+                    .published_app_views()
+                    .into_iter()
+                    .filter(|app| !app.paused.get())
                 {
-                    self.report_system_window(
-                        &mut input,
-                        &app,
-                        backend.as_ref(),
-                        &window.owner,
-                        Some(window),
-                        false,
-                    );
-                }
-                if focused {
-                    let foreground = backend.foreground();
-                    self.report_foreground(
-                        &mut input,
-                        &app,
-                        backend.as_ref(),
-                        foreground.as_ref(),
-                        &windows,
-                    );
+                    let focused = self.focuses_app_view(input.focus, &app);
+                    if !focused
+                        && (app.owner != self.collaboration().peer().id() || self.app_view_multi())
+                    {
+                        continue;
+                    }
+                    app.establish_system_window_baseline(backend.as_ref());
+                    for window in windows.iter().filter(|window| {
+                        window.owner.pid != app.target.pid && system_window(window)
+                    }) {
+                        self.report_system_window(
+                            &mut input,
+                            &app,
+                            backend.as_ref(),
+                            &window.owner,
+                            Some(window),
+                            false,
+                        );
+                    }
+                    if focused {
+                        let foreground = backend.foreground();
+                        self.report_foreground(
+                            &mut input,
+                            &app,
+                            backend.as_ref(),
+                            foreground.as_ref(),
+                            &windows,
+                        );
+                    }
                 }
             }
-        } else {
-            self.app_view_input.borrow_mut().foreign_foreground = None;
         }
         self.send_app_view_notices().await
     }
@@ -1036,8 +1134,9 @@ impl HostSession {
         let sender = self.session.control_sender();
         for notice in notices {
             sender
-                .send(message(Payload::AppViewResult(wire::AppViewResult {
+                .send(message(self.app_view_result_payload(wire::AppViewResult {
                     status: Status::Success as i32,
+                    app_view_id: notice.app_view_id,
                     notice: Some(Box::new(notice)),
                     ..Default::default()
                 })))
@@ -1063,7 +1162,7 @@ impl HostSession {
                     .initial_system_windows
                     .get()
                     .is_some_and(|initial| !initial.contains(&key)))
-            && input.seen_windows.insert(key)
+            && input.notices_for(app).seen_windows.insert(key)
         {
             tracing::debug!(
                 ?window_id,
@@ -1091,7 +1190,9 @@ impl HostSession {
     ) {
         let foreground = foreground.filter(|owner| foreign_foreground(owner, app.target.pid));
         let now = Instant::now();
-        if input.observe_foreground(foreground.map(|owner| owner.pid), now)
+        if input
+            .notices_for(app)
+            .observe_foreground(foreground.map(|owner| owner.pid), now)
             && let Some(owner) = foreground
         {
             let window = windows.iter().find(|window| window.owner.pid == owner.pid);
@@ -1145,7 +1246,8 @@ mod tests {
         input.enable_notices(true);
         let app = PublishedAppView {
             owner: 1,
-            started_by_request: 2,
+            id: 2,
+            scoped_id: 0,
             target: AppViewTarget {
                 display: 4,
                 pid: 42,
@@ -1200,7 +1302,7 @@ mod tests {
 
     #[test]
     fn foreground_debounce_requires_the_same_foreign_pid_for_a_full_second() {
-        let mut input = AppViewInput::default();
+        let mut notices = NoticeState::default();
         let start = Instant::now();
         for (pid, millis, should_report) in [
             (Some(20), 0, false),
@@ -1216,7 +1318,7 @@ mod tests {
             (Some(21), 5200, true),
         ] {
             assert_eq!(
-                input.observe_foreground(pid, start + Duration::from_millis(millis)),
+                notices.observe_foreground(pid, start + Duration::from_millis(millis)),
                 should_report
             );
         }

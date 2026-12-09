@@ -3987,22 +3987,21 @@ async fn session_loop(
     let mut matched_display = match_window.borrow().display;
     display_controls::emit_match_window(&id, *match_window.borrow_and_update());
     let mut app_view = session.app_view_changes();
-    let mut app_windows = session.app_view_windows_changes();
-    let mut app_icon_sent = false;
+    let mut app_windows = session.app_view_window_lists();
+    let mut app_icons_sent = BTreeSet::new();
     let mut app_view_display = app_view.borrow().display.clone();
     display_controls::emit_app_view(
         &id,
         &app_view.borrow_and_update(),
         session.subscribed_displays(),
     );
-    if let Some(snapshot) = app_windows.borrow_and_update().as_ref() {
-        display_controls::emit_app_view_windows(
-            &id,
-            Some(snapshot),
-            &mut app_icon_sent,
-            session.subscribed_displays(),
-        );
-    }
+    display_controls::emit_app_view_window_lists(
+        &id,
+        &app_windows.borrow_and_update(),
+        &mut app_icons_sent,
+        session.subscribed_displays(),
+        app_view.borrow().multi_supported,
+    );
     emit_cursor_snapshot(&session, &id);
     emit_input_source(&id, input_source.borrow_and_update().as_ref());
     let mut feature_events = session.features().subscribe();
@@ -4144,7 +4143,7 @@ async fn session_loop(
                                 match_window = session.match_window_changes();
                                 matched_display = match_window.borrow().display;
                                 app_view = session.app_view_changes();
-                                app_windows = session.app_view_windows_changes();
+                                app_windows = session.app_view_window_lists();
                                 app_view_display = app_view.borrow().display.clone();
                                 feature_events = session.features().subscribe();
                                 clipboard_state = session.features().clipboard_state();
@@ -4159,8 +4158,8 @@ async fn session_loop(
                                 emit(NativeEvent { kind: "reconnected".into(), session_id: id.clone(), session: Some(session_info(&session, &id, texture_id, inventory)), ..Default::default() });
                                 display_controls::emit_match_window(&id, *match_window.borrow_and_update());
                                 display_controls::emit_app_view(&id, &app_view.borrow_and_update(), session.subscribed_displays());
-                                app_icon_sent = false;
-                                display_controls::emit_app_view_windows(&id, app_windows.borrow_and_update().as_ref(), &mut app_icon_sent, session.subscribed_displays());
+                                app_icons_sent.clear();
+                                display_controls::emit_app_view_window_lists(&id, &app_windows.borrow_and_update(), &mut app_icons_sent, session.subscribed_displays(), app_view.borrow().multi_supported);
                                 emit_cursor_snapshot(&session, &id);
                                 emit_input_source(&id, input_source.borrow_and_update().as_ref());
                                 let _ = reply.send(Ok(()));
@@ -4234,28 +4233,46 @@ async fn session_loop(
                             };
                             Ok(serde_json::json!(display).to_string())
                         }
-                        Request::ResizeAppView { size } => {
-                            release(&session, &mut keys, &mut buttons).await?;
-                            Ok(serde_json::json!(session.resize_app_view(size.into()).await?).to_string())
+                        Request::ResizeAppView { size, app_view_id } => {
+                            let display = if let Some(id) = app_view_id {
+                                session.resize_app_view_for(id, size.into()).await?
+                            } else {
+                                release(&session, &mut keys, &mut buttons).await?;
+                                session.resize_app_view(size.into()).await?
+                            };
+                            Ok(serde_json::json!(display).to_string())
                         }
-                        Request::EndAppView => {
-                            release(&session, &mut keys, &mut buttons).await?;
-                            session.end_app_view().await?;
+                        Request::EndAppView { app_view_id } => {
+                            if let Some(id) = app_view_id {
+                                session.end_app_view_for(id).await?;
+                            } else {
+                                release(&session, &mut keys, &mut buttons).await?;
+                                session.end_app_view().await?;
+                            }
                             Ok("null".into())
                         }
                         Request::FocusAppViewDisplay { display_id } => {
                             session.focus_app_view_display(display_id).await?;
                             Ok("null".into())
                         }
-                        Request::SetAppViewKeyMapping { enabled } => {
-                            let mapping = session.set_app_view_key_mapping(enabled).await?;
+                        Request::SetAppViewKeyMapping { enabled, app_view_id } => {
+                            let mapping = if let Some(id) = app_view_id {
+                                session.set_app_view_key_mapping_for(id, enabled).await?
+                            } else {
+                                session.set_app_view_key_mapping(enabled).await?
+                            };
                             Ok(display_controls::app_view_key_mapping_result(mapping))
                         }
-                        Request::AppViewWindowOperation { window_id, action, width_px, height_px } => {
-                            let window = session.operate_app_view_window(kd_sdk::AppViewWindowOperation {
+                        Request::AppViewWindowOperation { window_id, action, width_px, height_px, app_view_id } => {
+                            let operation = kd_sdk::AppViewWindowOperation {
                                 window_id, action: kd_sdk::AppViewWindowAction::from(action) as i32,
                                 width_px, height_px,
-                            }).await?;
+                            };
+                            let window = if let Some(id) = app_view_id {
+                                session.operate_app_view_window_for(id, operation).await?
+                            } else {
+                                session.operate_app_view_window(operation).await?
+                            };
                             Ok(serde_json::json!(window.as_ref().map(display_controls::app_view_window)).to_string())
                         }
                         Request::ReportAppViewWindowVisibility { window_id, stream_id, visible } => {
@@ -4385,8 +4402,8 @@ async fn session_loop(
                     keys.clear();
                     buttons.clear();
                     active_display = subscribed.first().copied().unwrap_or_default();
-                    textures.reconcile(&session, &id).await;
                 }
+                textures.reconcile(&session, &id).await;
                 display_controls::emit_app_view(&id, &state, subscribed);
             },
             snapshot = async {
@@ -4396,7 +4413,7 @@ async fn session_loop(
                 std::future::pending().await
             } => {
                 textures.reconcile(&session, &id).await;
-                display_controls::emit_app_view_windows(&id, snapshot.as_ref(), &mut app_icon_sent, session.subscribed_displays());
+                display_controls::emit_app_view_window_lists(&id, &snapshot, &mut app_icons_sent, session.subscribed_displays(), app_view.borrow().multi_supported);
             },
             windows = crate::windows_sessions::next(&mut windows_sessions) => {
                 let epoch = crate::windows_sessions::active_epoch(&windows);
@@ -4500,10 +4517,22 @@ async fn session_loop(
         if state.end_reason == kd_sdk::AppViewEndReason::Unspecified {
             state.end_reason = kd_sdk::AppViewEndReason::Disconnected;
         }
+        for view in state.views.values_mut() {
+            if view.display.take().is_some() {
+                view.key_mapping = None;
+                view.end_reason = kd_sdk::AppViewEndReason::Disconnected;
+            }
+        }
         display_controls::emit_app_view(&id, &state, Vec::new());
     }
-    if app_icon_sent {
-        display_controls::emit_app_view_windows(&id, None, &mut app_icon_sent, Vec::new());
+    if !app_icons_sent.is_empty() {
+        display_controls::emit_app_view_window_lists(
+            &id,
+            &Default::default(),
+            &mut app_icons_sent,
+            Vec::new(),
+            app_view.borrow().multi_supported,
+        );
     }
     if reason != "local"
         && let Err(error) = &result
@@ -4895,6 +4924,7 @@ mod tests {
                 .is_err()
         );
         let display = kd_sdk::AppViewDisplay {
+            app_view_id: 0,
             id: 3,
             width: 1920,
             height: 1080,
@@ -4984,13 +5014,15 @@ mod tests {
             icon_png: vec![137, 80, 78, 71],
             ..Default::default()
         };
-        let mut sent = false;
+        let windows = std::collections::BTreeMap::from([(0, snapshot)]);
+        let mut sent = BTreeSet::new();
         for first in [true, false] {
-            display_controls::emit_app_view_windows(
+            display_controls::emit_app_view_window_lists(
                 "session-one",
-                Some(&snapshot),
+                &windows,
                 &mut sent,
                 vec![1, 6],
+                false,
             );
             let native = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
             assert_eq!(native.kind, "app_view_windows");
@@ -5003,6 +5035,7 @@ mod tests {
         display_controls::emit_app_view_drag(
             "session-one",
             kd_sdk::AppViewDrag {
+                app_view_id: 0,
                 window_id: 12,
                 stream_id: 6,
                 phase: kd_sdk::AppViewDragPhase::End as i32,
@@ -5023,6 +5056,7 @@ mod tests {
         display_controls::emit_app_view_notification(
             "session-one",
             kd_sdk::AppViewNotification {
+                app_view_id: 0,
                 app_name: "Example".into(),
                 title: "消息".into(),
                 body: "First line\nSecond line".into(),
@@ -5037,20 +5071,23 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&event.text).unwrap(),
             json!({
                 "app_name": "Example", "title": "消息", "body": "First line\nSecond line",
-                "timestamp_ms": 1_800_000_000_000u64, "sequence": 2,
+                "timestamp_ms": 1_800_000_000_000u64, "sequence": 2, "app_view_id": 0,
             })
         );
         for text in ["7", ""] {
             display_controls::emit_app_view_badge(
                 "session-one",
-                kd_sdk::AppViewBadge { text: text.into() },
+                kd_sdk::AppViewBadge {
+                    text: text.into(),
+                    app_view_id: 12,
+                },
             );
             let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
             assert_eq!(event.kind, "app_view_badge");
             assert_eq!(event.session_id, "session-one");
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&event.text).unwrap(),
-                json!({"text": text})
+                json!({"text": text, "app_view_id": 12})
             );
         }
     }
@@ -5076,7 +5113,10 @@ mod tests {
         }
         assert!(matches!(
             display_controls::request(r#"{"kind":"set_app_view_key_mapping","enabled":false}"#),
-            Some(Ok(Request::SetAppViewKeyMapping { enabled: false }))
+            Some(Ok(Request::SetAppViewKeyMapping {
+                enabled: false,
+                app_view_id: None
+            }))
         ));
         assert!(
             display_controls::request(r#"{"kind":"set_app_view_key_mapping"}"#)
@@ -5093,7 +5133,7 @@ mod tests {
             serde_json::from_str(&display_controls::app_view_key_mapping_result(mapping)).unwrap();
         assert_eq!(
             response,
-            serde_json::json!({"enabled": false, "default": true})
+            serde_json::json!({"enabled": false, "default": true, "applies": true})
         );
         let state = kd_sdk::AppViewState {
             key_mapping: Some(mapping),
@@ -5104,6 +5144,7 @@ mod tests {
             &state,
             vec![1, 3],
             Some(AppViewNotice {
+                app_view_id: 17,
                 kind: AppViewNoticeKind::SystemWindow,
                 app_name: "Browser".into(),
                 owner: "SecurityAgent".into(),
@@ -5120,7 +5161,7 @@ mod tests {
         );
         assert_eq!(
             json["notice"],
-            serde_json::json!({"kind":"system_window","app_name":"Browser","owner":"SecurityAgent","seq":12,"display_id":1})
+            serde_json::json!({"kind":"system_window","app_name":"Browser","owner":"SecurityAgent","seq":12,"display_id":1,"app_view_id":17})
         );
         display_controls::emit_app_view("session-one", &state, vec![1, 3]);
         let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());

@@ -2470,6 +2470,7 @@ async fn run_host(
     if app_view.is_some() {
         kd_session::runtime::advertise_app_view(&mut hello);
         kd_session::runtime::advertise_app_view_windows(&mut hello);
+        kd_session::runtime::advertise_app_view_multi(&mut hello);
         kd_session::runtime::advertise_app_view_notifications(&mut hello);
         kd_session::runtime::advertise_app_view_input_details(&mut hello);
         kd_session::runtime::advertise_app_view_window_visibility(&mut hello);

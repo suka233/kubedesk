@@ -287,6 +287,7 @@ fn application_activity_payloads_keep_their_control_tags() {
     app_view_round_trip(
         866,
         Payload::AppViewNotification(wire::AppViewNotification {
+            app_view_id: 0,
             app_name: "Example".into(),
             title: "New message".into(),
             body: "Hello".into(),
@@ -297,7 +298,10 @@ fn application_activity_payloads_keep_their_control_tags() {
     for text in ["7", "99+", ""] {
         app_view_round_trip(
             867,
-            Payload::AppViewBadge(wire::AppViewBadge { text: text.into() }),
+            Payload::AppViewBadge(wire::AppViewBadge {
+                text: text.into(),
+                app_view_id: 0,
+            }),
         );
     }
 }
@@ -357,6 +361,8 @@ fn seamless_windows_wire_round_trips() {
     app_view_round_trip(
         863,
         Payload::AppViewWindows(wire::AppViewWindows {
+            app_view_id: 0,
+            stream_limit_reached: false,
             display_id: 4,
             windows: vec![
                 wire::AppViewWindow {
@@ -385,6 +391,7 @@ fn seamless_windows_wire_round_trips() {
     app_view_round_trip(
         864,
         Payload::AppViewDrag(wire::AppViewDrag {
+            app_view_id: 0,
             window_id: 100,
             stream_id: 5,
             phase: wire::AppViewDragPhase::Move as i32,
@@ -461,6 +468,7 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
             request_id: 20,
             status: Status::Success as i32,
             display: Some(wire::AppViewDisplay {
+                app_view_id: 0,
                 display_id: 4,
                 width: 1920,
                 height: 1080,
@@ -482,6 +490,7 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
         wire::AppViewResult {
             status: Status::Success as i32,
             notice: Some(Box::new(wire::AppViewNotice {
+                app_view_id: 0,
                 kind: wire::AppViewNoticeKind::SystemWindow as i32,
                 app_name: "Browser".into(),
                 owner: "SecurityAgent".into(),
@@ -519,6 +528,39 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
         863 << 3
     );
     assert_eq!(wire::DisplayList::decode(encoded.as_slice()).unwrap(), list);
+}
+
+#[test]
+fn multi_view_envelopes_round_trip_an_addressed_end() {
+    app_view_round_trip(
+        871,
+        Payload::AppViewMultiRequest(wire::AppViewRequest {
+            request_id: 18,
+            action: wire::AppViewAction::End as i32,
+            app_view_id: 3,
+            ..Default::default()
+        }),
+    );
+    app_view_round_trip(
+        872,
+        Payload::AppViewMultiResult(wire::AppViewResult {
+            request_id: 18,
+            status: wire::AppViewStatus::Success as i32,
+            end_reason: wire::AppViewEndReason::Requested as i32,
+            app_view_id: 3,
+            ..Default::default()
+        }),
+    );
+    let hello = wire::Hello {
+        app_view_multi: true,
+        ..Default::default()
+    };
+    assert_eq!(hello.encode_to_vec(), vec![0xd8, 0x36, 1]);
+    assert!(
+        wire::Hello::decode(hello.encode_to_vec().as_slice())
+            .unwrap()
+            .app_view_multi
+    );
 }
 
 fn app_view_round_trip(tag: usize, payload: Payload) {

@@ -128,6 +128,82 @@ pub(super) async fn run(
     Ok(())
 }
 
+pub(super) async fn verify_two_apps(
+    session: &RemoteSession,
+    [first, second]: [AppViewDisplay; 2],
+    [first_log, second_log]: [&Path; 2],
+    timeout: Duration,
+) -> Result<()> {
+    ensure!(
+        second.seamless && first.app_view_id != second.app_view_id,
+        "expected distinct app views"
+    );
+    let mut inventories = session.app_view_window_lists();
+    let editor = Target::Title("TestWindows".into());
+    let streams = {
+        let inventories = tokio::time::timeout(
+            timeout,
+            inventories.wait_for(|views| {
+                [first.app_view_id, second.app_view_id].iter().all(|id| {
+                    views
+                        .get(id)
+                        .and_then(|view| find_window(view, &editor).ok())
+                        .is_some_and(|window| window.stream_id.is_some())
+                })
+            }),
+        )
+        .await??;
+        [first.app_view_id, second.app_view_id].map(|id| {
+            let window = find_window(&inventories[&id], &editor).expect("fixture window observed");
+            window.stream_id.expect("fixture stream observed")
+        })
+    };
+    ensure!(streams[0] != streams[1], "the apps share a window stream");
+    println!(
+        "App view pair opened {}",
+        json!({"views": [first.app_view_id, second.app_view_id], "streams": streams})
+    );
+    let [first_text, second_text] = ["First app 中文", "Second app 中文"];
+    for (stream, log, text) in [
+        (streams[0], first_log, first_text),
+        (streams[1], second_log, second_text),
+    ] {
+        tokio::time::timeout(timeout, async {
+            session.focus_app_view_display(Some(stream)).await?;
+            let [x, y] = layout::click_point(log, "editor", None).await?;
+            click(session, stream, x, y).await?;
+            session.send_input(InputEvent::Text(text.into())).await?;
+            layout::wait_for_editor_text(log, text).await
+        })
+        .await??;
+    }
+    session.end_app_view_for(first.app_view_id).await?;
+    ensure!(
+        !inventories.borrow().contains_key(&first.app_view_id)
+            && inventories
+                .borrow()
+                .get(&second.app_view_id)
+                .is_some_and(|view| view
+                    .windows
+                    .iter()
+                    .any(|window| window.stream_id == Some(streams[1]))),
+        "closing the first application changed the other application's stream"
+    );
+    println!(
+        "App view pair closed {}",
+        json!({"closed": first.app_view_id, "remaining": second.app_view_id})
+    );
+    let suffix = " after close";
+    tokio::time::timeout(timeout, async {
+        session.focus_app_view_display(Some(streams[1])).await?;
+        session.send_input(InputEvent::Text(suffix.into())).await?;
+        layout::wait_for_editor_text(second_log, &format!("{second_text}{suffix}")).await
+    })
+    .await??;
+    session.end_app_view_for(second.app_view_id).await?;
+    Ok(())
+}
+
 async fn perform(
     session: &RemoteSession,
     events: &mut broadcast::Receiver<SessionEvent>,

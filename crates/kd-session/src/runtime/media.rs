@@ -424,6 +424,15 @@ pub fn advertise_app_view(hello: &mut Hello) {
         .is_some_and(|caps| caps.channels.contains(&(ChannelKind::Video as i32)));
 }
 
+/// Advertises multiple application views on a connection with ordered input.
+pub fn advertise_app_view_multi(hello: &mut Hello) {
+    hello.app_view_multi = hello.app_view
+        && hello.capabilities.as_ref().is_some_and(|caps| {
+            caps.features.contains(&(Feature::MultiDisplay as i32))
+                && caps.channels.contains(&(ChannelKind::Input as i32))
+        });
+}
+
 /// Advertises seamless windows when the app view and multi-display channels are available.
 pub fn advertise_app_view_windows(hello: &mut Hello) {
     hello.app_view_windows = hello.app_view
@@ -527,6 +536,7 @@ fn viewer_hello_for(
         advertise_match_window(&mut hello);
         advertise_app_view(&mut hello);
         advertise_app_view_windows(&mut hello);
+        advertise_app_view_multi(&mut hello);
         advertise_app_view_notifications(&mut hello);
         if matches!(platform, Platform::Macos | Platform::Windows) {
             advertise_app_view_input_details(&mut hello);

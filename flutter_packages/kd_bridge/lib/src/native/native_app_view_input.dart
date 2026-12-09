@@ -12,12 +12,15 @@ class NativeAppViewInput implements AppViewInputDetails {
   @override
   final ValueNotifier<AppViewCaret?> caret = ValueNotifier(null);
   @override
+  final ValueNotifier<Map<int, AppViewCaret>> carets = ValueNotifier(const {});
+  @override
   final ValueNotifier<AppViewFileOffer?> files = ValueNotifier(null);
 
   void receiveCaret(String payload) {
     final json = jsonDecode(payload) as Map<String, dynamic>;
     final rect = json['rect'] as List<dynamic>?;
-    caret.value = rect == null
+    final id = json['app_view_id'] as int? ?? 0;
+    final geometry = rect == null
         ? null
         : (
             displayId: json['display'] as int,
@@ -29,6 +32,22 @@ class NativeAppViewInput implements AppViewInputDetails {
               (rect[3] as num).toDouble(),
             ),
           );
+    final next = Map<int, AppViewCaret>.of(carets.value)..remove(id);
+    if (geometry != null) next[id] = geometry;
+    _setCarets(next);
+  }
+
+  void removeEnded(Iterable<int> ids) {
+    final next = Map<int, AppViewCaret>.of(carets.value);
+    for (final id in ids) {
+      next.remove(id);
+    }
+    if (next.length != carets.value.length) _setCarets(next);
+  }
+
+  void _setCarets(Map<int, AppViewCaret> next) {
+    carets.value = Map.unmodifiable(next);
+    caret.value = next.values.lastOrNull;
   }
 
   void receiveFiles(String payload) {
@@ -81,12 +100,13 @@ class NativeAppViewInput implements AppViewInputDetails {
   }
 
   void reset() {
-    caret.value = null;
+    _setCarets({});
     files.value = null;
   }
 
   void dispose() {
     caret.dispose();
+    carets.dispose();
     files.dispose();
   }
 }

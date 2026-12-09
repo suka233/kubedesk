@@ -70,6 +70,7 @@ class _AppWindowControls implements WindowControls {
     RemoteSession session, {
     required String title,
     Uint8List? icon,
+    int? catalogId,
     required FutureOr<void> Function() onClose,
   }) async => false;
   @override
@@ -133,7 +134,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       _press.handoff();
       _held &= ~kPrimaryButton;
     }, _fileDropPoint);
-    _files.api?.caret.addListener(_scheduleIme);
+    _files.api?.carets.addListener(_scheduleIme);
     _controls = _AppWindowControls(_windows, _window);
     _reveal = AppViewToolbarReveal()..addListener(_rebuild);
     _window.addListener(_onWindowChanged);
@@ -165,7 +166,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _focus.removeListener(_syncLive);
     _toolbarScope.removeListener(_onToolbarFocus);
     _press.cancel();
-    _files.api?.caret.removeListener(_scheduleIme);
+    _files.api?.carets.removeListener(_scheduleIme);
     _files.dispose();
     _keys.dispose();
     _cursor.release();
@@ -240,7 +241,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
 
   void _syncLive() {
     if (!mounted) return;
-    final live = _inputAllowed && _window.focused && _focus.hasFocus;
+    final live = _inputAllowed && _window.focused && !_window.activating && _focus.hasFocus;
     _keys.update(
       live: live,
       mode: _view.inputMethodMode,
@@ -265,7 +266,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       if (!mounted) return;
       final box = _surface.currentContext?.findRenderObject();
       if (box is! RenderBox || !box.attached || !box.hasSize) return;
-      final remote = _files.api?.caret.value;
+      final remote = _files.api?.carets.value[_app.appViewId ?? 0];
       final rect = remote != null && remote.displayId == _stream ? remote.rect : null;
       _keys.place(
         size: box.size,

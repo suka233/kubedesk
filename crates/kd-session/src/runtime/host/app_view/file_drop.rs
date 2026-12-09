@@ -41,7 +41,6 @@ pub(in crate::runtime::host) struct AppFileDrops {
     upload: Option<Upload>,
     clipboard: Option<(Instant, TemporaryFilePaste)>,
     staged: Vec<(Instant, tempfile::TempDir)>,
-    staged_instance: Option<u64>,
 }
 
 impl Drop for AppFileDrops {
@@ -57,24 +56,25 @@ impl Drop for AppFileDrops {
 }
 
 impl HostSession {
-    fn file_app(&self, desktop_ready: bool) -> Option<Rc<PublishedAppView>> {
-        let active = self.app_view.as_ref()?;
+    fn file_app(&self, display_id: u64, desktop_ready: bool) -> Option<Rc<PublishedAppView>> {
+        let app = self.app_view_for_display(display_id)?;
+        let active = self.app_views.get(&app.id)?;
         let features = self.features.as_ref()?;
-        if !desktop_ready
-            || self.macos_locked()
-            || features.input_suspended()
-            || active.lease.restoring()
-        {
-            return None;
-        }
         let peer = self.collaboration().peer();
-        self.published_app_view()
-            .filter(|app| app.owner == peer.id() && !app.paused.get() && peer.can_inject())
+        (desktop_ready
+            && !self.macos_locked()
+            && !features.input_suspended()
+            && !active.lease.restoring()
+            && app.owner == peer.id()
+            && !app.paused.get()
+            && peer.can_inject())
+        .then_some(app)
     }
 
     fn file_target(&self, app: &PublishedAppView, display_id: u64) -> Option<Option<u64>> {
         if app.seamless.is_some() {
             self.window_for_stream(display_id)
+                .filter(|(owner, _)| owner.id == app.id && owner.owner == app.owner)
                 .map(|(_, native)| Some(native))
         } else {
             (self.displays.id(&app.snapshot.id) == Some(display_id)).then_some(None)
@@ -127,7 +127,8 @@ impl HostSession {
             return Ok(());
         }
         let outcome = match self
-            .file_app(desktop_ready)
+            .file_app(selection.display_id, desktop_ready)
+            .filter(|app| self.app_view_has_focus(app))
             .filter(|app| self.file_target(app, selection.display_id).is_some())
         {
             Some(app)
@@ -150,7 +151,7 @@ impl HostSession {
                             id,
                             display_id: selection.display_id,
                             window_id: window,
-                            instance: app.started_by_request,
+                            instance: app.id,
                             work: tokio::task::spawn_blocking(move || {
                                 let directory = receiving.stage()?;
                                 let paths = receiving
@@ -237,21 +238,16 @@ impl HostSession {
         {
             state.clipboard.take();
         }
-        if self.app_view_operation.is_none() {
-            let instance = self.app_view.as_ref().map(|app| app.started_by_request);
-            if instance != state.staged_instance {
-                state.staged_instance = instance;
-                clean_up(state.clipboard.take(), std::mem::take(&mut state.staged));
-            }
-        }
+        state
+            .staged
+            .retain(|(cleanup, _)| Instant::now() < *cleanup);
         let Some(features) = self.features.as_ref().map(Features::app_files) else {
             return Ok(());
         };
-        let app = self.file_app(desktop_ready);
         if let Some(upload) = state.upload.as_ref() {
-            let target = app
-                .as_ref()
-                .filter(|app| app.started_by_request == upload.instance)
+            let target = self
+                .file_app(upload.display_id, desktop_ready)
+                .filter(|app| app.id == upload.instance && self.app_view_has_focus(app))
                 .filter(|app| self.file_target(app, upload.display_id).is_some());
             if target.is_none()
                 || !features.app_view_file_permissions().0
@@ -266,9 +262,13 @@ impl HostSession {
             {
                 let upload = state.upload.take().expect("finished upload");
                 let result = match upload.work.await {
-                    Ok(Ok(staged)) => {
-                        self.paste_app_files(state, &upload.source, app, upload.window_id, staged)
-                    }
+                    Ok(Ok(staged)) => self.paste_app_files(
+                        state,
+                        &upload.source,
+                        &app,
+                        (upload.display_id, upload.window_id),
+                        staged,
+                    ),
                     Ok(Err(error)) => Err(error),
                     Err(_) => Err(Error::Closed),
                 };
@@ -287,20 +287,23 @@ impl HostSession {
                 .await?;
             }
         }
-        let can_drag = app.is_some() && features.app_view_file_permissions().1;
+        let can_drag = features.app_view_file_permissions().1;
         let press = self.app_view_input.borrow().file_press.filter(|press| {
             can_drag
-                && app.as_ref().is_some_and(|app| {
-                    self.file_target(app, press.display).is_some()
-                        && self
-                            .app_view_backend
-                            .as_ref()
-                            .and_then(|backend| backend.foreground())
-                            .is_some_and(|owner| owner.pid == app.target.pid)
-                })
+                && self
+                    .file_app(press.display, desktop_ready)
+                    .is_some_and(|app| {
+                        self.file_target(&app, press.display).is_some()
+                            && self
+                                .app_view_backend
+                                .as_ref()
+                                .and_then(|backend| backend.foreground())
+                                .is_some_and(|owner| owner.pid == app.target.pid)
+                    })
         });
         if state.drag.as_ref().is_some_and(|drag| {
             !can_drag
+                || self.file_app(drag.press.display, desktop_ready).is_none()
                 || (!drag.handed_off && press != Some(drag.press))
                 || (drag.handed_off && press.is_some())
         }) {
@@ -360,11 +363,11 @@ impl HostSession {
         state: &mut AppFileDrops,
         source: &AppViewRemoteFiles,
         app: &PublishedAppView,
-        window: u64,
+        (display, window): (u64, u64),
         (directory, backup): (tempfile::TempDir, PreparedFilePaste),
     ) -> Result<()> {
         let backend = self.app_view_backend.as_ref().ok_or(Error::Unavailable)?;
-        if !source.available() || self.file_app(true).is_none() {
+        if !source.available() || self.file_app(display, true).is_none() {
             return Err(Error::PermissionDenied);
         }
         let paste = backup.publish()?;
@@ -374,7 +377,7 @@ impl HostSession {
             return Err(Error::Unavailable);
         }
         if !source.available()
-            || self.file_app(true).is_none()
+            || self.file_app(display, true).is_none()
             || backend
                 .foreground()
                 .is_none_or(|owner| owner.pid != app.target.pid)

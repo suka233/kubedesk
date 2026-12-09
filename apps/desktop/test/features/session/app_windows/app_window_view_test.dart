@@ -119,19 +119,15 @@ void main() {
     final secondStream = rig.windows.windowById(2)!.info.streamId!;
     expect(firstStream, isNot(secondStream));
 
-    session.appViewInput.caret.value = (
-      displayId: firstStream,
-      windowId: 1,
-      rect: const Rect.fromLTWH(160, 64, 6, 40),
-    );
+    session.appViewInput.carets.value = {
+      0: (displayId: firstStream, windowId: 1, rect: const Rect.fromLTWH(160, 64, 6, 40)),
+    };
     await settle(tester);
     expect(markedRect(), {'x': 80, 'y': 32, 'width': 3, 'height': 20});
 
-    session.appViewInput.caret.value = (
-      displayId: secondStream,
-      windowId: 2,
-      rect: const Rect.fromLTWH(240, 80, 4, 32),
-    );
+    session.appViewInput.carets.value = {
+      0: (displayId: secondStream, windowId: 2, rect: const Rect.fromLTWH(240, 80, 4, 32)),
+    };
     await settle(tester);
     expect(markedRect(), fallback);
 

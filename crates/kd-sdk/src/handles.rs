@@ -750,6 +750,51 @@ impl RemoteSession {
             .await?)
     }
 
+    /// Watches the window inventories by application view ID.
+    pub fn app_view_window_lists(
+        &self,
+    ) -> tokio::sync::watch::Receiver<std::collections::BTreeMap<u64, crate::AppViewWindows>> {
+        self.inner.app_view_window_lists()
+    }
+
+    /// Applies a window operation to one application view.
+    pub async fn operate_app_view_window_for(
+        &self,
+        app_view_id: u64,
+        operation: crate::AppViewWindowOperation,
+    ) -> Result<Option<crate::AppViewWindow>> {
+        Ok(self
+            .inner
+            .operate_app_view_window_for(app_view_id, operation)
+            .await?)
+    }
+
+    /// Resizes one application view, preserving its stable view ID.
+    pub async fn resize_app_view_for(
+        &self,
+        app_view_id: u64,
+        size: crate::MatchWindowSize,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self.inner.resize_app_view_for(app_view_id, size).await?)
+    }
+
+    /// Restores and releases one application view on the connection.
+    pub async fn end_app_view_for(&self, app_view_id: u64) -> Result<()> {
+        Ok(self.inner.end_app_view_for(app_view_id).await?)
+    }
+
+    /// Overrides the shortcut mapping for one application view.
+    pub async fn set_app_view_key_mapping_for(
+        &self,
+        app_view_id: u64,
+        enabled: bool,
+    ) -> Result<crate::AppViewKeyMapping> {
+        Ok(self
+            .inner
+            .set_app_view_key_mapping_for(app_view_id, enabled)
+            .await?)
+    }
+
     /// Operates on a window ID from the current inventory.
     pub async fn operate_app_view_window(
         &self,

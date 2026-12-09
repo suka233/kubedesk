@@ -119,36 +119,91 @@ class AppViewEvent {
 /// reminders the other computer sends, and tells it which display the keyboard
 /// is at.
 class SessionAppView extends ChangeNotifier {
-  SessionAppView._(this.session, this.access, this._views) {
+  SessionAppView._(this.session, this.access, this._views, this._root, {this.catalogId}) {
     _wasActive = state.active;
     if (_wasActive) SessionClipboard.of(session);
-    _views.setAppDisplay(state.display?.id);
-    access.appViewChanges.listen(_onState);
+    _setAppDisplay(state.display);
+    _stateSub = access.appViewChanges.listen(_onState);
     final windowsAccess = session.appViewWindowsAccess;
     if (windowsAccess != null) windows = SessionAppWindows(session, windowsAccess, this);
-    session.state.listen((s) {
+    _connectionSub = session.state.listen((s) {
       if (s.isClosed) {
         _timer?.cancel();
         _noticeTimer?.cancel();
         _focusTimer?.cancel();
+        if (_wasActive) {
+          _pendingDisplay = null;
+          _viewId = null;
+          _wasActive = false;
+          _onEnded(const AppViewState(endReason: AppViewEndReason.disconnected));
+          notifyListeners();
+        }
       }
     });
   }
 
   static final Expando<SessionAppView> _all = Expando('SessionAppView');
 
-  /// The remote app of [session], or null where the session has no such thing.
-  /// Whether the other computer can do it is [AppViewState.supported].
-  static SessionAppView? of(RemoteSession session) {
+  /// Session commands and focus for [session], or the controller for a particular
+  /// application identified by its catalog ID.
+  static SessionAppView? of(RemoteSession session, {int? catalogId}) {
     final access = session.appViewAccess;
     final views = SessionDisplayViews.of(session);
     if (access == null || views == null) return null;
-    return _all[session] ??= SessionAppView._(session, access, views);
+    final root = _all[session] ??= SessionAppView._(session, access, views, null);
+    return catalogId == null ? root : root._apps[catalogId];
   }
 
   final RemoteSession session;
   final AppViewAccess access;
   final SessionDisplayViews _views;
+  final SessionAppView? _root;
+  final int? catalogId;
+  final _apps = <int, SessionAppView>{};
+  late final StreamSubscription<AppViewState> _stateSub;
+  late final StreamSubscription<SessionState> _connectionSub;
+  int? _viewId;
+  AppViewDisplay? _pendingDisplay;
+
+  /// Address for operations on this view. Legacy connections omit the ID.
+  int? get appViewId => _viewId == 0 ? null : _viewId;
+
+  /// Whether the connection is in use by an application, including an opening app.
+  bool get hasOpenApps =>
+      _phase == AppViewPhase.opening || active || _apps.values.any((app) => app.hasOpenApps);
+
+  /// Gets the controller that owns this application's windows and lifecycle.
+  SessionAppView forApp(WorkspaceApp app) {
+    final root = _root ?? this;
+    if (!access.appViewState.multiSupported) return root;
+    return root._apps.putIfAbsent(app.id, () {
+      final child = SessionAppView._(session, access, _views, root, catalogId: app.id);
+      child.addListener(root.notifyListeners);
+      return child;
+    });
+  }
+
+  void _setAppDisplay(AppViewDisplay? display) {
+    _views.setAppDisplay(
+      display?.seamless == true && display!.appViewId != 0 ? null : display?.id,
+      owner: this,
+    );
+  }
+
+  void _bind(AppViewDisplay shown) {
+    _viewId = shown.appViewId;
+    _setAppDisplay(shown);
+    if (shown.appViewId != 0) {
+      // The start reply and the state event arrive independently over the bridge.
+      _pendingDisplay = shown;
+      _onState(access.appViewState);
+    }
+  }
+
+  void _emit(AppViewEvent event) {
+    _events.add(event);
+    _root?._events.add(event);
+  }
 
   /// The windows of the app, where it is shown as windows of its own.
   SessionAppWindows? windows;
@@ -181,7 +236,10 @@ class SessionAppView extends ChangeNotifier {
 
   // What the other computer says -----------------------------------------------
 
-  AppViewState get state => access.appViewState;
+  AppViewState get state => _stateFor(access.appViewState);
+
+  AppViewState _stateFor(AppViewState state) =>
+      _root != null && !state.multiSupported ? const AppViewState() : state.forView(_viewId);
 
   /// The other computer can show one application on a screen of its own, and
   /// this session can ask for it at all.
@@ -191,10 +249,10 @@ class SessionAppView extends ChangeNotifier {
   AppViewLaunch? get launch => _launch;
 
   /// The screen of the app, while it is up.
-  AppViewDisplay? get display => state.display;
+  AppViewDisplay? get display => state.display ?? _pendingDisplay;
 
   /// The app is up.
-  bool get active => state.active;
+  bool get active => display != null;
 
   /// The app is shown as a window for each of its own, not as one screen in one
   /// window.
@@ -272,6 +330,11 @@ class SessionAppView extends ChangeNotifier {
     bool takeOver = false,
     FlutterView? view,
   }) async {
+    if (_root == null && state.multiSupported) {
+      return forApp(
+        app,
+      ).open(app, controls: controls, title: title, takeOver: takeOver, view: view);
+    }
     if (_launch != null && (_phase == AppViewPhase.opening || _phase == AppViewPhase.active)) {
       await showWindow(controls, title);
       return;
@@ -312,7 +375,9 @@ class SessionAppView extends ChangeNotifier {
   /// the app goes. Where ending did not work the window stays, and the event
   /// says why.
   Future<void> endAndClose(WindowControls controls) async {
-    if (await endNow() && !seamless) controls.closeTab(Workspace.appViewTabId(session));
+    if (await endNow() && !seamless) {
+      controls.closeTab(Workspace.appViewTabId(session, catalogId: catalogId));
+    }
   }
 
   Future<bool> _showWindow(WindowControls controls, String title) async {
@@ -320,6 +385,7 @@ class SessionAppView extends ChangeNotifier {
     final opened = await controls.openAppViewWindow(
       session,
       title: title,
+      catalogId: catalogId,
       icon: launch?.icon,
       onClose: _windowClosed,
     );
@@ -336,6 +402,8 @@ class SessionAppView extends ChangeNotifier {
     _closedWhileStarting = false;
     _userEnding = false;
     _mappingChecked = false;
+    _viewId = null;
+    _pendingDisplay = null;
     _seamless = false;
     _clearNotice();
   }
@@ -351,7 +419,7 @@ class SessionAppView extends ChangeNotifier {
     _launch = AppViewLaunch(app: app, takeOver: takeOver);
     _begin();
     _windowOpen = true;
-    _events.add(AppViewEvent(AppViewEventKind.opening, name: app.name));
+    _emit(AppViewEvent(AppViewEventKind.opening, name: app.name));
     notifyListeners();
     final ratio = view?.devicePixelRatio ?? 1;
     final area = MatchArea(
@@ -374,9 +442,10 @@ class SessionAppView extends ChangeNotifier {
           ? await access.takeOverAppView(app.id, size, seamless: true)
           : await access.startAppView(app.id, size, seamless: true);
       _requested = size;
-      _views.setAppDisplay(shown.id);
       _phase = AppViewPhase.active;
       _seamless = shown.seamless;
+      _bind(shown);
+      if (_phase == AppViewPhase.ended) return;
       if (!shown.seamless) {
         // The other computer had only the one screen after all: the app is in one
         // window, which then follows its size.
@@ -391,7 +460,7 @@ class SessionAppView extends ChangeNotifier {
       _phase = AppViewPhase.failed;
       _failureCode = _codeOf(error);
       _windowOpen = false;
-      _events.add(AppViewEvent(AppViewEventKind.openFailed, code: _failureCode, name: app.name));
+      _emit(AppViewEvent(AppViewEventKind.openFailed, code: _failureCode, name: app.name));
       _launch = null;
     } finally {
       _busy = false;
@@ -407,14 +476,14 @@ class SessionAppView extends ChangeNotifier {
     _userEnding = true;
     _failureCode = code;
     _phase = AppViewPhase.failed;
-    _events.add(AppViewEvent(AppViewEventKind.openFailed, code: code, name: launch.name));
+    _emit(AppViewEvent(AppViewEventKind.openFailed, code: code, name: launch.name));
     unawaited(_endQuietly());
     notifyListeners();
   }
 
   /// Something about a window that was asked for did not work.
   void reportWindowFailure(String code) =>
-      _events.add(AppViewEvent(AppViewEventKind.resizeFailed, code: code));
+      _emit(AppViewEvent(AppViewEventKind.resizeFailed, code: code));
 
   /// Opens the app again after it ended or did not open.
   void retry() {
@@ -454,12 +523,12 @@ class SessionAppView extends ChangeNotifier {
           ? await access.takeOverAppView(launch.appId, size)
           : await access.startAppView(launch.appId, size);
       _requested = size;
-      _views.setAppDisplay(shown.id);
+      _bind(shown);
       if (_closedWhileStarting) {
         // The window went away while the app was being opened.
         _userEnding = true;
         unawaited(_endQuietly());
-      } else {
+      } else if (_phase != AppViewPhase.ended) {
         _phase = AppViewPhase.active;
         _applyRememberedMapping();
       }
@@ -504,7 +573,7 @@ class SessionAppView extends ChangeNotifier {
 
   Future<void> _endQuietly() async {
     try {
-      await access.endAppView();
+      await access.endAppView(appViewId: appViewId);
     } on Object {
       // The session is over, or the app is gone already: that is the end wanted.
     }
@@ -516,11 +585,11 @@ class SessionAppView extends ChangeNotifier {
     if (!active) return true;
     _userEnding = true;
     try {
-      await access.endAppView();
+      await access.endAppView(appViewId: appViewId);
       return true;
     } on Object catch (error) {
       _userEnding = false;
-      _events.add(AppViewEvent(AppViewEventKind.endFailed, code: _codeOf(error)));
+      _emit(AppViewEvent(AppViewEventKind.endFailed, code: _codeOf(error)));
       return false;
     }
   }
@@ -554,9 +623,9 @@ class SessionAppView extends ChangeNotifier {
     _hold = Size(shown.width.toDouble(), shown.height.toDouble());
     notifyListeners();
     try {
-      final next = await access.resizeAppView(size);
+      final next = await access.resizeAppView(size, appViewId: appViewId);
       _requested = size;
-      _views.setAppDisplay(next.id);
+      _setAppDisplay(next);
       // The first picture of the new size follows in a moment.
       _settleTimer = Timer(kAppViewSettleTime, () {
         _hold = null;
@@ -595,7 +664,7 @@ class SessionAppView extends ChangeNotifier {
   Future<void> setKeyMapping(bool on) async {
     final launch = _launch;
     try {
-      final reply = await access.setAppViewKeyMapping(on);
+      final reply = await access.setAppViewKeyMapping(on, appViewId: appViewId);
       if (launch != null) {
         AppViewMemory.instance?.rememberKeyMapping(
           session.peerId,
@@ -604,7 +673,7 @@ class SessionAppView extends ChangeNotifier {
         );
       }
     } on Object catch (error) {
-      _events.add(AppViewEvent(AppViewEventKind.keyMappingFailed, code: _codeOf(error)));
+      _emit(AppViewEvent(AppViewEventKind.keyMappingFailed, code: _codeOf(error)));
     }
   }
 
@@ -619,26 +688,36 @@ class SessionAppView extends ChangeNotifier {
     if (!mapping.applies) return;
     final remembered = AppViewMemory.instance?.keyMapping(session.peerId, launch.memoryKey);
     if (remembered == null || remembered == mapping.enabled) return;
-    unawaited(access.setAppViewKeyMapping(remembered).then<void>((_) {}, onError: (Object _) {}));
+    unawaited(
+      access
+          .setAppViewKeyMapping(remembered, appViewId: appViewId)
+          .then<void>((_) {}, onError: (Object _) {}),
+    );
   }
 
   // Reminders and the end -------------------------------------------------------
 
-  void _onState(AppViewState next) {
-    final isActive = next.active;
-    final ended = _wasActive && !isActive;
+  void _onState(AppViewState snapshot) {
+    final next = _stateFor(snapshot);
+    final pending = _pendingDisplay;
+    if (snapshot.views.containsKey(_viewId) || !snapshot.supported) _pendingDisplay = null;
+    final shown = next.display ?? _pendingDisplay;
+    final isActive = shown != null;
+    final ended = (_wasActive || (pending != null && next.endReason != null)) && !isActive;
     final began = !_wasActive && isActive;
     _wasActive = isActive;
     if (began) {
       SessionClipboard.of(session);
       _lastSeq = null;
       // The other computer knows nothing of where the keyboard is yet.
-      _focusSent = false;
-      _sentFocus = null;
-      _scheduleFocus();
+      if (!snapshot.multiSupported) {
+        _focusSent = false;
+        _sentFocus = null;
+      }
+      (_root ?? this)._scheduleFocus();
     }
     if (isActive) {
-      _views.setAppDisplay(next.display!.id);
+      _setAppDisplay(shown);
       _applyRememberedMapping();
       // The desktop of this computer follows the app from now on: its notifications,
       // its number, its place in the tray.
@@ -649,7 +728,10 @@ class SessionAppView extends ChangeNotifier {
       _lastSeq = reminder.seq;
       _showNotice(reminder);
     }
-    if (ended) _onEnded(next);
+    if (ended) {
+      _onEnded(next);
+      _viewId = null;
+    }
     notifyListeners();
   }
 
@@ -683,7 +765,7 @@ class SessionAppView extends ChangeNotifier {
     _resizing = false;
     _requested = null;
     _clearNotice();
-    _views.setAppDisplay(null);
+    _setAppDisplay(null);
     if (_seamless) {
       // The windows went with it; there is no window of its own that stays.
       _seamless = false;
@@ -718,7 +800,7 @@ class SessionAppView extends ChangeNotifier {
     _end = end;
     _phase = AppViewPhase.ended;
     if (reason != AppViewEndReason.requested) {
-      _events.add(AppViewEvent(AppViewEventKind.ended, end: end));
+      _emit(AppViewEvent(AppViewEventKind.ended, end: end));
     }
   }
 
@@ -737,60 +819,68 @@ class SessionAppView extends ChangeNotifier {
   /// when no window of the session is in front. (Without a remote app there is
   /// one application in front at a time, and nothing to tell.)
   void reportFocus(Object source, {required bool focused, required int? displayId}) {
-    final before = _focus[source];
-    if (before != null && before == (focused, displayId)) return;
-    _focus[source] = (focused, displayId);
-    _scheduleFocus();
+    final root = _root ?? this;
+    final before = root._focus[source];
+    if (before == (focused, displayId)) return;
+    root._focus.remove(source);
+    root._focus[source] = (focused, displayId);
+    if (focused && displayId != null && root.state.multiSupported) {
+      root._focusTimer?.cancel();
+      unawaited(root._sendFocus());
+    } else {
+      root._scheduleFocus();
+    }
   }
 
   /// The window of [source] is gone.
   void forgetFocus(Object source) {
-    if (_focus.remove(source) != null) _scheduleFocus();
+    final root = _root ?? this;
+    if (root._focus.remove(source) != null) root._scheduleFocus();
   }
+
+  Future<void> _focusWork = Future.value();
+
+  /// Input following native activation waits for the focus request to be sent.
+  Future<void> get focusSettled => (_root ?? this)._focusWork;
 
   void _scheduleFocus() {
-    if (_focusRefused || !active || session.currentState.isClosed) return;
-    _focusTimer ??= Timer(kAppViewFocusDelay, _sendFocus);
+    if (_focusRefused || !hasOpenApps || session.currentState.isClosed) return;
+    _focusTimer ??= Timer(kAppViewFocusDelay, () => unawaited(_sendFocus()));
   }
 
-  void _sendFocus() {
+  Future<void> _sendFocus() {
     _focusTimer = null;
-    if (_focusRefused || !active || session.currentState.isClosed) return;
+    if (_focusRefused || !hasOpenApps || session.currentState.isClosed) return _focusWork;
     int? target;
-    for (final (focused, displayId) in _focus.values) {
+    for (final (focused, displayId) in _focus.values.toList().reversed) {
       if (focused) {
         target = displayId;
         break;
       }
     }
-    // Nothing was said before, and nothing is at the keyboard: that is what the
-    // other computer assumes.
-    if (_focusSent ? target == _sentFocus : target == null) return;
+    if (_focusSent ? target == _sentFocus : target == null) return _focusWork;
     _sentFocus = target;
     _focusSent = true;
-    unawaited(
-      access
-          .focusAppViewDisplay(target)
-          .then<void>(
-            (_) {},
-            onError: (Object error) {
-              // A host that does not know this request is left alone from now on.
-              if (error is KdError &&
-                  const {
-                    'invalid_argument',
-                    'unsupported',
-                    'unknown_request',
-                    'app_view_invalid_request',
-                  }.contains(error.code)) {
-                _focusRefused = true;
-              }
-            },
-          ),
-    );
+    return _focusWork = access
+        .focusAppViewDisplay(target)
+        .then<void>(
+          (_) {},
+          onError: (Object error) {
+            if (error is KdError &&
+                const {
+                  'invalid_argument',
+                  'unsupported',
+                  'unknown_request',
+                  'app_view_invalid_request',
+                }.contains(error.code)) {
+              _focusRefused = true;
+            }
+          },
+        );
   }
 
   @visibleForTesting
-  int? get lastFocusSent => _sentFocus;
+  int? get lastFocusSent => (_root ?? this)._sentFocus;
 
   // Back to the normal picture ---------------------------------------------------
 
@@ -819,6 +909,11 @@ class SessionAppView extends ChangeNotifier {
     _noticeTimer?.cancel();
     _focusTimer?.cancel();
     windows?.dispose();
+    for (final app in _apps.values) {
+      app.dispose();
+    }
+    unawaited(_stateSub.cancel());
+    unawaited(_connectionSub.cancel());
     unawaited(_events.close());
     super.dispose();
   }

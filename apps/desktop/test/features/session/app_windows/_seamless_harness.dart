@@ -125,12 +125,19 @@ class SeamlessMac extends MockRemoteSession {
     AppViewWindowAction action, {
     int? widthPx,
     int? heightPx,
+    int? appViewId,
   }) {
     if (action == AppViewWindowAction.close && keepOnClose) {
       appViewWindowLog.add('close $windowId');
       return Future.value(appViewWindows?.byId(windowId));
     }
-    return super.operateAppViewWindow(windowId, action, widthPx: widthPx, heightPx: heightPx);
+    return super.operateAppViewWindow(
+      windowId,
+      action,
+      widthPx: widthPx,
+      heightPx: heightPx,
+      appViewId: appViewId,
+    );
   }
 
   @override
@@ -139,9 +146,9 @@ class SeamlessMac extends MockRemoteSession {
   }
 
   @override
-  Future<void> endAppView() {
+  Future<void> endAppView({int? appViewId}) {
     ended++;
-    return super.endAppView();
+    return super.endAppView(appViewId: appViewId);
   }
 
   @override

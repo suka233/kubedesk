@@ -122,6 +122,41 @@ void main() {
       await windows.dispose();
     });
 
+    test('replaces window inventories and remembers icons independently', () async {
+      final requests = <Map<String, Object?>>[];
+      final windows = NativeAppViewWindows((request) async {
+        requests.add(request);
+        return null;
+      });
+      addTearDown(windows.dispose);
+      final first = (jsonDecode(listJson(icon: true)) as Map<String, dynamic>)..['app_view_id'] = 4;
+      final second = (jsonDecode(listJson()) as Map<String, dynamic>)
+        ..['app_view_id'] = 9
+        ..['display_id'] = 7
+        ..['icon_png'] = base64Encode([1, 2, 3])
+        ..['stream_limit_reached'] = true;
+      windows.receive(
+        jsonEncode({
+          'views': [first, second],
+          'subscribed_display_ids': [1, 6],
+        }),
+      );
+      expect(windows.lists[4]!.iconPng, [9, 8, 7]);
+      expect(windows.lists[9]!.iconPng, [1, 2, 3]);
+      expect(windows.lists[9]!.streamLimitReached, isTrue);
+
+      second.remove('icon_png');
+      windows.receive(
+        jsonEncode({
+          'views': [second],
+        }),
+      );
+      expect(windows.lists.keys, [9]);
+      expect(windows.lists[9]!.iconPng, [1, 2, 3]);
+      await windows.operate(41, AppViewWindowAction.close, appViewId: 9);
+      expect(requests.single['app_view_id'], 9);
+    });
+
     test('takes the list of windows, the menu of a window with it', () async {
       final windows = NativeAppViewWindows((_) async => null);
       final seen = <AppViewWindows?>[];

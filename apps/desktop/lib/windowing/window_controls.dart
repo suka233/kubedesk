@@ -51,6 +51,7 @@ abstract class WindowControls {
     RemoteSession session, {
     required String title,
     Uint8List? icon,
+    int? catalogId,
     required FutureOr<void> Function() onClose,
   });
 
@@ -94,6 +95,7 @@ class _FallbackWindowControls implements WindowControls {
     RemoteSession session, {
     required String title,
     Uint8List? icon,
+    int? catalogId,
     required FutureOr<void> Function() onClose,
   }) async => false;
   @override

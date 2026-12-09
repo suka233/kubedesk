@@ -126,6 +126,8 @@ message SessionMessage {
     AppViewFiles app_view_files = 869;
 
     Presence presence = 870;
+    AppViewRequest app_view_multi_request = 871;
+    AppViewResult app_view_multi_result = 872;
     AppViewWindowVisibility app_view_window_visibility = 873;
   }
 }
@@ -166,6 +168,8 @@ message Hello {
   bool app_view_notifications = 873;
   // Supports remote caret geometry and application file drag and drop.
   bool app_view_input_details = 874;
+  // Supports independently addressed application views on one connection.
+  bool app_view_multi = 875;
   // Supports reporting whether the controller's native window is visible.
   bool app_view_window_visibility = 876;
 }
@@ -819,6 +823,7 @@ enum AppViewStatus {
   APP_VIEW_STATUS_CAPTURE_FAILED = 18;
   APP_VIEW_STATUS_NOT_ACTIVE = 19;
   APP_VIEW_STATUS_WINDOW_NOT_FOUND = 20;
+  APP_VIEW_STATUS_LIMIT_REACHED = 21;
 }
 
 enum AppViewEndReason {
@@ -849,6 +854,8 @@ message AppViewRequest {
   AppViewWindowOperation window_operation = 858;
   // Window-local physical pixels for ProbeDrag; this request never injects a press.
   MouseMove pointer = 859;
+  // Required for Resize, End, Window and SetKeyMapping with app_view_multi.
+  uint64 app_view_id = 860;
 }
 
 message AppViewDisplay {
@@ -858,6 +865,8 @@ message AppViewDisplay {
   bool hi_dpi = 853;
   string app_name = 854;
   bool seamless = 855;
+  // Stable until the application view ends, including across display replacement.
+  uint64 app_view_id = 856;
 }
 
 message AppViewKeyMapping {
@@ -879,6 +888,7 @@ message AppViewNotice {
   string owner = 3;
   uint64 seq = 4;
   optional uint64 display_id = 5;
+  uint64 app_view_id = 6;
 }
 
 message AppViewResult {
@@ -899,6 +909,8 @@ message AppViewResult {
   // Actual geometry after a resize or zoom, including application-imposed limits.
   AppViewWindow window = 861;
   bool native_drag = 862;
+  // Identifies the affected view even when its display was removed.
+  uint64 app_view_id = 863;
 }
 
 enum AppViewWindowKind {
@@ -948,6 +960,9 @@ message AppViewWindows {
   bytes icon_png = 3;
   // Current subscription after automatically adding or removing window streams.
   SubscribeDisplays subscription = 4;
+  uint64 app_view_id = 5;
+  // One or more windows have no stream because the session reached its limit.
+  bool stream_limit_reached = 6;
 }
 
 enum AppViewWindowAction {
@@ -981,6 +996,7 @@ message AppViewDrag {
   // Cumulative displacement since pointer down, in host logical points.
   double dx_points = 4;
   double dy_points = 5;
+  uint64 app_view_id = 6;
 }
 
 message AppViewPointer {
@@ -1001,11 +1017,13 @@ message AppViewNotification {
   uint64 timestamp_ms = 4;
   // Increasing per session, starting at 1. A summary takes one sequence number.
   uint64 sequence = 5;
+  uint64 app_view_id = 6;
 }
 
 message AppViewBadge {
   // Empty clears the badge for the active remote application.
   string text = 1;
+  uint64 app_view_id = 2;
 }
 
 message AppViewCaret {
@@ -1013,6 +1031,7 @@ message AppViewCaret {
   uint64 display_id = 1;
   uint64 window_id = 2;
   AppViewCaretRect rect = 3;
+  uint64 app_view_id = 4;
 }
 
 message AppViewCaretRect {
