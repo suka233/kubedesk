@@ -243,8 +243,8 @@ void DesktopIntegration::Handle(const flutter::MethodCall<Value>& call, Result& 
   } else if (method == "setTrayMenu") {
     if (const auto* items = value ? std::get_if<EncodableList>(value) : nullptr) {
       std::vector<TrayItem> updated;
-      for (const auto& value : *items) {
-        const auto* item = std::get_if<EncodableMap>(&value);
+      for (const auto& entry : *items) {
+        const auto* item = std::get_if<EncodableMap>(&entry);
         if (!item) break;
         if (const auto* separator = Field<bool>(*item, "separator"); separator && *separator) {
           updated.push_back({{}, {}, false, true});
