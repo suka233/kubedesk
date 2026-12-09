@@ -817,6 +817,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appFilesDropDenied => 'File drop needs remote input, file and clipboard access.';
 
   @override
+  String appFilesDropMissing(String missing) {
+    return 'The other computer has not allowed $missing, so files cannot be dropped here.';
+  }
+
+  @override
+  String get appFilesDropJoin => ', ';
+
+  @override
   String get appFilesUploading => 'Sending files…';
 
   @override
@@ -5042,7 +5050,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appViewToolbarHowTo =>
-      'Move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, to bring this toolbar out.';
+      'Rest the pointer in the top middle of the window for a moment, or press Ctrl+Alt+Shift+T, to bring this toolbar out.';
 
   @override
   String get appViewToolbarEscHint => 'Esc puts it away.';
@@ -5129,6 +5137,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appWindowPausedHint => 'Click this window and it picks up again.';
+
+  @override
+  String get appWindowButtonClose => 'Close window';
+
+  @override
+  String get appWindowButtonMinimize => 'Minimize window';
+
+  @override
+  String get appWindowButtonMaximize => 'Maximize window';
+
+  @override
+  String get appWindowButtonRestore => 'Restore window size';
 
   @override
   String appViewStartFailedBecause(String app, String reason) {

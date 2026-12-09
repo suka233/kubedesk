@@ -385,6 +385,19 @@
   "@appFilesDropDenied": {
     "description": "Why a remote app window cannot accept this file drop"
   },
+  "appFilesDropMissing": "The other computer has not allowed {missing}, so files cannot be dropped here.",
+  "@appFilesDropMissing": {
+    "description": "Why a remote app window cannot accept this file drop, naming the permissions the other computer has not granted (joined by the next entry)",
+    "placeholders": {
+      "missing": {
+        "type": "String"
+      }
+    }
+  },
+  "appFilesDropJoin": ", ",
+  "@appFilesDropJoin": {
+    "description": "Goes between the names of the permissions in the sentence that says what is missing for a file drop"
+  },
   "appFilesUploading": "Sending files…",
   "@appFilesUploading": {
     "description": "Progress hint after dropping files in a remote application"
@@ -3366,7 +3379,7 @@
     "description": "Short label of the end button on the floating toolbar of a remote app"
   },
   "appViewEndTip": "End the remote app. The app keeps running on the other computer, and its windows go back to its screen.",
-  "appViewToolbarHowTo": "Move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, to bring this toolbar out.",
+  "appViewToolbarHowTo": "Rest the pointer in the top middle of the window for a moment, or press Ctrl+Alt+Shift+T, to bring this toolbar out.",
   "@appViewToolbarHowTo": {
     "description": "Tooltip of the connection chip on the floating toolbar of a remote app: how to bring the toolbar out"
   },
@@ -3455,6 +3468,22 @@
     "description": "Shown over the window of a remote app whose picture the other computer has stopped sending (it keeps a limited number of windows running)"
   },
   "appWindowPausedHint": "Click this window and it picks up again.",
+  "appWindowButtonClose": "Close window",
+  "@appWindowButtonClose": {
+    "description": "Spoken name of the red window button drawn over the picture of a remote app's window"
+  },
+  "appWindowButtonMinimize": "Minimize window",
+  "@appWindowButtonMinimize": {
+    "description": "Spoken name of the yellow window button drawn over the picture of a remote app's window"
+  },
+  "appWindowButtonMaximize": "Maximize window",
+  "@appWindowButtonMaximize": {
+    "description": "Spoken name of the green window button while the window is not maximized"
+  },
+  "appWindowButtonRestore": "Restore window size",
+  "@appWindowButtonRestore": {
+    "description": "Spoken name of the green window button while the window is maximized"
+  },
   "appViewStartFailedBecause": "{app} could not be opened: {reason}",
   "@appViewStartFailedBecause": {
     "placeholders": {

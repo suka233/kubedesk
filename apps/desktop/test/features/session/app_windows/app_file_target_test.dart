@@ -10,11 +10,18 @@ import 'package:kubedesk_desktop/features/session/app_windows/app_file_target.da
 
 import '../_harness.dart';
 import '_app_view_input_fake.dart';
+import '_seamless_harness.dart' show SeamlessMac;
 
 const _view = 7;
 const _display = 901;
 
 class _Session extends FakeRemoteSession implements AppViewInputAccess {
+  @override
+  final FakeAppViewInput appViewInput = FakeAppViewInput();
+}
+
+/// A session that has permissions to take away.
+class _GrantedSession extends SeamlessMac implements AppViewInputAccess {
   @override
   final FakeAppViewInput appViewInput = FakeAppViewInput();
 }
@@ -162,6 +169,60 @@ void main() {
     await tester.pump(const Duration(milliseconds: 48));
     expect(input.taken, isEmpty);
     expect(native.calls.map((call) => call.method), isNot(contains('startDrag')));
+  });
+
+  testWidgets('a refused drop says which of the permissions it needs the other computer lacks', (
+    tester,
+  ) async {
+    final native = _NativeDrop(tester.binding.defaultBinaryMessenger);
+    final session = _GrantedSession();
+    addTearDown(session.appViewInput.dispose);
+    addTearDown(session.close);
+    final target = AppFileTarget(session, () {}, (_) => (0, 0));
+    addTearDown(target.dispose);
+    target.update(view: _view, display: _display, live: true);
+    await _showHint(tester, target);
+
+    Future<void> refused() async {
+      await native.send('hover', {'x': 1, 'y': 2, 'count': 1, 'accept': false});
+      await tester.pump();
+    }
+
+    session.simulatePermissions({
+      SessionPermission.view,
+      SessionPermission.input,
+      SessionPermission.clipboardWrite,
+    });
+    await refused();
+    expect(
+      find.text(
+        'The other computer has not allowed File transfer, so files cannot be dropped here.',
+      ),
+      findsOneWidget,
+    );
+    session.simulatePermissions({SessionPermission.view, SessionPermission.input});
+    await refused();
+    expect(
+      find.text(
+        'The other computer has not allowed File transfer, Clipboard, so files cannot be dropped here.',
+      ),
+      findsOneWidget,
+    );
+    session.simulatePermissions({SessionPermission.view});
+    await refused();
+    expect(
+      find.textContaining('Keyboard and mouse, File transfer, Clipboard'),
+      findsOneWidget,
+    );
+    // Everything is allowed, and it is refused all the same: the general reason.
+    session.simulatePermissions({
+      SessionPermission.view,
+      SessionPermission.input,
+      SessionPermission.fileWrite,
+      SessionPermission.clipboardWrite,
+    });
+    await refused();
+    expect(find.text('File drop needs remote input, file and clipboard access.'), findsOneWidget);
   });
 
   testWidgets('a held drag starts outside its window and cancellation clears the promise', (

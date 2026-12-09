@@ -1545,6 +1545,18 @@ abstract class AppLocalizations {
   /// **'File drop needs remote input, file and clipboard access.'**
   String get appFilesDropDenied;
 
+  /// Why a remote app window cannot accept this file drop, naming the permissions the other computer has not granted (joined by the next entry)
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer has not allowed {missing}, so files cannot be dropped here.'**
+  String appFilesDropMissing(String missing);
+
+  /// Goes between the names of the permissions in the sentence that says what is missing for a file drop
+  ///
+  /// In en, this message translates to:
+  /// **', '**
+  String get appFilesDropJoin;
+
   /// Progress hint after dropping files in a remote application
   ///
   /// In en, this message translates to:
@@ -8496,7 +8508,7 @@ abstract class AppLocalizations {
   /// Tooltip of the connection chip on the floating toolbar of a remote app: how to bring the toolbar out
   ///
   /// In en, this message translates to:
-  /// **'Move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, to bring this toolbar out.'**
+  /// **'Rest the pointer in the top middle of the window for a moment, or press Ctrl+Alt+Shift+T, to bring this toolbar out.'**
   String get appViewToolbarHowTo;
 
   /// No description provided for @appViewToolbarEscHint.
@@ -8630,6 +8642,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Click this window and it picks up again.'**
   String get appWindowPausedHint;
+
+  /// Spoken name of the red window button drawn over the picture of a remote app's window
+  ///
+  /// In en, this message translates to:
+  /// **'Close window'**
+  String get appWindowButtonClose;
+
+  /// Spoken name of the yellow window button drawn over the picture of a remote app's window
+  ///
+  /// In en, this message translates to:
+  /// **'Minimize window'**
+  String get appWindowButtonMinimize;
+
+  /// Spoken name of the green window button while the window is not maximized
+  ///
+  /// In en, this message translates to:
+  /// **'Maximize window'**
+  String get appWindowButtonMaximize;
+
+  /// Spoken name of the green window button while the window is maximized
+  ///
+  /// In en, this message translates to:
+  /// **'Restore window size'**
+  String get appWindowButtonRestore;
 
   /// No description provided for @appViewStartFailedBecause.
   ///

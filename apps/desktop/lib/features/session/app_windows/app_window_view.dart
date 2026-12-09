@@ -22,7 +22,9 @@ import '../session_input_state.dart';
 import '../session_state_overlay.dart';
 import '../session_streams.dart';
 import '../session_view_state.dart';
+import '../toolbar_dock.dart' show kToolbarEdgeGap;
 import 'app_file_target.dart';
+import 'app_window_buttons.dart';
 import 'app_window_geometry.dart';
 import 'app_window_keys.dart';
 import 'app_window_picture.dart';
@@ -110,6 +112,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   int _held = 0;
   Offset _lastLocal = Offset.zero;
   bool _inside = false;
+  bool _plateDown = false;
   bool _introChecked = false;
   bool _imeScheduled = false;
 
@@ -136,7 +139,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     }, _fileDropPoint);
     _files.api?.carets.addListener(_scheduleIme);
     _controls = _AppWindowControls(_windows, _window);
-    _reveal = AppViewToolbarReveal()..addListener(_rebuild);
+    _reveal = AppViewToolbarReveal(dwell: kAppWindowRevealDwell)..addListener(_rebuild);
     _window.addListener(_onWindowChanged);
     _app.addListener(_onAppChanged);
     _inputBlock.addListener(_syncLive);
@@ -316,6 +319,14 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     return (Offset.zero & box.size).contains(local) ? _point(local) : null;
   }
 
+  /// The plate over the badge that the other computer's system draws on the window: its
+  /// pointer is not the window's. A press there is a press on the title bar (it drags the
+  /// window, two of them maximize it), and nothing of it, nor of a move or a wheel, goes to
+  /// the other computer, where it would be on the badge.
+  Rect? get _plate => AppWindowButtonsLayout.of(_window.info, _ratio)?.plate;
+
+  bool _onPlate(Offset local) => _plate?.contains(local) ?? false;
+
   Offset _at(Offset local) {
     final (x, y) = _point(local);
     return Offset(x.toDouble(), y.toDouble());
@@ -383,7 +394,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       case PointerDownEvent() || PointerMoveEvent() || PointerUpEvent():
         _buttons(e);
       case PointerHoverEvent():
-        _press.hover(_at(e.localPosition));
+        if (!_onPlate(e.localPosition)) _press.hover(_at(e.localPosition));
       case PointerCancelEvent():
         _press.cancel();
         _held = 0;
@@ -411,13 +422,17 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     // left of the last one (its end never came) is forgotten.
     if (changed & mask & kPrimaryButton != 0) _window.dragShift = Offset.zero;
     final at = _at(e.localPosition);
+    final onPlate = _onPlate(e.localPosition);
     _held = mask;
     for (final entry in _buttonBits.entries) {
       if (changed & entry.key == 0) continue;
       final down = mask & entry.key != 0;
       if (entry.key == kPrimaryButton) {
         if (down) {
-          if (_view.swapMouseButtons) {
+          _plateDown = onPlate;
+          if (onPlate) {
+            _press.down(at, nativeTitle: true, maybeTitle: false, viewOnly: true);
+          } else if (_view.swapMouseButtons) {
             if (_inputAllowed) sendButton(at, down: true);
           } else {
             final info = _window.info;
@@ -431,12 +446,13 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
               viewOnly: _viewOnly,
             );
           }
-        } else if (_view.swapMouseButtons) {
+        } else if (_view.swapMouseButtons && !_plateDown) {
           if (_inputAllowed) sendButton(at, down: false);
         } else {
+          _plateDown = false;
           _press.up(at);
         }
-      } else if (_inputAllowed) {
+      } else if (_inputAllowed && !onPlate) {
         final stream = _stream;
         if (stream != null) {
           _windows.sender.button(
@@ -454,7 +470,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
 
   void _wheel(Offset local, double dx, double dy) {
     final stream = _stream;
-    if (stream == null || !_inputAllowed) return;
+    if (stream == null || !_inputAllowed || _onPlate(local)) return;
     final (x, y) = _point(local);
     _windows.sender.wheel(stream, x, y, dx * _ratio, dy * _ratio);
   }
@@ -507,6 +523,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
             cornerPx: _window.maximized ? 0 : appWindowCornerPx(info),
           );
     picture = ColoredBox(color: t.surface, child: picture);
+    final buttons = AppWindowButtonsLayout.of(info, _ratio);
     return WindowScope(
       controls: _controls,
       child: ClipRRect(
@@ -549,6 +566,29 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
                   ),
                 ),
               ),
+              // The buttons of the window, over the badge that the other computer's system
+              // puts on top of its own.
+              if (buttons != null)
+                Positioned.fill(
+                  child: AppWindowButtonsLayer(
+                    layout: buttons,
+                    active: focused,
+                    maximized: _window.maximized,
+                    onClose: () => unawaited(_windows.closeRemote(_window)),
+                    onMinimize: () => unawaited(_windows.minimize(_window)),
+                    onZoom: () => _windows.toggleMaximized(_window),
+                    cover: stream == null
+                        ? null
+                        : AppWindowBadgeCover(
+                            layout: buttons,
+                            session: _session,
+                            streamId: stream,
+                            picturePx: info.captureRect.size,
+                            region: windowRegionInPicture(info),
+                            pixelRatio: _ratio,
+                          ),
+                  ),
+                ),
               if (!_connected)
                 Positioned.fill(
                   child: SessionStateOverlay(
@@ -568,6 +608,10 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
                   onEnd: () => unawaited(_app.endNow()),
                   onActionDone: _focusPicture,
                   scopeNode: _toolbarScope,
+                  zoneSize: kAppWindowRevealZone,
+                  zoneInset: kAppWindowEdgeGuard,
+                  // Not over the window's own buttons.
+                  clearLeft: buttons == null ? kToolbarEdgeGap : buttons.plate.right + 8,
                 ),
               if (first)
                 Positioned(

@@ -10,6 +10,17 @@
     "zh": "拖入需要远程输入、文件和剪贴板权限。",
     "desc": "Why a remote app window cannot accept this file drop"
   },
+  "appFilesDropMissing": {
+    "en": "The other computer has not allowed {missing}, so files cannot be dropped here.",
+    "zh": "对方没有开放{missing}，所以不能把文件拖到这里。",
+    "desc": "Why a remote app window cannot accept this file drop, naming the permissions the other computer has not granted (joined by the next entry)",
+    "placeholders": {"missing": "String"}
+  },
+  "appFilesDropJoin": {
+    "en": ", ",
+    "zh": "、",
+    "desc": "Goes between the names of the permissions in the sentence that says what is missing for a file drop"
+  },
   "appFilesUploading": {
     "en": "Sending files…",
     "zh": "正在传送文件…",

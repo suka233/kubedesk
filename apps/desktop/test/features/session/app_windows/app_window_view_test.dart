@@ -334,7 +334,7 @@ void main() {
       expect(rig.session.appViewPointerLog, isEmpty);
     });
 
-    seamlessTest('known title bar drags immediately and its buttons receive clicks', (
+    seamlessTest('known title bar drags immediately and its buttons are the window\'s own', (
       tester,
     ) async {
       final session = _SlowDragProbe();
@@ -362,11 +362,14 @@ void main() {
       rig.host.emit(WindowDragEnded(rig.view(1)));
       await settle(tester);
 
+      // The window buttons are drawn here, over the other computer's: a press on one is
+      // not sent, it closes the window.
       await mouse.down(const Offset(20, 10));
       await mouse.up();
       await settle(tester);
       expect(session.probes, 0);
-      expect(_input(rig), containsAllInOrder(['left down 40,20', 'left up 40,20']));
+      expect(_input(rig), isEmpty);
+      expect(rig.session.appViewWindowLog, contains('close 1'));
     });
 
     seamlessTest('a title bar drawn by the app: the window follows, the pointer keeps its place', (

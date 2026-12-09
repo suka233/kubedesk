@@ -774,6 +774,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appFilesDropDenied => '拖入需要远程输入、文件和剪贴板权限。';
 
   @override
+  String appFilesDropMissing(String missing) {
+    return '对方没有开放$missing，所以不能把文件拖到这里。';
+  }
+
+  @override
+  String get appFilesDropJoin => '、';
+
+  @override
   String get appFilesUploading => '正在传送文件…';
 
   @override
@@ -4708,7 +4716,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appViewEndTip => '结束远程应用。应用本身继续在对方电脑上运行，它的窗口会回到对方的屏幕上。';
 
   @override
-  String get appViewToolbarHowTo => '把鼠标移到窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出这个工具条。';
+  String get appViewToolbarHowTo => '把鼠标在窗口顶部中间停一会儿，或按 Ctrl+Alt+Shift+T，可以呼出这个工具条。';
 
   @override
   String get appViewToolbarEscHint => '按 Esc 收起。';
@@ -4791,6 +4799,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appWindowPausedHint => '点一下这个窗口，会自动恢复显示。';
+
+  @override
+  String get appWindowButtonClose => '关闭窗口';
+
+  @override
+  String get appWindowButtonMinimize => '最小化窗口';
+
+  @override
+  String get appWindowButtonMaximize => '最大化窗口';
+
+  @override
+  String get appWindowButtonRestore => '还原窗口大小';
 
   @override
   String appViewStartFailedBecause(String app, String reason) {
