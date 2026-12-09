@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <memory>
 
 #include "flutter_window.h"
@@ -14,6 +15,13 @@ bool IsGuestLink(std::string_view link) {
   constexpr std::string_view prefix = "kubedesk://guest";
   return link.size() >= prefix.size() && link.size() <= kMaxGuestLinkLength &&
          _strnicmp(link.data(), prefix.data(), prefix.size()) == 0;
+}
+
+bool IsInstallerOfferPath(std::string_view path) {
+  return !path.empty() && path.size() <= kMaxInstallerOfferLength &&
+         path.find('\0') == std::string_view::npos &&
+         ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(),
+                               static_cast<int>(path.size()), nullptr, 0) > 0;
 }
 
 namespace {
@@ -30,12 +38,12 @@ HWND FindPrimaryWindow() {
   return result;
 }
 
-bool ForwardToPrimary(HWND hwnd, std::string_view link) {
+bool ForwardToPrimary(HWND hwnd, ULONG_PTR type, std::string_view payload) {
   DWORD pid = 0;
   ::GetWindowThreadProcessId(hwnd, &pid);
   if (pid) ::AllowSetForegroundWindow(pid);
-  COPYDATASTRUCT data{kGuestLinkMessage, static_cast<DWORD>(link.size()),
-                      const_cast<char*>(link.data())};
+  COPYDATASTRUCT data{type, static_cast<DWORD>(payload.size()),
+                      const_cast<char*>(payload.data())};
   DWORD_PTR handled = 0;
   return ::SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
                                reinterpret_cast<LPARAM>(&data),
@@ -48,6 +56,20 @@ bool ForwardToPrimary(HWND hwnd, std::string_view link) {
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   auto arguments = GetCommandLineArguments();
+  std::string installer_offer;
+  const auto offer_arg = std::find(arguments.begin(), arguments.end(),
+                                   "--installer-offer");
+  if (offer_arg != arguments.end()) {
+    const auto path = std::next(offer_arg);
+    if (path == arguments.end() || !IsInstallerOfferPath(*path) ||
+        *path == "--installer-offer" ||
+        std::find(std::next(path), arguments.end(), "--installer-offer") !=
+            arguments.end()) {
+      return EXIT_FAILURE;
+    }
+    installer_offer = std::move(*path);
+    arguments.erase(offer_arg, std::next(path));
+  }
   const std::unique_ptr<void, decltype(&::CloseHandle)> mutex(
       ::CreateMutexW(nullptr, TRUE, kInstanceMutex), &::CloseHandle);
   const bool already_running = ::GetLastError() == ERROR_ALREADY_EXISTS;
@@ -67,8 +89,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     // The first instance may still be creating its main window.
     for (;;) {
       if (HWND hwnd = FindPrimaryWindow()) {
+        if (!installer_offer.empty()) {
+          return ForwardToPrimary(hwnd, kInstallerOfferMessage, installer_offer)
+                     ? EXIT_SUCCESS
+                     : EXIT_FAILURE;
+        }
         const std::string_view target = link == arguments.end() ? std::string_view() : *link;
-        return ForwardToPrimary(hwnd, target) ? EXIT_SUCCESS : EXIT_FAILURE;
+        return ForwardToPrimary(hwnd, kGuestLinkMessage, target) ? EXIT_SUCCESS
+                                                                : EXIT_FAILURE;
       }
       const DWORD state = ::WaitForSingleObject(mutex.get(), 50);
       if (state == WAIT_OBJECT_0 || state == WAIT_ABANDONED) break;
@@ -98,10 +126,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   flutter::DartProject project(L"data");
 
   project.set_dart_entrypoint_arguments(std::move(arguments));
+  const bool activate_on_show = handoff || !installer_offer.empty();
+  if (!installer_offer.empty()) {
+    WindowManager::Instance().ReceiveInstallerOffer(std::move(installer_offer));
+  }
 
   int exit_code = EXIT_FAILURE;
   {
-    FlutterWindow window(project, /*activate_on_show=*/handoff);
+    FlutterWindow window(project, activate_on_show);
     Win32Window::Point origin(10, 10);
     Win32Window::Size size(1100, 720);
     if (window.Create(L"" KD_PRODUCT_NAME, origin, size)) {

@@ -213,11 +213,12 @@ Future<SessionInfo> connectAssistance({
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DesktopUpdater>>
 abstract class DesktopUpdater implements RustOpaqueInterface {
-  /// Checks, downloads or installs on a native worker thread.
+  /// Runs an update or installer offer operation on a native worker thread.
   Future<String> request({
     required int operation,
     required int activeSessions,
     String? proxy,
+    String? installerPath,
   });
 }
 

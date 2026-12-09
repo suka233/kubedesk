@@ -1,6 +1,7 @@
 //! Authenticated update channels. Only verified metadata can authorize a download.
 
 use std::{
+    cmp::Ordering,
     collections::BTreeMap,
     fs::OpenOptions,
     io::Write,
@@ -16,6 +17,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[cfg(any(windows, test))]
+mod installer_offer;
+#[cfg(windows)]
+pub use installer_offer::InstallerOffer;
 
 /// Startup is checked immediately; subsequent checks use this interval.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -33,6 +39,12 @@ pub enum Error {
     /// Invalid or untrusted channel data.
     #[error("invalid update: {0}")]
     Invalid(String),
+    /// A file could not be read as an installer for this product.
+    #[error("unable to recognize this installer")]
+    UnrecognizedInstaller,
+    /// The application still has active sessions.
+    #[error("end active sessions before updating")]
+    Busy,
     /// Detached signature verification failed.
     #[error("update channel signature is invalid")]
     Signature,
@@ -99,15 +111,14 @@ impl AvailableUpdate {
 
 /// Private temporary installer, automatically removed when dropped.
 pub struct DownloadedUpdate {
-    directory: TempDir,
-    path: PathBuf,
+    staged: StagedArtifact,
     update: AvailableUpdate,
 }
 
 impl DownloadedUpdate {
     /// Path to the authenticated installer.
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.staged.path
     }
     /// Verified metadata associated with these bytes.
     pub fn update(&self) -> &AvailableUpdate {
@@ -134,9 +145,37 @@ impl DownloadedUpdate {
         check_digest(self.update.artifact(), size, &digest.finalize())
     }
     /// Keeps the verified file alive for the detached installer process.
-    pub fn persist(mut self) -> Result<PathBuf> {
+    pub fn persist(self) -> Result<PathBuf> {
+        Ok(self.staged.persist())
+    }
+}
+
+struct StagedArtifact {
+    directory: TempDir,
+    path: PathBuf,
+}
+
+impl StagedArtifact {
+    fn new(directory: &Path, suffix: &str) -> Result<Self> {
+        let mut temporary = tempfile::Builder::new();
+        temporary.prefix("update-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temporary.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let directory = temporary.tempdir_in(directory)?;
+        #[cfg(windows)]
+        crate::state::private_directory(directory.path(), false).map_err(std::io::Error::other)?;
+        let path = directory
+            .path()
+            .join(format!("{}{suffix}", crate::build_config().product_name));
+        Ok(Self { directory, path })
+    }
+
+    fn persist(mut self) -> PathBuf {
         self.directory.disable_cleanup(true);
-        Ok(self.path)
+        self.path
     }
 }
 
@@ -169,8 +208,12 @@ pub fn verify_channel(bytes: &[u8], signature: &[u8], key: &[u8; 32]) -> Result<
 
 /// Compares semantic version precedence, ignoring build metadata.
 pub fn is_newer(candidate: &str, current: &str) -> Result<bool> {
+    Ok(compare_versions(candidate, current)?.is_gt())
+}
+
+fn compare_versions(candidate: &str, current: &str) -> Result<Ordering> {
     let parse = |value| Version::parse(value).map_err(|e| Error::Invalid(e.to_string()));
-    Ok(parse(candidate)?.cmp_precedence(&parse(current)?).is_gt())
+    Ok(parse(candidate)?.cmp_precedence(&parse(current)?))
 }
 
 /// HTTPS client with an embedded, independently trusted channel public key.
@@ -380,23 +423,11 @@ impl Updater {
         } else {
             " Setup.exe"
         };
-        let mut temporary = tempfile::Builder::new();
-        temporary.prefix("update-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            temporary.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let directory = temporary.tempdir_in(directory)?;
-        #[cfg(windows)]
-        crate::state::private_directory(directory.path(), false).map_err(std::io::Error::other)?;
-        let path = directory
-            .path()
-            .join(format!("{}{suffix}", crate::build_config().product_name));
+        let staged = StagedArtifact::new(directory, suffix)?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&path)?;
+            .open(&staged.path)?;
         let mut digest = Sha256::new();
         let mut size = 0u64;
         while let Some(chunk) = response.chunk().await? {
@@ -410,8 +441,7 @@ impl Updater {
         check_digest(artifact, size, &digest.finalize())?;
         file.sync_all()?;
         Ok(DownloadedUpdate {
-            directory,
-            path,
+            staged,
             update: update.clone(),
         })
     }

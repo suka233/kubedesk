@@ -24,6 +24,21 @@ Function OfferInteractiveUpgrade
   ReadRegStr $1 HKLM "${KD_UNINSTALL_KEY}" "InstallLocation"
   StrCmp $1 "" offer_done
   IfFileExists "$1\uninstall.exe" 0 offer_done
+  # NSIS strips /D= from $CMDLINE. Use the original count from ParseArguments.
+  StrCmp $ArgumentCount 1 0 offer_dialog
+  ReadRegDWORD $0 HKLM "${KD_UNINSTALL_KEY}" "InstallComplete"
+  StrCmp $0 1 0 offer_dialog
+  ReadRegDWORD $0 HKLM "${KD_UNINSTALL_KEY}" "InstallerOffer"
+  StrCmp $0 1 0 offer_dialog
+  ReadRegStr $0 HKLM "${KD_UNINSTALL_KEY}" "DesktopExecutable"
+  IfFileExists "$0" 0 offer_dialog
+  ClearErrors
+  Exec '"$0" --installer-offer "$EXEPATH"'
+  IfErrors offer_dialog
+  SetErrorLevel 0
+  Quit
+offer_dialog:
+  ClearErrors
   # The desktop single-instance mutex is shared with the portable app.
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(OfferUpgrade)" /SD IDNO IDNO offer_done
   StrCpy $INSTDIR $1

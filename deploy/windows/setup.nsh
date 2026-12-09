@@ -17,6 +17,7 @@ Var StatusFile
 Var ElevatedExe
 Var ElevatedArgs
 Var ElevationError
+Var ArgumentCount
 
 # Both processes use the same restricted status filename. Tokens are GUIDs,
 # never paths supplied to an elevated process.
@@ -29,6 +30,7 @@ Function ${PREFIX}ParseArguments
     SetErrorLevel 1
     Quit
   ${EndIf}
+  StrCpy $ArgumentCount $1
   ${DoWhile} $1 > 1
     IntOp $1 $1 - 1
     IntOp $2 $2 + ${NSIS_PTR_SIZE}
