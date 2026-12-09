@@ -131,6 +131,15 @@ class RemotePointer {
     _activePointer = null;
   }
 
+  /// Forgets the pointer state after the remote host ended its file drag.
+  void handoff() {
+    _held = 0;
+    _sent.clear();
+    _activePointer = null;
+    _pendingMove = null;
+    forgetPosition();
+  }
+
   void dispose() {
     if (_disposed) return;
     _disposed = true;

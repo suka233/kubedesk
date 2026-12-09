@@ -22,6 +22,7 @@ import '../session_input_state.dart';
 import '../session_state_overlay.dart';
 import '../session_streams.dart';
 import '../session_view_state.dart';
+import 'app_file_target.dart';
 import 'app_window_geometry.dart';
 import 'app_window_keys.dart';
 import 'app_window_picture.dart';
@@ -97,6 +98,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   late final SessionViewState _view;
   late final AppWindowKeys _keys;
   late final AppWindowPress _press;
+  late final AppFileTarget _files;
   late final _AppWindowControls _controls;
   late final AppViewToolbarReveal _reveal;
   final FocusNode _focus = FocusNode(debugLabel: 'remote app window');
@@ -127,6 +129,11 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _view = SessionViewState.of(_session);
     _keys = AppWindowKeys(_session);
     _press = AppWindowPress(this);
+    _files = AppFileTarget(_session, () {
+      _press.handoff();
+      _held &= ~kPrimaryButton;
+    }, _fileDropPoint);
+    _files.api?.caret.addListener(_scheduleIme);
     _controls = _AppWindowControls(_windows, _window);
     _reveal = AppViewToolbarReveal()..addListener(_rebuild);
     _window.addListener(_onWindowChanged);
@@ -141,6 +148,12 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _files.update(view: View.of(context).viewId, display: _stream, live: _inputAllowed);
+  }
+
+  @override
   void dispose() {
     _window.removeListener(_onWindowChanged);
     _app.removeListener(_onAppChanged);
@@ -152,6 +165,8 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _focus.removeListener(_syncLive);
     _toolbarScope.removeListener(_onToolbarFocus);
     _press.cancel();
+    _files.api?.caret.removeListener(_scheduleIme);
+    _files.dispose();
     _keys.dispose();
     _cursor.release();
     _reveal
@@ -231,6 +246,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       mode: _view.inputMethodMode,
       viewId: View.of(context).viewId,
     );
+    _files.update(view: View.of(context).viewId, display: _stream, live: _inputAllowed);
     if (live) _scheduleIme();
     _syncCursor();
     if (!_inputAllowed) {
@@ -243,17 +259,31 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   void _scheduleIme() {
     if (_imeScheduled) return;
     _imeScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
       _imeScheduled = false;
       if (!mounted) return;
       final box = _surface.currentContext?.findRenderObject();
       if (box is! RenderBox || !box.attached || !box.hasSize) return;
+      final remote = _files.api?.caret.value;
+      final rect = remote != null && remote.displayId == _stream ? remote.rect : null;
       _keys.place(
         size: box.size,
         transform: box.getTransformTo(null),
-        caret: AppWindowKeys.caretAt(_lastLocal, box.size),
+        caret: rect == null
+            ? AppWindowKeys.caretAt(_lastLocal, box.size)
+            : AppWindowKeys.fitCaret(
+                Rect.fromLTWH(
+                  rect.left / _ratio,
+                  rect.top / _ratio,
+                  rect.width / _ratio,
+                  rect.height / _ratio,
+                ),
+                Offset.zero & box.size,
+              ),
       );
     });
+    binding.ensureVisualUpdate();
   }
 
   /// The pointer takes the shape of the other computer's cursor while it is over the
@@ -277,6 +307,13 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   // The pointer -------------------------------------------------------------
 
   (int, int) _point(Offset local) => hostPoint(local, _ratio, shift: _window.dragShift);
+
+  (int, int)? _fileDropPoint(Offset viewPoint) {
+    final box = _surface.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    final local = box.globalToLocal(viewPoint);
+    return (Offset.zero & box.size).contains(local) ? _point(local) : null;
+  }
 
   Offset _at(Offset local) {
     final (x, y) = _point(local);
@@ -338,6 +375,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   }
 
   void _onPointer(PointerEvent e) {
+    if (_files.pointer(e)) return;
     _lastLocal = e.localPosition;
     if (e is PointerDownEvent) _wantKeyboard();
     switch (e) {
@@ -511,6 +549,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
                     hasPicture: true,
                   ),
                 ),
+              ListenableBuilder(listenable: _files, builder: (context, _) => _files.hint(context)),
               if (focused && _app.active)
                 AppViewToolbarLayer(
                   reveal: _reveal,

@@ -38,6 +38,7 @@ struct Request {
 pub(crate) struct Features {
     id: String,
     handle: FeatureHandle,
+    app_drag: crate::app_view_input::Drag,
     collaboration: Option<kd_sdk::SessionCollaboration>,
     windows: Option<kd_sdk::WindowsSessionControl>,
     root: PathBuf,
@@ -85,6 +86,7 @@ impl Features {
         let features = Rc::new(Self {
             id,
             handle: session.features(),
+            app_drag: Default::default(),
             collaboration: session.collaboration(),
             windows: session.windows_session_control(),
             root,
@@ -188,6 +190,12 @@ impl Features {
     pub(crate) async fn call(&self, payload: &str) -> Result<String, BridgeError> {
         let json: Value = serde_json::from_str(payload)
             .map_err(|error| BridgeError::new("invalid_argument", error.to_string()))?;
+        if let Some(kind) = json["kind"]
+            .as_str()
+            .and_then(|kind| kind.strip_prefix("app_files_"))
+        {
+            return self.app_drag.call(&self.handle, kind, &json).await;
+        }
         if json["kind"] == "take_over_match_window" {
             let size = crate::display_controls::Viewport::deserialize(&json["size"])
                 .map_err(|error| BridgeError::new("invalid_argument", error.to_string()))?;

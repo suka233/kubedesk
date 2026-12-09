@@ -13,6 +13,8 @@ pub struct NegotiatedCapabilities {
     pub app_view_windows: bool,
     /// Whether both peers support app view notification and badge messages through Hello.
     pub app_view_notifications: bool,
+    /// Whether both peers support caret placement and application file drops.
+    pub app_view_input_details: bool,
 }
 
 /// Intersects capabilities using the controller's codec preference order.
@@ -55,6 +57,7 @@ pub fn negotiate_capabilities(
         features,
         app_view_windows: false,
         app_view_notifications: false,
+        app_view_input_details: false,
     }
 }
 
@@ -87,6 +90,7 @@ mod tests {
                 features: vec![Feature::PngClipboard, Feature::HtmlClipboard],
                 app_view_windows: false,
                 app_view_notifications: false,
+                app_view_input_details: false,
             }
         );
     }
@@ -117,6 +121,7 @@ mod tests {
                 features: vec![],
                 app_view_windows: false,
                 app_view_notifications: false,
+                app_view_input_details: false,
             }
         );
     }

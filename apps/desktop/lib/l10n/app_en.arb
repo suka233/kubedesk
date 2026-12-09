@@ -372,6 +372,31 @@
   "hostAnnotationCloseShort": "Close",
   "hostAnnotationCloseHint": "Removes everyone's ink and stops annotation in the connections running now. A new connection asks again.",
   "hostAnnotationFailed": "That did not work. Try again.",
+  "appFilesDropCount": "{count, plural, one{Drop 1 item} other{Drop {count} items}}",
+  "@appFilesDropCount": {
+    "description": "File count while dragging files onto a remote application",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "appFilesDropDenied": "File drop needs remote input, file and clipboard access.",
+  "@appFilesDropDenied": {
+    "description": "Why a remote app window cannot accept this file drop"
+  },
+  "appFilesUploading": "Sending files…",
+  "@appFilesUploading": {
+    "description": "Progress hint after dropping files in a remote application"
+  },
+  "appFilesPasted": "Files pasted into the remote app.",
+  "@appFilesPasted": {
+    "description": "Result after the remote host injected the paste shortcut"
+  },
+  "appFilesDropFailed": "Could not paste the dropped files.",
+  "@appFilesDropFailed": {
+    "description": "Error after attempting to paste a file selection"
+  },
   "sessionPermView": "View screen",
   "sessionPermInput": "Keyboard and mouse",
   "sessionPermClipboardRead": "Read clipboard",

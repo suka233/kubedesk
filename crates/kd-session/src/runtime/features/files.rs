@@ -468,6 +468,11 @@ pub(super) async fn serve(
         .await
         .map_err(|_| Error::Timeout)??;
     if let Some(Payload::OpenRead(read)) = &first.payload
+        && read.app_view_file_id != 0
+    {
+        return super::app_files::serve(ctx, sender, receiver, read.clone()).await;
+    }
+    if let Some(Payload::OpenRead(read)) = &first.payload
         && read.clipboard_sequence != 0
     {
         if !cfg!(feature = "clipboard") {

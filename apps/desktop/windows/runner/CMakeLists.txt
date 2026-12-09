@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.14)
 project(runner LANGUAGES CXX)
 
 set(RUNNER_SOURCES
+  "app_file_drop.cpp"
   "accessibility_gate.cpp"
   "accessibility_gate.h"
   "desktop_integration.cpp"

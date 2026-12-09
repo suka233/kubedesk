@@ -122,6 +122,8 @@ message SessionMessage {
     AppViewPointer app_view_pointer = 865;
     AppViewNotification app_view_notification = 866;
     AppViewBadge app_view_badge = 867;
+    AppViewCaret app_view_caret = 868;
+    AppViewFiles app_view_files = 869;
 
     Presence presence = 870;
   }
@@ -161,6 +163,8 @@ message Hello {
   bool app_view_windows = 872;
   // Supports application notifications and Dock badge updates on Control.
   bool app_view_notifications = 873;
+  // Supports remote caret geometry and application file drag and drop.
+  bool app_view_input_details = 874;
 }
 
 message Presence {
@@ -994,6 +998,50 @@ message AppViewBadge {
   string text = 1;
 }
 
+message AppViewCaret {
+  // Session display or window stream ID. A missing rect clears the caret.
+  uint64 display_id = 1;
+  uint64 window_id = 2;
+  AppViewCaretRect rect = 3;
+}
+
+message AppViewCaretRect {
+  // Physical pixels from the top left of the display or uncropped window.
+  double x = 1;
+  double y = 2;
+  double width = 3;
+  double height = 4;
+}
+
+enum AppViewFilesAction {
+  APP_VIEW_FILES_ACTION_UNSPECIFIED = 0;
+  APP_VIEW_FILES_ACTION_OFFER = 1;
+  APP_VIEW_FILES_ACTION_TAKE = 2;
+  APP_VIEW_FILES_ACTION_READY = 3;
+  APP_VIEW_FILES_ACTION_FINISH = 4;
+  APP_VIEW_FILES_ACTION_UPLOAD = 5;
+  APP_VIEW_FILES_ACTION_UPLOADED = 6;
+  APP_VIEW_FILES_ACTION_REJECTED = 7;
+}
+
+message AppViewFiles {
+  // Nonzero, assigned by the side offering the files.
+  uint64 id = 1;
+  AppViewFilesAction action = 2;
+  uint64 display_id = 3;
+  repeated AppViewFile files = 4;
+  // Upload position in physical pixels to select a window on the application display.
+  MouseMove drop_point = 5;
+}
+
+message AppViewFile {
+  string name = 1;
+  uint64 size = 2;
+  // Index of an earlier directory in this selection. Omitted for a dragged root.
+  optional uint32 parent_index = 3;
+  bool directory = 4;
+}
+
 // A coarse quality target subject to bandwidth adaptation.
 enum QualityPreset {
   QUALITY_PRESET_UNSPECIFIED = 0;
@@ -1474,7 +1522,10 @@ message OpenRead {
   // Nonzero selects a clipboard offer instead of a filesystem path. The path
   // must be empty and file_index addresses that offer's descriptor list.
   uint64 clipboard_sequence = 5;
+  // File index in either the clipboard offer or the application selection.
   uint32 clipboard_file_index = 6;
+  // Selects an application drop/drag instead of a clipboard offer.
+  uint64 app_view_file_id = 7;
 }
 
 // Behavior when an upload target already exists.

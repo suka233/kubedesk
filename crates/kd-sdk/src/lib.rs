@@ -42,6 +42,10 @@ pub use kd_core::{
     WorkspaceZoomRequest, WorkspaceZoomState,
 };
 
+#[cfg(feature = "files")]
+pub use kd_core::AppViewRemoteFiles;
+#[cfg(target_os = "windows")]
+pub use kd_core::start_file_drag;
 pub use kd_core::{
     ActivityKind, AnnotationPoint, AnnotationReader, AnnotationSender, AnnotationStatus,
     AnnotationStroke, AnnotationStyle, AnnotationSubscription, AnnotationTool, AnnotationUpdate,
@@ -59,13 +63,13 @@ pub use kd_core::{
     build_config,
 };
 pub use kd_core::{
-    AppViewBadge, AppViewDisplay, AppViewDrag, AppViewDragPhase, AppViewEndReason,
-    AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewNotification, AppViewPointer,
-    AppViewPointerAction, AppViewState, AppViewStatus, AppViewWindow, AppViewWindowAction,
-    AppViewWindowKind, AppViewWindowOperation, AppViewWindows, DisplayStreamFailure,
-    DisplayStreamStatus, MatchWindowSize, MatchWindowState, MatchedDisplay, MouseButton, MouseMove,
-    MouseWheel, RemoteVirtualDisplay, VideoCodec, VideoCodecSwitchResult, VirtualDisplayStatus,
-    WorkspaceApp,
+    AppViewBadge, AppViewCaret, AppViewDisplay, AppViewDrag, AppViewDragPhase, AppViewEndReason,
+    AppViewFiles, AppViewFilesAction, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind,
+    AppViewNotification, AppViewPointer, AppViewPointerAction, AppViewState, AppViewStatus,
+    AppViewWindow, AppViewWindowAction, AppViewWindowKind, AppViewWindowOperation, AppViewWindows,
+    DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize, MatchWindowState, MatchedDisplay,
+    MouseButton, MouseMove, MouseWheel, RemoteVirtualDisplay, VideoCodec, VideoCodecSwitchResult,
+    VirtualDisplayStatus, WorkspaceApp,
 };
 pub use kd_core::{
     WindowsSessionCandidate, WindowsSessionConnection, WindowsSessionKind, WindowsSessionPhase,

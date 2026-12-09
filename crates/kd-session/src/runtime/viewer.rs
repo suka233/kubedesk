@@ -1436,6 +1436,30 @@ impl ViewerSession {
                                 let _ = self.session.events.send(SessionEvent::AppViewBadge(badge));
                             }
                         }
+                        Some(Payload::AppViewCaret(caret)) if ready.negotiated.app_view_input_details => {
+                            if self.app_view.borrow().display.is_some()
+                                && self.grants.borrow().contains(&Permission::View)
+                                && self.grants.borrow().contains(&Permission::Input)
+                                && caret.rect.as_ref().is_none_or(|rect| {
+                                    caret.display_id != 0 && caret.window_id != 0
+                                        && [rect.x, rect.y, rect.width, rect.height].into_iter().all(f64::is_finite)
+                                        && rect.width >= 0.0 && rect.height > 0.0
+                                })
+                            {
+                                let _ = self.session.events.send(SessionEvent::AppViewCaret(caret));
+                            }
+                        }
+                        Some(Payload::AppViewFiles(selection)) if ready.negotiated.app_view_input_details => {
+                            #[cfg(feature = "files")]
+                            if let Some(features) = &self.features
+                                && (selection.action() != wire::AppViewFilesAction::Offer || self.app_view.borrow().display.is_some())
+                                && features.app_files().update_app_files(&selection)
+                            {
+                                let _ = self.session.events.send(SessionEvent::AppViewFiles(selection));
+                            }
+                            #[cfg(not(feature = "files"))]
+                            let _ = selection;
+                        }
                         Some(Payload::WindowsSessionList(list)) if self.windows_sessions.is_some() => {
                             validate_inventory(&list.candidates)?;
                             self.update_windows(|state| state.candidates = list.candidates);

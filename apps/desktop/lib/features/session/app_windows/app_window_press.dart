@@ -167,6 +167,12 @@ class AppWindowPress {
     _route = _Route.idle;
   }
 
+  /// Forgets a press that the remote host released to start a local file drag.
+  void handoff() {
+    _generation++;
+    _route = _Route.idle;
+  }
+
   void _click(Offset downAt, Offset upAt) {
     final now = _clock();
     final before = _clickTime;

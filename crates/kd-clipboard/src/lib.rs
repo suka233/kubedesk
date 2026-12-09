@@ -12,10 +12,18 @@ pub mod formats;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use files::materialize as materialize_files;
+#[cfg(target_os = "macos")]
+pub use macos::app_files::{
+    PreparedFilePaste, TemporaryFilePaste, drag_change_count, drag_file_paths,
+};
 #[cfg(any(target_os = "windows", test))]
 mod spool;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::app_drag::start_file_drag;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod worker;
 

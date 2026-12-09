@@ -54,6 +54,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   private var engine: FlutterEngine?
   private var channel: FlutterMethodChannel?
+  private var appFiles: DesktopAppFiles?
   private var guestLinkChannel: FlutterMethodChannel?
   private var guestLinks: [String] = []
   private var maintenance: DesktopMaintenancePlugin?
@@ -103,6 +104,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
       self?.handle(call, result: result)
     }
     self.channel = channel
+    self.appFiles = DesktopAppFiles(messenger: engine.binaryMessenger) { [weak self] id in
+      guard let entry = self?.entries[id], !entry.closing else { return nil }
+      return entry.window as? AppFileWindow
+    }
     self.maintenance = DesktopMaintenancePlugin(messenger: engine.binaryMessenger)
     DesktopShell.shared.attach(engine.binaryMessenger)
     receiveGuestLinks(CommandLine.arguments.dropFirst().compactMap { URL(string: $0) })
@@ -399,7 +404,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if minimizable { style.insert(.miniaturizable) }
 
     let controller = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
-    let window = NSWindow(
+    let window = AppFileWindow(
       contentRect: NSRect(x: 0, y: 0, width: width, height: height),
       styleMask: style, backing: .buffered, defer: false)
     window.contentViewController = controller
@@ -817,6 +822,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
       return
     }
     entry.closing = true
+    (window as? AppFileWindow)?.configureFiles(accept: false, report: nil)
     DesktopShell.shared.forgetBadge(for: id)
     entry.geometryTimer?.invalidate()
     (window as? RemoteAppWindow)?.finishNativeDrag()
@@ -1013,18 +1019,16 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 }
 
-private final class RemoteAppWindow: NSWindow {
+private final class RemoteAppWindow: AppFileWindow {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
 
-  private var mouseDown: NSEvent?
   private var dragReleaseTimer: Timer?
   private var dragEnded: (() -> Void)?
 
   override func sendEvent(_ event: NSEvent) {
     if event.type == .leftMouseDown || event.type == .leftMouseUp {
       finishNativeDrag()
-      mouseDown = event.type == .leftMouseDown ? event : nil
     }
     super.sendEvent(event)
   }
@@ -1032,22 +1036,14 @@ private final class RemoteAppWindow: NSWindow {
   func startNativeDrag(onEnded: @escaping () -> Void) {
     // AppKit needs the original mouse-down even when Flutter asks after an
     // asynchronous hit test or after mouse movement has already begun.
-    guard isKeyWindow, NSEvent.pressedMouseButtons & 1 != 0, let event = mouseDown else {
+    guard let event = takeLeftPress() else {
       onEnded()
       return
     }
-    mouseDown = nil
     dragEnded = onEnded
     // The window server may consume mouse-up. Balance the press in Flutter now
     // so the next click can start a fresh Flutter pointer sequence.
-    if let release = NSEvent.mouseEvent(
-      with: .leftMouseUp, location: mouseLocationOutsideOfEventStream,
-      modifierFlags: event.modifierFlags, timestamp: ProcessInfo.processInfo.systemUptime,
-      windowNumber: windowNumber, context: nil, eventNumber: event.eventNumber,
-      clickCount: event.clickCount, pressure: 0)
-    {
-      contentViewController?.mouseUp(with: release)
-    }
+    balanceFlutterPress(event)
     performDrag(with: event)
     guard dragEnded != nil else { return }
     let timer = Timer(timeInterval: 0.016, repeats: true) { [weak self] timer in

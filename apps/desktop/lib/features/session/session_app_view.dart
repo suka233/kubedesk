@@ -13,6 +13,7 @@ import '../collaboration/participant_style.dart';
 import 'app_shell/remote_app_shell.dart';
 import 'app_windows/app_window_registry.dart';
 import 'app_windows/session_app_windows.dart';
+import 'session_clipboard.dart';
 import 'session_displays.dart';
 import 'session_match_window.dart';
 
@@ -120,6 +121,7 @@ class AppViewEvent {
 class SessionAppView extends ChangeNotifier {
   SessionAppView._(this.session, this.access, this._views) {
     _wasActive = state.active;
+    if (_wasActive) SessionClipboard.of(session);
     _views.setAppDisplay(state.display?.id);
     access.appViewChanges.listen(_onState);
     final windowsAccess = session.appViewWindowsAccess;
@@ -628,6 +630,7 @@ class SessionAppView extends ChangeNotifier {
     final began = !_wasActive && isActive;
     _wasActive = isActive;
     if (began) {
+      SessionClipboard.of(session);
       _lastSeq = null;
       // The other computer knows nothing of where the keyboard is yet.
       _focusSent = false;

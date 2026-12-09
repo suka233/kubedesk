@@ -4300,6 +4300,8 @@ async fn session_loop(
                     Ok(SessionEvent::AppViewDrag(drag)) => display_controls::emit_app_view_drag(&id, drag),
                     Ok(SessionEvent::AppViewNotification(notification)) => display_controls::emit_app_view_notification(&id, notification),
                     Ok(SessionEvent::AppViewBadge(badge)) => display_controls::emit_app_view_badge(&id, badge),
+                    Ok(SessionEvent::AppViewCaret(caret)) => crate::app_view_input::emit_caret(&id, caret),
+                    Ok(SessionEvent::AppViewFiles(selection)) => crate::app_view_input::emit_files(&id, selection),
                     Ok(cursor @ (SessionEvent::CursorShape(_) | SessionEvent::CursorPosition(_) | SessionEvent::CursorHidden)) => {
                         emit_cursor(&id, cursor, session.cursor_follow());
                     }

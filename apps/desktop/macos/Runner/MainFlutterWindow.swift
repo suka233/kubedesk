@@ -1,7 +1,7 @@
 import Cocoa
 import FlutterMacOS
 
-class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: AppFileWindow {
   override func awakeFromNib() {
     // One engine for all windows (see WindowManager.prepareEngine).
     let engine = WindowManager.shared.prepareEngine()

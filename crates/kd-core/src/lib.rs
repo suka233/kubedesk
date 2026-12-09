@@ -66,6 +66,8 @@ pub use host::{
 };
 /// Native assistance failures, independent of optional platform backends.
 pub use kd_assist::Error as AssistanceError;
+#[cfg(target_os = "windows")]
+pub use kd_clipboard::start_file_drag;
 /// Clipboard adapters may be injected by applications that manage clipboard ownership.
 pub use kd_clipboard::{
     Clipboard, ClipboardContent, ClipboardEvent, ClipboardEvents, ClipboardSnapshot,
@@ -73,9 +75,10 @@ pub use kd_clipboard::{
 };
 pub use kd_proto::v1::Codec as VideoCodec;
 pub use kd_proto::v1::{
-    AppViewBadge, AppViewDrag, AppViewDragPhase, AppViewNotification, AppViewPointer,
-    AppViewWindow, AppViewWindowAction, AppViewWindowKind, AppViewWindowOperation, AppViewWindows,
-    MouseButton, MouseMove, MouseWheel, app_view_pointer::Action as AppViewPointerAction,
+    AppViewBadge, AppViewCaret, AppViewDrag, AppViewDragPhase, AppViewFiles, AppViewFilesAction,
+    AppViewNotification, AppViewPointer, AppViewWindow, AppViewWindowAction, AppViewWindowKind,
+    AppViewWindowOperation, AppViewWindows, MouseButton, MouseMove, MouseWheel,
+    app_view_pointer::Action as AppViewPointerAction,
 };
 #[cfg(feature = "workspace")]
 pub use kd_proto::v1::{
@@ -87,6 +90,8 @@ pub use kd_proto::v1::{
 pub use kd_proto::v1::{InputMethodMode, InputSource, WorkspaceApp};
 /// Typed failures from application feature controls.
 pub use kd_session::Error as FeatureError;
+#[cfg(feature = "files")]
+pub use kd_session::runtime::AppViewRemoteFiles;
 pub use kd_session::runtime::ClipboardState;
 pub use kd_session::runtime::VideoCodecSwitchResult;
 pub use kd_session::runtime::{

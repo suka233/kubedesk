@@ -502,6 +502,10 @@ void WindowManager::Initialize(FlutterDesktopEngineRef engine) {
   registrar_ = std::make_unique<flutter::PluginRegistrarWindows>(
       FlutterDesktopEngineGetPluginRegistrar(engine, "KubeDeskWindowManager"));
   installation_ = std::make_unique<WindowsInstall>(registrar_->messenger());
+  app_files_ = std::make_unique<AppFileDrops>(registrar_->messenger(), [this](int64_t id) {
+    const Entry* entry = FindByViewId(id);
+    return entry ? AppFileDrops::Window{entry->hwnd, entry->view_hwnd} : AppFileDrops::Window{};
+  });
   desktop_.Initialize(registrar_->messenger(), this);
   channel_ = std::make_unique<flutter::MethodChannel<Value>>(
       registrar_->messenger(), "kubedesk/windows",
@@ -543,6 +547,7 @@ void WindowManager::AttachMain(FlutterDesktopViewControllerRef controller,
 }
 
 void WindowManager::DestroyAll() {
+  app_files_.reset();
   std::vector<int64_t> ids;
   for (auto& [id, entry] : entries_) {
     SetImeSuppression(entry, std::nullopt);
@@ -692,6 +697,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       return true;
     }
     case WM_DESTROY:
+      if (app_files_) app_files_->Remove(entry->view_id);
       SetImeSuppression(*entry, std::nullopt);
       if (entry->kind == WindowKind::kRemoteApp || entry->shell_grouped) ClearRemoteWindowGroup(hwnd);
       desktop_.ForgetWindow(hwnd);

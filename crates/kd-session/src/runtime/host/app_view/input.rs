@@ -150,6 +150,10 @@ pub(in crate::runtime::host) struct AppViewInput {
     notice_logged_at: HashMap<NoticeKind, Instant>,
     notice_seq: u64,
     notices: Vec<wire::AppViewNotice>,
+    #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+    pub(super) file_press: Option<super::file_drop::FilePress>,
+    #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+    file_press_serial: u64,
 }
 
 impl AppViewInput {
@@ -170,6 +174,10 @@ impl AppViewInput {
         &mut self,
         injector: &mut dyn InputInjector,
     ) -> kd_input::Result<()> {
+        #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+        {
+            self.file_press = None;
+        }
         for (&kind, button) in &mut self.buttons {
             if let Button::App(pid) = *button {
                 injector
@@ -182,6 +190,21 @@ impl AppViewInput {
             .for_each(|button| *button = Button::Blocked);
         self.keys.forget();
         injector.release_all()
+    }
+
+    #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+    pub(super) fn take_file_press(
+        &mut self,
+        injector: &mut dyn InputInjector,
+        pid: u32,
+    ) -> kd_input::Result<()> {
+        let end = kd_input::HidUsage::keyboard(0x29);
+        let pressed = injector.key(end, true);
+        let released = injector.key(end, false);
+        self.file_press = None;
+        self.buttons.remove(&wire::MouseButtonKind::Left);
+        let mouse_up = injector.cancel_app_view_button(MouseButton::Left, pid);
+        pressed.and(released).and(mouse_up)
     }
 
     fn track_app(&mut self, app: &PublishedAppView) {
@@ -724,6 +747,10 @@ impl HostSession {
             Payload::MouseButton(event) => {
                 let button = mouse_button(event.button())?;
                 let down = down(event.state)?;
+                #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+                if button == MouseButton::Left && !down {
+                    input.file_press = None;
+                }
                 let action = if down { "button_down" } else { "button_up" };
                 let display = match input.pointer {
                     Pointer::App(mouse, _) => Some(mouse.display_id),
@@ -783,7 +810,22 @@ impl HostSession {
                         if event.button() == wire::MouseButtonKind::Left {
                             self.begin_window_drag(mouse.display_id);
                         }
+                        #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+                        let file_baseline = (button == MouseButton::Left
+                            && self.features.as_ref().is_some_and(|features| {
+                                features.app_files().app_view_file_permissions().1
+                            }))
+                        .then(kd_clipboard::drag_change_count);
                         injector.mouse_button(button, true)?;
+                        #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+                        if let Some(baseline) = file_baseline {
+                            input.file_press_serial = input.file_press_serial.wrapping_add(1);
+                            input.file_press = Some(super::file_drop::FilePress {
+                                serial: input.file_press_serial,
+                                display: mouse.display_id,
+                                baseline,
+                            });
+                        }
                         Ok(true)
                     }
                     (PointerHit::App(app), Some(Button::App(pid))) if app.target.pid == pid => {

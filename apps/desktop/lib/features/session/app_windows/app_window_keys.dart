@@ -63,6 +63,18 @@ class AppWindowKeys {
     return Rect.fromLTWH(x, y, 2, 20);
   }
 
+  /// Fits a reported caret into the visible surface while keeping a usable width.
+  static Rect fitCaret(Rect caret, Rect bounds) {
+    final width = caret.width.clamp(math.min(1.0, bounds.width), bounds.width).toDouble();
+    final height = caret.height.clamp(math.min(1.0, bounds.height), bounds.height).toDouble();
+    return Rect.fromLTWH(
+      caret.left.clamp(bounds.left, bounds.right - width),
+      caret.top.clamp(bounds.top, bounds.bottom - height),
+      width,
+      height,
+    );
+  }
+
   void dispose() {
     _ime.detach();
     _suppress(null);

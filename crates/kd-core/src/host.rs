@@ -2471,6 +2471,7 @@ async fn run_host(
         kd_session::runtime::advertise_app_view(&mut hello);
         kd_session::runtime::advertise_app_view_windows(&mut hello);
         kd_session::runtime::advertise_app_view_notifications(&mut hello);
+        kd_session::runtime::advertise_app_view_input_details(&mut hello);
     }
     if let Err(error) = candidate.session.authenticate_host(hello, node.policy.clone(), &delegate).await {
         use kd_session::Error::{Authentication, PeerKeyChanged, PermissionDenied};
