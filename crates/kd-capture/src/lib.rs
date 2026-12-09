@@ -263,6 +263,49 @@ pub struct AppWindowCapture {
     pub pixels: (u32, u32),
 }
 
+impl AppWindowCapture {
+    /// Crops the union of the display-local window frames to the stage at its pixel scale.
+    pub fn crop(
+        display: u32,
+        stage_pixels: (u32, u32),
+        scale: f64,
+        windows: impl IntoIterator<Item = (WindowTarget, LogicalPoint, (f64, f64))>,
+    ) -> Option<Self> {
+        let mut windows = windows.into_iter();
+        let (root, origin, (width, height)) = windows.next()?;
+        let mut targets = vec![root];
+        let (mut left, mut top) = (origin.x, origin.y);
+        let (mut right, mut bottom) = (left + width, top + height);
+        for (target, origin, (width, height)) in windows {
+            left = left.min(origin.x);
+            top = top.min(origin.y);
+            right = right.max(origin.x + width);
+            bottom = bottom.max(origin.y + height);
+            targets.push(target);
+        }
+        let (stage_width, stage_height) = stage_pixels;
+        let left = (left * scale).floor().max(0.0) as u32;
+        let top = (top * scale).floor().max(0.0) as u32;
+        let right = (right * scale).ceil().min(f64::from(stage_width & !1)) as u32;
+        let bottom = (bottom * scale).ceil().min(f64::from(stage_height & !1)) as u32;
+        let width = (right.checked_sub(left)? + 1) & !1;
+        let height = (bottom.checked_sub(top)? + 1) & !1;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some(Self {
+            display,
+            windows: targets,
+            origin: LogicalPoint {
+                x: f64::from(left.min(stage_width - width)) / scale,
+                y: f64::from(top.min(stage_height - height)) / scale,
+            },
+            size: (f64::from(width) / scale, f64::from(height) / scale),
+            pixels: (width, height),
+        })
+    }
+}
+
 /// The owner of a visible window or the application receiving keyboard input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopApplication {

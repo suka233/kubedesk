@@ -79,46 +79,24 @@ fn crop<'a>(
     children: impl Iterator<Item = &'a Window>,
     stage: &DisplayInfo,
 ) -> Option<AppWindowCapture> {
-    let mut left = root.x_points;
-    let mut top = root.y_points;
-    let mut right = left + root.width_points;
-    let mut bottom = top + root.height_points;
-    let mut windows = vec![WindowTarget {
-        id: root.window_id,
-        owner_pid: 0,
-    }];
-    for child in children {
-        left = left.min(child.x_points);
-        top = top.min(child.y_points);
-        right = right.max(child.x_points + child.width_points);
-        bottom = bottom.max(child.y_points + child.height_points);
-        windows.push(WindowTarget {
-            id: child.window_id,
-            owner_pid: 0,
-        });
-    }
-    let scale = stage.scale_factor;
-    let left = (left * scale).floor().max(0.0) as u32;
-    let top = (top * scale).floor().max(0.0) as u32;
-    let right = (right * scale).ceil().min(f64::from(stage.width & !1)) as u32;
-    let bottom = (bottom * scale).ceil().min(f64::from(stage.height & !1)) as u32;
-    let width = (right.checked_sub(left)? + 1) & !1;
-    let height = (bottom.checked_sub(top)? + 1) & !1;
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let x = left.min(stage.width - width);
-    let y = top.min(stage.height - height);
-    Some(AppWindowCapture {
-        display: 0,
-        windows,
-        origin: LogicalPoint {
-            x: f64::from(x) / scale,
-            y: f64::from(y) / scale,
-        },
-        size: (f64::from(width) / scale, f64::from(height) / scale),
-        pixels: (width, height),
-    })
+    AppWindowCapture::crop(
+        0,
+        (stage.width, stage.height),
+        stage.scale_factor,
+        std::iter::once(root).chain(children).map(|window| {
+            (
+                WindowTarget {
+                    id: window.window_id,
+                    owner_pid: 0,
+                },
+                LogicalPoint {
+                    x: window.x_points,
+                    y: window.y_points,
+                },
+                (window.width_points, window.height_points),
+            )
+        }),
+    )
 }
 
 struct WindowStream {
@@ -397,13 +375,13 @@ impl HostSession {
             return Ok(());
         };
         let seamless = app.seamless.as_ref().expect("window mode");
-        self.observe_window_drag(false);
-        self.send_window_drags().await?;
         let stage = app
             .live_info(&*self.resources.capturer)
             .unwrap_or_else(|_| app.snapshot.clone());
         let changed = seamless.refresh(&stage);
         seamless.update_streams(&app.target);
+        self.observe_window_drag(false);
+        self.send_window_drags().await?;
         if !changed {
             return Ok(());
         }

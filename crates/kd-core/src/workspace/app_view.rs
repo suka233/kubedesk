@@ -1270,7 +1270,7 @@ impl SavedWindow {
                 }
             })
             .map_err(|error| report_ax("set the window frame", error))?;
-            let visible = wait_for_capture_frame(area.bounds, WINDOW_SETTLE, || {
+            let visible = wait_for_capture_frame(area.bounds, wanted, WINDOW_SETTLE, || {
                 kd_capture::macos_desktop_windows().map(|windows| {
                     windows
                         .iter()
@@ -1474,16 +1474,25 @@ fn window_pixels(points: f64, scale: f64) -> u32 {
 
 fn wait_for_capture_frame(
     stage: LogicalRect,
+    wanted: LogicalRect,
     timeout: Duration,
     mut read: impl FnMut() -> kd_capture::Result<Option<LogicalRect>>,
 ) -> kd_capture::Result<Option<LogicalRect>> {
     let deadline = Instant::now() + timeout;
+    let mut previous = None;
     loop {
         let frame = read()?;
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if frame.is_some_and(|frame| windows::frame_fits(frame, stage)) || remaining.is_zero() {
+        // AX can acknowledge the move while Quartz still shows an earlier frame on the stage.
+        // Give the requested position a chance to arrive. At the deadline use the live frame.
+        if (frame == previous
+            && frame
+                .is_some_and(|frame| windows::frame_fits(frame, stage) && same_rect(frame, wanted)))
+            || remaining.is_zero()
+        {
             return Ok(frame);
         }
+        previous = frame;
         thread::sleep(remaining.min(WINDOW_POLL));
     }
 }
@@ -1625,14 +1634,35 @@ mod tests {
             height: 512.0,
             ..BELOW_MENU
         };
-        let mut frames = [Some(old), None, Some(fitted)].into_iter();
-        let actual = wait_for_capture_frame(STAGE, Duration::from_secs(5), || {
+        let centered = LogicalRect {
+            x: STAGE.x + 300.0,
+            ..fitted
+        };
+        let mut frames = [Some(old), None, Some(centered), Some(fitted), Some(fitted)].into_iter();
+        let actual = wait_for_capture_frame(STAGE, fitted, Duration::from_secs(5), || {
             Ok(frames.next().expect("window became visible on the stage"))
         })
         .unwrap();
         assert_eq!(actual, Some(fitted));
-        let invisible = wait_for_capture_frame(STAGE, Duration::ZERO, || Ok(None)).unwrap();
+        let invisible = wait_for_capture_frame(STAGE, fitted, Duration::ZERO, || Ok(None)).unwrap();
         assert_eq!(invisible, None);
+    }
+
+    #[test]
+    fn seamless_placement_uses_the_observed_frame_when_the_requested_frame_is_unavailable() {
+        let wanted = LogicalRect {
+            width: 440.0,
+            height: 260.0,
+            ..BELOW_MENU
+        };
+        let constrained = LogicalRect {
+            x: wanted.x + 420.0,
+            y: wanted.y + 128.0,
+            ..wanted
+        };
+        let actual =
+            wait_for_capture_frame(STAGE, wanted, WINDOW_POLL, || Ok(Some(constrained))).unwrap();
+        assert_eq!(actual, Some(constrained));
     }
 
     #[test]

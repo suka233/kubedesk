@@ -15,9 +15,10 @@ const APPLICATION_NOTIFICATIONS: &[&str] = &[
     "AXApplicationActivated",
     "AXApplicationDeactivated",
 ];
+const WINDOW_MOVED: &str = "AXMoved";
 const WINDOW_NOTIFICATIONS: &[&str] = &[
     "AXTitleChanged",
-    "AXMoved",
+    WINDOW_MOVED,
     "AXResized",
     "AXUIElementDestroyed",
     "AXSheetCreated",
@@ -48,10 +49,22 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-unsafe extern "C" fn changed(_: CFTypeRef, _: CFTypeRef, _: CFStringRef, context: *mut c_void) {
+unsafe extern "C" fn changed(
+    _: CFTypeRef,
+    element: CFTypeRef,
+    notification: CFStringRef,
+    context: *mut c_void,
+) {
     // SAFETY: The worker's sender outlives its registrations and run loop source.
     let changes = unsafe { &*context.cast::<mpsc::SyncSender<()>>() };
-    let _ = changes.try_send(());
+    let queued = changes.try_send(()).is_ok();
+    if tracing::enabled!(tracing::Level::TRACE) {
+        // SAFETY: AX supplies a live notification name and element for the callback.
+        let notification = unsafe { CFString::wrap_under_get_rule(notification) };
+        if notification == CFString::new(WINDOW_MOVED) {
+            tracing::trace!(window_id = ?window_id(element), queued, "app view AX move notification");
+        }
+    }
 }
 
 /// A window identified through its owning application's accessibility tree.
@@ -71,10 +84,13 @@ pub struct AppWindow {
 }
 
 fn id(element: &Element) -> Option<u64> {
+    window_id(element.raw())
+}
+
+fn window_id(element: CFTypeRef) -> Option<u64> {
     let mut id = 0;
     // SAFETY: The element is live and the output is writable.
-    (unsafe { window_id_lookup()?(element.raw(), &mut id) } == 0 && id != 0)
-        .then_some(u64::from(id))
+    (unsafe { window_id_lookup()?(element, &mut id) } == 0 && id != 0).then_some(u64::from(id))
 }
 
 /// Whether native AX elements can be matched to window numbers.
@@ -455,12 +471,20 @@ impl<'a> NativeObserver<'a> {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.windows.entry(id) {
                 let notifications = match previous.remove(&id) {
                     Some(notifications) => notifications,
-                    None => Notifications::register(
-                        &self.observer,
-                        element,
-                        WINDOW_NOTIFICATIONS,
-                        self.changes,
-                    )?,
+                    None => {
+                        let registration = Notifications::register(
+                            &self.observer,
+                            element,
+                            WINDOW_NOTIFICATIONS,
+                            self.changes,
+                        )?;
+                        tracing::trace!(
+                            window_id = id,
+                            moves = registration.names.contains(&CFString::new(WINDOW_MOVED)),
+                            "app view window AX notifications registered"
+                        );
+                        registration
+                    }
                 };
                 entry.insert(notifications);
             }
