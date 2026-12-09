@@ -878,7 +878,8 @@ impl HostSession {
         self.delegate
             .session_started(self.session.info(), &grants)
             .await;
-        let result = match self.run_inner(grants, &mut rtt).await {
+        // Keep the event loop state off the stack when callers compose session futures.
+        let result = match Box::pin(self.run_inner(grants, &mut rtt)).await {
             // A writer may stop before this driver observes the recorded session end.
             Err(Error::Closed) if self.session.end() != SessionEnd::Open => Ok(()),
             result => result,
