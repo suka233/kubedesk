@@ -1,0 +1,610 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/mock.dart';
+import 'package:kd_ui/kd_ui.dart';
+import 'package:kubedesk_desktop/features/session/app_shell/app_link_banner.dart';
+import 'package:kubedesk_desktop/features/session/app_shell/app_link_launcher.dart';
+import 'package:kubedesk_desktop/features/session/app_shell/app_opening.dart';
+import 'package:kubedesk_desktop/features/session/app_windows/app_window_registry.dart';
+import 'package:kubedesk_desktop/features/session/app_windows/session_app_windows.dart';
+import 'package:kubedesk_desktop/l10n/l10n.dart';
+import 'package:kubedesk_desktop/util/labels.dart' show nameOrId;
+import 'package:kubedesk_desktop/windowing/desktop_integration.dart';
+import 'package:kubedesk_desktop/windowing/fake_desktop_integration.dart';
+import 'package:kubedesk_desktop/windowing/remote_app_windows.dart';
+import 'package:kubedesk_desktop/windowing/workspace.dart';
+
+import '../../../windowing/fake_window_host.dart';
+import '../app_windows/_seamless_harness.dart';
+import '_shell_harness.dart';
+
+/// Records what the card was asked to do.
+class FakePresenter implements AppOpeningPresenter {
+  final progresses = <AppOpeningProgress>[];
+  final steps = <AppOpeningStep>[];
+  int shown = 0;
+  int hidden = 0;
+  int mainShown = 0;
+
+  @override
+  Future<void> show(AppOpeningProgress progress) async {
+    shown++;
+    progresses.add(progress);
+    if (steps.isEmpty || steps.last != progress.step) steps.add(progress.step);
+    progress.addListener(() {
+      if (steps.last != progress.step) steps.add(progress.step);
+    });
+  }
+
+  @override
+  Future<void> hide() async => hidden++;
+
+  @override
+  Future<void> showMain() async => mainShown++;
+}
+
+final _chrome = buildAppLink('office-mac', 'com.google.Chrome');
+
+/// A Mac that says it can show remote apps a moment after the connection is made, as a real
+/// one does.
+class _SlowToSay extends SeamlessMac {
+  _SlowToSay() {
+    super.appViewChanges.listen((state) {
+      if (said) _says.add(state);
+    });
+  }
+
+  final _says = StreamController<AppViewState>.broadcast();
+  bool said = false;
+
+  @override
+  AppViewState get appViewState => said ? super.appViewState : const AppViewState();
+
+  @override
+  Stream<AppViewState> get appViewChanges => _says.stream;
+
+  void say() {
+    said = true;
+    _says.add(appViewState);
+  }
+}
+
+/// The launcher on the rig, with a connection that is the rig's mock Mac.
+class LauncherRig {
+  LauncherRig(this.shell, this.launcher, this.presenter, this.connects);
+
+  final ShellRig shell;
+  final AppLinkLauncher launcher;
+  final FakePresenter presenter;
+  final List<String> connects;
+
+  static Future<LauncherRig> create({
+    AppLinkConnect? connect,
+    SeamlessMac? session,
+    MockKubeDeskClient? client,
+  }) async {
+    final shell = await ShellRig.create(session: session);
+    final presenter = FakePresenter();
+    final connects = <String>[];
+    final kept = client ?? MockKubeDeskClient(options: const MockOptions.test());
+    final launcher = AppLinkLauncher(
+      shell: shell.shell,
+      workspace: shell.workspace,
+      client: kept,
+      presenter: presenter,
+      l10n: english,
+      connect:
+          connect ??
+          (peerId, progress, presenter) async {
+            connects.add(peerId);
+            progress.connectStage(SessionStateKind.connecting);
+            progress.connectStage(SessionStateKind.waitingApproval);
+            progress.connectStage(SessionStateKind.connected);
+            return shell.session;
+          },
+    );
+    addTearDown(launcher.dispose);
+    return LauncherRig(shell, launcher, presenter, connects);
+  }
+
+  /// The windows of the app the other computer lists, once the app is started.
+  Future<void> listWindows(WidgetTester tester, [List<AppViewWindow>? windows]) async {
+    shell.session.simulateAppViewWindows(windows ?? [window(1, active: true)]);
+    await settle(tester);
+  }
+}
+
+void main() {
+  seamlessTest('a link from a cold start opens the app and shows only a card meanwhile', (
+    tester,
+  ) async {
+    final r = await LauncherRig.create();
+    // The link that started the program is there before anything listens.
+    final desktop = FakeDesktopIntegration(initialLink: _chrome.toString());
+    addTearDown(desktop.dispose);
+    r.launcher.listen(desktop.openLinks);
+    await settle(tester);
+    expect(r.connects, ['office-mac']);
+    expect(r.presenter.shown, 1);
+    expect(r.presenter.hidden, 0);
+
+    await r.listWindows(tester);
+    expect(r.presenter.hidden, 1);
+    expect(r.presenter.mainShown, 0);
+    // The card went from connecting through the answer to starting, to waiting for a window.
+    expect(r.presenter.steps, [
+      AppOpeningStep.connecting,
+      AppOpeningStep.waitingApproval,
+      AppOpeningStep.starting,
+      AppOpeningStep.windows,
+    ]);
+    // Only the app's window is up: no tab was opened, and the main window was not asked for.
+    expect(r.shell.rig.windows.windows.single.viewId, isNotNull);
+    expect(r.shell.workspace.mainWindow.tabs.map((t) => t.kind), [TabKind.home]);
+    expect(r.shell.host.calls, isNot(contains('focus:${r.shell.workspace.mainWindow.viewId}')));
+    expect(r.shell.desktop.windowGroups, hasLength(1));
+    expect(r.launcher.failure, isNull);
+    expect(r.shell.shell.entryFor('office-mac', 'com.google.Chrome'), isNotNull);
+  });
+
+  seamlessTest('the card knows the app by what was remembered of it', (tester) async {
+    final r = await LauncherRig.create();
+    r.shell.memory.noteUsed(
+      'office-mac',
+      'com.google.Chrome',
+      appName: 'Chrome',
+      deviceName: 'Office Mac',
+    );
+    unawaited(r.launcher.open(_chrome));
+    await settle(tester);
+    final progress = r.presenter.progresses.single;
+    expect(progress.deviceName, 'Office Mac');
+    // Then the other computer's own list gives the app its name.
+    expect(progress.appName, 'Google Chrome');
+  });
+
+  seamlessTest('the card tells the computer by its name where it is among the recent ones', (
+    tester,
+  ) async {
+    final client = MockKubeDeskClient(options: const MockOptions.test());
+    final connected = await client.connect(
+      const ConnectRequest(peerId: 'hq-laptop', password: 'x'),
+    );
+    addTearDown(connected.close);
+    final r = await LauncherRig.create(
+      client: client,
+      connect: (peerId, progress, presenter) async => null,
+    );
+    unawaited(r.launcher.open(buildAppLink('hq-laptop', 'com.example.App')));
+    await settle(tester);
+    final recent = client.currentRecentConnections.firstWhere((r) => r.peerId == 'hq-laptop');
+    expect(recent.peerId, 'hq-laptop');
+    expect(r.presenter.progresses.single.deviceName, nameOrId(recent.name, recent.peerId));
+  });
+
+  seamlessTest('an app that is up already comes forward and nothing is connected again', (
+    tester,
+  ) async {
+    final r = await LauncherRig.create();
+    unawaited(r.launcher.open(_chrome));
+    await settle(tester);
+    await r.listWindows(tester, [window(1, active: true), window(2, x: 300)]);
+    expect(r.connects, hasLength(1));
+    final calls = r.shell.host.calls.length;
+
+    final result = await r.launcher.open(_chrome);
+    await settle(tester);
+    expect(result, AppLinkResult.activated);
+    expect(r.connects, hasLength(1));
+    expect(r.presenter.shown, 1);
+    final fronted = r.shell.host.calls.skip(calls).where((c) => c.startsWith('focus:')).toList();
+    expect(fronted, containsAll(['focus:${r.shell.rig.view(1)}', 'focus:${r.shell.rig.view(2)}']));
+  });
+
+  seamlessTest('a link for an app that is opening is not another opening', (tester) async {
+    final gate = Completer<RemoteSession?>();
+    final r = await LauncherRig.create(connect: (peerId, progress, presenter) => gate.future);
+    final first = r.launcher.open(_chrome);
+    final second = r.launcher.open(_chrome);
+    await settle(tester);
+    expect(r.presenter.shown, 1);
+    gate.complete(null);
+    expect(await first, AppLinkResult.cancelled);
+    expect(await second, AppLinkResult.cancelled);
+  });
+
+  seamlessTest('the case of the link does not make another app', (tester) async {
+    final r = await LauncherRig.create();
+    unawaited(r.launcher.open(_chrome));
+    await settle(tester);
+    await r.listWindows(tester);
+    final result = await r.launcher.open(
+      parseAppLink('kubedesk://app/OFFICE-MAC/com.google.chrome')!,
+    );
+    expect(result, AppLinkResult.activated);
+  });
+
+  seamlessTest('a connection that has not yet said it can show apps is waited for', (tester) async {
+    final session = _SlowToSay();
+    final r = await LauncherRig.create(session: session);
+    final result = r.launcher.open(_chrome);
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 2));
+    expect(r.launcher.failure, isNull);
+    session.say();
+    await settle(tester);
+    await r.listWindows(tester);
+    expect(await result, AppLinkResult.opened);
+    expect(r.launcher.failure, isNull);
+  });
+
+  seamlessTest('a link that is not an app link is left alone', (tester) async {
+    final r = await LauncherRig.create();
+    expect(await r.launcher.open(Uri.parse('https://example.com/app/a/b')), AppLinkResult.ignored);
+    expect(await r.launcher.open(Uri.parse('kubedesk://app/only-one')), AppLinkResult.ignored);
+    expect(r.presenter.shown, 0);
+  });
+
+  group('when it cannot be opened', () {
+    seamlessTest('the card goes, the main window comes, and says why', (tester) async {
+      final r = await LauncherRig.create(
+        connect: (peerId, progress, presenter) =>
+            Future.error(const KdError(KdErrorCode.offline, 'device is offline')),
+      );
+      final result = await r.launcher.open(_chrome);
+      expect(result, AppLinkResult.failed);
+      expect(r.presenter.hidden, 1);
+      expect(r.presenter.mainShown, 1);
+      final failure = r.launcher.failure!;
+      expect(failure.link, _chrome);
+      expect(failure.code, KdErrorCode.offline);
+      expect(r.launcher.failureText(english(), failure), 'Device is offline');
+      expect(r.launcher.failureText(chinese(), failure), '对方设备不在线');
+    });
+
+    seamlessTest('an app that is not on the other computer\'s list', (tester) async {
+      final r = await LauncherRig.create();
+      final result = r.launcher.open(buildAppLink('office-mac', 'com.example.Gone'));
+      await settle(tester);
+      expect(await result, AppLinkResult.failed);
+      expect(r.launcher.failure!.code, 'app_view_app_not_found');
+      expect(
+        r.launcher.failureText(english(), r.launcher.failure!),
+        'the app is no longer on the other computer\'s list',
+      );
+      // The connection it made for the app is not left up with nothing to show.
+      expect(r.shell.session.currentState.isClosed, isTrue);
+      expect(r.presenter.mainShown, 1);
+    });
+
+    seamlessTest('a host that cannot show remote apps', (tester) async {
+      final r = await LauncherRig.create(
+        session: SeamlessMac(appView: const MockAppViewOptions(supported: false)),
+      );
+      final result = r.launcher.open(_chrome);
+      await settle(tester);
+      // A connection that was just made is given a moment to say what it can.
+      await tester.pump(kAppLinkSupportWait + const Duration(milliseconds: 100));
+      await settle(tester);
+      expect(await result, AppLinkResult.failed);
+      expect(r.launcher.failure!.code, 'app_view_unsupported');
+    });
+
+    seamlessTest('a host that refuses to start the app says why', (tester) async {
+      final session = SeamlessMac()..startError = const KdError('app_view_screen_recording_denied');
+      final r = await LauncherRig.create(session: session);
+      final result = r.launcher.open(_chrome);
+      await settle(tester);
+      expect(await result, AppLinkResult.failed);
+      expect(r.launcher.failure!.code, 'app_view_screen_recording_denied');
+      expect(r.shell.session.currentState.isClosed, isTrue);
+    });
+
+    seamlessTest('an app that shows no window in time', (tester) async {
+      final r = await LauncherRig.create();
+      final result = r.launcher.open(_chrome);
+      await settle(tester);
+      await tester.pump(kAppWindowsFirstWait + const Duration(seconds: 1));
+      await settle(tester);
+      expect(await result, AppLinkResult.failed);
+      expect(r.launcher.failure!.code, 'app_view_no_window');
+    });
+
+    seamlessTest('the connection going away while the app opens', (tester) async {
+      final r = await LauncherRig.create();
+      final result = r.launcher.open(_chrome);
+      await settle(tester);
+      await r.shell.session.close();
+      await settle(tester);
+      expect(await result, AppLinkResult.failed);
+      expect(r.launcher.failure, isNotNull);
+    });
+
+    seamlessTest('the failure can be put away, or tried again', (tester) async {
+      var attempts = 0;
+      final r = await LauncherRig.create(
+        connect: (peerId, progress, presenter) {
+          attempts++;
+          return Future.error(const KdError(KdErrorCode.offline));
+        },
+      );
+      expect(await r.launcher.open(_chrome), AppLinkResult.failed);
+      var heard = 0;
+      r.launcher.addListener(() => heard++);
+      r.launcher.dismissFailure();
+      expect(r.launcher.failure, isNull);
+      expect(heard, 1);
+
+      expect(await r.launcher.open(_chrome), AppLinkResult.failed);
+      r.launcher.retryFailure();
+      await settle(tester);
+      expect(attempts, 3);
+      expect(r.launcher.failure, isNotNull);
+    });
+  });
+
+  group('when the person stops it', () {
+    seamlessTest('at the card while it connects', (tester) async {
+      var stopped = 0;
+      final gate = Completer<RemoteSession?>();
+      final r = await LauncherRig.create(
+        connect: (peerId, progress, presenter) {
+          progress.onCancel = () {
+            stopped++;
+            gate.complete(null);
+          };
+          return gate.future;
+        },
+      );
+      final result = r.launcher.open(_chrome);
+      await settle(tester);
+      r.presenter.progresses.single.cancel();
+      expect(await result, AppLinkResult.cancelled);
+      expect(stopped, 1);
+      expect(r.launcher.failure, isNull);
+      expect(r.presenter.hidden, 1);
+      expect(r.presenter.mainShown, 0);
+    });
+
+    seamlessTest('at the card once the app is starting: it is ended and the connection closed', (
+      tester,
+    ) async {
+      final r = await LauncherRig.create();
+      final result = r.launcher.open(_chrome);
+      await settle(tester);
+      r.presenter.progresses.single.cancel();
+      await settle(tester);
+      expect(await result, AppLinkResult.cancelled);
+      expect(r.shell.session.ended, 1);
+      expect(r.shell.session.currentState.isClosed, isTrue);
+      expect(r.launcher.failure, isNull);
+    });
+
+    seamlessTest('a connection that the person gave up on (a question left unanswered)', (
+      tester,
+    ) async {
+      final r = await LauncherRig.create(connect: (peerId, progress, presenter) async => null);
+      expect(await r.launcher.open(_chrome), AppLinkResult.cancelled);
+      expect(r.launcher.failure, isNull);
+      expect(r.presenter.hidden, 1);
+    });
+  });
+
+  group('the connection of the app', () {
+    seamlessTest('an app that was opened with its own connection closes it when it ends', (
+      tester,
+    ) async {
+      final r = await LauncherRig.create();
+      unawaited(r.launcher.open(_chrome));
+      await settle(tester);
+      await r.listWindows(tester);
+      expect(r.shell.session.currentState.isClosed, isFalse);
+      r.shell.session.simulateAppViewEnd(AppViewEndReason.appExited);
+      await settle(tester);
+      expect(r.shell.session.currentState.isClosed, isTrue);
+    });
+
+    seamlessTest('one that has its own tab since stays up when the app ends', (tester) async {
+      final r = await LauncherRig.create();
+      unawaited(r.launcher.open(_chrome));
+      await settle(tester);
+      await r.listWindows(tester);
+      r.shell.workspace.showSessionTab(r.shell.session);
+      r.shell.session.simulateAppViewEnd(AppViewEndReason.appExited);
+      await settle(tester);
+      expect(r.shell.session.currentState.isClosed, isFalse);
+    });
+
+    seamlessTest('a connection that is up and has no app is the one the app opens in', (
+      tester,
+    ) async {
+      final r = await LauncherRig.create();
+      r.shell.workspace.openSession(r.shell.session);
+      final result = r.launcher.open(_chrome);
+      await settle(tester);
+      await r.listWindows(tester);
+      expect(await result, AppLinkResult.opened);
+      expect(r.connects, isEmpty);
+      // It was the person's: it stays when the app goes.
+      r.shell.session.simulateAppViewEnd(AppViewEndReason.hostEnded);
+      await settle(tester);
+      expect(r.shell.session.currentState.isClosed, isFalse);
+    });
+
+    seamlessTest('the app of another link opens in a connection of its own', (tester) async {
+      final r = await LauncherRig.create();
+      unawaited(r.launcher.open(_chrome));
+      await settle(tester);
+      await r.listWindows(tester);
+      unawaited(r.launcher.open(buildAppLink('office-mac', 'com.apple.Notes')));
+      await settle(tester);
+      // The first one has the app screen; the second asks for another connection.
+      expect(r.connects, hasLength(2));
+    });
+  });
+
+  group('the questions of the connection', () {
+    testWidgets('are asked in the main window, and the card steps aside while they are', (
+      tester,
+    ) async {
+      final client = MockKubeDeskClient(options: const MockOptions.test());
+      KubeDeskClient.instance = client;
+      final host = FakeWindowHost(firstViewId: 40);
+      final workspace = Workspace(host: host);
+      await workspace.init();
+      addTearDown(workspace.dispose);
+      final presenter = FakePresenter();
+      final launcher = AppLinkLauncher(
+        shell: liteShell(workspace),
+        workspace: workspace,
+        client: client,
+        presenter: presenter,
+        l10n: english,
+      );
+      addTearDown(launcher.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: KdTheme.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(body: AppLinkBanner(launcher: launcher, isMain: true)),
+        ),
+      );
+      // A computer that asks for a password: the first try fails with that.
+      final result = launcher.open(buildAppLink('pw-mac', 'com.google.Chrome'));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(presenter.hidden, 1);
+      expect(presenter.mainShown, 1);
+      // The password dialog of the main window, not a second try of the connection first.
+      expect(find.text('Password required'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(await result, AppLinkResult.cancelled);
+      expect(launcher.failure, isNull);
+      expect(workspace.mainWindow.tabs.map((t) => t.kind), [TabKind.home]);
+    });
+  });
+
+  testWidgets('a password given in the main window carries the opening on, with no tab', (
+    tester,
+  ) async {
+    final client = MockKubeDeskClient(
+      options: const MockOptions.test(
+        remoteVirtualDisplays: true,
+        appView: MockAppViewOptions(initialWindows: []),
+      ),
+    );
+    KubeDeskClient.instance = client;
+    final host = FakeWindowHost(firstViewId: 40);
+    final registry = RemoteAppViewRegistry()..windows = RemoteAppWindows(host);
+    final before = RemoteAppViewRegistry.instance;
+    RemoteAppViewRegistry.instance = registry;
+    addTearDown(() => RemoteAppViewRegistry.instance = before);
+    final workspace = Workspace(host: host);
+    await workspace.init();
+    addTearDown(workspace.dispose);
+    final presenter = FakePresenter();
+    final launcher = AppLinkLauncher(
+      shell: liteShell(workspace),
+      workspace: workspace,
+      client: client,
+      presenter: presenter,
+      l10n: english,
+    );
+    addTearDown(launcher.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: KdTheme.light(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: AppLinkBanner(launcher: launcher, isMain: true)),
+      ),
+    );
+    final result = launcher.open(buildAppLink('pw-mac', 'com.apple.Notes'));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.enterText(find.byType(TextField), 'demo123');
+    await tester.pump();
+    await tester.tap(find.text('Connect'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    // The card is up again for the rest of the opening, and the connection is the app's.
+    expect(presenter.shown, 2);
+    expect(presenter.hidden, greaterThanOrEqualTo(1));
+    expect(workspace.mainWindow.tabs.map((t) => t.kind), [TabKind.home]);
+    // The host lists no window, so the opening waits for one; the person gives up.
+    presenter.progresses.first.cancel();
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(launcher.failure, isNull);
+    expect(await result, AppLinkResult.cancelled);
+  });
+
+  testWidgets('the main window says why an app did not open, and offers a retry', (tester) async {
+    final host = FakeWindowHost(firstViewId: 40);
+    final workspace = Workspace(host: host);
+    await workspace.init();
+    addTearDown(workspace.dispose);
+    final launcher = AppLinkLauncher(
+      shell: liteShell(workspace),
+      workspace: workspace,
+      client: MockKubeDeskClient(options: const MockOptions.test()),
+      presenter: FakePresenter(),
+      l10n: english,
+      connect: (peerId, progress, presenter) =>
+          Future.error(const KdError(KdErrorCode.offline, 'device is offline')),
+    );
+    addTearDown(launcher.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: KdTheme.light(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: AppLinkBanner(launcher: launcher, isMain: true)),
+      ),
+    );
+    expect(find.byKey(const ValueKey('app-link-failed')), findsNothing);
+    await tester.runAsync(() => launcher.open(_chrome));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('app-link-failed')), findsOneWidget);
+    expect(find.textContaining('Device is offline'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('app-link-dismiss')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('app-link-failed')), findsNothing);
+  });
+
+  testWidgets('only the main window has the banner', (tester) async {
+    final host = FakeWindowHost(firstViewId: 40);
+    final workspace = Workspace(host: host);
+    await workspace.init();
+    addTearDown(workspace.dispose);
+    final launcher = AppLinkLauncher(
+      shell: liteShell(workspace),
+      workspace: workspace,
+      client: MockKubeDeskClient(options: const MockOptions.test()),
+      presenter: FakePresenter(),
+      l10n: english,
+      connect: (peerId, progress, presenter) => Future.error(const KdError(KdErrorCode.offline)),
+    );
+    addTearDown(launcher.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: AppLinkBanner(launcher: launcher, isMain: false)),
+      ),
+    );
+    await tester.runAsync(() => launcher.open(_chrome));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('app-link-failed')), findsNothing);
+    expect(launcher.mainContext, isNull);
+  });
+}

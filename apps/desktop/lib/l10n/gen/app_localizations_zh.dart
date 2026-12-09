@@ -3907,6 +3907,131 @@ class AppLocalizationsZh extends AppLocalizations {
   String get powerCountChanged => '连接的人数有变化，请再确认一次';
 
   @override
+  String get appShortcutTooltip => '快捷方式';
+
+  @override
+  String get appShortcutTooltipAdded => '已添加快捷方式，点这里管理';
+
+  @override
+  String get appShortcutHint => '不用先打开 KubeDesk，直接从开始菜单、桌面或任务栏打开这个应用。';
+
+  @override
+  String get appShortcutHintMac => '不用先打开 KubeDesk，直接从启动台或程序坞打开这个应用。';
+
+  @override
+  String get appShortcutAddMenu => '添加到开始菜单';
+
+  @override
+  String get appShortcutAddDesktop => '添加到桌面';
+
+  @override
+  String get appShortcutAddApplications => '添加到应用程序';
+
+  @override
+  String get appShortcutInMenu => '已在开始菜单';
+
+  @override
+  String get appShortcutOnDesktop => '已在桌面';
+
+  @override
+  String get appShortcutInApplications => '已在应用程序';
+
+  @override
+  String get appShortcutRemove => '移除快捷方式';
+
+  @override
+  String appShortcutName(String app, String device) {
+    return '$app（$device）';
+  }
+
+  @override
+  String get appShortcutDone => '已添加快捷方式';
+
+  @override
+  String get appShortcutRemoved => '已移除快捷方式';
+
+  @override
+  String get appShortcutFailed => '没能添加快捷方式';
+
+  @override
+  String get appShortcutRemoveFailed => '没能移除快捷方式';
+
+  @override
+  String appNotificationSource(String app, String device) {
+    return '来自「$device」上的 $app';
+  }
+
+  @override
+  String trayOpenApp(String product) {
+    return '打开 $product';
+  }
+
+  @override
+  String get trayRemoteApps => '正在使用的远程应用';
+
+  @override
+  String trayAppUnread(String label, String badge) {
+    return '$label · 未读 $badge';
+  }
+
+  @override
+  String get trayQuit => '退出';
+
+  @override
+  String appLinkOpening(String app, String device) {
+    return '正在打开 $app（$device）…';
+  }
+
+  @override
+  String appLinkStepStarting(String app) {
+    return '正在对方电脑上启动 $app…';
+  }
+
+  @override
+  String get appLinkStepWindows => '等待应用窗口出现…';
+
+  @override
+  String get appLinkHint => '连上后只会留下应用的窗口。';
+
+  @override
+  String appLinkFailedMessage(String reason) {
+    return '原因：$reason';
+  }
+
+  @override
+  String get settingsSectionRemoteApps => '远程应用';
+
+  @override
+  String get settingsKeepInTray => '关闭主窗口后留在托盘';
+
+  @override
+  String get settingsKeepInTrayHint => '有远程应用开着时，关闭主窗口只是把它收起来，应用窗口照常使用。要退出，请在托盘菜单里选「退出」。';
+
+  @override
+  String get settingsKeepInMenuBar => '关闭主窗口后留在菜单栏';
+
+  @override
+  String get settingsKeepInMenuBarHint => '有远程应用开着时，关闭主窗口只是把它收起来，应用窗口照常使用。要退出，请在菜单栏图标里选「退出」。';
+
+  @override
+  String get settingsAppNotifications => '远程应用的通知';
+
+  @override
+  String get settingsAppNotificationsHint =>
+      '对方电脑上远程应用弹出的通知，在这台电脑上也提醒你。下面可以按电脑和应用分别关闭。只能读到对方系统开放的内容，不保证一条不漏。';
+
+  @override
+  String get settingsAppNotificationsEmpty => '用过的远程应用会列在这里。';
+
+  @override
+  String settingsAppNotificationsFor(String app, String device) {
+    return '「$device」上 $app 的通知';
+  }
+
+  @override
+  String get settingsAppHasShortcut => '有快捷方式';
+
+  @override
   String get homeServerRetryNow => '立即重试';
 
   @override

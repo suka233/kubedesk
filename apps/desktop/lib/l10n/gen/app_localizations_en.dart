@@ -4193,6 +4193,135 @@ class AppLocalizationsEn extends AppLocalizations {
   String get powerCountChanged => 'The number of people connected changed. Please confirm again';
 
   @override
+  String get appShortcutTooltip => 'Shortcut';
+
+  @override
+  String get appShortcutTooltipAdded => 'Shortcut added. Click to manage it.';
+
+  @override
+  String get appShortcutHint =>
+      'Open this app straight from the Start menu, the desktop or the taskbar, without opening KubeDesk first.';
+
+  @override
+  String get appShortcutHintMac =>
+      'Open this app straight from Launchpad or the Dock, without opening KubeDesk first.';
+
+  @override
+  String get appShortcutAddMenu => 'Add to Start menu';
+
+  @override
+  String get appShortcutAddDesktop => 'Add to desktop';
+
+  @override
+  String get appShortcutAddApplications => 'Add to Applications';
+
+  @override
+  String get appShortcutInMenu => 'In the Start menu';
+
+  @override
+  String get appShortcutOnDesktop => 'On the desktop';
+
+  @override
+  String get appShortcutInApplications => 'In Applications';
+
+  @override
+  String get appShortcutRemove => 'Remove shortcut';
+
+  @override
+  String appShortcutName(String app, String device) {
+    return '$app ($device)';
+  }
+
+  @override
+  String get appShortcutDone => 'Shortcut added';
+
+  @override
+  String get appShortcutRemoved => 'Shortcut removed';
+
+  @override
+  String get appShortcutFailed => 'The shortcut could not be added';
+
+  @override
+  String get appShortcutRemoveFailed => 'The shortcut could not be removed';
+
+  @override
+  String appNotificationSource(String app, String device) {
+    return 'From $app on $device';
+  }
+
+  @override
+  String trayOpenApp(String product) {
+    return 'Open $product';
+  }
+
+  @override
+  String get trayRemoteApps => 'Remote apps in use';
+
+  @override
+  String trayAppUnread(String label, String badge) {
+    return '$label · $badge unread';
+  }
+
+  @override
+  String get trayQuit => 'Quit';
+
+  @override
+  String appLinkOpening(String app, String device) {
+    return 'Opening $app ($device)…';
+  }
+
+  @override
+  String appLinkStepStarting(String app) {
+    return 'Starting $app on the other computer…';
+  }
+
+  @override
+  String get appLinkStepWindows => 'Waiting for its window…';
+
+  @override
+  String get appLinkHint => 'Only the app\'s window will stay open.';
+
+  @override
+  String appLinkFailedMessage(String reason) {
+    return 'Why: $reason';
+  }
+
+  @override
+  String get settingsSectionRemoteApps => 'Remote apps';
+
+  @override
+  String get settingsKeepInTray => 'Keep in the tray when the main window is closed';
+
+  @override
+  String get settingsKeepInTrayHint =>
+      'While a remote app is open, closing the main window only hides it and the app windows keep working. Quit from the tray menu.';
+
+  @override
+  String get settingsKeepInMenuBar => 'Keep in the menu bar when the main window is closed';
+
+  @override
+  String get settingsKeepInMenuBarHint =>
+      'While a remote app is open, closing the main window only hides it and the app windows keep working. Quit from the menu bar item.';
+
+  @override
+  String get settingsAppNotifications => 'Notifications from remote apps';
+
+  @override
+  String get settingsAppNotificationsHint =>
+      'Show what a remote app notifies on the other computer here too. Turn it off for each app and computer below. KubeDesk can only read what the other computer\'s system lets it read, so a notification can be missed.';
+
+  @override
+  String get settingsAppNotificationsEmpty => 'The remote apps you use will be listed here.';
+
+  @override
+  String settingsAppNotificationsFor(String app, String device) {
+    return 'Notifications from $app on $device';
+  }
+
+  @override
+  String get settingsAppHasShortcut => 'Shortcut';
+
+  @override
   String get homeServerRetryNow => 'Retry now';
 
   @override

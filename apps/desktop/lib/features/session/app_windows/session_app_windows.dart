@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
 import '../../../windowing/remote_app_windows.dart';
+import '../app_shell/remote_app_shell.dart';
 import '../session_app_view.dart';
 import 'app_pointer_sender.dart';
 import 'app_window_geometry.dart';
@@ -331,6 +332,8 @@ class SessionAppWindows extends ChangeNotifier {
         viewId,
         (context) => AppWindowView(windows: this, window: window),
       );
+      // The window joins the app's group on the task bar, and wears its number.
+      unawaited(RemoteAppShell.instance?.windowOpened(appView, viewId, icon: window.icon));
       for (final event in openingEvents) {
         if (event.viewId == viewId) _onHostEvent(event);
       }
@@ -400,6 +403,7 @@ class SessionAppWindows extends ChangeNotifier {
     if (viewId != null) {
       _byView.remove(viewId);
       RemoteAppViewRegistry.instance.unregister(viewId);
+      RemoteAppShell.instance?.windowClosed(appView, viewId);
     }
     for (final popup in _popups.values.where((p) => p.parent.windowId == window.id).toList()) {
       await _closePopup(host, popup);

@@ -27,6 +27,7 @@ import 'settings_host_security.dart';
 import 'settings_lock.dart';
 import 'settings_lock_section.dart';
 import 'settings_proxy.dart';
+import 'settings_remote_apps.dart';
 import 'settings_server_tile.dart';
 import 'settings_widgets.dart';
 import 'unattended_wizard.dart';
@@ -297,6 +298,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     ...displayPreferenceTiles(context, s, _update),
                   ],
                 ),
+                const RemoteAppsSettingsSection(),
                 const SizedBox(height: KdTokens.s24),
                 SettingsSection(
                   title: l.settingsSectionSecurity,

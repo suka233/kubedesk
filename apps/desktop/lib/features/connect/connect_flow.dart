@@ -40,16 +40,25 @@ abstract final class ConnectFlow {
   /// switch to a password, and a password can be remembered on this device.
   /// Returns the session that was opened, or null when the attempt was
   /// cancelled or failed.
+  ///
+  /// With [openTab] false the session is only returned: its caller has a place for it
+  /// (a remote app that opens from a link does not want a tab). With [afterError] the
+  /// first attempt was made already and failed with it: the flow starts at the dialog
+  /// that error leads to.
   static Future<RemoteSession?> run(
     BuildContext context,
     ConnectRequest request, {
     int? intoWindow,
+    bool openTab = true,
+    KdError? afterError,
   }) => _drive(
     context,
     withSavedCodec(request),
     KubeDeskClient.instance.beginConnect,
     intoWindow: intoWindow,
     byDeviceId: true,
+    openTab: openTab,
+    afterError: afterError,
   );
 
   /// [request] asking for the codec the user picked for its device earlier.
@@ -117,6 +126,8 @@ abstract final class ConnectFlow {
     bool guest = false,
     int? intoWindow,
     bool byDeviceId = false,
+    bool openTab = true,
+    KdError? afterError,
   }) async {
     if (running.value) return null;
     running.value = true;
@@ -127,16 +138,21 @@ abstract final class ConnectFlow {
       // A stale saved password is dropped by the core; the retry carries none.
       var savedRejected = false;
       String? notice;
+      // An attempt that was made before this flow began is the first one.
+      _Attempt? made = afterError == null ? null : _Attempt.failed(afterError);
       while (true) {
         if (!context.mounted) return null;
-        final attempt = await _attempt(
-          context,
-          current,
-          start,
-          label ?? current.peerId,
-          canUsePassword: byDeviceId && current.password == null,
-          notice: notice,
-        );
+        final attempt =
+            made ??
+            await _attempt(
+              context,
+              current,
+              start,
+              label ?? current.peerId,
+              canUsePassword: byDeviceId && current.password == null,
+              notice: notice,
+            );
+        made = null;
         notice = null;
         if (attempt.cancelled) return null;
         if (attempt.wantsPassword) {
@@ -153,7 +169,7 @@ abstract final class ConnectFlow {
         }
         final session = attempt.session;
         if (session != null) {
-          Workspace.instance.openSession(session, viewId: intoWindow);
+          if (openTab) Workspace.instance.openSession(session, viewId: intoWindow);
           if (session.passwordSaved) {
             SavedPasswords.changed();
             if (context.mounted) {

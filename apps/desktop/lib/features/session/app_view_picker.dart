@@ -7,6 +7,8 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../collaboration/participant_style.dart';
+import 'app_shell/app_shortcut_button.dart';
+import 'app_shell/app_target.dart';
 import 'app_view_text.dart';
 import 'session_app_view.dart';
 
@@ -285,6 +287,7 @@ class _AppViewPickerDialogState extends State<AppViewPickerDialog> {
           _AppRow(
             key: _rowKeys.putIfAbsent(i, GlobalKey.new),
             app: shown[i],
+            target: AppTarget.of(widget.appView.session, shown[i], deviceName: widget.peerName),
             highlighted: i == _cursor,
             enabled: !_blocked && appCanOpen(shown[i]),
             onTap: () => _choose(shown[i]),
@@ -318,6 +321,7 @@ class _AppRow extends StatelessWidget {
   const _AppRow({
     super.key,
     required this.app,
+    required this.target,
     required this.highlighted,
     required this.enabled,
     required this.onTap,
@@ -325,6 +329,9 @@ class _AppRow extends StatelessWidget {
   });
 
   final WorkspaceApp app;
+
+  /// The app on this computer, for its shortcut.
+  final AppTarget target;
 
   /// The row the keyboard (or the pointer) is on.
   final bool highlighted;
@@ -377,7 +384,13 @@ class _AppRow extends StatelessWidget {
                     // The header above the group says what the dot stands for.
                     KdStatusDot(tone: enabled ? KdTone.success : KdTone.neutral, size: 7),
                   ],
-                  const SizedBox(width: KdTokens.s8),
+                  // A shortcut can be made of what can be opened; the button is not there
+                  // where the program has no desktop to put it on.
+                  if (appCanOpen(app)) ...[
+                    const SizedBox(width: KdTokens.s4),
+                    AppShortcutButton(target: target, size: 30, iconSize: 17),
+                  ],
+                  const SizedBox(width: KdTokens.s4),
                   Icon(
                     Icons.chevron_right_rounded,
                     size: 18,

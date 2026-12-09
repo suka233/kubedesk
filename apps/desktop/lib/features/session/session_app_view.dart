@@ -10,6 +10,7 @@ import '../../windowing/window_controls.dart';
 import '../../windowing/workspace.dart' show Workspace;
 import '../collaboration/collaboration_live.dart';
 import '../collaboration/participant_style.dart';
+import 'app_shell/remote_app_shell.dart';
 import 'app_windows/app_window_registry.dart';
 import 'app_windows/session_app_windows.dart';
 import 'session_displays.dart';
@@ -636,6 +637,9 @@ class SessionAppView extends ChangeNotifier {
     if (isActive) {
       _views.setAppDisplay(next.display!.id);
       _applyRememberedMapping();
+      // The desktop of this computer follows the app from now on: its notifications,
+      // its number, its place in the tray.
+      if (began) RemoteAppShell.instance?.attach(this);
     }
     final reminder = next.notice;
     if (reminder != null && isActive && _windowOpen && reminder.seq != _lastSeq) {

@@ -11,6 +11,7 @@ import '../shared_annotation_store.dart';
 import 'generated/api.dart' as rust;
 import 'native_annotation.dart';
 import 'native_app_view.dart';
+import 'native_app_view_activity.dart';
 import 'native_app_view_windows.dart';
 import 'native_assistance.dart' show nativeMatchedDisplay;
 import 'native_chat.dart';
@@ -64,7 +65,8 @@ class NativeRemoteSession
         SessionDisplayAccess,
         MatchWindowAccess,
         AppViewAccess,
-        AppViewWindowsAccess {
+        AppViewWindowsAccess,
+        AppViewActivityAccess {
   NativeRemoteSession(
     this.info, {
     required bool viewOnly,
@@ -381,6 +383,14 @@ class NativeRemoteSession
   @override
   Future<void> sendAppViewPointer(int streamId, int x, int y, AppViewPointerEvent event) =>
       _appWindows.sendPointer(streamId, x, y, event);
+
+  final NativeAppViewActivity _appActivity = NativeAppViewActivity();
+  @override
+  Stream<AppViewNotification> get appViewNotifications => _appActivity.notifications;
+  @override
+  String? get appViewBadge => _appActivity.badge;
+  @override
+  Stream<String?> get appViewBadgeChanges => _appActivity.badgeChanges;
 
   void _setVirtualDisplayAvailable(bool value) {
     if (_canAddVirtualDisplay == value) return;
@@ -786,6 +796,7 @@ class NativeRemoteSession
         _setMatchWindowState(const MatchWindowState());
         _appView.reset();
         _appWindows.reset();
+        _appActivity.reset();
         _resetCursor();
         if (!_requestingElevation && _elevation.state.portable) {
           unawaited(refreshElevation());
@@ -864,10 +875,16 @@ class NativeRemoteSession
         );
       case 'app_view':
         _appView.receive(event.text);
+        // The icon the number was on is gone with the application.
+        if (!_appView.state.active) _appActivity.reset();
       case 'app_view_windows':
         _appWindows.receive(event.text);
       case 'app_view_drag':
         _appWindows.receiveDrag(event.text);
+      case 'app_view_notification':
+        _appActivity.receiveNotification(event.text);
+      case 'app_view_badge':
+        _appActivity.receiveBadge(event.text);
       case 'chat':
         _chat.receive(event.text);
       case 'jobs':
@@ -1061,6 +1078,7 @@ class NativeRemoteSession
     if (_matchWindowState.supported) _setMatchWindowState(const MatchWindowState());
     _appView.reset();
     _appWindows.reset();
+    _appActivity.reset();
     _state = SessionState(SessionStateKind.closed, closeReason: reason);
     _states.add(_state);
   }
@@ -1391,6 +1409,7 @@ class NativeRemoteSession
       _matchWindowEvents.close(),
       _appView.dispose(),
       _appWindows.dispose(),
+      _appActivity.dispose(),
       _activeEvents.close(),
       _viewOnlyEvents.close(),
       _assistanceEvents.close(),

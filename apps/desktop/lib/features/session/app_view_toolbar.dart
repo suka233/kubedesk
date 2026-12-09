@@ -10,6 +10,8 @@ import '../../l10n/l10n.dart';
 import '../../util/labels.dart';
 import '../../util/line_separator.dart';
 import '../../windowing/window_controls.dart';
+import 'app_shell/app_shortcut_button.dart';
+import 'app_shell/app_target.dart';
 import 'session_app_view.dart';
 import 'session_status.dart';
 import 'toolbar_dock.dart';
@@ -46,12 +48,13 @@ class AppViewToolbarReveal extends ChangeNotifier {
   bool _focused = false;
   bool _forced = false;
   bool _intro = false;
+  bool _menuOpen = false;
   Timer? _dwell;
   Timer? _hide;
   Timer? _introTimer;
 
   /// The toolbar is out.
-  bool get visible => _revealed || _overToolbar || _focused || _forced || _intro;
+  bool get visible => _revealed || _overToolbar || _focused || _forced || _intro || _menuOpen;
 
   /// The pointer came onto the strip at the top edge.
   void zoneEntered() {
@@ -92,6 +95,15 @@ class AppViewToolbarReveal extends ChangeNotifier {
     if (changed) notifyListeners();
   }
 
+  /// A menu of the toolbar was opened or closed: the toolbar stays out while it is up,
+  /// also where the pointer has gone to the menu.
+  void menuChanged(bool open) {
+    if (_menuOpen == open) return;
+    _menuOpen = open;
+    if (!open) _scheduleHide();
+    notifyListeners();
+  }
+
   /// Brings the toolbar out where the pointer is not, and keeps it out until
   /// the keyboard leaves it.
   void force() {
@@ -118,6 +130,7 @@ class AppViewToolbarReveal extends ChangeNotifier {
     _revealed = false;
     _forced = false;
     _intro = false;
+    _menuOpen = false;
     notifyListeners();
   }
 
@@ -233,6 +246,7 @@ class AppViewToolbarLayer extends StatelessWidget {
                                   reveal.dismiss();
                                   onActionDone();
                                 },
+                                onMenuChanged: reveal.menuChanged,
                                 scopeNode: scopeNode,
                               ),
                             ),
@@ -264,6 +278,7 @@ class AppViewToolbar extends StatelessWidget {
     required this.onEnd,
     required this.onActionDone,
     this.onEscape,
+    this.onMenuChanged,
     this.scopeNode,
   });
 
@@ -282,6 +297,9 @@ class AppViewToolbar extends StatelessWidget {
 
   /// Esc, while the keyboard is in the toolbar.
   final VoidCallback? onEscape;
+
+  /// A menu of the toolbar was opened or closed.
+  final ValueChanged<bool>? onMenuChanged;
   final FocusScopeNode? scopeNode;
 
   @override
@@ -359,6 +377,11 @@ class AppViewToolbar extends StatelessWidget {
                     onPressed: onFullDesktop,
                   ),
                   _divider(t),
+                  if (appView.launch case final launch?)
+                    AppShortcutButton(
+                      target: AppTarget.of(session, launch.app, deviceName: device),
+                      onOpenChanged: onMenuChanged,
+                    ),
                   ValueListenableBuilder<bool>(
                     valueListenable: window.fullscreen,
                     builder: (context, full, _) => KdIconButton(

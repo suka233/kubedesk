@@ -2739,6 +2739,126 @@
     }
   },
   "powerCountChanged": "The number of people connected changed. Please confirm again",
+  "appShortcutTooltip": "Shortcut",
+  "@appShortcutTooltip": {
+    "description": "Tooltip of the button that puts a shortcut of a remote app in the Start menu or on the desktop"
+  },
+  "appShortcutTooltipAdded": "Shortcut added. Click to manage it.",
+  "appShortcutHint": "Open this app straight from the Start menu, the desktop or the taskbar, without opening KubeDesk first.",
+  "@appShortcutHint": {
+    "description": "Line at the top of the shortcut menu on Windows"
+  },
+  "appShortcutHintMac": "Open this app straight from Launchpad or the Dock, without opening KubeDesk first.",
+  "@appShortcutHintMac": {
+    "description": "Line at the top of the shortcut menu on a Mac"
+  },
+  "appShortcutAddMenu": "Add to Start menu",
+  "appShortcutAddDesktop": "Add to desktop",
+  "appShortcutAddApplications": "Add to Applications",
+  "appShortcutInMenu": "In the Start menu",
+  "appShortcutOnDesktop": "On the desktop",
+  "appShortcutInApplications": "In Applications",
+  "appShortcutRemove": "Remove shortcut",
+  "appShortcutName": "{app} ({device})",
+  "@appShortcutName": {
+    "description": "The name of the shortcut of a remote app, also the name of its group in the task bar: the app and the computer it runs on",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "appShortcutDone": "Shortcut added",
+  "appShortcutRemoved": "Shortcut removed",
+  "appShortcutFailed": "The shortcut could not be added",
+  "appShortcutRemoveFailed": "The shortcut could not be removed",
+  "appNotificationSource": "From {app} on {device}",
+  "@appNotificationSource": {
+    "description": "Last line of a notification of a remote app that is shown here: which app and which computer it came from",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "trayOpenApp": "Open {product}",
+  "@trayOpenApp": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "trayRemoteApps": "Remote apps in use",
+  "trayAppUnread": "{label} · {badge} unread",
+  "@trayAppUnread": {
+    "description": "Entry of a remote app in the tray menu while it has something unread: the badge is what the app shows on its icon",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      },
+      "badge": {
+        "type": "String"
+      }
+    }
+  },
+  "trayQuit": "Quit",
+  "appLinkOpening": "Opening {app} ({device})…",
+  "@appLinkOpening": {
+    "description": "Title of the small card shown while a remote app opens from a shortcut, with the main window kept away",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "appLinkStepStarting": "Starting {app} on the other computer…",
+  "@appLinkStepStarting": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appLinkStepWindows": "Waiting for its window…",
+  "appLinkHint": "Only the app's window will stay open.",
+  "appLinkFailedMessage": "Why: {reason}",
+  "@appLinkFailedMessage": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsSectionRemoteApps": "Remote apps",
+  "settingsKeepInTray": "Keep in the tray when the main window is closed",
+  "settingsKeepInTrayHint": "While a remote app is open, closing the main window only hides it and the app windows keep working. Quit from the tray menu.",
+  "settingsKeepInMenuBar": "Keep in the menu bar when the main window is closed",
+  "settingsKeepInMenuBarHint": "While a remote app is open, closing the main window only hides it and the app windows keep working. Quit from the menu bar item.",
+  "settingsAppNotifications": "Notifications from remote apps",
+  "settingsAppNotificationsHint": "Show what a remote app notifies on the other computer here too. Turn it off for each app and computer below. KubeDesk can only read what the other computer's system lets it read, so a notification can be missed.",
+  "settingsAppNotificationsEmpty": "The remote apps you use will be listed here.",
+  "settingsAppNotificationsFor": "Notifications from {app} on {device}",
+  "@settingsAppNotificationsFor": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsAppHasShortcut": "Shortcut",
   "homeServerRetryNow": "Retry now",
   "settingsServerReconnect": "Reconnect",
   "connectServerUnavailableTitle": "Can't reach the server",
