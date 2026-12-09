@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:kd_bridge/native.dart';
 
 const _appLinkPrefix = 'kubedesk://app/';
 final _encodedComponent = RegExp(r'^(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+$');
@@ -143,7 +144,11 @@ class NativeDesktopIntegration implements DesktopIntegration {
   @override
   final openLinks = const EventChannel('kubedesk/desktop/openAppLink')
       .receiveBroadcastStream()
-      .map((event) => event is String ? parseAppLink(event) : null)
+      .map((event) {
+        final link = event is String ? parseAppLink(event) : null;
+        if (link == null) NativeKubeDeskClient.logAppView('event=link_parse status=invalid');
+        return link;
+      })
       .where((uri) => uri != null)
       .cast<Uri>();
 

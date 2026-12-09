@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/native.dart';
 
 import '../../../windowing/remote_app_windows.dart';
 import '../app_shell/remote_app_shell.dart';
@@ -191,6 +193,13 @@ class SessionAppWindows extends ChangeNotifier {
   void _onSnapshots(Map<int, AppViewWindows> snapshots) {
     final next = snapshots[appView.appViewId ?? 0];
     if (_latest == next) return;
+    if (_latest?.appViewId != next?.appViewId || _latest?.windows.length != next?.windows.length) {
+      _log(
+        'window_list',
+        'display_id=${next?.displayId} window_count=${next?.windows.length ?? 0} '
+            'available_app_view_ids=[${snapshots.keys.join(',')}]',
+      );
+    }
     _latest = next;
     _requestSync();
   }
@@ -212,8 +221,18 @@ class SessionAppWindows extends ChangeNotifier {
 
   void _noWindowCame() {
     if (_disposed || !on || _hadWindows) return;
+    _log(
+      'no_window_timeout',
+      'window_count=${_latest?.windows.length ?? 0} '
+          'available_app_view_ids=[${access.appViewWindowLists.keys.join(',')}]',
+    );
     appView.failOpening('app_view_no_window');
   }
+
+  String get _logScope => 'session_id=${session.sessionId} app_view_id=${appView.appViewId ?? 0}';
+
+  void _log(String event, String fields) =>
+      NativeKubeDeskClient.logAppView('event=$event $_logScope $fields');
 
   void _requestSync() {
     if (_disposed) return;
@@ -272,8 +291,6 @@ class SessionAppWindows extends ChangeNotifier {
       }
     }
     await _syncPopups(host);
-    _hadWindows = _hadWindows || tops.isNotEmpty;
-    if (tops.isNotEmpty) _firstTimer?.cancel();
     _watchEmpty(tops.isEmpty);
     notifyListeners();
   }
@@ -331,29 +348,60 @@ class SessionAppWindows extends ChangeNotifier {
     _windows[window.id] = window;
     // Native events can arrive before the create reply identifies this view.
     final openingEvents = _openingEvents = [];
+    final int viewId;
     try {
-      final viewId = await host.open(spec);
-      if (_disposed || window._closing) {
-        unawaited(host.close(viewId).then<void>((_) {}, onError: (Object _) {}));
-        return;
-      }
-      window.viewId = viewId;
-      _byView[viewId] = window;
-      RemoteAppViewRegistry.instance.register(
-        viewId,
-        (context) => AppWindowView(windows: this, window: window),
-      );
-      // The window joins the app's group on the task bar, and wears its number.
-      unawaited(RemoteAppShell.instance?.windowOpened(appView, viewId, icon: window.icon));
-      for (final event in openingEvents) {
-        if (event.viewId == viewId) _onHostEvent(event);
-      }
-      if (!window._closing && window.info.active) unawaited(_safe(host.activate(viewId)));
-    } on Object catch (error) {
+      viewId = await _openNative(host, spec, top);
+    } on Object {
       _windows.remove(window.id);
-      if (kDebugMode) debugPrint('remote app window not opened: $error');
+      return;
     } finally {
       _openingEvents = null;
+    }
+    if (_disposed || window._closing || !on || appView.phase == AppViewPhase.failed) {
+      _windows.remove(window.id);
+      unawaited(_safe(host.close(viewId)));
+      return;
+    }
+    window.viewId = viewId;
+    _byView[viewId] = window;
+    RemoteAppViewRegistry.instance.register(
+      viewId,
+      (context) => AppWindowView(windows: this, window: window),
+    );
+    _hadWindows = true;
+    _firstTimer?.cancel();
+    // The window joins the app's group on the task bar, and wears its number.
+    unawaited(RemoteAppShell.instance?.windowOpened(appView, viewId, icon: window.icon));
+    for (final event in openingEvents) {
+      if (event.viewId == viewId) _onHostEvent(event);
+    }
+    if (!window._closing && window.info.active) unawaited(_safe(host.activate(viewId)));
+  }
+
+  Future<int> _openNative(
+    RemoteAppWindows host,
+    RemoteAppWindowSpec spec,
+    AppViewWindow remote,
+  ) async {
+    final event =
+        'event=window_open $_logScope '
+        'role=${spec.role.name} window_id=${remote.windowId} stream_id=${remote.streamId}';
+    NativeKubeDeskClient.logAppView('$event status=starting');
+    try {
+      final viewId = await host.open(spec);
+      NativeKubeDeskClient.logAppView('$event status=created view_id=$viewId');
+      return viewId;
+    } on Object catch (error) {
+      final platform = error is PlatformException ? error : null;
+      final details = platform?.details;
+      final stage = details is Map ? details['stage'] : null;
+      final win32 = details is Map ? details['win32_error'] : null;
+      NativeKubeDeskClient.logAppView(
+        '$event status=failed error_code=${platform?.code ?? error.runtimeType}'
+        '${stage is String ? ' native_stage=$stage' : ''}'
+        '${win32 is int ? ' win32_error=$win32' : ''}',
+      );
+      rethrow;
     }
   }
 
@@ -466,7 +514,7 @@ class SessionAppWindows extends ChangeNotifier {
         final popup = AppLocalPopup(info.windowId, info, window.info)..screenPosition = at;
         _popups[popup.id] = popup;
         try {
-          final popupView = await host.open(spec);
+          final popupView = await _openNative(host, spec, info);
           if (!_popups.containsKey(popup.id)) {
             unawaited(_safe(host.close(popupView)));
             continue;
@@ -477,9 +525,8 @@ class SessionAppWindows extends ChangeNotifier {
             popupView,
             (context) => AppPopupView(windows: this, popup: popup),
           );
-        } on Object catch (error) {
+        } on Object {
           _popups.remove(popup.id);
-          if (kDebugMode) debugPrint('remote app popup not opened: $error');
         }
       } else {
         final changed =

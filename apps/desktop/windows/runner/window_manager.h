@@ -31,6 +31,7 @@ class ViewWindow : public Win32Window {
 
   int64_t view_id() const { return view_id_; }
   HWND view_hwnd() const;
+  const char* create_failure_stage() const { return create_failure_stage_; }
 
  protected:
   bool OnCreate() override;
@@ -45,6 +46,7 @@ class ViewWindow : public Win32Window {
   WindowKind kind_;
   FlutterDesktopViewControllerRef controller_ = nullptr;
   int64_t view_id_ = -1;
+  const char* create_failure_stage_ = nullptr;
 };
 
 // Implements the `kubedesk/windows` method channel used by the Dart window

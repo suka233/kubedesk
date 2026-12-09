@@ -3,6 +3,7 @@ import 'dart:ui' show FlutterView;
 
 import 'package:flutter/widgets.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/native.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../shell/current_l10n.dart';
@@ -174,8 +175,10 @@ class AppLinkLauncher extends ChangeNotifier {
   Future<AppLinkResult> open(Uri link) {
     final parsed = parseAppLink(link.toString());
     if (parsed == null || parsed.pathSegments.length != 2 || _disposed) {
+      if (!_disposed) NativeKubeDeskClient.logAppView('event=link_parse status=invalid');
       return Future.value(AppLinkResult.ignored);
     }
+    NativeKubeDeskClient.logAppView('event=link_parse status=accepted');
     final peerId = parsed.pathSegments[0];
     final appKey = parsed.pathSegments[1];
     final key = '${peerId.toLowerCase()}|${appKey.toLowerCase()}';
@@ -211,12 +214,17 @@ class AppLinkLauncher extends ChangeNotifier {
       session = _liveSession(peerId);
       if (session == null) {
         owned = true;
+        NativeKubeDeskClient.logAppView('event=link_connect status=starting');
         session = await connect(peerId, progress, presenter);
         if (progress.cancelled || session == null) {
+          NativeKubeDeskClient.logAppView('event=link_connect status=cancelled');
           await _abandon(session, owned, progress);
           return AppLinkResult.cancelled;
         }
       }
+      NativeKubeDeskClient.logAppView(
+        'event=link_connect status=${owned ? 'connected' : 'reused'} session_id=${session.sessionId}',
+      );
       _openingSessions.add(session);
       final root = SessionAppView.of(session);
       if (root == null || !await _supports(root) || progress.cancelled) {
@@ -274,6 +282,11 @@ class AppLinkLauncher extends ChangeNotifier {
       await presenter.hide();
       return AppLinkResult.opened;
     } on Object catch (error) {
+      if (session == null && owned) {
+        NativeKubeDeskClient.logAppView(
+          'event=link_connect status=failed error_code=${_codeOf(error) ?? 'unknown'}',
+        );
+      }
       return _fail(
         link,
         progress,

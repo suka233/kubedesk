@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart' show MockAppViewOptions;
@@ -9,9 +10,17 @@ import 'package:kubedesk_desktop/features/session/session_displays.dart';
 import 'package:kubedesk_desktop/features/session/session_match_window.dart' show MatchArea;
 import 'package:kubedesk_desktop/windowing/window_host.dart';
 
+import '../../../windowing/fake_window_host.dart';
 import '_seamless_harness.dart';
 
 const _area = MatchArea(size: Size(1000, 600), pixelRatio: 1, screen: Size(1920, 1080));
+
+class _FailingWindowHost extends FakeWindowHost {
+  @override
+  Future<int> createWindow(CreateWindowSpec spec) async {
+    throw PlatformException(code: 'create_failed', details: {'stage': 'create_view_controller'});
+  }
+}
 
 void main() {
   group('opening the app as windows', () {
@@ -195,6 +204,24 @@ void main() {
       final events = <AppViewEvent>[];
       expect(rig.app.phase, isNot(AppViewPhase.active));
       expect(events, isEmpty);
+    });
+
+    seamlessTest('a listed window whose native creation fails does not satisfy opening', (
+      tester,
+    ) async {
+      final rig = SeamlessRig.create(host: _FailingWindowHost());
+      final events = <AppViewEvent>[];
+      addTearDown(rig.app.events.listen(events.add).cancel);
+      await rig.open(tester);
+      await rig.list(tester, [window(1)]);
+      expect(rig.windows.windows, isEmpty);
+      expect(rig.session.ended, 0);
+
+      await tester.pump(kAppWindowsFirstWait);
+      await settle(tester);
+      expect(rig.session.ended, 1);
+      expect(events.last.kind, AppViewEventKind.openFailed);
+      expect(events.last.code, 'app_view_no_window');
     });
 
     seamlessTest('the last window closing ends the app, unless another takes its place', (

@@ -22,6 +22,10 @@ void logViewerIme({required String message}) =>
 void logDartError({required String message}) =>
     KdRust.instance.api.crateApiLogDartError(message: message);
 
+/// Writes remote app lifecycle metadata to the core log.
+void logAppView({required String message}) =>
+    KdRust.instance.api.crateApiLogAppView(message: message);
+
 /// Platform storage location, respecting the SDK's environment overrides.
 String defaultDataDir() => KdRust.instance.api.crateApiDefaultDataDir();
 

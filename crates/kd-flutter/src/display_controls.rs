@@ -464,17 +464,19 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    pub(crate) fn new(texture_id: i64) -> Self {
+    pub(crate) fn new(texture_id: i64, session_id: &str) -> Self {
         let (frames, mut received) = watch::channel::<Option<Arc<VideoFrame>>>(None);
         let metrics = Arc::new(Mutex::new(Presentation::default()));
         let worker_metrics = metrics.clone();
         let started = Instant::now();
+        let session_id: Arc<str> = Arc::from(session_id);
         let worker = tokio::spawn(async move {
             while received.changed().await.is_ok() {
                 let Some(frame) = received.borrow_and_update().clone() else {
                     continue;
                 };
                 let metrics = worker_metrics.clone();
+                let session_id = session_id.clone();
                 let result = tokio::task::spawn_blocking(move || {
                     let start = Instant::now();
                     let pixels = kd_sdk::frame_bgra(&frame)?;
@@ -483,8 +485,9 @@ impl Output {
                     let mut metrics = metrics.lock().expect("presentation metrics poisoned");
                     if submitted {
                         if metrics.frames == 0 {
-                            tracing::info!(target: "kd_codec", elapsed_ms = started.elapsed().as_millis(),
-                                display_id = frame.display_id, "submitted first video frame to texture");
+                            tracing::info!(target: "kd_codec", event = "first_frame", %session_id,
+                                display_id = frame.display_id, texture_id,
+                                elapsed_ms = started.elapsed().as_millis(), "submitted first video frame to texture");
                         }
                         metrics.frames += 1;
                     }
@@ -576,6 +579,8 @@ impl Textures {
             return;
         }
         self.ids = ids;
+        tracing::info!(target: "kd_flutter::app_view", event = "stream_subscription", %session_id,
+            display_ids = ?self.ids, per_display_textures = self.enabled);
         if self.enabled {
             let removed: Vec<_> = self
                 .streams
@@ -592,7 +597,10 @@ impl Textures {
                 if let std::collections::btree_map::Entry::Vacant(entry) = self.streams.entry(id) {
                     match texture::register().await {
                         Ok(texture_id) => {
-                            entry.insert((session.frames_for_display(id), Output::new(texture_id)));
+                            entry.insert((
+                                session.frames_for_display(id),
+                                Output::new(texture_id, session_id),
+                            ));
                         }
                         Err(error) => {
                             tracing::warn!(session = %session_id, display_id = id, %error, "could not register display texture");

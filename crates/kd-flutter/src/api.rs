@@ -306,6 +306,12 @@ pub fn log_dart_error(message: String) {
     tracing::warn!(target: "kd_flutter::dart", "{message}");
 }
 
+/// Writes remote app lifecycle metadata to the core log.
+#[flutter_rust_bridge::frb(sync)]
+pub fn log_app_view(message: String) {
+    tracing::info!(target: "kd_flutter::app_view", "{message}");
+}
+
 /// Platform storage location, respecting the SDK's environment overrides.
 #[flutter_rust_bridge::frb(sync)]
 pub fn default_data_dir() -> Result<String, BridgeError> {
