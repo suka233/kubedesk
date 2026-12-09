@@ -31,6 +31,10 @@ pub(crate) fn uses_app_clipboard() -> bool {
 
 #[cfg(target_os = "linux")]
 fn session() -> LinuxSession {
+    // Runtime tests model a desktop that can host, whatever display the test machine has.
+    if cfg!(test) {
+        return LinuxSession::X11;
+    }
     static SESSION: std::sync::OnceLock<LinuxSession> = std::sync::OnceLock::new();
     *SESSION.get_or_init(|| {
         linux_session(

@@ -1121,15 +1121,16 @@ fn service_commands_preserve_the_controller_and_restore_local_hosting() {
         received.await.unwrap().unwrap();
         let approve = calls.recv().await.unwrap();
         assert_eq!(approve["id"], "approval-one");
-        assert_eq!(
-            approve["permissions"],
-            json!([
-                kd_sdk::Permission::View as i32,
-                kd_sdk::Permission::Chat as i32,
-                kd_sdk::Permission::Input as i32,
-                kd_sdk::Permission::Privacy as i32
-            ])
-        );
+        let mut expected = vec![
+            kd_sdk::Permission::View as i32,
+            kd_sdk::Permission::Chat as i32,
+            kd_sdk::Permission::Input as i32,
+        ];
+        // Linux has no privacy screen to grant.
+        if !cfg!(target_os = "linux") {
+            expected.push(kd_sdk::Permission::Privacy as i32);
+        }
+        assert_eq!(approve["permissions"], json!(expected));
         for payload in [
             json!({"kind":"host_permissions","session_id":"host-session","permissions":["view"]}),
             json!({"kind":"agent_answer","id":confirmation,"allow":false}),

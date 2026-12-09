@@ -6,6 +6,9 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/src/native/native_features.dart';
 
 void main() {
+  // On a Linux host an app-managed clipboard also follows the GTK selection over platform channels.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('visible roots map to protocol-relative paths in both file panes', () async {
     final calls = <Map<String, Object?>>[];
     final files = NativeFiles((request) async {

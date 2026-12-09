@@ -191,6 +191,10 @@ class FakeSettingsApi implements KdRustApi {
   @override
   Future<String> crateApiClientAssistance({required String payload}) async {
     final request = jsonDecode(payload) as Map<String, dynamic>;
+    // A Linux client asks once at startup; answer like an X11 desktop that can host.
+    if (request['kind'] == 'host_platform_support') {
+      return jsonEncode({'level': 'experimental', 'sessionType': 'x11', 'reason': null});
+    }
     hostCalls.add(request);
     if (request['kind'] == 'settings_check' && settingsLocked) {
       throw const rust.BridgeError(code: 'settings_locked', message: 'PIN required');
