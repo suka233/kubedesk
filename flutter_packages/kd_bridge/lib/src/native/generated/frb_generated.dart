@@ -70,7 +70,7 @@ class KdRust extends BaseEntrypoint<KdRustApi, KdRustApiImpl, KdRustWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -794178840;
+  int get rustContentHash => -1172817696;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -163,6 +163,8 @@ abstract class KdRustApi extends BaseApi {
   Future<void> crateApiHostGroupChatSend({required String text});
 
   bool crateApiLockUpdateSessions({required bool lock});
+
+  void crateApiLogAppView({required String message});
 
   void crateApiLogDartError({required String message});
 
@@ -988,13 +990,38 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   );
 
   @override
-  void crateApiLogDartError({required String message}) {
+  void crateApiLogAppView({required String message}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(message, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiLogAppViewConstMeta,
+        argValues: [message],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiLogAppViewConstMeta => const TaskConstMeta(
+    debugName: "log_app_view",
+    argNames: ["message"],
+  );
+
+  @override
+  void crateApiLogDartError({required String message}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(message, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1019,7 +1046,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(message, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1046,7 +1073,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1073,7 +1100,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(path, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1101,7 +1128,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1130,7 +1157,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1157,7 +1184,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_prim_u_8_loose(key, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1189,7 +1216,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 31,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1219,7 +1246,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1249,7 +1276,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1297,7 +1324,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 35,
             port: port_,
           );
         },
@@ -1346,7 +1373,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1380,7 +1407,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 37,
             port: port_,
           );
         },

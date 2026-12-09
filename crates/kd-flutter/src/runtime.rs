@@ -3978,7 +3978,7 @@ async fn session_loop(
         mut reconnect,
     }: ViewerOptions,
 ) {
-    let mut output = display_controls::Output::new(texture_id);
+    let mut output = display_controls::Output::new(texture_id, &id);
     let mut textures = display_controls::Textures::default();
     let mut frames = session.frame_receiver();
     let mut session_events = session.events();

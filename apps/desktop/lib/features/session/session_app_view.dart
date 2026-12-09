@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/native.dart';
 
 import '../../shell/app_view_memory.dart';
 import '../../shell/match_window_memory.dart' show MatchHiDpi;
@@ -416,7 +417,7 @@ class SessionAppView extends ChangeNotifier {
     required bool takeOver,
     required FlutterView? view,
   }) async {
-    _launch = AppViewLaunch(app: app, takeOver: takeOver);
+    final launch = _launch = AppViewLaunch(app: app, takeOver: takeOver);
     _begin();
     _windowOpen = true;
     _emit(AppViewEvent(AppViewEventKind.opening, name: app.name));
@@ -438,9 +439,7 @@ class SessionAppView extends ChangeNotifier {
     _startAsked = true;
     _busy = true;
     try {
-      final shown = takeOver
-          ? await access.takeOverAppView(app.id, size, seamless: true)
-          : await access.startAppView(app.id, size, seamless: true);
+      final shown = await _requestStart(launch, size, seamless: true);
       _requested = size;
       _phase = AppViewPhase.active;
       _seamless = shown.seamless;
@@ -519,9 +518,7 @@ class SessionAppView extends ChangeNotifier {
     _busy = true;
     notifyListeners();
     try {
-      final shown = launch.takeOver
-          ? await access.takeOverAppView(launch.appId, size)
-          : await access.startAppView(launch.appId, size);
+      final shown = await _requestStart(launch, size, seamless: false);
       _requested = size;
       _bind(shown);
       if (_closedWhileStarting) {
@@ -545,6 +542,33 @@ class SessionAppView extends ChangeNotifier {
       notifyListeners();
     }
     if (_again) _afterRequest();
+  }
+
+  Future<AppViewDisplay> _requestStart(
+    AppViewLaunch launch,
+    MatchWindowSize size, {
+    required bool seamless,
+  }) async {
+    final scope = 'session_id=${session.sessionId} catalog_id=${launch.appId}';
+    NativeKubeDeskClient.logAppView(
+      'event=app_view_start $scope seamless=$seamless '
+      'app_view_id=unassigned take_over=${launch.takeOver}',
+    );
+    try {
+      final shown = launch.takeOver
+          ? await access.takeOverAppView(launch.appId, size, seamless: seamless)
+          : await access.startAppView(launch.appId, size, seamless: seamless);
+      NativeKubeDeskClient.logAppView(
+        'event=app_view_result $scope status=ok app_view_id=${shown.appViewId} '
+        'display_id=${shown.id} seamless=${shown.seamless}',
+      );
+      return shown;
+    } on Object catch (error) {
+      NativeKubeDeskClient.logAppView(
+        'event=app_view_result $scope status=failed error_code=${_codeOf(error) ?? 'unknown'}',
+      );
+      rethrow;
+    }
   }
 
   /// The tab of the window went away: the app ends with it, and the user knows,

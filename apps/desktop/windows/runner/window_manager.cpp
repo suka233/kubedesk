@@ -109,6 +109,21 @@ const char* KindName(WindowKind kind) {
   return "foreign";
 }
 
+void RemoteCreateError(flutter::MethodResult<EncodableValue>& result,
+                       WindowKind kind, const char* code, const char* message,
+                       const char* stage, DWORD win32_error = ERROR_SUCCESS) {
+  EncodableMap details{{EncodableValue("stage"), EncodableValue(stage)}};
+  std::string line = "app_view event=native_window_create status=failed kind=";
+  line += KindName(kind);
+  line += std::string(" stage=") + stage + " error_code=" + code;
+  if (win32_error != ERROR_SUCCESS) {
+    details.emplace("win32_error", static_cast<int64_t>(win32_error));
+    line += " win32_error=" + std::to_string(win32_error);
+  }
+  OutputDebugStringA((line + "\n").c_str());
+  result.Error(code, message, EncodableValue(details));
+}
+
 LRESULT RemoteFrameHitTest(HWND hwnd, LPARAM position) {
   RECT rect;
   if (IsZoomed(hwnd) || !(GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME) ||
@@ -475,21 +490,32 @@ HWND ViewWindow::view_hwnd() const {
 bool ViewWindow::OnCreate() {
   if (!Win32Window::OnCreate()) return false;
   CreateViewControllerFn create = ResolveCreateViewController();
-  if (!create) return false;
+  if (!create) {
+    create_failure_stage_ = "resolve_view_controller";
+    return false;
+  }
 
   RECT frame = GetClientArea();
   ViewControllerProperties props = {};
   props.width = frame.right - frame.left;
   props.height = frame.bottom - frame.top;
   controller_ = create(engine_, &props);
-  if (!controller_) return false;
+  if (!controller_) {
+    create_failure_stage_ = "create_view_controller";
+    return false;
+  }
 
   view_id_ = FlutterDesktopViewControllerGetViewId(controller_);
   const HWND content = view_hwnd();
+  if (!content) {
+    create_failure_stage_ = "get_flutter_hwnd";
+    return false;
+  }
   InstallAccessibilityGate(content);
   if (IsRemoteApp(kind_) &&
       !SetWindowSubclass(content, RemoteViewProc, 3,
                          kind_ == WindowKind::kRemoteAppPopup)) {
+    create_failure_stage_ = "subclass_flutter_hwnd";
     return false;
   }
   SetChildContent(content, !IsRemoteApp(kind_));
@@ -1158,15 +1184,15 @@ WindowManager::Value WindowManager::Capabilities() {
 
 void WindowManager::CreateWindowFromArgs(const Map& args,
                                          std::unique_ptr<Result> result) {
-  if (!ResolveCreateViewController()) {
-    result->Error("unsupported", "The engine cannot host additional views.");
-    return;
-  }
   const std::string kind_name = Str(args, "kind");
   if (kind_name == "remoteApp" || kind_name == "remoteAppPopup") {
     CreateRemoteWindow(args, kind_name == "remoteApp" ? WindowKind::kRemoteApp
                                                        : WindowKind::kRemoteAppPopup,
                        *result);
+    return;
+  }
+  if (!ResolveCreateViewController()) {
+    result->Error("unsupported", "The engine cannot host additional views.");
     return;
   }
   const WindowKind kind = kind_name == "aux" ? WindowKind::kAux : WindowKind::kSession;
@@ -1251,12 +1277,18 @@ void WindowManager::CreateWindowFromArgs(const Map& args,
 
 void WindowManager::CreateRemoteWindow(const Map& args, WindowKind kind,
                                        Result& result) {
+  if (!ResolveCreateViewController()) {
+    RemoteCreateError(result, kind, "unsupported",
+                      "The engine cannot host additional views.", "resolve_view_controller");
+    return;
+  }
   const bool popup = kind == WindowKind::kRemoteAppPopup;
   const auto spec = ReadRemoteSpec(args, popup);
   const Entry* owner = popup ? FindByViewId(Int(args, "ownerViewId")) : nullptr;
   if (!spec || (popup && (!owner || owner->kind != WindowKind::kRemoteApp)) ||
       (!popup && Has(args, "ownerViewId"))) {
-    result.Error("bad_arguments", "Expected pixel bounds and a top-level owner for a popup.");
+    RemoteCreateError(result, kind, "bad_arguments",
+                      "Expected pixel bounds and a top-level owner for a popup.", "validate_spec");
     return;
   }
 
@@ -1274,7 +1306,11 @@ void WindowManager::CreateRemoteWindow(const Map& args, WindowKind kind,
   auto window = std::make_unique<ViewWindow>(engine_, kind);
   if (!window->CreateInPixels(Utf16FromUtf8(Str(args, "title")), origin,
                               spec->size, style, ex_style, owner ? owner->hwnd : nullptr)) {
-    result.Error("create_failed", "The window or its Flutter view could not be created.");
+    const DWORD win32_error = GetLastError();
+    const char* stage = window->create_failure_stage();
+    RemoteCreateError(result, kind, "create_failed",
+                      "The window or its Flutter view could not be created.",
+                      stage ? stage : "create_win32_window", stage ? ERROR_SUCCESS : win32_error);
     return;
   }
 
@@ -1298,6 +1334,8 @@ void WindowManager::CreateRemoteWindow(const Map& args, WindowKind kind,
   const bool activate = !popup && Bool(args, "activate", true);
   ShowWindow(hwnd, activate ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
   if (activate) SetForegroundWindow(hwnd);
+  OutputDebugStringA((std::string("app_view event=native_window_create status=created kind=") +
+                      KindName(kind) + " view_id=" + std::to_string(id) + "\n").c_str());
   result.Success(Value(Map{{Value("viewId"), Value(id)}}));
   SendRemoteGeometry(created);
   if (!popup) {

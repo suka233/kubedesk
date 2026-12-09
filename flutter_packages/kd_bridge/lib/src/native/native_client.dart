@@ -385,6 +385,11 @@ class NativeKubeDeskClient
     if (KdRust.instance.initialized) rust.logDartError(message: message);
   }
 
+  /// Writes remote app lifecycle metadata through the native log filter.
+  static void logAppView(String message) {
+    if (KdRust.instance.initialized) rust.logAppView(message: message);
+  }
+
   /// Emitted after a fixed verifier has actually been changed in the SDK.
   @override
   Stream<bool> get fixedPasswordChanges => _fixed.stream;
@@ -888,6 +893,12 @@ class NativeKubeDeskClient
           'display_recovered' ||
           'match_window' ||
           'app_view' ||
+          'app_view_windows' ||
+          'app_view_drag' ||
+          'app_view_notification' ||
+          'app_view_badge' ||
+          'app_view_caret' ||
+          'app_view_files' ||
           'jobs' ||
           'clipboard' ||
           'cursor' ||
