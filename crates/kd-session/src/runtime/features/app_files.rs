@@ -497,6 +497,14 @@ impl FeatureHandle {
     }
 
     pub(in crate::runtime) async fn send_app_files(&self, selection: Selection) -> Result<()> {
+        if !self
+            .context
+            .session
+            .ready()
+            .is_some_and(|ready| ready.negotiated.app_view_input_details)
+        {
+            return Err(Error::Unsupported("application file drops"));
+        }
         self.context
             .session
             .control_sender()
@@ -609,6 +617,85 @@ impl FeatureHandle {
 mod tests {
     use super::*;
 
+    pub(super) fn manifest(files: Vec<wire::AppViewFile>) -> Selection {
+        Selection {
+            id: 1,
+            display_id: 1,
+            files,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn manifest_accepts_the_entry_limit_and_rejects_one_more() {
+        let mut selection = manifest(
+            (0..MAX_ENTRIES)
+                .map(|index| wire::AppViewFile {
+                    name: format!("item-{index}.txt"),
+                    size: 1,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        assert_eq!(validate(&selection).unwrap().len(), 4096);
+        selection.files.push(wire::AppViewFile {
+            name: "extra.txt".into(),
+            ..Default::default()
+        });
+        assert!(matches!(
+            validate(&selection),
+            Err(Error::Protocol("invalid application file selection"))
+        ));
+    }
+
+    #[test]
+    fn manifest_rejects_size_overflow_and_nonportable_names() {
+        let mut selection = manifest(vec![
+            wire::AppViewFile {
+                name: "large.bin".into(),
+                size: u64::MAX - 1,
+                ..Default::default()
+            },
+            wire::AppViewFile {
+                name: "small.bin".into(),
+                size: 1,
+                ..Default::default()
+            },
+        ]);
+        assert!(validate(&selection).is_ok());
+        selection.files[1].size = 2;
+        assert!(matches!(
+            validate(&selection),
+            Err(Error::Protocol("application file selection is too large"))
+        ));
+
+        for name in [
+            "..",
+            "../item.txt",
+            r"dir\item.txt",
+            "a/b",
+            "bad\u{1f}.txt",
+            &"🦀".repeat(130),
+        ] {
+            let selection = manifest(vec![wire::AppViewFile {
+                name: name.into(),
+                ..Default::default()
+            }]);
+            assert!(validate(&selection).is_err(), "accepted {name:?}");
+        }
+        let selection = manifest(vec![
+            wire::AppViewFile {
+                name: "Report.txt".into(),
+                ..Default::default()
+            },
+            wire::AppViewFile {
+                name: "report.txt".into(),
+                ..Default::default()
+            },
+        ]);
+        assert!(validate(&selection).is_err());
+    }
+
     #[test]
     fn file_manifest_uses_leaf_names_and_validates_directory_indexes() {
         let directory = tempfile::tempdir().unwrap();
@@ -633,5 +720,313 @@ mod tests {
         selection.files[1].parent_index = Some(0);
         selection.files[1].name = "../example.png".into();
         assert!(validate(&selection).is_err());
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "screen",
+    feature = "input",
+    feature = "clipboard",
+    any(target_os = "macos", target_os = "windows")
+))]
+mod transfers {
+    use super::*;
+    use crate::{
+        core::{ApprovalDecision, AuthPolicy, Password},
+        runtime::{
+            ApprovalRequest, ExpectedPeer, HostDelegate, RegistryEncoderFactory, SecureSession,
+            SessionIdentity, SessionInfo, ViewerDelegate, advertise_app_view, features::Features,
+            host_hello, viewer_hello,
+        },
+    };
+    use kd_crypto::{DeviceIdentity, MemoryKnownPeers};
+
+    const GRANTS: [Permission; 6] = [
+        Permission::View,
+        Permission::Input,
+        Permission::FileRead,
+        Permission::FileWrite,
+        Permission::ClipboardRead,
+        Permission::ClipboardWrite,
+    ];
+
+    struct TrustedPeer;
+
+    #[async_trait::async_trait(?Send)]
+    impl HostDelegate for TrustedPeer {
+        async fn approve(&self, _: ApprovalRequest) -> ApprovalDecision {
+            panic!("test peer is trusted")
+        }
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl ViewerDelegate for TrustedPeer {
+        async fn password(&self, _: &[wire::PasswordKind]) -> Option<Password> {
+            panic!("test peer uses its trusted key")
+        }
+        async fn show_sas(&self, _: &SessionInfo) {}
+    }
+
+    async fn pair(details: bool) -> (SecureSession, Arc<SecureSession>) {
+        let (host_link, viewer_link) = kd_testkit::memory_link_pair(Default::default()).unwrap();
+        let host_key = DeviceIdentity::from_seed([1; 32]);
+        let viewer_key = DeviceIdentity::from_seed([2; 32]);
+        let mut host_peers = MemoryKnownPeers::new();
+        let mut viewer_peers = MemoryKnownPeers::new();
+        let (host, viewer) = tokio::join!(
+            SecureSession::establish(
+                host_link,
+                Role::Device,
+                SessionIdentity {
+                    key: &host_key,
+                    id: "host",
+                    name: "Host"
+                },
+                ExpectedPeer {
+                    id: "viewer",
+                    public_key: Some(viewer_key.public_identity())
+                },
+                &mut host_peers
+            ),
+            SecureSession::establish(
+                viewer_link,
+                Role::Controller,
+                SessionIdentity {
+                    key: &viewer_key,
+                    id: "viewer",
+                    name: "Viewer"
+                },
+                ExpectedPeer {
+                    id: "host",
+                    public_key: Some(host_key.public_identity())
+                },
+                &mut viewer_peers
+            ),
+        );
+        let (mut host, mut viewer) = (host.unwrap(), viewer.unwrap());
+        let mut host_hello = host_hello(&RegistryEncoderFactory);
+        advertise_app_view(&mut host_hello);
+        host_hello.app_view_input_details = details;
+        host_hello
+            .capabilities
+            .as_mut()
+            .unwrap()
+            .channels
+            .retain(|&channel| channel != wire::ChannelKind::Chat as i32);
+        let mut viewer_hello = viewer_hello(&GRANTS);
+        viewer_hello.app_view_input_details = true;
+        let policy = Arc::new(Mutex::new(AuthPolicy {
+            trusted_controllers: vec![viewer_key.public_identity()],
+            permissions: GRANTS.into(),
+            ..Default::default()
+        }));
+        let (host_ready, viewer_ready) = tokio::join!(
+            host.authenticate_host(host_hello, policy, &TrustedPeer),
+            viewer.authenticate_viewer(viewer_hello, &TrustedPeer, &mut viewer_peers),
+        );
+        assert_eq!(
+            host_ready.unwrap().negotiated.app_view_input_details,
+            details
+        );
+        assert_eq!(
+            viewer_ready.unwrap().negotiated.app_view_input_details,
+            details
+        );
+        (host, Arc::new(viewer))
+    }
+
+    fn features(session: Arc<SecureSession>) -> (Features, FeatureHandle) {
+        #[cfg(all(feature = "audio", feature = "recording"))]
+        let recording = crate::runtime::recording::RecordingControl::new(&session, false);
+        Features::new(
+            session,
+            Default::default(),
+            None,
+            None,
+            #[cfg(all(feature = "audio", feature = "recording"))]
+            recording,
+        )
+    }
+
+    async fn send_file(
+        host: &SecureSession,
+        index: u32,
+        data: &[u8],
+        checksum: Option<blake3::Hash>,
+    ) -> (MessageSender, MessageReceiver) {
+        let (kind, sender, mut receiver) = host.accept_channel().await.unwrap();
+        assert_eq!(kind, ChannelKind::File);
+        let Some(Payload::OpenRead(read)) = receiver.recv().await.unwrap().payload else {
+            panic!("expected a file request");
+        };
+        assert_eq!(read.app_view_file_id, 1);
+        assert_eq!(read.clipboard_file_index, index);
+        let request_id = read.request_id;
+        sender
+            .send(message(Payload::FileAck(wire::FileAck {
+                request_id,
+                total_size: 3,
+                prefix_checksum: blake3::hash(&[]).as_bytes().to_vec(),
+                ..Default::default()
+            })))
+            .await
+            .unwrap();
+        sender
+            .send_wait(message(Payload::FileChunk(wire::FileChunk {
+                request_id,
+                offset: 0,
+                data: data.to_vec(),
+            })))
+            .await
+            .unwrap();
+        if let Some(checksum) = checksum {
+            sender
+                .send_wait(message(Payload::FileDone(wire::FileDone {
+                    request_id,
+                    algorithm: wire::ChecksumAlgorithm::Blake3 as i32,
+                    checksum: checksum.as_bytes().to_vec(),
+                })))
+                .await
+                .unwrap();
+        }
+        (sender, receiver)
+    }
+
+    fn transfer_error(error: &Error) -> Option<&Error> {
+        match error {
+            Error::Clipboard(kd_clipboard::Error::Io(error)) => {
+                error.get_ref()?.downcast_ref::<Error>()
+            }
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn finishing_a_drag_sends_no_file_message_to_a_legacy_peer() {
+        let (host, viewer) = pair(false).await;
+        let (_services, client) = features(viewer.clone());
+        assert!(matches!(
+            client.finish_app_view_files(1).await,
+            Err(Error::Unsupported(_))
+        ));
+        let request = wire::AppViewRequest {
+            request_id: 1,
+            action: wire::AppViewAction::List as i32,
+            ..Default::default()
+        };
+        viewer
+            .control_sender()
+            .send(message(Payload::AppViewRequest(request)))
+            .await
+            .unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(3), host.recv_control())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.payload, Some(Payload::AppViewRequest(request)));
+    }
+
+    #[tokio::test]
+    async fn staging_rejects_a_wrong_checksum_after_a_complete_file() {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (host, viewer) = pair(true).await;
+            let (_services, client) = features(viewer);
+            let offer = super::tests::manifest(vec![wire::AppViewFile {
+                name: "report.txt".into(),
+                size: 3,
+                ..Default::default()
+            }]);
+            let files = AppViewRemoteFiles::new(&client.context, &offer, false).unwrap();
+            let stage = tokio::task::spawn_blocking(move || files.stage());
+            let _channel = send_file(&host, 0, b"abc", Some(blake3::hash(b"abd"))).await;
+            let error = stage.await.unwrap().unwrap_err();
+            assert!(
+                matches!(
+                    transfer_error(&error),
+                    Some(Error::Protocol("invalid deferred file data"))
+                ),
+                "{error:?}"
+            );
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn revoking_read_permission_cancels_staging_mid_selection() {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (host, viewer) = pair(true).await;
+            let (_services, client) = features(viewer.clone());
+            let offer = super::tests::manifest(
+                ["first.txt", "second.txt"]
+                    .map(|name| wire::AppViewFile {
+                        name: name.into(),
+                        size: 3,
+                        ..Default::default()
+                    })
+                    .into(),
+            );
+            let files = AppViewRemoteFiles::new(&client.context, &offer, false).unwrap();
+            let stage = tokio::task::spawn_blocking({
+                let files = files.clone();
+                move || files.stage()
+            });
+            let _first = send_file(&host, 0, b"abc", Some(blake3::hash(b"abc"))).await;
+            // The second open proves that the first file has already been staged and verified.
+            let _second = send_file(&host, 1, b"a", None).await;
+            viewer.update_permissions(
+                GRANTS
+                    .into_iter()
+                    .filter(|&p| p != Permission::FileRead)
+                    .collect(),
+            );
+            assert!(!files.available());
+            let error = stage.await.unwrap().unwrap_err();
+            assert!(
+                matches!(transfer_error(&error), Some(Error::PermissionDenied)),
+                "{error:?}"
+            );
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn host_refuses_uploads_without_each_required_permission() {
+        let (host, _viewer) = pair(true).await;
+        let host = Arc::new(host);
+        let (_services, client) = features(host.clone());
+        let mut offer = super::tests::manifest(vec![wire::AppViewFile {
+            name: "report.txt".into(),
+            size: 3,
+            ..Default::default()
+        }]);
+        offer.id = 2;
+        assert!(client.receive_app_file_upload(&offer).is_ok());
+        for missing in [
+            Permission::View,
+            Permission::Input,
+            Permission::FileWrite,
+            Permission::ClipboardWrite,
+        ] {
+            host.update_permissions(GRANTS.into_iter().filter(|&p| p != missing).collect());
+            assert!(
+                matches!(
+                    client.receive_app_file_upload(&offer),
+                    Err(Error::PermissionDenied)
+                ),
+                "missing {missing:?}"
+            );
+        }
+        for missing in [Permission::FileRead, Permission::ClipboardRead] {
+            host.update_permissions(GRANTS.into_iter().filter(|&p| p != missing).collect());
+            assert_eq!(
+                client.app_view_file_permissions(),
+                (true, false),
+                "missing {missing:?}"
+            );
+        }
     }
 }

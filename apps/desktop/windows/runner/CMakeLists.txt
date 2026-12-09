@@ -59,3 +59,9 @@ add_executable(window_shutdown_test EXCLUDE_FROM_ALL
 )
 set_target_properties(window_shutdown_test PROPERTIES WIN32_EXECUTABLE FALSE)
 configure_runner(window_shutdown_test "window_shutdown_test")
+
+add_executable(app_file_drop_test EXCLUDE_FROM_ALL
+  "tests/app_file_drop_test.cpp"
+  "utils.cpp"
+)
+configure_runner(app_file_drop_test "app_file_drop_test")

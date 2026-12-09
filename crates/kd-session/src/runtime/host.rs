@@ -1854,6 +1854,7 @@ impl HostSession {
                             #[cfg(not(all(target_os = "macos", feature = "files", feature = "clipboard")))]
                             let _ = selection;
                         }
+                        Some(Payload::AppViewCaret(_) | Payload::AppViewFiles(_)) if !app_view_input_details => {}
                         Some(Payload::SelectWindowsSession(request)) => self.select_windows_session(request, &grants).await?,
                         Some(Payload::KeyframeRequest(request)) => {
                             if let Some(active) = capture.iter_mut().chain(&mut concurrent).find(|capture| capture.id == request.display_id) {

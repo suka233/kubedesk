@@ -14,9 +14,15 @@ import 'package:kubedesk_desktop/features/session/session_page.dart';
 import 'package:kubedesk_desktop/windowing/window_host.dart';
 
 import '../_harness.dart';
+import '_app_view_input_fake.dart';
 import '_seamless_harness.dart';
 
 final _boundary = GlobalKey();
+
+class _CaretMac extends SeamlessMac implements AppViewInputAccess {
+  @override
+  final FakeAppViewInput appViewInput = FakeAppViewInput();
+}
 
 /// The window with remote id [id], on a screen of two pixels to the logical pixel, in a
 /// view as large as the window is.
@@ -99,6 +105,44 @@ Future<Color> _pixel(WidgetTester tester, int x, int y) async {
 }
 
 void main() {
+  seamlessTest('caret geometry follows its window and uses local logical pixels', (tester) async {
+    final session = _CaretMac();
+    addTearDown(session.appViewInput.dispose);
+    final rig = await _rig(tester, [window(1, active: true), window(2)], session: session);
+    await _pump(tester, rig, 1);
+    final ime = tester.testTextInput;
+    Object? markedRect() =>
+        ime.log.lastWhere((call) => call.method == 'TextInput.setMarkedTextRect').arguments;
+    expect(ime.hasAnyClients, isTrue);
+    final fallback = markedRect();
+    final firstStream = rig.windows.windowById(1)!.info.streamId!;
+    final secondStream = rig.windows.windowById(2)!.info.streamId!;
+    expect(firstStream, isNot(secondStream));
+
+    session.appViewInput.caret.value = (
+      displayId: firstStream,
+      windowId: 1,
+      rect: const Rect.fromLTWH(160, 64, 6, 40),
+    );
+    await settle(tester);
+    expect(markedRect(), {'x': 80, 'y': 32, 'width': 3, 'height': 20});
+
+    session.appViewInput.caret.value = (
+      displayId: secondStream,
+      windowId: 2,
+      rect: const Rect.fromLTWH(240, 80, 4, 32),
+    );
+    await settle(tester);
+    expect(markedRect(), fallback);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    rig.host.activatedBy(rig.view(2));
+    await settle(tester);
+    await _pump(tester, rig, 2);
+    expect(ime.hasAnyClients, isTrue);
+    expect(markedRect(), {'x': 120, 'y': 40, 'width': 2, 'height': 16});
+  });
+
   group('the picture', () {
     seamlessTest('is drawn as large as it is: a pixel of the picture is a pixel of the screen', (
       tester,

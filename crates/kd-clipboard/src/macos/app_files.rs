@@ -55,6 +55,36 @@ pub fn drag_file_paths(previous: u64) -> Option<(u64, Vec<PathBuf>)> {
 
 type ItemData = Vec<(String, Vec<u8>)>;
 
+// Keep the native pasteboard access at the boundary so tests can use in-memory items.
+trait Pasteboard {
+    fn generation(&self) -> u64;
+    fn items(&self) -> Vec<Retained<NSPasteboardItem>>;
+    fn replace(&self, items: &[Retained<NSPasteboardItem>]) -> Result<()>;
+}
+
+impl Pasteboard for NSPasteboard {
+    fn generation(&self) -> u64 {
+        self.changeCount() as u64
+    }
+
+    fn items(&self) -> Vec<Retained<NSPasteboardItem>> {
+        self.pasteboardItems()
+            .map_or_else(Vec::new, |items| items.to_vec())
+    }
+
+    fn replace(&self, items: &[Retained<NSPasteboardItem>]) -> Result<()> {
+        self.clearContents();
+        if items.is_empty() {
+            return Ok(());
+        }
+        let objects: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items
+            .iter()
+            .map(|item| ProtocolObject::from_ref(&**item))
+            .collect();
+        check(self.writeObjects(&NSArray::from_slice(&objects)))
+    }
+}
+
 /// A complete pasteboard backup and the local paths to publish once the target is active.
 pub struct PreparedFilePaste {
     previous: u64,
@@ -65,70 +95,72 @@ pub struct PreparedFilePaste {
 impl PreparedFilePaste {
     /// Reads every available format. Call on a worker because a format can be promised.
     pub fn new(paths: Vec<PathBuf>) -> Result<Self> {
-        autoreleasepool(|_| {
-            let board = NSPasteboard::generalPasteboard();
-            let previous = board.changeCount() as u64;
-            if is_temporary(previous) {
-                return Err(Error::Platform("another file paste is active".into()));
+        autoreleasepool(|_| Self::save(&*NSPasteboard::generalPasteboard(), paths))
+    }
+
+    fn save(board: &impl Pasteboard, paths: Vec<PathBuf>) -> Result<Self> {
+        let previous = board.generation();
+        if is_temporary(previous) {
+            return Err(Error::Platform("another file paste is active".into()));
+        }
+        let mut saved = Vec::new();
+        for item in board.items() {
+            let mut copy = Vec::new();
+            for kind in item.types().iter() {
+                let data = item
+                    .dataForType(&kind)
+                    .ok_or_else(|| Error::Platform("cannot save all clipboard formats".into()))?;
+                copy.push((kind.to_string(), data.to_vec()));
             }
-            let mut saved = Vec::new();
-            if let Some(items) = board.pasteboardItems() {
-                for item in items.iter() {
-                    let mut copy = Vec::new();
-                    for kind in item.types().iter() {
-                        let data = item.dataForType(&kind).ok_or_else(|| {
-                            Error::Platform("cannot save all clipboard formats".into())
-                        })?;
-                        copy.push((kind.to_string(), data.to_vec()));
-                    }
-                    saved.push(copy);
-                }
-            }
-            Ok(Self {
-                previous,
-                saved,
-                paths,
-            })
+            saved.push(copy);
+        }
+        Ok(Self {
+            previous,
+            saved,
+            paths,
         })
     }
 
     /// Publishes the temporary file URLs if the clipboard still matches the saved generation.
     pub fn publish(self) -> Result<TemporaryFilePaste> {
         autoreleasepool(|_| {
-            let board = NSPasteboard::generalPasteboard();
-            let mut files = Vec::with_capacity(self.paths.len());
-            for path in self.paths {
-                let path = path
-                    .to_str()
-                    .ok_or_else(|| Error::Invalid("file path must be UTF-8".into()))?;
-                let url = NSURL::fileURLWithPath(&NSString::from_str(path))
-                    .absoluteString()
-                    .ok_or_else(|| Error::Invalid("cannot encode file URL".into()))?;
-                let item = NSPasteboardItem::new();
-                check(item.setString_forType(&url, &NSString::from_str(FILE_URL)))?;
-                files.push(item);
-            }
-            let sequence = writing_if(|| {
-                if board.changeCount() as u64 != self.previous {
-                    return (
-                        Err(Error::Platform("clipboard changed while saving".into())),
-                        None,
-                    );
-                }
-                let result = publish(&board, &files);
-                if result.is_err() {
-                    let _ = restore(&board, &self.saved);
-                }
-                let generation = board.changeCount() as u64;
-                if result.is_ok() {
-                    TEMPORARY_GENERATION.store(generation, Ordering::Relaxed);
-                }
-                (result.map(|_| generation), Some(generation))
-            })?;
+            let sequence = self.publish_to(&*NSPasteboard::generalPasteboard())?;
             Ok(TemporaryFilePaste {
                 saved: self.saved,
                 sequence,
             })
+        })
+    }
+
+    fn publish_to(&self, board: &impl Pasteboard) -> Result<u64> {
+        let mut files = Vec::with_capacity(self.paths.len());
+        for path in &self.paths {
+            let path = path
+                .to_str()
+                .ok_or_else(|| Error::Invalid("file path must be UTF-8".into()))?;
+            let url = NSURL::fileURLWithPath(&NSString::from_str(path))
+                .absoluteString()
+                .ok_or_else(|| Error::Invalid("cannot encode file URL".into()))?;
+            let item = NSPasteboardItem::new();
+            check(item.setString_forType(&url, &NSString::from_str(FILE_URL)))?;
+            files.push(item);
+        }
+        writing_if(|| {
+            if board.generation() != self.previous {
+                return (
+                    Err(Error::Platform("clipboard changed while saving".into())),
+                    None,
+                );
+            }
+            let result = board.replace(&files);
+            if result.is_err() {
+                let _ = restore(board, &self.saved);
+            }
+            let generation = board.generation();
+            if result.is_ok() {
+                TEMPORARY_GENERATION.store(generation, Ordering::Relaxed);
+            }
+            (result.map(|_| generation), Some(generation))
         })
     }
 }
@@ -142,23 +174,30 @@ pub struct TemporaryFilePaste {
 impl Drop for TemporaryFilePaste {
     fn drop(&mut self) {
         autoreleasepool(|_| {
-            let board = NSPasteboard::generalPasteboard();
-            writing_if(|| {
-                if board.changeCount() as u64 == self.sequence {
-                    if let Err(error) = restore(&board, &self.saved) {
-                        tracing::warn!(%error, "could not restore clipboard after the file paste");
-                    }
-                    ((), Some(board.changeCount() as u64))
-                } else {
-                    // Keep an intervening clipboard write and its notification.
-                    ((), None)
-                }
-            });
+            restore_if_current(
+                &*NSPasteboard::generalPasteboard(),
+                self.sequence,
+                &self.saved,
+            );
         });
     }
 }
 
-fn restore(board: &NSPasteboard, saved: &[ItemData]) -> Result<()> {
+fn restore_if_current(board: &impl Pasteboard, sequence: u64, saved: &[ItemData]) {
+    writing_if(|| {
+        if board.generation() == sequence {
+            if let Err(error) = restore(board, saved) {
+                tracing::warn!(%error, "could not restore clipboard after the file paste");
+            }
+            ((), Some(board.generation()))
+        } else {
+            // Keep an intervening clipboard write and its notification.
+            ((), None)
+        }
+    });
+}
+
+fn restore(board: &impl Pasteboard, saved: &[ItemData]) -> Result<()> {
     let mut items = Vec::with_capacity(saved.len());
     for item in saved {
         let restored = NSPasteboardItem::new();
@@ -167,17 +206,132 @@ fn restore(board: &NSPasteboard, saved: &[ItemData]) -> Result<()> {
         }
         items.push(restored);
     }
-    publish(board, &items)
+    board.replace(&items)
 }
 
-fn publish(board: &NSPasteboard, items: &[Retained<NSPasteboardItem>]) -> Result<()> {
-    board.clearContents();
-    if items.is_empty() {
-        return Ok(());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ClipboardEvent,
+        worker::{Request, Worker},
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        sync::mpsc,
+    };
+
+    #[derive(Default)]
+    struct FakePasteboard {
+        generation: Cell<u64>,
+        items: RefCell<Vec<Retained<NSPasteboardItem>>>,
     }
-    let objects: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items
-        .iter()
-        .map(|item| ProtocolObject::from_ref(&**item))
-        .collect();
-    check(board.writeObjects(&NSArray::from_slice(&objects)))
+
+    impl Pasteboard for FakePasteboard {
+        fn generation(&self) -> u64 {
+            self.generation.get()
+        }
+
+        fn items(&self) -> Vec<Retained<NSPasteboardItem>> {
+            self.items.borrow().clone()
+        }
+
+        fn replace(&self, items: &[Retained<NSPasteboardItem>]) -> Result<()> {
+            self.generation.set(self.generation() + 1);
+            self.items.replace(items.to_vec());
+            Ok(())
+        }
+    }
+
+    impl Backend for FakePasteboard {
+        fn sequence(&self) -> u64 {
+            self.generation()
+        }
+        fn read(&mut self) -> Result<ClipboardSnapshot> {
+            panic!("clipboard watcher must only inspect the generation")
+        }
+        fn write(&mut self, _: ClipboardContent) -> Result<()> {
+            panic!("test writes its own fake clipboard items")
+        }
+        fn files(&mut self, _: Vec<FileDescriptor>, _: Arc<dyn FileContentProvider>) -> Result<()> {
+            panic!("test writes its own fake clipboard items")
+        }
+    }
+
+    #[test]
+    fn temporary_paste_preserves_every_format_without_notifying_sync() {
+        autoreleasepool(|_| {
+            let directory = tempfile::tempdir().unwrap();
+            let paths = vec![directory.path().join("Paste me.txt")];
+            let board = FakePasteboard::default();
+            let original = vec![
+                vec![
+                    (TEXT.into(), b"old text".to_vec()),
+                    (HTML.into(), b"<b>old text</b>".to_vec()),
+                ],
+                vec![("com.example.custom".into(), vec![0, 1, 255])],
+            ];
+            restore(&board, &original).unwrap();
+            let mut worker = Worker::new(board);
+            let (watch, changes) = mpsc::sync_channel(1);
+            let (reply, ready) = mpsc::channel();
+            worker.handle(Request::Watch(watch, reply));
+            ready.recv().unwrap().unwrap();
+
+            let saved = PreparedFilePaste::save(&worker.backend, paths.clone()).unwrap();
+            let sequence = saved.publish_to(&worker.backend).unwrap();
+            assert!(is_temporary(sequence));
+            let items = worker.backend.items();
+            assert_eq!(items.len(), 1);
+            assert!(
+                items[0]
+                    .stringForType(&NSString::from_str(FILE_URL))
+                    .unwrap()
+                    .to_string()
+                    .ends_with("/Paste%20me.txt")
+            );
+            worker.changed();
+            assert_eq!(changes.try_recv(), Err(mpsc::TryRecvError::Empty));
+            restore_if_current(&worker.backend, sequence, &saved.saved);
+            worker.changed();
+            assert_eq!(changes.try_recv(), Err(mpsc::TryRecvError::Empty));
+            assert_eq!(
+                PreparedFilePaste::save(&worker.backend, paths.clone())
+                    .unwrap()
+                    .saved,
+                original
+            );
+
+            let stale = PreparedFilePaste::save(&worker.backend, paths.clone()).unwrap();
+            let new_copy = vec![vec![(TEXT.into(), b"new text".to_vec())]];
+            restore(&worker.backend, &new_copy).unwrap();
+            assert!(stale.publish_to(&worker.backend).is_err());
+            worker.changed();
+            assert_eq!(
+                changes.try_recv().unwrap(),
+                ClipboardEvent {
+                    sequence: worker.backend.generation()
+                }
+            );
+
+            let saved = PreparedFilePaste::save(&worker.backend, paths.clone()).unwrap();
+            let sequence = saved.publish_to(&worker.backend).unwrap();
+            let newer_copy = vec![vec![(TEXT.into(), b"even newer text".to_vec())]];
+            restore(&worker.backend, &newer_copy).unwrap();
+            restore_if_current(&worker.backend, sequence, &saved.saved);
+            worker.changed();
+            assert_eq!(
+                changes.try_recv().unwrap(),
+                ClipboardEvent {
+                    sequence: worker.backend.generation()
+                }
+            );
+            assert_eq!(
+                PreparedFilePaste::save(&worker.backend, paths)
+                    .unwrap()
+                    .saved,
+                newer_copy
+            );
+        });
+    }
 }

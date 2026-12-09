@@ -1,5 +1,7 @@
 #![cfg(all(feature = "screen", not(any(target_os = "android", target_os = "ios"))))]
 
+#[path = "support/clipboard.rs"]
+mod clipboard;
 mod support;
 
 use std::{
@@ -10,6 +12,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use clipboard::FakeClipboard;
 use kd_capture::{
     AppWindowCapture, CaptureError, CaptureOptions, Capturer, DesktopApplication, DesktopWindow,
     DisplayInfo, FrameReceiver, FrameSender, LogicalPoint, frame_channel,
@@ -20,11 +23,12 @@ use kd_proto::v1::{
 use kd_session::{
     Error, HostSession, ViewerSession,
     runtime::{
-        AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewDisplay,
-        AppViewEndReason as End, AppViewLease, AppViewNotice, AppViewNoticeKind,
-        AppViewNotificationSample, AppViewReservation, AppViewStatus as Status, AppViewTarget,
-        CollaborationHost, HostCollaborationHandle, HostControl, HostHandle, MatchWindowSize,
-        SessionEvent, ViewerHandle, advertise_app_view, advertise_app_view_notifications,
+        AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewCaretRead,
+        AppViewDisplay, AppViewEndReason as End, AppViewLease, AppViewNotice, AppViewNoticeKind,
+        AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewStatus as Status,
+        AppViewTarget, CollaborationHost, FeatureHandle, FeatureOptions, HostCollaborationHandle,
+        HostControl, HostHandle, MatchWindowSize, MessageSender, SessionEvent, ViewerHandle,
+        advertise_app_view, advertise_app_view_input_details, advertise_app_view_notifications,
         advertise_app_view_windows, advertise_multi_display, host_hello, viewer_hello,
     },
 };
@@ -64,6 +68,7 @@ enum Step {
 #[derive(Default)]
 struct Desktop {
     info: Option<DisplayInfo>,
+    stage_origin: Option<LogicalPoint>,
     next_id: u32,
     steps: Vec<Step>,
     was_captured: Option<u32>,
@@ -89,6 +94,15 @@ struct Desktop {
     current_window: Option<u64>,
     native_titlebar: bool,
     activity: Option<TestActivity>,
+    caret: TestCaret,
+}
+
+#[derive(Default)]
+struct TestCaret {
+    sample: Option<(u64, LogicalPoint, (f64, f64))>,
+    changed: bool,
+    continuous: bool,
+    reads: Vec<Instant>,
 }
 
 #[derive(Default)]
@@ -111,6 +125,9 @@ impl Desktop {
         info.is_virtual = true;
         info.is_primary = false;
         info.scale_factor = if size.hi_dpi { 2.0 } else { 1.0 };
+        if let Some(origin) = self.stage_origin {
+            info.position_points = origin;
+        }
         self.info = Some(info);
         self.next_id
     }
@@ -328,6 +345,28 @@ struct Lease {
 }
 
 impl AppViewLease for Lease {
+    fn caret_reader(&self, force: bool) -> Option<AppViewCaretRead> {
+        let mut desktop = self.state.lock().unwrap();
+        let caret = &mut desktop.caret;
+        if !force && !caret.continuous && !caret.changed {
+            return None;
+        }
+        caret.changed = false;
+        let state = self.state.clone();
+        Some(Box::new(move || {
+            let mut desktop = state.lock().unwrap();
+            desktop.caret.reads.push(Instant::now());
+            desktop
+                .caret
+                .sample
+                .map(|(window_id, origin, size)| AppViewScreenCaret {
+                    window_id,
+                    origin,
+                    size,
+                })
+        }))
+    }
+
     fn activity_reader(&self) -> Option<AppViewActivityRead> {
         self.state.lock().unwrap().activity.as_ref()?;
         let state = self.state.clone();
@@ -575,6 +614,8 @@ struct Lab {
     state: State,
     collaboration: CollaborationHost,
     control: HostCollaborationHandle,
+    input_details: (bool, bool),
+    clipboards: Option<(Arc<FakeClipboard>, Arc<FakeClipboard>)>,
     #[cfg(feature = "assist")]
     system: Option<Arc<ScreenLockBackend>>,
 }
@@ -584,8 +625,9 @@ struct Peer {
     panel: HostHandle,
     participant: u64,
     input: Arc<Mutex<Vec<Action>>>,
-    #[cfg(feature = "assist")]
-    features: Option<kd_session::runtime::FeatureHandle>,
+    features: Option<FeatureHandle>,
+    host_control: MessageSender,
+    viewer_control: MessageSender,
     host_task: JoinHandle<kd_session::Result<kd_session::runtime::SessionEnd>>,
     viewer_task: JoinHandle<kd_session::Result<kd_session::runtime::SessionEnd>>,
 }
@@ -599,6 +641,8 @@ impl Lab {
             state: Arc::default(),
             collaboration,
             control,
+            input_details: (false, false),
+            clipboards: None,
             #[cfg(feature = "assist")]
             system: None,
         }
@@ -641,28 +685,36 @@ impl Lab {
         }
         advertise_app_view(&mut host);
         advertise_app_view_notifications(&mut host);
+        if self.input_details.0 {
+            advertise_app_view_input_details(&mut host);
+        }
         if seamless.0 {
             advertise_app_view_windows(&mut host);
         }
-        let grants = if input {
+        let mut grants = if input {
             vec![Permission::View, Permission::Input]
         } else {
             vec![Permission::View]
         };
+        if self.clipboards.is_some() {
+            grants.extend([
+                Permission::ClipboardRead,
+                Permission::ClipboardWrite,
+                Permission::FileRead,
+                Permission::FileWrite,
+            ]);
+        }
         let policy = policy(input);
         #[cfg(feature = "assist")]
-        let grants = {
-            let mut grants = grants;
-            if self.system.is_some() {
-                grants.push(Permission::Privacy);
-                policy.lock().unwrap().permissions = grants.clone();
-            }
-            grants
-        };
+        if self.system.is_some() {
+            grants.push(Permission::Privacy);
+        }
+        policy.lock().unwrap().permissions = grants.clone();
         let mut viewer = viewer_hello(&grants);
         viewer.platform = platform as i32;
         viewer.app_view = supported;
         viewer.app_view_windows &= seamless.1;
+        viewer.app_view_input_details = supported && self.input_details.1;
         viewer.capabilities.as_mut().unwrap().codecs = vec![wire::Codec::Vp8 as i32];
         let host_ui = HostUi::default();
         let viewer_ui = ViewerUi::default();
@@ -674,6 +726,8 @@ impl Lab {
         );
         accepted.unwrap();
         connected.unwrap();
+        let host_control = links.host.control_sender();
+        let viewer_control = links.viewer.control_sender();
         let (host, panel) = HostSession::new(links.host, resources, Box::new(host_ui)).unwrap();
         let host = host
             .with_collaboration(self.collaboration.clone(), name.into())
@@ -683,13 +737,27 @@ impl Lab {
                 actions.clone(),
             )));
         let (viewer, handle, _) = ViewerSession::new(links.viewer).unwrap();
+        let mut host_options = FeatureOptions::default();
+        let mut viewer_options = FeatureOptions::default();
+        let attach_features = self.clipboards.is_some();
+        if let Some((host_clipboard, viewer_clipboard)) = &self.clipboards {
+            host_options.clipboard = Some(host_clipboard.clone());
+            viewer_options.clipboard = Some(viewer_clipboard.clone());
+        }
         #[cfg(feature = "assist")]
-        let (host, viewer, features) = if let Some(system) = &self.system {
-            let (host, _) = host.with_features(kd_session::runtime::FeatureOptions {
-                system: system.clone(),
-                ..Default::default()
-            });
-            let (viewer, features) = viewer.with_features(Default::default());
+        let attach_features = if let Some(system) = self
+            .system
+            .clone()
+            .or_else(|| attach_features.then(|| Arc::new(ScreenLockBackend::unlocked())))
+        {
+            host_options.system = system;
+            true
+        } else {
+            false
+        };
+        let (host, viewer, features) = if attach_features {
+            let (host, _) = host.with_features(host_options);
+            let (viewer, features) = viewer.with_features(viewer_options);
             (host, viewer, Some(features))
         } else {
             (host, viewer, None)
@@ -709,8 +777,9 @@ impl Lab {
             panel,
             participant,
             input: actions,
-            #[cfg(feature = "assist")]
             features,
+            host_control,
+            viewer_control,
             host_task,
             viewer_task,
         }
@@ -733,6 +802,17 @@ struct ScreenLockBackend {
     locked: watch::Sender<bool>,
     changes: watch::Sender<()>,
     privacy_leases: Arc<()>,
+}
+
+#[cfg(feature = "assist")]
+impl ScreenLockBackend {
+    fn unlocked() -> Self {
+        Self {
+            locked: watch::Sender::new(false),
+            changes: watch::Sender::new(()),
+            privacy_leases: Arc::new(()),
+        }
+    }
 }
 
 #[cfg(feature = "assist")]
@@ -794,6 +874,339 @@ async fn app_lab(exercise: impl Future<Output = ()>) {
     tokio::time::timeout(Duration::from_secs(25), LocalSet::new().run_until(exercise))
         .await
         .unwrap();
+}
+
+async fn next_caret(events: &mut broadcast::Receiver<SessionEvent>) -> wire::AppViewCaret {
+    loop {
+        if let SessionEvent::AppViewCaret(caret) = events.recv().await.unwrap() {
+            return caret;
+        }
+    }
+}
+
+#[test]
+fn application_input_details_use_their_assigned_wire_fields() {
+    use prost::Message;
+
+    let hello = wire::Hello {
+        app_view_input_details: true,
+        ..Default::default()
+    };
+    assert_eq!(hello.encode_to_vec(), [0xd0, 0x36, 1]);
+    for (payload, tag) in [
+        (Payload::AppViewCaret(wire::AppViewCaret::default()), 0xa2),
+        (Payload::AppViewFiles(wire::AppViewFiles::default()), 0xaa),
+    ] {
+        assert_eq!(
+            wire::SessionMessage {
+                payload: Some(payload)
+            }
+            .encode_to_vec(),
+            [tag, 0x36, 0]
+        );
+    }
+}
+
+#[tokio::test]
+async fn caret_uses_stage_pixels_or_the_parent_window_stream_with_backing_scale() {
+    app_lab(async {
+        for seamless in [false, true] {
+            let mut lab = Lab::new();
+            lab.input_details = (true, true);
+            {
+                let mut desk = lab.state.lock().unwrap();
+                desk.stage_origin = Some(LogicalPoint {
+                    x: -400.0,
+                    y: 120.0,
+                });
+                desk.windows = vec![
+                    window_at(41, -385.0, 144.0, 120.0, 90.0),
+                    window_at(42, -380.0, 149.0, 60.0, 20.0),
+                ];
+                desk.parents
+                    .insert(42, (41, wire::AppViewWindowKind::Popup));
+            }
+            let peer = lab
+                .join_with_seamless(
+                    "owner",
+                    true,
+                    true,
+                    true,
+                    Platform::Windows,
+                    (seamless, seamless),
+                )
+                .await;
+            let mut events = peer.viewer.subscribe();
+            peer.viewer.list_app_view_apps().await.unwrap();
+            let size = MatchWindowSize {
+                hi_dpi: true,
+                ..MODE
+            };
+            let app = if seamless {
+                peer.viewer
+                    .start_app_view_windows(APP_ID, size)
+                    .await
+                    .unwrap()
+            } else {
+                peer.viewer.start_app_view(APP_ID, size).await.unwrap()
+            };
+            assert_eq!(app.seamless, seamless);
+            let expected_display = if seamless {
+                peer.viewer
+                    .app_view_windows_changes()
+                    .wait_for(Option::is_some)
+                    .await
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .windows
+                    .iter()
+                    .find(|window| window.window_id == 41)
+                    .unwrap()
+                    .stream_id
+                    .unwrap()
+            } else {
+                app.id
+            };
+            {
+                let mut desk = lab.state.lock().unwrap();
+                desk.foreground = Some(application(PID));
+                desk.caret.sample = Some((
+                    42,
+                    LogicalPoint {
+                        x: -374.5,
+                        y: 155.25,
+                    },
+                    (1.5, 12.5),
+                ));
+                desk.caret.changed = true;
+            }
+            // The root window starts 24 points below the stage origin.
+            let (x, y) = if seamless { (21.0, 22.5) } else { (51.0, 70.5) };
+            assert_eq!(
+                next_caret(&mut events).await,
+                wire::AppViewCaret {
+                    display_id: expected_display,
+                    window_id: 42,
+                    rect: Some(wire::AppViewCaretRect {
+                        x,
+                        y,
+                        width: 3.0,
+                        height: 25.0
+                    }),
+                }
+            );
+            peer.close().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn caret_sampling_respects_the_rate_limit_and_only_clears_a_previous_caret_once() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        lab.input_details = (true, true);
+        let peer = lab.join("owner", true, true, true).await;
+        let mut events = peer.viewer.subscribe();
+        peer.start().await;
+        {
+            let mut desk = lab.state.lock().unwrap();
+            desk.foreground = Some(application(PID));
+            desk.caret.continuous = true;
+        }
+        wait_for(|| lab.state.lock().unwrap().caret.reads.len() >= 6).await;
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, SessionEvent::AppViewCaret(_)));
+        }
+        {
+            let mut desk = lab.state.lock().unwrap();
+            let reads = &desk.caret.reads;
+            // Thirty gaps of at least 34 ms keep 31 samples out of any one-second interval.
+            assert!(
+                reads
+                    .windows(2)
+                    .all(|pair| pair[1] - pair[0] >= Duration::from_millis(34))
+            );
+            desk.caret.sample = Some((41, LogicalPoint { x: 40.0, y: 50.0 }, (0.0, 16.0)));
+        }
+        assert!(next_caret(&mut events).await.rect.is_some());
+        lab.state.lock().unwrap().caret.sample = None;
+        assert_eq!(next_caret(&mut events).await, wire::AppViewCaret::default());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), next_caret(&mut events))
+                .await
+                .is_err()
+        );
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_hello_ignores_unnegotiated_caret_and_files_in_both_directions() {
+    app_lab(async {
+        for details in [(true, false), (false, true)] {
+            let mut lab = Lab::new();
+            lab.input_details = details;
+            lab.clipboards = Some((Arc::default(), Arc::default()));
+            let peer = lab.join("owner", true, true, true).await;
+            let app = peer.start().await;
+            let mut events = peer.viewer.subscribe();
+            {
+                let mut desk = lab.state.lock().unwrap();
+                desk.foreground = Some(application(PID));
+                desk.caret.continuous = true;
+                desk.caret.sample = Some((41, LogicalPoint { x: 40.0, y: 50.0 }, (0.0, 16.0)));
+            }
+            #[cfg(feature = "files")]
+            {
+                let features = peer.features.as_ref().unwrap();
+                assert_eq!(features.app_view_file_permissions(), (false, false));
+                assert!(matches!(
+                    features.finish_app_view_files(1).await,
+                    Err(Error::Unsupported(_))
+                ));
+            }
+            let caret = Payload::AppViewCaret(wire::AppViewCaret {
+                display_id: app.id,
+                window_id: 41,
+                rect: Some(wire::AppViewCaretRect {
+                    x: 40.0,
+                    y: 50.0,
+                    width: 0.0,
+                    height: 16.0,
+                }),
+            });
+            let files = |id, action: wire::AppViewFilesAction| {
+                Payload::AppViewFiles(wire::AppViewFiles {
+                    id,
+                    display_id: app.id,
+                    action: action as i32,
+                    files: vec![wire::AppViewFile {
+                        name: "example.txt".into(),
+                        size: 3,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+            };
+            for (sender, selection) in [
+                (
+                    &peer.host_control,
+                    files(1, wire::AppViewFilesAction::Offer),
+                ),
+                (
+                    &peer.viewer_control,
+                    files(2, wire::AppViewFilesAction::Upload),
+                ),
+            ] {
+                for payload in [caret.clone(), selection] {
+                    sender
+                        .send_wait(wire::SessionMessage {
+                            payload: Some(payload),
+                        })
+                        .await
+                        .unwrap();
+                }
+            }
+            // The ordinary control reply follows the injected messages on both streams.
+            assert_eq!(
+                peer.viewer.list_app_view_apps().await.unwrap()[0].id,
+                APP_ID
+            );
+            while let Ok(event) = events.try_recv() {
+                assert!(!matches!(
+                    event,
+                    SessionEvent::AppViewCaret(_) | SessionEvent::AppViewFiles(_)
+                ));
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), next_caret(&mut events))
+                    .await
+                    .is_err()
+            );
+            assert!(lab.state.lock().unwrap().caret.reads.is_empty());
+            peer.close().await;
+        }
+    })
+    .await;
+}
+
+#[cfg(feature = "clipboard")]
+#[tokio::test]
+async fn single_window_and_seamless_sessions_sync_png_and_tiff_pixels_as_images() {
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use kd_clipboard::ClipboardContent;
+    use std::{io::Cursor, sync::atomic::Ordering};
+
+    app_lab(async {
+        for seamless in [false, true] {
+            let mut lab = Lab::new();
+            let (host, viewer): (Arc<FakeClipboard>, Arc<FakeClipboard>) = Default::default();
+            lab.clipboards = Some((host.clone(), viewer.clone()));
+            lab.input_details = (true, true);
+            lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 25.0, 200.0, 120.0)];
+            let peer = lab
+                .join_with_seamless(
+                    "owner",
+                    true,
+                    true,
+                    true,
+                    Platform::Windows,
+                    (seamless, seamless),
+                )
+                .await;
+            let app = if seamless {
+                open_seamless(&peer).await
+            } else {
+                peer.start().await
+            };
+            assert_eq!(app.seamless, seamless);
+            peer.features
+                .as_ref()
+                .unwrap()
+                .set_clipboard_enabled(true)
+                .await
+                .unwrap();
+            wait_for(|| {
+                host.watchers.load(Ordering::SeqCst) > 0
+                    && viewer.watchers.load(Ordering::SeqCst) > 0
+            })
+            .await;
+
+            for (source, destination, format, red) in [
+                (&host, &viewer, ImageFormat::Tiff, 121),
+                (&viewer, &host, ImageFormat::Png, 47),
+            ] {
+                let pixels =
+                    RgbaImage::from_fn(3, 2, |x, y| Rgba([red, x as u8 * 80, y as u8 * 120, 150]));
+                let mut encoded = Cursor::new(Vec::new());
+                DynamicImage::ImageRgba8(pixels.clone())
+                    .write_to(&mut encoded, format)
+                    .unwrap();
+                let png = if format == ImageFormat::Tiff {
+                    kd_clipboard::formats::tiff_to_png(encoded.get_ref()).unwrap()
+                } else {
+                    encoded.into_inner()
+                };
+                source.external(vec![ClipboardContent::Image(png.clone())], None);
+                wait_for(|| destination.contents() == [ClipboardContent::Image(png.clone())]).await;
+                let contents = destination.contents();
+                let [ClipboardContent::Image(received)] = contents.as_slice() else {
+                    panic!("expected image")
+                };
+                assert_eq!(
+                    image::load_from_memory_with_format(received, ImageFormat::Png)
+                        .unwrap()
+                        .into_rgba8(),
+                    pixels
+                );
+            }
+            peer.close().await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1169,11 +1582,7 @@ async fn app_exit_panel_end_and_capture_failure_restore_the_desktop() {
 async fn app_view_keeps_its_display_and_privacy_leases_through_screen_lock() {
     app_lab(async {
         let mut lab = Lab::new();
-        let system = Arc::new(ScreenLockBackend {
-            locked: watch::Sender::new(false),
-            changes: watch::Sender::new(()),
-            privacy_leases: Arc::new(()),
-        });
+        let system = Arc::new(ScreenLockBackend::unlocked());
         lab.system = Some(system.clone());
         for multi in [false, true] {
             let peer = lab.join("owner", true, true, multi).await;
