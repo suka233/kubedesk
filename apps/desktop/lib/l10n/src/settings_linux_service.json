@@ -1,0 +1,47 @@
+{
+  "settingsBackgroundLinuxHint": {
+    "en": "The background service runs under systemd and starts with the computer, so it can be reached with this window closed. To stop or remove it, use systemd or your package manager.",
+    "zh": "后台服务由 systemd 运行，随系统启动，关闭本窗口后仍能被连接。要停止或卸载，请用 systemd 或软件包管理器。",
+    "desc": "Hint of the background row in the settings of a Linux desktop whose background service runs."
+  },
+  "settingsBackgroundLinuxStoppedHint": {
+    "en": "The background service is installed but not running. Start it with systemd. To remove it, use your package manager.",
+    "zh": "后台服务已安装，但没有运行。请用 systemd 启动它；要卸载，请用软件包管理器。",
+    "desc": "Hint of the background row in the settings of a Linux desktop whose background service is installed but stopped."
+  },
+  "settingsUnattendedBackgroundStoppedLinux": {
+    "en": "The service is installed but not running. Start it with systemd: sudo systemctl start kubedesk-agent.",
+    "zh": "服务已安装，但没有运行。请用 systemd 启动：sudo systemctl start kubedesk-agent。",
+    "desc": "Setup guide, Linux: why the background item is not met. The command and the unit name stay as they are."
+  },
+  "settingsUnattendedSleepBodyLinux": {
+    "en": "In your system settings, turn automatic sleep off or set it much longer.",
+    "zh": "请在系统设置里把自动睡眠调长或关闭。",
+    "desc": "Setup guide, Linux: the reminder about sleep. There is no switch to keep the computer awake there."
+  },
+  "settingsUnattendedFixedAdminOnly": {
+    "en": "Not set yet. Only an administrator of this computer can set it.",
+    "zh": "还没有设置。只有这台电脑的管理员可以设置。",
+    "desc": "Setup guide, Linux: the fixed password is missing, and this sign-in is not an administrator."
+  },
+  "settingsUnattendedApprovalAdminOnly": {
+    "en": "It is set to “Always ask me to confirm”. Only an administrator of this computer can change that.",
+    "zh": "现在是「每次都需要我确认」。只有这台电脑的管理员可以修改。",
+    "desc": "Setup guide, Linux: the accept mode waits for a click, and this sign-in is not an administrator."
+  },
+  "settingsServiceReadOnlyNote": {
+    "en": "You’re not an administrator of this computer, so you can only view these settings. A member of the sudo, admin or wheel group can change them.",
+    "zh": "你不是这台电脑的管理员，这些设置只能查看。sudo、admin 或 wheel 组的成员可以修改。",
+    "desc": "Note at the top of the security settings of a Linux desktop whose background service lets only administrators change settings."
+  },
+  "settingsErrAdminOnly": {
+    "en": "This sign-in can’t change this. Ask an administrator of this computer.",
+    "zh": "这个账号不能修改这一项，请联系这台电脑的管理员。",
+    "desc": "Shown when the background service refuses a change because this sign-in is not allowed to make it (on Linux: not an administrator)."
+  },
+  "homeAdminOnly": {
+    "en": "Only an administrator can change this.",
+    "zh": "只有管理员可以修改。",
+    "desc": "Short line on the home card, after the state of a setting, where the background service of a Linux desktop lets only administrators change it and this sign-in is not one."
+  }
+}

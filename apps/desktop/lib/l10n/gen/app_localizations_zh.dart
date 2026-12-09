@@ -3271,6 +3271,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostSupportExperimentalBody => '只有 App 开着时才能被连接。不支持无人值守，也不能操作锁屏和登录界面。';
 
   @override
+  String get hostSupportServiceBody => '后台服务随系统启动，App 关着也能被连接。无人值守在设置里开启。';
+
+  @override
+  String get hostSupportServiceStoppedBody => '后台服务已安装，但没有运行。现在只有 App 开着时才能被连接。';
+
+  @override
+  String get hostSupportConsentOnce => '第一次被连接时，系统会弹窗让你选择共享的屏幕并允许控制，之后不再询问。';
+
+  @override
+  String get hostSupportConsentEachTime => '每次有新的连接，系统都会弹窗请你确认共享，需要有人在电脑前点允许。';
+
+  @override
+  String get hostSupportViewOnly => '这台电脑的桌面门户只能共享画面，对方只能看，不能操作。';
+
+  @override
   String get hostSupportUnavailableTitle => '这台电脑暂时不能被远程控制';
 
   @override
@@ -3281,6 +3296,16 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get hostSupportNoDisplayBody => '没有找到显示器。仍然可以控制其他设备。';
+
+  @override
+  String get hostSupportPortalBody => '当前是 Wayland 会话，缺少共享屏幕所需的桌面门户。仍然可以控制其他设备。';
+
+  @override
+  String get hostSupportPortalInstall =>
+      '想被控制：安装 xdg-desktop-portal-gnome（GNOME）或 xdg-desktop-portal-kde（KDE），然后重启本 App。';
+
+  @override
+  String get hostSupportPortalOrX11 => '也可以注销后，在登录界面选择 X11（Xorg）会话。';
 
   @override
   String get hostSupportSettingsNote => '密码、确认方式等被控制相关的设置，等这台电脑可以被控制后再显示在这里。';
@@ -5567,6 +5592,35 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsDiagHint => '这台电脑由后台服务托管，别人连接请用上面的 ID。App 自己的身份只在这里显示，供排查问题，不用于连接。';
+
+  @override
+  String get settingsBackgroundLinuxHint =>
+      '后台服务由 systemd 运行，随系统启动，关闭本窗口后仍能被连接。要停止或卸载，请用 systemd 或软件包管理器。';
+
+  @override
+  String get settingsBackgroundLinuxStoppedHint => '后台服务已安装，但没有运行。请用 systemd 启动它；要卸载，请用软件包管理器。';
+
+  @override
+  String get settingsUnattendedBackgroundStoppedLinux =>
+      '服务已安装，但没有运行。请用 systemd 启动：sudo systemctl start kubedesk-agent。';
+
+  @override
+  String get settingsUnattendedSleepBodyLinux => '请在系统设置里把自动睡眠调长或关闭。';
+
+  @override
+  String get settingsUnattendedFixedAdminOnly => '还没有设置。只有这台电脑的管理员可以设置。';
+
+  @override
+  String get settingsUnattendedApprovalAdminOnly => '现在是「每次都需要我确认」。只有这台电脑的管理员可以修改。';
+
+  @override
+  String get settingsServiceReadOnlyNote => '你不是这台电脑的管理员，这些设置只能查看。sudo、admin 或 wheel 组的成员可以修改。';
+
+  @override
+  String get settingsErrAdminOnly => '这个账号不能修改这一项，请联系这台电脑的管理员。';
+
+  @override
+  String get homeAdminOnly => '只有管理员可以修改。';
 
   @override
   String get settingsProxyTitle => '网络代理';

@@ -150,6 +150,7 @@ class MockManualUpdateMaintenance extends MockDesktopMaintenance implements Manu
     this.availableVersion = '0.1.5',
     this.downloadUrl = 'https://example.com/download/KubeDesk-0.1.5-linux-x86_64.deb',
     super.updatesEnabled,
+    super.autoCheckForUpdates,
   });
 
   final String availableVersion;
@@ -171,4 +172,47 @@ class MockManualUpdateMaintenance extends MockDesktopMaintenance implements Manu
 
   @override
   Future<void> openUpdateDownload() async => opened++;
+}
+
+/// Maintenance of a Linux desktop whose deb package installed the background
+/// service. Starting, stopping and removing the service belong to systemd and
+/// the package manager, so those calls are refused as the real ones are.
+class MockLinuxServiceMaintenance extends MockManualUpdateMaintenance {
+  MockLinuxServiceMaintenance({
+    this.running = true,
+    this.readOnly = false,
+    super.availableVersion,
+    super.downloadUrl,
+    super.updatesEnabled,
+    super.autoCheckForUpdates,
+  });
+
+  /// Whether the service runs now. When it does not, the service is only installed.
+  final bool running;
+
+  /// Whether this sign-in is not an administrator, so it can only look.
+  final bool readOnly;
+
+  @override
+  bool get hostServiceSupported => true;
+
+  @override
+  Future<HostServiceStatus> hostServiceStatus() async => HostServiceStatus(
+    registration: 'registered',
+    enabled: running,
+    deviceId: 'desk-482907',
+    readOnly: readOnly,
+  );
+
+  Future<void> _refused() async =>
+      throw const KdError('unsupported', 'Manage the installed service with systemd');
+
+  @override
+  Future<void> setHostServiceEnabled(bool enabled) => _refused();
+  @override
+  Future<void> uninstallHostService() => _refused();
+  @override
+  Future<void> openLoginSettings() => _refused();
+  @override
+  Future<void> openHelperSettings(SystemPermission permission) => _refused();
 }

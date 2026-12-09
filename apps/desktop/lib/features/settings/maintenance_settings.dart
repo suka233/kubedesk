@@ -6,6 +6,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shell/settings_controller.dart';
+import '../home/host_support.dart' show isLinuxDesktop;
 import '../onboarding/permission_guide.dart';
 import 'settings_errors.dart';
 import 'settings_lock.dart';
@@ -24,15 +25,21 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
   String? _error;
   bool _busy = false;
 
+  /// Whether the block for the login item's permissions and removal shows. A
+  /// Linux service has none of it: systemd and the package manager run and
+  /// remove it, and its state is on the "Run in the background" row.
+  bool get _showsService =>
+      widget.maintenance.hostServiceSupported && !isLinuxDesktop(KubeDeskClient.instance);
+
   @override
   void initState() {
     super.initState();
-    if (widget.maintenance.hostServiceSupported) unawaited(_refresh());
+    if (_showsService) unawaited(_refresh());
     SettingsController.instance.addListener(_settingsChanged);
   }
 
   void _settingsChanged() {
-    if (widget.maintenance.hostServiceSupported) unawaited(_refresh());
+    if (_showsService) unawaited(_refresh());
   }
 
   @override
@@ -58,7 +65,7 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
     });
     try {
       await action();
-      if (widget.maintenance.hostServiceSupported) await _refresh();
+      if (_showsService) await _refresh();
     } catch (error) {
       if (mounted) {
         setState(
@@ -79,7 +86,7 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (maintenance.hostServiceSupported)
+        if (_showsService)
           SettingTile(
             title: l.hostServiceTitle,
             hint: l.hostServiceBody,
@@ -137,7 +144,7 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
               ],
             ),
           ),
-        if (maintenance.hostServiceSupported) Divider(color: context.kd.outline),
+        if (_showsService) Divider(color: context.kd.outline),
         StreamBuilder<UpdateStatus>(
           stream: maintenance.updates,
           initialData: maintenance.currentUpdate,

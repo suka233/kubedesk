@@ -24,6 +24,7 @@ class HostServiceStatus {
     this.deviceId = '',
     this.sessions = 0,
     this.error = '',
+    this.readOnly = false,
   });
   final String registration;
   final bool enabled;
@@ -31,6 +32,10 @@ class HostServiceStatus {
   final String deviceId;
   final int sessions;
   final String error;
+
+  /// Whether this sign-in may only look at the service: its settings can be
+  /// changed by an administrator only (Linux).
+  final bool readOnly;
 }
 
 /// Optional desktop-only API, independent of viewer and file-channel contracts.

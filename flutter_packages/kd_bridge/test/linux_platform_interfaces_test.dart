@@ -70,4 +70,70 @@ void main() {
     expect(maintenance.opened, 1);
     expect(MockDesktopMaintenance().manualUpdateDownload, isNull);
   });
+
+  group('the mock of a Linux desktop with the background service', () {
+    test('reports the service, and whether this sign-in may only look', () async {
+      final running = MockLinuxServiceMaintenance(autoCheckForUpdates: false);
+      expect(running.hostServiceSupported, isTrue);
+      var status = await running.hostServiceStatus();
+      expect(status.enabled, isTrue);
+      expect(status.readOnly, isFalse);
+
+      final readOnly = MockLinuxServiceMaintenance(
+        running: false,
+        readOnly: true,
+        autoCheckForUpdates: false,
+      );
+      status = await readOnly.hostServiceStatus();
+      expect(status.enabled, isFalse);
+      expect(status.readOnly, isTrue);
+      // The status of any other maintenance is not read-only.
+      expect((await MockDesktopMaintenance().hostServiceStatus()).readOnly, isFalse);
+    });
+
+    test('leaves starting and removing the service to systemd', () async {
+      final maintenance = MockLinuxServiceMaintenance(autoCheckForUpdates: false);
+      for (final call in [
+        () => maintenance.setHostServiceEnabled(false),
+        maintenance.uninstallHostService,
+        maintenance.openLoginSettings,
+        () => maintenance.openHelperSettings(SystemPermission.screenRecording),
+      ]) {
+        await expectLater(
+          call(),
+          throwsA(isA<KdError>().having((e) => e.code, 'code', 'unsupported')),
+        );
+      }
+    });
+
+    test('the unattended state follows the service', () async {
+      Future<UnattendedStatus> statusOf({
+        MockDesktopMaintenance? maintenance,
+        HostBackend backend = HostBackend.app,
+      }) async {
+        final client = MockKubeDeskClient(
+          options: const MockOptions.test(platform: DevicePlatform.linux),
+          maintenance: maintenance,
+        )..setHostBackend(backend);
+        return client.unattendedStatus();
+      }
+
+      final none = await statusOf();
+      expect(none.backgroundAvailable, isFalse);
+      expect(none.backgroundEnabled, isFalse);
+
+      final stopped = await statusOf(
+        maintenance: MockLinuxServiceMaintenance(running: false, autoCheckForUpdates: false),
+      );
+      expect(stopped.backgroundAvailable, isTrue);
+      expect(stopped.backgroundEnabled, isFalse);
+
+      final running = await statusOf(
+        maintenance: MockLinuxServiceMaintenance(autoCheckForUpdates: false),
+        backend: HostBackend.service,
+      );
+      expect(running.backgroundAvailable, isTrue);
+      expect(running.backgroundEnabled, isTrue);
+    });
+  });
 }

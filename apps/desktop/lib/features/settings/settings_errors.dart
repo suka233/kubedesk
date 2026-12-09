@@ -15,6 +15,8 @@ String settingsErrorText(AppLocalizations l, Object error) {
         return l.settingsErrRateLimited;
       case KdErrorCode.managed:
         return l.settingsErrManaged;
+      case KdErrorCode.permissionDenied:
+        return l.settingsErrAdminOnly;
       case KdErrorCode.invalidArgument:
         return l.settingsErrInvalid;
       case KdErrorCode.network || KdErrorCode.offline:
@@ -33,4 +35,5 @@ bool isSettingsGateError(Object error) =>
       KdErrorCode.wrongPassword,
       KdErrorCode.rateLimited,
       KdErrorCode.managed,
+      KdErrorCode.permissionDenied,
     }.contains(error.code);

@@ -1,8 +1,11 @@
 // Renders reference images of the Linux desktop: the home card where hosting works with limits
-// (an X11 session) and where it does not (a Wayland session, no display), the update notice and
-// the update section when a new version has to be downloaded by hand, and the settings with what
-// a Linux desktop does not have left out. Each in both languages and both brightnesses. Only runs
-// when KD_SHOT_DIR names a folder to write them to (see _shot_support.dart).
+// (an X11 session, a Wayland session shared through the desktop portal, with and without the
+// background service) and where it does not (a Wayland session without the portal, no display),
+// the update notice and the update section when a new version has to be downloaded by hand, and
+// the settings with what a Linux desktop does not have left out or has because of the service,
+// also for a sign-in that is not an administrator. Each in both languages and both
+// brightnesses. Only runs when KD_SHOT_DIR names a folder to write them to (see
+// _shot_support.dart).
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
@@ -34,6 +37,29 @@ const _noDisplay = HostPlatformSupport(
   level: HostSupportLevel.unavailable,
   reason: HostUnavailableReason.noDisplay,
 );
+const _portalUnavailable = HostPlatformSupport(
+  level: HostSupportLevel.unavailable,
+  reason: HostUnavailableReason.portalUnavailable,
+  sessionType: 'wayland',
+);
+
+HostPlatformSupport _portal(HostConsent consent, {bool viewOnly = false}) => HostPlatformSupport(
+  level: HostSupportLevel.experimental,
+  sessionType: 'wayland',
+  backend: HostCaptureBackend.portal,
+  consent: consent,
+  viewOnly: viewOnly,
+);
+
+/// The deb package's background service, with the scheduled update check off so that a test ends
+/// without a timer and the update row stays quiet.
+MockLinuxServiceMaintenance _service({bool running = true, bool readOnly = false}) =>
+    MockLinuxServiceMaintenance(
+      running: running,
+      readOnly: readOnly,
+      availableVersion: '',
+      autoCheckForUpdates: false,
+    );
 
 MockOptions _options(MockOptions base, HostPlatformSupport support) => MockOptions.test(
   platform: DevicePlatform.linux,
@@ -88,6 +114,43 @@ void main() {
       }, skip: !canShoot);
     }
 
+    // The home card with the notes of the Linux desktop as of the background service and the
+    // desktop portal. [makeService] is null for a computer without the service (the AppImage);
+    // each picture gets its own, because the client closes it when the test ends.
+    for (final (name, support, makeService)
+        in <(String, HostPlatformSupport, MockLinuxServiceMaintenance Function()?)>[
+          ('service-x11', _x11, _service),
+          ('service-stopped-x11', _x11, () => _service(running: false)),
+          ('portal-once', _portal(HostConsent.once), null),
+          ('portal-each-time', _portal(HostConsent.eachTime), null),
+          ('service-portal-view-only', _portal(HostConsent.eachTime, viewOnly: true), _service),
+          ('portal-unavailable', _portalUnavailable, null),
+        ]) {
+      for (final (frame, size) in [
+        ('', const Size(1100, 980)),
+        ('narrow-', const Size(420, 1500)),
+      ]) {
+        testWidgets('home ${frame.isEmpty ? '' : 'in a narrow window, '}Linux $name ($look)', (
+          tester,
+        ) async {
+          final service = makeService?.call();
+          final env = await createEnv(
+            tester,
+            createClient: (options) =>
+                SpyClient(options: _options(options, support), maintenance: service),
+          );
+          if (service?.running ?? false) env.client.setHostBackend(HostBackend.service);
+          shotSize(tester, size);
+          await tester.pumpWidget(
+            shotApp(const HomePage(), brightness: brightness, locale: locale),
+          );
+          await tester.pump();
+          await tester.pump();
+          await saveShot(tester, 'linux-home-$frame$name-$look');
+        }, skip: !canShoot);
+      }
+    }
+
     testWidgets('home with the update notice, Linux x11 ($look)', (tester) async {
       final update = await manualUpdate();
       await createEnv(
@@ -113,20 +176,24 @@ void main() {
       await saveShot(tester, 'linux-home-update-notice-$look');
     }, skip: !canShoot);
 
-    Future<void> settings(
+    Future<MockKubeDeskClient> settings(
       WidgetTester tester, {
       required HostPlatformSupport support,
       required Size size,
       required Finder scrollTo,
       double alignment = 0.02,
+      MockManualUpdateMaintenance? maintenance,
     }) async {
-      final update = await manualUpdate();
-      await onboarding.TestEnv.create(
+      final update = maintenance ?? await manualUpdate();
+      final env = await onboarding.TestEnv.create(
         platform: DevicePlatform.linux,
         initial: const AppSettings(serverAddress: 'https://example.com'),
         createClient: (options) =>
             MockKubeDeskClient(options: _options(options, support), maintenance: update),
       );
+      if (maintenance is MockLinuxServiceMaintenance && maintenance.running) {
+        env.client.setHostBackend(HostBackend.service);
+      }
       await tester.runAsync(update.checkForUpdates);
       shotSize(tester, size);
       await tester.pumpWidget(
@@ -140,6 +207,7 @@ void main() {
       // Brings the part to look at into the window.
       await Scrollable.ensureVisible(tester.element(scrollTo.first), alignment: alignment);
       await tester.pumpAndSettle();
+      return env.client;
     }
 
     testWidgets('settings, the update with a new version, Linux ($look)', (tester) async {
@@ -184,6 +252,82 @@ void main() {
         alignment: 0.4,
       );
       await saveShot(tester, 'linux-settings-wayland-$look');
+    }, skip: !canShoot);
+
+    // With the background service: unattended access in the security settings, the service on its
+    // row in the system settings, the setup guide, and all of it for a sign-in that may only look.
+    for (final (name, readOnly) in [('', false), ('-read-only', true)]) {
+      testWidgets('settings, security of a Linux desktop with the service$name ($look)', (
+        tester,
+      ) async {
+        await settings(
+          tester,
+          support: _x11,
+          size: const Size(860, 1500),
+          // The section starts with its note where a sign-in may only look.
+          scrollTo: find.byKey(
+            readOnly
+                ? const ValueKey('settings-service-read-only')
+                : const ValueKey('settings-accept-fixedPasswordDirect'),
+          ),
+          alignment: readOnly ? 0.1 : 0.08,
+          maintenance: _service(readOnly: readOnly),
+        );
+        await saveShot(tester, 'linux-settings-service$name-security-$look');
+      }, skip: !canShoot);
+
+      testWidgets('settings, setup guide of a Linux desktop with the service$name ($look)', (
+        tester,
+      ) async {
+        await settings(
+          tester,
+          support: _x11,
+          size: const Size(860, 900),
+          scrollTo: find.byKey(const ValueKey('settings-unattended-open')),
+          alignment: 0.5,
+          maintenance: _service(readOnly: readOnly),
+        );
+        await tester.tap(find.byKey(const ValueKey('settings-unattended-open')));
+        await tester.pumpAndSettle();
+        await saveShot(tester, 'linux-wizard-service$name-$look');
+      }, skip: !canShoot);
+    }
+
+    testWidgets('settings, system of a Linux desktop with the service ($look)', (tester) async {
+      await settings(
+        tester,
+        support: _x11,
+        size: const Size(860, 900),
+        scrollTo: find.byKey(const ValueKey('settings-background-state')),
+        alignment: 0.3,
+        maintenance: _service(),
+      );
+      await saveShot(tester, 'linux-settings-service-system-$look');
+    }, skip: !canShoot);
+
+    testWidgets('settings, the service installed but stopped ($look)', (tester) async {
+      await settings(
+        tester,
+        support: _x11,
+        size: const Size(860, 900),
+        scrollTo: find.byKey(const ValueKey('settings-background-state')),
+        alignment: 0.3,
+        maintenance: _service(running: false),
+      );
+      await saveShot(tester, 'linux-settings-service-stopped-system-$look');
+    }, skip: !canShoot);
+
+    testWidgets('settings, a Linux desktop in a Wayland session without the portal ($look)', (
+      tester,
+    ) async {
+      await settings(
+        tester,
+        support: _portalUnavailable,
+        size: const Size(860, 900),
+        scrollTo: find.byKey(const ValueKey('host-support-unavailable')),
+        alignment: 0.4,
+      );
+      await saveShot(tester, 'linux-settings-portal-unavailable-$look');
     }, skip: !canShoot);
   }
 }

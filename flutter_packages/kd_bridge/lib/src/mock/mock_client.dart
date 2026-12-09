@@ -1405,6 +1405,9 @@ class MockKubeDeskClient extends KubeDeskClient
   Future<UnattendedStatus> unattendedStatus() async {
     final mac = options.platform == DevicePlatform.macos;
     final windows = options.platform == DevicePlatform.windows;
+    // A Linux desktop has a background service only when its package installed one.
+    final linuxInstalled =
+        options.platform == DevicePlatform.linux && (_maintenance?.hostServiceSupported ?? false);
     final service =
         _hostBackend == HostBackend.service ||
         _hostServiceConnection == HostServiceConnection.otherSession ||
@@ -1413,11 +1416,13 @@ class MockKubeDeskClient extends KubeDeskClient
       hasFixedPassword: hasFixedPassword,
       backgroundAvailable:
           mac ||
+          linuxInstalled ||
           (windows &&
               (service ||
                   _serviceInstalled ||
                   _hostServiceConnection == HostServiceConnection.starting)),
-      backgroundEnabled: (mac && (_settings.launchAtLogin || service)) || (windows && service),
+      backgroundEnabled:
+          (mac && (_settings.launchAtLogin || service)) || ((windows || linuxInstalled) && service),
       permissionsGranted: !mac || (_permissions.screenRecording && _permissions.accessibility),
       approvalMode: _settings.approvalMode,
     );
