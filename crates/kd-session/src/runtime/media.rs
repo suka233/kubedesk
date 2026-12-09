@@ -384,8 +384,12 @@ fn advertise_input_method(hello: &mut Hello) {
 /// Maximum number of displays in a subscription.
 pub const MAX_SUBSCRIBED_DISPLAYS: usize = 4;
 
-pub(super) fn valid_display_subscription(ids: &[u64]) -> bool {
-    ids.len() <= MAX_SUBSCRIBED_DISPLAYS
+pub(super) const MAX_APP_VIEW_STREAMS: usize = 8;
+
+pub(super) fn valid_display_subscription(ids: &[u64], is_window: impl Fn(u64) -> bool) -> bool {
+    let windows = ids.iter().copied().filter(|&id| is_window(id)).count();
+    windows <= MAX_APP_VIEW_STREAMS
+        && ids.len() - windows <= MAX_SUBSCRIBED_DISPLAYS
         && ids
             .iter()
             .enumerate()
@@ -418,6 +422,15 @@ pub fn advertise_app_view(hello: &mut Hello) {
         .capabilities
         .as_ref()
         .is_some_and(|caps| caps.channels.contains(&(ChannelKind::Video as i32)));
+}
+
+/// Advertises seamless windows when the app view and multi-display channels are available.
+pub fn advertise_app_view_windows(hello: &mut Hello) {
+    hello.app_view_windows = hello.app_view
+        && hello.capabilities.as_ref().is_some_and(|caps| {
+            caps.features.contains(&(Feature::MultiDisplay as i32))
+                && caps.channels.contains(&(ChannelKind::Input as i32))
+        });
 }
 
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {
@@ -498,6 +511,7 @@ fn viewer_hello_for(
         advertise_virtual_display(&mut hello);
         advertise_match_window(&mut hello);
         advertise_app_view(&mut hello);
+        advertise_app_view_windows(&mut hello);
     }
     #[cfg(feature = "workspace")]
     super::features::workspace::advertise_workspace(
@@ -611,7 +625,7 @@ impl DisplayMap {
     }
     /// Reconciles display IDs and detects geometry changes. Rebuild input after a true result.
     pub fn update(&mut self, displays: Vec<DisplayInfo>) -> Result<bool> {
-        if displays.is_empty() || displays.len() > 16 {
+        if displays.is_empty() || displays.len() > 16 + MAX_APP_VIEW_STREAMS {
             return Err(Error::Protocol("invalid display count"));
         }
         let mut entries = Vec::new();
@@ -686,7 +700,13 @@ impl DisplayMap {
     }
 
     pub(super) fn is_app_view(&self, id: u64) -> bool {
-        self.virtual_kinds.get(&id) == Some(&VirtualDisplayKind::AppView)
+        matches!(
+            self.virtual_kinds.get(&id),
+            Some(VirtualDisplayKind::AppView | VirtualDisplayKind::AppViewWindow)
+        )
+    }
+    pub(super) fn is_app_view_window(&self, id: u64) -> bool {
+        self.virtual_kinds.get(&id) == Some(&VirtualDisplayKind::AppViewWindow)
     }
     /// Complete display inventory for the viewer.
     pub fn display_list(&self) -> DisplayList {
@@ -701,13 +721,19 @@ impl DisplayMap {
                         Some(VirtualDisplayKind::Remote) => DisplayKind::RemoteVirtual,
                         Some(VirtualDisplayKind::Workspace) => DisplayKind::Workspace,
                         Some(VirtualDisplayKind::AppView) => DisplayKind::AppView,
+                        Some(VirtualDisplayKind::AppViewWindow) => DisplayKind::AppViewWindow,
                         None if d.is_virtual => DisplayKind::Unspecified,
                         None => DisplayKind::Physical,
                     };
                     Display {
                         id: *id,
                         name: virtual_kind
-                            .filter(|kind| *kind != VirtualDisplayKind::AppView)
+                            .filter(|kind| {
+                                !matches!(
+                                    kind,
+                                    VirtualDisplayKind::AppView | VirtualDisplayKind::AppViewWindow
+                                )
+                            })
                             .map_or_else(|| d.name.clone(), |kind| kind.default_name().into()),
                         width: d.width,
                         height: d.height,
@@ -732,6 +758,7 @@ impl DisplayMap {
     pub fn input_geometries(&self) -> Vec<DisplayGeometry> {
         self.entries
             .iter()
+            .filter(|(id, _)| !self.is_app_view_window(*id))
             .map(|(id, d)| {
                 let (origin_x, origin_y) = if cfg!(target_os = "macos") {
                     (d.position_points.x, d.position_points.y)
@@ -826,6 +853,7 @@ mod capability_tests {
                     advertise_virtual_display(&mut device);
                     advertise_match_window(&mut device);
                     advertise_app_view(&mut device);
+                    advertise_app_view_windows(&mut device);
                 }
                 _ => {}
             }

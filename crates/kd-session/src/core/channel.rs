@@ -243,7 +243,7 @@ pub(crate) fn is_app_view_input(request: &kd_proto::v1::AppViewRequest) -> bool 
 
     matches!(
         request.action(),
-        AppViewAction::FocusDisplay | AppViewAction::SetKeyMapping
+        AppViewAction::FocusDisplay | AppViewAction::SetKeyMapping | AppViewAction::ProbeDrag
     )
 }
 
@@ -293,6 +293,8 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | MatchWindowResult(_)
             | AppViewRequest(_)
             | AppViewResult(_)
+            | AppViewWindows(_)
+            | AppViewDrag(_)
             | QualityRequest(_)
             | KeyframeRequest(_)
             | Ping(_)
@@ -312,6 +314,7 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             MouseMove(_)
             | MouseButton(_)
             | MouseWheel(_)
+            | AppViewPointer(_)
             | KeyEvent(_)
             | TextInput(_)
             | InputRelease(_)

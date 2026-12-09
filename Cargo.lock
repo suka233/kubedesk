@@ -2772,6 +2772,7 @@ dependencies = [
  "kd-testkit",
  "nix 0.28.0",
  "portable-pty",
+ "serde",
  "serde_json",
  "softbuffer",
  "tempfile",

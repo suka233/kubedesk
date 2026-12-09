@@ -391,6 +391,19 @@ impl FeatureHandle {
             .await
     }
 
+    /// Takes over the slot and requests separate application window streams.
+    pub async fn take_over_app_view_windows(
+        &self,
+        app_id: u64,
+        size: super::MatchWindowSize,
+    ) -> Result<super::AppViewDisplay> {
+        self.app_view
+            .as_ref()
+            .ok_or(Error::AppView(wire::AppViewStatus::Unsupported))?
+            .take_over_windows(app_id, size)
+            .await
+    }
+
     /// Starts a window match or takes it over if the host grants this viewer control.
     pub async fn take_over_match_window(
         &self,

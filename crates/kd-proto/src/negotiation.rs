@@ -9,6 +9,8 @@ pub struct NegotiatedCapabilities {
     pub channels: Vec<ChannelKind>,
     /// Unique shared optional features. This is not a permission grant.
     pub features: Vec<Feature>,
+    /// Whether both peers support seamless application windows through Hello.
+    pub app_view_windows: bool,
 }
 
 /// Intersects capabilities using the controller's codec preference order.
@@ -49,6 +51,7 @@ pub fn negotiate_capabilities(
         codec,
         channels,
         features,
+        app_view_windows: false,
     }
 }
 
@@ -79,6 +82,7 @@ mod tests {
                     ChannelKind::Clipboard,
                 ],
                 features: vec![Feature::PngClipboard, Feature::HtmlClipboard],
+                app_view_windows: false,
             }
         );
     }
@@ -107,6 +111,7 @@ mod tests {
                 codec: None,
                 channels: vec![],
                 features: vec![],
+                app_view_windows: false,
             }
         );
     }

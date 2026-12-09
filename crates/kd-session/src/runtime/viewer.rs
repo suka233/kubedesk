@@ -411,7 +411,8 @@ impl ViewerHandle {
         // queue keeps their order with buttons and keys, but waiting for each
         // write would limit input to one event per wake-up of the caller's
         // executor, which on a UI-driven executor is one timer tick.
-        let superseded = matches!(event, Payload::MouseMove(_) | Payload::MouseWheel(_));
+        let superseded = matches!(event, Payload::MouseMove(_) | Payload::MouseWheel(_))
+            || matches!(&event, Payload::AppViewPointer(pointer) if !matches!(pointer.action, Some(wire::app_view_pointer::Action::Button(_))));
         let (done, received) = oneshot::channel();
         self.commands
             .send(Command::Input(event, epoch, done))
@@ -486,7 +487,9 @@ impl ViewerHandle {
     }
     /// Replaces the subscription set. A single display can also be selected on older hosts.
     pub async fn subscribe_displays(&self, ids: Vec<u64>) -> Result<()> {
-        if !super::media::valid_display_subscription(&ids) {
+        if !super::media::valid_display_subscription(&ids, |id| {
+            is_window_display(self.displays.borrow().as_ref(), id)
+        }) {
             return Err(Error::Protocol("invalid display subscription"));
         }
         if !self.grants.borrow().contains(&Permission::View) {
@@ -770,6 +773,7 @@ pub struct ViewerSession {
     match_window: watch::Sender<MatchWindowState>,
     match_window_control: MatchWindowControl,
     app_view: watch::Sender<AppViewState>,
+    app_windows: watch::Sender<Option<wire::AppViewWindows>>,
     app_view_control: AppViewControl,
     cursor: watch::Sender<CursorSnapshot>,
     pending_cursor: Option<wire::CursorPosition>,
@@ -848,6 +852,9 @@ impl ViewerSession {
             && ready.negotiated.features.contains(&wire::Feature::AppView);
         let (app_view, observed_app_view) = watch::channel(AppViewState {
             supported: app_view_supported,
+            windows_supported: app_view_supported
+                && ready.negotiated.app_view_windows
+                && !ready.recording_required,
             availability: if !app_view_supported {
                 wire::AppViewStatus::Unsupported
             } else if !ready.permissions.contains(&Permission::View) {
@@ -859,9 +866,11 @@ impl ViewerSession {
             },
             ..Default::default()
         });
+        let (app_windows, observed_windows) = watch::channel(None);
         let app_view_control = AppViewControl {
             commands: commands.downgrade(),
             supported: app_view_supported,
+            windows: observed_windows,
         };
         let (cursor, observed_cursor) = watch::channel(CursorSnapshot::default());
         let cursor_follow = ready
@@ -956,6 +965,7 @@ impl ViewerSession {
                 match_window,
                 match_window_control,
                 app_view,
+                app_windows,
                 app_view_control,
                 cursor,
                 pending_cursor: None,
@@ -1264,7 +1274,7 @@ impl ViewerSession {
                             }
                         }
                         Some(Payload::DisplayList(list)) => {
-                            validate_displays(&list)?;
+                            validate_displays(&list, ready.negotiated.app_view_windows)?;
                             if app_view { self.update_app_view_availability(&list); }
                             if match_window {
                                 self.match_window.send_if_modified(|state| {
@@ -1288,6 +1298,7 @@ impl ViewerSession {
                             {
                                 let mut retained: Vec<_> = selection.iter().flatten().copied().filter(|&id| present(id)).collect();
                                 let fallback = (retained.is_empty()
+                                    && self.app_view.borrow().display.as_ref().is_none_or(|app| !app.seamless)
                                     && selection.as_ref().map_or(self.windows_sessions.is_some(), |ids| !ids.is_empty()))
                                     .then(|| primary_display(&list));
                                 if let Some(id) = fallback { retained.push(id); }
@@ -1366,7 +1377,7 @@ impl ViewerSession {
                                 continue;
                             }
                             let pending = app_requests.remove(&result.request_id);
-                            if !matches!(pending, Some((wire::AppViewAction::FocusDisplay, _))) {
+                            if !matches!(pending, Some((wire::AppViewAction::FocusDisplay | wire::AppViewAction::Window | wire::AppViewAction::ProbeDrag, _))) {
                                 let previous = self.app_view.borrow().display.as_ref().map(|display| display.id);
                                 self.update_app_view(&result, &sender).await?;
                                 if previous.is_some() && app_focus == Some(previous) {
@@ -1380,6 +1391,18 @@ impl ViewerSession {
                                 };
                                 let _ = reply.send(response);
                             }
+                        }
+                        Some(Payload::AppViewWindows(snapshot)) if ready.negotiated.app_view_windows => {
+                            self.update_app_windows(snapshot)?;
+                        }
+                        Some(Payload::AppViewDrag(drag)) if ready.negotiated.app_view_windows => {
+                            if drag.window_id == 0 || drag.stream_id == 0
+                                || drag.phase() == wire::AppViewDragPhase::Unspecified
+                                || !drag.dx_points.is_finite() || !drag.dy_points.is_finite()
+                            {
+                                return Err(Error::Protocol("invalid app view drag"));
+                            }
+                            let _ = self.session.events.send(SessionEvent::AppViewDrag(drag));
                         }
                         Some(Payload::WindowsSessionList(list)) if self.windows_sessions.is_some() => {
                             validate_inventory(&list.candidates)?;
@@ -1559,7 +1582,7 @@ impl ViewerSession {
                                 if movement.display_id < 1 << 40 && !self.displays.borrow().as_ref().is_some_and(|list| list.displays.iter().any(|display| display.id == movement.display_id)));
                             let mut settings = *self.keyboard_settings.borrow();
                             if app_input_controls && app_focus.flatten().is_some_and(|id| {
-                                self.displays.borrow().as_ref().is_some_and(|list| list.displays.iter().any(|d| d.id == id && d.kind() == wire::DisplayKind::AppView))
+                                self.displays.borrow().as_ref().is_some_and(|list| list.displays.iter().any(|d| d.id == id && matches!(d.kind(), wire::DisplayKind::AppView | wire::DisplayKind::AppViewWindow)))
                             }) {
                                 settings.mac_shortcut_mapping = false;
                             }
@@ -1906,8 +1929,9 @@ impl ViewerSession {
         let display = result.display.map(Into::into);
         if let Some(subscription) = &result.subscription {
             let ids = &subscription.display_ids;
-            if !super::media::valid_display_subscription(ids)
-                || !ids.iter().all(|&id| contains(id, None))
+            if !super::media::valid_display_subscription(ids, |id| {
+                is_window_display(inventory.as_ref(), id)
+            }) || !ids.iter().all(|&id| contains(id, None))
                 || !multi_match
                     && result
                         .display
@@ -2076,8 +2100,25 @@ fn primary_display(list: &wire::DisplayList) -> u64 {
         .id
 }
 
-fn validate_displays(list: &wire::DisplayList) -> Result<()> {
-    if list.displays.is_empty() || list.displays.len() > 16 {
+fn is_window_display(list: Option<&wire::DisplayList>, id: u64) -> bool {
+    list.is_some_and(|list| {
+        list.displays
+            .iter()
+            .any(|display| display.id == id && display.kind() == wire::DisplayKind::AppViewWindow)
+    })
+}
+
+fn validate_displays(list: &wire::DisplayList, seamless: bool) -> Result<()> {
+    let windows = list
+        .displays
+        .iter()
+        .filter(|display| display.kind() == wire::DisplayKind::AppViewWindow)
+        .count();
+    if list.displays.is_empty()
+        || list.displays.len() - windows > 16
+        || windows > super::media::MAX_APP_VIEW_STREAMS
+        || windows != 0 && !seamless
+    {
         return Err(Error::Protocol("invalid display inventory"));
     }
     for (index, display) in list.displays.iter().enumerate() {

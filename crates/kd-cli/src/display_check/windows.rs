@@ -1,0 +1,363 @@
+use kd_sdk::{
+    AppViewDragPhase, AppViewPointer, AppViewPointerAction, AppViewWindow, AppViewWindowAction,
+    AppViewWindowOperation, AppViewWindows, InputEvent, KeyState, MouseButton, MouseButtonKind,
+    MouseMove,
+};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::watch;
+
+use super::*;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Target {
+    Id(u64),
+    Title(String),
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Step {
+    Resize {
+        window: Target,
+        width_px: u32,
+        height_px: u32,
+    },
+    Activate {
+        window: Target,
+    },
+    Close {
+        window: Target,
+    },
+    Click {
+        window: Target,
+        x: i32,
+        y: i32,
+    },
+    Key {
+        window: Target,
+        code: String,
+    },
+    Text {
+        window: Target,
+        text: String,
+    },
+    Drag {
+        window: Target,
+        x: i32,
+        y: i32,
+        to_x: i32,
+        to_y: i32,
+    },
+    ProbeDrag {
+        window: Target,
+        x: i32,
+        y: i32,
+    },
+    Snapshot,
+}
+
+pub(super) fn parse(value: &str) -> Result<Step> {
+    Ok(serde_json::from_str(value)?)
+}
+
+pub(super) async fn run(
+    session: &RemoteSession,
+    directory: Option<&Path>,
+    steps: Vec<Step>,
+    hold: Option<u64>,
+    timeout: Duration,
+) -> Result<()> {
+    let mut changes = session.app_view_windows_changes();
+    let snapshot = tokio::time::timeout(timeout, changes.wait_for(Option::is_some))
+        .await??
+        .clone()
+        .expect("checked snapshot");
+    print_windows(&snapshot);
+    if let Some(directory) = directory {
+        snapshots(session, &snapshot, directory, timeout).await?;
+    }
+    for step in steps {
+        tokio::time::timeout(
+            timeout,
+            perform(session, &mut changes, step, directory, timeout),
+        )
+        .await??;
+    }
+    if let Some(hold) = hold {
+        let _ = tokio::time::timeout(Duration::from_secs(hold), async {
+            loop {
+                let snapshot = changes.borrow_and_update().clone();
+                let Some(snapshot) = snapshot else { break };
+                print_windows(&snapshot);
+                if changes.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+    Ok(())
+}
+
+async fn perform(
+    session: &RemoteSession,
+    changes: &mut watch::Receiver<Option<AppViewWindows>>,
+    step: Step,
+    directory: Option<&Path>,
+    timeout: Duration,
+) -> Result<()> {
+    let snapshot = changes
+        .borrow_and_update()
+        .clone()
+        .context("app view ended")?;
+    let target = match &step {
+        Step::Resize { window, .. }
+        | Step::Activate { window }
+        | Step::Close { window }
+        | Step::Click { window, .. }
+        | Step::Key { window, .. }
+        | Step::Text { window, .. }
+        | Step::Drag { window, .. }
+        | Step::ProbeDrag { window, .. } => window,
+        Step::Snapshot => {
+            return snapshots(
+                session,
+                &snapshot,
+                directory.context("snapshot step needs --app-view-window-snapshots")?,
+                timeout,
+            )
+            .await;
+        }
+    };
+    let window = find_window(&snapshot, target)?;
+    let id = window.window_id;
+    match step {
+        Step::Resize {
+            width_px,
+            height_px,
+            ..
+        } => {
+            let actual = operate(
+                session,
+                id,
+                AppViewWindowAction::Resize,
+                (width_px, height_px),
+            )
+            .await?
+            .context("missing result geometry")?;
+            println!(
+                "App view resize {}",
+                json!({"window_id": id, "width_px": actual.width_px, "height_px": actual.height_px})
+            );
+        }
+        Step::Activate { .. } => {
+            operate(session, id, AppViewWindowAction::Activate, (0, 0)).await?;
+            println!("App view activated {id}");
+        }
+        Step::Close { .. } => {
+            operate(session, id, AppViewWindowAction::Close, (0, 0)).await?;
+            println!("App view close requested {id}");
+        }
+        step => {
+            operate(session, id, AppViewWindowAction::Activate, (0, 0)).await?;
+            let snapshot = changes
+                .wait_for(|snapshot| {
+                    snapshot.as_ref().is_none_or(|snapshot| {
+                        snapshot
+                            .windows
+                            .iter()
+                            .any(|window| window.window_id == id && window.stream_id.is_some())
+                    })
+                })
+                .await?;
+            let stream = snapshot
+                .as_ref()
+                .and_then(|snapshot| {
+                    snapshot
+                        .windows
+                        .iter()
+                        .find(|window| window.window_id == id)
+                })
+                .and_then(|window| window.stream_id)
+                .context("window has no stream")?;
+            drop(snapshot);
+            session.focus_app_view_display(Some(stream)).await?;
+            match step {
+                Step::Click { x, y, .. } => {
+                    pointer(session, stream, x, y, Some(true)).await?;
+                    pointer(session, stream, x, y, Some(false)).await?;
+                }
+                Step::Key { code, .. } => {
+                    session
+                        .send_input(InputEvent::Key {
+                            code: code.clone(),
+                            down: true,
+                        })
+                        .await?;
+                    session
+                        .send_input(InputEvent::Key { code, down: false })
+                        .await?;
+                }
+                Step::Text { text, .. } => session.send_input(InputEvent::Text(text)).await?,
+                Step::ProbeDrag { x, y, .. } => {
+                    let native_drag = session
+                        .probe_app_view_drag(MouseMove {
+                            display_id: stream,
+                            x,
+                            y,
+                        })
+                        .await?;
+                    println!(
+                        "App view drag probe {}",
+                        json!({"window_id": id, "native_drag": native_drag})
+                    );
+                }
+                Step::Drag {
+                    x, y, to_x, to_y, ..
+                } => {
+                    let mut events = session.events();
+                    pointer(session, stream, x, y, Some(true)).await?;
+                    for step in 1..=8 {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        let along = |from: i32, to: i32| {
+                            (i64::from(from) + (i64::from(to) - i64::from(from)) * step / 8) as i32
+                        };
+                        pointer(session, stream, along(x, to_x), along(y, to_y), None).await?;
+                    }
+                    pointer(session, stream, to_x, to_y, Some(false)).await?;
+                    loop {
+                        if let SessionEvent::AppViewDrag(drag) = events.recv().await?
+                            && drag.window_id == id
+                        {
+                            let phase = drag
+                                .phase()
+                                .as_str_name()
+                                .trim_start_matches("APP_VIEW_DRAG_PHASE_")
+                                .to_ascii_lowercase();
+                            println!(
+                                "App view drag {}",
+                                json!({"window_id": id, "stream_id": drag.stream_id,
+                                "phase": phase, "dx_points": drag.dx_points, "dy_points": drag.dy_points})
+                            );
+                            if drag.phase() == AppViewDragPhase::End {
+                                break;
+                            }
+                        }
+                    }
+                }
+                _ => unreachable!("window input step"),
+            }
+        }
+    }
+    if let Some(snapshot) = changes.borrow_and_update().as_ref() {
+        print_windows(snapshot);
+    }
+    Ok(())
+}
+
+fn find_window<'a>(snapshot: &'a AppViewWindows, target: &Target) -> Result<&'a AppViewWindow> {
+    let mut windows = snapshot.windows.iter().filter(|window| {
+        window.parent_window_id.is_none()
+            && match target {
+                Target::Id(id) => window.window_id == *id,
+                Target::Title(title) => window.title == *title,
+            }
+    });
+    let window = windows
+        .next()
+        .with_context(|| format!("no window matches {target:?}"))?;
+    ensure!(
+        windows.next().is_none(),
+        "multiple windows match {target:?}; use a window ID"
+    );
+    Ok(window)
+}
+
+async fn operate(
+    session: &RemoteSession,
+    id: u64,
+    action: AppViewWindowAction,
+    size: (u32, u32),
+) -> Result<Option<AppViewWindow>> {
+    Ok(session
+        .operate_app_view_window(AppViewWindowOperation {
+            window_id: id,
+            action: action as i32,
+            width_px: size.0,
+            height_px: size.1,
+        })
+        .await?)
+}
+
+async fn pointer(
+    session: &RemoteSession,
+    stream_id: u64,
+    x: i32,
+    y: i32,
+    down: Option<bool>,
+) -> Result<()> {
+    session
+        .send_app_view_pointer(AppViewPointer {
+            position: Some(MouseMove {
+                display_id: stream_id,
+                x,
+                y,
+            }),
+            action: down.map(|down| {
+                AppViewPointerAction::Button(MouseButton {
+                    button: MouseButtonKind::Left as i32,
+                    state: if down { KeyState::Down } else { KeyState::Up } as i32,
+                })
+            }),
+        })
+        .await?;
+    Ok(())
+}
+
+fn print_windows(snapshot: &AppViewWindows) {
+    let windows: Vec<_> = snapshot.windows.iter().map(|window| json!({
+        "window_id": window.window_id, "title": window.title, "stream_id": window.stream_id,
+        "parent_window_id": window.parent_window_id, "active": window.active,
+        "width_px": window.width_px, "height_px": window.height_px,
+        "x_points": window.x_points, "y_points": window.y_points,
+        "capture_width_px": window.capture_width_px, "capture_height_px": window.capture_height_px,
+    })).collect();
+    println!(
+        "App view windows {}",
+        json!({"display_id": snapshot.display_id, "windows": windows, "icon_bytes": snapshot.icon_png.len()})
+    );
+}
+
+async fn snapshots(
+    session: &RemoteSession,
+    snapshot: &AppViewWindows,
+    directory: &Path,
+    timeout: Duration,
+) -> Result<()> {
+    std::fs::create_dir_all(directory)?;
+    let mut events = session.events();
+    for window in snapshot
+        .windows
+        .iter()
+        .filter(|window| window.parent_window_id.is_none())
+    {
+        let Some(stream) = window.stream_id else {
+            continue;
+        };
+        let frame = wait_for_frame(
+            session,
+            &mut events,
+            stream,
+            Some((window.capture_width_px, window.capture_height_px)),
+            timeout,
+        )
+        .await?;
+        save_frame(
+            &directory.join(format!("window-{}-stream-{stream}.png", window.window_id)),
+            &frame,
+        )?;
+    }
+    Ok(())
+}

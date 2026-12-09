@@ -18,8 +18,10 @@ type Outcome<T> = std::result::Result<T, Status>;
 
 mod input;
 mod keys;
+mod windows;
 pub(super) use input::AppViewInput;
 pub(super) use keys::Key;
+use windows::SeamlessHost;
 
 /// A remote application's virtual display in one controller's inventory.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -34,6 +36,9 @@ pub struct AppViewDisplay {
     pub hi_dpi: bool,
     /// Name from the host application catalog.
     pub app_name: String,
+    /// Whether the controller receives independent window streams.
+    #[serde(default)]
+    pub seamless: bool,
 }
 
 impl From<wire::AppViewDisplay> for AppViewDisplay {
@@ -44,6 +49,7 @@ impl From<wire::AppViewDisplay> for AppViewDisplay {
             height: display.height,
             hi_dpi: display.hi_dpi,
             app_name: display.app_name,
+            seamless: display.seamless,
         }
     }
 }
@@ -56,6 +62,7 @@ impl From<AppViewDisplay> for wire::AppViewDisplay {
             height: display.height,
             hi_dpi: display.hi_dpi,
             app_name: display.app_name,
+            seamless: display.seamless,
         }
     }
 }
@@ -66,6 +73,8 @@ pub struct AppViewTarget {
     pub display: u32,
     /// Process ID of the selected application.
     pub pid: u32,
+    /// Launch identity used by the desktop backend to reject recycled PIDs.
+    pub process_started: Option<u64>,
     /// Name from the host application catalog.
     pub app_name: String,
 }
@@ -104,6 +113,18 @@ pub trait AppViewLease: Send {
     fn key_mapping_default(&self) -> bool {
         true
     }
+    /// Window updates with geometry relative to the application display.
+    fn window_changes(&self) -> Option<watch::Receiver<Vec<wire::AppViewWindow>>> {
+        None
+    }
+    /// The selected application's icon in PNG format.
+    fn icon_png(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    /// Applies a controller operation to a top-level window.
+    fn operate_window(&mut self, _operation: wire::AppViewWindowOperation) -> Outcome<()> {
+        Err(Status::Unsupported)
+    }
     /// Restores the windows and releases the screen. Drop must also restore on cancellation.
     fn restore(&mut self) -> Outcome<()>;
 }
@@ -122,6 +143,7 @@ pub trait AppViewBackend {
         &self,
         app_id: u64,
         size: wire::MatchWindowSize,
+        seamless: bool,
         reservation: AppViewReservation,
     ) -> Outcome<Box<dyn AppViewLease>>;
     /// Updates the local host panel after a change.
@@ -149,6 +171,24 @@ pub trait AppViewBackend {
     /// Capture identifier of the display containing the largest part of this window.
     fn window_display(&self, _window: &DesktopWindow) -> Option<String> {
         None
+    }
+    /// Reads the window origin and size in desktop points after verifying its process.
+    fn window_frame(
+        &self,
+        _target: &AppViewTarget,
+        _id: u64,
+    ) -> Option<(LogicalPoint, (f64, f64))> {
+        None
+    }
+    /// Restores the window origin after a remote drag.
+    fn restore_window_origin(&self, _target: &AppViewTarget, _id: u64, _origin: LogicalPoint) {}
+    /// Whether AX identifies the hit as native title-bar chrome.
+    fn native_drag(&self, _target: &AppViewTarget, _id: u64, _point: LogicalPoint) -> bool {
+        false
+    }
+    /// Activates the app and raises the selected window.
+    fn raise_app_window(&self, target: &AppViewTarget, _id: u64) -> bool {
+        self.activate_target(target)
     }
 }
 
@@ -180,6 +220,7 @@ pub(super) struct PublishedAppView {
     snapshot: DisplayInfo,
     paused: Cell<bool>,
     stream: RefCell<Weak<AppViewStream>>,
+    seamless: Option<SeamlessHost>,
 }
 
 impl PublishedAppView {
@@ -204,6 +245,9 @@ impl PublishedAppView {
         self.paused.set(true);
         if let Some(stream) = self.stream.take().upgrade() {
             stream.stop();
+        }
+        if let Some(seamless) = &self.seamless {
+            seamless.pause();
         }
     }
 
@@ -324,6 +368,7 @@ pub(super) struct Start {
     app_id: u64,
     size: wire::MatchWindowSize,
     prior: Vec<u64>,
+    seamless: bool,
 }
 
 pub(super) enum AppViewEffect {
@@ -331,6 +376,7 @@ pub(super) enum AppViewEffect {
     Released(Start, TakeoverAttempt, wire::VirtualDisplayStatus),
     Started(Outcome<OwnedAppView>, Option<TakeoverAttempt>),
     Resized(OwnedAppView, Outcome<()>),
+    Window(OwnedAppView, wire::AppViewWindowOperation, Outcome<()>),
     Ended(AppViewEnd, Vec<u64>, bool),
 }
 
@@ -393,6 +439,9 @@ impl HostSession {
     }
 
     pub(super) fn app_view_stream(&self, id: u64) -> kd_capture::Result<Rc<AppViewStream>> {
+        if self.displays.is_app_view_window(id) {
+            return self.window_stream(id);
+        }
         let published = self
             .published_app_view()
             .filter(|published| self.displays.id(&published.snapshot.id) == Some(id))
@@ -401,15 +450,17 @@ impl HostSession {
     }
 
     pub(super) fn app_view_paused(&self, id: u64) -> bool {
-        self.published_app_view().is_some_and(|published| {
-            published.paused.get() && self.displays.id(&published.snapshot.id) == Some(id)
-        })
+        self.published_app_view()
+            .is_some_and(|published| published.paused.get() && self.displays.is_app_view(id))
     }
 
     pub(super) fn app_view_pointer(
         &self,
         mouse: &wire::MouseMove,
     ) -> Option<(LogicalPoint, kd_capture::Point)> {
+        if self.displays.is_app_view_window(mouse.display_id) {
+            return self.app_window_point(mouse);
+        }
         let published = self.published_app_view()?;
         if published.paused.get()
             || self.displays.id(&published.snapshot.id) != Some(mouse.display_id)
@@ -453,6 +504,10 @@ impl HostSession {
             available.status
         } else if self.collaboration().peer().shared_action().is_err() {
             Status::ControlRequired
+        } else if action == Action::Window {
+            return self
+                .request_window_operation(id, request.window_operation)
+                .await;
         } else if action == Action::End {
             if self.begin_app_view_end(id, AppViewEnd::new(Reason::Requested), &mut video) {
                 return Ok(());
@@ -499,6 +554,18 @@ impl HostSession {
                         app_id: request.app_id,
                         size,
                         prior: video.selection(),
+                        seamless: request.seamless
+                            && self
+                                .session
+                                .ready()
+                                .expect("authenticated")
+                                .negotiated
+                                .app_view_windows
+                            && !self
+                                .session
+                                .ready()
+                                .expect("authenticated")
+                                .recording_required,
                     };
                     match self.begin_app_view_start(id, start, takeover) {
                         Ok(()) => return Ok(()),
@@ -560,7 +627,12 @@ impl HostSession {
         }
         self.run_app_view_job(id, async move {
             let lease = backend
-                .start(start.app_id, start.size, AppViewReservation(reservation))
+                .start(
+                    start.app_id,
+                    start.size,
+                    start.seamless,
+                    AppViewReservation(reservation),
+                )
                 .await;
             AppViewEffect::Started(
                 lease.map(|lease| OwnedAppView {
@@ -635,9 +707,24 @@ impl HostSession {
         let Some(mut active) = self.app_view.take() else {
             return false;
         };
+        if active.lease.restoring() {
+            self.clear_window_drag();
+        }
         let old = active.display.as_ref().map(|display| display.id);
         self.pause_app_view(old, video);
         let mut selected = video.selection();
+        let has_windows = selected
+            .iter()
+            .any(|&id| self.displays.is_app_view_window(id));
+        selected.retain(|&id| !self.displays.is_app_view_window(id));
+        video
+            .concurrent
+            .retain(|capture| !self.displays.is_app_view_window(capture.id));
+        video
+            .outputs
+            .retain(|&id, _| !self.displays.is_app_view_window(id));
+        self.display_codecs
+            .retain(|&id, _| !self.displays.is_app_view_window(id));
         let mut fallback = false;
         if let Some(old) = old {
             if video
@@ -655,7 +742,7 @@ impl HostSession {
                 .position(|&id| id == old)
                 .map(|index| selected.remove(index))
                 .is_some();
-            fallback = contained || end.status == Status::CaptureFailed;
+            fallback = contained || has_windows || end.status == Status::CaptureFailed;
             if fallback {
                 if let Some(displaced) = active.displaced.filter(|id| !selected.contains(id)) {
                     selected.push(displaced);
@@ -710,6 +797,7 @@ impl HostSession {
         grants: &[Permission],
         mut video: MatchWindowVideo<'_>,
     ) -> Result<()> {
+        self.send_window_drags().await?;
         let active = match effect {
             AppViewEffect::Listed(result) => {
                 let result = if grants.contains(&Permission::View) {
@@ -775,6 +863,22 @@ impl HostSession {
                     .await;
             }
             AppViewEffect::Resized(active, status) => (active, status, None),
+            AppViewEffect::Window(active, operation, status) => {
+                self.app_view = Some(active);
+                if let Some(end) = cancelled {
+                    self.begin_app_view_end(
+                        id,
+                        end.with_status(end.cancellation_status()),
+                        &mut video,
+                    );
+                    return Ok(());
+                }
+                self.refresh_app_windows(grants, &mut video).await?;
+                let window = self.app_window_metadata(operation.window_id);
+                return self
+                    .send_window_result(id, status.err().unwrap_or(Status::Success), window, false)
+                    .await;
+            }
             AppViewEffect::Ended(end, mut selection, fallback) => {
                 self.clear_app_view();
                 self.refresh_display_inventory()?;
@@ -849,6 +953,7 @@ impl HostSession {
                 grants,
             )
             .await?;
+            self.publish_app_windows(None).await?;
             if let Some(takeover) = takeover {
                 takeover.complete();
             }
@@ -865,6 +970,19 @@ impl HostSession {
             .app_view_display_info(target.display)?;
         snapshot.name.clone_from(&target.app_name);
         let old = state.display.as_ref().map(|display| display.id);
+        let previous = self.owned_window_app();
+        let seamless = state.lease.window_changes().map(|updates| {
+            let icon = if old.is_none() {
+                state.lease.icon_png()
+            } else {
+                Vec::new()
+            };
+            SeamlessHost::new(
+                updates,
+                icon,
+                previous.as_deref().and_then(|app| app.seamless.as_ref()),
+            )
+        });
         let started_by_request = state.started_by_request;
         let key_mapping_default = state.lease.key_mapping_default();
         let enabled = state.key_mapping_override.unwrap_or(key_mapping_default);
@@ -879,7 +997,11 @@ impl HostSession {
             snapshot,
             paused: Cell::new(false),
             stream: RefCell::default(),
+            seamless,
         });
+        if let Some(windows) = &published.seamless {
+            windows.refresh(&published.snapshot);
+        }
         slot.current.replace(Some(published.clone()));
         self.refresh_display_inventory()?;
         let id = self
@@ -893,6 +1015,7 @@ impl HostSession {
                 .ready()
                 .expect("authenticated")
                 .recording_required;
+        let window_streams = self.window_stream_ids();
         let state = self.app_view.as_mut().expect("active app view");
         if let Some(old) = old {
             video.concurrent.retain(|capture| capture.id != old);
@@ -903,6 +1026,8 @@ impl HostSession {
                 video.outputs.remove(&old);
                 self.display_codecs.remove(&old);
             }
+        } else if published.seamless.is_some() {
+            selection.extend(window_streams);
         } else if single {
             selection = vec![id];
         } else {
@@ -917,6 +1042,7 @@ impl HostSession {
             height: published.snapshot.height,
             hi_dpi: published.snapshot.scale_factor == 2.0,
             app_name: published.target.app_name.clone(),
+            seamless: published.seamless.is_some(),
         });
         self.app_view_ready(old, id, &published);
         self.select_app_view_video(&selection, video).await?;
@@ -977,7 +1103,9 @@ impl HostSession {
         if self.app_view_operation.is_some() {
             let (_, _, effect) = Self::next_app_view(&mut self.app_view_operation).await;
             match effect {
-                AppViewEffect::Started(Ok(active), _) | AppViewEffect::Resized(active, _) => {
+                AppViewEffect::Started(Ok(active), _)
+                | AppViewEffect::Resized(active, _)
+                | AppViewEffect::Window(active, _, _) => {
                     self.app_view = Some(active);
                 }
                 _ => {}

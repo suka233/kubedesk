@@ -51,6 +51,11 @@ pub fn desktop_windows() -> Result<Vec<DesktopWindow>> {
             }
             Some(DesktopWindow {
                 id,
+                // SAFETY: This is a static Quartz dictionary key.
+                title: window
+                    .get(unsafe { kCGWindowName })
+                    .and_then(|name| name.downcast::<CFString>().ok())
+                    .map_or_else(String::new, |name| name.to_string()),
                 owner: DesktopApplication {
                     pid,
                     name: owner.map_or_else(String::new, |name| name.to_string()),

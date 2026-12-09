@@ -126,7 +126,7 @@ impl Element {
         Some(Self(unsafe { CFType::wrap_under_create_rule(raw) }))
     }
 
-    fn pid_at_position(&self, x: f32, y: f32) -> Option<i32> {
+    fn at_position(&self, x: f32, y: f32) -> Option<Self> {
         let mut element = ptr::null();
         // SAFETY: self is live and the output is a writable AXUIElementRef.
         let status = unsafe { AXUIElementCopyElementAtPosition(self.raw(), x, y, &mut element) };
@@ -134,10 +134,13 @@ impl Element {
             return None;
         }
         // SAFETY: The successful copy returned an owned reference.
-        let element = Self(unsafe { CFType::wrap_under_create_rule(element) });
+        Some(Self(unsafe { CFType::wrap_under_create_rule(element) }))
+    }
+
+    fn pid(&self) -> Option<i32> {
         let mut pid = 0;
         // SAFETY: The returned AX element is live and the PID output is writable.
-        (unsafe { AXUIElementGetPid(element.raw(), &mut pid) } == 0 && pid > 0).then_some(pid)
+        (unsafe { AXUIElementGetPid(self.raw(), &mut pid) } == 0 && pid > 0).then_some(pid)
     }
 
     fn from_value(value: CFType) -> Option<Self> {

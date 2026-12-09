@@ -104,6 +104,10 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
     );
     if controller.app_view && device.app_view && negotiated.channels.contains(&ChannelKind::Video) {
         negotiated.features.push(Feature::AppView);
+        negotiated.app_view_windows = controller.app_view_windows
+            && device.app_view_windows
+            && negotiated.features.contains(&Feature::MultiDisplay)
+            && negotiated.channels.contains(&ChannelKind::Input);
     }
     Ok(negotiated)
 }

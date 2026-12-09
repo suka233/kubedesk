@@ -1091,6 +1091,55 @@ impl RemoteSession {
         Ok(self.viewer.start_app_view(app_id, size).await?)
     }
 
+    /// Starts an application in seamless mode, with a single-display fallback.
+    pub async fn start_app_view_windows(
+        &self,
+        app_id: u64,
+        size: crate::MatchWindowSize,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self.viewer.start_app_view_windows(app_id, size).await?)
+    }
+
+    /// Takes over the application slot and requests seamless mode.
+    pub async fn take_over_app_view_windows(
+        &self,
+        app_id: u64,
+        size: crate::MatchWindowSize,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self.viewer.take_over_app_view_windows(app_id, size).await?)
+    }
+
+    /// Watches the active application window inventory and its stream IDs.
+    pub fn app_view_windows_changes(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<crate::AppViewWindows>> {
+        self.viewer.app_view_windows_changes()
+    }
+
+    /// Operates on a window ID from the current inventory.
+    pub async fn operate_app_view_window(
+        &self,
+        operation: crate::AppViewWindowOperation,
+    ) -> Result<Option<crate::AppViewWindow>> {
+        Ok(self.viewer.operate_app_view_window(operation).await?)
+    }
+
+    /// Checks a press for native title-bar dragging without injecting it.
+    pub async fn probe_app_view_drag(&self, position: crate::MouseMove) -> Result<bool> {
+        Ok(self.viewer.probe_app_view_drag(position).await?)
+    }
+
+    /// Sends an atomic pointer event targeted at an application window stream.
+    pub async fn send_app_view_pointer(&self, pointer: crate::AppViewPointer) -> Result<()> {
+        if !cfg!(feature = "input") {
+            return Err(kd_session::Error::Unsupported("input").into());
+        }
+        if self.view_only() {
+            return Err(kd_session::Error::PermissionDenied.into());
+        }
+        Ok(self.viewer.send_app_view_pointer(pointer).await?)
+    }
+
     /// Changes the viewport for the active remote application.
     pub async fn resize_app_view(
         &self,

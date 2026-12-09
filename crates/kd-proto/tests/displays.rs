@@ -241,6 +241,112 @@ fn app_view_hello_field_is_compatible_with_legacy_peers() {
     let bytes = hello.encode_to_vec();
     assert_eq!(wire::Hello::decode(bytes.as_slice()).unwrap(), hello);
     assert_eq!(LegacyHello::decode(bytes.as_slice()).unwrap(), legacy);
+
+    #[derive(Clone, PartialEq, Message)]
+    struct SingleWindowHello {
+        #[prost(bool, tag = "861")]
+        app_view: bool,
+    }
+    let seamless = wire::Hello {
+        app_view_windows: true,
+        ..Default::default()
+    };
+    assert_eq!(seamless.encode_to_vec(), [0xc0, 0x36, 0x01]);
+    hello.app_view_windows = true;
+    assert!(
+        SingleWindowHello::decode(hello.encode_to_vec().as_slice())
+            .unwrap()
+            .app_view
+    );
+    let old = SingleWindowHello { app_view: true }.encode_to_vec();
+    assert!(
+        !wire::Hello::decode(old.as_slice())
+            .unwrap()
+            .app_view_windows
+    );
+}
+
+#[test]
+fn seamless_windows_wire_round_trips() {
+    let position = wire::MouseMove {
+        display_id: 5,
+        x: -12,
+        y: 78,
+    };
+    for (action, operation, pointer) in [
+        (wire::AppViewAction::Start, None, None),
+        (
+            wire::AppViewAction::Window,
+            Some(wire::AppViewWindowOperation {
+                window_id: 100,
+                action: wire::AppViewWindowAction::Resize as i32,
+                width_px: 590,
+                height_px: 400,
+            }),
+            None,
+        ),
+        (wire::AppViewAction::ProbeDrag, None, Some(position)),
+    ] {
+        app_view_round_trip(
+            861,
+            Payload::AppViewRequest(wire::AppViewRequest {
+                request_id: 1,
+                action: action as i32,
+                seamless: action == wire::AppViewAction::Start,
+                window_operation: operation,
+                pointer,
+                ..Default::default()
+            }),
+        );
+    }
+    app_view_round_trip(
+        863,
+        Payload::AppViewWindows(wire::AppViewWindows {
+            display_id: 4,
+            windows: vec![
+                wire::AppViewWindow {
+                    window_id: 100,
+                    kind: wire::AppViewWindowKind::Normal as i32,
+                    width_px: 600,
+                    width_points: 300.0,
+                    stream_id: Some(5),
+                    capture_x_px: -12,
+                    ..Default::default()
+                },
+                wire::AppViewWindow {
+                    window_id: 101,
+                    kind: wire::AppViewWindowKind::Sheet as i32,
+                    parent_window_id: Some(100),
+                    stream_id: Some(5),
+                    ..Default::default()
+                },
+            ],
+            icon_png: vec![137, 80, 78, 71],
+            subscription: Some(wire::SubscribeDisplays {
+                display_ids: vec![1, 5],
+            }),
+        }),
+    );
+    app_view_round_trip(
+        864,
+        Payload::AppViewDrag(wire::AppViewDrag {
+            window_id: 100,
+            stream_id: 5,
+            phase: wire::AppViewDragPhase::Move as i32,
+            dx_points: -7.5,
+            dy_points: 12.0,
+        }),
+    );
+    app_view_round_trip(
+        865,
+        Payload::AppViewPointer(wire::AppViewPointer {
+            position: Some(position),
+            action: Some(wire::app_view_pointer::Action::Button(wire::MouseButton {
+                button: wire::MouseButtonKind::Left as i32,
+                state: wire::KeyState::Down as i32,
+            })),
+        }),
+    );
 }
 
 #[test]
@@ -278,6 +384,7 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
             display_id: (action == Action::FocusDisplay).then_some(4),
             key_mapping_enabled: (action == Action::SetKeyMapping).then_some(false),
             input_controls: true,
+            ..Default::default()
         };
         app_view_round_trip(861, Payload::AppViewRequest(request));
     }
@@ -304,6 +411,7 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
                 height: 1080,
                 hi_dpi: true,
                 app_name: "Browser".into(),
+                seamless: false,
             }),
             subscription: Some(wire::SubscribeDisplays {
                 display_ids: vec![1, 4],

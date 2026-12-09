@@ -19,17 +19,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod app_windows;
+pub use app_windows::{AppWindow, AppWindowObserver, app_window_identity_supported, app_windows};
+
 const HIT_TEST_WAIT: Duration = Duration::from_millis(16);
 
 struct HitTest {
     x: f32,
     y: f32,
     deadline: Instant,
-    result: mpsc::Sender<Option<(u32, String)>>,
+    titlebar: Option<Window>,
+    result: mpsc::Sender<Option<Hit>>,
+}
+
+struct Hit {
+    pid: u32,
+    name: String,
+    titlebar: bool,
 }
 
 /// Looks up the AX hit owner in global desktop points, within a short input latency budget.
 pub fn application_at_position(x: f64, y: f64) -> Option<(u32, String)> {
+    hit_at_position(x, y, None).map(|hit| (hit.pid, hit.name))
+}
+
+/// Checks whether the hit belongs to the identified window's native title bar.
+pub fn native_titlebar(window: Window, x: f64, y: f64) -> bool {
+    hit_at_position(x, y, Some(window)).is_some_and(|hit| hit.titlebar)
+}
+
+fn hit_at_position(x: f64, y: f64, titlebar: Option<Window>) -> Option<Hit> {
     static WORKER: OnceLock<Option<mpsc::SyncSender<HitTest>>> = OnceLock::new();
     let deadline = Instant::now() + HIT_TEST_WAIT;
     let worker = WORKER.get_or_init(|| {
@@ -45,14 +64,23 @@ pub fn application_at_position(x: f64, y: f64) -> Option<(u32, String)> {
                         continue;
                     }
                     let owner = objc2::rc::autoreleasepool(|_| {
-                        let pid = system.as_ref()?.pid_at_position(request.x, request.y)?;
+                        let element = system.as_ref()?.at_position(request.x, request.y)?;
+                        let pid = element.pid()?;
                         let name =
                             NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
                                 .and_then(|app| {
                                     app.localizedName().or_else(|| app.bundleIdentifier())
                                 })
                                 .map_or_else(|| format!("PID {pid}"), |name| name.to_string());
-                        Some((pid as u32, name))
+                        let titlebar = request.titlebar.is_some_and(|window| {
+                            window.owner.pid == pid as u32
+                                && app_windows::is_titlebar(&element, window)
+                        });
+                        Some(Hit {
+                            pid: pid as u32,
+                            name,
+                            titlebar,
+                        })
                     });
                     let _ = request.result.send(owner);
                 }
@@ -67,6 +95,7 @@ pub fn application_at_position(x: f64, y: f64) -> Option<(u32, String)> {
             x: x as f32,
             y: y as f32,
             deadline,
+            titlebar,
             result,
         })
         .ok()?;
@@ -388,6 +417,16 @@ pub fn resize(window: Window, rect: LogicalRect) -> Result<LogicalRect> {
     change_bounds(&element(window)?, rect, true).map(|(actual, _)| actual)
 }
 
+/// Sets a window's position while preserving its size.
+pub fn move_window(window: Window, x: f64, y: f64) -> Result<()> {
+    element(window)?.set_position(CGPoint::new(x, y))
+}
+
+/// Requests a new size without moving the window.
+pub fn resize_window(window: Window, width: f64, height: f64) -> Result<()> {
+    element(window)?.set_size(CGSize::new(width, height))
+}
+
 /// Moves a window and resizes it when possible. Returns its actual frame and whether it is resizable.
 pub fn move_and_resize(window: Window, rect: LogicalRect) -> Result<(LogicalRect, bool)> {
     change_bounds(&element(window)?, rect, false)
@@ -450,11 +489,14 @@ pub fn restore(window: Window, saved: Placement) -> Result<()> {
 /// Requests a normal close through the application's window close button.
 pub fn close(window: Window) -> Result<()> {
     let element = element(window)?;
-    element
+    if let Some(button) = element
         .attribute("AXCloseButton")?
         .and_then(Element::from_value)
-        .ok_or(Error::Unsupported("window close button"))?
-        .perform("AXPress")
+    {
+        button.perform("AXPress")
+    } else {
+        element.perform("AXClose")
+    }
 }
 
 /// Requests that the app quit through AppKit, including its normal save handling.

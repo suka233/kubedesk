@@ -96,8 +96,12 @@ impl HostSession {
         list.app_view_status = app_view.status as i32;
         list.app_view_occupant_participant_id = app_view.occupant;
         if !grants.contains(&Permission::View) {
-            list.displays
-                .retain(|display| display.kind() != wire::DisplayKind::AppView);
+            list.displays.retain(|display| {
+                !matches!(
+                    display.kind(),
+                    wire::DisplayKind::AppView | wire::DisplayKind::AppViewWindow
+                )
+            });
         }
         list
     }
@@ -145,10 +149,15 @@ impl HostSession {
                 .as_ref()
                 .map(|display| display.lease.native_id())
         });
+        let windows = self.app_window_displays();
+        let window_ids: Vec<_> = windows.iter().map(|window| window.id.clone()).collect();
+        displays.extend(windows);
         let changed = next.update(displays)?;
         let kinds_changed = next.classify_virtual_displays(|id| {
             if app_view_id.as_deref() == Some(id) {
                 Some(VirtualDisplayKind::AppView)
+            } else if window_ids.iter().any(|window| window == id) {
+                Some(VirtualDisplayKind::AppViewWindow)
             } else if matched_id.as_deref() == Some(id) {
                 Some(VirtualDisplayKind::WindowMatch)
             } else if remote_id == Some(id) {
@@ -160,7 +169,16 @@ impl HostSession {
         if !changed && !kinds_changed {
             return Ok(false);
         }
-        if changed {
+        let desktop_changed = !next
+            .entries()
+            .iter()
+            .filter(|(id, _)| !next.is_app_view_window(*id))
+            .eq(self
+                .displays
+                .entries()
+                .iter()
+                .filter(|(id, _)| !self.displays.is_app_view_window(*id)));
+        if desktop_changed {
             self.release_input()?;
             *self.resources.input.borrow_mut() =
                 (self.resources.rebuild_input)(next.input_geometries())?;

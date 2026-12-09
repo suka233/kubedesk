@@ -215,6 +215,8 @@ pub enum SessionEvent {
     },
     /// A remote application input or system-window notification from the host.
     AppViewNotice(super::AppViewNotice),
+    /// Cumulative position of a window being dragged through remote input.
+    AppViewDrag(kd_proto::v1::AppViewDrag),
     InputRejected,
     HostInputStatus(kd_proto::v1::HostInputIssue),
     LinkStatus(super::LinkStatus),

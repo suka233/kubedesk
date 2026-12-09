@@ -59,10 +59,12 @@ pub use kd_core::{
     build_config,
 };
 pub use kd_core::{
-    AppViewDisplay, AppViewEndReason, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind,
-    AppViewState, AppViewStatus, DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize,
-    MatchWindowState, MatchedDisplay, RemoteVirtualDisplay, VideoCodec, VideoCodecSwitchResult,
-    VirtualDisplayStatus, WorkspaceApp,
+    AppViewDisplay, AppViewDrag, AppViewDragPhase, AppViewEndReason, AppViewKeyMapping,
+    AppViewNotice, AppViewNoticeKind, AppViewPointer, AppViewPointerAction, AppViewState,
+    AppViewStatus, AppViewWindow, AppViewWindowAction, AppViewWindowKind, AppViewWindowOperation,
+    AppViewWindows, DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize, MatchWindowState,
+    MatchedDisplay, MouseButton, MouseMove, MouseWheel, RemoteVirtualDisplay, VideoCodec,
+    VideoCodecSwitchResult, VirtualDisplayStatus, WorkspaceApp,
 };
 pub use kd_core::{
     WindowsSessionCandidate, WindowsSessionConnection, WindowsSessionKind, WindowsSessionPhase,

@@ -3988,12 +3988,22 @@ async fn session_loop(
     let mut matched_display = match_window.borrow().display;
     display_controls::emit_match_window(&id, *match_window.borrow_and_update());
     let mut app_view = session.app_view_changes();
+    let mut app_windows = session.app_view_windows_changes();
+    let mut app_icon_sent = false;
     let mut app_view_display = app_view.borrow().display.clone();
     display_controls::emit_app_view(
         &id,
         &app_view.borrow_and_update(),
         session.subscribed_displays(),
     );
+    if let Some(snapshot) = app_windows.borrow_and_update().as_ref() {
+        display_controls::emit_app_view_windows(
+            &id,
+            Some(snapshot),
+            &mut app_icon_sent,
+            session.subscribed_displays(),
+        );
+    }
     emit_cursor_snapshot(&session, &id);
     emit_input_source(&id, input_source.borrow_and_update().as_ref());
     let mut feature_events = session.features().subscribe();
@@ -4135,6 +4145,7 @@ async fn session_loop(
                                 match_window = session.match_window_changes();
                                 matched_display = match_window.borrow().display;
                                 app_view = session.app_view_changes();
+                                app_windows = session.app_view_windows_changes();
                                 app_view_display = app_view.borrow().display.clone();
                                 feature_events = session.features().subscribe();
                                 clipboard_state = session.features().clipboard_state();
@@ -4149,6 +4160,8 @@ async fn session_loop(
                                 emit(NativeEvent { kind: "reconnected".into(), session_id: id.clone(), session: Some(session_info(&session, &id, texture_id, inventory)), ..Default::default() });
                                 display_controls::emit_match_window(&id, *match_window.borrow_and_update());
                                 display_controls::emit_app_view(&id, &app_view.borrow_and_update(), session.subscribed_displays());
+                                app_icon_sent = false;
+                                display_controls::emit_app_view_windows(&id, app_windows.borrow_and_update().as_ref(), &mut app_icon_sent, session.subscribed_displays());
                                 emit_cursor_snapshot(&session, &id);
                                 emit_input_source(&id, input_source.borrow_and_update().as_ref());
                                 let _ = reply.send(Ok(()));
@@ -4213,9 +4226,14 @@ async fn session_loop(
                             let apps: Vec<_> = session.list_app_view_apps().await?.into_iter().map(crate::workspace::application).collect();
                             Ok(serde_json::json!({"apps": apps}).to_string())
                         }
-                        Request::StartAppView { app_id, size } => {
+                        Request::StartAppView { app_id, size, seamless } => {
                             release(&session, &mut keys, &mut buttons).await?;
-                            Ok(serde_json::json!(session.start_app_view(app_id, size.into()).await?).to_string())
+                            let display = if seamless {
+                                session.start_app_view_windows(app_id, size.into()).await?
+                            } else {
+                                session.start_app_view(app_id, size.into()).await?
+                            };
+                            Ok(serde_json::json!(display).to_string())
                         }
                         Request::ResizeAppView { size } => {
                             release(&session, &mut keys, &mut buttons).await?;
@@ -4233,6 +4251,33 @@ async fn session_loop(
                         Request::SetAppViewKeyMapping { enabled } => {
                             let mapping = session.set_app_view_key_mapping(enabled).await?;
                             Ok(display_controls::app_view_key_mapping_result(mapping))
+                        }
+                        Request::AppViewWindowOperation { window_id, action, width_px, height_px } => {
+                            let window = session.operate_app_view_window(kd_sdk::AppViewWindowOperation {
+                                window_id, action: kd_sdk::AppViewWindowAction::from(action) as i32,
+                                width_px, height_px,
+                            }).await?;
+                            Ok(serde_json::json!(window.as_ref().map(display_controls::app_view_window)).to_string())
+                        }
+                        Request::ProbeAppViewDrag { stream_id, x, y } => {
+                            let native_drag = !view_only && session.probe_app_view_drag(kd_sdk::MouseMove { display_id: stream_id, x, y }).await?;
+                            Ok(serde_json::json!({"native_drag": native_drag}).to_string())
+                        }
+                        Request::SendAppViewPointer { stream_id, x, y, event } => {
+                            let edge = match &event {
+                                display_controls::WindowPointer::Button { button, down } => Some((*button, *down)),
+                                _ => None,
+                            };
+                            let pointer = app_view_pointer(stream_id, x, y, event)?;
+                            session.send_app_view_pointer(pointer).await?;
+                            if let Some((button, down)) = edge {
+                                if down {
+                                    buttons.insert(button);
+                                } else {
+                                    buttons.remove(&button);
+                                }
+                            }
+                            Ok("null".into())
                         }
                         Request::SetPreferredVideoCodec { codec } => {
                             let codec = display_controls::parse_video_codec(&codec)?;
@@ -4253,6 +4298,7 @@ async fn session_loop(
                     Ok(SessionEvent::AppViewNotice(notice)) => {
                         display_controls::emit_app_view_notice(&id, &app_view.borrow(), session.subscribed_displays(), Some(notice));
                     }
+                    Ok(SessionEvent::AppViewDrag(drag)) => display_controls::emit_app_view_drag(&id, drag),
                     Ok(cursor @ (SessionEvent::CursorShape(_) | SessionEvent::CursorPosition(_) | SessionEvent::CursorHidden)) => {
                         emit_cursor(&id, cursor, session.cursor_follow());
                     }
@@ -4332,6 +4378,15 @@ async fn session_loop(
                     textures.reconcile(&session, &id).await;
                 }
                 display_controls::emit_app_view(&id, &state, subscribed);
+            },
+            snapshot = async {
+                if app_windows.changed().await.is_ok() {
+                    return app_windows.borrow_and_update().clone();
+                }
+                std::future::pending().await
+            } => {
+                textures.reconcile(&session, &id).await;
+                display_controls::emit_app_view_windows(&id, snapshot.as_ref(), &mut app_icon_sent, session.subscribed_displays());
             },
             windows = crate::windows_sessions::next(&mut windows_sessions) => {
                 let epoch = crate::windows_sessions::active_epoch(&windows);
@@ -4437,6 +4492,9 @@ async fn session_loop(
         }
         display_controls::emit_app_view(&id, &state, Vec::new());
     }
+    if app_icon_sent {
+        display_controls::emit_app_view_windows(&id, None, &mut app_icon_sent, Vec::new());
+    }
     if reason != "local"
         && let Err(error) = &result
         && error.code == "video_decode"
@@ -4495,6 +4553,63 @@ fn button(code: u32) -> Result<kd_sdk::MouseButtonKind, BridgeError> {
         4 => Ok(kd_sdk::MouseButtonKind::Forward),
         _ => Err(BridgeError::new("invalid_argument", "Invalid mouse button")),
     }
+}
+
+fn app_view_pointer(
+    stream_id: u64,
+    x: i32,
+    y: i32,
+    event: display_controls::WindowPointer,
+) -> Result<kd_sdk::AppViewPointer, BridgeError> {
+    use display_controls::WindowPointer;
+    use kd_sdk::AppViewPointerAction as Action;
+    let invalid_scroll = || BridgeError::new("invalid_argument", "Invalid window scroll event");
+    let action = match event {
+        WindowPointer::Move => None,
+        WindowPointer::Button { button: code, down } => Some(Action::Button(kd_sdk::MouseButton {
+            button: button(code)? as i32,
+            state: if down {
+                kd_sdk::KeyState::Down
+            } else {
+                kd_sdk::KeyState::Up
+            } as i32,
+        })),
+        WindowPointer::Wheel {
+            dx,
+            dy,
+            pixels,
+            phase,
+            momentum,
+        } => {
+            let phase = phase
+                .map(kd_sdk::ScrollPhase::try_from)
+                .transpose()
+                .map_err(|_| invalid_scroll())?;
+            let momentum = momentum
+                .map(kd_sdk::MomentumPhase::try_from)
+                .transpose()
+                .map_err(|_| invalid_scroll())?;
+            Some(Action::Wheel(kd_sdk::MouseWheel {
+                delta_x: dx,
+                delta_y: dy,
+                unit: if pixels {
+                    kd_sdk::WheelUnit::Pixel
+                } else {
+                    kd_sdk::WheelUnit::Line
+                } as i32,
+                phase: phase.map(|value| value as i32),
+                momentum: momentum.map(|value| value as i32),
+            }))
+        }
+    };
+    Ok(kd_sdk::AppViewPointer {
+        position: Some(kd_sdk::MouseMove {
+            display_id: stream_id,
+            x,
+            y,
+        }),
+        action,
+    })
 }
 async fn execute(
     session: &kd_sdk::RemoteSession,
@@ -4749,6 +4864,7 @@ mod tests {
             height: 1080,
             hi_dpi: false,
             app_name: "Browser".into(),
+            seamless: false,
         };
         display_controls::emit_host_app_view("session-one".into(), Some(display));
         let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
@@ -4785,6 +4901,84 @@ mod tests {
             .code,
             "app_view_screen_recording_denied"
         );
+    }
+
+    #[test]
+    fn seamless_window_json_reports_atomic_input_crop_and_icon_once() {
+        use display_controls::Request;
+        let start = r#"{"kind":"start_app_view","app_id":7,"seamless":true,"size":{"width":1920,"height":1080,"hi_dpi":false,"max_width":2560,"max_height":1440}}"#;
+        assert!(matches!(
+            display_controls::request(start),
+            Some(Ok(Request::StartAppView { seamless: true, .. }))
+        ));
+        let pointer = r#"{"kind":"send_app_view_pointer","stream_id":6,"x":-14,"y":21,"event":{"kind":"button","button":0,"down":true}}"#;
+        let Some(Ok(Request::SendAppViewPointer {
+            stream_id,
+            x,
+            y,
+            event,
+        })) = display_controls::request(pointer)
+        else {
+            panic!("expected a window pointer");
+        };
+        let pointer = app_view_pointer(stream_id, x, y, event).unwrap();
+        assert_eq!(
+            pointer.position.unwrap(),
+            kd_sdk::MouseMove {
+                display_id: 6,
+                x: -14,
+                y: 21
+            }
+        );
+        assert!(
+            matches!(pointer.action, Some(kd_sdk::AppViewPointerAction::Button(button))
+            if button.button() == kd_sdk::MouseButtonKind::Left && button.state() == kd_sdk::KeyState::Down)
+        );
+
+        let snapshot = kd_sdk::AppViewWindows {
+            display_id: 3,
+            windows: vec![kd_sdk::AppViewWindow {
+                window_id: 12,
+                kind: kd_sdk::AppViewWindowKind::Normal as i32,
+                stream_id: Some(6),
+                capture_x_px: -14,
+                capture_width_px: 820,
+                ..Default::default()
+            }],
+            icon_png: vec![137, 80, 78, 71],
+            ..Default::default()
+        };
+        let mut sent = false;
+        for first in [true, false] {
+            display_controls::emit_app_view_windows(
+                "session-one",
+                Some(&snapshot),
+                &mut sent,
+                vec![1, 6],
+            );
+            let native = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
+            assert_eq!(native.kind, "app_view_windows");
+            let json: serde_json::Value = serde_json::from_str(&native.text).unwrap();
+            assert_eq!(json["windows"][0]["kind"], "normal");
+            assert_eq!(json["windows"][0]["capture_x_px"], -14);
+            assert_eq!(json["windows"][0]["stream_id"], 6);
+            assert_eq!(json.get("icon_png").is_some(), first);
+        }
+        display_controls::emit_app_view_drag(
+            "session-one",
+            kd_sdk::AppViewDrag {
+                window_id: 12,
+                stream_id: 6,
+                phase: kd_sdk::AppViewDragPhase::End as i32,
+                dx_points: 24.0,
+                dy_points: 1.5,
+            },
+        );
+        let native = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
+        assert_eq!(native.kind, "app_view_drag");
+        let json: serde_json::Value = serde_json::from_str(&native.text).unwrap();
+        assert_eq!(json["phase"], "end");
+        assert_eq!(json["dy_points"], 1.5);
     }
 
     #[test]

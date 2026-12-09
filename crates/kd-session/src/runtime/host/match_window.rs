@@ -692,8 +692,14 @@ impl HostSession {
             } else if old_id == 0 {
                 // A takeover may start from another session's matched display.
                 selected.retain(|&id| self.displays.get(id).is_some());
-                if selected.len() == super::super::media::MAX_SUBSCRIBED_DISPLAYS {
-                    selected.remove(0);
+                let regular: Vec<_> = selected
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, id)| !self.displays.is_app_view_window(**id))
+                    .map(|(index, _)| index)
+                    .collect();
+                if regular.len() == super::super::media::MAX_SUBSCRIBED_DISPLAYS {
+                    selected.remove(regular[0]);
                 }
                 selected.insert(0, id);
             }

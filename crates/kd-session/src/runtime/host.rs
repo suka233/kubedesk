@@ -760,9 +760,12 @@ impl HostSession {
     }
 
     fn release_input(&self) -> kd_input::Result<()> {
-        self.app_view_input
+        let released = self
+            .app_view_input
             .borrow_mut()
-            .release(&mut **self.resources.input.borrow_mut())
+            .release(&mut **self.resources.input.borrow_mut());
+        self.observe_window_drag(true);
+        released
     }
 
     fn refresh_collaboration_displays(&self) {
@@ -1491,6 +1494,10 @@ impl HostSession {
                 desktop_paused = preparing;
             }
             let desktop_ready = self.windows_ready();
+            let window_updates = (!display_operating)
+                .then(|| self.app_window_updates())
+                .flatten();
+            let window_drag_deadline = self.window_drag_deadline();
             if !desktop_ready {
                 concurrent.clear();
             }
@@ -1569,6 +1576,23 @@ impl HostSession {
                 }
                 (request_id, cancelled, effect) = Self::next_app_view(&mut self.app_view_operation), if app_view_pending => {
                     self.finish_app_view(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
+                }
+                _ = async move {
+                    if let Some(mut windows) = window_updates && windows.changed().await.is_ok() {
+                        return;
+                    }
+                    std::future::pending().await
+                } => {
+                    self.refresh_app_windows(&grants, &mut match_video!()).await?;
+                }
+                _ = async move {
+                    match window_drag_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.observe_window_drag(true);
+                    self.send_window_drags().await?;
                 }
                 _ = async move {
                     if let Some(mut exited) = app_exited && exited.wait_for(|&done| done).await.is_ok() {
@@ -1673,7 +1697,7 @@ impl HostSession {
                         Some(Payload::SubscribeDisplays(request)) if multi_display => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
                             if !multi_match && (matching || self.matched_display.is_some()) { continue; }
-                            if !super::media::valid_display_subscription(&request.display_ids)
+                            if !super::media::valid_display_subscription(&request.display_ids, |id| self.displays.is_app_view_window(id))
                                 || self.session.ready().expect("authenticated").recording_required && request.display_ids.len() > 1 {
                                 return Err(Error::Protocol("invalid display subscription"));
                             }
@@ -1857,6 +1881,7 @@ impl HostSession {
                             }
                             let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut(), grants.contains(&Permission::View)) else { continue; };
                             self.send_app_view_notices().await?;
+                            self.send_window_drags().await?;
                             input_monitor.injected(result.is_ok());
                             match result {
                                 Err(error @ Error::Protocol(_)) => return Err(error),
@@ -1990,6 +2015,15 @@ impl HostSession {
                             continue;
                         }
                         let is_virtual = self.displays.get(display_id).is_some_and(|display| display.is_virtual);
+                        if self.displays.is_app_view_window(display_id) {
+                            if let Some(index) = index {
+                                concurrent[index].ended = true;
+                            } else {
+                                capture = None;
+                                retry_display = Some(display_id);
+                            }
+                            continue;
+                        }
                         if let Some(index) = index {
                             if is_virtual || concurrent[index].shared.as_ref().is_some_and(|stream| stream.retired()) {
                                 // A resize or removal can end capture before the layout is refreshed.
@@ -2454,6 +2488,23 @@ impl HostSession {
             }
         };
         let action = match &input.payload {
+            Some(Payload::AppViewPointer(pointer)) => {
+                if !self
+                    .session
+                    .ready()
+                    .expect("authenticated")
+                    .negotiated
+                    .app_view_windows
+                {
+                    return None;
+                }
+                if matches!(&pointer.action, Some(wire::app_view_pointer::Action::Button(event)) if event.state() == KeyState::Down)
+                {
+                    CollaborationInput::Press { click: false }
+                } else {
+                    CollaborationInput::Other
+                }
+            }
             Some(Payload::MouseMove(mouse)) => {
                 CollaborationInput::Move(Location::from_mouse(&self.displays, mouse))
             }
@@ -2489,6 +2540,9 @@ impl HostSession {
         mut cursor: Option<&mut CursorFeedback>,
         can_view: bool,
     ) -> Result<()> {
+        if let Some(Payload::AppViewPointer(pointer)) = input.payload {
+            return self.inject_window_pointer(pointer, injector, cursor, can_view);
+        }
         if let Some(Payload::MouseMove(mouse)) = &input.payload
             && self.app_view_motion(mouse, injector, cursor.as_deref_mut(), can_view)?
         {
@@ -2496,6 +2550,7 @@ impl HostSession {
         }
         if let Some(Payload::InputRelease(release)) = &input.payload {
             self.app_view_input.borrow_mut().release(injector)?;
+            self.observe_window_drag(true);
             if release.refresh_cursor
                 && let Some(cursor) = cursor
             {

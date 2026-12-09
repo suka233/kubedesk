@@ -9,6 +9,8 @@ use kd_sdk::{
     WorkspaceApp,
 };
 
+mod windows;
+
 #[derive(clap::Args, Default)]
 pub(crate) struct DisplayOptions {
     /// Display IDs separated by commas, or 'all' for the current inventory.
@@ -41,7 +43,7 @@ pub(crate) struct DisplayOptions {
     #[arg(long, requires = "match_window")]
     match_window_hold: Option<u64>,
     /// Open a remote application by its catalog name or numeric ID.
-    #[arg(long, value_name = "NAME_OR_ID", requires_all = ["app_view_size", "app_view_snapshot"], conflicts_with_all = ["view", "add_virtual_display", "display_snapshots", "match_window"])]
+    #[arg(long, value_name = "NAME_OR_ID", requires = "app_view_size", conflicts_with_all = ["view", "add_virtual_display", "display_snapshots", "match_window"])]
     app_view: Option<String>,
     /// Initial app display mode, SIZE/LIMIT[+hidpi].
     #[arg(long, value_parser = match_size, requires = "app_view")]
@@ -52,6 +54,15 @@ pub(crate) struct DisplayOptions {
     /// Write a PNG of the final app display mode.
     #[arg(long, value_name = "PNG", requires = "app_view")]
     app_view_snapshot: Option<PathBuf>,
+    /// Request one stream per top-level application window.
+    #[arg(long, requires = "app_view", conflicts_with = "app_view_resize")]
+    app_view_seamless: bool,
+    /// Save a PNG for every streamed window into this directory.
+    #[arg(long, value_name = "DIR", requires = "app_view_seamless")]
+    app_view_window_snapshots: Option<PathBuf>,
+    /// Run an ordered window action specified as JSON. Repeat for multiple actions.
+    #[arg(long, value_name = "JSON", requires = "app_view_seamless", value_parser = windows::parse)]
+    app_view_window_step: Vec<windows::Step>,
     /// Keep the app display active this many seconds after the screenshot.
     #[arg(long, requires = "app_view")]
     app_view_hold: Option<u64>,
@@ -165,27 +176,48 @@ pub(crate) async fn run(
         result?;
         ended?;
     }
-    if let (Some(selector), Some(size), Some(path)) = (
-        options.app_view,
-        options.app_view_size,
-        options.app_view_snapshot,
-    ) {
+    if let (Some(selector), Some(size)) = (options.app_view, options.app_view_size) {
         let apps = tokio::time::timeout(timeout, session.list_app_view_apps()).await??;
         let app = find_app(&apps, &selector)?;
         let mut state = session.app_view_changes();
         let mut events = session.events();
         let mut display = if options.app_view_take_over {
-            take_over_app(session, app.id, size, timeout).await?
+            take_over_app(session, app.id, size, timeout, options.app_view_seamless).await?
+        } else if options.app_view_seamless {
+            session.start_app_view_windows(app.id, size).await?
         } else {
             session.start_app_view(app.id, size).await?
         };
         let result = async {
+            if display.seamless {
+                windows::run(
+                    session,
+                    options.app_view_window_snapshots.as_deref(),
+                    options.app_view_window_step,
+                    options.app_view_hold,
+                    timeout,
+                )
+                .await?;
+                return Ok(());
+            }
+            if options.app_view_seamless {
+                println!("App view fell back to a single display");
+                ensure!(
+                    options.app_view_window_step.is_empty(),
+                    "window actions require seamless mode"
+                );
+            }
             let mut frame = app_frame(session, &mut events, &display, timeout).await?;
             for size in options.app_view_resize {
                 display = session.resize_app_view(size).await?;
                 frame = app_frame(session, &mut events, &display, timeout).await?;
             }
-            save_frame(&path, &frame)?;
+            if let Some(path) = options.app_view_snapshot {
+                save_frame(&path, &frame)?;
+            } else if let Some(directory) = options.app_view_window_snapshots {
+                std::fs::create_dir_all(&directory)?;
+                save_frame(&directory.join("app-view.png"), &frame)?;
+            }
             if let Some(seconds) = options.app_view_hold {
                 let _ = tokio::time::timeout(
                     Duration::from_secs(seconds),
@@ -215,8 +247,16 @@ async fn take_over_app(
     app_id: u64,
     size: MatchWindowSize,
     timeout: Duration,
+    seamless: bool,
 ) -> Result<AppViewDisplay> {
-    match session.take_over_app_view(app_id, size).await {
+    let open = || async {
+        if seamless {
+            session.take_over_app_view_windows(app_id, size).await
+        } else {
+            session.take_over_app_view(app_id, size).await
+        }
+    };
+    match open().await {
         Err(kd_sdk::Error::AppView(kd_sdk::AppViewStatus::ControlRequired)) => {
             let collaboration = session
                 .collaboration()
@@ -235,7 +275,7 @@ async fn take_over_app(
             })
             .await
             .context("timed out waiting for shared control")??;
-            Ok(session.take_over_app_view(app_id, size).await?)
+            Ok(open().await?)
         }
         result => Ok(result?),
     }
@@ -397,6 +437,41 @@ mod tests {
         }];
         assert_eq!(super::find_app(&apps, "7").unwrap(), &apps[0]);
         assert_eq!(super::find_app(&apps, "browser").unwrap(), &apps[0]);
+    }
+
+    #[test]
+    fn seamless_app_view_cli_accepts_ordered_window_checks() {
+        use super::{DisplayOptions, windows};
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Args {
+            #[command(flatten)]
+            display: DisplayOptions,
+            #[arg(long)]
+            view: bool,
+        }
+        let args = Args::try_parse_from([
+            "connect",
+            "--app-view",
+            "Browser",
+            "--app-view-size",
+            "1280x800/1920x1080",
+            "--app-view-seamless",
+            "--app-view-window-snapshots",
+            "frames",
+            "--app-view-window-step",
+            r#"{"action":"resize","window":42,"width_px":820,"height_px":640}"#,
+            "--app-view-window-step",
+            r#"{"action":"drag","window":"Page title","x":30,"y":10,"to_x":80,"to_y":40}"#,
+        ])
+        .unwrap()
+        .display;
+        assert!(args.app_view_seamless);
+        assert!(matches!(args.app_view_window_step.as_slice(), [
+            windows::Step::Resize {window: windows::Target::Id(42), width_px: 820, height_px: 640 },
+            windows::Step::Drag { window: windows::Target::Title(title), .. }
+        ] if title == "Page title"));
     }
 
     #[test]

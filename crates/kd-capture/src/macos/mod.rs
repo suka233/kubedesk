@@ -29,6 +29,7 @@ use std::{
 };
 
 pub(super) mod annotation_filter;
+mod app_window;
 pub(super) mod desktop;
 mod match_capture;
 pub(super) mod match_recovery;
@@ -473,6 +474,10 @@ fn rgba_image(image: &CGImage, width: usize, height: usize) -> Result<Vec<u8>> {
 }
 
 fn shareable_content() -> Result<Retained<SCShareableContent>> {
+    capture_content(false, CALLBACK_TIMEOUT)
+}
+
+fn capture_content(on_screen: bool, timeout: Duration) -> Result<Retained<SCShareableContent>> {
     let (sender, receiver) = mpsc::sync_channel(1);
     let callback = RcBlock::new(
         move |content: *mut SCShareableContent, error: *mut NSError| {
@@ -491,10 +496,14 @@ fn shareable_content() -> Result<Retained<SCShareableContent>> {
     );
     // SAFETY: The framework copies the block; captures remain alive through completion.
     unsafe {
-        SCShareableContent::getShareableContentWithCompletionHandler(&callback);
+        if on_screen {
+            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true, true, &callback);
+        } else {
+            SCShareableContent::getShareableContentWithCompletionHandler(&callback);
+        }
     }
     receiver
-        .recv_timeout(CALLBACK_TIMEOUT)
+        .recv_timeout(timeout)
         .map_err(|_| CaptureError::Timeout("enumerating capture content"))?
 }
 
@@ -523,6 +532,7 @@ struct OutputState {
     sender: Mutex<Option<FrameSender>>,
     format: PixelFormat,
     match_diagnostics: Option<match_capture::Diagnostics>,
+    popup_measurement: Mutex<Option<app_window::PopupMeasurement>>,
 }
 
 define_class!(
@@ -553,6 +563,7 @@ define_class!(
             }
             match frame {
                 Ok(Some(frame)) => {
+                    app_window::record_popup_frame(&self.ivars().popup_measurement, &frame);
                     if let Ok(sender) = self.ivars().sender.lock()
                         && let Some(sender) = sender.as_ref()
                     {
@@ -588,6 +599,7 @@ impl Output {
             sender: Mutex::new(Some(sender)),
             format,
             match_diagnostics,
+            popup_measurement: Mutex::new(None),
         });
         // SAFETY: NSObject init is called once after initializing Rust ivars.
         unsafe { msg_send![super(this), init] }
@@ -608,6 +620,7 @@ struct Session {
     display_stream: Option<annotation_filter::DisplayStream>,
     stream: Retained<SCStream>,
     output: Retained<Output>,
+    app_window: Option<app_window::Capture>,
     _queue: DispatchRetained<DispatchQueue>,
 }
 
@@ -625,6 +638,7 @@ impl Drop for Session {
 #[derive(Default)]
 pub(super) struct MacCapturer {
     session: Option<Session>,
+    window_worker: Option<app_window::Worker>,
 }
 
 fn matches_window(item: &SCWindow, target: WindowTarget) -> bool {
@@ -826,6 +840,24 @@ impl Capturer for MacCapturer {
         )
     }
 
+    fn start_app_window(
+        &mut self,
+        region: &AppWindowCapture,
+        options: CaptureOptions,
+    ) -> Result<FrameReceiver> {
+        self.stop()?;
+        let (worker, frames) = app_window::Worker::start(region.clone(), options)?;
+        self.window_worker = Some(worker);
+        Ok(frames)
+    }
+
+    fn update_app_window(&mut self, region: &AppWindowCapture) -> Result<()> {
+        self.window_worker
+            .as_ref()
+            .ok_or(CaptureError::WindowNotFound)?
+            .update(region.clone())
+    }
+
     fn start_window(
         &mut self,
         target: WindowTarget,
@@ -897,6 +929,9 @@ impl Capturer for MacCapturer {
     }
 
     fn stop(&mut self) -> Result<()> {
+        if let Some(worker) = self.window_worker.take() {
+            worker.stop()?;
+        }
         if let Some(mut session) = self.session.take() {
             session.display_stream.take();
             if session.output.close() {
@@ -917,34 +952,35 @@ impl MacCapturer {
         window: bool,
         match_diagnostics: Option<match_capture::Diagnostics>,
     ) -> Result<FrameReceiver> {
-        self.stop()?;
-        let (sender, receiver) = frame_channel();
-        let output = Output::new(sender, options.preferred_format, match_diagnostics);
-        let queue = DispatchQueue::new("capture.frames", None);
-        // SAFETY: All Objective-C arguments have the documented types and outlive setup.
-        let stream = unsafe {
-            let config = SCStreamConfiguration::new();
-            config.setWidth(width);
-            config.setHeight(height);
-            if window && objc2::available!(macos = 14.0) {
+        let config = stream_configuration(width, height, options);
+        if window && objc2::available!(macos = 14.0) {
+            // SAFETY: These configuration options are available from macOS 14.
+            unsafe {
                 config.setIgnoreShadowsSingleWindow(true);
                 config.setIgnoreGlobalClipSingleWindow(true);
                 config.setCaptureResolution(SCCaptureResolutionType::Best);
             }
-            config.setMinimumFrameInterval(CMTime::new(1, options.target_fps as i32));
-            config.setQueueDepth(3);
-            config.setShowsCursor(options.show_cursor);
-            config.setPixelFormat(match options.preferred_format {
-                PixelFormat::Bgra => kCVPixelFormatType_32BGRA,
-                PixelFormat::Nv12 | PixelFormat::I420 => {
-                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                }
-            });
-            config.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
+        }
+        self.start_configured_filter(filter, &config, options.preferred_format, match_diagnostics)
+    }
+
+    fn start_configured_filter(
+        &mut self,
+        filter: &SCContentFilter,
+        config: &SCStreamConfiguration,
+        format: PixelFormat,
+        match_diagnostics: Option<match_capture::Diagnostics>,
+    ) -> Result<FrameReceiver> {
+        self.stop()?;
+        let (sender, receiver) = frame_channel();
+        let output = Output::new(sender, format, match_diagnostics);
+        let queue = DispatchQueue::new("capture.frames", None);
+        // SAFETY: All Objective-C arguments have the documented types and outlive setup.
+        let stream = unsafe {
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 filter,
-                &config,
+                config,
                 Some(ProtocolObject::from_ref(&*output)),
             );
             stream
@@ -960,11 +996,36 @@ impl MacCapturer {
             display_stream: None,
             stream,
             output,
+            app_window: None,
             _queue: queue,
         };
         complete(&session.stream, true)?;
         self.session = Some(session);
         Ok(receiver)
+    }
+}
+
+fn stream_configuration(
+    width: usize,
+    height: usize,
+    options: CaptureOptions,
+) -> Retained<SCStreamConfiguration> {
+    // SAFETY: The caller supplies validated dimensions and frame rate.
+    unsafe {
+        let config = SCStreamConfiguration::new();
+        config.setWidth(width);
+        config.setHeight(height);
+        config.setMinimumFrameInterval(CMTime::new(1, options.target_fps as i32));
+        config.setQueueDepth(3);
+        config.setShowsCursor(options.show_cursor);
+        config.setPixelFormat(match options.preferred_format {
+            PixelFormat::Bgra => kCVPixelFormatType_32BGRA,
+            PixelFormat::Nv12 | PixelFormat::I420 => {
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            }
+        });
+        config.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
+        config
     }
 }
 

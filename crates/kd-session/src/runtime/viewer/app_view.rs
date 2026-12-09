@@ -76,6 +76,8 @@ impl TryFrom<wire::AppViewNotice> for AppViewNotice {
 pub struct AppViewState {
     /// Whether the peers negotiated remote applications.
     pub supported: bool,
+    /// Whether this connection can start separate application window streams.
+    pub windows_supported: bool,
     /// The host's current eligibility to start the feature.
     pub availability: Status,
     /// Active application display owned by this session.
@@ -96,6 +98,7 @@ pub struct AppViewState {
 pub(crate) struct AppViewControl {
     pub(super) commands: mpsc::WeakSender<Command>,
     pub(super) supported: bool,
+    pub(super) windows: watch::Receiver<Option<wire::AppViewWindows>>,
 }
 
 impl AppViewControl {
@@ -135,7 +138,15 @@ impl AppViewControl {
         app_id: u64,
         size: wire::MatchWindowSize,
     ) -> Result<AppViewDisplay> {
-        self.open(Action::TakeOver, app_id, size).await
+        self.open(Action::TakeOver, app_id, size, false).await
+    }
+
+    pub(crate) async fn take_over_windows(
+        &self,
+        app_id: u64,
+        size: wire::MatchWindowSize,
+    ) -> Result<AppViewDisplay> {
+        self.open(Action::TakeOver, app_id, size, true).await
     }
 
     async fn open(
@@ -143,12 +154,19 @@ impl AppViewControl {
         action: Action,
         app_id: u64,
         size: wire::MatchWindowSize,
+        seamless: bool,
     ) -> Result<AppViewDisplay> {
-        self.request(action, app_id, Some(size))
-            .await?
-            .display
-            .map(Into::into)
-            .ok_or(Error::Protocol("missing app view display"))
+        self.send_request(wire::AppViewRequest {
+            action: action as i32,
+            app_id,
+            size: Some(size),
+            seamless,
+            ..Default::default()
+        })
+        .await?
+        .display
+        .map(Into::into)
+        .ok_or(Error::Protocol("missing app view display"))
     }
 }
 
@@ -174,13 +192,27 @@ impl ViewerHandle {
         size: wire::MatchWindowSize,
     ) -> Result<AppViewDisplay> {
         self.app_view_control
-            .open(Action::Start, app_id, size)
+            .open(Action::Start, app_id, size, false)
+            .await
+    }
+
+    /// Starts individual window streams whenever supported, otherwise opens the application display.
+    pub async fn start_app_view_windows(
+        &self,
+        app_id: u64,
+        size: wire::MatchWindowSize,
+    ) -> Result<AppViewDisplay> {
+        let seamless = self.app_view.borrow().windows_supported;
+        self.app_view_control
+            .open(Action::Start, app_id, size, seamless)
             .await
     }
 
     /// Resizes the application's display, which may receive a new session-local ID.
     pub async fn resize_app_view(&self, size: wire::MatchWindowSize) -> Result<AppViewDisplay> {
-        self.app_view_control.open(Action::Resize, 0, size).await
+        self.app_view_control
+            .open(Action::Resize, 0, size, false)
+            .await
     }
 
     /// Restores the application's windows and releases the display.
@@ -225,6 +257,73 @@ impl ViewerHandle {
     ) -> Result<AppViewDisplay> {
         self.app_view_control.take_over(app_id, size).await
     }
+
+    /// Takes over the app view and requests individual window streams when supported.
+    pub async fn take_over_app_view_windows(
+        &self,
+        app_id: u64,
+        size: wire::MatchWindowSize,
+    ) -> Result<AppViewDisplay> {
+        let seamless = self.app_view.borrow().windows_supported;
+        self.app_view_control
+            .open(Action::TakeOver, app_id, size, seamless)
+            .await
+    }
+
+    /// Watches replacement window inventories for the current seamless application.
+    pub fn app_view_windows_changes(&self) -> watch::Receiver<Option<wire::AppViewWindows>> {
+        self.app_view_control.windows.clone()
+    }
+
+    /// Applies a window operation and returns the window's actual geometry when available.
+    pub async fn operate_app_view_window(
+        &self,
+        operation: wire::AppViewWindowOperation,
+    ) -> Result<Option<wire::AppViewWindow>> {
+        if !self.app_view.borrow().windows_supported {
+            return Err(Error::AppView(Status::Unsupported));
+        }
+        Ok(self
+            .app_view_control
+            .send_request(wire::AppViewRequest {
+                action: Action::Window as i32,
+                window_operation: Some(operation),
+                ..Default::default()
+            })
+            .await?
+            .window
+            .map(|window| *window))
+    }
+
+    /// Checks a physical press for native dragging without injecting mouse input.
+    pub async fn probe_app_view_drag(&self, position: wire::MouseMove) -> Result<bool> {
+        if !self.app_view.borrow().windows_supported {
+            return Ok(false);
+        }
+        Ok(self
+            .app_view_control
+            .send_request(wire::AppViewRequest {
+                action: Action::ProbeDrag as i32,
+                pointer: Some(position),
+                ..Default::default()
+            })
+            .await?
+            .native_drag)
+    }
+
+    /// Sends a motion, button or wheel event with its window-local position on the Input channel.
+    pub async fn send_app_view_pointer(&self, pointer: wire::AppViewPointer) -> Result<()> {
+        if !self
+            .app_view
+            .borrow()
+            .display
+            .as_ref()
+            .is_some_and(|display| display.seamless)
+        {
+            return Err(Error::AppView(Status::NotActive));
+        }
+        self.send_input(Payload::AppViewPointer(pointer)).await
+    }
 }
 
 impl ViewerSession {
@@ -267,8 +366,10 @@ impl ViewerSession {
                 list.displays.iter().any(|item| {
                     item.id == display.id
                         && item.kind() == wire::DisplayKind::AppView
-                        && item.width == display.width
-                        && item.height == display.height
+                        && (display.seamless && self.app_view.borrow().windows_supported
+                            || !display.seamless
+                                && item.width == display.width
+                                && item.height == display.height)
                         && item.name == display.app_name
                 })
             })
@@ -277,8 +378,9 @@ impl ViewerSession {
         }
         if let Some(subscription) = &result.subscription {
             let ids = &subscription.display_ids;
-            if !super::super::media::valid_display_subscription(ids)
-                || !ids.iter().copied().all(present)
+            if !super::super::media::valid_display_subscription(ids, |id| {
+                is_window_display(list.as_ref(), id)
+            }) || !ids.iter().copied().all(present)
             {
                 return Err(Error::Protocol("invalid app view subscription"));
             }
@@ -287,6 +389,7 @@ impl ViewerSession {
             if result.request_id == 0
                 && display.is_none()
                 && let Some(old) = &previous
+                && !old.seamless
                 && !current.contains(&old.id)
                 && self.grants.borrow().contains(&Permission::View)
             {
@@ -329,6 +432,10 @@ impl ViewerSession {
                     .await?;
             }
         }
+        if display.as_ref().is_none_or(|display| !display.seamless) {
+            self.app_windows
+                .send_if_modified(|windows| windows.take().is_some());
+        }
         self.app_view.send_if_modified(|state| {
             let mut next = state.clone();
             next.display = display;
@@ -358,6 +465,8 @@ impl ViewerSession {
     }
 
     pub(super) fn disconnect_app_view(&self) {
+        self.app_windows
+            .send_if_modified(|windows| windows.take().is_some());
         self.app_view.send_if_modified(|state| {
             if state.display.take().is_none() {
                 return false;
@@ -366,5 +475,88 @@ impl ViewerSession {
             state.key_mapping = None;
             true
         });
+    }
+
+    pub(super) fn update_app_windows(&self, mut snapshot: wire::AppViewWindows) -> Result<()> {
+        let state = self.app_view.borrow();
+        if !state
+            .display
+            .as_ref()
+            .is_some_and(|display| display.seamless && display.id == snapshot.display_id)
+        {
+            return Err(Error::Protocol("invalid app view window snapshot display"));
+        }
+        let inventory = self.displays.borrow();
+        let list = inventory
+            .as_ref()
+            .ok_or(Error::Protocol("missing app view inventory"))?;
+        if snapshot.windows.len() > 256 {
+            return Err(Error::Protocol("too many application windows"));
+        }
+        for (index, window) in snapshot.windows.iter().enumerate() {
+            let parent = window.parent_window_id.and_then(|id| {
+                snapshot.windows.iter().find(|candidate| {
+                    candidate.window_id == id && candidate.parent_window_id.is_none()
+                })
+            });
+            let child = matches!(
+                window.kind(),
+                wire::AppViewWindowKind::Popup | wire::AppViewWindowKind::Sheet
+            );
+            if window.window_id == 0
+                || window.kind() == wire::AppViewWindowKind::Unspecified
+                || window.title.len() > 1024
+                || window.width_px == 0
+                || window.height_px == 0
+                || !window.width_points.is_finite()
+                || window.width_points <= 0.0
+                || !window.height_points.is_finite()
+                || window.height_points <= 0.0
+                || !window.x_points.is_finite()
+                || !window.y_points.is_finite()
+                || !window.corner_radius_points.is_finite()
+                || window.corner_radius_points < 0.0
+                || snapshot.windows[..index]
+                    .iter()
+                    .any(|previous| previous.window_id == window.window_id)
+                || child != window.parent_window_id.is_some()
+                || child && parent.is_none_or(|parent| parent.stream_id != window.stream_id)
+                || !child
+                    && window.stream_id.is_some_and(|id| {
+                        !list.displays.iter().any(|display| {
+                            display.id == id
+                                && display.kind() == wire::DisplayKind::AppViewWindow
+                                && (display.width, display.height)
+                                    == (window.capture_width_px, window.capture_height_px)
+                        }) || snapshot.windows[..index].iter().any(|previous| {
+                            previous.parent_window_id.is_none() && previous.stream_id == Some(id)
+                        })
+                    })
+            {
+                return Err(Error::Protocol("invalid app view window metadata"));
+            }
+        }
+        if let Some(subscription) = snapshot.subscription.take() {
+            let ids = subscription.display_ids;
+            if !super::super::media::valid_display_subscription(&ids, |id| {
+                is_window_display(Some(list), id)
+            }) || !ids
+                .iter()
+                .all(|id| list.displays.iter().any(|display| display.id == *id))
+            {
+                return Err(Error::Protocol("invalid app view window subscription"));
+            }
+            if self.selected.borrow().as_ref().and_then(|ids| ids.first()) != ids.first() {
+                self.frames.send_replace(None);
+            }
+            self.set_selected(ids);
+        }
+        if snapshot.icon_png.is_empty()
+            && let Some(previous) = self.app_windows.borrow().as_ref()
+        {
+            snapshot.icon_png.clone_from(&previous.icon_png);
+        }
+        self.app_windows.send_replace(Some(snapshot));
+        Ok(())
     }
 }

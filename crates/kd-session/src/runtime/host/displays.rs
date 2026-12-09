@@ -36,7 +36,14 @@ impl HostSession {
                 && (self.app_view_paused(active.id)
                     || !active.ended
                         && self.displays.get(active.id).is_some_and(|display| {
-                            (display.width, display.height) == active.dimensions
+                            (self.displays.is_app_view_window(active.id)
+                                && self.window_for_stream(active.id).is_some()
+                                && self.app_window_capture_is_current(
+                                    active.id,
+                                    active._app_view.as_ref(),
+                                )
+                                || (display.width, display.height) == active.dimensions
+                                    && !self.displays.is_app_view_window(active.id))
                                 && active
                                     .shared
                                     .as_ref()

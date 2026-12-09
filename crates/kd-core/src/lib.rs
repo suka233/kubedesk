@@ -72,6 +72,11 @@ pub use kd_clipboard::{
     Error as ClipboardError, FileContentProvider, FileDescriptor,
 };
 pub use kd_proto::v1::Codec as VideoCodec;
+pub use kd_proto::v1::{
+    AppViewDrag, AppViewDragPhase, AppViewPointer, AppViewWindow, AppViewWindowAction,
+    AppViewWindowKind, AppViewWindowOperation, AppViewWindows, MouseButton, MouseMove, MouseWheel,
+    app_view_pointer::Action as AppViewPointerAction,
+};
 #[cfg(feature = "workspace")]
 pub use kd_proto::v1::{
     Feature as WorkspaceCapability, WorkspaceCaptureMode, WorkspaceCatalog, WorkspaceEmpty,

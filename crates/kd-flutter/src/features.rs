@@ -204,11 +204,20 @@ impl Features {
                 .ok_or_else(|| BridgeError::new("invalid_argument", "Invalid application ID"))?;
             let size = crate::display_controls::Viewport::deserialize(&json["size"])
                 .map_err(|error| BridgeError::new("invalid_argument", error.to_string()))?;
-            let display = self
-                .handle
-                .take_over_app_view(app_id, size.into())
-                .await
-                .map_err(failure)?;
+            let seamless = json
+                .get("seamless")
+                .map(bool::deserialize)
+                .transpose()
+                .map_err(|error| BridgeError::new("invalid_argument", error.to_string()))?
+                .unwrap_or(false);
+            let display = if seamless {
+                self.handle
+                    .take_over_app_view_windows(app_id, size.into())
+                    .await
+            } else {
+                self.handle.take_over_app_view(app_id, size.into()).await
+            }
+            .map_err(failure)?;
             return Ok(json!(display).to_string());
         }
         if json["kind"] == "group_chat_send" {

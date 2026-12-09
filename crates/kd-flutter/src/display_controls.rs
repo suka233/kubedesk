@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use futures::FutureExt;
 use kd_sdk::unstable_internal::SessionDiagnostics;
 use kd_sdk::{
@@ -24,19 +25,102 @@ use crate::{
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
-    SubscribeDisplays { ids: Vec<u64> },
-    AddVirtualDisplay { width: u32, height: u32 },
-    RemoveVirtualDisplay { id: u64 },
-    StartMatchWindow { size: Viewport },
-    ResizeMatchWindow { size: Viewport },
+    SubscribeDisplays {
+        ids: Vec<u64>,
+    },
+    AddVirtualDisplay {
+        width: u32,
+        height: u32,
+    },
+    RemoveVirtualDisplay {
+        id: u64,
+    },
+    StartMatchWindow {
+        size: Viewport,
+    },
+    ResizeMatchWindow {
+        size: Viewport,
+    },
     EndMatchWindow,
     ListAppViewApps,
-    StartAppView { app_id: u64, size: Viewport },
-    ResizeAppView { size: Viewport },
+    StartAppView {
+        app_id: u64,
+        size: Viewport,
+        #[serde(default)]
+        seamless: bool,
+    },
+    ResizeAppView {
+        size: Viewport,
+    },
     EndAppView,
-    FocusAppViewDisplay { display_id: Option<u64> },
-    SetAppViewKeyMapping { enabled: bool },
-    SetPreferredVideoCodec { codec: String },
+    FocusAppViewDisplay {
+        display_id: Option<u64>,
+    },
+    SetAppViewKeyMapping {
+        enabled: bool,
+    },
+    AppViewWindowOperation {
+        window_id: u64,
+        action: WindowOperation,
+        #[serde(default)]
+        width_px: u32,
+        #[serde(default)]
+        height_px: u32,
+    },
+    ProbeAppViewDrag {
+        stream_id: u64,
+        x: i32,
+        y: i32,
+    },
+    SendAppViewPointer {
+        stream_id: u64,
+        x: i32,
+        y: i32,
+        event: WindowPointer,
+    },
+    SetPreferredVideoCodec {
+        codec: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WindowOperation {
+    Resize,
+    Activate,
+    Close,
+    Zoom,
+    Minimize,
+}
+
+impl From<WindowOperation> for kd_sdk::AppViewWindowAction {
+    fn from(action: WindowOperation) -> Self {
+        match action {
+            WindowOperation::Resize => Self::Resize,
+            WindowOperation::Activate => Self::Activate,
+            WindowOperation::Close => Self::Close,
+            WindowOperation::Zoom => Self::Zoom,
+            WindowOperation::Minimize => Self::Minimize,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum WindowPointer {
+    Move,
+    Button {
+        button: u32,
+        down: bool,
+    },
+    Wheel {
+        dx: f64,
+        dy: f64,
+        #[serde(default)]
+        pixels: bool,
+        phase: Option<i32>,
+        momentum: Option<i32>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -76,6 +160,9 @@ pub(crate) fn request(payload: &str) -> Option<Result<Request, BridgeError>> {
         | "end_app_view"
         | "focus_app_view_display"
         | "set_app_view_key_mapping"
+        | "app_view_window_operation"
+        | "probe_app_view_drag"
+        | "send_app_view_pointer"
         | "set_preferred_video_codec" => Some(
             serde_json::from_value(value)
                 .map_err(|error| BridgeError::new("invalid_argument", error.to_string())),
@@ -162,6 +249,68 @@ pub(crate) fn emit_match_window(id: &str, state: MatchWindowState) {
     });
 }
 
+pub(crate) fn app_view_window(window: &kd_sdk::AppViewWindow) -> serde_json::Value {
+    let kind = window
+        .kind()
+        .as_str_name()
+        .trim_start_matches("APP_VIEW_WINDOW_KIND_")
+        .to_ascii_lowercase();
+    json!({
+        "window_id": window.window_id, "kind": kind, "parent_window_id": window.parent_window_id,
+        "title": window.title, "width_px": window.width_px, "height_px": window.height_px,
+        "width_points": window.width_points, "height_points": window.height_points,
+        "x_points": window.x_points, "y_points": window.y_points, "z_order": window.z_order,
+        "active": window.active, "corner_radius_points": window.corner_radius_points,
+        "stream_id": window.stream_id, "capture_x_px": window.capture_x_px,
+        "capture_y_px": window.capture_y_px, "capture_width_px": window.capture_width_px,
+        "capture_height_px": window.capture_height_px,
+    })
+}
+
+pub(crate) fn emit_app_view_windows(
+    id: &str,
+    snapshot: Option<&kd_sdk::AppViewWindows>,
+    icon_sent: &mut bool,
+    subscription: Vec<u64>,
+) {
+    let payload = if let Some(snapshot) = snapshot {
+        let windows: Vec<_> = snapshot.windows.iter().map(app_view_window).collect();
+        let mut payload = json!({"display_id": snapshot.display_id, "windows": windows, "subscribed_display_ids": subscription});
+        if !*icon_sent {
+            payload["icon_png"] = json!(BASE64_STANDARD.encode(&snapshot.icon_png));
+            *icon_sent = true;
+        }
+        payload
+    } else {
+        *icon_sent = false;
+        serde_json::Value::Null
+    };
+    emit(NativeEvent {
+        kind: "app_view_windows".into(),
+        session_id: id.into(),
+        text: payload.to_string(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn emit_app_view_drag(id: &str, drag: kd_sdk::AppViewDrag) {
+    let phase = drag
+        .phase()
+        .as_str_name()
+        .trim_start_matches("APP_VIEW_DRAG_PHASE_")
+        .to_ascii_lowercase();
+    emit(NativeEvent {
+        kind: "app_view_drag".into(),
+        session_id: id.into(),
+        text: json!({
+            "window_id": drag.window_id, "stream_id": drag.stream_id, "phase": phase,
+            "dx_points": drag.dx_points, "dy_points": drag.dy_points,
+        })
+        .to_string(),
+        ..Default::default()
+    });
+}
+
 pub(crate) fn emit_host_match_window(id: String, display: Option<MatchedDisplay>) {
     emit(NativeEvent {
         kind: "host_match_window".into(),
@@ -207,7 +356,8 @@ pub(crate) fn emit_app_view_notice(
         kind: "app_view".into(),
         session_id: id.into(),
         text: json!({
-            "supported": state.supported, "available": available, "display": state.display,
+            "supported": state.supported, "windows_supported": state.windows_supported,
+            "available": available, "display": state.display,
             "unavailable_code": unavailable, "failure_code": state.failure.map(app_view_code),
             "occupant_participant_id": state.occupant_participant_id,
             "taken_over_by_participant_id": state.taken_over_by_participant_id,

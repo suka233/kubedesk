@@ -120,6 +120,8 @@ pub enum VirtualDisplayKind {
     Workspace,
     /// Contains a single application's windows.
     AppView,
+    /// A separately captured window on an application display.
+    AppViewWindow,
 }
 
 impl VirtualDisplayKind {
@@ -130,6 +132,7 @@ impl VirtualDisplayKind {
             Self::Remote => "Virtual Display",
             Self::Workspace => "Workspace Display",
             Self::AppView => "Remote App",
+            Self::AppViewWindow => "Remote App Window",
         }
     }
 }
@@ -217,6 +220,18 @@ pub trait Capturer {
     ) -> Result<FrameReceiver> {
         Err(CaptureError::Unsupported)
     }
+    /// Starts a display crop containing one application window and its attached popups.
+    fn start_app_window(
+        &mut self,
+        _region: &AppWindowCapture,
+        _options: CaptureOptions,
+    ) -> Result<FrameReceiver> {
+        Err(CaptureError::Unsupported)
+    }
+    /// Changes a running window crop and filter without replacing its frame stream.
+    fn update_app_window(&mut self, _region: &AppWindowCapture) -> Result<()> {
+        Err(CaptureError::Unsupported)
+    }
     /// Reads an application display's live geometry without exposing it in ordinary enumeration.
     fn app_view_display_info(&self, _display: u32) -> Result<DisplayInfo> {
         Err(CaptureError::Unsupported)
@@ -233,6 +248,21 @@ pub struct WindowTarget {
     pub owner_pid: u32,
 }
 
+/// Filter and output geometry for a cropped application window stream.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppWindowCapture {
+    /// Native ID of the application's virtual display.
+    pub display: u32,
+    /// Main window first, followed by the popup surfaces belonging to it.
+    pub windows: Vec<WindowTarget>,
+    /// Crop origin in display-local logical points.
+    pub origin: LogicalPoint,
+    /// Crop extent in display-local logical points.
+    pub size: (f64, f64),
+    /// Output dimensions in physical pixels.
+    pub pixels: (u32, u32),
+}
+
 /// The owner of a visible window or the application receiving keyboard input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopApplication {
@@ -247,6 +277,8 @@ pub struct DesktopApplication {
 pub struct DesktopWindow {
     /// Native window identifier.
     pub id: u64,
+    /// Window title reported by the window server, if available.
+    pub title: String,
     /// Owning application.
     pub owner: DesktopApplication,
     /// Stacking level reported by the window server.

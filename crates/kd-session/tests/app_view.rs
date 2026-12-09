@@ -4,14 +4,15 @@ mod support;
 
 use std::{
     cell::Cell,
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use async_trait::async_trait;
 use kd_capture::{
-    CaptureError, CaptureOptions, Capturer, DesktopApplication, DesktopWindow, DisplayInfo,
-    FrameReceiver, LogicalPoint,
+    AppWindowCapture, CaptureError, CaptureOptions, Capturer, DesktopApplication, DesktopWindow,
+    DisplayInfo, FrameReceiver, FrameSender, LogicalPoint, frame_channel,
 };
 use kd_proto::v1::{
     self as wire, CloseReason, Feature, Permission, Platform, session_message::Payload,
@@ -22,8 +23,8 @@ use kd_session::{
         AppViewBackend, AppViewDisplay, AppViewEndReason as End, AppViewLease, AppViewNotice,
         AppViewNoticeKind, AppViewReservation, AppViewStatus as Status, AppViewTarget,
         CollaborationHost, HostCollaborationHandle, HostControl, HostHandle, MatchWindowSize,
-        SessionEvent, ViewerHandle, advertise_app_view, advertise_multi_display, host_hello,
-        viewer_hello,
+        SessionEvent, ViewerHandle, advertise_app_view, advertise_app_view_windows,
+        advertise_multi_display, host_hello, viewer_hello,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
@@ -43,7 +44,7 @@ const MODE: MatchWindowSize = MatchWindowSize {
     hi_dpi: false,
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Step {
     Created(u32),
     CaptureStarted(u32),
@@ -52,6 +53,11 @@ enum Step {
     Rebuilt(u32),
     Restored(u32),
     Destroyed(u32),
+    WindowCapture(AppWindowCapture),
+    WindowFilter(AppWindowCapture),
+    Raised(u64),
+    Closed(u64),
+    ResetOrigin(u64, LogicalPoint),
 }
 
 #[derive(Default)]
@@ -70,6 +76,10 @@ struct Desktop {
     activations: Vec<u32>,
     second_screen: bool,
     restored: Option<watch::Sender<bool>>,
+    window_updates: Option<watch::Sender<Vec<wire::AppViewWindow>>>,
+    parents: HashMap<u64, (u64, wire::AppViewWindowKind)>,
+    current_window: Option<u64>,
+    native_titlebar: bool,
 }
 
 type State = Arc<Mutex<Desktop>>;
@@ -88,6 +98,51 @@ impl Desktop {
         info.scale_factor = if size.hi_dpi { 2.0 } else { 1.0 };
         self.info = Some(info);
         self.next_id
+    }
+
+    fn publish_windows(&self) {
+        let Some(updates) = &self.window_updates else {
+            return;
+        };
+        let stage = self.info.as_ref().unwrap();
+        let windows = self
+            .windows
+            .iter()
+            .filter(|window| window.owner.pid == PID)
+            .enumerate()
+            .map(|(index, window)| {
+                let parent = self.parents.get(&window.id);
+                wire::AppViewWindow {
+                    window_id: window.id,
+                    title: window.title.clone(),
+                    kind: parent.map_or(wire::AppViewWindowKind::Normal, |(_, kind)| *kind) as i32,
+                    parent_window_id: parent.map(|(id, _)| *id),
+                    width_px: (window.size.0 * stage.scale_factor) as u32,
+                    height_px: (window.size.1 * stage.scale_factor) as u32,
+                    width_points: window.size.0,
+                    height_points: window.size.1,
+                    x_points: window.origin.x - stage.position_points.x,
+                    y_points: window.origin.y - stage.position_points.y,
+                    z_order: index as u32,
+                    active: self.current_window == Some(window.id),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        updates.send_replace(windows);
+    }
+
+    fn raise(&mut self, id: u64) -> bool {
+        let Some(index) = self.windows.iter().position(|window| window.id == id) else {
+            return false;
+        };
+        let window = self.windows.remove(index);
+        self.windows.insert(0, window);
+        self.current_window = Some(id);
+        self.foreground = Some(application(PID));
+        self.steps.push(Step::Raised(id));
+        self.publish_windows();
+        true
     }
 }
 
@@ -123,6 +178,7 @@ impl AppViewBackend for Backend {
         &self,
         app_id: u64,
         size: MatchWindowSize,
+        seamless: bool,
         reservation: AppViewReservation,
     ) -> Result<Box<dyn AppViewLease>, Status> {
         assert!(self.knows_app(app_id));
@@ -135,6 +191,10 @@ impl AppViewBackend for Backend {
             desktop.steps.push(Step::Created(id));
             desktop.exited = Some(exited);
             desktop.restored = Some(restored);
+            if seamless {
+                desktop.window_updates = Some(watch::channel(Vec::new()).0);
+                desktop.publish_windows();
+            }
             id
         };
         Ok(Box::new(Lease {
@@ -178,6 +238,36 @@ impl AppViewBackend for Backend {
             Some("pattern-display".into())
         }
     }
+
+    fn window_frame(&self, _target: &AppViewTarget, id: u64) -> Option<(LogicalPoint, (f64, f64))> {
+        self.0
+            .lock()
+            .unwrap()
+            .windows
+            .iter()
+            .find(|window| window.id == id)
+            .map(|window| (window.origin, window.size))
+    }
+
+    fn restore_window_origin(&self, _target: &AppViewTarget, id: u64, origin: LogicalPoint) {
+        let mut desktop = self.0.lock().unwrap();
+        desktop
+            .windows
+            .iter_mut()
+            .find(|window| window.id == id)
+            .unwrap()
+            .origin = origin;
+        desktop.steps.push(Step::ResetOrigin(id, origin));
+        desktop.publish_windows();
+    }
+
+    fn native_drag(&self, _target: &AppViewTarget, _id: u64, _point: LogicalPoint) -> bool {
+        self.0.lock().unwrap().native_titlebar
+    }
+
+    fn raise_app_window(&self, _target: &AppViewTarget, id: u64) -> bool {
+        self.0.lock().unwrap().raise(id)
+    }
 }
 
 struct Lease {
@@ -194,6 +284,7 @@ impl AppViewLease for Lease {
         AppViewTarget {
             display: self.id,
             pid: PID,
+            process_started: None,
             app_name: "Browser".into(),
         }
     }
@@ -224,6 +315,49 @@ impl AppViewLease for Lease {
         Some(self.recovery.clone())
     }
 
+    fn window_changes(&self) -> Option<watch::Receiver<Vec<wire::AppViewWindow>>> {
+        self.state
+            .lock()
+            .unwrap()
+            .window_updates
+            .as_ref()
+            .map(watch::Sender::subscribe)
+    }
+
+    fn icon_png(&self) -> Vec<u8> {
+        vec![137, 80, 78, 71]
+    }
+
+    fn operate_window(&mut self, operation: wire::AppViewWindowOperation) -> Result<(), Status> {
+        use wire::AppViewWindowAction as Action;
+        let mut desktop = self.state.lock().unwrap();
+        let id = operation.window_id;
+        if operation.action() == Action::Activate {
+            return desktop
+                .raise(id)
+                .then_some(())
+                .ok_or(Status::WindowNotFound);
+        }
+        let Some(index) = desktop.windows.iter().position(|window| window.id == id) else {
+            return Err(Status::WindowNotFound);
+        };
+        match operation.action() {
+            Action::Resize | Action::Zoom => {
+                desktop.windows[index].size = (
+                    f64::from(operation.width_px.min(220)),
+                    f64::from(operation.height_px.min(160)),
+                );
+            }
+            Action::Close => {
+                desktop.windows.remove(index);
+                desktop.steps.push(Step::Closed(id));
+            }
+            _ => return Err(Status::InvalidRequest),
+        }
+        desktop.publish_windows();
+        Ok(())
+    }
+
     fn restore(&mut self) -> Result<(), Status> {
         let mut desktop = self.state.lock().unwrap();
         if desktop.info.take().is_some() {
@@ -236,6 +370,7 @@ impl AppViewLease for Lease {
                 .extend([Step::Restored(self.id), Step::Destroyed(self.id)]);
             desktop.exited = None;
             desktop.restored = None;
+            desktop.window_updates = None;
         }
         Ok(())
     }
@@ -253,6 +388,7 @@ struct Displays {
     state: State,
     pattern: PatternCapturer,
     app_capture: Option<u32>,
+    window_frames: Option<FrameSender>,
 }
 
 impl Displays {
@@ -261,6 +397,7 @@ impl Displays {
             state,
             pattern: PatternCapturer::new(320, 180).unwrap(),
             app_capture: None,
+            window_frames: None,
         }
     }
 }
@@ -325,12 +462,42 @@ impl Capturer for Displays {
     }
 
     fn stop(&mut self) -> kd_capture::Result<()> {
+        self.window_frames.take();
         if let Some(display) = self.app_capture.take() {
             let mut state = self.state.lock().unwrap();
             assert_eq!(state.was_captured.take(), Some(display));
             state.steps.push(Step::CaptureStopped(display));
         }
         self.pattern.stop()
+    }
+
+    fn start_app_window(
+        &mut self,
+        region: &AppWindowCapture,
+        _options: CaptureOptions,
+    ) -> kd_capture::Result<FrameReceiver> {
+        let (sender, receiver) = frame_channel();
+        sender.send(PatternCapturer::new(region.pixels.0, region.pixels.1)?.frame_at(0));
+        self.window_frames = Some(sender);
+        self.state
+            .lock()
+            .unwrap()
+            .steps
+            .push(Step::WindowCapture(region.clone()));
+        Ok(receiver)
+    }
+
+    fn update_app_window(&mut self, region: &AppWindowCapture) -> kd_capture::Result<()> {
+        self.window_frames
+            .as_ref()
+            .unwrap()
+            .send(PatternCapturer::new(region.pixels.0, region.pixels.1)?.frame_at(1));
+        self.state
+            .lock()
+            .unwrap()
+            .steps
+            .push(Step::WindowFilter(region.clone()));
+        Ok(())
     }
 }
 
@@ -374,6 +541,19 @@ impl Lab {
         multi: bool,
         platform: Platform,
     ) -> Peer {
+        self.join_with_seamless(name, supported, input, multi, platform, (false, false))
+            .await
+    }
+
+    async fn join_with_seamless(
+        &self,
+        name: &str,
+        supported: bool,
+        input: bool,
+        multi: bool,
+        platform: Platform,
+        seamless: (bool, bool),
+    ) -> Peer {
         let mut links = pair(MemoryOptions::default()).await;
         let actions = Arc::default();
         let mut resources = resources(Arc::clone(&actions), 320, 180);
@@ -384,6 +564,9 @@ impl Lab {
             advertise_multi_display(&mut host);
         }
         advertise_app_view(&mut host);
+        if seamless.0 {
+            advertise_app_view_windows(&mut host);
+        }
         let grants = if input {
             vec![Permission::View, Permission::Input]
         } else {
@@ -392,6 +575,7 @@ impl Lab {
         let mut viewer = viewer_hello(&grants);
         viewer.platform = platform as i32;
         viewer.app_view = supported;
+        viewer.app_view_windows &= seamless.1;
         viewer.capabilities.as_mut().unwrap().codecs = vec![wire::Codec::Vp8 as i32];
         let host_ui = HostUi::default();
         let viewer_ui = ViewerUi::default();
@@ -803,6 +987,7 @@ fn application(pid: u32) -> DesktopApplication {
 fn visible_window(id: u64, pid: u32, layer: i32, x: f64) -> DesktopWindow {
     DesktopWindow {
         id,
+        title: format!("Window {id}"),
         owner: application(pid),
         layer,
         origin: LogicalPoint { x, y: 0.0 },
@@ -1303,6 +1488,403 @@ async fn local_recovery_completes_the_application_session() {
             .await
             .unwrap();
         assert!(lab.state.lock().unwrap().info.is_none());
+        peer.close().await;
+    })
+    .await;
+}
+
+async fn seamless_peer(lab: &Lab) -> Peer {
+    lab.join_with_seamless("owner", true, true, true, Platform::Windows, (true, true))
+        .await
+}
+
+async fn open_seamless(peer: &Peer) -> AppViewDisplay {
+    assert_eq!(
+        peer.viewer.list_app_view_apps().await.unwrap()[0].id,
+        APP_ID
+    );
+    peer.viewer
+        .start_app_view_windows(APP_ID, MODE)
+        .await
+        .unwrap()
+}
+
+fn window_at(id: u64, x: f64, y: f64, width: f64, height: f64) -> DesktopWindow {
+    let mut window = visible_window(id, PID, 0, x);
+    window.origin.y = y;
+    window.size = (width, height);
+    window
+}
+
+async fn operate(
+    peer: &Peer,
+    id: u64,
+    action: wire::AppViewWindowAction,
+    width_px: u32,
+    height_px: u32,
+) -> Option<wire::AppViewWindow> {
+    peer.viewer
+        .operate_app_view_window(wire::AppViewWindowOperation {
+            window_id: id,
+            action: action as i32,
+            width_px,
+            height_px,
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn negotiates_seamless_and_falls_back_in_both_legacy_directions() {
+    app_lab(async {
+        for support in [(true, true), (true, false), (false, true)] {
+            let lab = Lab::new();
+            lab.state
+                .lock()
+                .unwrap()
+                .windows
+                .push(window_at(41, 0.0, 10.0, 200.0, 120.0));
+            let peer = lab
+                .join_with_seamless("owner", true, true, true, Platform::Windows, support)
+                .await;
+            let view = open_seamless(&peer).await;
+            let expected = support.0 && support.1;
+            assert_eq!(view.seamless, expected);
+            assert_eq!(
+                peer.viewer.app_view_changes().borrow().windows_supported,
+                expected
+            );
+            if expected {
+                let mut windows = peer.viewer.app_view_windows_changes();
+                let snapshot = windows
+                    .wait_for(Option::is_some)
+                    .await
+                    .unwrap()
+                    .clone()
+                    .unwrap();
+                assert_eq!(snapshot.icon_png, [137, 80, 78, 71]);
+                let root = &snapshot.windows[0];
+                let stream = root.stream_id.unwrap();
+                assert_eq!((root.capture_width_px, root.capture_height_px), (200, 120));
+                assert!(peer.viewer.subscribed_displays().contains(&stream));
+                assert!(!peer.viewer.subscribed_displays().contains(&view.id));
+                let frame = peer.viewer.frames_for_display(stream).recv().await.unwrap();
+                assert_eq!((frame.pixels.width, frame.pixels.height), (200, 120));
+            } else {
+                assert!(peer.viewer.app_view_windows_changes().borrow().is_none());
+                peer.frame(&view).await;
+            }
+            peer.close().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pushes_window_changes_and_updates_the_parent_filter_without_a_new_stream() {
+    use wire::AppViewWindowKind as Kind;
+    app_lab(async {
+        let lab = Lab::new();
+        lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 25.0, 200.0, 120.0)];
+        let peer = seamless_peer(&lab).await;
+        assert!(open_seamless(&peer).await.seamless);
+        let mut windows = peer.viewer.app_view_windows_changes();
+        let initial = windows
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        let parent_stream = initial.windows[0].stream_id.unwrap();
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows[0].title = "Renamed".into();
+            let mut popup = window_at(42, 20.0, 45.0, 60.0, 150.0);
+            popup.layer = 10;
+            desktop.windows.push(popup);
+            desktop.windows.push(window_at(43, 5.0, 5.0, 110.0, 80.0));
+            desktop.parents.insert(42, (41, Kind::Popup));
+            desktop.publish_windows();
+        }
+        let snapshot = windows
+            .wait_for(|snapshot| snapshot.as_ref().is_some_and(|s| s.windows.len() == 3))
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        let parent = snapshot
+            .windows
+            .iter()
+            .find(|window| window.window_id == 41)
+            .unwrap();
+        let popup = snapshot
+            .windows
+            .iter()
+            .find(|window| window.window_id == 42)
+            .unwrap();
+        assert_eq!(parent.title, "Renamed");
+        assert_eq!(parent.stream_id, Some(parent_stream));
+        assert_eq!(popup.stream_id, Some(parent_stream));
+        assert_eq!(popup.parent_window_id, Some(41));
+        assert_eq!(
+            (
+                parent.capture_x_px,
+                parent.capture_y_px,
+                parent.capture_width_px,
+                parent.capture_height_px
+            ),
+            (-20, 0, 220, 170)
+        );
+        assert!(
+            lab.state
+                .lock()
+                .unwrap()
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::WindowFilter(region)
+            if region.windows.iter().map(|window| window.id).eq([41, 42])))
+        );
+        operate(&peer, 43, wire::AppViewWindowAction::Close, 0, 0).await;
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows.retain(|window| window.id != 42);
+            desktop.publish_windows();
+        }
+        let snapshot = windows
+            .wait_for(|snapshot| snapshot.as_ref().is_some_and(|s| s.windows.len() == 1))
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(snapshot.windows[0].stream_id, Some(parent_stream));
+        assert_eq!(snapshot.windows[0].capture_width_px, 200);
+        assert!(lab.state.lock().unwrap().steps.contains(&Step::Closed(43)));
+        peer.viewer.end_app_view().await.unwrap();
+        assert!(windows.wait_for(Option::is_none).await.is_ok());
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reports_actual_resize_and_swaps_in_an_activated_window_at_the_stream_limit() {
+    use wire::AppViewWindowAction as Action;
+    app_lab(async {
+        let lab = Lab::new();
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows = (41..=49)
+                .map(|id| window_at(id, 20.0, 20.0, 180.0, 100.0))
+                .collect();
+            desktop.current_window = Some(41);
+        }
+        let peer = seamless_peer(&lab).await;
+        open_seamless(&peer).await;
+        let mut windows = peer.viewer.app_view_windows_changes();
+        let start = windows
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(start.windows.len(), 9);
+        assert_eq!(
+            start
+                .windows
+                .iter()
+                .filter(|window| window.stream_id.is_some())
+                .count(),
+            8
+        );
+        assert!(
+            start
+                .windows
+                .iter()
+                .any(|window| window.window_id == 49 && window.stream_id.is_none())
+        );
+
+        let sized = operate(&peer, 41, Action::Resize, 208, 126).await.unwrap();
+        assert_eq!((sized.width_px, sized.height_px), (208, 126));
+        let clamped = operate(&peer, 41, Action::Resize, 300, 200).await.unwrap();
+        assert_eq!((clamped.width_px, clamped.height_px), (220, 160));
+
+        let raised = operate(&peer, 49, Action::Activate, 0, 0).await.unwrap();
+        assert!(raised.active);
+        assert!(raised.stream_id.is_some());
+        let after = windows
+            .wait_for(|s| {
+                s.as_ref()
+                    .is_some_and(|s| s.windows.iter().any(|w| w.window_id == 49 && w.active))
+            })
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(
+            after
+                .windows
+                .iter()
+                .filter(|w| w.stream_id.is_some())
+                .count(),
+            8
+        );
+        assert!(lab.state.lock().unwrap().steps.contains(&Step::Raised(49)));
+        operate(&peer, 49, Action::Close, 0, 0).await;
+        let closed = windows
+            .wait_for(|s| s.as_ref().is_some_and(|s| s.windows.len() == 8))
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert!(closed.windows.iter().all(|w| w.stream_id.is_some()));
+        peer.close().await;
+    })
+    .await;
+}
+
+async fn window_pointer(
+    viewer: &ViewerHandle,
+    stream: u64,
+    x: i32,
+    y: i32,
+    state: Option<wire::KeyState>,
+) {
+    viewer
+        .send_app_view_pointer(wire::AppViewPointer {
+            position: Some(wire::MouseMove {
+                display_id: stream,
+                x,
+                y,
+            }),
+            action: state.map(|state| {
+                wire::app_view_pointer::Action::Button(wire::MouseButton {
+                    button: wire::MouseButtonKind::Left as i32,
+                    state: state as i32,
+                })
+            }),
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn filters_and_maps_window_input_and_restores_the_origin_after_remote_drag() {
+    use kd_input::MouseButton::Left;
+    use wire::{
+        AppViewDragPhase as Phase,
+        KeyState::{Down, Up},
+    };
+    app_lab(async {
+        let lab = Lab::new();
+        let original = LogicalPoint { x: 28.0, y: 24.0 };
+        lab.state.lock().unwrap().windows =
+            vec![window_at(41, original.x, original.y, 200.0, 120.0)];
+        let peer = seamless_peer(&lab).await;
+        open_seamless(&peer).await;
+        let mut windows = peer.viewer.app_view_windows_changes();
+        let stream = windows
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .windows[0]
+            .stream_id
+            .unwrap();
+        let mut events = peer.viewer.subscribe();
+        peer.viewer
+            .focus_app_view_display(Some(stream))
+            .await
+            .unwrap();
+        peer.input.lock().unwrap().clear();
+
+        let probe = wire::MouseMove {
+            display_id: stream,
+            x: 12,
+            y: 9,
+        };
+        lab.state.lock().unwrap().native_titlebar = true;
+        assert!(peer.viewer.probe_app_view_drag(probe).await.unwrap());
+        assert!(peer.input.lock().unwrap().is_empty());
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.native_titlebar = false;
+            desktop.hit = Some(EDITOR);
+        }
+        assert!(!peer.viewer.probe_app_view_drag(probe).await.unwrap());
+        window_pointer(&peer.viewer, stream, 12, 9, Some(Down)).await;
+        assert_eq!(
+            next_notice(&mut events).await.kind,
+            AppViewNoticeKind::InputBlocked
+        );
+        lab.state.lock().unwrap().hit = Some(PID);
+        window_pointer(&peer.viewer, stream, 12, 9, Some(Up)).await;
+        peer.viewer
+            .focus_app_view_display(Some(stream))
+            .await
+            .unwrap();
+        assert!(peer.input.lock().unwrap().is_empty());
+
+        if cfg!(target_os = "macos") {
+            key(&peer.viewer, 0xe0, Down).await;
+            key(&peer.viewer, 0x06, Down).await;
+            key(&peer.viewer, 0x06, Up).await;
+            key(&peer.viewer, 0xe0, Up).await;
+            peer.viewer
+                .focus_app_view_display(Some(stream))
+                .await
+                .unwrap();
+            assert!(
+                peer.input
+                    .lock()
+                    .unwrap()
+                    .contains(&Action::Key(kd_input::HidUsage::keyboard(0xe3), true))
+            );
+        }
+
+        peer.input.lock().unwrap().clear();
+        window_pointer(&peer.viewer, stream, 12, 9, Some(Down)).await;
+        peer.viewer
+            .focus_app_view_display(Some(stream))
+            .await
+            .unwrap();
+        assert!(
+            peer.input
+                .lock()
+                .unwrap()
+                .contains(&Action::Button(Left, true))
+        );
+        window_pointer(&peer.viewer, stream, 47, 24, None).await;
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows[0].origin.x += 35.0;
+            desktop.windows[0].origin.y += 15.0;
+            desktop.publish_windows();
+        }
+        window_pointer(&peer.viewer, stream, 47, 24, Some(Up)).await;
+        let mut phases = Vec::new();
+        loop {
+            if let SessionEvent::AppViewDrag(event) = events.recv().await.unwrap() {
+                phases.push(event.phase());
+                assert_eq!((event.window_id, event.stream_id), (41, stream));
+                if event.phase() == Phase::End {
+                    assert_eq!((event.dx_points, event.dy_points), (35.0, 15.0));
+                    break;
+                }
+            }
+        }
+        assert_eq!(phases, [Phase::Start, Phase::Move, Phase::End]);
+        assert!(
+            lab.state
+                .lock()
+                .unwrap()
+                .steps
+                .contains(&Step::ResetOrigin(41, original))
+        );
+        assert_eq!(lab.state.lock().unwrap().windows[0].origin, original);
+        let actions = peer.input.lock().unwrap().clone();
+        assert!(actions.contains(&Action::MoveGlobal(75.0, 48.0)));
+        assert!(actions.contains(&Action::Button(Left, false)));
         peer.close().await;
     })
     .await;

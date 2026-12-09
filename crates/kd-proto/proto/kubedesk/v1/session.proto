@@ -117,6 +117,9 @@ message SessionMessage {
     MatchWindowResult match_window_result = 860;
     AppViewRequest app_view_request = 861;
     AppViewResult app_view_result = 862;
+    AppViewWindows app_view_windows = 863;
+    AppViewDrag app_view_drag = 864;
+    AppViewPointer app_view_pointer = 865;
 
     Presence presence = 870;
   }
@@ -152,6 +155,8 @@ message Hello {
   // This is a presentation label supplied by the controller; it confers no authorization.
   string participant_name = 870;
   bool participant_is_cli = 871;
+  // Supports per-window application capture and input on this session.
+  bool app_view_windows = 872;
 }
 
 message Presence {
@@ -623,6 +628,7 @@ enum DisplayKind {
   DISPLAY_KIND_REMOTE_VIRTUAL = 3;
   DISPLAY_KIND_WORKSPACE = 4;
   DISPLAY_KIND_APP_VIEW = 5;
+  DISPLAY_KIND_APP_VIEW_WINDOW = 6;
 }
 
 // Size and desktop position are physical pixels. Scale is physical/logical
@@ -666,7 +672,8 @@ message SelectDisplay {
   uint64 display_id = 1;
 }
 
-// Replaces the subscription set. Zero to four distinct display IDs.
+// Replaces the subscription set. Up to four displays and, when negotiated,
+// up to eight additional application window streams.
 message SubscribeDisplays {
   repeated uint64 display_ids = 850;
 }
@@ -775,6 +782,8 @@ enum AppViewAction {
   APP_VIEW_ACTION_TAKE_OVER = 5;
   APP_VIEW_ACTION_FOCUS_DISPLAY = 6;
   APP_VIEW_ACTION_SET_KEY_MAPPING = 7;
+  APP_VIEW_ACTION_WINDOW = 8;
+  APP_VIEW_ACTION_PROBE_DRAG = 9;
 }
 
 enum AppViewStatus {
@@ -798,6 +807,7 @@ enum AppViewStatus {
   APP_VIEW_STATUS_MOVE_FAILED = 17;
   APP_VIEW_STATUS_CAPTURE_FAILED = 18;
   APP_VIEW_STATUS_NOT_ACTIVE = 19;
+  APP_VIEW_STATUS_WINDOW_NOT_FOUND = 20;
 }
 
 enum AppViewEndReason {
@@ -823,6 +833,11 @@ message AppViewRequest {
   optional bool key_mapping_enabled = 855;
   // The controller understands standalone input notices.
   bool input_controls = 856;
+  // Requests seamless mode for Start or TakeOver. Older peers use the application display.
+  bool seamless = 857;
+  AppViewWindowOperation window_operation = 858;
+  // Window-local physical pixels for ProbeDrag; this request never injects a press.
+  MouseMove pointer = 859;
 }
 
 message AppViewDisplay {
@@ -831,6 +846,7 @@ message AppViewDisplay {
   uint32 height = 852;
   bool hi_dpi = 853;
   string app_name = 854;
+  bool seamless = 855;
 }
 
 message AppViewKeyMapping {
@@ -869,6 +885,94 @@ message AppViewResult {
   AppViewNotice notice = 859;
   // When set, focus and mapping requests can use the ordered Input channel.
   bool input_controls = 860;
+  // Actual geometry after a resize or zoom, including application-imposed limits.
+  AppViewWindow window = 861;
+  bool native_drag = 862;
+}
+
+enum AppViewWindowKind {
+  APP_VIEW_WINDOW_KIND_UNSPECIFIED = 0;
+  APP_VIEW_WINDOW_KIND_NORMAL = 1;
+  APP_VIEW_WINDOW_KIND_DIALOG = 2;
+  APP_VIEW_WINDOW_KIND_SHEET = 3;
+  APP_VIEW_WINDOW_KIND_POPUP = 4;
+}
+
+message AppViewWindow {
+  uint64 window_id = 1;
+  AppViewWindowKind kind = 2;
+  optional uint64 parent_window_id = 3;
+  string title = 4;
+  uint32 width_px = 5;
+  uint32 height_px = 6;
+  double width_points = 7;
+  double height_points = 8;
+  // Window origin relative to the application display, in logical points.
+  double x_points = 9;
+  double y_points = 10;
+  // Smaller values are in front.
+  uint32 z_order = 11;
+  bool active = 12;
+  float corner_radius_points = 13;
+  // Omitted when capture is parked. A popup uses its parent's stream.
+  optional uint64 stream_id = 14;
+  // Crop origin relative to the top-level window, in physical pixels.
+  sint32 capture_x_px = 15;
+  sint32 capture_y_px = 16;
+  uint32 capture_width_px = 17;
+  uint32 capture_height_px = 18;
+}
+
+message AppViewWindows {
+  uint64 display_id = 1;
+  repeated AppViewWindow windows = 2;
+  // Standard PNG, sent once with the first snapshot after Start or TakeOver.
+  bytes icon_png = 3;
+  // Current subscription after automatically adding or removing window streams.
+  SubscribeDisplays subscription = 4;
+}
+
+enum AppViewWindowAction {
+  APP_VIEW_WINDOW_ACTION_UNSPECIFIED = 0;
+  APP_VIEW_WINDOW_ACTION_RESIZE = 1;
+  APP_VIEW_WINDOW_ACTION_ACTIVATE = 2;
+  APP_VIEW_WINDOW_ACTION_CLOSE = 3;
+  APP_VIEW_WINDOW_ACTION_ZOOM = 4;
+  APP_VIEW_WINDOW_ACTION_MINIMIZE = 5;
+}
+
+message AppViewWindowOperation {
+  uint64 window_id = 1;
+  AppViewWindowAction action = 2;
+  // Resize and Zoom use the controller's desired physical content size.
+  uint32 width_px = 3;
+  uint32 height_px = 4;
+}
+
+enum AppViewDragPhase {
+  APP_VIEW_DRAG_PHASE_UNSPECIFIED = 0;
+  APP_VIEW_DRAG_PHASE_START = 1;
+  APP_VIEW_DRAG_PHASE_MOVE = 2;
+  APP_VIEW_DRAG_PHASE_END = 3;
+}
+
+message AppViewDrag {
+  uint64 window_id = 1;
+  uint64 stream_id = 2;
+  AppViewDragPhase phase = 3;
+  // Cumulative displacement since pointer down, in host logical points.
+  double dx_points = 4;
+  double dy_points = 5;
+}
+
+message AppViewPointer {
+  // The display ID is the window stream ID. Coordinates are relative to the
+  // top-level window, including signed offsets for its popups and drag motion.
+  MouseMove position = 1;
+  oneof action {
+    MouseButton button = 2;
+    MouseWheel wheel = 3;
+  }
 }
 
 // A coarse quality target subject to bandwidth adaptation.
