@@ -172,6 +172,8 @@ struct Serve {
     id: Option<String>,
     #[arg(long, conflicts_with = "one_time")]
     password: Option<String>,
+    #[arg(long, hide = true, conflicts_with_all = ["password", "one_time"], value_parser = password_file)]
+    password_file: Option<String>,
     #[arg(long)]
     one_time: bool,
     #[arg(long, value_enum, default_value = "prompt")]
@@ -258,6 +260,8 @@ struct Connection {
     server: Option<String>,
     #[arg(long)]
     password: Option<String>,
+    #[arg(long, hide = true, conflicts_with = "password", value_parser = password_file)]
+    password_file: Option<String>,
     #[arg(long, value_enum, default_value = "auto")]
     path: Path,
     #[arg(long)]
@@ -360,10 +364,20 @@ impl ConnectDelegate for IdentityUi {
     }
 }
 
+fn password_file(path: &str) -> Result<String> {
+    let value = std::fs::read_to_string(path).context("read password file")?;
+    let password = value.trim_end_matches(['\r', '\n']);
+    ensure!(!password.is_empty(), "password file is empty");
+    Ok(password.to_owned())
+}
+
 fn options(connection: &mut Connection) -> ConnectOptions {
     ConnectOptions {
         command_line: true,
-        password: connection.password.take(),
+        password: connection
+            .password
+            .take()
+            .or(connection.password_file.take()),
         path: match connection.path {
             Path::Auto => ConnectionPath::Auto,
             Path::Direct => ConnectionPath::DirectOnly,
@@ -564,6 +578,16 @@ fn main() -> Result<()> {
 }
 
 async fn serve_host(config: ClientConfig, serve: Serve) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if !serve.pattern {
+        let permissions = kd_sdk::permissions::check();
+        tracing::info!(
+            pid = std::process::id(),
+            accessibility = permissions.accessibility,
+            screen_recording = permissions.screen_recording,
+            "host permissions"
+        );
+    }
     let mut builder = builder(config, serve.server);
     if let Some(listen) = serve.listen {
         builder = builder.listen(listen);
@@ -582,7 +606,7 @@ async fn serve_host(config: ClientConfig, serve: Serve) -> Result<()> {
             ..Default::default()
         },
         id: serve.id,
-        password: serve.password,
+        password: serve.password.or(serve.password_file),
         one_time: serve.one_time,
         pattern: serve.pattern,
         policy: kd_sdk::HostPolicy {
@@ -1058,4 +1082,45 @@ async fn host_command(host: &kd_sdk::HostHandle, command: &str) -> Result<()> {
         ),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_same_password_file_for_host_and_direct_connection() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "synthetic test password\n").unwrap();
+        let path = file.path().to_str().unwrap();
+        let cli = Cli::try_parse_from(["kubedesk", "serve", "--password-file", path]).unwrap();
+        let Some(Command::Serve(serve)) = cli.command else {
+            panic!("expected serve");
+        };
+        let cli = Cli::try_parse_from([
+            "kubedesk",
+            "connect",
+            "test",
+            "--direct",
+            "127.0.0.1:9000",
+            "--password-file",
+            path,
+        ])
+        .unwrap();
+        let Some(Command::Connect(mut connect)) = cli.command else {
+            panic!("expected connect");
+        };
+        assert_eq!(
+            serve.password_file.as_deref(),
+            Some("synthetic test password")
+        );
+        assert_eq!(
+            options(&mut connect.connection).password,
+            serve.password_file
+        );
+        assert!(
+            Cli::try_parse_from(["kubedesk", "serve", "--password-file", path, "--one-time"])
+                .is_err()
+        );
+    }
 }

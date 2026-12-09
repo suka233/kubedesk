@@ -5,8 +5,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use kd_sdk::{
-    AppViewDisplay, MatchWindowSize, MatchedDisplay, RemoteSession, SessionEvent, VideoFrame,
-    WorkspaceApp,
+    AppViewDisplay, InputEvent, MatchWindowSize, MatchedDisplay, RemoteSession, SessionEvent,
+    VideoFrame, WorkspaceApp,
 };
 
 #[derive(clap::Args, Default)]
@@ -40,8 +40,8 @@ pub(crate) struct DisplayOptions {
     /// Keep the match active for this many seconds after the screenshot.
     #[arg(long, requires = "match_window")]
     match_window_hold: Option<u64>,
-    /// Open a remote application by its catalog name or numeric ID.
-    #[arg(long, value_name = "NAME_OR_ID", requires_all = ["app_view_size", "app_view_snapshot"], conflicts_with_all = ["view", "add_virtual_display", "display_snapshots", "match_window"])]
+    /// Open a remote app by catalog name, numeric ID, or bundle:IDENTIFIER for a running app.
+    #[arg(long, value_name = "SELECTOR", requires_all = ["app_view_size", "app_view_snapshot"], conflicts_with_all = ["view", "add_virtual_display", "display_snapshots", "match_window"])]
     app_view: Option<String>,
     /// Initial app display mode, SIZE/LIMIT[+hidpi].
     #[arg(long, value_parser = match_size, requires = "app_view")]
@@ -52,6 +52,9 @@ pub(crate) struct DisplayOptions {
     /// Write a PNG of the final app display mode.
     #[arg(long, value_name = "PNG", requires = "app_view")]
     app_view_snapshot: Option<PathBuf>,
+    /// Click a physical pixel of the app view and send each following text segment.
+    #[arg(long, value_names = ["X", "Y", "TEXT"], num_args = 3.., requires = "app_view")]
+    app_view_input: Vec<String>,
     /// Keep the app display active this many seconds after the screenshot.
     #[arg(long, requires = "app_view")]
     app_view_hold: Option<u64>,
@@ -185,7 +188,29 @@ pub(crate) async fn run(
                 display = session.resize_app_view(size).await?;
                 frame = app_frame(session, &mut events, &display, timeout).await?;
             }
+            if !options.app_view_input.is_empty() {
+                // Let the first layout settle before saving the frame and clicking.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if let Some(latest) = session.frames_for_display(display.id).latest()
+                    && (latest.width, latest.height) == (frame.width, frame.height)
+                {
+                    frame = latest;
+                }
+            }
             save_frame(&path, &frame)?;
+            if let [x, y, text @ ..] = options.app_view_input.as_slice() {
+                let tap = [
+                    x.parse().context("invalid app view X")?,
+                    y.parse().context("invalid app view Y")?,
+                ];
+                session.focus_app_view_display(Some(display.id)).await?;
+                super::validation::input(session, &frame, &tap, &[], None).await?;
+                for segment in text {
+                    session
+                        .send_input(InputEvent::Text(segment.clone()))
+                        .await?;
+                }
+            }
             if let Some(seconds) = options.app_view_hold {
                 let _ = tokio::time::timeout(
                     Duration::from_secs(seconds),
@@ -243,10 +268,13 @@ async fn take_over_app(
 
 fn find_app<'a>(apps: &'a [WorkspaceApp], selector: &str) -> Result<&'a WorkspaceApp> {
     let id = selector.parse::<u64>().ok();
+    let identifier = selector.strip_prefix("bundle:");
     let name = selector.to_lowercase();
     let mut matches = apps.iter().filter(|app| {
         if let Some(id) = id {
             app.id == id
+        } else if let Some(identifier) = identifier {
+            app.running && app.identifier.as_deref() == Some(identifier)
         } else {
             app.name.to_lowercase() == name
         }
@@ -376,6 +404,11 @@ mod tests {
             "2560x1440/3840x2160+hidpi",
             "--app-view-snapshot",
             "app.png",
+            "--app-view-input",
+            "400",
+            "300",
+            "Hello ",
+            "中文",
             "--app-view-hold",
             "10",
             "--app-view-take-over",
@@ -389,14 +422,29 @@ mod tests {
         assert_eq!(options.app_view_size.unwrap().width, 1280);
         assert_eq!(options.app_view_resize.len(), 2);
         assert!(options.app_view_resize[1].hi_dpi);
+        assert_eq!(options.app_view_input, ["400", "300", "Hello ", "中文"]);
         assert!(options.app_view_take_over);
-        let apps = [kd_sdk::WorkspaceApp {
-            id: 7,
-            name: "Browser".into(),
-            ..Default::default()
-        }];
+        let apps = [
+            kd_sdk::WorkspaceApp {
+                id: 7,
+                name: "Browser".into(),
+                identifier: Some("com.example.browser".into()),
+                running: true,
+                ..Default::default()
+            },
+            kd_sdk::WorkspaceApp {
+                id: 8,
+                name: "Browser Copy".into(),
+                identifier: Some("com.example.browser".into()),
+                ..Default::default()
+            },
+        ];
         assert_eq!(super::find_app(&apps, "7").unwrap(), &apps[0]);
         assert_eq!(super::find_app(&apps, "browser").unwrap(), &apps[0]);
+        assert_eq!(
+            super::find_app(&apps, "bundle:com.example.browser").unwrap(),
+            &apps[0]
+        );
     }
 
     #[test]
