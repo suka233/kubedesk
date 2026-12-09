@@ -76,6 +76,27 @@ extension DesktopMaintenanceSettings on DesktopMaintenance {
   }
 }
 
+/// Desktop builds that announce updates but cannot install them in place
+/// (Linux packages). For these, [UpdatePhase.available] is the last phase:
+/// [DesktopMaintenance.downloadUpdate] and [DesktopMaintenance.installUpdate]
+/// do nothing, and the user downloads the new package in the browser.
+abstract interface class ManualUpdateDownload {
+  /// Address of the package for [UpdateStatus.version], taken from the
+  /// verified channel. Empty unless the phase is [UpdatePhase.available].
+  String get updateDownloadUrl;
+
+  /// Opens [updateDownloadUrl] in the default browser.
+  Future<void> openUpdateDownload();
+}
+
+/// Exposes manual update downloads on maintenance implementations that use them.
+extension DesktopMaintenanceManualDownload on DesktopMaintenance {
+  ManualUpdateDownload? get manualUpdateDownload {
+    final maintenance = this;
+    return maintenance is ManualUpdateDownload ? maintenance as ManualUpdateDownload : null;
+  }
+}
+
 /// Implemented by clients that provide desktop maintenance.
 abstract interface class DesktopMaintenanceClient {
   DesktopMaintenance? get maintenance;

@@ -10,7 +10,7 @@ export 'src/mock/mock_demo.dart' show MockDemo;
 export 'src/mock/mock_demo_desktop.dart' show DemoLayout;
 export 'src/mock/mock_files.dart' show MockFileSystem, MockFileTransfer, MockFlatItem, MockFsFlavor;
 export 'src/mock/mock_group_chat.dart' show MockGroupChat;
-export 'src/mock/mock_maintenance.dart' show MockDesktopMaintenance;
+export 'src/mock/mock_maintenance.dart' show MockDesktopMaintenance, MockManualUpdateMaintenance;
 export 'src/mock/mock_options.dart' show MockElevationOutcome, MockInstallOutcome, MockOptions;
 export 'src/mock/mock_qr.dart' show MockQr;
 export 'src/mock/mock_session.dart' show MockRemoteSession;

@@ -97,3 +97,33 @@ class MockDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSetti
     await Future.wait([_updates.close(), _autoCheckChanges.close()]);
   }
 }
+
+/// Maintenance of a build that only announces updates (Linux packages).
+/// Checks report [availableVersion] when it is not empty.
+class MockManualUpdateMaintenance extends MockDesktopMaintenance implements ManualUpdateDownload {
+  MockManualUpdateMaintenance({
+    this.availableVersion = '0.1.5',
+    this.downloadUrl = 'https://example.com/download/KubeDesk-0.1.5-linux-x86_64.deb',
+    super.updatesEnabled,
+  });
+
+  final String availableVersion;
+  final String downloadUrl;
+
+  /// Number of [openUpdateDownload] calls, for tests.
+  int opened = 0;
+
+  @override
+  String get updateDownloadUrl => currentUpdate.phase == UpdatePhase.available ? downloadUrl : '';
+
+  @override
+  Future<void> checkForUpdates() async {
+    await super.checkForUpdates();
+    if (availableVersion.isEmpty || currentUpdate.phase != UpdatePhase.idle) return;
+    _current = UpdateStatus(phase: UpdatePhase.available, version: availableVersion);
+    _updates.add(_current);
+  }
+
+  @override
+  Future<void> openUpdateDownload() async => opened++;
+}
