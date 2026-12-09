@@ -105,6 +105,27 @@ Future<Color> _pixel(WidgetTester tester, int x, int y) async {
 }
 
 void main() {
+  seamlessTest('the seamless window enables a drop target on its Flutter view', (tester) async {
+    const channel = MethodChannel('kubedesk/app-view-files');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final configurations = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'configure') configurations.add(call.arguments);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final session = _CaretMac();
+    addTearDown(session.appViewInput.dispose);
+    final rig = await _rig(tester, [window(1, active: true)], session: session);
+    await _pump(tester, rig, 1);
+
+    expect(configurations.last, {
+      'viewId': tester.view.viewId,
+      'registered': true,
+      'accept': true,
+    });
+  });
+
   seamlessTest('caret geometry follows its window and uses local logical pixels', (tester) async {
     final session = _CaretMac();
     addTearDown(session.appViewInput.dispose);

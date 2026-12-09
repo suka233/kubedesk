@@ -62,7 +62,12 @@ impl IDropSource_Impl for FileDropSource_Impl {
                 DRAGDROP_S_DROP
             }
             Some(Err(error)) => {
-                tracing::debug!(%error, "file drag could not complete");
+                tracing::info!(
+                    event = "app_file_drag_stage",
+                    status = "failed",
+                    error_kind = ?error.kind(),
+                    error_code = ?error.raw_os_error(),
+                );
                 DRAGDROP_S_CANCEL
             }
             None if self.ready.load(Ordering::Acquire) => DRAGDROP_S_DROP,
@@ -83,6 +88,7 @@ pub fn start_file_drag(
     entries: Vec<FileDescriptor>,
     stage: impl FnOnce() -> io::Result<tempfile::TempDir> + Send + 'static,
 ) -> Result<bool> {
+    let count = entries.len();
     let descriptors = formats::file_group_descriptor(&entries)?;
     let ready = Arc::new(AtomicBool::new(false));
     let staged = Arc::new(StagedFiles {
@@ -107,8 +113,16 @@ pub fn start_file_drag(
     }
     .into();
     let mut effect = DROPEFFECT_NONE;
+    tracing::info!(event = "app_file_drag_ole", status = "starting", count);
     // SAFETY: The creating UI thread owns and keeps both interfaces alive for the OLE loop.
     let result = unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) };
+    tracing::info!(
+        event = "app_file_drag_ole",
+        status = "finished",
+        count,
+        hresult = result.0,
+        effect = effect.0,
+    );
     result.ok().map_err(native)?;
     Ok(result == DRAGDROP_S_DROP && effect.contains(DROPEFFECT_COPY))
 }
