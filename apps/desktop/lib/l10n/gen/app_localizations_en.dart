@@ -4800,7 +4800,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String appViewWindowTitle(String app) {
-    return '$app (remote app)';
+    return '$app · Remote';
   }
 
   @override
@@ -4816,6 +4816,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get appViewOpeningHint =>
       'The other computer moves the app\'s windows onto a screen of its own. This can take a few seconds.';
+
+  @override
+  String get appViewOpeningToolbarHint =>
+      'Once it is open, move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, for the toolbar.';
 
   @override
   String appViewStartFailed(String app) {
@@ -4878,8 +4882,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appViewEnd => 'End remote app';
 
   @override
+  String get appViewEndShort => 'End';
+
+  @override
   String get appViewEndTip =>
       'End the remote app. The app keeps running on the other computer, and its windows go back to its screen.';
+
+  @override
+  String get appViewToolbarHowTo =>
+      'Move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, to bring this toolbar out.';
+
+  @override
+  String get appViewToolbarEscHint => 'Esc puts it away.';
 
   @override
   String appViewEndFailed(String reason) {
@@ -4893,6 +4907,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appViewNoticeInputBlocked => 'That click was not on this app, so it was not sent';
+
+  @override
+  String appViewNoticeInputBlockedBy(String owner) {
+    return 'That click landed on “$owner”, so it was not sent';
+  }
 
   @override
   String appViewNoticeForeground(String name) {

@@ -2,15 +2,16 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../util/labels.dart';
+import '../../util/line_separator.dart';
 import '../../windowing/window_controls.dart';
-import 'app_view_picker.dart';
 import 'session_app_view.dart';
-import 'session_view_state.dart';
+import 'session_status.dart';
 import 'toolbar_dock.dart';
 
 /// The Command key as it is written on a Mac.
@@ -20,27 +21,255 @@ const String kCommandKey = '⌘';
 /// Command is called in a sentence.
 String appViewWinKeyName() => defaultTargetPlatform == TargetPlatform.linux ? 'Super' : 'Win';
 
-/// The floating toolbar of the window of a remote app. It is a small part of
-/// the toolbar of a session: what the app needs (go to the full desktop, the
-/// key mapping, end it) and what belongs to every window of the session
-/// (full screen, where the toolbar sits).
+/// The pointer has to rest in this strip at the top edge of the window, in its
+/// middle, to bring the toolbar out. It is thin, so that the app's own title or
+/// tab bar below it keeps the pointer, and the pointer has to rest in it (see
+/// [kToolbarRevealDwell]), not just pass.
+const Size kAppViewRevealZone = Size(240, 6);
+
+/// How long the toolbar stays out when it is shown to a person for the first
+/// time.
+const Duration kAppViewIntroTime = Duration(milliseconds: 3400);
+
+/// When the floating toolbar of a remote app is out. It is away by default, so
+/// that the window is the app and nothing else, and comes out
+///
+/// - when the pointer rests in the middle of the top edge,
+/// - at the shortcut (Ctrl+Alt+Shift+T), which also moves the keyboard to it,
+/// - for a moment, once, when the window has the toolbar for the first time.
+///
+/// It goes back a moment after the pointer left it, and at once at Esc.
+class AppViewToolbarReveal extends ChangeNotifier {
+  bool _overZone = false;
+  bool _overToolbar = false;
+  bool _revealed = false;
+  bool _focused = false;
+  bool _forced = false;
+  bool _intro = false;
+  Timer? _dwell;
+  Timer? _hide;
+  Timer? _introTimer;
+
+  /// The toolbar is out.
+  bool get visible => _revealed || _overToolbar || _focused || _forced || _intro;
+
+  /// The pointer came onto the strip at the top edge.
+  void zoneEntered() {
+    _overZone = true;
+    _hide?.cancel();
+    if (_revealed) return;
+    _dwell?.cancel();
+    _dwell = Timer(kToolbarRevealDwell, () {
+      if (!_overZone) return;
+      _revealed = true;
+      notifyListeners();
+    });
+  }
+
+  void zoneExited() {
+    _overZone = false;
+    _dwell?.cancel();
+    _scheduleHide();
+  }
+
+  void toolbarEntered() {
+    _overToolbar = true;
+    _hide?.cancel();
+    notifyListeners();
+  }
+
+  void toolbarExited() {
+    _overToolbar = false;
+    notifyListeners();
+    _scheduleHide();
+  }
+
+  /// The keyboard went into the toolbar, or left it.
+  void focusChanged(bool focused) {
+    final changed = _focused != focused || (!focused && _forced);
+    _focused = focused;
+    if (!focused) _forced = false;
+    if (changed) notifyListeners();
+  }
+
+  /// Brings the toolbar out where the pointer is not, and keeps it out until
+  /// the keyboard leaves it.
+  void force() {
+    _forced = true;
+    notifyListeners();
+  }
+
+  /// Shows the toolbar for a moment, so that a person sees where it is.
+  void introduce() {
+    _intro = true;
+    _introTimer?.cancel();
+    _introTimer = Timer(kAppViewIntroTime, () {
+      _intro = false;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  /// Puts the toolbar away at once, also where the pointer still is.
+  void dismiss() {
+    _cancelTimers();
+    _overZone = false;
+    _overToolbar = false;
+    _revealed = false;
+    _forced = false;
+    _intro = false;
+    notifyListeners();
+  }
+
+  void _scheduleHide() {
+    if (!_revealed || _overZone || _overToolbar) return;
+    _hide?.cancel();
+    _hide = Timer(kToolbarHideDelay, () {
+      if (_overZone || _overToolbar) return;
+      _revealed = false;
+      notifyListeners();
+    });
+  }
+
+  void _cancelTimers() {
+    _dwell?.cancel();
+    _hide?.cancel();
+    _introTimer?.cancel();
+  }
+
+  @override
+  void dispose() {
+    _cancelTimers();
+    super.dispose();
+  }
+}
+
+/// The toolbar of the window of a remote app, and the strip at the top edge that
+/// brings it out. Over the picture; where the toolbar is away nothing of it is
+/// there but the strip, which only watches the pointer.
+class AppViewToolbarLayer extends StatelessWidget {
+  const AppViewToolbarLayer({
+    super.key,
+    required this.reveal,
+    required this.session,
+    required this.appView,
+    required this.stats,
+    required this.onFullDesktop,
+    required this.onEnd,
+    required this.onActionDone,
+    required this.scopeNode,
+    this.zoneEnabled = true,
+  });
+
+  final AppViewToolbarReveal reveal;
+  final RemoteSession session;
+  final SessionAppView appView;
+  final ValueListenable<SessionStats> stats;
+  final VoidCallback onFullDesktop;
+  final VoidCallback onEnd;
+
+  /// Called after an action ran, to give keyboard focus back to the picture.
+  final VoidCallback onActionDone;
+  final FocusScopeNode scopeNode;
+
+  /// The strip at the top edge is there (not while there is no picture to hover).
+  final bool zoneEnabled;
+
+  @override
+  Widget build(BuildContext context) => Positioned.fill(
+    child: ListenableBuilder(
+      listenable: reveal,
+      builder: (context, _) {
+        final visible = reveal.visible;
+        return Stack(
+          children: [
+            if (zoneEnabled)
+              Align(
+                alignment: Alignment.topCenter,
+                child: MouseRegion(
+                  opaque: false,
+                  hitTestBehavior: HitTestBehavior.translucent,
+                  onEnter: (_) => reveal.zoneEntered(),
+                  onExit: (_) => reveal.zoneExited(),
+                  child: SizedBox(
+                    key: const ValueKey('app-view-reveal-zone'),
+                    width: kAppViewRevealZone.width,
+                    height: kAppViewRevealZone.height,
+                  ),
+                ),
+              ),
+            Positioned(
+              top: 10,
+              left: 12,
+              right: 12,
+              child: IgnorePointer(
+                ignoring: !visible,
+                child: ExcludeFocus(
+                  excluding: !visible,
+                  child: ExcludeSemantics(
+                    excluding: !visible,
+                    child: AnimatedSlide(
+                      duration: KdTokens.medium,
+                      curve: KdTokens.curve,
+                      offset: visible ? Offset.zero : const Offset(0, -1.6),
+                      child: AnimatedOpacity(
+                        duration: KdTokens.medium,
+                        opacity: visible ? 1 : 0,
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: MouseRegion(
+                            onEnter: (_) => reveal.toolbarEntered(),
+                            onExit: (_) => reveal.toolbarExited(),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: AppViewToolbar(
+                                session: session,
+                                appView: appView,
+                                stats: stats,
+                                onFullDesktop: onFullDesktop,
+                                onEnd: onEnd,
+                                onActionDone: onActionDone,
+                                onEscape: () {
+                                  reveal.dismiss();
+                                  onActionDone();
+                                },
+                                scopeNode: scopeNode,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+/// The floating toolbar of the window of a remote app. It is small, and holds
+/// what the app needs of the window around it: how the connection is, the key
+/// mapping, the way to the full desktop, full screen, and the end of the app.
 class AppViewToolbar extends StatelessWidget {
   const AppViewToolbar({
     super.key,
     required this.session,
     required this.appView,
-    required this.view,
+    required this.stats,
     required this.onFullDesktop,
     required this.onEnd,
     required this.onActionDone,
-    this.onCollapse,
+    this.onEscape,
     this.scopeNode,
-    this.drag,
   });
 
   final RemoteSession session;
   final SessionAppView appView;
-  final SessionViewState view;
+  final ValueListenable<SessionStats> stats;
 
   /// Goes to the normal picture of the other computer.
   final VoidCallback onFullDesktop;
@@ -50,9 +279,10 @@ class AppViewToolbar extends StatelessWidget {
 
   /// Called after an action ran, to give keyboard focus back to the picture.
   final VoidCallback onActionDone;
-  final VoidCallback? onCollapse;
+
+  /// Esc, while the keyboard is in the toolbar.
+  final VoidCallback? onEscape;
   final FocusScopeNode? scopeNode;
-  final ToolbarDrag? drag;
 
   @override
   Widget build(BuildContext context) {
@@ -64,43 +294,48 @@ class AppViewToolbar extends StatelessWidget {
       label: l.appViewToolbarLabel,
       child: FocusScope(
         node: scopeNode,
+        onKeyEvent: (node, event) {
+          if (onEscape != null &&
+              event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.escape) {
+            onEscape!();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
         child: Container(
           key: const ValueKey('app-view-toolbar'),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
           decoration: BoxDecoration(
-            color: t.surfaceRaised.withValues(alpha: 0.96),
+            color: t.surfaceRaised.withValues(alpha: 0.97),
             borderRadius: BorderRadius.circular(99),
             border: Border.all(color: t.outline),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: t.isDark ? 0.5 : 0.16),
+                color: Colors.black.withValues(alpha: t.isDark ? 0.5 : 0.18),
                 blurRadius: 18,
                 offset: const Offset(0, 6),
               ),
             ],
           ),
           child: ListenableBuilder(
-            listenable: Listenable.merge([appView, view, window.fullscreen]),
+            listenable: Listenable.merge([appView, window.fullscreen]),
             builder: (context, _) {
               final mapping = appView.keyMapping;
               final name = appView.appName ?? '';
+              final device = nameOrId(session.peerName, session.peerId);
               return Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (drag case final drag?) ToolbarGrip(drag: drag),
-                  _AppChip(
-                    name: name,
-                    icon: appView.launch?.icon,
-                    tooltip: l.appViewChipTip(name, nameOrId(session.peerName, session.peerId)),
+                  _LinkChip(
+                    stats: stats,
+                    tooltip: [
+                      if (name.isNotEmpty) l.appViewChipTip(name, device),
+                      l.appViewToolbarHowTo,
+                      l.appViewToolbarEscHint,
+                    ].join('\n'),
                   ),
                   _divider(t),
-                  _PillButton(
-                    key: const ValueKey('app-view-full-desktop'),
-                    icon: Icons.desktop_windows_outlined,
-                    label: l.appViewFullDesktop,
-                    tooltip: l.appViewFullDesktopTip,
-                    onPressed: onFullDesktop,
-                  ),
                   if (mapping != null)
                     _PillButton(
                       key: const ValueKey('app-view-key-mapping'),
@@ -116,6 +351,13 @@ class AppViewToolbar extends StatelessWidget {
                         onActionDone();
                       },
                     ),
+                  _PillButton(
+                    key: const ValueKey('app-view-full-desktop'),
+                    icon: Icons.desktop_windows_outlined,
+                    label: l.appViewFullDesktop,
+                    tooltip: l.appViewFullDesktopTip,
+                    onPressed: onFullDesktop,
+                  ),
                   _divider(t),
                   ValueListenableBuilder<bool>(
                     valueListenable: window.fullscreen,
@@ -132,24 +374,10 @@ class AppViewToolbar extends StatelessWidget {
                       },
                     ),
                   ),
-                  KdIconButton(
-                    key: const ValueKey('session-toolbar-pin'),
-                    icon: view.toolbarPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-                    tooltip: view.toolbarPinned ? l.sessionUnpinToolbar : l.sessionPinToolbar,
-                    selected: view.toolbarPinned,
-                    onPressed: () => view.toolbarPinned = !view.toolbarPinned,
-                  ),
-                  if (onCollapse case final collapse?)
-                    KdIconButton(
-                      key: const ValueKey('session-toolbar-collapse'),
-                      icon: Icons.keyboard_arrow_up_rounded,
-                      tooltip: '${l.sessionCollapseToolbar}\n${l.sessionCollapseToolbarHint}',
-                      onPressed: collapse,
-                    ),
-                  _divider(t),
-                  KdIconButton(
+                  _PillButton(
                     key: const ValueKey('app-view-end'),
                     icon: Icons.power_settings_new_rounded,
+                    label: l.appViewEndShort,
                     tooltip: '${l.appViewEnd}\n${l.appViewEndTip}',
                     tone: KdTone.danger,
                     onPressed: onEnd,
@@ -171,47 +399,58 @@ class AppViewToolbar extends StatelessWidget {
   );
 }
 
-/// The app the window is about: its picture and its name.
-class _AppChip extends StatelessWidget {
-  const _AppChip({required this.name, required this.icon, required this.tooltip});
+/// How the connection is: the quality dot, and the path, the delay and the rate
+/// of pictures as the status of a session says them. Not a button; its tooltip
+/// says where the toolbar comes from and how to bring it out.
+class _LinkChip extends StatelessWidget {
+  const _LinkChip({required this.stats, required this.tooltip});
 
-  final String name;
-  final Uint8List? icon;
+  final ValueListenable<SessionStats> stats;
   final String tooltip;
 
   @override
-  Widget build(BuildContext context) {
-    final t = context.kd;
-    return Tooltip(
-      message: tooltip,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AppViewIcon(icon: icon, name: name.isEmpty ? '?' : name, size: 22),
-            const SizedBox(width: 8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 180),
-              child: Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelLarge!.copyWith(
-                  color: t.textPrimary,
-                  fontWeight: FontWeight.w600,
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: ListenableBuilder(
+        listenable: stats,
+        builder: (context, _) {
+          final s = stats.value;
+          final l = context.l10n;
+          final t = context.kd;
+          return Semantics(
+            label: tooltip,
+            child: Row(
+              key: const ValueKey('app-view-link'),
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                KdStatusDot(tone: qualityTone(s), size: 7),
+                const SizedBox(width: 7),
+                Text.rich(
+                  TextSpan(
+                    children: joinFacts(context, [
+                      TextSpan(text: linkPathShortLabel(l, s.path, route: s.directRoute)),
+                      TextSpan(text: l.sessionUnitMs(s.rttMs)),
+                      TextSpan(text: l.sessionUnitFps(s.fps.round())),
+                    ]),
+                  ),
+                  style: Theme.of(context).textTheme.labelMedium!.copyWith(
+                    color: t.textSecondary,
+                    fontFeatures: KdTheme.tabularFigures,
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
-    );
-  }
+    ),
+  );
 }
 
-/// A button with a small icon and a few words, for the two things the toolbar of
-/// a remote app is for.
+/// A button with a small icon and a few words, for the things the toolbar of a
+/// remote app is for.
 class _PillButton extends StatelessWidget {
   const _PillButton({
     super.key,
@@ -221,6 +460,7 @@ class _PillButton extends StatelessWidget {
     required this.onPressed,
     this.selected = false,
     this.toggled,
+    this.tone = KdTone.neutral,
   });
 
   final IconData icon;
@@ -234,10 +474,14 @@ class _PillButton extends StatelessWidget {
   /// Told to assistive technology as the state of a switch, where it is one.
   final bool? toggled;
 
+  /// [KdTone.danger] for a button that ends something.
+  final KdTone tone;
+
   @override
   Widget build(BuildContext context) {
     final t = context.kd;
-    final fg = selected ? t.accent : t.textSecondary;
+    final danger = tone == KdTone.danger;
+    final fg = selected ? t.accent : (danger ? t.danger : t.textSecondary);
     return Tooltip(
       message: tooltip,
       child: KdHover(
@@ -259,7 +503,9 @@ class _PillButton extends StatelessWidget {
               decoration: BoxDecoration(
                 color: selected
                     ? t.accentSoft
-                    : (hovered ? t.textPrimary.withValues(alpha: 0.07) : Colors.transparent),
+                    : (hovered
+                          ? (danger ? t.dangerSoft : t.textPrimary.withValues(alpha: 0.07))
+                          : Colors.transparent),
                 borderRadius: BorderRadius.circular(KdTokens.rSmall + 2),
               ),
               child: Row(
@@ -270,7 +516,7 @@ class _PillButton extends StatelessWidget {
                   Text(
                     label,
                     style: Theme.of(context).textTheme.labelLarge!.copyWith(
-                      color: selected ? t.accent : t.textPrimary,
+                      color: selected ? t.accent : (danger ? t.danger : t.textPrimary),
                       fontWeight: FontWeight.w500,
                       fontFeatures: KdTheme.tabularFigures,
                     ),

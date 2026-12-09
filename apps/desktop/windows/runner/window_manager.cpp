@@ -117,6 +117,20 @@ int64_t Int(const EncodableMap& m, const char* key, int64_t fallback = -1) {
   return fallback;
 }
 
+const std::vector<uint8_t>* Bytes(const EncodableMap& m, const char* key) {
+  const EncodableValue* v = Find(m, key);
+  return v ? std::get_if<std::vector<uint8_t>>(v) : nullptr;
+}
+
+// An icon of |size| pixels made from the PNG picture |png|; null where the
+// bytes are not a picture the system reads. (Since Vista an icon can be a PNG,
+// and the system takes the PNG as the bits of one.)
+HICON IconFromPng(const std::vector<uint8_t>& png, int size) {
+  return CreateIconFromResourceEx(const_cast<PBYTE>(png.data()),
+                                  static_cast<DWORD>(png.size()), TRUE,
+                                  0x00030000, size, size, LR_DEFAULTCOLOR);
+}
+
 std::wstring Utf16FromUtf8(const std::string& s) {
   if (s.empty()) return std::wstring();
   int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
@@ -487,6 +501,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
     }
     case WM_DESTROY:
       SetImeSuppression(*entry, std::nullopt);
+      ReleaseIcons(*entry);
       if (entry->kind == WindowKind::kMain) {
         entries_.erase(entry->view_id);
       } else {
@@ -498,6 +513,36 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       return false;
   }
   return false;
+}
+
+void WindowManager::SetIcon(Entry& entry, const std::vector<uint8_t>* png) {
+  HICON big = nullptr;
+  HICON small_icon = nullptr;
+  if (png && !png->empty()) {
+    const UINT dpi = FlutterDesktopGetDpiForHWND(entry.hwnd);
+    big = IconFromPng(*png, GetSystemMetricsForDpi(SM_CXICON, dpi));
+    small_icon = IconFromPng(*png, GetSystemMetricsForDpi(SM_CXSMICON, dpi));
+    if (!big || !small_icon) {
+      // Not a picture the system can read: the window keeps the icon it has.
+      if (big) DestroyIcon(big);
+      if (small_icon) DestroyIcon(small_icon);
+      return;
+    }
+  }
+  // Without a picture the window has the icon of its class again.
+  SendMessageW(entry.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
+  SendMessageW(entry.hwnd, WM_SETICON, ICON_SMALL,
+               reinterpret_cast<LPARAM>(small_icon));
+  ReleaseIcons(entry);
+  entry.icon_big = big;
+  entry.icon_small = small_icon;
+}
+
+void WindowManager::ReleaseIcons(Entry& entry) {
+  if (entry.icon_big) DestroyIcon(entry.icon_big);
+  if (entry.icon_small) DestroyIcon(entry.icon_small);
+  entry.icon_big = nullptr;
+  entry.icon_small = nullptr;
 }
 
 void WindowManager::Handle(const flutter::MethodCall<Value>& call,
@@ -549,6 +594,10 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
     }
   } else if (method == "setTitle") {
     if (entry) SetWindowTextW(entry->hwnd, Utf16FromUtf8(Str(args, "title")).c_str());
+    result->Success();
+  } else if (method == "setIcon") {
+    // A PNG for the task bar and the window switcher; none for the usual icon.
+    if (entry) SetIcon(*entry, Bytes(args, "png"));
     result->Success();
   } else if (method == "setFullscreen") {
     if (entry) SetFullscreen(*entry, Bool(args, "value"));

@@ -121,6 +121,11 @@ class DragController extends ChangeNotifier {
     if (_wantedNewWindow && !workspace.canCreateWindows) {
       return DropResolution.nothing;
     }
+    // The window of a remote app takes no tabs: it is that app and nothing else.
+    if (r.kind == DropKind.merge &&
+        (workspace.windowByView(r.window!.viewId)?.immersive ?? false)) {
+      return DropResolution.nothing;
+    }
     return r;
   }
 

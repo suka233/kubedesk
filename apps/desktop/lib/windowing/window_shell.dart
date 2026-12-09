@@ -209,12 +209,9 @@ class _WindowShellState extends State<WindowShell> {
       builder: (context, _) {
         final full = window.fullscreen.value;
         final chrome = WindowChrome(capabilities: ws.capabilities, fullscreen: full);
-        final strip = TabStrip(
-          workspace: ws,
-          window: window,
-          chrome: chrome,
-          vertical: vertical,
-        );
+        // A window that is one remote app is a window of that app: no tab strip,
+        // so that the app has the whole window, and no merging with others.
+        final immersive = window.immersive;
         final banner = widget.bannerBuilder?.call(context);
         final content = _TabPages(window: window, builder: widget.tabBuilder);
         final main = Column(
@@ -225,12 +222,20 @@ class _WindowShellState extends State<WindowShell> {
           ],
         );
         // The strip has its own room, except in full screen: there the picture
-        // fills the window and the strip slides over it when asked for.
-        final room = full
-            ? EdgeInsets.zero
-            : vertical
-            ? const EdgeInsets.only(left: TabStrip.verticalWidth)
-            : EdgeInsets.only(top: chrome.stripHeight);
+        // fills the window and the strip slides over it when asked for. Where
+        // the title bar is drawn by the application (macOS), a window without a
+        // strip keeps a slim title there, in place of the strip, and in full
+        // screen not even that.
+        final EdgeInsets room;
+        if (immersive) {
+          room = EdgeInsets.only(top: chrome.integrated && !full ? chrome.stripHeight : 0);
+        } else if (full) {
+          room = EdgeInsets.zero;
+        } else if (vertical) {
+          room = const EdgeInsets.only(left: TabStrip.verticalWidth);
+        } else {
+          room = EdgeInsets.only(top: chrome.stripHeight);
+        }
         final tab = window.activeTab;
         return Scaffold(
           backgroundColor: context.kd.canvas,
@@ -239,12 +244,31 @@ class _WindowShellState extends State<WindowShell> {
             fit: StackFit.expand,
             children: [
               Padding(padding: room, child: main),
-              _StripLayer(
-                workspace: ws,
-                fullscreen: full,
-                vertical: vertical,
-                strip: strip,
-              ),
+              if (!immersive)
+                _StripLayer(
+                  workspace: ws,
+                  fullscreen: full,
+                  vertical: vertical,
+                  strip: TabStrip(
+                    workspace: ws,
+                    window: window,
+                    chrome: chrome,
+                    vertical: vertical,
+                  ),
+                )
+              else if (chrome.integrated && !full && tab != null)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: chrome.stripHeight,
+                  child: ImmersiveTitleBar(
+                    tab: tab,
+                    chrome: chrome,
+                    onDrag: () => unawaited(ws.host.startWindowDrag(window.viewId)),
+                    onZoom: () => unawaited(ws.host.zoomWindow(window.viewId)),
+                  ),
+                ),
               DragFeedback(workspace: ws, viewId: window.viewId),
               if (full)
                 _FullscreenHint(
@@ -256,6 +280,86 @@ class _WindowShellState extends State<WindowShell> {
           ),
         );
       },
+    );
+  }
+}
+
+/// The title of a window that is one remote app, where the application draws the
+/// title bar itself (macOS): the app's picture and name between the window
+/// buttons, a place to move the window by and nothing else.
+class ImmersiveTitleBar extends StatelessWidget {
+  const ImmersiveTitleBar({
+    super.key,
+    required this.tab,
+    required this.chrome,
+    required this.onDrag,
+    required this.onZoom,
+  });
+
+  final TabState tab;
+  final WindowChrome chrome;
+  final VoidCallback onDrag;
+  final VoidCallback onZoom;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.kd;
+    return DecoratedBox(
+      key: const ValueKey('window-immersive-title'),
+      decoration: BoxDecoration(
+        color: t.surfaceSunken,
+        border: Border(bottom: BorderSide(color: t.outline)),
+      ),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onPanStart: (_) => onDrag(),
+        onDoubleTap: onZoom,
+        child: ListenableBuilder(
+          listenable: tab,
+          builder: (context, _) {
+            final icon = tab.icon;
+            // As much room on the right as the buttons take on the left, so that
+            // the title is in the middle of the window.
+            final inset = chrome.leadingInset;
+            return Padding(
+              padding: EdgeInsets.symmetric(horizontal: inset),
+              child: Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (icon != null) ...[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: Image.memory(
+                          icon,
+                          width: 16,
+                          height: 16,
+                          fit: BoxFit.cover,
+                          filterQuality: FilterQuality.medium,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Flexible(
+                      child: Text(
+                        tab.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelLarge!.copyWith(
+                          color: t.textSecondary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 }

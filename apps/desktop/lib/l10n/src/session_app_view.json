@@ -207,9 +207,9 @@
     "zh": "要接管远程应用，请先接手控制。"
   },
   "appViewWindowTitle": {
-    "en": "{app} (remote app)",
-    "zh": "{app}（远程应用）",
-    "desc": "Title of the window that shows one application of the other computer",
+    "en": "{app} · Remote",
+    "zh": "{app} · 远程",
+    "desc": "Title of the window that shows one application of the other computer: the app's name and a short mark that it runs on another computer",
     "placeholders": {
       "app": "String"
     }
@@ -232,6 +232,11 @@
   "appViewOpeningHint": {
     "en": "The other computer moves the app's windows onto a screen of its own. This can take a few seconds.",
     "zh": "对方电脑正在把应用的窗口搬到单独的屏幕上，可能要几秒。"
+  },
+  "appViewOpeningToolbarHint": {
+    "en": "Once it is open, move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, for the toolbar.",
+    "zh": "打开后，把鼠标移到窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出工具条。",
+    "desc": "Second line of the card shown while a remote app opens: where the toolbar is, as it is hidden by default"
   },
   "appViewStartFailed": {
     "en": "{app} could not be opened",
@@ -321,9 +326,23 @@
     "en": "End remote app",
     "zh": "结束远程应用"
   },
+  "appViewEndShort": {
+    "en": "End",
+    "zh": "结束",
+    "desc": "Short label of the end button on the floating toolbar of a remote app"
+  },
   "appViewEndTip": {
     "en": "End the remote app. The app keeps running on the other computer, and its windows go back to its screen.",
     "zh": "结束远程应用。应用本身继续在对方电脑上运行，它的窗口会回到对方的屏幕上。"
+  },
+  "appViewToolbarHowTo": {
+    "en": "Move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, to bring this toolbar out.",
+    "zh": "把鼠标移到窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出这个工具条。",
+    "desc": "Tooltip of the connection chip on the floating toolbar of a remote app: how to bring the toolbar out"
+  },
+  "appViewToolbarEscHint": {
+    "en": "Esc puts it away.",
+    "zh": "按 Esc 收起。"
   },
   "appViewEndFailed": {
     "en": "Could not end the remote app: {reason}",
@@ -342,6 +361,14 @@
   "appViewNoticeInputBlocked": {
     "en": "That click was not on this app, so it was not sent",
     "zh": "点到了不属于这个应用的地方，没有发出去"
+  },
+  "appViewNoticeInputBlockedBy": {
+    "en": "That click landed on “{owner}”, so it was not sent",
+    "zh": "点到了「{owner}」的窗口，没有发出去",
+    "desc": "Light reminder of a remote app: the click hit a window of somebody else; {owner} is whose",
+    "placeholders": {
+      "owner": "String"
+    }
   },
   "appViewNoticeForeground": {
     "en": "“{name}” came to the front on the other computer, so keys cannot reach this app for now",

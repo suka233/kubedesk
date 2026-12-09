@@ -1,8 +1,8 @@
-// Renders reference images of the remote app: the list of apps, the window with its
-// toolbar, the reminders, the end cards, the display menu and the host panel, in
-// Chinese light and dark and in English light. It only runs when KD_SHOT_DIR names a
-// folder to write them to, and needs a system font with Chinese glyphs (KD_SHOT_FONT,
-// default: a macOS one).
+// Renders reference images of the remote app: the list of apps, the end cards, the
+// display menu and the host panel, in Chinese light and dark and in English light. (The
+// window with its toolbar and the reminders are in app_view_window_screens_test.dart.)
+// It only runs when KD_SHOT_DIR names a folder to write them to, and needs a system font
+// with Chinese glyphs (KD_SHOT_FONT, default: a macOS one).
 import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -285,103 +285,6 @@ void main() {
       await tester.enterText(find.byKey(const ValueKey('app-picker-search')), zh ? '备' : 'no');
       await tester.pumpAndSettle();
       await saveShot(tester, 'picker-search-$tag');
-    }, skip: !canShoot);
-
-    testWidgets('the window and its toolbar, $tag', (tester) async {
-      final apps = (await tester.runAsync(() => _apps(zh)))!;
-      final s = _mac(locale, apps);
-      addTearDown(s.close);
-      await _pumpWindow(
-        tester,
-        s,
-        FakeWindowControls(),
-        locale: locale,
-        brightness: brightness,
-        app: apps[1],
-      );
-      await saveShot(tester, 'toolbar-$tag');
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(const Duration(seconds: 30));
-    }, skip: !canShoot);
-
-    testWidgets('the key mapping switched off, $tag', (tester) async {
-      final apps = (await tester.runAsync(() => _apps(zh)))!;
-      final s = _mac(locale, apps);
-      addTearDown(s.close);
-      await _pumpWindow(
-        tester,
-        s,
-        FakeWindowControls(),
-        locale: locale,
-        brightness: brightness,
-        app: apps[2],
-      );
-      await tester.tap(find.byKey(const ValueKey('app-view-key-mapping')));
-      await _settle(tester);
-      await tester.pump(const Duration(milliseconds: 400));
-      await saveShot(tester, 'toolbar-mapping-off-$tag');
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(const Duration(seconds: 30));
-    }, skip: !canShoot);
-
-    testWidgets('the reminder about a system dialog, $tag', (tester) async {
-      final apps = (await tester.runAsync(() => _apps(zh)))!;
-      final s = _mac(locale, apps);
-      addTearDown(s.close);
-      await _pumpWindow(
-        tester,
-        s,
-        FakeWindowControls(),
-        locale: locale,
-        brightness: brightness,
-        app: apps[1],
-      );
-      s.simulateAppViewNotice(AppViewNoticeKind.systemWindow, owner: 'SecurityAgent');
-      await _settle(tester);
-      await tester.pump(const Duration(milliseconds: 400));
-      await saveShot(tester, 'notice-system-$tag');
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(const Duration(seconds: 30));
-    }, skip: !canShoot);
-
-    testWidgets('the reminder about another app in front, $tag', (tester) async {
-      final apps = (await tester.runAsync(() => _apps(zh)))!;
-      final s = _mac(locale, apps);
-      addTearDown(s.close);
-      await _pumpWindow(
-        tester,
-        s,
-        FakeWindowControls(),
-        locale: locale,
-        brightness: brightness,
-        app: apps[1],
-      );
-      s.simulateAppViewNotice(AppViewNoticeKind.foregroundChanged, appName: zh ? '访达' : 'Finder');
-      await _settle(tester);
-      await tester.pump(const Duration(milliseconds: 400));
-      await saveShot(tester, 'notice-foreground-$tag');
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(const Duration(seconds: 30));
-    }, skip: !canShoot);
-
-    testWidgets('the light reminder about a click outside the app, $tag', (tester) async {
-      final apps = (await tester.runAsync(() => _apps(zh)))!;
-      final s = _mac(locale, apps);
-      addTearDown(s.close);
-      await _pumpWindow(
-        tester,
-        s,
-        FakeWindowControls(),
-        locale: locale,
-        brightness: brightness,
-        app: apps[1],
-      );
-      s.simulateAppViewNotice(AppViewNoticeKind.inputBlocked);
-      await _settle(tester);
-      await tester.pump(const Duration(milliseconds: 400));
-      await saveShot(tester, 'notice-light-$tag');
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(const Duration(seconds: 30));
     }, skip: !canShoot);
 
     testWidgets('the app quit, $tag', (tester) async {

@@ -8,6 +8,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import '../../shell/app_view_memory.dart';
 import '../../shell/settings_controller.dart';
 import '../../shell/toolbar_memory.dart';
 import '../../util/labels.dart';
@@ -161,6 +162,11 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   bool _forceReveal = false;
   bool _intro = true;
   bool _toolbarWasHidden = false;
+
+  // The toolbar of a remote app's window: away unless asked for (see
+  // [AppViewToolbarReveal]), and let out once for a person who never saw it.
+  AppViewToolbarReveal? _appReveal;
+  bool _appIntroChecked = false;
   Timer? _dwellTimer;
   Timer? _hideTimer;
   Timer? _introTimer;
@@ -189,9 +195,13 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _attach();
     _toolbarScope.addListener(_onToolbarFocus);
-    _introTimer = Timer(_introTime, () {
-      if (mounted) setState(() => _intro = false);
-    });
+    // The toolbar of a remote app's window has its own way of coming out.
+    _intro = !widget.appView;
+    if (_intro) {
+      _introTimer = Timer(_introTime, () {
+        if (mounted) setState(() => _intro = false);
+      });
+    }
   }
 
   /// How long the toolbar is shown when the session opens, and again when it
@@ -216,6 +226,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     // follow it, and tell the other computer where the keyboard is.
     _app = SessionAppView.of(widget.session)?..addListener(_onAppViewChanged);
     _appEvents = _app?.events.listen(_onAppViewEvent);
+    _appIntroChecked = false;
+    _appReveal = widget.appView ? (AppViewToolbarReveal()..addListener(_onAppRevealChanged)) : null;
     _toolbarWasHidden = _view.toolbarHidden;
     _chat = SessionChatFeed.of(widget.session);
     _view.addListener(_onViewChanged);
@@ -292,6 +304,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _app?.removeListener(_onAppViewChanged);
     _app?.forgetFocus(this);
     _app = null;
+    _appReveal?.dispose();
+    _appReveal = null;
     unawaited(_appEvents?.cancel());
     _appEvents = null;
     _hintTimer?.cancel();
@@ -452,7 +466,26 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   void _onAppViewChanged() {
     _reportFocus();
+    _introduceToolbar();
+    // A toolbar the app is not there for is not left out for the next one.
+    if (widget.appView && !(_app?.active ?? false)) _appReveal?.dismiss();
     if (mounted) setState(() {});
+  }
+
+  void _onAppRevealChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// The first time a person has a remote app's window, its toolbar comes out for
+  /// a moment, so that they know it is there; it is away from then on.
+  void _introduceToolbar() {
+    final app = _app;
+    if (!widget.appView || _appIntroChecked || app == null || !app.active) return;
+    _appIntroChecked = true;
+    final memory = AppViewMemory.instance;
+    if (memory == null || memory.toolbarIntroduced) return;
+    memory.markToolbarIntroduced();
+    _appReveal?.introduce();
   }
 
   /// Tells the session which display this window is at and whether it has the
@@ -749,7 +782,13 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   }
 
   void _onWindowFocus() {
-    if (_windowFocused?.value ?? true) _armPreviewTimer();
+    if (_windowFocused?.value ?? true) {
+      _armPreviewTimer();
+    } else {
+      // The pointer may have left it with no word of it: not left out in a
+      // window the person is not working in.
+      _appReveal?.dismiss();
+    }
     _reportFocus();
   }
 
@@ -784,6 +823,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   void _onToolbarFocus() {
     final has = _toolbarScope.hasFocus;
+    _appReveal?.focusChanged(has);
     if (has == _toolbarFocused) return;
     setState(() {
       _toolbarFocused = has;
@@ -793,17 +833,20 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   // Toolbar visibility ------------------------------------------------------
 
-  bool get _toolbarVisible =>
-      !_view.toolbarHidden &&
-      ((_view.toolbarPinned && !_view.toolbarCollapsed) ||
-          _revealed ||
-          _hoverToolbar ||
-          _menuOpen ||
-          (_intro && !_view.toolbarCollapsed) ||
-          _toolbarFocused ||
-          _forceReveal ||
-          _waitingRestart ||
-          _dragPosition != null);
+  bool get _toolbarVisible {
+    // The window of a remote app has a toolbar of its own, away by default.
+    if (widget.appView) return _appReveal?.visible ?? false;
+    return !_view.toolbarHidden &&
+        ((_view.toolbarPinned && !_view.toolbarCollapsed) ||
+            _revealed ||
+            _hoverToolbar ||
+            _menuOpen ||
+            (_intro && !_view.toolbarCollapsed) ||
+            _toolbarFocused ||
+            _forceReveal ||
+            _waitingRestart ||
+            _dragPosition != null);
+  }
 
   /// The pointer came onto the area around the handle: the toolbar comes out
   /// once it has rested there.
@@ -901,12 +944,19 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         k.isControlPressed &&
         k.isAltPressed &&
         k.isShiftPressed) {
-      _view.toolbarHidden = false;
-      setState(() => _forceReveal = true);
+      if (widget.appView) {
+        // The toolbar of a remote app's window comes out, and the keyboard goes to it.
+        _appReveal?.force();
+      } else {
+        _view.toolbarHidden = false;
+        setState(() => _forceReveal = true);
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         _toolbarScope.requestFocus();
         _toolbarScope.nextFocus();
+        // Nothing to give the keyboard to (the toolbar is not there): not kept out.
+        if (!_toolbarScope.hasFocus) _appReveal?.focusChanged(false);
       });
       return KeyEventResult.handled;
     }
@@ -1073,15 +1123,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _voice?.noticeShownIn(group: _collab?.multi ?? false) ?? false,
     _annotation?.notice != null,
     _roleNote != null,
-    _appNoticeCard != null,
   ];
-
-  /// The reminder of the other computer that asks for an answer, in the window of
-  /// a remote app; the light ones are a small note at the bottom.
-  AppViewNotice? get _appNoticeCard {
-    final notice = widget.appView ? _app?.notice : null;
-    return notice == null || notice.kind == AppViewNoticeKind.inputBlocked ? null : notice;
-  }
 
   /// Room the notices under the toolbar take: a row each, and a card (with its
   /// countdown) for every request for control.
@@ -1151,25 +1193,6 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                         key: const ValueKey('session-switch-arrival'),
                         text: context.l10n.controlSwitchNowController(name),
                         onDismiss: () => setState(() => _roleNote = null),
-                      ),
-              ),
-            ),
-            Padding(
-              padding: EdgeInsets.only(top: gap(7)),
-              child: SessionNoticeSwitcher(
-                child: _appNoticeCard == null
-                    ? null
-                    : AppViewNoticeCard(
-                        key: ValueKey('app-view-notice-${_appNoticeCard!.seq}'),
-                        notice: _appNoticeCard!,
-                        onFullDesktop: () {
-                          _app?.dismissNotice();
-                          _showFullDesktop();
-                        },
-                        onDismiss: () {
-                          _app?.dismissNotice();
-                          _focusVideo();
-                        },
                       ),
               ),
             ),
@@ -1328,44 +1351,31 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                                   child: Column(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      if (widget.appView && _app != null)
-                                        AppViewToolbar(
-                                          session: widget.session,
-                                          appView: _app!,
-                                          view: _view,
-                                          onFullDesktop: _showFullDesktop,
-                                          onEnd: () => unawaited(_endApp()),
-                                          onActionDone: _focusVideo,
-                                          onCollapse: _collapseToolbar,
-                                          scopeNode: _toolbarScope,
-                                          drag: _gripDrag,
-                                        )
-                                      else
-                                        SessionToolbar(
-                                          session: widget.session,
-                                          live: _live,
-                                          view: _view,
-                                          assist: _assist,
-                                          elevation: _elevation,
-                                          onRequestElevation: _requestElevation,
-                                          voice: _voice,
-                                          controlSwitch: _switch,
-                                          onRequestControlSwitch: _requestControlSwitch,
-                                          camera: _camera,
-                                          onViewCamera: () => unawaited(_viewCamera()),
-                                          windows: _windows,
-                                          annotation: _tiled ? null : _annotation,
-                                          collaboration: _collab,
-                                          secondary: _secondary,
-                                          chat: _chat,
-                                          scopeNode: _toolbarScope,
-                                          drag: _gripDrag,
-                                          onCollapse: _collapseToolbar,
-                                          onDisconnect: () => unawaited(_disconnect(context)),
-                                          onMenuOpenChanged: (open) =>
-                                              setState(() => _menuOpen = open),
-                                          onActionDone: _focusVideo,
-                                        ),
+                                      SessionToolbar(
+                                        session: widget.session,
+                                        live: _live,
+                                        view: _view,
+                                        assist: _assist,
+                                        elevation: _elevation,
+                                        onRequestElevation: _requestElevation,
+                                        voice: _voice,
+                                        controlSwitch: _switch,
+                                        onRequestControlSwitch: _requestControlSwitch,
+                                        camera: _camera,
+                                        onViewCamera: () => unawaited(_viewCamera()),
+                                        windows: _windows,
+                                        annotation: _tiled ? null : _annotation,
+                                        collaboration: _collab,
+                                        secondary: _secondary,
+                                        chat: _chat,
+                                        scopeNode: _toolbarScope,
+                                        drag: _gripDrag,
+                                        onCollapse: _collapseToolbar,
+                                        onDisconnect: () => unawaited(_disconnect(context)),
+                                        onMenuOpenChanged: (open) =>
+                                            setState(() => _menuOpen = open),
+                                        onActionDone: _focusVideo,
+                                      ),
                                       const SizedBox(height: 8),
                                       SessionStatChip(
                                         stats: _live.stats,
@@ -1388,6 +1398,24 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
           );
         },
       ),
+    );
+  }
+
+  /// The toolbar of a remote app's window, over the picture of the app and only
+  /// while there is one.
+  Widget _appToolbarLayer() {
+    final app = _app;
+    final reveal = _appReveal;
+    if (app == null || reveal == null || !app.active) return const SizedBox.shrink();
+    return AppViewToolbarLayer(
+      reveal: reveal,
+      session: widget.session,
+      appView: app,
+      stats: _live.stats,
+      onFullDesktop: _showFullDesktop,
+      onEnd: () => unawaited(_endApp()),
+      onActionDone: _focusVideo,
+      scopeNode: _toolbarScope,
     );
   }
 
@@ -1650,45 +1678,36 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
               ),
             ),
           ),
-        // A click of the remote app that landed outside it, and the app's screen
-        // following a new window size.
+        // What the remote app has to say, in the corner where it hides the least of
+        // it: the reminders of the other computer, the app's screen following a new
+        // window size, and who came or went.
         if (widget.appView)
           Positioned(
-            left: 12,
-            right: 12,
-            bottom: _hint != null ? 76 : 20,
-            child: IgnorePointer(
-              child: Center(
-                child: AnimatedSwitcher(
-                  duration: KdTokens.medium,
-                  switchInCurve: KdTokens.curve,
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, 0.25),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
+            left: 16,
+            right: 16,
+            bottom: _hint != null ? 72 : 16,
+            child: Align(
+              alignment: Alignment.bottomRight,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (_collab case final collab?) CollaborationToasts(live: collab),
+                  AppViewToasts(
+                    notice: _app?.notice,
+                    resizing: _app?.resizing ?? false,
+                    onFullDesktop: () {
+                      _app?.dismissNotice();
+                      _showFullDesktop();
+                    },
+                    onDismiss: () {
+                      _app?.dismissNotice();
+                      _focusVideo();
+                    },
                   ),
-                  child: switch (_app?.notice) {
-                    final notice? when notice.kind == AppViewNoticeKind.inputBlocked =>
-                      AppViewLightNote(
-                        key: ValueKey('app-view-light-${notice.seq}'),
-                        notice: notice,
-                      ),
-                    _ => const SizedBox.shrink(key: ValueKey('no-app-view-light')),
-                  },
-                ),
+                ],
               ),
             ),
-          ),
-        if (widget.appView && (_app?.resizing ?? false))
-          const Positioned(
-            right: 12,
-            bottom: 12,
-            child: IgnorePointer(child: AppViewResizingNote(key: ValueKey('app-view-resizing'))),
           ),
         // Which display is shown after switching.
         Positioned(
@@ -1714,7 +1733,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
           ),
         ),
         // Somebody came or went, somebody did something to the whole computer.
-        if (_collab case final collab?)
+        if (_collab case final collab? when !widget.appView)
           Positioned(
             top: (visible ? 106 : 20) + _noticesHeight + (_displayNote != null ? 44 : 0),
             left: 0,
@@ -1749,7 +1768,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
           right: 12,
           child: Center(child: _notices(context)),
         ),
-        if (_view.statsOverlay && _live.connected)
+        if (_view.statsOverlay && _live.connected && !widget.appView)
           Positioned(
             left: 12,
             bottom: 12,
@@ -1758,7 +1777,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
               sas: widget.session.sas,
             ),
           ),
-        _toolbarLayer(context, visible),
+        widget.appView ? _appToolbarLayer() : _toolbarLayer(context, visible),
         // Which Windows session to look at, asked for before there is a picture.
         if (_windows case final windows? when windows.pickerShown)
           Positioned.fill(

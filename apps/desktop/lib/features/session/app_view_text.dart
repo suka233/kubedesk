@@ -27,10 +27,14 @@ String appViewReasonText(AppLocalizations l, String? code) => switch (code) {
 };
 
 /// The reminder of the other computer, in a sentence for the window of the app.
+/// It names who the reminder is about (the owner of the window that took the
+/// click or is up in front, never the app of the window itself), and without a
+/// name says it without one.
 String appViewNoticeText(AppLocalizations l, AppViewNotice notice) {
   final name = notice.subject;
   return switch (notice.kind) {
-    AppViewNoticeKind.inputBlocked => l.appViewNoticeInputBlocked,
+    AppViewNoticeKind.inputBlocked =>
+      name == null ? l.appViewNoticeInputBlocked : l.appViewNoticeInputBlockedBy(name),
     AppViewNoticeKind.foregroundChanged =>
       name == null ? l.appViewNoticeForegroundUnknown : l.appViewNoticeForeground(name),
     AppViewNoticeKind.systemWindow =>
