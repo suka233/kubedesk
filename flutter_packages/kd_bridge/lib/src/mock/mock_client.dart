@@ -13,6 +13,7 @@ import '../api/control_switch.dart';
 import '../api/display.dart';
 import '../api/errors.dart';
 import '../api/group_chat.dart';
+import '../api/host_platform.dart';
 import '../api/host_security.dart';
 import '../api/maintenance.dart';
 import '../api/models.dart';
@@ -132,6 +133,7 @@ class MockKubeDeskClient extends KubeDeskClient
         MockHostElevation
     implements
         HostPanel,
+        HostPlatformSupportAccess,
         HostCollaborationProvider,
         HostGroupChatProvider,
         HostAnnotationAccess,
@@ -204,6 +206,9 @@ class MockKubeDeskClient extends KubeDeskClient
 
   @override
   final MockOptions options;
+
+  @override
+  HostPlatformSupport get hostPlatformSupport => options.hostPlatformSupport;
   @override
   bool get mockPortableElevation => options.windowsPortableElevation && !_installed;
   final math.Random _random;
