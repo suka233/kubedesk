@@ -499,6 +499,8 @@ fn print_windows(snapshot: &AppViewWindows) {
         "width_px": window.width_px, "height_px": window.height_px,
         "x_points": window.x_points, "y_points": window.y_points,
         "capture_width_px": window.capture_width_px, "capture_height_px": window.capture_height_px,
+        "title_bar": window.title_bar.as_ref().map(|rect| [rect.x, rect.y, rect.width, rect.height]),
+        "window_buttons": window.window_buttons.as_ref().map(|rect| [rect.x, rect.y, rect.width, rect.height]),
     })).collect();
     println!(
         "App view windows {}",
