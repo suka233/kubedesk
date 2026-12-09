@@ -992,10 +992,7 @@ impl Node {
         #[cfg(all(feature = "workspace", any(target_os = "macos", target_os = "windows")))]
         let workspace =
             if !config.pattern && config.resources.is_none() && config.windows_sessions.is_none() {
-                crate::workspace::Registry::open(Arc::new(crate::workspace::journal::Journal::new(
-                    self.data_dir(),
-                )))
-                .await
+                crate::workspace::Registry::open_local(self.data_dir()).await
             } else {
                 None
             };
@@ -2553,7 +2550,7 @@ async fn run_host(
     #[cfg(all(target_os = "macos", feature = "screen", feature = "input"))]
     if remote_virtual_displays {
         driver = driver.with_virtual_displays(Box::new(virtual_display::Backend::new(
-            session_id.clone(), callbacks.events.clone(), security.clone(),
+            session_id.clone(), callbacks.events.clone(), security.clone(), node.data_dir(),
         )));
     }
     #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]

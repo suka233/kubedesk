@@ -84,6 +84,8 @@ pub struct Registry {
     journal: Arc<dyn Store>,
     owners: Mutex<HashMap<Window, WindowOwner>>,
     icons: Mutex<HashMap<PathBuf, CachedIcon>>,
+    #[cfg(target_os = "macos")]
+    display_data_dir: Option<PathBuf>,
     #[cfg(all(target_os = "macos", feature = "input"))]
     window_moves: Mutex<()>,
     #[cfg(all(target_os = "macos", feature = "input"))]
@@ -141,6 +143,8 @@ impl Registry {
             journal,
             owners: Mutex::default(),
             icons: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            display_data_dir: None,
             #[cfg(all(target_os = "macos", feature = "input"))]
             window_moves: Mutex::default(),
             #[cfg(all(target_os = "macos", feature = "input"))]
@@ -149,13 +153,35 @@ impl Registry {
     }
 
     /// Recovers existing placements and checks native window capture availability.
+    #[cfg(target_os = "windows")]
     pub async fn open(journal: Arc<dyn Store>) -> Option<Arc<Self>> {
+        Self::recover(Self::new(journal)).await
+    }
+
+    pub(crate) async fn open_local(data_dir: PathBuf) -> Option<Arc<Self>> {
+        Self::recover(Self {
+            #[cfg(target_os = "macos")]
+            display_data_dir: Some(data_dir.clone()),
+            ..Self::new(Arc::new(journal::Journal::new(data_dir)))
+        })
+        .await
+    }
+
+    #[cfg(target_os = "macos")]
+    fn display_scope(&self) -> kd_capture::Result<kd_capture::VirtualDisplayScope> {
+        self.display_data_dir.as_deref().map_or_else(
+            || Ok(kd_capture::VirtualDisplayScope::default()),
+            kd_capture::VirtualDisplayScope::for_data_dir,
+        )
+    }
+
+    async fn recover(registry: Self) -> Option<Arc<Self>> {
         let (ready, result) = tokio::sync::oneshot::channel();
         std::thread::Builder::new()
             .name("workspace.recovery".into())
             .spawn(move || {
                 if let Err(error) = kd_capture::with_platform_context(|| {
-                    journal::recover(&*journal, recover_native, |window| {
+                    journal::recover(&*registry.journal, recover_native, |window| {
                         native::rect(window).map(drop)
                     })
                 }) {
@@ -163,8 +189,7 @@ impl Registry {
                     let _ = ready.send(None);
                     return;
                 }
-                let registry =
-                    kd_capture::window_capture_supported().then(|| Arc::new(Self::new(journal)));
+                let registry = kd_capture::window_capture_supported().then(|| Arc::new(registry));
                 let _ = ready.send(registry);
             })
             .map_err(|error| tracing::warn!(%error, "could not start workspace recovery"))
@@ -724,8 +749,11 @@ impl Desktop {
             .unwrap_or(placement);
         let origin = original_display(saved.bounds)?;
         self.save_placement(saved, Some(origin))?;
-        let display =
-            kd_capture::VirtualDisplay::new(screen.width, screen.height).map_err(|error| {
+        let display = self
+            .registry
+            .display_scope()
+            .and_then(|scope| scope.workspace(screen.width, screen.height))
+            .map_err(|error| {
                 tracing::warn!(%error, "macOS virtual display creation failed");
                 Status::Unavailable
             })?;

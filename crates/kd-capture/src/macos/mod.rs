@@ -146,9 +146,15 @@ fn display_geometry(
 }
 
 fn active_display_ids() -> Result<Vec<u32>> {
+    display_ids(CGGetActiveDisplayList)
+}
+
+fn display_ids(
+    enumerate: unsafe extern "C-unwind" fn(u32, *mut u32, *mut u32) -> CGError,
+) -> Result<Vec<u32>> {
     let mut count = 0;
     // SAFETY: The count pointer is valid; a null list requests the current count.
-    let error = unsafe { CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count) };
+    let error = unsafe { enumerate(0, std::ptr::null_mut(), &mut count) };
     if error.0 != 0 {
         return Err(CaptureError::Platform(format!(
             "display enumeration: {error:?}"
@@ -156,7 +162,7 @@ fn active_display_ids() -> Result<Vec<u32>> {
     }
     let mut displays = vec![0; count as usize];
     // SAFETY: The allocated list holds count identifiers and the count output is valid.
-    let error = unsafe { CGGetActiveDisplayList(count, displays.as_mut_ptr(), &mut count) };
+    let error = unsafe { enumerate(count, displays.as_mut_ptr(), &mut count) };
     if error.0 != 0 {
         return Err(CaptureError::Platform(format!(
             "display enumeration: {error:?}"

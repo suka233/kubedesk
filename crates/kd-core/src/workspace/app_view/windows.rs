@@ -16,6 +16,8 @@ pub(super) struct WindowClassification {
     small_auxiliary: HashSet<u64>,
     ignored: HashSet<u64>,
     confirmed_roots: HashMap<u64, ConfirmedRoot>,
+    offscreen: HashSet<u64>,
+    pub(super) accessibility: native::AppWindowScan,
     pub(super) placement_failed: bool,
 }
 
@@ -30,18 +32,40 @@ struct ConfirmedRoot {
 }
 
 impl WindowClassification {
+    pub(super) fn live_windows(
+        &mut self,
+        published: &[WindowInfo],
+        visible: &[DesktopWindow],
+        pid: u32,
+        recheck_offscreen: bool,
+        all_windows: impl FnOnce() -> Outcome<Vec<DesktopWindow>>,
+    ) -> Outcome<HashSet<u64>> {
+        let mut live = window_ids(visible, pid);
+        self.offscreen.retain(|id| !live.contains(id));
+        let must_verify = published
+            .iter()
+            .map(|window| window.window_id)
+            .chain(self.small_auxiliary.iter().copied())
+            .any(|id| !live.contains(&id) && (recheck_offscreen || !self.offscreen.contains(&id)));
+        if must_verify {
+            // A window can be minimized or on another Space when it leaves the visible list.
+            self.offscreen = window_ids(&all_windows()?, pid)
+                .difference(&live)
+                .copied()
+                .collect();
+        }
+        live.extend(self.offscreen.iter().copied());
+        self.small_auxiliary.retain(|id| live.contains(id));
+        Ok(live)
+    }
+
     pub(super) fn publish(
         &mut self,
         updates: &watch::Sender<Vec<WindowInfo>>,
-        quartz: &[DesktopWindow],
+        live: &HashSet<u64>,
         pid: u32,
         observe: impl FnOnce(&mut Self) -> Outcome<Vec<WindowInfo>>,
     ) -> Outcome<()> {
-        let live: HashSet<_> = quartz
-            .iter()
-            .filter(|window| window.owner.pid == pid)
-            .map(|window| window.id)
-            .collect();
         self.confirmed_roots.retain(|id, _| {
             let present = live.contains(id);
             if !present {
@@ -83,6 +107,45 @@ impl WindowClassification {
         });
         observed.map(|_| ())
     }
+
+    pub(super) fn top_level(
+        &mut self,
+        owner: Process,
+        seamless: bool,
+        quartz: &[DesktopWindow],
+    ) -> Outcome<Vec<AppWindow>> {
+        let ax = if seamless {
+            let sizes: HashMap<_, _> = quartz
+                .iter()
+                .filter(|window| window.owner.pid == owner.pid && visible(window))
+                .map(|window| (window.id, window.size))
+                .collect();
+            self.accessibility
+                .read(owner, |id| sizes.get(&id.0).copied())
+        } else {
+            native::app_windows(owner, false)
+        }
+        .map_err(window_error)?;
+        let candidates = placement_candidates(owner, ax, quartz, self);
+        if !seamless {
+            log_ignored(
+                &mut self.ignored,
+                quartz.iter().filter(|window| {
+                    window.owner.pid == owner.pid
+                        && !candidates.iter().any(|item| item.window.id.0 == window.id)
+                }),
+            );
+        }
+        Ok(candidates)
+    }
+}
+
+fn window_ids(windows: &[DesktopWindow], pid: u32) -> HashSet<u64> {
+    windows
+        .iter()
+        .filter(|window| window.owner.pid == pid)
+        .map(|window| window.id)
+        .collect()
 }
 
 pub(super) fn supported() -> bool {
@@ -94,19 +157,13 @@ pub(super) fn top_level(
     seamless: bool,
     classification: &mut WindowClassification,
 ) -> Outcome<Vec<AppWindow>> {
-    let ax = native::app_windows(owner, seamless).map_err(window_error)?;
-    let quartz = kd_capture::macos_all_desktop_windows().map_err(display_error)?;
-    let candidates = placement_candidates(owner, ax, &quartz, classification);
-    if !seamless {
-        log_ignored(
-            &mut classification.ignored,
-            quartz.iter().filter(|window| {
-                window.owner.pid == owner.pid
-                    && !candidates.iter().any(|item| item.window.id.0 == window.id)
-            }),
-        );
-    }
-    Ok(candidates)
+    let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+    classification.live_windows(&[], &quartz, owner.pid, true, all_windows)?;
+    classification.top_level(owner, seamless, &quartz)
+}
+
+pub(super) fn all_windows() -> Outcome<Vec<DesktopWindow>> {
+    kd_capture::macos_all_desktop_windows().map_err(display_error)
 }
 
 fn placement_candidates(
@@ -117,8 +174,6 @@ fn placement_candidates(
 ) -> Vec<AppWindow> {
     let windows = quartz.iter().filter(|window| window.owner.pid == owner.pid);
     let auxiliary = &mut classification.small_auxiliary;
-    // Keep the decision while a window is hidden or while AX omits it.
-    auxiliary.retain(|id| windows.clone().any(|window| window.id == *id));
     let mut eligible = HashSet::new();
     for window in windows.filter(|window| window.layer == 0 && visible(window)) {
         let (width, height) = window.size;
@@ -517,17 +572,22 @@ mod tests {
         let (updates, observed) = watch::channel(Vec::new());
         let mut scan = |quartz: &[DesktopWindow], stage: &DisplayInfo| {
             classification
-                .publish(&updates, quartz, OWNER.pid, |classification| {
-                    Ok(inventory(
-                        &ax,
-                        quartz,
-                        stage,
-                        OWNER.pid,
-                        true,
-                        |_| true,
-                        classification,
-                    ))
-                })
+                .publish(
+                    &updates,
+                    &window_ids(quartz, OWNER.pid),
+                    OWNER.pid,
+                    |classification| {
+                        Ok(inventory(
+                            &ax,
+                            quartz,
+                            stage,
+                            OWNER.pid,
+                            true,
+                            |_| true,
+                            classification,
+                        ))
+                    },
+                )
                 .unwrap();
             observed.borrow().clone()
         };
@@ -570,17 +630,22 @@ mod tests {
                     classification.placement_failed = result.is_err();
                 }
                 classification
-                    .publish(&updates, quartz, OWNER.pid, |classification| {
-                        Ok(inventory(
-                            &ax,
-                            quartz,
-                            stage,
-                            OWNER.pid,
-                            true,
-                            |_| true,
-                            classification,
-                        ))
-                    })
+                    .publish(
+                        &updates,
+                        &window_ids(quartz, OWNER.pid),
+                        OWNER.pid,
+                        |classification| {
+                            Ok(inventory(
+                                &ax,
+                                quartz,
+                                stage,
+                                OWNER.pid,
+                                true,
+                                |_| true,
+                                classification,
+                            ))
+                        },
+                    )
                     .unwrap();
                 observed.borrow().clone()
             };
@@ -657,17 +722,22 @@ mod tests {
         let (updates, observed) = watch::channel(Vec::new());
         let mut scan = |ax: &[AppWindow], quartz: &[DesktopWindow]| {
             classification
-                .publish(&updates, quartz, OWNER.pid, |classification| {
-                    Ok(inventory(
-                        ax,
-                        quartz,
-                        &stage,
-                        OWNER.pid,
-                        true,
-                        |_| true,
-                        classification,
-                    ))
-                })
+                .publish(
+                    &updates,
+                    &window_ids(quartz, OWNER.pid),
+                    OWNER.pid,
+                    |classification| {
+                        Ok(inventory(
+                            ax,
+                            quartz,
+                            &stage,
+                            OWNER.pid,
+                            true,
+                            |_| true,
+                            classification,
+                        ))
+                    },
+                )
                 .unwrap();
             observed.borrow().clone()
         };
@@ -682,6 +752,78 @@ mod tests {
         }
         assert!(scan(&[], &[surface(1, OWNER.pid + 1, 0, 810.0)]).is_empty());
         assert!(scan(&[], &root).is_empty());
+    }
+
+    #[test]
+    fn visible_scans_verify_a_missing_window_only_on_disappearance_or_recheck() {
+        let stage = stage();
+        let ax = [ax_window(1, false, true, Vec::new())];
+        let root = [surface(1, OWNER.pid, 0, 810.0)];
+        let mut hidden = root.clone();
+        hidden[0].visible = false;
+        let mut classification = WindowClassification::default();
+        let (updates, observed) = watch::channel(Vec::new());
+        let mut full_reads = 0;
+        let mut scan = |ax: &[AppWindow],
+                        visible: &[DesktopWindow],
+                        full: Outcome<Vec<DesktopWindow>>,
+                        recheck| {
+            let before = full_reads;
+            let live = classification.live_windows(
+                &observed.borrow(),
+                visible,
+                OWNER.pid,
+                recheck,
+                || {
+                    full_reads += 1;
+                    full
+                },
+            );
+            let result = live.and_then(|live| {
+                classification.publish(&updates, &live, OWNER.pid, |classification| {
+                    Ok(inventory(
+                        ax,
+                        visible,
+                        &stage,
+                        OWNER.pid,
+                        true,
+                        |_| true,
+                        classification,
+                    ))
+                })
+            });
+            (full_reads - before, result, observed.borrow().clone())
+        };
+        let (reads, result, initial) = scan(&ax, &root, Err(Code::MoveFailed), true);
+        assert_eq!(reads, 0);
+        assert_eq!(result, Ok(()));
+        assert_eq!(initial.len(), 1);
+        for recheck in [false, true] {
+            assert_eq!(
+                scan(&[], &root, Err(Code::MoveFailed), recheck),
+                (0, Ok(()), initial.clone())
+            );
+        }
+        assert_eq!(
+            scan(&[], &[], Err(Code::MoveFailed), false),
+            (1, Err(Code::MoveFailed), initial.clone())
+        );
+        assert_eq!(
+            scan(&[], &[], Ok(hidden.to_vec()), false),
+            (1, Ok(()), initial.clone())
+        );
+        for _ in 0..15 {
+            assert_eq!(
+                scan(&[], &[], Err(Code::MoveFailed), false),
+                (0, Ok(()), initial.clone())
+            );
+        }
+        let reused = vec![surface(1, OWNER.pid + 1, 0, 810.0)];
+        assert_eq!(scan(&[], &[], Ok(reused), true), (1, Ok(()), Vec::new()));
+        assert_eq!(
+            scan(&[], &root, Err(Code::MoveFailed), false),
+            (0, Ok(()), Vec::new())
+        );
     }
 
     #[test]
@@ -711,9 +853,17 @@ mod tests {
         assert!(placement_candidates(OWNER, Vec::new(), &quartz, &mut classification).is_empty());
 
         let mut scan = |quartz: &[DesktopWindow], has_close_button| {
+            let visible: Vec<_> = quartz
+                .iter()
+                .filter(|window| window.visible)
+                .cloned()
+                .collect();
+            classification
+                .live_windows(&[], &visible, OWNER.pid, true, || Ok(quartz.to_vec()))
+                .unwrap();
             let mut window = ax_window(1, false, false, Vec::new());
             window.has_close_button = has_close_button;
-            placement_candidates(OWNER, vec![window], quartz, &mut classification)
+            placement_candidates(OWNER, vec![window], &visible, &mut classification)
         };
         assert!(scan(&quartz, false).is_empty());
         quartz[0].visible = false;

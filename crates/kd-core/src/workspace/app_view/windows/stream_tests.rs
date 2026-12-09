@@ -56,9 +56,16 @@ impl WindowScan {
         let mut ax = ax_window(self.window, false, true, Vec::new());
         ax.window.owner = self.owner;
         self.classification.placement_failed = placement.is_err();
+        let live = self.classification.live_windows(
+            &self.updates.borrow(),
+            quartz,
+            self.owner.pid,
+            false,
+            || Ok(quartz.to_vec()),
+        )?;
         let publication =
             self.classification
-                .publish(&self.updates, quartz, self.owner.pid, |classification| {
+                .publish(&self.updates, &live, self.owner.pid, |classification| {
                     Ok(inventory(
                         &[ax],
                         quartz,

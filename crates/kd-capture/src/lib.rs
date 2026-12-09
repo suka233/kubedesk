@@ -380,7 +380,7 @@ pub fn macos_work_areas() -> Result<Vec<Rect>> {
 }
 
 #[cfg(all(feature = "native", target_os = "macos"))]
-pub use macos::virtual_display::{DisplayArrangement, VirtualDisplay};
+pub use macos::virtual_display::{DisplayArrangement, VirtualDisplay, VirtualDisplayScope};
 
 #[cfg(all(target_os = "macos", feature = "native"))]
 pub use macos::annotation_filter::{

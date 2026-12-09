@@ -1,5 +1,7 @@
+use std::path::PathBuf;
+
 use async_trait::async_trait;
-use kd_capture::{CaptureError, VirtualDisplay};
+use kd_capture::{CaptureError, VirtualDisplay, VirtualDisplayScope};
 use kd_session::runtime::{
     RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease,
     VirtualDisplayStatus as Status,
@@ -13,6 +15,7 @@ pub(super) struct Backend {
     events: broadcast::Sender<HostEvent>,
     security: watch::Receiver<HostSecuritySettings>,
     supported: bool,
+    data_dir: PathBuf,
 }
 
 impl Backend {
@@ -20,12 +23,14 @@ impl Backend {
         session_id: String,
         events: broadcast::Sender<HostEvent>,
         security: watch::Receiver<HostSecuritySettings>,
+        data_dir: PathBuf,
     ) -> Self {
         Self {
             session_id,
             events,
             security,
             supported: kd_capture::macos_virtual_display_supported(),
+            data_dir,
         }
     }
 }
@@ -58,8 +63,9 @@ impl VirtualDisplayBackend for Backend {
         width: u32,
         height: u32,
     ) -> Result<Box<dyn VirtualDisplayLease>, Status> {
+        let data_dir = self.data_dir.clone();
         let lease = tokio::task::spawn_blocking(move || {
-            let display = VirtualDisplay::new_remote(width, height)?;
+            let display = VirtualDisplayScope::for_data_dir(&data_dir)?.remote(width, height)?;
             Ok::<_, CaptureError>(Lease {
                 id: display.capture_id()?,
                 _display: display,

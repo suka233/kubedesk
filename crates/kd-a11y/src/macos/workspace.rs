@@ -23,7 +23,7 @@ mod app_activity;
 mod app_windows;
 pub use app_activity::{AppActivity, AppNotification, read_app_activity};
 pub use app_windows::{
-    AppCaret, AppWindow, AppWindowObserver, activate_application, app_caret,
+    AppCaret, AppWindow, AppWindowObserver, AppWindowScan, activate_application, app_caret,
     app_window_identity_supported, app_windows,
 };
 

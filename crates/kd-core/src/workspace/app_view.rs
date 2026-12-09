@@ -446,6 +446,7 @@ impl Lease {
                     }
                 };
                 let mut next_ax = Instant::now();
+                let mut next_offscreen = next_ax;
                 loop {
                     let notified = if let Some(watcher) = &observer {
                         match watcher.wait(WINDOW_POLL) {
@@ -476,7 +477,9 @@ impl Lease {
                         next_ax = Instant::now();
                         continue;
                     }
-                    let refresh_ax = notified || Instant::now() >= next_ax;
+                    let now = Instant::now();
+                    let refresh_ax = notified || now >= next_ax;
+                    let recheck_offscreen = now >= next_offscreen;
                     if refresh_ax && !kd_capture::with_platform_context(|| running(process)) {
                         exited.send_replace(true);
                         break;
@@ -484,12 +487,20 @@ impl Lease {
                     if refresh_ax {
                         next_ax = Instant::now() + POLL;
                     }
+                    if recheck_offscreen {
+                        next_offscreen = now + POLL;
+                    }
                     match desktop.with_desktop(|desktop| {
                         kd_capture::with_platform_context(|| {
+                            if refresh_ax && let Some(observer) = &observer {
+                                observer.invalidate_chrome(&mut desktop.window_classification.accessibility);
+                            }
                             if seamless {
-                                desktop.scan_windows(refresh_ax)
-                            } else {
+                                desktop.scan_windows(refresh_ax, recheck_offscreen)
+                            } else if refresh_ax {
                                 desktop.check_windows(false)
+                            } else {
+                                Ok(())
                             }
                         })
                     }) {
@@ -752,7 +763,7 @@ impl DesktopApp {
                 .max(window_pixels(largest.1, scale))
                 .min(size.max_height & !1);
         }
-        self.display = Some(new_display(size)?);
+        self.display = Some(new_display(&registry, size)?);
         let area = if seamless {
             self.grow_stage(largest)?
         } else {
@@ -777,7 +788,7 @@ impl DesktopApp {
         );
         if seamless {
             self.ax_windows = windows;
-            self.publish_windows()?;
+            self.publish_windows(true)?;
         }
         Ok(())
     }
@@ -792,7 +803,7 @@ impl DesktopApp {
         self.move_windows(retile)
     }
 
-    fn scan_windows(&mut self, refresh_ax: bool) -> Outcome<()> {
+    fn scan_windows(&mut self, refresh_ax: bool, recheck_offscreen: bool) -> Outcome<()> {
         let placement = if refresh_ax {
             let result = self.refresh_window_placement();
             self.window_classification.placement_failed = result.is_err();
@@ -800,7 +811,7 @@ impl DesktopApp {
         } else {
             Ok(())
         };
-        let publication = self.publish_windows();
+        let publication = self.publish_windows(recheck_offscreen);
         placement.and(publication)
     }
 
@@ -810,7 +821,10 @@ impl DesktopApp {
             .window_moves
             .lock()
             .expect("window placement changes");
-        self.ax_windows = windows::top_level(self.process, true, &mut self.window_classification)?;
+        let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+        self.ax_windows = self
+            .window_classification
+            .top_level(self.process, true, &quartz)?;
         DisplayArrangement::position_app_views().map_err(display_error)?;
         let largest = self
             .ax_windows
@@ -826,28 +840,31 @@ impl DesktopApp {
         self.move_windows(false)
     }
 
-    fn publish_windows(&mut self) -> Outcome<()> {
-        self.publish_window_frames(None)
+    fn publish_windows(&mut self, recheck_offscreen: bool) -> Outcome<()> {
+        if self.window_updates.is_none() {
+            return Ok(());
+        }
+        let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+        self.publish_window_frames(&quartz, recheck_offscreen)
     }
 
-    fn publish_window_frames(&mut self, resized: Option<(WindowId, LogicalRect)>) -> Outcome<()> {
+    fn publish_window_frames(
+        &mut self,
+        quartz: &[DesktopWindow],
+        recheck_offscreen: bool,
+    ) -> Outcome<()> {
         let Some(updates) = &self.window_updates else {
             return Ok(());
         };
-        let mut quartz = kd_capture::macos_all_desktop_windows().map_err(display_error)?;
-        if let Some((id, frame)) = resized
-            && let Some(window) = quartz
-                .iter_mut()
-                .find(|window| window.id == id.0 && window.owner.pid == self.process.pid)
-        {
-            window.origin = LogicalPoint {
-                x: frame.x,
-                y: frame.y,
-            };
-            window.size = (frame.width, frame.height);
-        }
+        let live = self.window_classification.live_windows(
+            &updates.borrow(),
+            quartz,
+            self.process.pid,
+            recheck_offscreen,
+            windows::all_windows,
+        )?;
         self.window_classification
-            .publish(updates, &quartz, self.process.pid, |classification| {
+            .publish(updates, &live, self.process.pid, |classification| {
                 let stage = self
                     .display
                     .as_ref()
@@ -858,7 +875,7 @@ impl DesktopApp {
                     .is_some_and(|app| app.pid == self.process.pid);
                 Ok(windows::inventory(
                     &self.ax_windows,
-                    &quartz,
+                    quartz,
                     &stage,
                     self.process.pid,
                     foreground,
@@ -955,8 +972,22 @@ impl DesktopApp {
             }
             _ => return Err(Code::InvalidRequest),
         };
-        self.ax_windows = windows::top_level(self.process, true, &mut self.window_classification)?;
-        self.publish_window_frames(resized)
+        let mut quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+        if let Some((id, frame)) = resized
+            && let Some(window) = quartz
+                .iter_mut()
+                .find(|window| window.id == id.0 && window.owner.pid == self.process.pid)
+        {
+            window.origin = LogicalPoint {
+                x: frame.x,
+                y: frame.y,
+            };
+            window.size = (frame.width, frame.height);
+        }
+        self.ax_windows = self
+            .window_classification
+            .top_level(self.process, true, &quartz)?;
+        self.publish_window_frames(&quartz, true)
     }
 
     fn move_windows(&mut self, retile: bool) -> Outcome<()> {
@@ -1040,7 +1071,7 @@ impl DesktopApp {
                 Ok(()) => {
                     DisplayArrangement::position_app_views().map_err(display_error)?;
                     self.move_windows(true)?;
-                    self.publish_windows()?;
+                    self.publish_windows(true)?;
                     tracing::info!(
                         width = size.width,
                         height = size.height,
@@ -1053,7 +1084,7 @@ impl DesktopApp {
                 }
             }
         }
-        self.replacement = Some(new_display(size)?);
+        self.replacement = Some(new_display(&registry, size)?);
         self.move_windows(true)?;
         let old = self.display.take().expect("old app display");
         let old_id = old.id();
@@ -1061,7 +1092,7 @@ impl DesktopApp {
         old.release_and_wait(RELEASE_WAIT).map_err(display_error)?;
         DisplayArrangement::position_app_views().map_err(display_error)?;
         let id = self.display.as_ref().expect("replacement app display").id();
-        self.publish_windows()?;
+        self.publish_windows(true)?;
         tracing::info!(
             old_id,
             display_id = id,
@@ -1520,13 +1551,15 @@ fn physical_displays(registry: &Registry) -> kd_capture::Result<Vec<(u32, Rect)>
     Ok(physical)
 }
 
-fn new_display(size: MatchWindowSize) -> Outcome<VirtualDisplay> {
-    let display = VirtualDisplay::new_app_view(
-        (size.width, size.height),
-        (size.max_width, size.max_height),
-        size.hi_dpi,
-    )
-    .map_err(display_error)?;
+fn new_display(registry: &Registry, size: MatchWindowSize) -> Outcome<VirtualDisplay> {
+    let scope = registry.display_scope().map_err(display_error)?;
+    let display = scope
+        .app_view(
+            (size.width, size.height),
+            (size.max_width, size.max_height),
+            size.hi_dpi,
+        )
+        .map_err(display_error)?;
     DisplayArrangement::position_app_views().map_err(display_error)?;
     Ok(display)
 }

@@ -30,6 +30,7 @@ serde = { workspace = true, optional = true, features = ["derive"] }
 cc = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = { workspace = true, optional = true }
 objc2 = { version = "0.6.3", optional = true }
 objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSString", "NSUserDefaults", "NSValue", "NSGeometry", "NSLocale", "NSNotification", "NSObject", "NSEnumerator"] }
 objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "libc", "NSAccessibilityProtocols", "NSAppearance", "NSApplication", "NSAttributedString", "NSButton", "NSColor", "NSControl", "NSCursor", "NSEvent", "NSFont", "NSGraphics", "NSImage", "NSImageRep", "NSGraphicsContext", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSWorkspace", "objc2-core-graphics"] }

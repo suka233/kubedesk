@@ -258,7 +258,7 @@ impl DesktopMatch {
             .lock()
             .expect("window placement changes");
         self.layout_changed = true;
-        self.display = Some(new_display(size)?);
+        self.display = Some(new_display(&self.windows.registry, size)?);
         let display = self.display.as_ref().expect("display created");
         display
             .make_primary(&self.arrangement, self.source_display, None)
@@ -615,13 +615,17 @@ impl SavedWindows {
     }
 }
 
-fn new_display(size: MatchWindowSize) -> Outcome<VirtualDisplay> {
-    VirtualDisplay::new_matched(
-        (size.width, size.height),
-        (size.max_width, size.max_height),
-        size.hi_dpi,
-    )
-    .map_err(display_error)
+fn new_display(registry: &Registry, size: MatchWindowSize) -> Outcome<VirtualDisplay> {
+    registry
+        .display_scope()
+        .and_then(|scope| {
+            scope.matched(
+                (size.width, size.height),
+                (size.max_width, size.max_height),
+                size.hi_dpi,
+            )
+        })
+        .map_err(display_error)
 }
 
 pub(super) fn overlaps(window: LogicalRect, area: LogicalRect) -> bool {

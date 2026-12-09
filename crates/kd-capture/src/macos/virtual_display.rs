@@ -14,6 +14,9 @@ use std::{
     thread,
 };
 
+mod identity;
+pub use identity::VirtualDisplayScope;
+
 const VENDOR_ID: u32 = 0x6b64;
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
 // Creation can try three candidates, each with a readiness and a release wait.
@@ -23,7 +26,6 @@ static WORKSPACE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static REMOTE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static MATCHED_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static APP_VIEW_DISPLAYS: AtomicU32 = AtomicU32::new(0);
-static NEXT_SERIAL: AtomicU32 = AtomicU32::new(1);
 static OWNED_DISPLAYS: Mutex<BTreeMap<u32, OwnedDisplay>> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone, Copy)]
@@ -45,13 +47,13 @@ impl Kind {
     }
 
     fn reserve(self) -> Result<DisplaySlot> {
-        let (slots, maximum) = match self {
-            Self::Workspace => (&WORKSPACE_DISPLAYS, 1),
-            Self::Remote => (&REMOTE_DISPLAYS, 2),
-            Self::Matched => (&MATCHED_DISPLAYS, 2),
-            // Four applications and one temporary replacement during a resize.
-            Self::AppView => (&APP_VIEW_DISPLAYS, 5),
+        let slots = match self {
+            Self::Workspace => &WORKSPACE_DISPLAYS,
+            Self::Remote => &REMOTE_DISPLAYS,
+            Self::Matched => &MATCHED_DISPLAYS,
+            Self::AppView => &APP_VIEW_DISPLAYS,
         };
+        let maximum = self.slots().len() as u32;
         slots
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
                 (active < maximum).then_some(active + 1)
@@ -371,9 +373,12 @@ impl NativeDisplay {
         kind: Kind,
         limit: (u32, u32),
         mode: Mode,
+        serial: u32,
     ) -> std::result::Result<(Self, Mode), CreateError> {
-        let serial =
-            (std::process::id() << 16) | (NEXT_SERIAL.fetch_add(1, Ordering::Relaxed) & 0xffff);
+        // A previous candidate can still be online after a timed-out removal.
+        if identity::serial_online(serial).map_err(CreateError::Native)? {
+            return Err(CreateError::Native(CaptureError::VirtualDisplayLimit));
+        }
         let (object, id) =
             objc2::rc::autoreleasepool(|_| classes.create(kind, limit, mode, serial))
                 .map_err(CreateError::Native)?;
@@ -455,41 +460,49 @@ pub struct VirtualDisplay {
     commands: mpsc::Sender<Command>,
     removed: Option<mpsc::Receiver<()>>,
     removal_timeout: Duration,
+    scope: VirtualDisplayScope,
 }
 
 impl VirtualDisplay {
     /// Creates an extended workspace display, accepting the system's mode if needed.
     pub fn new(width: u32, height: u32) -> Result<Self> {
-        Self::create(Kind::Workspace, (width, height), (width, height), false)
+        VirtualDisplayScope::default().workspace(width, height)
     }
 
     /// Creates a virtual monitor in the normal display inventory.
     pub fn new_remote(width: u32, height: u32) -> Result<Self> {
-        Self::create(Kind::Remote, (width, height), (width, height), false)
+        VirtualDisplayScope::default().remote(width, height)
     }
 
     /// Creates a display for window matching, with its maximum physical size fixed at creation.
     pub fn new_matched(size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
-        Self::create(Kind::Matched, size, limit, hi_dpi)
+        VirtualDisplayScope::default().matched(size, limit, hi_dpi)
     }
 
     /// Creates an extended display for application capture outside the ordinary display inventory.
     /// As with matched displays, macOS can limit the usable mode range at creation.
     pub fn new_app_view(size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
-        let display = Self::create(Kind::AppView, size, limit, hi_dpi)?;
-        if CGDisplayIsMain(display.id) {
-            return Err(CaptureError::Platform(
-                "macOS made the application display primary".into(),
-            ));
-        }
-        Ok(display)
+        VirtualDisplayScope::default().app_view(size, limit, hi_dpi)
     }
 
-    fn create(kind: Kind, size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
-        Self::spawn(kind, Mode::requested(size, limit, hi_dpi)?, limit, true)
+    fn create(
+        scope: VirtualDisplayScope,
+        kind: Kind,
+        size: (u32, u32),
+        limit: (u32, u32),
+        hi_dpi: bool,
+    ) -> Result<Self> {
+        Self::spawn(
+            scope,
+            kind,
+            Mode::requested(size, limit, hi_dpi)?,
+            limit,
+            true,
+        )
     }
 
     fn spawn(
+        scope: VirtualDisplayScope,
         kind: Kind,
         requested: Mode,
         limit: (u32, u32),
@@ -497,6 +510,7 @@ impl VirtualDisplay {
     ) -> Result<Self> {
         let classes = Classes::load().ok_or(CaptureError::Unsupported)?;
         let slot = kind.reserve()?;
+        let (serial, claim) = scope.claim(kind)?;
         let (ready, result) = mpsc::sync_channel(1);
         let (commands, work) = mpsc::channel();
         let (done, removed) = mpsc::channel();
@@ -504,7 +518,7 @@ impl VirtualDisplay {
             .name("capture.virtual-display".into())
             .spawn(move || {
                 let display = create_mode(requested, limit, retry_substituted, |limit, mode| {
-                    NativeDisplay::create(&classes, kind, limit, mode)
+                    NativeDisplay::create(&classes, kind, limit, mode, serial)
                 });
                 match display {
                     Ok((display, limit, mode)) => {
@@ -526,6 +540,7 @@ impl VirtualDisplay {
                         let _ = ready.send(Err(error));
                     }
                 }
+                drop(claim);
                 drop(slot);
                 let _ = done.send(());
             })
@@ -547,6 +562,7 @@ impl VirtualDisplay {
                     READY_TIMEOUT + Duration::from_millis(100)
                 }
             },
+            scope,
         })
     }
 
@@ -558,8 +574,9 @@ impl VirtualDisplay {
         hi_dpi: bool,
     ) -> Result<Option<Self>> {
         let requested = Mode::requested(size, limit, hi_dpi)?;
+        let scope = self.scope;
         self.resize_matched_with(requested, limit, |mode, limit, retry_substituted| {
-            Self::spawn(Kind::Matched, mode, limit, retry_substituted)
+            Self::spawn(scope, Kind::Matched, mode, limit, retry_substituted)
         })
     }
 
@@ -1316,6 +1333,7 @@ mod tests {
             commands,
             removed: Some(removed),
             removal_timeout: Duration::ZERO,
+            scope: VirtualDisplayScope::default(),
         };
 
         let requested = Mode::requested((2562, 1440), limit, false).unwrap();

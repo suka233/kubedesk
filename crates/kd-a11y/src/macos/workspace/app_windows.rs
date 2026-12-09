@@ -1,7 +1,7 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
@@ -62,6 +62,13 @@ unsafe extern "C" {
 struct ObserverChanges {
     windows: mpsc::SyncSender<()>,
     caret: Option<Arc<AtomicBool>>,
+    chrome: Arc<Mutex<ChromeChanges>>,
+}
+
+#[derive(Default)]
+struct ChromeChanges {
+    all: bool,
+    ids: HashSet<u64>,
 }
 
 unsafe extern "C" fn changed(
@@ -72,21 +79,39 @@ unsafe extern "C" fn changed(
 ) {
     // SAFETY: The worker retains the notification context until all registrations are removed.
     let changes = unsafe { &*context.cast::<ObserverChanges>() };
+    // SAFETY: AX supplies the live notification name for the duration of this callback.
+    let name = unsafe { CFString::wrap_under_get_rule(name) }.to_string();
     if let Some(caret) = &changes.caret {
         caret.store(true, Ordering::Release);
-        // SAFETY: AX supplies the live notification name for the duration of this callback.
-        if unsafe { CFString::wrap_under_get_rule(name) } == CFString::new("AXSelectedTextChanged")
-        {
+        if name == "AXSelectedTextChanged" {
             return;
         }
     }
-    let queued = changes.windows.try_send(()).is_ok();
-    if tracing::enabled!(tracing::Level::TRACE) {
-        // SAFETY: AX supplies a live notification name and element for the callback.
-        let name = unsafe { CFString::wrap_under_get_rule(name) };
-        if name == CFString::new(WINDOW_MOVED) {
-            tracing::trace!(window_id = ?window_id(element), queued, "app view AX move notification");
+    if matches!(
+        name.as_str(),
+        "AXWindowCreated"
+            | "AXTitleChanged"
+            | "AXResized"
+            | "AXUIElementDestroyed"
+            | "AXSheetCreated"
+            | "AXWindowMiniaturized"
+            | "AXWindowDeminiaturized"
+    ) {
+        // A sheet notification can identify the sheet instead of its containing window.
+        let id = (name != "AXSheetCreated")
+            .then(|| window_id(element))
+            .flatten();
+        let mut chrome = changes.chrome.lock().expect("app window chrome changes");
+        match id {
+            Some(id) => {
+                chrome.ids.insert(id);
+            }
+            None => chrome.all = true,
         }
+    }
+    let queued = changes.windows.try_send(()).is_ok();
+    if name == WINDOW_MOVED && tracing::enabled!(tracing::Level::TRACE) {
+        tracing::trace!(window_id = ?window_id(element), queued, "app view AX move notification");
     }
 }
 
@@ -114,64 +139,94 @@ fn id(element: &Element) -> Option<u64> {
     window_id(element.raw())
 }
 
-fn element_attribute(element: &Element, name: &str) -> Option<Element> {
-    element
-        .attribute(name)
-        .ok()
-        .flatten()
-        .and_then(Element::from_value)
+fn element_attribute(element: &Element, name: &str) -> Result<Option<Element>> {
+    match element.attribute(name) {
+        Ok(value) => Ok(value.and_then(Element::from_value)),
+        Err(Error::Unsupported(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+type WindowChrome = Option<(LogicalRect, Option<LogicalRect>)>;
+
+fn optional_bounds(element: &Element) -> Result<Option<LogicalRect>> {
+    match element.read_logical_bounds() {
+        Ok(bounds) => Ok(Some(bounds)),
+        Err(Error::Unsupported(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn children(element: &Element, name: &str) -> Result<Vec<Element>> {
+    match element
+        .count(name)
+        .and_then(|count| element.elements(name, count.min(128)))
+    {
+        Err(Error::Unsupported(_)) => Ok(Vec::new()),
+        children => children,
+    }
 }
 
 fn window_chrome(
     window: &Element,
     title_bar: Option<&Element>,
     close: Option<&Element>,
-) -> Option<(LogicalRect, Option<LogicalRect>)> {
-    let title_bar = title_bar.and_then(Element::logical_bounds);
-    let title =
-        element_attribute(window, "AXTitleUIElement").and_then(|element| element.logical_bounds());
-    if title_bar.is_none() && title.is_none() {
-        return None;
-    }
-    let frame = window.logical_bounds()?;
-    if !frame.width.is_finite() || frame.width <= 0.0 || !frame.height.is_finite() {
-        return None;
-    }
-    let minimize = element_attribute(window, "AXMinimizeButton");
-    let zoom = element_attribute(window, "AXZoomButton");
-    let buttons = [close, minimize.as_ref(), zoom.as_ref()];
-    let buttons = button_regions(
-        frame,
-        buttons
-            .into_iter()
+) -> Result<WindowChrome> {
+    let title_bar = title_bar.map(optional_bounds).transpose()?.flatten();
+    let title = if title_bar.is_none() {
+        element_attribute(window, "AXTitleUIElement")?
+            .as_ref()
+            .map(optional_bounds)
+            .transpose()?
             .flatten()
-            .filter_map(Element::logical_bounds),
-    );
+    } else {
+        None
+    };
+    if title_bar.is_none() && title.is_none() {
+        return Ok(None);
+    }
+    let Some(frame) = optional_bounds(window)? else {
+        return Ok(None);
+    };
+    if !frame.width.is_finite() || frame.width <= 0.0 || !frame.height.is_finite() {
+        return Ok(None);
+    }
+    let minimize = element_attribute(window, "AXMinimizeButton")?;
+    let zoom = element_attribute(window, "AXZoomButton")?;
+    let mut bounds = Vec::with_capacity(3);
+    for button in [close, minimize.as_ref(), zoom.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        bounds.extend(optional_bounds(button)?);
+    }
+    let buttons = button_regions(frame, bounds.into_iter());
     let content_top = || {
-        let count = window.count("AXContents").ok()?.min(128);
-        window
-            .elements("AXContents", count)
-            .ok()?
-            .iter()
-            .filter_map(Element::logical_bounds)
-            .map(|bounds| bounds.y)
-            .min_by(f64::total_cmp)
+        let mut top = None;
+        for content in children(window, "AXContents")? {
+            if let Some(bounds) = optional_bounds(&content)?
+                && top.is_none_or(|y| bounds.y.total_cmp(&y).is_lt())
+            {
+                top = Some(bounds.y);
+            }
+        }
+        Ok::<_, Error>(top)
     };
     let button_bottom = buttons.map_or(0.0, |bounds| bounds.y + bounds.height);
     let height = if let Some(bar) = title_bar {
         bar.y + bar.height - frame.y
-    } else if let Some(top) = content_top() {
+    } else if let Some(top) = content_top()? {
         top - frame.y
     } else {
         // Some AX trees flatten the content view into controls with arbitrary
         // top margins. Use only the extent of the measured system controls.
-        let title = title?;
+        let title = title.expect("title element used without a title bar");
         (title.y + title.height - frame.y).max(button_bottom)
     };
     if !height.is_finite() || height <= 0.0 || height < button_bottom || height >= frame.height {
-        return None;
+        return Ok(None);
     }
-    Some((
+    Ok(Some((
         LogicalRect {
             x: 0.0,
             y: 0.0,
@@ -179,7 +234,7 @@ fn window_chrome(
             height,
         },
         buttons,
-    ))
+    )))
 }
 
 fn button_regions(
@@ -320,6 +375,75 @@ pub fn activate_application(
 
 /// Enumerates an application's standard windows, optionally including top-level dialogs.
 pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
+    read_app_windows(owner, dialogs, |_, measure| measure().ok().flatten())
+}
+
+/// Reuses window-relative title bar and button bounds across scans of one application.
+#[derive(Default)]
+pub struct AppWindowScan {
+    chrome: HashMap<Window, CachedChrome>,
+}
+
+struct CachedChrome {
+    size: (f64, f64),
+    geometry: WindowChrome,
+}
+
+impl AppWindowScan {
+    /// Reads window identity, title, focus and sheets, using visible window sizes for geometry.
+    pub fn read(
+        &mut self,
+        owner: Process,
+        visible_size: impl Fn(WindowId) -> Option<(f64, f64)>,
+    ) -> Result<Vec<AppWindow>> {
+        let windows = read_app_windows(owner, true, |window, measure| {
+            self.geometry(window, visible_size(window.id), measure)
+        })?;
+        self.chrome.retain(|window, _| {
+            window.owner == owner
+                && (visible_size(window.id).is_some()
+                    || windows.iter().any(|item| item.window == *window))
+        });
+        Ok(windows)
+    }
+
+    fn geometry(
+        &mut self,
+        window: Window,
+        size: Option<(f64, f64)>,
+        measure: impl FnOnce() -> Result<WindowChrome>,
+    ) -> WindowChrome {
+        let cached = self.chrome.get(&window);
+        let Some(size) = size else {
+            return cached.and_then(|cached| cached.geometry);
+        };
+        if let Some(cached) = cached.filter(|cached| cached.size == size) {
+            return cached.geometry;
+        }
+        match measure() {
+            Ok(geometry) => {
+                self.chrome.insert(window, CachedChrome { size, geometry });
+                geometry
+            }
+            Err(error) => {
+                self.chrome.remove(&window);
+                tracing::trace!(window_id = window.id.0, %error, "could not measure app view window chrome");
+                None
+            }
+        }
+    }
+
+    fn invalidate(&mut self, changes: ChromeChanges) {
+        self.chrome
+            .retain(|window, _| !changes.all && !changes.ids.contains(&window.id.0));
+    }
+}
+
+fn read_app_windows(
+    owner: Process,
+    dialogs: bool,
+    mut read_chrome: impl FnMut(Window, &dyn Fn() -> Result<WindowChrome>) -> WindowChrome,
+) -> Result<Vec<AppWindow>> {
     if process(owner.pid)? != owner {
         return Err(Error::WindowNotFound);
     }
@@ -355,7 +479,7 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
             .then(|| element.text("AXTitle"))
             .flatten();
         if debug {
-            let parent = element_attribute(&element, "AXParent");
+            let parent = element_attribute(&element, "AXParent").ok().flatten();
             tracing::debug!(
                 pid = owner.pid,
                 window_id = number,
@@ -364,8 +488,8 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
                 ?title,
                 ax_main = ?element.boolean("AXMain"),
                 ax_minimized = ?element.boolean("AXMinimized"),
-                ax_close_button = close_button.is_some(),
-                ax_minimize_button = element_attribute(&element, "AXMinimizeButton").is_some(),
+                ax_close_button = close_button.as_ref().is_ok_and(Option::is_some),
+                ax_minimize_button = element_attribute(&element, "AXMinimizeButton").is_ok_and(|button| button.is_some()),
                 ax_size = ?element.read_logical_size().ok().map(|size| (size.width, size.height)),
                 ax_parent_role = ?parent.as_ref().and_then(|parent| parent.text("AXRole")),
                 ax_parent_pid = ?parent.as_ref().and_then(Element::pid),
@@ -376,17 +500,19 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
         if !top_level {
             continue;
         }
+        let window = Window {
+            id: WindowId(number),
+            owner,
+        };
         let mut sheets = Vec::new();
         let chrome = if dialogs {
-            let children = element
-                .elements(
-                    "AXChildren",
-                    element.count("AXChildren").unwrap_or(0).min(128),
-                )
-                .unwrap_or_default();
+            let children = children(&element, "AXChildren");
+            let mut incomplete = children.is_err();
             let mut title_bar = None;
-            for child in &children {
-                match child.text("AXRole").as_deref() {
+            for child in children.as_deref().unwrap_or_default() {
+                let role = child.attribute("AXRole");
+                incomplete |= role.is_err();
+                match role.ok().flatten().as_ref().and_then(cf_text).as_deref() {
                     Some("AXTitleBar") => title_bar = Some(child),
                     Some("AXSheet") => {
                         if let Some(sheet) = id(child).filter(|&sheet| sheet != number) {
@@ -396,7 +522,16 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
                     _ => {}
                 }
             }
-            window_chrome(&element, title_bar, close_button.as_ref())
+            read_chrome(window, &|| {
+                if incomplete || close_button.is_err() {
+                    return Err(Error::CannotComplete);
+                }
+                window_chrome(
+                    &element,
+                    title_bar,
+                    close_button.as_ref().ok().and_then(Option::as_ref),
+                )
+            })
         } else {
             None
         };
@@ -407,10 +542,7 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
             "app view window chrome"
         );
         results.push(AppWindow {
-            window: Window {
-                id: WindowId(number),
-                owner,
-            },
+            window,
             title: if dialogs {
                 title.unwrap_or_default()
             } else {
@@ -418,7 +550,7 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
             },
             dialog,
             focused: Some(number) == main,
-            has_close_button: close_button.is_some(),
+            has_close_button: close_button.is_ok_and(|button| button.is_some()),
             title_bar: chrome.map(|(title_bar, _)| title_bar),
             window_buttons: chrome.and_then(|(_, window_buttons)| window_buttons),
             sheets,
@@ -459,6 +591,7 @@ pub(super) fn is_titlebar(hit: &Element, window: Window) -> bool {
 /// Accessibility notifications serviced by a dedicated run loop thread.
 pub struct AppWindowObserver {
     changes: mpsc::Receiver<()>,
+    chrome: Arc<Mutex<ChromeChanges>>,
     refresh: Option<mpsc::SyncSender<()>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -471,10 +604,10 @@ impl AppWindowObserver {
 
     /// Marks the caret dirty on focus and text selection notifications.
     pub fn with_caret(owner: Process, caret: Option<Arc<AtomicBool>>) -> Result<Self> {
-        Self::spawn(move |requests, changes| {
+        Self::spawn(caret, move |requests, changes| {
             let run = || {
                 let mut observer =
-                    objc2::rc::autoreleasepool(|_| NativeObserver::new(owner, &changes, caret))?;
+                    objc2::rc::autoreleasepool(|_| NativeObserver::new(owner, changes))?;
                 tracing::info!(pid = owner.pid, "app view AX observer created");
                 let result = run_observer(&requests, || observer.sync());
                 objc2::rc::autoreleasepool(|_| drop(observer));
@@ -488,16 +621,24 @@ impl AppWindowObserver {
     }
 
     fn spawn(
-        work: impl FnOnce(mpsc::Receiver<()>, mpsc::SyncSender<()>) + Send + 'static,
+        caret: Option<Arc<AtomicBool>>,
+        work: impl FnOnce(mpsc::Receiver<()>, ObserverChanges) + Send + 'static,
     ) -> Result<Self> {
         let (changed, changes) = mpsc::sync_channel(1);
         let (refresh, requests) = mpsc::sync_channel(1);
+        let chrome = Arc::new(Mutex::new(ChromeChanges::default()));
+        let observer_changes = ObserverChanges {
+            windows: changed,
+            caret,
+            chrome: chrome.clone(),
+        };
         let worker = thread::Builder::new()
             .name("accessibility-app-windows".into())
-            .spawn(move || work(requests, changed))
+            .spawn(move || work(requests, observer_changes))
             .map_err(platform_error)?;
         Ok(Self {
             changes,
+            chrome,
             refresh: Some(refresh),
             worker: Some(worker),
         })
@@ -508,6 +649,12 @@ impl AppWindowObserver {
         if let Some(refresh) = &self.refresh {
             let _ = refresh.try_send(());
         }
+    }
+
+    /// Applies all geometry invalidations received since the last scan.
+    pub fn invalidate_chrome(&self, scan: &mut AppWindowScan) {
+        let changes = std::mem::take(&mut *self.chrome.lock().expect("app window chrome changes"));
+        scan.invalidate(changes);
     }
 
     /// Waits for a window change or reports that the observer stopped.
@@ -566,11 +713,7 @@ struct NativeObserver {
 }
 
 impl NativeObserver {
-    fn new(
-        owner: Process,
-        changes: &mpsc::SyncSender<()>,
-        caret: Option<Arc<AtomicBool>>,
-    ) -> Result<Self> {
+    fn new(owner: Process, changes: ObserverChanges) -> Result<Self> {
         if process(owner.pid)? != owner {
             return Err(Error::WindowNotFound);
         }
@@ -594,13 +737,10 @@ impl NativeObserver {
         let source =
             ObserverSource::attach(unsafe { CFRunLoopSource::wrap_under_get_rule(source) });
         let mut names = APPLICATION_NOTIFICATIONS.to_vec();
-        if caret.is_some() {
+        if changes.caret.is_some() {
             names.push("AXFocusedUIElementChanged");
         }
-        let changes = Box::new(ObserverChanges {
-            windows: changes.clone(),
-            caret,
-        });
+        let changes = Box::new(changes);
         let app = Notifications::register(&observer, app, &names, &changes)?;
         if app.names.is_empty() {
             return Err(Error::Unsupported("application window notifications"));
@@ -756,12 +896,118 @@ impl Drop for ObserverSource {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use core_foundation::{
         base::kCFAllocatorDefault,
         runloop::{CFRunLoopSourceContext, CFRunLoopSourceCreate, CFRunLoopSourceSignal},
     };
 
     use super::*;
+
+    #[test]
+    fn chrome_reads_only_new_resized_or_invalidated_visible_windows() {
+        let owner = Process {
+            pid: 12,
+            started: 34,
+        };
+        let first = Window {
+            id: WindowId(1),
+            owner,
+        };
+        let second = Window {
+            id: WindowId(2),
+            owner,
+        };
+        let mut scan = AppWindowScan::default();
+        let calls = Cell::new(0);
+        let read = |width| {
+            calls.set(calls.get() + 1);
+            Ok(Some((
+                LogicalRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height: 24.0,
+                },
+                None,
+            )))
+        };
+        let first_read = scan.geometry(first, Some((400.0, 300.0)), || read(400.0));
+        assert!(first_read.is_some());
+        assert_eq!(
+            scan.geometry(second, Some((480.0, 300.0)), || read(480.0))
+                .unwrap()
+                .0
+                .width,
+            480.0
+        );
+        assert_eq!(calls.get(), 2);
+        for _ in 0..3 {
+            assert_eq!(
+                scan.geometry(first, Some((400.0, 300.0)), || read(400.0)),
+                first_read
+            );
+            assert_eq!(scan.geometry(first, None, || read(400.0)), first_read);
+            assert!(
+                scan.geometry(second, Some((480.0, 300.0)), || read(480.0))
+                    .is_some()
+            );
+        }
+        assert_eq!(calls.get(), 2);
+
+        let resized = scan.geometry(first, Some((425.0, 300.0)), || read(425.0));
+        assert_eq!(resized.unwrap().0.width, 425.0);
+        assert_eq!(calls.get(), 3);
+        scan.invalidate(ChromeChanges {
+            ids: HashSet::from([2]),
+            ..Default::default()
+        });
+        assert_eq!(
+            scan.geometry(first, Some((425.0, 300.0)), || read(425.0)),
+            resized
+        );
+        let buttonless = || {
+            calls.set(calls.get() + 1);
+            Ok(None)
+        };
+        assert_eq!(
+            scan.geometry(second, Some((480.0, 300.0)), buttonless),
+            None
+        );
+        assert_eq!(
+            scan.geometry(second, Some((480.0, 300.0)), buttonless),
+            None
+        );
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn a_transient_chrome_read_failure_can_recover_at_the_same_size() {
+        let window = Window {
+            id: WindowId(1),
+            owner: Process {
+                pid: 12,
+                started: 34,
+            },
+        };
+        let mut scan = AppWindowScan::default();
+        let size = Some((400.0, 300.0));
+        assert_eq!(
+            scan.geometry(window, size, || Err(Error::CannotComplete)),
+            None
+        );
+        let bar = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 24.0,
+        };
+        assert_eq!(
+            scan.geometry(window, size, || Ok(Some((bar, None)))),
+            Some((bar, None))
+        );
+    }
 
     #[test]
     fn native_buttons_are_enclosed_in_window_relative_points() {
@@ -806,11 +1052,12 @@ mod tests {
             let context = unsafe { &*info.cast::<Context>() };
             let _ = context.performed.send(thread::current().id());
             // SAFETY: The callback sees the live observer context. This test registers no caret.
+            let name = CFString::new("AXFocusedWindowChanged");
             unsafe {
                 changed(
                     ptr::null(),
                     ptr::null(),
-                    ptr::null(),
+                    name.as_concrete_TypeRef(),
                     ptr::from_ref(&context.changes).cast_mut().cast(),
                 );
             }
@@ -819,14 +1066,8 @@ mod tests {
         let caller = thread::current().id();
         let (performed, callback) = mpsc::channel();
         let (removed, cleanup) = mpsc::channel();
-        let observer = AppWindowObserver::spawn(move |requests, changes| {
-            let context = Context {
-                changes: ObserverChanges {
-                    windows: changes,
-                    caret: None,
-                },
-                performed,
-            };
+        let observer = AppWindowObserver::spawn(None, move |requests, changes| {
+            let context = Context { changes, performed };
             let mut source_context = CFRunLoopSourceContext {
                 version: 0,
                 info: ptr::from_ref(&context).cast_mut().cast(),
@@ -871,7 +1112,7 @@ mod tests {
 
     #[test]
     fn observer_reports_when_its_worker_stops() {
-        let observer = AppWindowObserver::spawn(|_, _| {}).unwrap();
+        let observer = AppWindowObserver::spawn(None, |_, _| {}).unwrap();
         assert!(matches!(
             observer.wait(Duration::from_secs(5)),
             Err(Error::WorkerStopped)
