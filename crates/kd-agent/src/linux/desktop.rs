@@ -70,8 +70,17 @@ enum Display {
         name: String,
         authority: Option<PathBuf>,
     },
-    Wayland(OsString),
+    Wayland {
+        name: OsString,
+        xwayland: Option<Xwayland>,
+    },
     Drm,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Xwayland {
+    name: String,
+    authority: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -182,12 +191,66 @@ fn authority_readable(path: &Path, account: &Account) -> bool {
     })
 }
 
+fn xwayland(
+    name: &OsStr,
+    login: &Login,
+    account: &Account,
+    processes: &[PathBuf],
+) -> Option<Xwayland> {
+    let mut without_authority = None;
+    for process in processes {
+        if process_uid(process) != Some(login.uid) {
+            continue;
+        }
+        let Ok(environment) = fs::read(process.join("environ")) else {
+            continue;
+        };
+        if environment_value(&environment, b"WAYLAND_DISPLAY") != Some(name)
+            || environment_value(&environment, b"XDG_SESSION_ID")
+                .is_some_and(|id| id != login.id.as_str())
+        {
+            continue;
+        }
+        let Some(display) = environment_value(&environment, b"DISPLAY")
+            .and_then(OsStr::to_str)
+            .filter(|display| x11_number(display).is_some())
+        else {
+            continue;
+        };
+        if let Some(path) = environment_value(&environment, b"XAUTHORITY") {
+            if let Some(authority) = absolute_from_process(path, process)
+                .filter(|path| authority_readable(path, account))
+            {
+                return Some(Xwayland {
+                    name: display.to_owned(),
+                    authority: Some(authority),
+                });
+            }
+            continue;
+        }
+        without_authority.get_or_insert_with(|| Xwayland {
+            name: display.to_owned(),
+            authority: None,
+        });
+    }
+    without_authority
+}
+
 fn find_display(
     login: &Login,
     account: &Account,
     proc: &Path,
 ) -> Result<(Display, bool), &'static str> {
     let processes = processes(proc, login.leader);
+    let wayland = |name: &OsStr| {
+        (
+            Display::Wayland {
+                name: name.to_owned(),
+                xwayland: xwayland(name, login, account, &processes),
+            },
+            false,
+        )
+    };
     let scope = format!("/user.slice/user-{}.slice/{}", login.uid, login.scope);
     let scoped: Vec<_> = processes
         .iter()
@@ -203,7 +266,7 @@ fn find_display(
         };
         if login.kind == Kind::Wayland {
             if let Some(name) = environment_value(&environment, b"WAYLAND_DISPLAY") {
-                return Ok((Display::Wayland(name.to_owned()), false));
+                return Ok(wayland(name));
             }
             continue;
         }
@@ -252,7 +315,7 @@ fn find_display(
                     .join(display);
                 fs::metadata(&socket)
                     .is_ok_and(|metadata| metadata.file_type().is_socket())
-                    .then(|| (Display::Wayland(display.to_owned()), false))
+                    .then(|| wayland(display))
             })
             .ok_or("The active session's Wayland display is unavailable");
     }
@@ -319,7 +382,18 @@ impl Desktop {
     }
 
     pub fn is_wayland(&self) -> bool {
-        matches!(self.display, Display::Wayland(_))
+        matches!(self.display, Display::Wayland { .. })
+    }
+
+    pub fn has_clipboard(&self) -> bool {
+        matches!(
+            self.display,
+            Display::X11 { .. }
+                | Display::Wayland {
+                    xwayland: Some(_),
+                    ..
+                }
+        )
     }
 
     pub fn resolve(login: &Login, account: Account, proc: &Path) -> Result<Self, &'static str> {
@@ -343,9 +417,15 @@ impl Desktop {
         account: Account,
         login: &Login,
         authority: Option<PathBuf>,
+        xwayland_display: Option<String>,
     ) -> Result<Self, &'static str> {
         let display = if login.kind == Kind::Wayland {
-            Display::Wayland(login.display.clone().into())
+            Display::Wayland {
+                name: login.display.clone().into(),
+                xwayland: xwayland_display
+                    .filter(|display| x11_number(display).is_some())
+                    .map(|name| Xwayland { name, authority }),
+            }
         } else {
             x11_number(&login.display).ok_or("Invalid fixture display")?;
             Display::X11 {
@@ -364,7 +444,7 @@ impl Desktop {
         self.account.uid
     }
 
-    pub fn command(&self, executable: &Path, inherit_fd: Option<i32>) -> Command {
+    pub fn command(&self, executable: &Path, inherit_fds: &[i32]) -> Command {
         let mut command = Command::new(executable);
         let account = &self.account;
         let runtime = format!("/run/user/{}", account.uid);
@@ -390,10 +470,16 @@ impl Desktop {
                     command.env("XAUTHORITY", path);
                 }
             }
-            Display::Wayland(name) => {
+            Display::Wayland { name, xwayland } => {
                 command
                     .env("XDG_SESSION_TYPE", "wayland")
                     .env("WAYLAND_DISPLAY", name);
+                if let Some(xwayland) = xwayland {
+                    command.env("DISPLAY", &xwayland.name);
+                    if let Some(path) = &xwayland.authority {
+                        command.env("XAUTHORITY", path);
+                    }
+                }
             }
             Display::Drm => {}
         }
@@ -401,6 +487,7 @@ impl Desktop {
         let uid = account.uid;
         let gid = account.gid;
         let groups = account.groups.clone();
+        let inherit_fds = inherit_fds.to_vec();
         let parent = std::process::id();
         // SAFETY: All data is prepared before fork. The child uses only syscall
         // wrappers and its inherited descriptor before exec.
@@ -418,10 +505,10 @@ impl Desktop {
                 if libc::getppid() as u32 != parent {
                     return Err(io::Error::from(io::ErrorKind::BrokenPipe));
                 }
-                if let Some(fd) = inherit_fd
-                    && libc::fcntl(fd, libc::F_SETFD, 0) == -1
-                {
-                    return Err(io::Error::last_os_error());
+                for &fd in &inherit_fds {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
                 }
                 Ok(())
             });
@@ -515,10 +602,13 @@ mod tests {
                 home: "/example".into(),
                 administrator: false,
             },
-            display: Display::Wayland("wayland-2".into()),
+            display: Display::Wayland {
+                name: "wayland-2".into(),
+                xwayland: None,
+            },
             language: Some("zh_CN.UTF-8".into()),
         };
-        let command = desktop.command(Path::new("/example/agent"), Some(3));
+        let command = desktop.command(Path::new("/example/agent"), &[3]);
         let environment: std::collections::HashMap<_, _> = command.get_envs().collect();
         assert_eq!(
             environment[OsStr::new("LANG")],

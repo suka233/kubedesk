@@ -62,6 +62,9 @@ impl From<kd_sdk::Error> for BridgeError {
                 return Self::new("saved_password_storage", error.to_string());
             }
             kd_sdk::Error::Rejected => return Self::new("rejected", error.to_string()),
+            kd_sdk::Error::DesktopUnavailable { code, message } => {
+                return Self::new(code, message);
+            }
             kd_sdk::Error::PendingApproval => {
                 return Self::new("pending_approval", error.to_string());
             }

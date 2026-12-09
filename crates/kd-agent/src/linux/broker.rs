@@ -1,6 +1,7 @@
 //! Routes desktop RPC to one helper for the lifetime of its foreground login.
 
 use anyhow::{Result, ensure};
+use kd_core::{ServiceDesktopResources, internal::kd_session::runtime::ClipboardFactory};
 use std::{
     collections::HashSet,
     io,
@@ -22,7 +23,9 @@ use tokio::{
 use crate::{
     helper,
     protocol::{self, Command as Operation, Packet, Request, Response},
-    proxy::Rpc,
+    proxy::{self, Rpc},
+    user_resources::{RemoteClipboard, Server},
+    user_rpc,
 };
 
 use super::{
@@ -38,6 +41,7 @@ struct Call {
 pub(super) struct Broker {
     sender: queue::Sender<Call>,
     runtime: Handle,
+    features: watch::Receiver<UserFeatures>,
 }
 
 fn timeout(command: &Operation) -> Duration {
@@ -101,6 +105,7 @@ pub(super) struct Attachment {
     pub generation: u64,
     pub epoch: u64,
     pub rpc: Arc<Broker>,
+    audio: Arc<proxy::Assistance>,
     drm_setting: Option<bool>,
 }
 
@@ -110,6 +115,17 @@ impl Attachment {
             && self
                 .drm_setting
                 .is_none_or(|enabled| enabled == drm_enabled)
+    }
+
+    pub async fn open(self, slot: u64) -> kd_core::Result<ServiceDesktopResources> {
+        let desktop = proxy::resources_async(self.rpc.clone(), slot).await?;
+        let features = self.rpc.features.borrow();
+        Ok(ServiceDesktopResources {
+            desktop,
+            clipboard: features.clipboard.clone(),
+            audio: self.audio,
+            audio_available: features.audio,
+        })
     }
 }
 
@@ -131,10 +147,18 @@ struct Endpoint {
     child: Child,
     stream: UnixStream,
     drm: bool,
+    clipboard: Option<Arc<user_rpc::Endpoint>>,
+    features: UserFeatures,
+}
+
+#[derive(Clone, Default)]
+struct UserFeatures {
+    clipboard: Option<ClipboardFactory>,
+    audio: bool,
 }
 
 impl Endpoint {
-    fn launch(executable: &Path, backend: Backend<'_>) -> io::Result<Self> {
+    fn launch(executable: &Path, backend: Backend<'_>, user: bool) -> io::Result<Self> {
         let (service, helper) = StdUnixStream::pair()?;
         service.set_nonblocking(true)?;
         let stream = UnixStream::from_std(service)?;
@@ -148,20 +172,55 @@ impl Endpoint {
             Backend::Session(desktop) => desktop,
         };
         let drm = matches!(backend, Backend::Drm);
-        let mut command = Command::from(desktop.command(executable, Some(fd)));
+        let audio = user && !drm;
+        let clipboard_pair = (audio && desktop.has_clipboard())
+            .then(StdUnixStream::pair)
+            .transpose()?;
+        let mut inherited = vec![fd];
+        if let Some((_, helper)) = &clipboard_pair {
+            inherited.push(helper.as_raw_fd());
+        }
+        let mut command = Command::from(desktop.command(executable, &inherited));
         command.arg("helper").arg("--fd").arg(fd.to_string());
+        if let Some(clipboard_fd) = inherited.get(1) {
+            command.arg("--clipboard-fd").arg(clipboard_fd.to_string());
+        }
         if drm {
             command.arg("--drm");
         }
         let child = command.stdin(Stdio::null()).kill_on_drop(true).spawn()?;
         drop(helper);
+        let mut features = UserFeatures {
+            audio,
+            clipboard: None,
+        };
+        let clipboard = if let Some((service, helper)) = clipboard_pair {
+            drop(helper);
+            service.set_nonblocking(true)?;
+            let server = Server::new(false);
+            let endpoint =
+                user_rpc::Endpoint::start(UnixStream::from_std(service)?, server.clone());
+            let peer = endpoint.clone();
+            features.clipboard = Some(Arc::new(move || {
+                RemoteClipboard::open(peer.clone(), server.clone())
+            }));
+            Some(endpoint)
+        } else {
+            None
+        };
         tracing::info!(
             uid = desktop.uid(),
             pid = child.id(),
             drm,
             "desktop helper started"
         );
-        Ok(Self { child, stream, drm })
+        Ok(Self {
+            child,
+            stream,
+            drm,
+            clipboard,
+            features,
+        })
     }
 
     async fn request(
@@ -177,8 +236,14 @@ impl Endpoint {
 
     async fn retire(self) {
         let Self {
-            mut child, stream, ..
+            mut child,
+            stream,
+            clipboard,
+            ..
         } = self;
+        if let Some(clipboard) = clipboard {
+            clipboard.close();
+        }
         // EOF lets the helper release held keys and stop capture.
         drop(stream);
         if time::timeout(Duration::from_millis(500), child.wait())
@@ -200,7 +265,8 @@ async fn relay(
     executable: &Path,
     endpoint: &mut Option<Endpoint>,
     mut calls: queue::Receiver<Call>,
-    portal: Option<&Desktop>,
+    portal: Option<(&Desktop, bool)>,
+    features: watch::Sender<UserFeatures>,
 ) -> io::Result<()> {
     let mut slots = HashSet::new();
     loop {
@@ -215,6 +281,19 @@ async fn relay(
             }
         };
         let request = &call.packet.message;
+        if !active.features.audio
+            && matches!(
+                request.command,
+                Operation::AudioStart | Operation::AudioRead | Operation::AudioStop
+            )
+        {
+            if let Some((_, reply)) = call.reply {
+                let _ = reply.send(Ok(Packet::new(Response::Error(
+                    "No user session audio is available".into(),
+                ))));
+            }
+            continue;
+        }
         let wait = timeout(&request.command);
         let wait = if let Some((deadline, _)) = &call.reply {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -240,6 +319,7 @@ async fn relay(
             )
             .await;
         if try_fallback && !opened(&response) {
+            features.send_replace(UserFeatures::default());
             let reason = match &response {
                 Ok(packet) => format!("{:?}", packet.message),
                 Err(error) => error.to_string(),
@@ -252,7 +332,7 @@ async fn relay(
                 .expect("active portal helper")
                 .retire()
                 .await;
-            match Endpoint::launch(executable, Backend::Drm) {
+            match Endpoint::launch(executable, Backend::Drm, false) {
                 Ok(drm) => {
                     let wait = call.reply.as_ref().map_or(wait, |(deadline, _)| {
                         deadline.saturating_duration_since(Instant::now())
@@ -299,7 +379,7 @@ async fn relay(
         if failed {
             return Err(io::Error::other("desktop helper RPC failed"));
         }
-        if let Some(desktop) = portal
+        if let Some((desktop, user)) = portal
             && slots.is_empty()
             && (drm || endpoint.is_none())
         {
@@ -307,7 +387,9 @@ async fn relay(
                 fallback.retire().await;
             }
             // A fresh request on the same unlocked seat can try portal again.
-            *endpoint = Some(Endpoint::launch(executable, Backend::Session(desktop))?);
+            let next = Endpoint::launch(executable, Backend::Session(desktop), user)?;
+            features.send_replace(next.features.clone());
+            *endpoint = Some(next);
         }
     }
 }
@@ -330,24 +412,32 @@ pub(super) async fn supervise(
             .as_ref()
             .is_some_and(|login| login.kind == Kind::X11);
         if let Some(backend) = backend(&seat, enabled) {
-            match Endpoint::launch(executable, backend) {
+            let user = seat
+                .login
+                .as_ref()
+                .is_some_and(|login| login.user_session());
+            match Endpoint::launch(executable, backend, user) {
                 Ok(endpoint) => {
+                    let (features, current_features) = watch::channel(endpoint.features.clone());
                     let mut endpoint = Some(endpoint);
                     let portal = match backend {
                         Backend::Session(desktop) if enabled && desktop.is_wayland() => {
-                            Some(desktop)
+                            Some((desktop, user))
                         }
                         _ => None,
                     };
                     let (sender, receiver) = queue::channel(64);
+                    let rpc = Arc::new(Broker {
+                        sender,
+                        runtime: Handle::current(),
+                        features: current_features,
+                    });
                     epoch += 1;
                     attached.send_replace(Some(Attachment {
                         generation: seat.generation,
                         epoch,
-                        rpc: Arc::new(Broker {
-                            sender,
-                            runtime: Handle::current(),
-                        }),
+                        audio: proxy::Assistance::new(rpc.clone()),
+                        rpc,
                         drm_setting: uses_setting.then_some(enabled),
                     }));
                     let same_seat = tokio::select! {
@@ -355,7 +445,7 @@ pub(super) async fn supervise(
                         _ = attached.closed() => break,
                         _ = seats.changed() => false,
                         _ = drm_enabled.changed(), if uses_setting => false,
-                        result = relay(executable, &mut endpoint, receiver, portal) => {
+                        result = relay(executable, &mut endpoint, receiver, portal, features) => {
                             tracing::debug!(?result, "desktop helper connection closed");
                             true
                         }
@@ -380,11 +470,7 @@ pub(super) async fn supervise(
     }
 }
 
-pub(super) async fn run_helper(fd: RawFd, drm: bool) -> Result<()> {
-    ensure!(
-        !drm || nix::unistd::geteuid().is_root(),
-        "DRM helper requires root"
-    );
+fn authenticated_socket(fd: RawFd) -> Result<UnixStream> {
     ensure!(fd >= 3, "invalid helper descriptor");
     // SAFETY: the service hands this child the exclusive ownership of a valid
     // inherited socket descriptor. Check manually invoked arguments first.
@@ -398,17 +484,38 @@ pub(super) async fn run_helper(fd: RawFd, drm: bool) -> Result<()> {
     // SAFETY: fd is open and has not been wrapped by any other owner.
     let socket = unsafe { StdUnixStream::from_raw_fd(fd) };
     socket.set_nonblocking(true)?;
-    let mut stream = UnixStream::from_std(socket)?;
+    let stream = UnixStream::from_std(socket)?;
     let peer = stream.peer_cred()?;
     // SAFETY: getppid has no arguments or memory effects.
     ensure!(
         peer.uid() == 0 && peer.pid() == Some(unsafe { libc::getppid() }),
         "invalid helper parent"
     );
+    Ok(stream)
+}
+
+pub(super) async fn run_helper(fd: RawFd, drm: bool, clipboard_fd: Option<RawFd>) -> Result<()> {
+    ensure!(
+        !drm || nix::unistd::geteuid().is_root(),
+        "DRM helper requires root"
+    );
+    ensure!(
+        clipboard_fd.is_none_or(|clipboard_fd| clipboard_fd != fd && !drm),
+        "invalid clipboard descriptor"
+    );
+    let mut stream = authenticated_socket(fd)?;
+    let clipboard = clipboard_fd
+        .map(authenticated_socket)
+        .transpose()?
+        .map(|socket| user_rpc::Endpoint::start(socket, Server::new(true)));
     let resources = if drm {
         super::drm_resources
     } else {
         kd_core::native_resources
     };
-    helper::serve(&mut stream, resources).await
+    let result = helper::serve(&mut stream, resources).await;
+    if let Some(clipboard) = clipboard {
+        clipboard.close();
+    }
+    result
 }

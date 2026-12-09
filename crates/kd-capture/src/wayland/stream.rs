@@ -1,6 +1,5 @@
 use std::{
     cell::RefCell,
-    io::Cursor,
     os::fd::IntoRawFd,
     rc::Rc,
     sync::{
@@ -19,12 +18,13 @@ use pipewire::{
     prelude::ListenerBuilderT,
     spa::{
         Direction,
-        pod::{ChoiceValue, Object, Property, PropertyFlags, Value, serialize::PodSerializer},
+        pod::{ChoiceValue, Object, Value},
         utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, Rectangle},
     },
     stream::{Stream, StreamFlags, StreamState},
 };
 
+use crate::pipewire_support::{property, serialize};
 use crate::{CaptureError, CaptureOptions, Frame, FrameSender, PixelFormat, Result};
 
 use super::{
@@ -262,29 +262,6 @@ fn capture(
         return Err(platform(kd_portal::PortalError::Closed));
     }
     Ok(())
-}
-
-fn serialize(object: Object) -> Result<Vec<u64>> {
-    let (bytes, _) = PodSerializer::serialize(Cursor::new(Vec::new()), &Value::Object(object))
-        .map_err(platform)?;
-    // Keep SPA's eight-byte alignment when passing the serialized bytes to C.
-    Ok(bytes
-        .into_inner()
-        .chunks(8)
-        .map(|chunk| {
-            let mut word = [0; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            u64::from_ne_bytes(word)
-        })
-        .collect())
-}
-
-fn property(key: u32, value: Value) -> Property {
-    Property {
-        key,
-        flags: PropertyFlags::empty(),
-        value,
-    }
 }
 
 fn format() -> Object {

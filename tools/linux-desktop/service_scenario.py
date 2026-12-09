@@ -2,18 +2,23 @@
 """Exercise the Linux system service in a container without logind."""
 
 import json
+import math
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
+import wave
 
 from PIL import Image
 
-from scenarios import BIN, PASSWORD, PROBE_COLOR, SERVER, Screen, read, read_events, run, stop, until
+from scenarios import (BIN, PASSWORD, PROBE_COLOR, SERVER, Screen, read, read_events, run,
+                       start_wayland_portal, stop, until)
 
 SOCKET = '/run/kubedesk/panel.sock'
 STATE = Path('/var/lib/kubedesk')
@@ -150,16 +155,101 @@ def _remote(scope, screen, target, peer, viewer_dir, evidence, name, *, approve=
     screen.image().save(evidence / f'{name}-screen.png')
 
 
-def _deny(scope, screen, peer, viewer_dir, password, name):
+def _deny(scope, screen, peer, viewer_dir, password, name, reason):
     process, log = scope.start(name, BIN / 'kubedesk', '--data-dir', viewer_dir,
         'connect', '--server', SERVER, '--password', password, peer, '--duration', '3')
     assert process.wait(timeout=15) != 0, read(log)
-    assert 'connection rejected' in read(log).lower(), read(log)
+    assert reason in read(log), read(log)
     assert screen.command('xdotool', 'search', '--onlyvisible', '--name', APPROVAL).returncode != 0
 
 
 def _set_mode(mode):
     return {'kind': 'ApprovalMode', 'mode': mode}
+
+
+def _clipboard(scope, host_env, viewer_screen, peer, viewer_dir, display, as_user=()):
+    process, log = scope.start(f'{display}-clipboard', BIN / 'kubedesk', '--data-dir', viewer_dir,
+        'connect', '--server', SERVER, '--password', PASSWORD, peer, '--duration', '30',
+        '--snapshot', scope.folder / f'{display}-clipboard.png', '--test-clipboard', env=viewer_screen.env)
+
+    def clipboard_ready():
+        output = read(log)
+        assert process.poll() is None, output
+        return 'Clipboard synchronization enabled' in output and re.search(r'\breceived=[1-9]', output)
+
+    until(clipboard_ready, 'service clipboard channel and decoded frames')
+    outgoing = f'example viewer to {display} service'
+    viewer_screen.offer(scope, f'{display}-viewer-clipboard', outgoing)
+    def host_text():
+        reply = run(*as_user, 'xclip', '-selection', 'clipboard', '-out', env=host_env,
+                    check=False, capture_output=True, text=True, timeout=2)
+        return reply.stdout
+    until(lambda: host_text() == outgoing, 'clipboard reached the login helper')
+    incoming = f'example {display} service to viewer'
+    offer, _ = scope.start(f'{display}-helper-clipboard', *as_user, 'xclip', '-selection', 'clipboard',
+                           '-in', '-quiet', env=host_env, stdin=subprocess.PIPE)
+    offer.stdin.write(incoming.encode())
+    offer.stdin.close()
+    until(lambda: viewer_screen.clipboard() == incoming, 'clipboard returned from the login helper')
+    stop(process, signal.SIGINT)
+    stop(offer)
+    assert process.returncode == 0, read(log)
+    print(f'PASS {display} clipboard synchronized in both directions through the login helper.', flush=True)
+
+
+def _audio(scope, user, env, peer, viewer_dir, helper):
+    prefix = _as_user(user)
+    runtime = Path(env['XDG_RUNTIME_DIR'])
+    scope.start('service-pipewire', *prefix, 'pipewire', env=env)
+    until((runtime / 'pipewire-0').is_socket, 'user PipeWire socket')
+    scope.start('service-wireplumber', *prefix, 'wireplumber', env=env)
+    sink = 'example-output'
+    run(*prefix, 'pw-cli', 'create-node', 'adapter',
+        f'{{ factory.name=support.null-audio-sink node.name={sink} object.linger=true '
+        'media.class=Audio/Sink audio.position=[ FL FR ] }', env=env, capture_output=True)
+
+    def properties():
+        reply = run(*prefix, 'pw-dump', env=env, check=False, capture_output=True)
+        if reply.returncode:
+            return {}
+        return {entry['id']: entry.get('info', {}).get('props', {})
+                for entry in json.loads(reply.stdout)}
+
+    sink_id = until(lambda: next((node for node, props in properties().items()
+                                 if props.get('node.name') == sink), None), 'test audio sink')
+    until(lambda: run(*prefix, 'wpctl', 'set-default', str(sink_id), env=env,
+                      check=False, capture_output=True).returncode == 0, 'default test audio sink')
+    tone = runtime / 'tone.wav'
+    with wave.open(str(tone), 'wb') as audio:
+        audio.setparams((2, 2, 48_000, 0, 'NONE', 'not compressed'))
+        second = b''.join(struct.pack('<hh', int(6000 * math.sin(2 * math.pi * 440 * n / 48_000)),
+                                     int(3000 * math.sin(2 * math.pi * 660 * n / 48_000)))
+                          for n in range(48_000))
+        audio.writeframes(second * 12)
+    _, tone_log = scope.start('service-tone', *prefix, 'pw-cat', '--playback',
+                              f'--target={sink_id}', tone, env=env)
+    recording, log = scope.start('service-audio', BIN / 'kubedesk', '--data-dir', viewer_dir,
+        'record', '--server', SERVER, '--password', PASSWORD, peer, '--audio', '--duration', '7',
+        scope.folder / 'service-audio.webm')
+
+    def monitor():
+        assert recording.poll() is None, read(log)
+        objects = properties()
+        for props in objects.values():
+            if props.get('media.name') != 'Desktop audio':
+                continue
+            client = objects.get(int(props.get('client.id', -1)), {})
+            if str(client.get('pipewire.sec.pid')) == str(helper):
+                return props
+        return None
+
+    props = until(monitor, 'PipeWire monitor in the login helper', 15)
+    assert props['stream.capture.sink'] in (True, 'true'), props
+    assert recording.wait(timeout=20) == 0, read(log)
+    assert 'Saved recording' in read(log), read(log)
+    assert 'error:' not in read(tone_log), read(tone_log)
+    assert any(b'A_OPUS' in path.read_bytes() for path in scope.folder.glob('service-audio*.webm'))
+    print('PASS the user helper captured the default PipeWire output when recording audio.', flush=True)
 
 
 def _password(password):
@@ -176,8 +266,9 @@ def _user_bus(scope, user, uid):
     runtime = Path('/run/user') / str(uid)
     run('install', '-d', '-m', '0700', '-o', user, '-g', user, runtime)
     address = f'unix:path={runtime}/bus'
+    env = os.environ | {'HOME': f'/home/{user}', 'USER': user, 'XDG_RUNTIME_DIR': str(runtime)}
     scope.start(f'bus-{user}', *_as_user(user), 'dbus-daemon', '--session',
-                '--nofork', '--nopidfile', f'--address={address}')
+                '--nofork', '--nopidfile', f'--address={address}', env=env)
     until((runtime / 'bus').is_socket, f'{user} session bus')
     return runtime, address
 
@@ -191,6 +282,10 @@ def exercise(scope, screen, app, key, artifacts):
         for file in scope.folder.glob('*.log'):
             shutil.copyfile(file, evidence / file.name)
         for file in scope.folder.glob('input-*.jsonl'):
+            shutil.copyfile(file, evidence / file.name)
+        for file in scope.folder.glob('*-clipboard.png'):
+            shutil.copyfile(file, evidence / file.name)
+        for file in scope.folder.glob('service-audio*.webm'):
             shutil.copyfile(file, evidence / file.name)
         native_log = Path('/home/desktop-user/client/core/logs/kubedesk.log')
         if native_log.is_file():
@@ -253,7 +348,14 @@ def _exercise(scope, screen, app, key, evidence):
     assert 'Ok' in _panel([_set_mode('fixedPasswordDirect')])['replies'][0]
     _remote(scope, screen, first_target, peer, viewer, evidence, 'unattended')
     assert 'Automatic' in read(scope.folder / 'agent.log')
+    _clipboard(scope, screen.env, second, peer, viewer, 'X11')
+    login_env = os.environ | {'HOME': f'/home/{user}', 'USER': user, 'XDG_RUNTIME_DIR': str(runtime),
+                              'DBUS_SESSION_BUS_ADDRESS': bus}
+    _audio(scope, user, login_env, peer, viewer, helper)
     print('PASS unattended fixed password captured video and injected input without a prompt.', flush=True)
+
+    # GTK can activate the portal on this bus as soon as the X11 panel starts.
+    wayland = start_wayland_portal(scope, login_env, _as_user(user), xwayland=True)
 
     # The regular user's Flutter application uses this same service instead of hosting again.
     data = Path('/home/desktop-user/client')
@@ -274,9 +376,10 @@ def _exercise(scope, screen, app, key, evidence):
     _remote(scope, screen, first_target, peer, viewer, evidence, 'locked-unattended')
     assert 'Ok' in _panel([_set_mode('passwordDirect')])['replies'][0]
     otp = _panel(())['snapshot']['one_time_password']
-    _deny(scope, screen, peer, viewer, otp, 'locked-otp-denied')
+    confirmation = 'linux_desktop_confirmation_unavailable'
+    _deny(scope, screen, peer, viewer, otp, 'locked-otp-denied', confirmation)
     assert 'Ok' in _panel([_set_mode('alwaysConfirm')])['replies'][0]
-    _deny(scope, screen, peer, viewer, PASSWORD, 'locked-confirm-denied')
+    _deny(scope, screen, peer, viewer, PASSWORD, 'locked-confirm-denied', confirmation)
 
     assert 'Ok' in _panel([_set_mode('fixedPasswordDirect')])['replies'][0]
     old_session, old_log = scope.start('before-switch', BIN / 'kubedesk', '--data-dir', viewer,
@@ -310,7 +413,7 @@ def _exercise(scope, screen, app, key, evidence):
     state = until(disabled, 'Wayland greeter status')
     assert state['status'] == 'online' and state['device_id'] == peer
     until(lambda: not _helper_pids(service), 'no helper for Wayland greeter')
-    _deny(scope, second, peer, viewer, PASSWORD, 'greeter-unavailable')
+    _deny(scope, second, peer, viewer, PASSWORD, 'greeter-unavailable', 'linux_wayland_sign_in')
     print('PASS disabled DRM left the Wayland greeter unavailable.', flush=True)
 
     assert 'Ok' in _panel([drm_capture])['replies'][0]
@@ -338,6 +441,27 @@ def _exercise(scope, screen, app, key, evidence):
     until(lambda: not _helper_pids(service), 'DRM helper retired')
     assert _panel(())['snapshot']['drm_capture'] is False
     print('PASS the administrator setting started and retired the root DRM helper.', flush=True)
+
+    _write_seat(seat, next_seat | {'tty': True})
+    until(lambda: 'no supported graphical desktop' in
+          _panel(())['snapshot'].get('desktop_unavailable', ''), 'text console')
+    _deny(scope, second, peer, viewer, PASSWORD, 'tty-unavailable', 'linux_text_console')
+    _write_seat(seat, None)
+    until(lambda: 'No active local session' in
+          _panel(())['snapshot'].get('desktop_unavailable', ''), 'no active graphical session')
+    _deny(scope, second, peer, viewer, PASSWORD, 'session-unavailable', 'linux_no_graphical_session')
+    print('PASS unavailable desktops returned their distinct CLI error codes.', flush=True)
+
+    _write_seat(seat, first | {'wayland': True, 'display': wayland['WAYLAND_DISPLAY'],
+                               'xwayland_display': wayland['DISPLAY']})
+    helper = _wait_helper(service, user_uid, user_gid, extra_gid)
+    until(online, 'Wayland and XWayland helper')
+    scope.start('xwayland-service-probe', *_as_user(user), sys.executable,
+                Path(__file__).with_name('scenarios.py'), '--probe',
+                runtime / 'service-probe.jsonl', env=wayland | {'GDK_BACKEND': 'x11'})
+    until(lambda: run(*_as_user(user), 'xdotool', 'search', '--onlyvisible', '--name', '^Input target$',
+                      env=wayland, check=False, capture_output=True).returncode == 0, 'XWayland test window')
+    _clipboard(scope, wayland, second, peer, viewer, 'XWayland', _as_user(user))
 
     stop(service)
     assert service.returncode == 0 and not Path(SOCKET).exists()

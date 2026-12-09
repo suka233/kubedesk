@@ -568,22 +568,22 @@ def wayland_smoke(scope, screen, app, key, artifacts, database):
     assert refused.returncode and 'offline' in refused.stderr.lower(), refused.stderr
 
 
-def start_wayland_portal(scope):
-    runtime = scope.folder / 'runtime'
-    runtime.mkdir(mode=0o700)
-    config_home = scope.folder / 'config'
+def start_wayland_portal(scope, login_env=None, as_user=(), xwayland=False):
+    runtime = Path(login_env['XDG_RUNTIME_DIR']) if login_env else scope.folder / 'runtime'
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    config_home = runtime / 'config'
     portal_config = config_home / 'xdg-desktop-portal-wlr'
     portal_config.mkdir(parents=True)
     (portal_config / 'config').write_text('[screencast]\nchooser_type=none\noutput_name=HEADLESS-1\n')
-    sway_config = scope.folder / 'sway.conf'
-    sway_config.write_text('''xwayland disable
+    sway_config = runtime / 'sway.conf'
+    sway_config.write_text(f'''xwayland {'enable' if xwayland else 'disable'}
 output HEADLESS-1 mode 1280x1000
 default_border none
 default_floating_border none
 for_window [title="^Input target$"] floating enable, move position 60 620
 for_window [title="^Incoming connection$"] floating enable
 ''')
-    env = os.environ | {
+    env = (login_env or os.environ) | {
         'XDG_RUNTIME_DIR': str(runtime), 'XDG_CONFIG_HOME': str(config_home),
         'XDG_SESSION_TYPE': 'wayland', 'XDG_CURRENT_DESKTOP': 'sway', 'GDK_BACKEND': 'wayland',
         'WLR_BACKENDS': 'headless', 'WLR_HEADLESS_OUTPUTS': '1', 'WLR_RENDERER': 'pixman',
@@ -591,24 +591,31 @@ for_window [title="^Incoming connection$"] floating enable
     }
     env.pop('DISPLAY', None)
     env.pop('WAYLAND_DISPLAY', None)
-    scope.start('sway', 'sway', '--config', sway_config, env=env)
+    scope.start('sway', *as_user, 'sway', '--config', sway_config, env=env)
     env['WAYLAND_DISPLAY'] = until(lambda: next((path.name for path in runtime.glob('wayland-*')
                                                if path.is_socket()), None), 'sway display socket')
     env['SWAYSOCK'] = str(until(lambda: next(iter(runtime.glob('sway-ipc.*.sock')), None), 'sway IPC'))
-    run('dbus-update-activation-environment', 'WAYLAND_DISPLAY', 'XDG_CURRENT_DESKTOP',
+    run(*as_user, 'dbus-update-activation-environment', 'WAYLAND_DISPLAY', 'XDG_CURRENT_DESKTOP',
         'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_SESSION_TYPE', env=env)
-    scope.start('pipewire', 'pipewire', env=env)
-    until(lambda: (runtime / 'pipewire-0').is_socket(), 'PipeWire socket')
-    scope.start('wireplumber', 'wireplumber', env=env)
+    if not (runtime / 'pipewire-0').is_socket():
+        scope.start('pipewire', *as_user, 'pipewire', env=env)
+        until(lambda: (runtime / 'pipewire-0').is_socket(), 'PipeWire socket')
+        scope.start('wireplumber', *as_user, 'wireplumber', env=env)
 
     def portal_ready():
         # Let the session bus activate the portal and its sway backend.
-        return run('gdbus', 'call', '--session', '--dest', 'org.freedesktop.portal.Desktop',
+        return run(*as_user, 'gdbus', 'call', '--session', '--dest', 'org.freedesktop.portal.Desktop',
                    '--object-path', '/org/freedesktop/portal/desktop', '--method',
                    'org.freedesktop.DBus.Properties.Get', 'org.freedesktop.portal.ScreenCast',
                    'AvailableSourceTypes', env=env, check=False, capture_output=True).returncode == 0
 
     until(portal_ready, 'ScreenCast interface')
+    if xwayland:
+        display = runtime / 'xwayland-display'
+        # sway gives its commands this compositor's XWayland display.
+        run(*as_user, 'swaymsg', 'exec', 'printf "%s" "$DISPLAY" > "$XDG_RUNTIME_DIR/xwayland-display"',
+            env=env, capture_output=True)
+        env['DISPLAY'] = until(lambda: read(display), 'sway XWayland display')
     return env
 
 

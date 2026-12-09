@@ -28,6 +28,10 @@ mod frame;
 mod geometry;
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod linux;
+#[cfg(all(feature = "pipewire", target_os = "linux"))]
+mod pipewire_support;
+#[cfg(all(feature = "pipewire", target_os = "linux"))]
+pub use pipewire_support::OutputMonitor;
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod wayland;
 #[cfg(all(feature = "native", target_os = "linux"))]
@@ -293,6 +297,9 @@ pub fn macos_virtual_display_supported() -> bool {
 
 /// Whether the default capture backend supports independent streams for different displays.
 pub fn native_multi_display_supported() -> bool {
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    return kd_portal::LinuxSession::detect() == kd_portal::LinuxSession::X11;
+    #[cfg(not(all(feature = "native", target_os = "linux")))]
     cfg!(all(
         feature = "native",
         any(target_os = "macos", target_os = "windows")

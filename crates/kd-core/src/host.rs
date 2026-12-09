@@ -16,7 +16,7 @@ use std::{
 use async_trait::async_trait;
 use futures::future::LocalBoxFuture;
 use kd_crypto::{PasswordVerifier, PublicIdentity};
-use kd_proto::v1::{AuthStatus, PasswordKind};
+use kd_proto::v1::{AuthStatus, DesktopUnavailable, PasswordKind};
 use kd_rendezvous::{ControlConnection, ControlStatus, Event, ReconnectBackoff};
 use kd_session::{
     HostSession, Role,
@@ -104,7 +104,7 @@ pub enum ServiceDesktopAccess {
     /// Only connections automatically authorized by fixed password can enter.
     Locked,
     /// Capture and input are unavailable in the current console state.
-    Unavailable,
+    Unavailable(DesktopUnavailable),
 }
 
 /// A service-owned desktop attachment. The epoch changes when its helper is replaced.
@@ -112,8 +112,21 @@ pub struct ServiceDesktop {
     /// Reports the current helper epoch and access policy.
     pub state: Rc<dyn Fn() -> (u64, ServiceDesktopAccess)>,
     /// Opens this epoch's resources after authentication and local approval.
-    pub open:
-        Rc<dyn Fn(u64) -> LocalBoxFuture<'static, Result<kd_session::runtime::HostResources>>>,
+    pub open: Rc<dyn Fn(u64) -> LocalBoxFuture<'static, Result<ServiceDesktopResources>>>,
+}
+
+/// Resources pinned to the helper that opened an approved service session.
+pub struct ServiceDesktopResources {
+    /// Capture, input and encoders for this session.
+    pub desktop: kd_session::runtime::HostResources,
+    /// Opens the clipboard on the helper's graphical desktop.
+    pub clipboard: Option<kd_session::runtime::ClipboardFactory>,
+    /// Routes audio exclusively to this service's helper.
+    #[cfg(feature = "audio")]
+    pub audio: Arc<dyn kd_session::runtime::AudioBackend>,
+    /// Whether the helper belongs to a user session that can capture audio.
+    #[cfg(feature = "audio")]
+    pub audio_available: bool,
 }
 
 impl Default for HostConfig {
@@ -1551,24 +1564,29 @@ impl Delegate {
     }
 
     fn approval_for(&self, request: &kd_session::runtime::ApprovalRequest) -> (Approval, bool) {
-        let (approval, first_contact) = self.shared.approval_for(
+        self.shared.approval_for(
             &self.peer,
             request.password_kind,
             request.fixed_password_set_at,
             self.scope_permissions.is_some() && !self.agent_verified,
-        );
-        if self.service_desktop_changed() {
-            return (Approval::Deny, false);
-        }
-        match self.service_desktop.map(|(_, access)| access) {
-            Some(ServiceDesktopAccess::Unavailable) => (Approval::Deny, false),
-            Some(ServiceDesktopAccess::Locked)
-                if !matches!(approval, Approval::Auto)
-                    || request.password_kind != Some(PasswordKind::Fixed) =>
+        )
+    }
+
+    fn desktop_refusal(
+        &self,
+        approval: Approval,
+        password: Option<PasswordKind>,
+    ) -> Option<DesktopUnavailable> {
+        let state = (self.shared.service_desktop.as_ref()?.state)();
+        match state.1 {
+            ServiceDesktopAccess::Unavailable(reason) => Some(reason),
+            ServiceDesktopAccess::Locked
+                if !matches!(approval, Approval::Auto) || password != Some(PasswordKind::Fixed) =>
             {
-                (Approval::Deny, false)
+                Some(DesktopUnavailable::ConfirmationUnavailable)
             }
-            _ => (approval, first_contact),
+            _ if Some(state) != self.service_desktop => Some(DesktopUnavailable::HelperPending),
+            _ => None,
         }
     }
 }
@@ -1584,7 +1602,11 @@ impl HostDelegate for Delegate {
         {
             return false;
         }
-        matches!(self.approval_for(request).0, Approval::Prompt)
+        let approval = self.approval_for(request).0;
+        matches!(approval, Approval::Prompt)
+            && self
+                .desktop_refusal(approval, request.password_kind)
+                .is_none()
     }
 
     async fn approve(&self, request: kd_session::runtime::ApprovalRequest) -> ApprovalDecision {
@@ -1606,6 +1628,12 @@ impl HostDelegate for Delegate {
             return ApprovalDecision::Deny;
         }
         let (mode, first_contact) = self.approval_for(&request);
+        let password = request.password_kind;
+        if !matches!(mode, Approval::Deny)
+            && let Some(reason) = self.desktop_refusal(mode, password)
+        {
+            return ApprovalDecision::DesktopUnavailable(reason);
+        }
         if let Some(windows) = &self.windows {
             windows
                 .password
@@ -1730,8 +1758,10 @@ impl HostDelegate for Delegate {
                     .flatten()
             }
         };
-        if self.service_desktop_changed() {
-            return ApprovalDecision::Deny;
+        if !matches!(mode, Approval::Deny)
+            && let Some(reason) = self.desktop_refusal(mode, password)
+        {
+            return ApprovalDecision::DesktopUnavailable(reason);
         }
         #[cfg(feature = "agent")]
         if self.agent_verified
@@ -2489,7 +2519,7 @@ async fn run_host(
     let multi_capture = match (&windows, &prepared) {
         (Some(windows), _) => windows.provider.supports_multiple_displays(),
         (_, Some(resources)) => resources.capturer.independent_display_capturer().is_some(),
-        _ => service_desktop.is_none() && (callbacks.pattern || kd_capture::native_multi_display_supported()),
+        _ => service_desktop.is_some() || callbacks.pattern || kd_capture::native_multi_display_supported(),
     };
     #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
     let multi_capture = multi_capture || portal_support.is_some();
@@ -2512,7 +2542,7 @@ async fn run_host(
         use kd_session::Error::{Authentication, PeerKeyChanged, PermissionDenied};
         let reason = match error {
             kd_session::Error::Closed | kd_session::Error::Disconnected => return Ok(()),
-            Authentication(AuthStatus::Denied) | PermissionDenied => HostRejectionReason::PermissionDenied,
+            Authentication(AuthStatus::Denied) | kd_session::Error::DesktopUnavailable(_) | PermissionDenied => HostRejectionReason::PermissionDenied,
             Authentication(AuthStatus::TimedOut) => HostRejectionReason::ApprovalTimeout,
             Authentication(_) | PeerKeyChanged { .. } => HostRejectionReason::AuthenticationFailed,
             other => return Err(race::key_error(other)),
@@ -2557,7 +2587,10 @@ async fn run_host(
     #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
     let mut portal_closed = None;
     #[allow(unused_mut)]
-    let mut narrow_input = false;
+    let mut grants_changed = false;
+    let mut service_clipboard = None;
+    #[cfg(feature = "audio")]
+    let mut service_audio = None;
     let resources = if let (Some((epoch, _)), Some(desktop)) = (service_desktop, &callbacks.service_desktop) {
             use kd_proto::v1::CloseReason;
             let open = (desktop.open)(epoch).await;
@@ -2571,7 +2604,19 @@ async fn run_host(
                 candidate.session.shutdown().await;
                 return open.and(Err(Error::Closed));
             }
-            open?
+            let open = open?;
+            service_clipboard = open.clipboard;
+            #[cfg(feature = "audio")]
+            { service_audio = Some(open.audio); }
+            let previous_len = ceiling.len();
+            ceiling.retain(|permission| match permission {
+                Permission::ClipboardRead | Permission::ClipboardWrite => service_clipboard.is_some(),
+                #[cfg(feature = "audio")]
+                Permission::Audio => open.audio_available,
+                _ => true,
+            });
+            grants_changed = ceiling.len() != previous_len;
+            open.desktop
     } else {
         match prepared {
             Some(resources) => resources,
@@ -2609,10 +2654,8 @@ async fn run_host(
                 };
                 portal_closed = Some(session.closed());
                 if !session.has_input() && ceiling.contains(&Permission::Input) {
-                    narrow_input = true;
+                    grants_changed = true;
                     ceiling.retain(|p| *p != Permission::Input);
-                    desired.clone_from(&ceiling);
-                    directive_sender.send_modify(|directive| directive.ceiling = Some(ceiling.clone()));
                 }
                 let capture_session = session.clone();
                 let capture = tokio::task::spawn_blocking(move || kd_capture::PortalCapturer::new(capture_session))
@@ -2635,6 +2678,8 @@ async fn run_host(
             None => pattern_resources()?,
         }
     };
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let _sleep_inhibitor = kd_capture::portal::SleepInhibitor::acquire().await;
     let _paths = crate::paths::start(node, &candidate.session, std::mem::take(&mut candidate.probes), candidate.mode, &session_id, hosted.server_id.clone()).await?;
     let initial_path = candidate.path;
     let mut path_status = candidate.session.recovery_handle().and_then(|recovery| recovery.subscribe());
@@ -2650,7 +2695,9 @@ async fn run_host(
     let unattended = delegate.approval.get() == crate::SessionApproval::Automatic;
     let selected_console = windows.as_ref().map(|windows| windows.selected_console.subscribe());
     let (driver, handle) = HostSession::new(candidate.session, resources, Box::new(delegate))?;
-    if narrow_input {
+    if grants_changed {
+        desired.clone_from(&ceiling);
+        directive_sender.send_modify(|directive| directive.ceiling = Some(ceiling.clone()));
         handle.set_permissions(ceiling.clone()).await?;
     }
     let mut driver = driver.with_collaboration(callbacks.collaboration.clone(), session_id.clone());
@@ -2747,7 +2794,8 @@ async fn run_host(
         #[cfg(feature = "agent")]
         agent: Some(agent_tx),
         clipboard: callbacks.clipboard.clone(),
-        native_clipboard: true,
+        clipboard_factory: service_clipboard,
+        native_clipboard: service_desktop.is_none(),
         app_clipboard: false,
         #[cfg(feature = "workspace")]
         workspace_zoom: None,
@@ -2759,7 +2807,7 @@ async fn run_host(
         tunnel_localhost_only: callbacks.local.tunnel_localhost_only,
         echo_chat: callbacks.local.echo_chat,
         #[cfg(feature = "audio")]
-        audio: callbacks.assistance.audio.clone(),
+        audio: service_audio.unwrap_or_else(|| callbacks.assistance.audio.clone()),
         #[cfg(feature = "audio")]
         voice: callbacks.assistance.voice.clone(),
         #[cfg(feature = "screen")]

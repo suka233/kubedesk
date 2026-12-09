@@ -16,7 +16,7 @@ use crate::{
     Error, Result, Role,
     core::{
         ApprovalDecision, AuthContext, HostAuth, Password, SharedAuthPolicy, ViewerAuth,
-        negotiate_hello, permissions, requested_permissions,
+        auth_rejection, negotiate_hello, permissions, requested_permissions,
     },
 };
 
@@ -184,12 +184,17 @@ impl SecureSession {
             }
             Err(error) => {
                 let status = auth_status(&error);
+                let desktop_unavailable = match error {
+                    Error::DesktopUnavailable(reason) => reason as i32,
+                    _ => 0,
+                };
                 let _ = tokio::time::timeout(
                     Duration::from_secs(1),
                     self.control_sender()
                         .send_wait(message(Payload::AuthResult(AuthResult {
                             status: status as i32,
                             granted_permissions: Vec::new(),
+                            desktop_unavailable,
                         }))),
                 )
                 .await;
@@ -256,6 +261,7 @@ impl SecureSession {
             AuthResult {
                 status: AuthStatus::Success as i32,
                 granted_permissions: SWITCH_PERMISSIONS.iter().map(|p| *p as i32).collect(),
+                desktop_unavailable: 0,
             }
         };
         let grants = permissions(&result.granted_permissions)?;
@@ -414,7 +420,7 @@ impl SecureSession {
             };
             let status = AuthStatus::try_from(result.status).unwrap_or(AuthStatus::Denied);
             if status != AuthStatus::Success {
-                return Err(Error::Authentication(status));
+                return Err(auth_rejection(&result, status));
             }
             let grants = permissions(&result.granted_permissions)?;
             if !switch_permissions(&grants) || !switch_media(&negotiated) {
@@ -444,9 +450,8 @@ impl SecureSession {
         let challenge = match self.recv_auth().await?.payload {
             Some(Payload::AuthChallenge(challenge)) => challenge,
             Some(Payload::AuthResult(result)) => {
-                return Err(Error::Authentication(
-                    AuthStatus::try_from(result.status).unwrap_or(AuthStatus::Denied),
-                ));
+                let status = AuthStatus::try_from(result.status).unwrap_or(AuthStatus::Denied);
+                return Err(auth_rejection(&result, status));
             }
             _ => return Err(Error::Protocol("expected authentication challenge")),
         };
@@ -520,6 +525,7 @@ impl SecureSession {
 fn auth_status(error: &Error) -> AuthStatus {
     match error {
         Error::Authentication(status) => *status,
+        Error::DesktopUnavailable(_) => AuthStatus::Denied,
         Error::Crypto(kd_crypto::Error::RateLimited) => AuthStatus::RateLimited,
         Error::Timeout => AuthStatus::TimedOut,
         _ => AuthStatus::InvalidCredentials,

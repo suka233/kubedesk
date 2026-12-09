@@ -1,9 +1,11 @@
 //! Shared ScreenCast and RemoteDesktop permissions for a Wayland user session.
 #![cfg(target_os = "linux")]
 
+mod inhibit;
 mod session;
 mod token;
 
+pub use inhibit::SleepInhibitor;
 pub use session::{Capabilities, InputEvent, Monitor, PortalError, PortalSession, capabilities};
 
 /// Graphical session that owns local capture and input.

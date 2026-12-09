@@ -232,6 +232,43 @@ fn password_choice_one_time_consumption_and_confirmation_gate() {
 }
 
 #[test]
+fn desktop_refusal_remains_a_denial_without_a_known_reason() {
+    let (_, _, client, host) = sessions();
+    let reason = wire::DesktopUnavailable::HelperPending;
+    let requested = [wire::Permission::View as i32];
+    for (detail, typed) in [(reason as i32, true), (0, false), (100, false)] {
+        let (mut host, challenge) = HostAuth::begin(
+            host,
+            Arc::new(Mutex::new(AuthPolicy::default())),
+            &requested,
+        )
+        .unwrap();
+        let (viewer, _) = ViewerAuth::begin(client, &challenge, None, &requested).unwrap();
+        assert!(matches!(
+            host.complete(ApprovalDecision::DesktopUnavailable(reason)),
+            Err(Error::DesktopUnavailable(
+                wire::DesktopUnavailable::HelperPending
+            ))
+        ));
+        let result = viewer.finish(&wire::AuthResult {
+            status: wire::AuthStatus::Denied as i32,
+            granted_permissions: vec![],
+            desktop_unavailable: detail,
+        });
+        assert!(if typed {
+            matches!(
+                result,
+                Err(Error::DesktopUnavailable(
+                    wire::DesktopUnavailable::HelperPending
+                ))
+            )
+        } else {
+            matches!(result, Err(Error::Authentication(wire::AuthStatus::Denied)))
+        });
+    }
+}
+
+#[test]
 fn abandoned_attempts_lock_and_refresh_preserves_rolling_quota() {
     let (_, _, client_context, host_context) = sessions();
     let policy = Arc::new(Mutex::new(AuthPolicy {
@@ -352,7 +389,8 @@ fn authentication_cannot_skip_pake_or_expand_grants() {
         viewer
             .finish(&wire::AuthResult {
                 status: wire::AuthStatus::Success as i32,
-                granted_permissions: vec![1]
+                granted_permissions: vec![1],
+                desktop_unavailable: 0,
             })
             .is_err()
     );

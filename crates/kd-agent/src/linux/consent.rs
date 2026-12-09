@@ -76,7 +76,7 @@ impl Fallback for Consent {
             }
         }
         let permissions = permissions.join(",");
-        let mut command = Command::from(desktop.command(&self.executable, None));
+        let mut command = Command::from(desktop.command(&self.executable, &[]));
         let child = command
             .arg(if request.first_contact {
                 "true"
