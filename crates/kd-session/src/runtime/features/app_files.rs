@@ -301,6 +301,14 @@ impl FileContentProvider for AppViewRemoteFiles {
         let context = ctx.clone();
         let files = self.clone();
         ctx.spawn(async move {
+            let direction = if files.upload { "upload" } else { "download" };
+            tracing::info!(
+                event = "app_file_channel",
+                direction,
+                role = "receiver",
+                status = "starting",
+                bytes = size,
+            );
             let read = wire::OpenRead {
                 app_view_file_id: files.id,
                 clipboard_file_index: index as u32,
@@ -318,6 +326,7 @@ impl FileContentProvider for AppViewRemoteFiles {
                 },
             )
             .await;
+            log_channel_end(direction, "receiver", &result);
             let _ = tx
                 .send(result.map(|_| Vec::new()).map_err(io::Error::other))
                 .await;
@@ -340,6 +349,13 @@ pub(super) async fn serve(
 ) -> Result<()> {
     let id = read.app_view_file_id;
     let upload = ctx.session.info().role == Role::Controller;
+    let direction = if upload { "upload" } else { "download" };
+    tracing::info!(
+        event = "app_file_channel",
+        direction,
+        role = "sender",
+        status = "starting"
+    );
     let result = async {
         let _read = ctx
             .app_files
@@ -389,7 +405,34 @@ pub(super) async fn serve(
             .await;
     }
     let _ = sender.finish().await;
+    log_channel_end(direction, "sender", &result);
     result
+}
+
+fn log_channel_end(direction: &str, role: &str, result: &Result<()>) {
+    let error_code = match result {
+        Ok(()) => "none",
+        Err(Error::PermissionDenied) => "permission_denied",
+        Err(Error::Unavailable) => "unavailable",
+        Err(Error::Protocol(_)) => "protocol",
+        Err(Error::Timeout) => "timeout",
+        Err(Error::Closed | Error::Disconnected) => "closed",
+        Err(Error::Io(_)) => "io",
+        Err(Error::Transport(_)) => "transport",
+        Err(_) => "failed",
+    };
+    let status = if result.is_ok() {
+        "completed"
+    } else {
+        "failed"
+    };
+    tracing::info!(
+        event = "app_file_channel",
+        direction,
+        role,
+        status,
+        error_code
+    );
 }
 
 impl FeatureHandle {
@@ -899,6 +942,25 @@ mod transfers {
                 error.get_ref()?.downcast_ref::<Error>()
             }
             _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn file_only_grants_cannot_upload_or_take_an_application_drag() {
+        let (host, viewer) = pair(true).await;
+        for session in [Arc::new(host), viewer] {
+            let (_services, files) = features(session.clone());
+            session.update_permissions(
+                [
+                    Permission::View,
+                    Permission::Input,
+                    Permission::FileRead,
+                    Permission::FileWrite,
+                ]
+                .into_iter()
+                .collect(),
+            );
+            assert_eq!(files.app_view_file_permissions(), (false, false));
         }
     }
 

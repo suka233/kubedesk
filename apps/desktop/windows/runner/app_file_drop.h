@@ -31,9 +31,9 @@ class AppFileDrops {
   void Handle(const flutter::MethodCall<Value>& call,
               std::unique_ptr<Result> result);
   void Report(const char* method, int64_t view_id, Map event);
-  bool Configure(int64_t view_id, Window window, bool accept);
+  HRESULT Configure(int64_t view_id, Window window, bool accept, Map& reply);
 
-  const bool ole_ready_;
+  const HRESULT ole_result_;
   const std::function<Window(int64_t)> find_window_;
   flutter::MethodChannel<Value> channel_;
   std::map<int64_t, Target*> targets_;

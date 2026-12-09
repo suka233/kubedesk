@@ -101,6 +101,14 @@ struct Focus {
     app_view: bool,
 }
 
+#[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+impl Focus {
+    fn allows_file_paste(self, target_has_focus: bool) -> bool {
+        // An external drag can target a window while its source holds local focus.
+        self.display.is_none() || target_has_focus
+    }
+}
+
 #[derive(Default)]
 enum Pointer {
     #[default]
@@ -547,6 +555,12 @@ impl HostSession {
 
     pub(super) fn app_view_has_focus(&self, app: &PublishedAppView) -> bool {
         !self.app_view_multi() || self.focuses_app_view(self.app_view_input.borrow().focus, app)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+    pub(super) fn app_view_accepts_file_paste(&self, app: &PublishedAppView) -> bool {
+        let focus = self.app_view_input.borrow().focus;
+        !self.app_view_multi() || focus.allows_file_paste(self.focuses_app_view(focus, app))
     }
 
     fn restore_app_view_focus(
@@ -1298,6 +1312,23 @@ fn remember_foreground(input: &mut AppViewInput, backend: &dyn AppViewBackend, f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+    #[test]
+    fn a_file_drop_can_target_an_app_while_the_local_source_has_focus() {
+        assert!(Focus::default().allows_file_paste(false));
+        let app_focus = Focus {
+            display: Some(4),
+            app_view: true,
+        };
+        assert!(app_focus.allows_file_paste(true));
+        assert!(!app_focus.allows_file_paste(false));
+        let desktop_focus = Focus {
+            display: Some(1),
+            app_view: false,
+        };
+        assert!(!desktop_focus.allows_file_paste(false));
+    }
 
     #[test]
     fn input_block_notices_allow_one_per_second_without_throttling_system_windows() {

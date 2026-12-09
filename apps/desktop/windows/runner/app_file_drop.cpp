@@ -39,15 +39,17 @@ class DropFiles {
  public:
   explicit DropFiles(IDataObject* object) {
     FORMATETC format = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-    available_ = SUCCEEDED(object->GetData(&format, &medium_));
+    result_ = object->GetData(&format, &medium_);
   }
 
   ~DropFiles() {
-    if (available_) ReleaseStgMedium(&medium_);
+    if (SUCCEEDED(result_)) ReleaseStgMedium(&medium_);
   }
 
+  HRESULT result() const { return result_; }
+
   UINT Count() const {
-    return available_ && medium_.tymed == TYMED_HGLOBAL && medium_.hGlobal
+    return SUCCEEDED(result_) && medium_.tymed == TYMED_HGLOBAL && medium_.hGlobal
         ? DragQueryFileW(Drop(), 0xFFFFFFFFu, nullptr, 0) : 0;
   }
 
@@ -73,25 +75,39 @@ class DropFiles {
   HDROP Drop() const { return reinterpret_cast<HDROP>(medium_.hGlobal); }
 
   STGMEDIUM medium_{};
-  bool available_ = false;
+  HRESULT result_;
 };
 
-bool PressedOutside(HWND frame) {
+const char* DragBlocker(HWND frame) {
+  if (!frame) return "no_window";
+  if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return "button_released";
+  if (GetForegroundWindow() != frame) return "not_foreground";
   POINT cursor;
   RECT bounds;
-  return GetForegroundWindow() == frame && (GetAsyncKeyState(VK_LBUTTON) & 0x8000)
-      && GetCursorPos(&cursor) && GetWindowRect(frame, &bounds)
-      && !PtInRect(&bounds, cursor);
+  if (!GetCursorPos(&cursor) || !GetWindowRect(frame, &bounds)) {
+    return "pointer_unavailable";
+  }
+  return PtInRect(&bounds, cursor) ? "inside_window" : nullptr;
 }
 
-int StartDrag(AppFileDrops::Window window, uint64_t token) {
-  if (!PressedOutside(window.frame)) return 0;
+Map StartDrag(AppFileDrops::Window window, uint64_t token) {
+  if (const char* blocked = DragBlocker(window.frame)) {
+    return {{Value("status"), Value(blocked)}};
+  }
   const HMODULE library = GetModuleHandleW(L"kd_flutter.dll");
-  if (!library) return -1;
+  if (!library) {
+    const DWORD error = GetLastError();
+    return {{Value("status"), Value("no_library")},
+            {Value("win32_error"), Value(static_cast<int64_t>(error))}};
+  }
   using Start = int (*)(uint64_t);
   const auto start = reinterpret_cast<Start>(
       GetProcAddress(library, "kd_app_view_start_file_drag"));
-  if (!start) return -1;
+  if (!start) {
+    const DWORD error = GetLastError();
+    return {{Value("status"), Value("no_entry_point")},
+            {Value("win32_error"), Value(static_cast<int64_t>(error))}};
+  }
 
   // OLE consumes the actual release. Balance Flutter's captured pointer first.
   POINT cursor;
@@ -99,15 +115,29 @@ int StartDrag(AppFileDrops::Window window, uint64_t token) {
     SendMessageW(window.view, WM_LBUTTONUP, 0, MAKELPARAM(cursor.x, cursor.y));
   }
   if (GetCapture() == window.view) ReleaseCapture();
-  return start(token);
+  const int outcome = start(token);
+  const char* status = "failed";
+  switch (outcome) {
+    case 1:
+      status = "dropped";
+      break;
+    case 0:
+      status = "cancelled";
+      break;
+    case -2:
+      status = "no_selection";
+      break;
+  }
+  return {{Value("status"), Value(status)},
+          {Value("result_code"), Value(outcome)}};
 }
 
 }  // namespace
 
 class AppFileDrops::Target final : public IDropTarget {
  public:
-  Target(AppFileDrops& owner, int64_t view_id, HWND hwnd)
-      : owner_(owner), view_id_(view_id), hwnd_(hwnd) {}
+  Target(AppFileDrops& owner, int64_t view_id, Window window)
+      : owner_(owner), view_id_(view_id), window_(window) {}
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override {
     *object = nullptr;
@@ -127,17 +157,23 @@ class AppFileDrops::Target final : public IDropTarget {
 
   HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* object, DWORD, POINTL point,
                                       DWORD* effect) override {
-    count_ = DropFiles(object).Count();
+    const DropFiles files(object);
+    count_ = files.Count();
+    owner_.Report("dragEnter", view_id_, {
+        {Value("count"), Value(static_cast<int64_t>(count_))},
+        {Value("hresult"), Value(static_cast<int64_t>(files.result()))},
+        {Value("accept"), Value(Accepts(count_, *effect))},
+    });
     return DragOver(0, point, effect);
   }
 
   HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL point, DWORD* effect) override {
-    const bool accepted = Accepts(*effect);
+    const bool accepted = Accepts(count_, *effect);
     *effect = accepted ? DROPEFFECT_COPY : DROPEFFECT_NONE;
     if (count_) {
       POINT local = {point.x, point.y};
-      ScreenToClient(hwnd_, &local);
-      const double scale = FlutterDesktopGetDpiForHWND(hwnd_) / 96.0;
+      ScreenToClient(window_.view, &local);
+      const double scale = FlutterDesktopGetDpiForHWND(window_.view) / 96.0;
       owner_.Report("hover", view_id_, {
           {Value("x"), Value(local.x / scale)},
           {Value("y"), Value(local.y / scale)},
@@ -156,43 +192,47 @@ class AppFileDrops::Target final : public IDropTarget {
 
   HRESULT STDMETHODCALLTYPE Drop(IDataObject* object, DWORD, POINTL point,
                                  DWORD* effect) override {
-    const bool accepted = Accepts(*effect);
-    DragLeave();
-    *effect = DROPEFFECT_NONE;
-    if (!accepted) return S_OK;
-    auto paths = DropFiles(object).Paths();
-    if (paths.empty()) return S_OK;
+    const DropFiles files(object);
+    const UINT count = files.Count();
     POINT local = {point.x, point.y};
-    if (!ScreenToClient(hwnd_, &local)) return S_OK;
-    const double scale = FlutterDesktopGetDpiForHWND(hwnd_) / 96.0;
+    auto paths = Accepts(count, *effect) && ScreenToClient(window_.view, &local)
+        ? files.Paths() : flutter::EncodableList{};
+    DragLeave();
+    *effect = paths.empty() ? DROPEFFECT_NONE : DROPEFFECT_COPY;
+    owner_.Report("dropResult", view_id_, {
+        {Value("count"), Value(static_cast<int64_t>(count))},
+        {Value("hresult"), Value(static_cast<int64_t>(files.result()))},
+        {Value("accept"), Value(!paths.empty())},
+    });
+    if (paths.empty()) return S_OK;
+    const double scale = FlutterDesktopGetDpiForHWND(window_.view) / 96.0;
     owner_.Report("drop", view_id_, {
         {Value("paths"), Value(std::move(paths))},
         {Value("x"), Value(local.x / scale)},
         {Value("y"), Value(local.y / scale)},
     });
-    *effect = DROPEFFECT_COPY;
     return S_OK;
   }
 
-  HWND hwnd() const { return hwnd_; }
+  Window window() const { return window_; }
   void SetAccept(bool accept) { accept_ = accept; }
 
  private:
-  bool Accepts(DWORD effect) const {
-    return accept_ && count_ > 0 && count_ <= 4096 && (effect & DROPEFFECT_COPY);
+  bool Accepts(UINT count, DWORD effect) const {
+    return accept_ && count > 0 && count <= 4096 && (effect & DROPEFFECT_COPY);
   }
 
   std::atomic<ULONG> references_{1};
   AppFileDrops& owner_;
   const int64_t view_id_;
-  const HWND hwnd_;
+  const Window window_;
   UINT count_ = 0;
   bool accept_ = false;
 };
 
 AppFileDrops::AppFileDrops(flutter::BinaryMessenger* messenger,
                            std::function<Window(int64_t)> find_window)
-    : ole_ready_(SUCCEEDED(OleInitialize(nullptr))),
+    : ole_result_(OleInitialize(nullptr)),
       find_window_(std::move(find_window)),
       channel_(messenger, "kubedesk/app-view-files",
                &flutter::StandardMethodCodec::GetInstance()) {
@@ -204,7 +244,7 @@ AppFileDrops::AppFileDrops(flutter::BinaryMessenger* messenger,
 AppFileDrops::~AppFileDrops() {
   channel_.SetMethodCallHandler(nullptr);
   while (!targets_.empty()) Remove(targets_.begin()->first);
-  if (ole_ready_) OleUninitialize();
+  if (SUCCEEDED(ole_result_)) OleUninitialize();
 }
 
 void AppFileDrops::Remove(int64_t view_id) {
@@ -212,25 +252,41 @@ void AppFileDrops::Remove(int64_t view_id) {
   if (found == targets_.end()) return;
   auto* target = found->second;
   targets_.erase(found);
-  RevokeDragDrop(target->hwnd());
+  const Window window = target->window();
+  if (window.view != window.frame) RevokeDragDrop(window.view);
+  RevokeDragDrop(window.frame);
   target->Release();
 }
 
-bool AppFileDrops::Configure(int64_t view_id, Window window, bool accept) {
-  if (!ole_ready_ || !window.view) return false;
+HRESULT AppFileDrops::Configure(int64_t view_id, Window window, bool accept,
+                                Map& reply) {
+  if (FAILED(ole_result_)) return ole_result_;
+  if (!window.frame || !window.view) return DRAGDROP_E_INVALIDHWND;
   const auto found = targets_.find(view_id);
   if (found != targets_.end()) {
     found->second->SetAccept(accept);
-    return true;
+    return S_FALSE;
   }
-  auto* target = new Target(*this, view_id, window.view);
+  auto* target = new Target(*this, view_id, window);
   target->SetAccept(accept);
-  if (FAILED(RegisterDragDrop(window.view, target))) {
+  // The frame can receive hit tests through the Flutter child at resize grips.
+  // Use the view's coordinates for both registrations.
+  const HRESULT frame_result = RegisterDragDrop(window.frame, target);
+  reply.emplace(Value("frame_hresult"), Value(static_cast<int64_t>(frame_result)));
+  if (FAILED(frame_result)) {
     target->Release();
-    return false;
+    return frame_result;
+  }
+  const HRESULT view_result = window.frame == window.view
+      ? S_OK : RegisterDragDrop(window.view, target);
+  reply.emplace(Value("view_hresult"), Value(static_cast<int64_t>(view_result)));
+  if (FAILED(view_result)) {
+    RevokeDragDrop(window.frame);
+    target->Release();
+    return view_result;
   }
   targets_.emplace(view_id, target);
-  return true;
+  return S_OK;
 }
 
 void AppFileDrops::Handle(const flutter::MethodCall<Value>& call,
@@ -244,25 +300,29 @@ void AppFileDrops::Handle(const flutter::MethodCall<Value>& call,
   const Window window = find_window_(view_id);
   const auto& method = call.method_name();
   if (method == "configure") {
+    Map reply{{Value("ole_hresult"), Value(static_cast<int64_t>(ole_result_))}};
     if (Flag(*args, "registered")) {
-      result->Success(Value(Configure(view_id, window, Flag(*args, "accept"))));
+      const HRESULT registration = Configure(view_id, window, Flag(*args, "accept"), reply);
+      const char* status = FAILED(registration) ? "failed"
+          : registration == S_FALSE ? "updated" : "registered";
+      reply.emplace(Value("status"), Value(status));
+      reply.emplace(Value("hresult"), Value(static_cast<int64_t>(registration)));
     } else {
       Remove(view_id);
-      result->Success(Value(true));
+      reply.emplace(Value("status"), Value("removed"));
     }
+    result->Success(Value(std::move(reply)));
   } else if (method == "pressedOutside") {
-    result->Success(Value(window.frame && PressedOutside(window.frame)));
+    result->Success(Value(DragBlocker(window.frame) == nullptr));
   } else if (method == "startDrag") {
     const int64_t token = Number(*args, "token");
-    if (!ole_ready_ || !window.frame || !window.view || token <= 0) {
-      result->Success(Value(false));
-      return;
-    }
-    const int outcome = StartDrag(window, static_cast<uint64_t>(token));
-    if (outcome < 0) {
-      result->Error("file_drag", "Could not start a native file drag.");
+    if (FAILED(ole_result_)) {
+      result->Success(Value(Map{{Value("status"), Value("ole_init_failed")},
+                                {Value("ole_hresult"), Value(static_cast<int64_t>(ole_result_))}}));
+    } else if (!window.view || token <= 0) {
+      result->Success(Value(Map{{Value("status"), Value("invalid_request")}}));
     } else {
-      result->Success(Value(outcome != 0));
+      result->Success(Value(StartDrag(window, static_cast<uint64_t>(token))));
     }
   } else {
     result->NotImplemented();

@@ -56,19 +56,17 @@ mod windows {
     }
 
     /// Called once by the Windows runner on the OLE-initialized Flutter UI thread.
+    /// Returns 1 for a drop, 0 for cancellation, -1 for failure, or -2 for an expired token.
     #[unsafe(no_mangle)]
     pub extern "C" fn kd_app_view_start_file_drag(token: u64) -> i32 {
         let Some(remote) = take(token) else {
-            return 0;
+            return -2;
         };
         match kd_sdk::start_file_drag(remote.descriptors().to_vec(), move || {
             remote.stage().map_err(std::io::Error::other)
         }) {
             Ok(dropped) => i32::from(dropped),
-            Err(error) => {
-                tracing::debug!(%error, "could not start file drag");
-                -1
-            }
+            Err(_) => -1,
         }
     }
 }

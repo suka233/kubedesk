@@ -26,7 +26,12 @@ class _NativeDrop {
       return switch (call.method) {
         'pressedOutside' => exiting?.future ?? outside,
         'startDrag' => endDrag.future,
-        'configure' => true,
+        'configure' => {
+          'status': 'configured',
+          'ole_hresult': 1,
+          'frame_hresult': 0,
+          'view_hresult': 0,
+        },
         _ => throw MissingPluginException(call.method),
       };
     });
@@ -37,7 +42,7 @@ class _NativeDrop {
   static const _codec = StandardMethodCodec();
   final TestDefaultBinaryMessenger messenger;
   final calls = <MethodCall>[];
-  final endDrag = Completer<bool>();
+  final endDrag = Completer<Object>();
   bool outside = false;
   Completer<bool>? exiting;
 
@@ -74,6 +79,21 @@ Future<void> _showHint(WidgetTester tester, AppFileTarget target) => tester.pump
 );
 
 void main() {
+  testWidgets('binds the native target before permissions settle and enables it after', (
+    tester,
+  ) async {
+    final native = _NativeDrop(tester.binding.defaultBinaryMessenger);
+    final session = _Session();
+    final permissions = session.appViewInput.checkingPermissions = Completer<void>();
+    _target(session);
+    await tester.pump();
+    expect(native.configuration, {'viewId': _view, 'registered': true, 'accept': false});
+
+    permissions.complete();
+    await tester.pump();
+    expect(native.configuration, {'viewId': _view, 'registered': true, 'accept': true});
+  });
+
   testWidgets('enter, move, leave and drop update the hint and forward the final position', (
     tester,
   ) async {
@@ -97,7 +117,9 @@ void main() {
     expect(find.text('Drop 2 items'), findsNothing);
 
     const paths = ['example/note.txt', 'example/folder'];
+    await native.send('dragEnter', {'count': 2, 'accept': true, 'hresult': 0});
     await native.send('hover', {'x': 11, 'y': 19, 'count': 2, 'accept': true});
+    await native.send('dropResult', {'count': 2, 'accept': true, 'hresult': 0});
     final drop = native.send('drop', {'x': 12.5, 'y': 20, 'paths': paths});
     await tester.pump();
     final (display, position, droppedPaths) = input.drops.single;
@@ -183,7 +205,7 @@ void main() {
     expect(released, 1);
     expect(input.finished, isEmpty);
 
-    native.endDrag.complete(false);
+    native.endDrag.complete({'status': 'cancelled', 'result_code': 0});
     await tester.pump();
     expect(input.finished, [13]);
     expect(await native.send('promise', {'id': 13, 'name': 'note.txt'}), isNull);
@@ -195,6 +217,30 @@ void main() {
     await tester.pump(const Duration(milliseconds: 48));
     expect(input.taken, [13]);
     expect(native.calls.where((call) => call.method == 'startDrag'), hasLength(1));
+  });
+
+  testWidgets('releasing during handoff finishes the remote drag without starting OLE', (
+    tester,
+  ) async {
+    final native = _NativeDrop(tester.binding.defaultBinaryMessenger)..outside = true;
+    final session = _Session();
+    final input = session.appViewInput..taking = Completer<void>();
+    var forgotten = 0;
+    final target = _target(session, forgetPress: () => forgotten++);
+    await tester.pump();
+    input.files.value = (id: 11, displayId: _display);
+    target.pointer(
+      const PointerDownEvent(kind: PointerDeviceKind.mouse, pointer: 1, buttons: kPrimaryButton),
+    );
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(input.taken, [11]);
+
+    expect(target.pointer(const PointerUpEvent(pointer: 1)), isTrue);
+    input.taking!.complete();
+    await tester.pump();
+    expect(input.finished, [11]);
+    expect(forgotten, 1);
+    expect(native.calls.where((call) => call.method == 'startDrag'), isEmpty);
   });
 
   testWidgets('a pending drag check cannot claim an offer from a previous display', (tester) async {

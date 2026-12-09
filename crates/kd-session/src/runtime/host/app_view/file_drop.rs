@@ -116,23 +116,31 @@ impl HostSession {
             return Ok(());
         };
         let id = selection.id;
-        if selection.action() == Action::Finish {
+        let action = selection.action();
+        if action == Action::Finish {
             if state.drag.as_ref().is_some_and(|drag| drag.id == id) {
                 features.clear_host_drag(id);
                 state.drag = None;
+                tracing::info!(event = "app_file_host_drag", status = "finished");
             }
             return Ok(());
         }
-        if !matches!(selection.action(), Action::Upload | Action::Take) {
+        if !matches!(action, Action::Upload | Action::Take) {
             return Ok(());
         }
         let outcome = match self
             .file_app(selection.display_id, desktop_ready)
-            .filter(|app| self.app_view_has_focus(app))
+            .filter(|app| {
+                if action == Action::Upload {
+                    self.app_view_accepts_file_paste(app)
+                } else {
+                    self.app_view_has_focus(app)
+                }
+            })
             .filter(|app| self.file_target(app, selection.display_id).is_some())
         {
             Some(app)
-                if selection.action() == Action::Upload
+                if action == Action::Upload
                     && state.upload.is_none()
                     && state.clipboard.is_none() =>
             {
@@ -142,10 +150,16 @@ impl HostSession {
                     .filter(|point| point.display_id == selection.display_id)
                     .and_then(|point| self.upload_window(&app, point))
                 else {
+                    tracing::info!(event = "app_file_host_upload", status = "invalid_target");
                     return file_reply(&features, id, Action::Rejected).await;
                 };
                 match features.receive_app_file_upload(&selection) {
                     Ok(files) => {
+                        tracing::info!(
+                            event = "app_file_host_upload",
+                            status = "staging",
+                            count = selection.files.len(),
+                        );
                         let receiving = files.clone();
                         state.upload = Some(Upload {
                             id,
@@ -170,14 +184,18 @@ impl HostSession {
                     Err(error) => Err(error),
                 }
             }
-            Some(app) if selection.action() == Action::Take => {
+            Some(app) if action == Action::Take => {
                 self.take_file_drag(state, &features, &app, id, selection.display_id)
             }
             _ => Err(Error::PermissionDenied),
         };
-        if let Err(error) = &outcome {
-            tracing::debug!(%error, "application file request refused");
-        }
+        let status = if outcome.is_ok() { "ready" } else { "rejected" };
+        let event = if action == Action::Take {
+            "app_file_host_drag"
+        } else {
+            "app_file_host_upload"
+        };
+        tracing::info!(event, status);
         file_reply(
             &features,
             id,
@@ -247,7 +265,7 @@ impl HostSession {
         if let Some(upload) = state.upload.as_ref() {
             let target = self
                 .file_app(upload.display_id, desktop_ready)
-                .filter(|app| app.id == upload.instance && self.app_view_has_focus(app))
+                .filter(|app| app.id == upload.instance && self.app_view_accepts_file_paste(app))
                 .filter(|app| self.file_target(app, upload.display_id).is_some());
             if target.is_none()
                 || !features.app_view_file_permissions().0
@@ -255,6 +273,7 @@ impl HostSession {
             {
                 let upload = state.upload.take().expect("pending upload");
                 upload.work.abort();
+                tracing::info!(event = "app_file_host_upload", status = "cancelled");
                 file_reply(&features, upload.id, Action::Rejected).await?;
             } else if upload.work.is_finished()
                 && state.clipboard.is_none()
@@ -272,9 +291,8 @@ impl HostSession {
                     Ok(Err(error)) => Err(error),
                     Err(_) => Err(Error::Closed),
                 };
-                if let Err(error) = &result {
-                    tracing::debug!(%error, "application drop did not paste");
-                }
+                let status = if result.is_ok() { "pasted" } else { "failed" };
+                tracing::info!(event = "app_file_host_upload", status);
                 file_reply(
                     &features,
                     upload.id,
@@ -309,6 +327,7 @@ impl HostSession {
         }) {
             let drag = state.drag.take().expect("active drag");
             features.clear_host_drag(drag.id);
+            tracing::info!(event = "app_file_host_drag", status = "cancelled");
             file_reply(&features, drag.id, Action::Finish).await?;
         }
         if state
@@ -328,20 +347,33 @@ impl HostSession {
                 .is_some_and(|(_, scan)| scan.is_finished())
             {
                 let (_, scan) = state.scan.take().expect("finished drag scan");
-                if let Ok(Ok(Some(files))) = scan.await
-                    && let Ok(offer) = features.offer_host_drag(press.display, files)
-                {
-                    state.drag = Some(Drag {
-                        id: offer.id,
-                        press,
-                        handed_off: false,
-                    });
-                    features.send_app_files(offer).await?;
+                match scan.await {
+                    Ok(Ok(Some(files))) => {
+                        if let Ok(offer) = features.offer_host_drag(press.display, files) {
+                            let count = offer.files.len();
+                            state.drag = Some(Drag {
+                                id: offer.id,
+                                press,
+                                handed_off: false,
+                            });
+                            features.send_app_files(offer).await?;
+                            tracing::info!(event = "app_file_host_drag", status = "offered", count);
+                        } else {
+                            tracing::info!(event = "app_file_host_drag", status = "offer_rejected");
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        tracing::info!(event = "app_file_host_drag", status = "empty", count = 0);
+                    }
+                    _ => {
+                        tracing::info!(event = "app_file_host_drag", status = "scan_failed");
+                    }
                 }
             } else if state.scan.is_none() {
                 let generation = kd_clipboard::drag_change_count();
                 if press.baseline != generation && state.scanned != Some((press.serial, generation))
                 {
+                    tracing::info!(event = "app_file_host_drag", status = "scanning");
                     state.scanned = Some((press.serial, generation));
                     state.scan = Some((
                         press,

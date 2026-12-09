@@ -15,11 +15,16 @@ class FakeAppViewInput implements AppViewInputDetails {
   final drops = <(int, (int, int), List<String>)>[];
   final taken = <int>[];
   final finished = <int>[];
+  Completer<void>? checkingPermissions;
+  Completer<void>? taking;
   Completer<void>? uploaded;
   Future<String> Function(String name)? promise;
 
   @override
-  Future<({bool upload, bool download})> filePermissions() async => permissions;
+  Future<({bool upload, bool download})> filePermissions() async {
+    await checkingPermissions?.future;
+    return permissions;
+  }
 
   @override
   Future<void> dropFiles(int displayId, (int, int) position, List<String> localPaths) async {
@@ -30,6 +35,7 @@ class FakeAppViewInput implements AppViewInputDetails {
   @override
   Future<({int token, List<AppViewPromisedFile> files})> takeFileDrag(int id) async {
     taken.add(id);
+    await taking?.future;
     return (token: 71, files: [(name: 'note.txt', directory: false)]);
   }
 

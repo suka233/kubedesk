@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/native.dart' show NativeKubeDeskClient;
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../../l10n/l10n.dart';
@@ -17,15 +18,25 @@ class AppFileTarget extends ChangeNotifier {
     : api = session.appViewInputDetails {
     if (api == null) return;
     _installHandler();
-    api!.files.addListener(_syncPolling);
+    api!.files.addListener(_filesChanged);
     _permissionsChanged = assistanceOf(session)?.permissionChanges.listen((grants) {
       if (!grants.containsAll({
+        SessionPermission.view,
         SessionPermission.input,
         SessionPermission.fileWrite,
         SessionPermission.clipboardWrite,
       })) {
         _upload = false;
-        unawaited(_configure());
+        unawaited(_configure(_view));
+      }
+      if (!grants.containsAll({
+        SessionPermission.view,
+        SessionPermission.input,
+        SessionPermission.fileRead,
+        SessionPermission.clipboardRead,
+      })) {
+        _download = false;
+        _syncPolling();
       }
       unawaited(_refresh());
     });
@@ -61,16 +72,17 @@ class AppFileTarget extends ChangeNotifier {
     if (api == null || _disposed) return;
     final next = display == null ? null : view;
     if (_view == next && _display == display && _live == live) return;
-    if (_view != next) _unbind();
+    if (_view != next) {
+      _unbind();
+      _upload = _download = false;
+    }
     _display = display;
     _view = next;
     _live = live;
     if (next != null) {
       _targets[next] = this;
-      if (!live) {
-        _upload = _download = false;
-        unawaited(_configure());
-      }
+      if (!live) _upload = _download = false;
+      unawaited(_configure(next));
       unawaited(_refresh());
     }
     _syncPolling();
@@ -80,7 +92,7 @@ class AppFileTarget extends ChangeNotifier {
     final view = _view;
     if (view != null && identical(_targets[view], this)) {
       _targets.remove(view);
-      unawaited(_invoke<bool>('configure', {'viewId': view, 'registered': false}));
+      unawaited(_configure(view, registered: false));
     }
   }
 
@@ -88,27 +100,41 @@ class AppFileTarget extends ChangeNotifier {
     final view = _view;
     if (view == null) return;
     final revision = ++_revision;
+    var status = 'checked';
     try {
       final permissions = await api!.filePermissions();
       if (_disposed || revision != _revision || view != _view) return;
       _upload = _live && permissions.upload;
       _download = _live && permissions.download;
-    } catch (_) {
+    } catch (error) {
       if (_disposed || revision != _revision || view != _view) return;
       _upload = _download = false;
+      status = 'failed error_code=${_errorCode(error)}';
     }
+    final grants = assistanceOf(session)?.grantedPermissions;
+    NativeKubeDeskClient.logAppView(
+      'event=app_file_permissions status=$status live=$_live upload=$_upload download=$_download '
+      'clipboard_read=${grants?.contains(SessionPermission.clipboardRead)} '
+      'clipboard_write=${grants?.contains(SessionPermission.clipboardWrite)}',
+    );
     _syncPolling();
-    await _configure();
+    await _configure(view);
   }
 
-  Future<void> _configure() async {
-    if (_view case final view?) {
-      await _invoke<bool>('configure', {
+  Future<void> _configure(int? view, {bool registered = true}) async {
+    if (view == null) return;
+    final accept = registered && _upload && _phase != _DropPhase.uploading;
+    await _invokeLogged(
+      'configure',
+      {
         'viewId': view,
-        'registered': true,
-        'accept': _upload && _phase != _DropPhase.uploading,
-      });
-    }
+        'registered': registered,
+        'accept': accept,
+      },
+      'event=app_file_target registered=$registered accept=$accept',
+      success: registered ? 'configured' : 'removed',
+      failure: 'failed',
+    );
   }
 
   /// Tracks the physical mouse press and consumes Flutter's events during a native drag.
@@ -127,6 +153,14 @@ class AppFileTarget extends ChangeNotifier {
     }
     _syncPolling();
     return _native;
+  }
+
+  void _filesChanged() {
+    final offer = api?.files.value;
+    if (offer != null && offer.displayId == _display) {
+      NativeKubeDeskClient.logAppView('event=app_file_offer status=received');
+    }
+    _syncPolling();
   }
 
   void _syncPolling() {
@@ -150,15 +184,16 @@ class AppFileTarget extends ChangeNotifier {
   Future<void> _checkExit() async {
     final view = _view;
     final offer = api?.files.value;
-    if (view == null || offer == null || _checking || _native) return;
+    final pointer = _pointer;
+    if (view == null || offer == null || pointer == null || _checking || _native) return;
     _checking = true;
     try {
-      final outside = await _invoke<bool>('pressedOutside', {'viewId': view}) ?? false;
+      final outside = await _pressedOutside(view);
       if (_disposed ||
           !outside ||
           _view != view ||
           _display != offer.displayId ||
-          _pointer == null ||
+          _pointer != pointer ||
           !_download ||
           !_live ||
           api?.files.value != offer) {
@@ -167,21 +202,42 @@ class AppFileTarget extends ChangeNotifier {
       _native = true;
       _attempted = offer.id;
       _syncPolling();
+      NativeKubeDeskClient.logAppView('event=app_file_handoff status=requested');
       try {
         final drag = await api!.takeFileDrag(offer.id);
         _forgetPress();
-        if (!_disposed && _view == view && _display == offer.displayId) {
+        final count = drag.files.length;
+        NativeKubeDeskClient.logAppView('event=app_file_handoff status=ready count=$count');
+        if (!_disposed &&
+            _view == view &&
+            _display == offer.displayId &&
+            _pointer == pointer &&
+            _live &&
+            _download) {
           _promiseSources[view] = api!;
-          await _invoke<bool>('startDrag', {
-            'viewId': view,
-            'token': drag.token,
-            'id': offer.id,
-            'files': [
-              for (final file in drag.files) {'name': file.name, 'directory': file.directory},
-            ],
-          });
+          await _invokeLogged(
+            'startDrag',
+            {
+              'viewId': view,
+              'token': drag.token,
+              'id': offer.id,
+              'files': [
+                for (final file in drag.files) {'name': file.name, 'directory': file.directory},
+              ],
+            },
+            'event=app_file_drag_start count=$count',
+            success: 'dropped',
+            failure: 'cancelled',
+          );
+        } else {
+          NativeKubeDeskClient.logAppView(
+            'event=app_file_drag_start status=stale_press count=$count',
+          );
         }
-      } catch (_) {
+      } catch (error) {
+        NativeKubeDeskClient.logAppView(
+          'event=app_file_handoff status=failed error_code=${_errorCode(error)}',
+        );
         _forgetPress();
         unawaited(session.releaseAllKeys().catchError((Object _) {}));
       } finally {
@@ -196,15 +252,54 @@ class AppFileTarget extends ChangeNotifier {
     }
   }
 
-  static Future<T?> _invoke<T>(String method, Map<String, Object?> args) async {
+  static Future<bool> _pressedOutside(int view) async {
     try {
-      return await _channel.invokeMethod<T>(method, args);
+      return await _channel.invokeMethod<bool>('pressedOutside', {'viewId': view}) == true;
     } on MissingPluginException {
-      return null;
+      return false;
     } on PlatformException {
-      return null;
+      return false;
     }
   }
+
+  static String _errorCode(Object error) => switch (error) {
+    KdError(:final code) || PlatformException(:final code) => code,
+    MissingPluginException() => 'missing_plugin',
+    _ => 'unknown',
+  };
+
+  static Future<void> _invokeLogged(
+    String method,
+    Map<String, Object?> args,
+    String event, {
+    required String success,
+    required String failure,
+  }) async {
+    try {
+      final result = await _channel.invokeMethod<Object>(method, args);
+      final status = switch (result) {
+        {'status': final String status} => status,
+        true => success,
+        _ => failure,
+      };
+      final codes = result is Map ? _nativeCodes(result) : '';
+      NativeKubeDeskClient.logAppView('$event status=$status$codes');
+    } catch (error) {
+      NativeKubeDeskClient.logAppView('$event status=failed error_code=${_errorCode(error)}');
+    }
+  }
+
+  static String _nativeCodes(Map<Object?, Object?> result) => [
+    for (final field in const [
+      'ole_hresult',
+      'frame_hresult',
+      'view_hresult',
+      'hresult',
+      'win32_error',
+      'result_code',
+    ])
+      if (result[field] case final int code) ' $field=$code',
+  ].join();
 
   static void _installHandler() {
     if (_installed) return;
@@ -212,6 +307,14 @@ class AppFileTarget extends ChangeNotifier {
     _channel.setMethodCallHandler((call) async {
       final args = (call.arguments as Map).cast<String, Object?>();
       final view = args['viewId'] as int;
+      if (call.method == 'dragEnter' || call.method == 'dropResult') {
+        final event = call.method == 'dragEnter' ? 'app_file_drag_enter' : 'app_file_drop';
+        NativeKubeDeskClient.logAppView(
+          'event=$event count=${args['count'] as int} accept=${args['accept'] == true}'
+          '${_nativeCodes(args)}',
+        );
+        return null;
+      }
       if (call.method == 'promise') {
         final api = _promiseSources[view];
         if (api == null) return null;
@@ -241,23 +344,29 @@ class AppFileTarget extends ChangeNotifier {
 
   Future<void> _drop(Offset local, List<String> paths) async {
     final display = _display;
+    final event = 'event=app_file_upload count=${paths.length}';
     if (!_live || !_upload || display == null || paths.isEmpty || _phase == _DropPhase.uploading) {
+      NativeKubeDeskClient.logAppView('$event status=rejected');
       return;
     }
     final position = _dropPoint(local);
     if (position == null) {
+      NativeKubeDeskClient.logAppView('$event status=outside_surface');
       _show(_DropPhase.failed);
       return;
     }
     _show(_DropPhase.uploading);
-    unawaited(_configure());
+    unawaited(_configure(_view));
+    NativeKubeDeskClient.logAppView('$event status=starting');
     try {
       await api!.dropFiles(display, position, paths);
+      NativeKubeDeskClient.logAppView('$event status=pasted');
       if (!_disposed) _show(_DropPhase.done);
-    } catch (_) {
+    } catch (error) {
+      NativeKubeDeskClient.logAppView('$event status=failed error_code=${_errorCode(error)}');
       if (!_disposed) _show(_DropPhase.failed);
     } finally {
-      if (!_disposed) unawaited(_configure());
+      if (!_disposed) unawaited(_configure(_view));
     }
   }
 
@@ -312,7 +421,7 @@ class AppFileTarget extends ChangeNotifier {
     _poll?.cancel();
     _clear?.cancel();
     _unbind();
-    api?.files.removeListener(_syncPolling);
+    api?.files.removeListener(_filesChanged);
     unawaited(_permissionsChanged?.cancel());
     super.dispose();
   }
