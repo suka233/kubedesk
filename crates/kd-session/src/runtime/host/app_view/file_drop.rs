@@ -428,3 +428,40 @@ async fn file_reply(features: &FeatureHandle, id: u64, action: Action) -> Result
         })
         .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ending_the_session_leaves_pasted_files_until_the_sixty_second_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_owned();
+        let path = root.join("example.txt");
+        std::fs::write(&path, b"available to the paste recipient").unwrap();
+        let now = Instant::now();
+        // The session ends after 59 of the 60 seconds have already elapsed.
+        let pasted = now - Duration::from_secs(59);
+        let deadline = pasted + PASTE_FILE_GRACE;
+        assert_eq!(deadline, now + Duration::from_secs(1));
+        let mut drops = AppFileDrops::default();
+        drops.staged.push((deadline, directory));
+        drop(drops);
+
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"available to the paste recipient"
+        );
+        while root.try_exists().unwrap() {
+            assert!(
+                Instant::now() < deadline + Duration::from_secs(5),
+                "staging was not cleaned up"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            Instant::now() >= deadline,
+            "pasted files were removed early"
+        );
+    }
+}

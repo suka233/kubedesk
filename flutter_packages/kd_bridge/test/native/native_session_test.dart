@@ -18,6 +18,8 @@ class FakeApi implements KdRustApi {
   rust.BridgeError? workspaceError;
   String videoCodecReply = '"sent"';
   final videoCodecRequests = <Map<String, dynamic>>[];
+  final appFileRequests = <Map<String, dynamic>>[];
+  final appFileReplies = <String, Object?>{};
   Future<void> Function(rust.SessionCommand)? handle;
   @override
   Future<void> crateApiSessionCommand({
@@ -34,6 +36,11 @@ class FakeApi implements KdRustApi {
     if (request['kind'] == 'set_preferred_video_codec') {
       videoCodecRequests.add(request);
       return videoCodecReply;
+    }
+    final kind = request['kind'] as String;
+    if (kind.startsWith('app_files_')) {
+      appFileRequests.add(request);
+      return jsonEncode(appFileReplies[kind]);
     }
     workspaceRequests.add(request);
     if (workspaceError case final error?) throw error;
@@ -62,6 +69,19 @@ class FakeApi implements KdRustApi {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void appInputEvent(NativeRemoteSession session, String kind, Map<String, Object?> payload) {
+  session.handleEvent(
+    rust.NativeEvent(
+      kind: kind,
+      sessionId: session.sessionId,
+      operationId: '',
+      text: jsonEncode(payload),
+      peerId: '',
+      permissions: const [],
+    ),
+  );
 }
 
 void main() {
@@ -124,6 +144,99 @@ void main() {
     viewOnly: false,
     keyboardMode: keyboardMode,
   );
+
+  test('native caret events publish physical rectangles and clear the position', () {
+    final remote = session();
+    addTearDown(remote.disposeStreams);
+    final caret = remote.appViewInputDetails!.caret;
+    final seen = <AppViewCaret?>[];
+    caret.addListener(() => seen.add(caret.value));
+    appInputEvent(remote, 'app_view_caret', {
+      'display': 902,
+      'window': 51,
+      'rect': [-5.5, 80, 0, 26.5],
+    });
+    appInputEvent(remote, 'app_view_caret', {'display': 0, 'window': 0, 'rect': null});
+    expect(seen, [
+      (displayId: 902, windowId: 51, rect: const ui.Rect.fromLTWH(-5.5, 80, 0, 26.5)),
+      null,
+    ]);
+  });
+
+  test('file offers follow their ids and app-view end clears both input events', () {
+    final remote = session();
+    addTearDown(remote.disposeStreams);
+    final input = remote.appViewInputDetails!;
+    final seen = <AppViewFileOffer?>[];
+    input.files.addListener(() => seen.add(input.files.value));
+    void offer(int id, int display) => appInputEvent(remote, 'app_view_files', {
+      'id': id,
+      'display': display,
+      'offered': true,
+      'files': [
+        {'name': 'folder', 'size': 0},
+      ],
+    });
+    void finish(int id) =>
+        appInputEvent(remote, 'app_view_files', {'id': id, 'display': 0, 'offered': false});
+    offer(11, 901);
+    offer(13, 902);
+    finish(11);
+    expect(input.files.value, (id: 13, displayId: 902));
+    finish(13);
+    offer(15, 902);
+    appInputEvent(remote, 'app_view_caret', {
+      'display': 902,
+      'window': 51,
+      'rect': [4, 8, 2, 16],
+    });
+    appInputEvent(remote, 'app_view', {'supported': true, 'available': true, 'display': null});
+    expect(seen, [
+      (id: 11, displayId: 901),
+      (id: 13, displayId: 902),
+      null,
+      (id: 15, displayId: 902),
+      null,
+    ]);
+    expect(input.caret.value, isNull);
+  });
+
+  test('app file commands preserve ids, coordinates and promised directory types', () async {
+    final remote = session();
+    addTearDown(remote.disposeStreams);
+    final input = remote.appViewInputDetails!;
+    api.appFileReplies.addAll({
+      'app_files_permissions': {'upload': true, 'download': false},
+      'app_files_take': {
+        'token': 32,
+        'files': [
+          {'name': 'folder', 'directory': true},
+          {'name': 'note.txt', 'directory': false},
+        ],
+      },
+      'app_files_promise': 'example/folder',
+    });
+    expect(await input.filePermissions(), (upload: true, download: false));
+    await input.dropFiles(901, (75, 110), ['example/note.txt']);
+    final drag = await input.takeFileDrag(11);
+    expect(drag.token, 32);
+    expect(drag.files, [(name: 'folder', directory: true), (name: 'note.txt', directory: false)]);
+    expect(await input.promisedFile(11, 'folder'), 'example/folder');
+    await input.finishFileDrag(11);
+    expect(api.appFileRequests, [
+      {'kind': 'app_files_permissions'},
+      {
+        'kind': 'app_files_upload',
+        'display': 901,
+        'paths': ['example/note.txt'],
+        'x': 75,
+        'y': 110,
+      },
+      {'kind': 'app_files_take', 'id': 11},
+      {'kind': 'app_files_promise', 'id': 11, 'name': 'folder'},
+      {'kind': 'app_files_finish', 'id': 11},
+    ]);
+  });
 
   test('codec metadata is refreshed on reconnect and actual codec comes from stats', () async {
     final remote = session(

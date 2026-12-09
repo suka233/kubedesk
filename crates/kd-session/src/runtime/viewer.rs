@@ -1460,6 +1460,7 @@ impl ViewerSession {
                             #[cfg(not(feature = "files"))]
                             let _ = selection;
                         }
+                        Some(Payload::AppViewCaret(_) | Payload::AppViewFiles(_)) => {}
                         Some(Payload::WindowsSessionList(list)) if self.windows_sessions.is_some() => {
                             validate_inventory(&list.candidates)?;
                             self.update_windows(|state| state.candidates = list.candidates);

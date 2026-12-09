@@ -154,13 +154,13 @@ final class DesktopAppFiles {
   }
 }
 
-private final class AppFilePromises: NSObject, NSDraggingSource, NSFilePromiseProviderDelegate {
+final class AppFilePromises: NSObject, NSDraggingSource, NSFilePromiseProviderDelegate {
   struct File {
     let name: String
     let directory: Bool
 
     var type: UTType {
-      if directory { return .folder }
+      if directory { return .directory }
       return UTType(filenameExtension: (name as NSString).pathExtension) ?? .data
     }
   }

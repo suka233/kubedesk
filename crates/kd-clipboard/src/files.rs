@@ -331,6 +331,49 @@ pub fn materialize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_names_clean_invalid_characters_and_number_portable_collisions() {
+        let mut names = BTreeSet::new();
+        for (original, expected) in [
+            (r"quarter\sales:report?.txt", "quarter_sales_report_.txt"),
+            ("quarter_sales_report_.TXT", "quarter_sales_report_ (2).TXT"),
+            ("quarter_sales_report_.txt", "quarter_sales_report_ (3).txt"),
+            ("notes\n\u{7f}.txt", "notes__.txt"),
+            ("..", "_"),
+            ("CON.txt", "_CON.txt"),
+            ("café.png", "café.png"),
+            ("cafe\u{301}.png", "cafe\u{301} (2).png"),
+        ] {
+            assert_eq!(unique_drag_name(original, &mut names), expected);
+        }
+    }
+
+    #[test]
+    fn drag_directory_keeps_empty_subdirectories_and_rejects_an_overlong_nested_path() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("documents");
+        fs::create_dir_all(input.join("empty")).unwrap();
+        fs::write(input.join("notes.txt"), b"hello").unwrap();
+        let files = LocalFiles::from_drag_paths(vec![input.clone()], 3).unwrap();
+        assert_eq!(
+            files
+                .descriptors()
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry.is_directory, entry.size))
+                .collect::<Vec<_>>(),
+            [
+                ("documents", true, 0),
+                ("documents/empty", true, 0),
+                ("documents/notes.txt", false, 5),
+            ]
+        );
+        let too_long = input.join("a".repeat(251));
+        fs::write(too_long, []).unwrap();
+        assert!(
+            matches!(LocalFiles::from_drag_paths(vec![input], 4), Err(Error::Invalid(message)) if message == "file path is too long")
+        );
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn materialization_preserves_names_bytes_and_modification_times() {
