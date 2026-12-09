@@ -487,14 +487,14 @@ impl Lease {
                     match desktop.with_desktop(|desktop| {
                         kd_capture::with_platform_context(|| {
                             if seamless {
-                                desktop.scan_windows(refresh_ax, false)
+                                desktop.scan_windows(refresh_ax)
                             } else {
                                 desktop.check_windows(false)
                             }
                         })
                     }) {
                         Ok(()) => {}
-                        Err(Code::NotActive) if kd_capture::macos_screen_locked() != Some(true) => break,
+                        Err(Code::NotActive) if desktop.started() => break,
                         Err(status) => tracing::debug!(?status, "app view window scan will retry"),
                     }
                     if refresh_ax && let Some(observer) = &observer {
@@ -792,31 +792,38 @@ impl DesktopApp {
         self.move_windows(retile)
     }
 
-    fn scan_windows(&mut self, refresh_ax: bool, retile: bool) -> Outcome<()> {
-        if refresh_ax {
-            self.publish_windows()?;
-            let registry = self.registry.clone();
-            let _changes = registry
-                .window_moves
-                .lock()
-                .expect("window placement changes");
-            self.ax_windows =
-                windows::top_level(self.process, true, &mut self.window_classification)?;
-            DisplayArrangement::position_app_views().map_err(display_error)?;
-            let largest = self
-                .ax_windows
-                .iter()
-                .filter(|item| !self.windows.contains_key(&item.window))
-                .filter_map(|item| native::rect(item.window).ok())
-                .fold((0.0_f64, 0.0_f64), |(width, height), frame| {
-                    (width.max(frame.width), height.max(frame.height))
-                });
-            if largest.0 > 0.0 && largest.1 > 0.0 {
-                self.grow_stage(largest)?;
-            }
-            self.move_windows(retile)?;
+    fn scan_windows(&mut self, refresh_ax: bool) -> Outcome<()> {
+        let placement = if refresh_ax {
+            let result = self.refresh_window_placement();
+            self.window_classification.placement_failed = result.is_err();
+            result
+        } else {
+            Ok(())
+        };
+        let publication = self.publish_windows();
+        placement.and(publication)
+    }
+
+    fn refresh_window_placement(&mut self) -> Outcome<()> {
+        let registry = self.registry.clone();
+        let _changes = registry
+            .window_moves
+            .lock()
+            .expect("window placement changes");
+        self.ax_windows = windows::top_level(self.process, true, &mut self.window_classification)?;
+        DisplayArrangement::position_app_views().map_err(display_error)?;
+        let largest = self
+            .ax_windows
+            .iter()
+            .filter(|item| !self.windows.contains_key(&item.window))
+            .filter_map(|item| native::rect(item.window).ok())
+            .fold((0.0_f64, 0.0_f64), |(width, height), frame| {
+                (width.max(frame.width), height.max(frame.height))
+            });
+        if largest.0 > 0.0 && largest.1 > 0.0 {
+            self.grow_stage(largest)?;
         }
-        self.publish_windows()
+        self.move_windows(false)
     }
 
     fn publish_windows(&mut self) -> Outcome<()> {
@@ -827,13 +834,7 @@ impl DesktopApp {
         let Some(updates) = &self.window_updates else {
             return Ok(());
         };
-        let stage = self
-            .display
-            .as_ref()
-            .ok_or(Code::NotActive)?
-            .info()
-            .map_err(display_error)?;
-        let mut quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+        let mut quartz = kd_capture::macos_all_desktop_windows().map_err(display_error)?;
         if let Some((id, frame)) = resized
             && let Some(window) = quartz
                 .iter_mut()
@@ -845,25 +846,26 @@ impl DesktopApp {
             };
             window.size = (frame.width, frame.height);
         }
-        let foreground = kd_capture::macos_foreground_application()
-            .is_some_and(|app| app.pid == self.process.pid);
-        let next = windows::inventory(
-            &self.ax_windows,
-            &quartz,
-            &stage,
-            self.process.pid,
-            foreground,
-            |window| self.windows.get(&window).is_some_and(|saved| saved.placed),
-            &mut self.window_classification,
-        );
-        updates.send_if_modified(|current| {
-            if *current == next {
-                return false;
-            }
-            *current = next;
-            true
-        });
-        Ok(())
+        self.window_classification
+            .publish(updates, &quartz, self.process.pid, |classification| {
+                let stage = self
+                    .display
+                    .as_ref()
+                    .ok_or(Code::NotActive)?
+                    .info()
+                    .map_err(display_error)?;
+                let foreground = kd_capture::macos_foreground_application()
+                    .is_some_and(|app| app.pid == self.process.pid);
+                Ok(windows::inventory(
+                    &self.ax_windows,
+                    &quartz,
+                    &stage,
+                    self.process.pid,
+                    foreground,
+                    |window| self.windows.get(&window).is_some_and(|saved| saved.placed),
+                    classification,
+                ))
+            })
     }
 
     fn grow_stage(&mut self, content: (f64, f64)) -> Outcome<PlacementArea> {

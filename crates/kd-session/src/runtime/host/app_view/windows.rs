@@ -52,7 +52,10 @@ impl Layout {
                 let children = windows
                     .iter()
                     .filter(|w| w.parent_window_id == Some(root.window_id));
-                crop(root, children, stage).map(|region| (root.window_id, region))
+                // Geometry can lag the window inventory during native display changes.
+                crop(root, children, stage)
+                    .or_else(|| self.regions.get(&root.window_id).cloned())
+                    .map(|region| (root.window_id, region))
             })
             // The extra candidate records when there are more windows than the session can stream.
             .take(MAX_APP_VIEW_STREAMS + 1)
@@ -940,5 +943,33 @@ impl HostSession {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kd_testkit::pattern::PatternCapturer;
+
+    #[test]
+    fn confirmed_root_keeps_its_capture_when_the_stage_geometry_cannot_crop_it() {
+        let mut stage = PatternCapturer::default().displays().unwrap().remove(0);
+        let root = Window {
+            window_id: 51,
+            x_points: 100.0,
+            width_points: 120.0,
+            height_points: 90.0,
+            ..Default::default()
+        };
+        let mut layout = Layout::default();
+        assert!(layout.refresh(vec![root.clone()], &stage));
+        let region = layout.regions[&root.window_id].clone();
+
+        stage.width = 80;
+        assert!(!layout.refresh(vec![root], &stage));
+        assert_eq!(layout.regions[&51], region);
+
+        assert!(layout.refresh(Vec::new(), &stage));
+        assert!(layout.regions.is_empty());
     }
 }
