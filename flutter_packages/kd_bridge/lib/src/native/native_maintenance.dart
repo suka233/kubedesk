@@ -619,6 +619,7 @@ class NativeLinuxDesktopMaintenance extends NativeDesktopMaintenance
       deviceId: state['deviceId'] as String? ?? '',
       sessions: state['sessions'] as int? ?? 0,
       error: state['error'] as String? ?? '',
+      readOnly: state['readOnly'] == true,
     );
   }
 

@@ -5,6 +5,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import '../home/host_support.dart';
 import '../install/install_dialog.dart';
 import '../install/windows_install.dart';
 import 'settings_lock.dart';
@@ -13,8 +14,10 @@ import 'unattended_status.dart';
 
 /// "Run in the background (unattended)". On macOS it is a switch for the login
 /// item that keeps hosting after the window closes; on Windows it shows the state
-/// of the installed service, or that it needs the installed edition. Other
-/// platforms have no such thing and show nothing.
+/// of the installed service, or that it needs the installed edition. On Linux it
+/// shows the state of the systemd service, where there is one: starting and
+/// removing it are the business of systemd and the package manager, so there is
+/// nothing to press. Other platforms have no such thing and show nothing.
 class BackgroundRunTile extends StatelessWidget {
   const BackgroundRunTile({
     super.key,
@@ -29,6 +32,11 @@ class BackgroundRunTile extends StatelessWidget {
   /// Whether this platform has a background mode to show at all.
   static bool appliesTo(DevicePlatform platform) =>
       platform == DevicePlatform.macos || platform == DevicePlatform.windows;
+
+  /// Whether to show this tile on this computer: [appliesTo], and a Linux
+  /// desktop that has the background service.
+  static bool shownFor(KubeDeskClient client) =>
+      appliesTo(client.localDevice.platform) || linuxServiceOf(client) != LinuxService.absent;
 
   @override
   Widget build(BuildContext context) {
@@ -50,6 +58,22 @@ class BackgroundRunTile extends StatelessWidget {
             ),
           ],
         ),
+      );
+    }
+    if (platform == DevicePlatform.linux) {
+      return LinuxServiceBuilder(
+        builder: (context, service) {
+          final running = service == LinuxService.running;
+          return SettingTile(
+            title: l.settingsBackgroundTitle,
+            hint: running ? l.settingsBackgroundLinuxHint : l.settingsBackgroundLinuxStoppedHint,
+            child: KdStatusPill(
+              key: const ValueKey('settings-background-state'),
+              label: running ? l.settingsBackgroundRunning : l.settingsBackgroundStopped,
+              tone: running ? KdTone.success : KdTone.warning,
+            ),
+          );
+        },
       );
     }
     return WindowsInstallBuilder(

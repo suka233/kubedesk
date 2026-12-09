@@ -3511,6 +3511,26 @@ class AppLocalizationsEn extends AppLocalizations {
       'Others can connect only while this app is open. Unattended access, the lock screen and the login screen are not supported.';
 
   @override
+  String get hostSupportServiceBody =>
+      'The background service starts with this computer, so others can connect even when this app is closed. Turn on unattended access in Settings.';
+
+  @override
+  String get hostSupportServiceStoppedBody =>
+      'The background service is installed but not running. For now, others can connect only while this app is open.';
+
+  @override
+  String get hostSupportConsentOnce =>
+      'The first time someone connects, the system asks you to choose the screen to share and to allow control. It won’t ask again.';
+
+  @override
+  String get hostSupportConsentEachTime =>
+      'Every new connection makes the system ask you to confirm sharing, so someone has to be at this computer to allow it.';
+
+  @override
+  String get hostSupportViewOnly =>
+      'This computer’s desktop portal can only share the screen. Others can see it but can’t control it.';
+
+  @override
   String get hostSupportUnavailableTitle => 'This computer can’t be controlled for now';
 
   @override
@@ -3524,6 +3544,18 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get hostSupportNoDisplayBody =>
       'No display was found. You can still control other devices.';
+
+  @override
+  String get hostSupportPortalBody =>
+      'This is a Wayland session, and the desktop portal that shares the screen is missing. You can still control other devices.';
+
+  @override
+  String get hostSupportPortalInstall =>
+      'To be controlled: install xdg-desktop-portal-gnome (GNOME) or xdg-desktop-portal-kde (KDE), then restart this app.';
+
+  @override
+  String get hostSupportPortalOrX11 =>
+      'Or sign out and choose the X11 (Xorg) session on the login screen.';
 
   @override
   String get hostSupportSettingsNote =>
@@ -5960,6 +5992,41 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsDiagHint =>
       'The background service hosts this computer, so the ID above is the one to give out. The app has an identity of its own that is shown here only for troubleshooting. Do not use it to connect.';
+
+  @override
+  String get settingsBackgroundLinuxHint =>
+      'The background service runs under systemd and starts with the computer, so it can be reached with this window closed. To stop or remove it, use systemd or your package manager.';
+
+  @override
+  String get settingsBackgroundLinuxStoppedHint =>
+      'The background service is installed but not running. Start it with systemd. To remove it, use your package manager.';
+
+  @override
+  String get settingsUnattendedBackgroundStoppedLinux =>
+      'The service is installed but not running. Start it with systemd: sudo systemctl start kubedesk-agent.';
+
+  @override
+  String get settingsUnattendedSleepBodyLinux =>
+      'In your system settings, turn automatic sleep off or set it much longer.';
+
+  @override
+  String get settingsUnattendedFixedAdminOnly =>
+      'Not set yet. Only an administrator of this computer can set it.';
+
+  @override
+  String get settingsUnattendedApprovalAdminOnly =>
+      'It is set to “Always ask me to confirm”. Only an administrator of this computer can change that.';
+
+  @override
+  String get settingsServiceReadOnlyNote =>
+      'You’re not an administrator of this computer, so you can only view these settings. A member of the sudo, admin or wheel group can change them.';
+
+  @override
+  String get settingsErrAdminOnly =>
+      'This sign-in can’t change this. Ask an administrator of this computer.';
+
+  @override
+  String get homeAdminOnly => 'Only an administrator can change this.';
 
   @override
   String get settingsProxyTitle => 'Network proxy';

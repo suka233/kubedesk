@@ -5,6 +5,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import '../home/host_support.dart' show isLinuxDesktop;
 import '../onboarding/permission_guide.dart';
 import 'maintenance_settings.dart' show ManualDownloadButton;
 
@@ -21,7 +22,9 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
   @override
   void initState() {
     super.initState();
+    // A Linux service needs no permission from the person at the computer.
     if (!_permissionPromptShown &&
+        !isLinuxDesktop(KubeDeskClient.instance) &&
         KubeDeskClient.instance.desktopMaintenance?.hostServiceSupported == true) {
       _permissionPromptShown = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_promptPermissions()));

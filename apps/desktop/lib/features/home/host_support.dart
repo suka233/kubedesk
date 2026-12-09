@@ -4,41 +4,121 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 
-// What this desktop can do as a host, in words: a small tag with a short line
-// where hosting works with limits (an X11 session on Linux), and the reason and
-// the way out where it does not work at all (a Wayland session, no display).
-// Controlling other devices is never part of this: it works in every case.
+// What this desktop can do as a host, in words: a small tag with a short note
+// where hosting works with limits (Linux), and the reason and the way out
+// where it does not work at all (a Wayland session without the screen-sharing
+// portal, no display). Controlling other devices is never part of this: it
+// works in every case.
 
 /// Whether this app runs on a Linux desktop.
 bool isLinuxDesktop(KubeDeskClient client) => client.localDevice.platform == DevicePlatform.linux;
 
-/// A quiet tag and one sentence under the server status of the home card, for a
-/// computer that can be controlled with limits.
-class ExperimentalHostNote extends StatelessWidget {
-  const ExperimentalHostNote({super.key});
+/// What the background service is on a Linux desktop. Only the deb package has
+/// one; the AppImage never does.
+enum LinuxService {
+  /// No service: this computer can be reached only while the app is open.
+  absent,
+
+  /// Installed, but not running now.
+  installed,
+
+  /// Running, and the app is its control panel: it hosts the incoming sessions.
+  running,
+}
+
+/// The state of the Linux background service as this app sees it right now.
+/// [LinuxService.absent] on every other platform.
+LinuxService linuxServiceOf(KubeDeskClient client) {
+  if (!isLinuxDesktop(client)) return LinuxService.absent;
+  if (client.hostPanel?.hostBackend == HostBackend.service) return LinuxService.running;
+  return client.desktopMaintenance?.hostServiceSupported == true
+      ? LinuxService.installed
+      : LinuxService.absent;
+}
+
+/// Rebuilds with [linuxServiceOf] whenever the service starts or stops.
+class LinuxServiceBuilder extends StatelessWidget {
+  const LinuxServiceBuilder({super.key, required this.builder});
+
+  final Widget Function(BuildContext context, LinuxService service) builder;
 
   @override
   Widget build(BuildContext context) {
-    final l = context.l10n;
-    final t = context.kd;
-    return Column(
-      key: const ValueKey('host-support-experimental'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        KdStatusPill(
-          label: l.hostSupportExperimentalTag,
-          tone: KdTone.accent,
-          dot: false,
-          icon: Icons.science_outlined,
-        ),
-        const SizedBox(height: KdTokens.s8),
-        Text(
-          l.hostSupportExperimentalBody,
-          style: Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textTertiary),
-        ),
-      ],
+    final client = KubeDeskClient.instance;
+    final panel = client.hostPanel;
+    if (panel == null) return builder(context, linuxServiceOf(client));
+    return StreamBuilder<HostBackend>(
+      initialData: panel.hostBackend,
+      stream: panel.hostBackendChanges,
+      builder: (context, _) => builder(context, linuxServiceOf(client)),
     );
   }
+}
+
+/// A quiet tag and a short note under the server status of the home card, for
+/// a computer that can be controlled with limits. The note says what is true
+/// of this computer: whether the background service hosts it, what the system
+/// asks the first time (or every time) somebody connects, and whether the
+/// desktop can only show its screen.
+class ExperimentalHostNote extends StatelessWidget {
+  const ExperimentalHostNote({super.key, required this.support});
+
+  final HostPlatformSupport support;
+
+  @override
+  Widget build(BuildContext context) => LinuxServiceBuilder(
+    builder: (context, service) {
+      final l = context.l10n;
+      final t = context.kd;
+      final style = Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textTertiary);
+      final consent = switch (support.consent) {
+        HostConsent.once => l.hostSupportConsentOnce,
+        HostConsent.eachTime => l.hostSupportConsentEachTime,
+        HostConsent.none => null,
+      };
+      return Column(
+        key: const ValueKey('host-support-experimental'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          KdStatusPill(
+            label: l.hostSupportExperimentalTag,
+            tone: KdTone.accent,
+            dot: false,
+            icon: Icons.science_outlined,
+          ),
+          const SizedBox(height: KdTokens.s8),
+          Text(
+            switch (service) {
+              LinuxService.running => l.hostSupportServiceBody,
+              LinuxService.installed => l.hostSupportServiceStoppedBody,
+              LinuxService.absent => l.hostSupportExperimentalBody,
+            },
+            style: style,
+          ),
+          if (consent != null) ...[
+            const SizedBox(height: KdTokens.s8),
+            _NoteLine(
+              key: const ValueKey('host-support-consent'),
+              icon: Icons.screen_share_outlined,
+              iconColor: t.textTertiary,
+              text: consent,
+              style: style,
+            ),
+          ],
+          if (support.viewOnly) ...[
+            const SizedBox(height: KdTokens.s8),
+            _NoteLine(
+              key: const ValueKey('host-support-view-only'),
+              icon: Icons.visibility_outlined,
+              iconColor: t.warning,
+              text: l.hostSupportViewOnly,
+              style: style.copyWith(color: t.textSecondary),
+            ),
+          ],
+        ],
+      );
+    },
+  );
 }
 
 /// Says that this computer cannot be controlled, why, and how to change that.
@@ -59,6 +139,7 @@ class HostUnavailableNote extends StatelessWidget {
     final t = context.kd;
     final text = Theme.of(context).textTheme;
     final wayland = support.reason == HostUnavailableReason.waylandSession;
+    final portal = support.reason == HostUnavailableReason.portalUnavailable;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -72,11 +153,33 @@ class HostUnavailableNote extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(left: _NoteLine.indent),
           child: Text(
-            wayland ? l.hostSupportWaylandBody : l.hostSupportNoDisplayBody,
+            switch (support.reason) {
+              HostUnavailableReason.waylandSession => l.hostSupportWaylandBody,
+              HostUnavailableReason.portalUnavailable => l.hostSupportPortalBody,
+              _ => l.hostSupportNoDisplayBody,
+            },
             style: text.bodySmall!.copyWith(color: t.textSecondary),
           ),
         ),
-        if (wayland) ...[
+        // The ways out: what to install for the portal, and the X11 session.
+        if (portal) ...[
+          const SizedBox(height: KdTokens.s12),
+          _NoteLine(
+            key: const ValueKey('host-support-portal-install'),
+            icon: Icons.extension_outlined,
+            iconColor: t.accent,
+            text: l.hostSupportPortalInstall,
+            style: text.bodySmall!.copyWith(color: t.textPrimary, fontWeight: FontWeight.w500),
+          ),
+          const SizedBox(height: KdTokens.s8),
+          _NoteLine(
+            key: const ValueKey('host-support-portal-x11'),
+            icon: Icons.logout_rounded,
+            iconColor: t.accent,
+            text: l.hostSupportPortalOrX11,
+            style: text.bodySmall!.copyWith(color: t.textPrimary, fontWeight: FontWeight.w500),
+          ),
+        ] else if (wayland) ...[
           const SizedBox(height: KdTokens.s12),
           _NoteLine(
             key: const ValueKey('host-support-wayland-how'),

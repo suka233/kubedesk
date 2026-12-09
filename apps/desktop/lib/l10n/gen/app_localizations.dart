@@ -5931,17 +5931,47 @@ abstract class AppLocalizations {
   /// **'After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.'**
   String get hostServiceInfoSession;
 
-  /// Small tag on the home card of a Linux X11 session, where this computer can be controlled with limits.
+  /// Small tag on the home card of a Linux desktop, where this computer can be controlled with limits (X11, or Wayland through the desktop portal).
   ///
   /// In en, this message translates to:
   /// **'Experimental'**
   String get hostSupportExperimentalTag;
 
-  /// No description provided for @hostSupportExperimentalBody.
+  /// Note under the tag when no background service hosts this Linux computer (the AppImage, or the service is not installed).
   ///
   /// In en, this message translates to:
   /// **'Others can connect only while this app is open. Unattended access, the lock screen and the login screen are not supported.'**
   String get hostSupportExperimentalBody;
+
+  /// Note under the tag when the Linux background service (a systemd service from the deb package) hosts this computer.
+  ///
+  /// In en, this message translates to:
+  /// **'The background service starts with this computer, so others can connect even when this app is closed. Turn on unattended access in Settings.'**
+  String get hostSupportServiceBody;
+
+  /// Note under the tag when the Linux background service is installed but stopped, so the app hosts the computer itself.
+  ///
+  /// In en, this message translates to:
+  /// **'The background service is installed but not running. For now, others can connect only while this app is open.'**
+  String get hostSupportServiceStoppedBody;
+
+  /// Line under the note on a Wayland desktop whose portal remembers the permission.
+  ///
+  /// In en, this message translates to:
+  /// **'The first time someone connects, the system asks you to choose the screen to share and to allow control. It won’t ask again.'**
+  String get hostSupportConsentOnce;
+
+  /// Line under the note on a Wayland desktop whose portal asks again for every new sharing session (for example Ubuntu 22.04).
+  ///
+  /// In en, this message translates to:
+  /// **'Every new connection makes the system ask you to confirm sharing, so someone has to be at this computer to allow it.'**
+  String get hostSupportConsentEachTime;
+
+  /// Line under the note on a Wayland desktop whose portal offers no remote input.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer’s desktop portal can only share the screen. Others can see it but can’t control it.'**
+  String get hostSupportViewOnly;
 
   /// No description provided for @hostSupportUnavailableTitle.
   ///
@@ -5966,6 +5996,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No display was found. You can still control other devices.'**
   String get hostSupportNoDisplayBody;
+
+  /// Reason shown when a Wayland session has no desktop portal with screen sharing.
+  ///
+  /// In en, this message translates to:
+  /// **'This is a Wayland session, and the desktop portal that shares the screen is missing. You can still control other devices.'**
+  String get hostSupportPortalBody;
+
+  /// First way out when the desktop portal is missing; the package names stay as they are.
+  ///
+  /// In en, this message translates to:
+  /// **'To be controlled: install xdg-desktop-portal-gnome (GNOME) or xdg-desktop-portal-kde (KDE), then restart this app.'**
+  String get hostSupportPortalInstall;
+
+  /// Second way out when the desktop portal is missing.
+  ///
+  /// In en, this message translates to:
+  /// **'Or sign out and choose the X11 (Xorg) session on the login screen.'**
+  String get hostSupportPortalOrX11;
 
   /// No description provided for @hostSupportSettingsNote.
   ///
@@ -10124,6 +10172,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The background service hosts this computer, so the ID above is the one to give out. The app has an identity of its own that is shown here only for troubleshooting. Do not use it to connect.'**
   String get settingsDiagHint;
+
+  /// Hint of the background row in the settings of a Linux desktop whose background service runs.
+  ///
+  /// In en, this message translates to:
+  /// **'The background service runs under systemd and starts with the computer, so it can be reached with this window closed. To stop or remove it, use systemd or your package manager.'**
+  String get settingsBackgroundLinuxHint;
+
+  /// Hint of the background row in the settings of a Linux desktop whose background service is installed but stopped.
+  ///
+  /// In en, this message translates to:
+  /// **'The background service is installed but not running. Start it with systemd. To remove it, use your package manager.'**
+  String get settingsBackgroundLinuxStoppedHint;
+
+  /// Setup guide, Linux: why the background item is not met. The command and the unit name stay as they are.
+  ///
+  /// In en, this message translates to:
+  /// **'The service is installed but not running. Start it with systemd: sudo systemctl start kubedesk-agent.'**
+  String get settingsUnattendedBackgroundStoppedLinux;
+
+  /// Setup guide, Linux: the reminder about sleep. There is no switch to keep the computer awake there.
+  ///
+  /// In en, this message translates to:
+  /// **'In your system settings, turn automatic sleep off or set it much longer.'**
+  String get settingsUnattendedSleepBodyLinux;
+
+  /// Setup guide, Linux: the fixed password is missing, and this sign-in is not an administrator.
+  ///
+  /// In en, this message translates to:
+  /// **'Not set yet. Only an administrator of this computer can set it.'**
+  String get settingsUnattendedFixedAdminOnly;
+
+  /// Setup guide, Linux: the accept mode waits for a click, and this sign-in is not an administrator.
+  ///
+  /// In en, this message translates to:
+  /// **'It is set to “Always ask me to confirm”. Only an administrator of this computer can change that.'**
+  String get settingsUnattendedApprovalAdminOnly;
+
+  /// Note at the top of the security settings of a Linux desktop whose background service lets only administrators change settings.
+  ///
+  /// In en, this message translates to:
+  /// **'You’re not an administrator of this computer, so you can only view these settings. A member of the sudo, admin or wheel group can change them.'**
+  String get settingsServiceReadOnlyNote;
+
+  /// Shown when the background service refuses a change because this sign-in is not allowed to make it (on Linux: not an administrator).
+  ///
+  /// In en, this message translates to:
+  /// **'This sign-in can’t change this. Ask an administrator of this computer.'**
+  String get settingsErrAdminOnly;
+
+  /// Short line on the home card, after the state of a setting, where the background service of a Linux desktop lets only administrators change it and this sign-in is not one.
+  ///
+  /// In en, this message translates to:
+  /// **'Only an administrator can change this.'**
+  String get homeAdminOnly;
 
   /// No description provided for @settingsProxyTitle.
   ///

@@ -6,6 +6,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shell/settings_controller.dart';
+import '../home/host_support.dart' show isLinuxDesktop;
 import '../install/install_dialog.dart';
 import '../install/windows_install.dart';
 import '../onboarding/permission_guide.dart';
@@ -60,7 +61,8 @@ class UnattendedSettingTile extends StatelessWidget {
             OutlinedButton(
               key: const ValueKey('settings-unattended-open'),
               onPressed: () => unawaited(showUnattendedWizard(context)),
-              child: Text(l.settingsUnattendedOpen),
+              // Nothing to set up for a sign-in that can only look.
+              child: Text(r.readOnly ? l.settingsUnattendedCheck : l.settingsUnattendedOpen),
             ),
           ],
         ),
@@ -97,7 +99,9 @@ class UnattendedHomeRow extends StatelessWidget {
                 minimumSize: const Size(64, KdTokens.compactControlHeight),
               ),
               onPressed: () => unawaited(showUnattendedWizard(context)),
-              child: Text(r.ready ? l.settingsUnattendedCheck : l.settingsUnattendedSetUp),
+              child: Text(
+                r.ready || r.readOnly ? l.settingsUnattendedCheck : l.settingsUnattendedSetUp,
+              ),
             ),
           ),
           const Divider(),
@@ -275,7 +279,10 @@ class _ItemRow extends StatelessWidget {
   String _detail(AppLocalizations l) {
     switch (item.kind) {
       case UnattendedKind.fixedPassword:
-        return item.met ? l.settingsUnattendedFixedMet : l.settingsUnattendedFixedMissing;
+        if (item.met) return l.settingsUnattendedFixedMet;
+        return item.block == UnattendedBlock.administrator
+            ? l.settingsUnattendedFixedAdminOnly
+            : l.settingsUnattendedFixedMissing;
       case UnattendedKind.background:
         if (item.met) return l.settingsUnattendedBackgroundMet;
         return switch (item.block) {
@@ -283,7 +290,10 @@ class _ItemRow extends StatelessWidget {
             WindowsInstall.of(KubeDeskClient.instance)?.state == WindowsInstallState.installed
                 ? l.installedNoServiceHint
                 : l.settingsBackgroundAfterInstallHint,
-          UnattendedBlock.serviceStopped => l.settingsUnattendedBackgroundStopped,
+          UnattendedBlock.serviceStopped =>
+            platform == DevicePlatform.linux
+                ? l.settingsUnattendedBackgroundStoppedLinux
+                : l.settingsUnattendedBackgroundStopped,
           _ => l.settingsUnattendedBackgroundMissing,
         };
       case UnattendedKind.permissions:
@@ -292,9 +302,11 @@ class _ItemRow extends StatelessWidget {
             : l.settingsUnattendedPermissionsMissing;
       case UnattendedKind.approval:
         if (item.met) return l.settingsUnattendedApprovalMet;
-        return item.block == UnattendedBlock.managed
-            ? l.settingsUnattendedApprovalManaged
-            : l.settingsUnattendedApprovalMissing;
+        return switch (item.block) {
+          UnattendedBlock.managed => l.settingsUnattendedApprovalManaged,
+          UnattendedBlock.administrator => l.settingsUnattendedApprovalAdminOnly,
+          _ => l.settingsUnattendedApprovalMissing,
+        };
     }
   }
 
@@ -326,6 +338,8 @@ class _ItemRow extends StatelessWidget {
               child: Icon(
                 item.met
                     ? Icons.check_circle_rounded
+                    : item.block == UnattendedBlock.administrator
+                    ? Icons.lock_outline_rounded
                     : blocked
                     ? Icons.schedule_rounded
                     : Icons.radio_button_unchecked_rounded,
@@ -424,7 +438,10 @@ class _SleepReminderState extends State<_SleepReminder> {
     final l = context.l10n;
     final t = context.kd;
     final text = Theme.of(context).textTheme;
-    final access = KubeDeskClient.instance.hostSecurityAccess;
+    final client = KubeDeskClient.instance;
+    // A Linux desktop cannot keep itself awake for a connection: there is no switch.
+    final linux = isLinuxDesktop(client);
+    final access = linux ? null : client.hostSecurityAccess;
     return Container(
       key: const ValueKey('wizard-sleep-reminder'),
       padding: const EdgeInsets.all(KdTokens.s16),
@@ -451,7 +468,7 @@ class _SleepReminderState extends State<_SleepReminder> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      l.settingsUnattendedSleepBody,
+                      linux ? l.settingsUnattendedSleepBodyLinux : l.settingsUnattendedSleepBody,
                       style: text.bodySmall!.copyWith(color: t.textSecondary),
                     ),
                   ],

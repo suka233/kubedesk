@@ -11,6 +11,7 @@ import '../host/share_dialog.dart';
 import '../install/install_entries.dart';
 import '../onboarding/permission_guide.dart';
 import '../settings/fixed_password_dialog.dart';
+import '../settings/settings_read_only.dart';
 import '../settings/unattended_status.dart' show UnattendedReadiness;
 import '../settings/unattended_wizard.dart';
 import 'device_card_service.dart';
@@ -170,13 +171,16 @@ class _DeviceCardState extends State<DeviceCard> with SingleTickerProviderStateM
                     onRenamed: () => setState(() {}),
                   ),
                   const SizedBox(height: KdTokens.s24),
-                  _OtpBlock(
-                    password: _client.oneTimePassword,
-                    visible: _otpVisible,
-                    spin: _spin,
-                    onToggle: () => setState(() => _otpVisible = !_otpVisible),
-                    onRefresh: _refreshOtp,
-                    onCopy: () => _copy(_client.oneTimePassword, context.l10n.homeOtpCopied),
+                  ServiceReadOnlyBuilder(
+                    builder: (context, readOnly) => _OtpBlock(
+                      password: _client.oneTimePassword,
+                      visible: _otpVisible,
+                      spin: _spin,
+                      onToggle: () => setState(() => _otpVisible = !_otpVisible),
+                      // A new password is the service's to make, for an administrator only.
+                      onRefresh: readOnly ? null : _refreshOtp,
+                      onCopy: () => _copy(_client.oneTimePassword, context.l10n.homeOtpCopied),
+                    ),
                   ),
                 ],
               );
@@ -184,32 +188,40 @@ class _DeviceCardState extends State<DeviceCard> with SingleTickerProviderStateM
           ),
           const SizedBox(height: KdTokens.s8),
           const Divider(),
-          KdSettingRow(
-            title: context.l10n.homeFixedPassword,
-            leading: Icon(
-              _client.hasFixedPassword ? Icons.lock_rounded : Icons.lock_open_rounded,
-              size: 18,
-              color: _client.hasFixedPassword ? context.kd.success : context.kd.textTertiary,
-            ),
-            subtitle: _client.hasFixedPassword
-                ? context.l10n.homeFixedPasswordSet
-                : context.l10n.homeFixedPasswordNotSet,
-            trailing: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(64, KdTokens.compactControlHeight),
-              ),
-              onPressed: _editFixedPassword,
-              child: Text(
-                _client.hasFixedPassword
-                    ? context.l10n.homeFixedPasswordChange
-                    : context.l10n.homeFixedPasswordSetUp,
-              ),
-            ),
+          ServiceReadOnlyBuilder(
+            builder: (context, readOnly) {
+              final l = context.l10n;
+              final state = _client.hasFixedPassword
+                  ? l.homeFixedPasswordSet
+                  : l.homeFixedPasswordNotSet;
+              return KdSettingRow(
+                title: l.homeFixedPassword,
+                leading: Icon(
+                  _client.hasFixedPassword ? Icons.lock_rounded : Icons.lock_open_rounded,
+                  size: 18,
+                  color: _client.hasFixedPassword ? context.kd.success : context.kd.textTertiary,
+                ),
+                // Where the service lets only administrators change it, there is no button.
+                subtitle: readOnly ? '$state ${l.homeAdminOnly}' : state,
+                trailing: readOnly
+                    ? const SizedBox.shrink()
+                    : OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(64, KdTokens.compactControlHeight),
+                        ),
+                        onPressed: _editFixedPassword,
+                        child: Text(
+                          _client.hasFixedPassword
+                              ? l.homeFixedPasswordChange
+                              : l.homeFixedPasswordSetUp,
+                        ),
+                      ),
+              );
+            },
           ),
           const Divider(),
           // Unattended access is for the desktops that keep hosting with the window closed.
-          if (_client is ConnectTargets &&
-              UnattendedReadiness.appliesTo(_client.localDevice.platform))
+          if (_client is ConnectTargets && UnattendedReadiness.availableTo(_client))
             const UnattendedHomeRow(),
           if (_client is ClientAssistance) ...[
             KdSettingRow(
@@ -288,10 +300,12 @@ class _Identity extends StatelessWidget {
           hasServer: hasServer,
           retryScheduled: status.retryAt != null,
         ),
-        if (client.hostPanel case final panel?) _HostBackendNote(panel: panel),
+        // The Linux note says what the service does there, in its own words.
+        if (client.hostPanel case final panel? when !isLinuxDesktop(client))
+          _HostBackendNote(panel: panel),
         if (support.level == HostSupportLevel.experimental) ...[
           const SizedBox(height: KdTokens.s12),
-          const ExperimentalHostNote(),
+          ExperimentalHostNote(support: support),
         ],
         const PortableInstallNote(),
         if (hasServer && status.kind == ServerStatusKind.error) ...[
@@ -373,7 +387,9 @@ class _OtpBlock extends StatelessWidget {
   final bool visible;
   final Animation<double> spin;
   final VoidCallback onToggle;
-  final VoidCallback onRefresh;
+
+  /// Null where this sign-in may not make a new password: the button is left out.
+  final VoidCallback? onRefresh;
   final VoidCallback onCopy;
 
   @override
@@ -424,16 +440,17 @@ class _OtpBlock extends StatelessWidget {
                 tooltip: visible ? l.homeOtpHide : l.homeOtpShow,
                 onPressed: onToggle,
               ),
-              RotationTransition(
-                turns: Tween<double>(begin: 0, end: 1).animate(
-                  CurvedAnimation(parent: spin, curve: Curves.easeOutCubic),
+              if (onRefresh != null)
+                RotationTransition(
+                  turns: Tween<double>(begin: 0, end: 1).animate(
+                    CurvedAnimation(parent: spin, curve: Curves.easeOutCubic),
+                  ),
+                  child: KdIconButton(
+                    icon: Icons.refresh_rounded,
+                    tooltip: l.homeOtpRefresh,
+                    onPressed: onRefresh!,
+                  ),
                 ),
-                child: KdIconButton(
-                  icon: Icons.refresh_rounded,
-                  tooltip: l.homeOtpRefresh,
-                  onPressed: onRefresh,
-                ),
-              ),
               KdIconButton(
                 icon: Icons.copy_rounded,
                 tooltip: l.homeOtpCopy,

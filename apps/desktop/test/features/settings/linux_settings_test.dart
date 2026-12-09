@@ -20,6 +20,17 @@ const _noDisplay = HostPlatformSupport(
   level: HostSupportLevel.unavailable,
   reason: HostUnavailableReason.noDisplay,
 );
+const _portalUnavailable = HostPlatformSupport(
+  level: HostSupportLevel.unavailable,
+  reason: HostUnavailableReason.portalUnavailable,
+  sessionType: 'wayland',
+);
+const _portal = HostPlatformSupport(
+  level: HostSupportLevel.experimental,
+  sessionType: 'wayland',
+  backend: HostCaptureBackend.portal,
+  consent: HostConsent.once,
+);
 
 Future<void> _linux(
   WidgetTester tester,
@@ -81,7 +92,25 @@ void main() {
     });
   });
 
-  for (final (name, support) in [('Wayland', _wayland), ('no display', _noDisplay)]) {
+  group('on Linux in a Wayland session shared through the desktop portal', () {
+    testWidgets('keeps the settings for being controlled, like an X11 session', (tester) async {
+      await _linux(tester, _portal);
+
+      expect(find.byKey(const ValueKey('host-support-unavailable')), findsNothing);
+      expect(find.text('How to accept connections'), findsOneWidget);
+      expect(find.text('Fixed password'), findsOneWidget);
+      expect(find.text('Host security'), findsOneWidget);
+      // Without the background service there is nothing to run in the background.
+      expect(find.text('Unattended access'), findsNothing);
+      expect(find.text('Run in the background (unattended)'), findsNothing);
+    });
+  });
+
+  for (final (name, support) in [
+    ('Wayland', _wayland),
+    ('Wayland without the portal', _portalUnavailable),
+    ('no display', _noDisplay),
+  ]) {
     group('on Linux with $name', () {
       testWidgets('collapses what is about being controlled into one note', (tester) async {
         await _linux(tester, support);
@@ -136,7 +165,7 @@ void main() {
     }
   });
 
-  test('unattended access is a thing of every desktop but Linux', () {
+  test('unattended access is a thing of every desktop, and of Linux only with its service', () {
     expect(UnattendedReadiness.appliesTo(DevicePlatform.linux), isFalse);
     expect(UnattendedReadiness.appliesTo(DevicePlatform.macos), isTrue);
     expect(UnattendedReadiness.appliesTo(DevicePlatform.windows), isTrue);
