@@ -371,7 +371,20 @@ fn wait_for_windows(
 }
 
 fn running(process: Process) -> bool {
-    native::process(process.pid).is_ok_and(|current| current == process)
+    match native::process(process.pid) {
+        Ok(current) => current == process,
+        // AppKit can briefly miss a live process under load; only a vanished pid ends the view.
+        Err(_) => pid_exists(process.pid),
+    }
+}
+
+fn pid_exists(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: Signal 0 only checks whether the process exists; nothing is delivered.
+    let status = unsafe { libc::kill(pid, 0) };
+    status == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 struct Lease {
@@ -1613,6 +1626,15 @@ mod tests {
         height: STAGE.height - 30.0,
         ..STAGE
     };
+
+    #[test]
+    fn process_check_distinguishes_live_and_reaped_pids() {
+        assert!(pid_exists(std::process::id()));
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!pid_exists(pid));
+    }
 
     #[test]
     fn seamless_placement_accepts_a_menu_offset_and_requires_the_entire_window() {
