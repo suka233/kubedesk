@@ -18,13 +18,13 @@
 #include "windows_install.h"
 
 // What a window is used for. Mirrors the Dart enum `WindowKind`.
-enum class WindowKind { kMain, kSession, kAux };
+enum class WindowKind { kMain, kSession, kAux, kRemoteApp, kRemoteAppPopup };
 
 // A secondary top-level window that hosts one extra Flutter view of the shared
 // engine. The main window is a FlutterWindow (see flutter_window.h).
 class ViewWindow : public Win32Window {
  public:
-  ViewWindow(FlutterDesktopEngineRef engine, int width, int height);
+  ViewWindow(FlutterDesktopEngineRef engine, WindowKind kind);
   ~ViewWindow() override;
 
   int64_t view_id() const { return view_id_; }
@@ -40,6 +40,7 @@ class ViewWindow : public Win32Window {
   void DestroyController();
 
   FlutterDesktopEngineRef engine_;
+  WindowKind kind_;
   FlutterDesktopViewControllerRef controller_ = nullptr;
   int64_t view_id_ = -1;
 };
@@ -92,6 +93,17 @@ class WindowManager {
     // Icons made from a picture Dart gave the window; owned by the entry.
     HICON icon_big = nullptr;
     HICON icon_small = nullptr;
+
+    struct {
+      bool geometry_pending = false;
+      bool setting_bounds = false;
+      std::optional<RECT> last_content;
+      double last_scale = 0;
+      std::string state = "normal";
+      double corner_radius = 0;
+      RECT region_rect = {};
+      int region_diameter = 0;
+    } remote;
   };
 
   using Value = flutter::EncodableValue;
@@ -101,6 +113,14 @@ class WindowManager {
   void Handle(const flutter::MethodCall<Value>& call,
               std::unique_ptr<Result> result);
   void CreateWindowFromArgs(const Map& args, std::unique_ptr<Result> result);
+  void CreateRemoteWindow(const Map& args, WindowKind kind, Result& result);
+  void UpdateRemoteWindow(const Map& args, Entry& entry, Result& result);
+  void SetRemoteWindowState(Entry& entry, const std::string& state);
+  bool SetRemoteBounds(Entry& entry, POINT origin, SIZE size, UINT flags);
+  void QueueRemoteGeometry(Entry& entry);
+  void SendRemoteGeometry(Entry& entry);
+  void SendRemoteState(Entry& entry);
+  void ApplyRemoteCorners(Entry& entry);
   void RequestQuit() { quit_requested_ = true; }
   Value Snapshot();
   Value Capabilities();

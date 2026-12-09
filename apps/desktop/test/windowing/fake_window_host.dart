@@ -23,6 +23,9 @@ class FakeWindowHost implements WindowHost {
   bool ghostVisible = false;
   final Map<int, String> titles = {};
   final Map<int, Uint8List?> icons = {};
+  final Map<int, CreateWindowSpec> remoteAppSpecs = {};
+  final Map<int, RemoteAppWindowState> remoteAppStates = {};
+  int? _focusedRemoteApp;
 
   void emit(WindowEvent e) => _events.add(e);
 
@@ -41,26 +44,62 @@ class FakeWindowHost implements WindowHost {
       0,
       ScreenWindow(
         viewId: id,
-        kind: spec.kind == WindowKind.aux ? WindowKind.aux : WindowKind.session,
+        kind: spec.kind.isRemoteApp || spec.kind == WindowKind.aux ? spec.kind : WindowKind.session,
         frame: rect,
         content: rect,
       ),
     );
     calls.add(spec.activate ? 'create:$id' : 'create:$id:quiet');
+    if (spec.kind.isRemoteApp) {
+      remoteAppSpecs[id] = spec;
+      remoteAppStates[id] = RemoteAppWindowState.normal;
+      titles[id] = spec.title;
+      icons[id] = spec.iconPng;
+      if (spec.kind == WindowKind.remoteApp) _focusRemoteApp(id);
+      emit(
+        WindowGeometryChanged(
+          id,
+          screenPositionPx: topLeft,
+          resize: (contentSizePx: spec.size, scale: 1),
+        ),
+      );
+    }
     return id;
   }
 
   @override
   Future<void> closeWindow(int viewId) async {
+    if (remoteAppSpecs.remove(viewId) != null) {
+      for (final child in [
+        for (final entry in remoteAppSpecs.entries)
+          if (entry.value.ownerViewId == viewId) entry.key,
+      ]) {
+        await closeWindow(child);
+      }
+      if (_focusedRemoteApp == viewId) _focusRemoteApp(null);
+      remoteAppStates.remove(viewId);
+      emit(WindowClosed(viewId));
+    }
     windows.removeWhere((w) => w.viewId == viewId);
     calls.add('close:$viewId');
   }
 
   @override
   Future<void> focusWindow(int viewId) async {
+    final kind = remoteAppSpecs[viewId]?.kind;
+    if (kind == WindowKind.remoteAppPopup) return;
     final i = windows.indexWhere((w) => w.viewId == viewId);
     if (i > 0) windows.insert(0, windows.removeAt(i));
     calls.add('focus:$viewId');
+    _focusRemoteApp(kind == WindowKind.remoteApp ? viewId : null);
+  }
+
+  void _focusRemoteApp(int? viewId) {
+    final previous = _focusedRemoteApp;
+    if (viewId == previous) return;
+    _focusedRemoteApp = viewId;
+    if (previous != null) emit(WindowFocusChanged(previous, false, remoteApp: true));
+    if (viewId != null) emit(WindowFocusChanged(viewId, true, remoteApp: true));
   }
 
   @override
@@ -106,9 +145,59 @@ class FakeWindowHost implements WindowHost {
   }
 
   @override
-  Future<void> startWindowDrag(int viewId) async => calls.add('drag:$viewId');
+  Future<void> startWindowDrag(int viewId) async {
+    if (remoteAppSpecs[viewId]?.kind != WindowKind.remoteAppPopup) calls.add('drag:$viewId');
+  }
+
   @override
   Future<void> zoomWindow(int viewId) async => calls.add('zoom:$viewId');
+
+  @override
+  Future<void> updateRemoteAppWindow(int viewId, CreateWindowSpec spec) async {
+    if (!remoteAppSpecs.containsKey(viewId)) return;
+    remoteAppSpecs[viewId] = spec;
+    titles[viewId] = spec.title;
+    icons[viewId] = spec.iconPng;
+    if (remoteAppStates[viewId] != RemoteAppWindowState.normal) return;
+    final index = windows.indexWhere((w) => w.viewId == viewId);
+    final previous = windows[index];
+    final position = spec.topLeft ?? previous.content.topLeft;
+    final bounds = position & spec.size;
+    windows[index] = ScreenWindow(
+      viewId: viewId,
+      kind: spec.kind,
+      frame: bounds,
+      content: bounds,
+      scale: previous.scale,
+    );
+    emit(
+      WindowGeometryChanged(
+        viewId,
+        screenPositionPx: position == previous.content.topLeft ? null : position,
+        resize: spec.size == previous.content.size
+            ? null
+            : (contentSizePx: spec.size, scale: previous.scale),
+      ),
+    );
+  }
+
+  @override
+  Future<void> moveRemoteAppWindowBy(int viewId, Offset deltaPx) async {
+    if (remoteAppStates[viewId] != RemoteAppWindowState.normal) return;
+    final window = windows.firstWhere((w) => w.viewId == viewId);
+    final position = window.content.topLeft + deltaPx;
+    unawaited(moveWindow(viewId, position));
+    emit(WindowGeometryChanged(viewId, screenPositionPx: position));
+  }
+
+  @override
+  Future<void> setRemoteAppWindowState(int viewId, RemoteAppWindowState state) async {
+    if (remoteAppSpecs[viewId]?.kind != WindowKind.remoteApp || remoteAppStates[viewId] == state) {
+      return;
+    }
+    remoteAppStates[viewId] = state;
+    emit(WindowStateChanged(viewId, state));
+  }
 
   @override
   Future<ScreenSnapshot> snapshot() async =>

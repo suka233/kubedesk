@@ -110,7 +110,8 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
         final views = <Widget>[];
         for (final FlutterView view in WidgetsBinding.instance.platformDispatcher.views) {
           final window = ws.windowByView(view.viewId);
-          final aux = ws.auxWindows[view.viewId];
+          final content =
+              ws.auxWindows[view.viewId]?.builder ?? ws.remoteAppViewBuilder(view.viewId);
           if (window != null) {
             views.add(
               View(
@@ -130,12 +131,12 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
                 ),
               ),
             );
-          } else if (aux != null) {
+          } else if (content != null) {
             views.add(
               View(
                 key: ValueKey('view-${view.viewId}'),
                 view: view,
-                child: KdApp(home: Builder(builder: aux.builder)),
+                child: KdApp(home: Builder(builder: content)),
               ),
             );
           }

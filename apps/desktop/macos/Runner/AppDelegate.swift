@@ -4,6 +4,13 @@ import ServiceManagement
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  static func main() {
+    // AppKit reads this before launch. Allow each minimized remote window to
+    // provide its own Dock tile image.
+    UserDefaults.standard.register(defaults: ["AppleDockIconEnabled": true])
+    _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
+  }
+
   override func application(_ application: NSApplication, open urls: [URL]) {
     super.application(application, open: urls)
     WindowManager.shared.receiveGuestLinks(urls)

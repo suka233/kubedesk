@@ -124,22 +124,27 @@ Win32Window::~Win32Window() {
 bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
                          const Size& size) {
-  Destroy();
-
-  const wchar_t* window_class =
-      WindowClassRegistrar::GetInstance()->GetWindowClass();
-
   const POINT target_point = {static_cast<LONG>(origin.x),
                               static_cast<LONG>(origin.y)};
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
-  HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
-      nullptr, nullptr, GetModuleHandle(nullptr), this);
+  return CreateInPixels(
+      title, {Scale(origin.x, scale_factor), Scale(origin.y, scale_factor)},
+      {Scale(size.width, scale_factor), Scale(size.height, scale_factor)},
+      WS_OVERLAPPEDWINDOW, 0);
+}
+
+bool Win32Window::CreateInPixels(const std::wstring& title, POINT origin,
+                                SIZE size, DWORD style, DWORD ex_style,
+                                HWND owner) {
+  Destroy();
+  const wchar_t* window_class =
+      WindowClassRegistrar::GetInstance()->GetWindowClass();
+  HWND window = CreateWindowExW(ex_style, window_class, title.c_str(), style,
+                               origin.x, origin.y, size.cx, size.cy, owner,
+                               nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
     return false;
@@ -221,7 +226,8 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
+      if (LOWORD(wparam) != WA_INACTIVE && HIWORD(wparam) == 0 &&
+          child_content_ != nullptr) {
         SetFocus(child_content_);
       }
       return 0;
@@ -251,7 +257,7 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
       GetWindowLongPtr(window, GWLP_USERDATA));
 }
 
-void Win32Window::SetChildContent(HWND content) {
+void Win32Window::SetChildContent(HWND content, bool focus) {
   child_content_ = content;
   SetParent(content, window_handle_);
   RECT frame = GetClientArea();
@@ -259,7 +265,7 @@ void Win32Window::SetChildContent(HWND content) {
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
              frame.bottom - frame.top, true);
 
-  SetFocus(child_content_);
+  if (focus) SetFocus(child_content_);
 }
 
 RECT Win32Window::GetClientArea() {

@@ -1,12 +1,17 @@
 #include "window_manager.h"
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <imm.h>
+#include <propkey.h>
+#include <shellapi.h>
 #include <shobjidl.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <utility>
 
 #include "accessibility_gate.h"
@@ -20,6 +25,99 @@ using flutter::EncodableValue;
 constexpr UINT kKeepWindowOrder =
     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
 constexpr LONG_PTR kWindowShowState = WS_MINIMIZE | WS_MAXIMIZE;
+constexpr UINT_PTR kRemoteGeometryTimer = 0x52;
+constexpr UINT kGeometryIntervalMs = 16;
+
+bool IsRemoteApp(WindowKind kind) {
+  return kind == WindowKind::kRemoteApp || kind == WindowKind::kRemoteAppPopup;
+}
+
+const char* KindName(WindowKind kind) {
+  switch (kind) {
+    case WindowKind::kMain: return "main";
+    case WindowKind::kSession: return "session";
+    case WindowKind::kAux: return "aux";
+    case WindowKind::kRemoteApp: return "remoteApp";
+    case WindowKind::kRemoteAppPopup: return "remoteAppPopup";
+  }
+  return "foreign";
+}
+
+LRESULT RemoteFrameHitTest(HWND hwnd, LPARAM position) {
+  RECT rect;
+  if (IsZoomed(hwnd) || !(GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME) ||
+      !GetWindowRect(hwnd, &rect)) {
+    return HTCLIENT;
+  }
+  const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+  const int padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+  const LONG border_x = std::min<LONG>(
+      GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding,
+      (rect.right - rect.left) / 2);
+  const LONG border_y = std::min<LONG>(
+      GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding,
+      (rect.bottom - rect.top) / 2);
+  const int x = GET_X_LPARAM(position);
+  const int y = GET_Y_LPARAM(position);
+  const bool left = x < rect.left + border_x;
+  const bool right = x >= rect.right - border_x;
+  if (y < rect.top + border_y) {
+    if (left) return HTTOPLEFT;
+    if (right) return HTTOPRIGHT;
+    return HTTOP;
+  }
+  if (y >= rect.bottom - border_y) {
+    if (left) return HTBOTTOMLEFT;
+    if (right) return HTBOTTOMRIGHT;
+    return HTBOTTOM;
+  }
+  if (left) return HTLEFT;
+  if (right) return HTRIGHT;
+  return HTCLIENT;
+}
+
+LRESULT CALLBACK RemoteViewProc(HWND hwnd, UINT message, WPARAM wparam,
+                                LPARAM lparam, UINT_PTR subclass_id,
+                                DWORD_PTR popup) {
+  if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, RemoteViewProc, subclass_id);
+  } else if (popup && message == WM_MOUSEACTIVATE) {
+    return MA_NOACTIVATE;
+  } else if (!popup && message == WM_NCHITTEST) {
+    // The Flutter child fills the frame. Let its same-thread parent handle
+    // native resize grips without taking any pixels away from the view.
+    const HWND parent = GetParent(hwnd);
+    if (parent && RemoteFrameHitTest(parent, lparam) != HTCLIENT) {
+      return HTTRANSPARENT;
+    }
+  }
+  return DefSubclassProc(hwnd, message, wparam, lparam);
+}
+
+void SetRemoteTaskbarIdentity(HWND hwnd, std::optional<int64_t> view_id) {
+  IPropertyStore* store = nullptr;
+  if (FAILED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store)))) return;
+  PROPVARIANT prevent_pinning = {};
+  PROPVARIANT identity = {};
+  if (!view_id) {
+    // The window property store requires callers to remove their properties.
+    store->SetValue(PKEY_AppUserModel_ID, identity);
+    store->SetValue(PKEY_AppUserModel_PreventPinning, prevent_pinning);
+    store->Release();
+    return;
+  }
+  prevent_pinning.vt = VT_BOOL;
+  prevent_pinning.boolVal = VARIANT_TRUE;
+  store->SetValue(PKEY_AppUserModel_PreventPinning, prevent_pinning);
+  // Each hosted window has its own taskbar entry and no relaunch shortcut.
+  std::wstring id = L"KubeDesk.RemoteApp." +
+                    std::to_wstring(GetCurrentProcessId()) + L"." +
+                    std::to_wstring(*view_id);
+  identity.vt = VT_LPWSTR;
+  identity.pwszVal = id.data();
+  store->SetValue(PKEY_AppUserModel_ID, identity);
+  store->Release();
+}
 
 void MarkFullscreenWindow(HWND hwnd, bool fullscreen) {
   ITaskbarList2* taskbar = nullptr;
@@ -113,8 +211,39 @@ int64_t Int(const EncodableMap& m, const char* key, int64_t fallback = -1) {
   if (!v) return fallback;
   if (const auto* i = std::get_if<int32_t>(v)) return *i;
   if (const auto* l = std::get_if<int64_t>(v)) return *l;
-  if (const auto* d = std::get_if<double>(v)) return static_cast<int64_t>(*d);
   return fallback;
+}
+
+std::optional<LONG> Pixel(double value) {
+  // Leave room for adding an extent or delta without overflowing a RECT.
+  constexpr double kLimit = std::numeric_limits<LONG>::max() / 2;
+  if (!std::isfinite(value) || std::abs(value) > kLimit) return std::nullopt;
+  return std::lround(value);
+}
+
+std::optional<POINT> PixelPoint(const EncodableMap& args, const char* x_key,
+                                const char* y_key) {
+  const auto x = Pixel(Num(args, x_key, NAN));
+  const auto y = Pixel(Num(args, y_key, NAN));
+  if (!x || !y) return std::nullopt;
+  return POINT{*x, *y};
+}
+
+struct RemoteSpec {
+  SIZE size;
+  std::optional<POINT> origin;
+  double radius;
+};
+
+std::optional<RemoteSpec> ReadRemoteSpec(const EncodableMap& args, bool popup) {
+  const auto size = PixelPoint(args, "width", "height");
+  const auto origin = PixelPoint(args, "x", "y");
+  const double radius = Num(args, "cornerRadiusPx", 0);
+  if (!size || size->x < 1 || size->y < 1 || !std::isfinite(radius) || radius < 0 ||
+      (!origin && (popup || Has(args, "x") || Has(args, "y")))) {
+    return std::nullopt;
+  }
+  return RemoteSpec{{size->x, size->y}, origin, radius};
 }
 
 const std::vector<uint8_t>* Bytes(const EncodableMap& m, const char* key) {
@@ -274,8 +403,8 @@ BOOL CALLBACK EnumProc(HWND hwnd, LPARAM lparam) {
 // ---------------------------------------------------------------------------
 // ViewWindow
 // ---------------------------------------------------------------------------
-ViewWindow::ViewWindow(FlutterDesktopEngineRef engine, int /*width*/, int /*height*/)
-    : engine_(engine) {}
+ViewWindow::ViewWindow(FlutterDesktopEngineRef engine, WindowKind kind)
+    : engine_(engine), kind_(kind) {}
 
 ViewWindow::~ViewWindow() { DestroyController(); }
 
@@ -299,7 +428,12 @@ bool ViewWindow::OnCreate() {
   view_id_ = FlutterDesktopViewControllerGetViewId(controller_);
   const HWND content = view_hwnd();
   InstallAccessibilityGate(content);
-  SetChildContent(content);
+  if (IsRemoteApp(kind_) &&
+      !SetWindowSubclass(content, RemoteViewProc, 3,
+                         kind_ == WindowKind::kRemoteAppPopup)) {
+    return false;
+  }
+  SetChildContent(content, !IsRemoteApp(kind_));
   FlutterDesktopViewControllerForceRedraw(controller_);
   return true;
 }
@@ -322,6 +456,27 @@ void ViewWindow::DestroyController() {
 LRESULT ViewWindow::MessageHandler(HWND hwnd, UINT const message,
                                    WPARAM const wparam,
                                    LPARAM const lparam) noexcept {
+  if (kind_ == WindowKind::kRemoteApp) {
+    if (message == WM_NCCALCSIZE) {
+      // Keep the shell's caption and sizing styles, but make the whole window
+      // client area. At maximum size the system's outer frame extends past the
+      // work area, so keep those invisible pixels out of the Flutter view.
+      if (IsZoomed(hwnd)) {
+        auto& rect = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
+                            : *reinterpret_cast<RECT*>(lparam);
+        MONITORINFO info = {sizeof(info), {}, {}, 0};
+        if (GetMonitorInfo(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST), &info)) {
+          RECT visible;
+          if (IntersectRect(&visible, &rect, &info.rcWork)) rect = visible;
+        }
+      }
+      return 0;
+    }
+    if (message == WM_NCHITTEST) return RemoteFrameHitTest(hwnd, lparam);
+  } else if (kind_ == WindowKind::kRemoteAppPopup) {
+    if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (message == WM_ACTIVATE) return 0;
+  }
   LRESULT hooked = 0;
   if (WindowManager::Instance().HandleMessage(hwnd, message, wparam, lparam,
                                               &hooked)) {
@@ -330,7 +485,8 @@ LRESULT ViewWindow::MessageHandler(HWND hwnd, UINT const message,
   if (controller_) {
     LRESULT result = 0;
     if (FlutterDesktopViewControllerHandleTopLevelWindowProc(
-            controller_, hwnd, message, wparam, lparam, &result)) {
+            controller_, hwnd, message, wparam, lparam, &result) &&
+        message != WM_DESTROY) {
       return result;
     }
   }
@@ -399,6 +555,10 @@ void WindowManager::DestroyAll() {
   for (int64_t id : ids) {
     auto it = entries_.find(id);
     if (it == entries_.end()) continue;
+    if (it->second.kind == WindowKind::kRemoteApp) {
+      SetRemoteTaskbarIdentity(it->second.hwnd, std::nullopt);
+    }
+    ReleaseIcons(it->second);
     std::unique_ptr<ViewWindow> window = std::move(it->second.window);
     entries_.erase(it);
     window->Destroy();
@@ -439,7 +599,8 @@ bool WindowManager::SetImeSuppression(Entry& entry,
 
 bool WindowManager::KeepsBoundsOnDpiChange(HWND hwnd) {
   const Entry* entry = FindByHwnd(hwnd);
-  return entry && (entry->fullscreen || entry->positioning_fullscreen);
+  return entry && (entry->fullscreen || entry->positioning_fullscreen ||
+                   entry->remote.setting_bounds);
 }
 
 void WindowManager::Send(const char* method, Map args) {
@@ -459,18 +620,21 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
 
   Entry* entry = FindByHwnd(hwnd);
   if (!entry) return false;
+  const bool remote = IsRemoteApp(entry->kind);
   switch (message) {
     case WM_CLOSE:
       // Dart decides (it may ask first) and then calls closeWindow or quit.
-      Send("windowCloseRequested", {{Value("viewId"), Value(entry->view_id)}});
+      Send("windowCloseRequested", {{Value("viewId"), Value(entry->view_id)},
+                                    {Value("remoteApp"), Value(remote)}});
       *result = 0;
       return true;
     case WM_ACTIVATE: {
-      const bool focused = LOWORD(wparam) != WA_INACTIVE;
+      const bool focused = LOWORD(wparam) != WA_INACTIVE && HIWORD(wparam) == 0;
       if (!focused) SetImeSuppression(*entry, std::nullopt);
       Send("windowFocusChanged",
            {{Value("viewId"), Value(entry->view_id)},
-            {Value("focused"), Value(focused)}});
+            {Value("focused"), Value(focused)},
+            {Value("remoteApp"), Value(remote)}});
       return false;  // the base class moves keyboard focus to the view
     }
     case WM_WINDOWPOSCHANGED:
@@ -481,6 +645,27 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
                             MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
       }
       return false;  // allow the default WM_MOVE and WM_SIZE dispatch
+    case WM_SIZE:
+      if (remote) {
+        SendRemoteState(*entry);
+        ApplyRemoteCorners(*entry);
+      }
+      [[fallthrough]];
+    case WM_MOVE:
+    case WM_EXITSIZEMOVE:
+    case WM_DPICHANGED:
+      if (remote) QueueRemoteGeometry(*entry);
+      return false;
+    case WM_TIMER:
+      if (remote && wparam == kRemoteGeometryTimer) {
+        KillTimer(hwnd, kRemoteGeometryTimer);
+        ApplyRemoteCorners(*entry);  // The DPI may change without a resize.
+        entry->remote.geometry_pending = false;
+        SendRemoteGeometry(*entry);
+        *result = 0;
+        return true;
+      }
+      return false;
     case WM_GETMINMAXINFO: {
       if (entry->fullscreen || entry->positioning_fullscreen ||
           entry->min_size.cx == 0) {
@@ -501,6 +686,9 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
     }
     case WM_DESTROY:
       SetImeSuppression(*entry, std::nullopt);
+      if (entry->kind == WindowKind::kRemoteApp) {
+        SetRemoteTaskbarIdentity(hwnd, std::nullopt);
+      }
       ReleaseIcons(*entry);
       if (entry->kind == WindowKind::kMain) {
         entries_.erase(entry->view_id);
@@ -513,6 +701,110 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       return false;
   }
   return false;
+}
+
+void WindowManager::QueueRemoteGeometry(Entry& entry) {
+  if (!entry.remote.geometry_pending) {
+    entry.remote.geometry_pending =
+        SetTimer(entry.hwnd, kRemoteGeometryTimer, kGeometryIntervalMs, nullptr) != 0;
+  }
+}
+
+void WindowManager::SendRemoteGeometry(Entry& entry) {
+  RECT client;
+  POINT origin = {};
+  if (IsIconic(entry.hwnd) || !GetClientRect(entry.hwnd, &client) ||
+      !ClientToScreen(entry.hwnd, &origin) || client.right <= 0 ||
+      client.bottom <= 0) {
+    return;
+  }
+  const double scale = ScaleOf(entry.hwnd);
+  const auto& old = entry.remote.last_content;
+  Map args = {{Value("viewId"), Value(entry.view_id)}};
+  if (!old || old->left != origin.x || old->top != origin.y) {
+    args.emplace(Value("x"), Value(static_cast<double>(origin.x)));
+    args.emplace(Value("y"), Value(static_cast<double>(origin.y)));
+  }
+  if (!old || old->right - old->left != client.right ||
+      old->bottom - old->top != client.bottom || entry.remote.last_scale != scale) {
+    args.emplace(Value("width"), Value(static_cast<double>(client.right)));
+    args.emplace(Value("height"), Value(static_cast<double>(client.bottom)));
+    args.emplace(Value("scale"), Value(scale));
+  }
+  entry.remote.last_content = RECT{origin.x, origin.y, origin.x + client.right,
+                                  origin.y + client.bottom};
+  entry.remote.last_scale = scale;
+  if (args.size() > 1) Send("windowGeometryChanged", std::move(args));
+}
+
+void WindowManager::SendRemoteState(Entry& entry) {
+  if (entry.positioning_fullscreen) return;
+  const char* state = IsIconic(entry.hwnd) ? "minimized"
+                      : entry.fullscreen  ? "fullscreen"
+                      : IsZoomed(entry.hwnd) ? "maximized"
+                                            : "normal";
+  if (entry.remote.state == state) return;
+  entry.remote.state = state;
+  Send("windowStateChanged", {{Value("viewId"), Value(entry.view_id)},
+                              {Value("state"), Value(state)}});
+}
+
+void WindowManager::ApplyRemoteCorners(Entry& entry) {
+  const HWND hwnd = entry.hwnd;
+  if (IsIconic(hwnd)) return;
+  RECT frame;
+  RECT client;
+  POINT origin = {};
+  if (!GetWindowRect(hwnd, &frame) || !GetClientRect(hwnd, &client) ||
+      !ClientToScreen(hwnd, &origin)) {
+    return;
+  }
+  const SIZE size = {client.right, client.bottom};
+  if (size.cx <= 0 || size.cy <= 0) return;
+  const double radius = entry.remote.corner_radius;
+  const int diameter = static_cast<int>(std::lround(
+      std::min(radius * 2, static_cast<double>(std::min(size.cx, size.cy)))));
+  // Regions are relative to the outer window, which can extend beyond the
+  // visible client area while maximized.
+  RECT region_rect = {0, 0, size.cx, size.cy};
+  OffsetRect(&region_rect, origin.x - frame.left, origin.y - frame.top);
+
+  // Use numeric values so the runner also compiles with older Windows SDKs.
+  // DWM offers two system shapes. A region handles custom sizes and Win10.
+  constexpr auto kCornerPreference = static_cast<DWMWINDOWATTRIBUTE>(33);
+  const double scale = ScaleOf(hwnd);
+  DWORD preference = 1;  // DWMWCP_DONOTROUND
+  if (!entry.fullscreen && !entry.positioning_fullscreen && !IsZoomed(hwnd) &&
+      diameter > 0 && radius * 2 <= std::min(size.cx, size.cy)) {
+    if (radius == std::round(4 * scale)) preference = 3;  // DWMWCP_ROUNDSMALL
+    if (radius == std::round(8 * scale)) preference = 2;  // DWMWCP_ROUND
+  }
+  const bool native_rounding =
+      SUCCEEDED(DwmSetWindowAttribute(hwnd, kCornerPreference, &preference,
+                                     sizeof(preference))) &&
+      preference != 1;
+  const int region_diameter = native_rounding ? 0 : diameter;
+  auto& remote = entry.remote;
+  if (region_diameter == remote.region_diameter &&
+      (region_diameter == 0 || EqualRect(&region_rect, &remote.region_rect))) {
+    return;
+  }
+
+  HRGN region = nullptr;
+  if (region_diameter > 0) {
+    region = CreateRoundRectRgn(region_rect.left, region_rect.top, region_rect.right,
+                                region_rect.bottom, region_diameter, region_diameter);
+    if (!region) return;
+  }
+  // SetWindowRgn can send position messages synchronously. Cache first so a
+  // reentrant size message does not set the region again.
+  const RECT previous_rect = std::exchange(remote.region_rect, region_rect);
+  const int previous_diameter = std::exchange(remote.region_diameter, region_diameter);
+  if (!SetWindowRgn(hwnd, region, TRUE)) {
+    remote.region_rect = previous_rect;
+    remote.region_diameter = previous_diameter;
+    if (region) DeleteObject(region);
+  }
 }
 
 void WindowManager::SetIcon(Entry& entry, const std::vector<uint8_t>* png) {
@@ -559,6 +851,34 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
   } else if (method == "createWindow") {
     CreateWindowFromArgs(args, std::move(result));
     return;
+  } else if (method == "updateRemoteAppWindow") {
+    if (entry) UpdateRemoteWindow(args, *entry, *result);
+    else result->Success();
+  } else if (method == "moveRemoteAppWindowBy") {
+    const auto delta = PixelPoint(args, "dx", "dy");
+    if (!delta || (entry && !IsRemoteApp(entry->kind))) {
+      result->Error("bad_arguments", "Expected a remote app view and pixel displacement.");
+      return;
+    }
+    if (entry && !entry->fullscreen && !IsIconic(entry->hwnd) && !IsZoomed(entry->hwnd)) {
+      RECT frame;
+      if (GetWindowRect(entry->hwnd, &frame) &&
+          !SetRemoteBounds(*entry, {frame.left + delta->x, frame.top + delta->y},
+                           {}, SWP_NOSIZE)) {
+        result->Error("window_bounds", "Could not move the remote app window.");
+        return;
+      }
+    }
+    result->Success();
+  } else if (method == "setRemoteAppWindowState") {
+    const std::string state = Str(args, "state");
+    if ((state != "normal" && state != "minimized" && state != "maximized" &&
+         state != "fullscreen") || (entry && !IsRemoteApp(entry->kind))) {
+      result->Error("bad_arguments", "Expected a remote app view and window state.");
+      return;
+    }
+    if (entry && entry->kind == WindowKind::kRemoteApp) SetRemoteWindowState(*entry, state);
+    result->Success();
   } else if (method == "closeWindow") {
     if (entry && entry->window) {
       // Destroy() triggers WM_DESTROY, which reports windowClosed.
@@ -569,7 +889,7 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
     }
     result->Success();
   } else if (method == "focusWindow") {
-    if (entry) {
+    if (entry && entry->kind != WindowKind::kRemoteAppPopup) {
       if (IsIconic(entry->hwnd)) ShowWindow(entry->hwnd, SW_RESTORE);
       BringWindowToTop(entry->hwnd);
       SetForegroundWindow(entry->hwnd);
@@ -600,7 +920,9 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
     if (entry) SetIcon(*entry, Bytes(args, "png"));
     result->Success();
   } else if (method == "setFullscreen") {
-    if (entry) SetFullscreen(*entry, Bool(args, "value"));
+    if (entry && entry->kind != WindowKind::kRemoteAppPopup) {
+      SetFullscreen(*entry, Bool(args, "value"));
+    }
     result->Success();
   } else if (method == "setMinSize") {
     if (entry) {
@@ -636,13 +958,20 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
     }
     result->Success();
   } else if (method == "startWindowDrag") {
-    if (entry) {
-      ReleaseCapture();
-      SendMessage(entry->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+    if (entry && entry->kind != WindowKind::kRemoteAppPopup && !entry->fullscreen) {
+      POINT mouse = {};
+      const int primary_button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+      if (GetCursorPos(&mouse) &&
+          (!IsRemoteApp(entry->kind) || (GetAsyncKeyState(primary_button) & 0x8000))) {
+        const HWND hwnd = entry->hwnd;
+        ReleaseCapture();
+        SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION,
+                    MAKELPARAM(static_cast<WORD>(mouse.x), static_cast<WORD>(mouse.y)));
+      }
     }
     result->Success();
   } else if (method == "zoomWindow") {
-    if (entry && !entry->fullscreen) {
+    if (entry && entry->kind != WindowKind::kRemoteAppPopup && !entry->fullscreen) {
       ShowWindow(entry->hwnd, IsZoomed(entry->hwnd) ? SW_RESTORE : SW_MAXIMIZE);
     }
     result->Success();
@@ -700,6 +1029,12 @@ void WindowManager::CreateWindowFromArgs(const Map& args,
     return;
   }
   const std::string kind_name = Str(args, "kind");
+  if (kind_name == "remoteApp" || kind_name == "remoteAppPopup") {
+    CreateRemoteWindow(args, kind_name == "remoteApp" ? WindowKind::kRemoteApp
+                                                       : WindowKind::kRemoteAppPopup,
+                       *result);
+    return;
+  }
   const WindowKind kind = kind_name == "aux" ? WindowKind::kAux : WindowKind::kSession;
   const int width = static_cast<int>(Num(args, "width", 1100));
   const int height = static_cast<int>(Num(args, "height", 720));
@@ -708,7 +1043,7 @@ void WindowManager::CreateWindowFromArgs(const Map& args,
   const bool minimizable = Bool(args, "minimizable");
   const bool activate = Bool(args, "activate", true);
 
-  auto window = std::make_unique<ViewWindow>(engine_, width, height);
+  auto window = std::make_unique<ViewWindow>(engine_, kind);
   // Created at the origin; moved below because Win32Window takes unsigned
   // coordinates.
   if (!window->Create(Utf16FromUtf8(Str(args, "title")), Win32Window::Point(0, 0),
@@ -780,6 +1115,123 @@ void WindowManager::CreateWindowFromArgs(const Map& args,
   result->Success(Value(Map{{Value("viewId"), Value(id)}}));
 }
 
+void WindowManager::CreateRemoteWindow(const Map& args, WindowKind kind,
+                                       Result& result) {
+  const bool popup = kind == WindowKind::kRemoteAppPopup;
+  const auto spec = ReadRemoteSpec(args, popup);
+  const Entry* owner = popup ? FindByViewId(Int(args, "ownerViewId")) : nullptr;
+  if (!spec || (popup && (!owner || owner->kind != WindowKind::kRemoteApp)) ||
+      (!popup && Has(args, "ownerViewId"))) {
+    result.Error("bad_arguments", "Expected pixel bounds and a top-level owner for a popup.");
+    return;
+  }
+
+  POINT origin = spec->origin.value_or(POINT{});
+  if (!spec->origin) {
+    MONITORINFO info = {sizeof(info), {}, {}, 0};
+    if (GetMonitorInfo(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &info)) {
+      origin.x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - spec->size.cx) / 2;
+      origin.y = info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - spec->size.cy) / 2;
+    }
+  }
+
+  const DWORD style = popup ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+  const DWORD ex_style = popup ? WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : WS_EX_APPWINDOW;
+  auto window = std::make_unique<ViewWindow>(engine_, kind);
+  if (!window->CreateInPixels(Utf16FromUtf8(Str(args, "title")), origin,
+                              spec->size, style, ex_style, owner ? owner->hwnd : nullptr)) {
+    result.Error("create_failed", "The window or its Flutter view could not be created.");
+    return;
+  }
+
+  const HWND hwnd = window->GetHandle();
+  Entry entry;
+  entry.view_id = window->view_id();
+  entry.hwnd = hwnd;
+  entry.view_hwnd = window->view_hwnd();
+  entry.kind = kind;
+  entry.remote.corner_radius = spec->radius;
+  entry.window = std::move(window);
+  const auto id = entry.view_id;
+  Entry& created = entries_.emplace(id, std::move(entry)).first->second;
+
+  constexpr auto kBorderColor = static_cast<DWMWINDOWATTRIBUTE>(34);
+  constexpr COLORREF kNoBorder = 0xFFFFFFFE;
+  DwmSetWindowAttribute(hwnd, kBorderColor, &kNoBorder, sizeof(kNoBorder));
+  ApplyRemoteCorners(created);
+  SetIcon(created, Bytes(args, "png"));
+  if (!popup) SetRemoteTaskbarIdentity(hwnd, id);
+  ShowWindow(hwnd, popup ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+  if (!popup) SetForegroundWindow(hwnd);
+  QueueRemoteGeometry(created);
+  result.Success(Value(Map{{Value("viewId"), Value(id)}}));
+}
+
+void WindowManager::UpdateRemoteWindow(const Map& args, Entry& entry,
+                                       Result& result) {
+  const bool popup = entry.kind == WindowKind::kRemoteAppPopup;
+  const auto spec = ReadRemoteSpec(args, popup);
+  const Entry* owner = popup ? FindByViewId(Int(args, "ownerViewId")) : nullptr;
+  if (!IsRemoteApp(entry.kind) || Str(args, "kind") != KindName(entry.kind) ||
+      !spec || (popup && (!owner || owner->kind != WindowKind::kRemoteApp)) ||
+      (!popup && Has(args, "ownerViewId"))) {
+    result.Error("bad_arguments", "Expected the same window role, pixel bounds and a valid owner.");
+    return;
+  }
+
+  const HWND hwnd = entry.hwnd;
+  if (owner && GetWindow(hwnd, GW_OWNER) != owner->hwnd) {
+    SetLastError(ERROR_SUCCESS);
+    if (!SetWindowLongPtr(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner->hwnd)) &&
+        GetLastError() != ERROR_SUCCESS) {
+      result.Error("window_owner", "Could not change the remote popup owner.");
+      return;
+    }
+  }
+  if (!entry.fullscreen && !IsIconic(hwnd) && !IsZoomed(hwnd) &&
+      !SetRemoteBounds(entry, spec->origin.value_or(POINT{}), spec->size,
+                       spec->origin ? 0 : SWP_NOMOVE)) {
+    result.Error("window_bounds", "Could not place the remote app window.");
+    return;
+  }
+  entry.remote.corner_radius = spec->radius;
+  ApplyRemoteCorners(entry);
+  SetWindowTextW(hwnd, Utf16FromUtf8(Str(args, "title")).c_str());
+  SetIcon(entry, Bytes(args, "png"));
+  result.Success();
+}
+
+bool WindowManager::SetRemoteBounds(Entry& entry, POINT origin, SIZE size,
+                                    UINT flags) {
+  // These sizes and positions are explicitly physical. Do not replace them
+  // with the logical-size-preserving rectangle suggested by WM_DPICHANGED.
+  const bool previous = std::exchange(entry.remote.setting_bounds, true);
+  const BOOL placed = SetWindowPos(entry.hwnd, nullptr, origin.x, origin.y,
+                                   size.cx, size.cy, kKeepWindowOrder | flags);
+  entry.remote.setting_bounds = previous;
+  ApplyRemoteCorners(entry);
+  QueueRemoteGeometry(entry);
+  return placed != FALSE;
+}
+
+void WindowManager::SetRemoteWindowState(Entry& entry, const std::string& state) {
+  const HWND hwnd = entry.hwnd;
+  if (state == "fullscreen") {
+    if (entry.fullscreen && IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    SetFullscreen(entry, true);
+    return;
+  }
+  if (entry.fullscreen) SetFullscreen(entry, false);
+  if (state == "minimized") {
+    if (!IsIconic(hwnd)) ShowWindow(hwnd, SW_MINIMIZE);
+  } else if (state == "maximized") {
+    if (!IsZoomed(hwnd) || IsIconic(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
+  } else {
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+  }
+}
+
 bool WindowManager::SetFullscreenBounds(Entry& entry, HMONITOR monitor,
                                         bool frame_changed) {
   MONITORINFO info = {sizeof(info), {}, {}, 0};
@@ -837,6 +1289,11 @@ void WindowManager::SetFullscreen(Entry& entry, bool value) {
   MarkFullscreenWindow(hwnd, value);
   Send("fullscreenChanged", {{Value("viewId"), Value(entry.view_id)},
                              {Value("value"), Value(value)}});
+  if (IsRemoteApp(entry.kind)) {
+    ApplyRemoteCorners(entry);
+    SendRemoteState(entry);
+    QueueRemoteGeometry(entry);
+  }
 }
 
 WindowManager::Value WindowManager::Snapshot() {
@@ -859,9 +1316,7 @@ WindowManager::Value WindowManager::Snapshot() {
       GetClientRect(hwnd, &client);
       windows.emplace_back(Map{
           {Value("viewId"), Value(entry->view_id)},
-          {Value("kind"), Value(entry->kind == WindowKind::kMain      ? "main"
-                                : entry->kind == WindowKind::kSession ? "session"
-                                                                      : "aux")},
+          {Value("kind"), Value(KindName(entry->kind))},
           {Value("x"), Value(static_cast<double>(top_left.x))},
           {Value("y"), Value(static_cast<double>(top_left.y))},
           {Value("width"), Value(static_cast<double>(client.right - client.left))},

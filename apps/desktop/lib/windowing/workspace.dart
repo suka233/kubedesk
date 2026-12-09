@@ -219,6 +219,7 @@ class Workspace extends ChangeNotifier {
   late final DragController drag;
   final List<WindowState> windows = [];
   final Map<int, AuxWindowState> auxWindows = {};
+  final Map<int, WidgetBuilder> _remoteAppViews = {};
   WindowCapabilities capabilities = const WindowCapabilities();
 
   /// Incremented whenever the user asked for a new window that this system
@@ -772,6 +773,7 @@ class Workspace extends ChangeNotifier {
   /// Handles a close request from the user. Asks for confirmation (through
   /// [WindowState.closeRequested]) when sessions would be ended.
   Future<void> requestCloseWindow(int viewId) async {
+    if (_remoteAppViews.containsKey(viewId)) return;
     if (auxWindows.containsKey(viewId)) {
       closeAuxWindow(viewId);
       return;
@@ -867,6 +869,20 @@ class Workspace extends ChangeNotifier {
     aux.onClosed?.call();
   }
 
+  /// Supplies the content for an existing native remote app window or popup.
+  void registerRemoteAppView(int viewId, WidgetBuilder builder) {
+    _remoteAppViews[viewId] = builder;
+    notifyListeners();
+  }
+
+  /// Looks up the content associated with a native remote app view id.
+  WidgetBuilder? remoteAppViewBuilder(int viewId) => _remoteAppViews[viewId];
+
+  /// Removes the builder for a remote app view.
+  void unregisterRemoteAppView(int viewId) {
+    if (_remoteAppViews.remove(viewId) != null) notifyListeners();
+  }
+
   // Native events ------------------------------------------------------------
 
   void _onEvent(WindowEvent e) {
@@ -874,9 +890,10 @@ class Workspace extends ChangeNotifier {
       case WindowFocusChanged(:final viewId, :final focused):
         windowByView(viewId)?.focused.value = focused;
         if (focused) _focusedViewId = viewId;
-      case WindowCloseRequested(:final viewId):
-        unawaited(requestCloseWindow(viewId));
+      case WindowCloseRequested(:final viewId, :final remoteApp):
+        if (!remoteApp) unawaited(requestCloseWindow(viewId));
       case WindowClosed(:final viewId):
+        unregisterRemoteAppView(viewId);
         final w = windowByView(viewId);
         if (w != null) {
           // Closed without going through us: end what it held.
@@ -896,6 +913,8 @@ class Workspace extends ChangeNotifier {
         }
       case WindowFullscreenChanged(:final viewId, :final value):
         windowByView(viewId)?.fullscreen.value = value;
+      case WindowGeometryChanged() || WindowStateChanged():
+        break;
       case QuitRequested():
         unawaited(requestCloseWindow(mainWindow.viewId));
     }

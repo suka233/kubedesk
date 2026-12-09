@@ -5,16 +5,49 @@ import FlutterMacOS
 /// engine; each window hosts one additional Flutter view. The Dart side talks
 /// to this class through the `kubedesk/windows` method channel.
 ///
-/// Coordinates sent to Dart are "screen points" with the origin at the top-left
-/// of the primary screen (y grows downwards). On macOS one point equals one
-/// Flutter logical pixel, so the per-window scale is always 1.
+/// The tabbed workspace uses screen points. Remote app geometry uses backing
+/// pixels and reports the current pixel ratio separately.
 final class WindowManager: NSObject, NSWindowDelegate {
   static let shared = WindowManager()
 
-  private struct Entry {
+  private enum Kind: String {
+    case main, session, aux, remoteApp, remoteAppPopup
+
+    var isRemoteApp: Bool { self == .remoteApp || self == .remoteAppPopup }
+    var hasTabChrome: Bool { self == .main || self == .session }
+  }
+
+  private enum RemoteState: String {
+    case normal, minimized, maximized, fullscreen
+  }
+
+  private struct Geometry {
+    let origin: NSPoint
+    let size: NSSize
+    let scale: CGFloat
+  }
+
+  private final class Entry {
     let window: NSWindow
     let controller: FlutterViewController
-    let kind: String
+    let kind: Kind
+    var cornerRadiusPx: CGFloat = 0
+    var geometryTimer: Timer?
+    var lastGeometry: Geometry?
+    var state = RemoteState.normal
+    var pendingState: RemoteState?
+    var fullScreenTransition = false
+    var closing = false
+
+    init(window: NSWindow, controller: FlutterViewController, kind: Kind) {
+      self.window = window
+      self.controller = controller
+      self.kind = kind
+    }
+
+    var allowsRemotePlacement: Bool {
+      state == .normal && !fullScreenTransition
+    }
   }
 
   private var engine: FlutterEngine?
@@ -101,7 +134,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   func attachMain(window: NSWindow, controller: FlutterViewController) {
     mainViewId = controller.viewIdentifier
-    entries[mainViewId] = Entry(window: window, controller: controller, kind: "main")
+    entries[mainViewId] = Entry(window: window, controller: controller, kind: .main)
     window.delegate = self
     window.collectionBehavior.insert(.fullScreenPrimary)
     ghost.pointer = { [weak self] in self?.currentPointer() ?? NSEvent.mouseLocation }
@@ -165,11 +198,45 @@ final class WindowManager: NSObject, NSWindowDelegate {
       ])
     case "createWindow":
       createWindow(args, result: result)
+    case "updateRemoteAppWindow":
+      if let id = viewId(), let e = entries[id], !e.closing {
+        updateRemoteWindow(e, args: args, result: result)
+      } else { result(nil) }
+    case "moveRemoteAppWindowBy":
+      guard let delta = pixelPoint(args, x: "dx", y: "dy") else {
+        result(badArguments("Expected a pixel displacement."))
+        return
+      }
+      if let id = viewId(), let e = entries[id], !e.closing {
+        guard e.kind.isRemoteApp else {
+          result(badArguments("Expected a remote app view."))
+          return
+        }
+        if e.allowsRemotePlacement {
+          let scale = e.window.backingScaleFactor
+          let origin = e.window.frame.origin
+          e.window.setFrameOrigin(NSPoint(x: origin.x + delta.x / scale, y: origin.y - delta.y / scale))
+        }
+      }
+      result(nil)
+    case "setRemoteAppWindowState":
+      guard let name = args["state"] as? String, let state = RemoteState(rawValue: name) else {
+        result(badArguments("Expected a remote app window state."))
+        return
+      }
+      if let id = viewId(), let e = entries[id], !e.closing {
+        guard e.kind.isRemoteApp else {
+          result(badArguments("Expected a remote app view."))
+          return
+        }
+        if e.kind == .remoteApp { setRemoteState(state, entry: e) }
+      }
+      result(nil)
     case "closeWindow":
-      if let id = viewId(), let e = entries[id] { e.window.close() }
+      if let id = viewId(), let e = entries[id], !e.closing { e.window.close() }
       result(nil)
     case "focusWindow":
-      if let id = viewId(), let e = entries[id] {
+      if let id = viewId(), let e = entries[id], e.kind != .remoteAppPopup, !e.closing {
         if e.window.isMiniaturized { e.window.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         e.window.makeKeyAndOrderFront(nil)
@@ -177,13 +244,23 @@ final class WindowManager: NSObject, NSWindowDelegate {
       result(nil)
     case "setTitle":
       if let id = viewId(), let e = entries[id], let t = args["title"] as? String {
-        e.window.title = t
+        setTitle(t, entry: e)
+      }
+      result(nil)
+    case "setIcon":
+      if let id = viewId(), let e = entries[id] {
+        setIcon(args["png"] as? FlutterStandardTypedData, entry: e)
       }
       result(nil)
     case "setFullscreen":
-      if let id = viewId(), let e = entries[id], let v = args["value"] as? Bool {
-        let isFull = e.window.styleMask.contains(.fullScreen)
-        if isFull != v { e.window.toggleFullScreen(nil) }
+      if let id = viewId(), let e = entries[id], let v = args["value"] as? Bool,
+        e.kind != .remoteAppPopup
+      {
+        if e.kind == .remoteApp {
+          setRemoteState(v ? .fullscreen : .normal, entry: e)
+        } else if e.window.styleMask.contains(.fullScreen) != v {
+          e.window.toggleFullScreen(nil)
+        }
       }
       result(nil)
     case "setMinSize":
@@ -214,12 +291,24 @@ final class WindowManager: NSObject, NSWindowDelegate {
       }
       result(nil)
     case "startWindowDrag":
-      if let id = viewId(), let e = entries[id], let ev = NSApp.currentEvent {
-        e.window.performDrag(with: ev)
+      if let id = viewId(), let e = entries[id] {
+        if let window = e.window as? RemoteAppWindow {
+          if !e.fullScreenTransition && !window.styleMask.contains(.fullScreen) {
+            window.startNativeDrag()
+          }
+        } else if e.kind != .remoteAppPopup, let event = NSApp.currentEvent {
+          e.window.performDrag(with: event)
+        }
       }
       result(nil)
     case "zoomWindow":
-      if let id = viewId(), let e = entries[id] { e.window.performZoom(nil) }
+      if let id = viewId(), let e = entries[id], e.kind != .remoteAppPopup {
+        if e.kind == .remoteApp {
+          setRemoteState(e.window.isZoomed ? .normal : .maximized, entry: e)
+        } else {
+          e.window.performZoom(nil)
+        }
+      }
       result(nil)
     case "snapshot":
       result(snapshot())
@@ -261,7 +350,11 @@ final class WindowManager: NSObject, NSWindowDelegate {
       result(FlutterError(code: "unsupported", message: "multi-view is not available", details: nil))
       return
     }
-    let kind = (args["kind"] as? String) ?? "session"
+    let kind = Kind(rawValue: (args["kind"] as? String) ?? "") ?? .session
+    if kind.isRemoteApp {
+      createRemoteWindow(kind: kind, engine: engine, args: args, result: result)
+      return
+    }
     let width = (args["width"] as? NSNumber)?.doubleValue ?? 1100
     let height = (args["height"] as? NSNumber)?.doubleValue ?? 720
     let minW = (args["minWidth"] as? NSNumber)?.doubleValue ?? 0
@@ -273,7 +366,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     let activate = (args["activate"] as? Bool) ?? true
 
     var style: NSWindow.StyleMask = [.titled, .closable]
-    if kind != "aux" || resizable { style.insert(.resizable) }
+    if kind != .aux || resizable { style.insert(.resizable) }
     if minimizable { style.insert(.miniaturizable) }
 
     let controller = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
@@ -286,8 +379,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     window.isReleasedWhenClosed = false
     window.delegate = self
     window.collectionBehavior.insert(.fullScreenPrimary)
-    if kind != "aux" { applyTabChrome(window) }
-    if kind == "aux" { window.collectionBehavior.insert(.moveToActiveSpace) }
+    if kind.hasTabChrome { applyTabChrome(window) }
+    if kind == .aux { window.collectionBehavior.insert(.moveToActiveSpace) }
     if alwaysOnTop { window.level = .floating }
     window.contentMinSize = NSSize(width: minW, height: minH)
 
@@ -309,6 +402,186 @@ final class WindowManager: NSObject, NSWindowDelegate {
       window.orderFrontRegardless()
     }
     result(["viewId": id])
+  }
+
+  private struct RemoteSpec {
+    let size: NSSize
+    let position: NSPoint?
+    let radius: CGFloat
+    let owner: NSWindow?
+  }
+
+  private func badArguments(_ message: String) -> FlutterError {
+    FlutterError(code: "bad_arguments", message: message, details: nil)
+  }
+
+  private func pixelPoint(_ args: [String: Any], x: String, y: String) -> NSPoint? {
+    guard let px = (args[x] as? NSNumber)?.doubleValue,
+      let py = (args[y] as? NSNumber)?.doubleValue,
+      abs(px) <= Double(Int32.max / 2), abs(py) <= Double(Int32.max / 2)
+    else { return nil }
+    return NSPoint(x: px.rounded(), y: py.rounded())
+  }
+
+  private func remoteSpec(_ args: [String: Any], kind: Kind) -> RemoteSpec? {
+    guard let size = pixelPoint(args, x: "width", y: "height"), size.x > 0, size.y > 0,
+      let radius = (args["cornerRadiusPx"] ?? 0) as? NSNumber, radius.doubleValue.isFinite,
+      radius.doubleValue >= 0
+    else { return nil }
+    let position = pixelPoint(args, x: "x", y: "y")
+    if position == nil && (args["x"] != nil || args["y"] != nil) { return nil }
+    var owner: NSWindow?
+    if kind == .remoteAppPopup {
+      guard position != nil, let ownerId = (args["ownerViewId"] as? NSNumber)?.int64Value,
+        let entry = entries[ownerId], entry.kind == .remoteApp, !entry.closing
+      else { return nil }
+      owner = entry.window
+    } else if args["ownerViewId"] != nil {
+      return nil
+    }
+    return RemoteSpec(size: NSSize(width: size.x, height: size.y), position: position,
+                      radius: CGFloat(radius.doubleValue), owner: owner)
+  }
+
+  private func createRemoteWindow(
+    kind: Kind, engine: FlutterEngine, args: [String: Any], result: FlutterResult
+  ) {
+    guard let spec = remoteSpec(args, kind: kind) else {
+      result(badArguments("Expected pixel bounds and a top-level owner for a popup."))
+      return
+    }
+    let screen = spec.owner?.screen ?? NSScreen.main
+    let frame = remoteFrame(size: spec.size, position: spec.position,
+                            fallback: .zero, scale: screen?.backingScaleFactor ?? 1)
+    let window: NSWindow
+    if kind == .remoteAppPopup {
+      let panel = RemoteAppPopup(
+        contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+        backing: .buffered, defer: false)
+      panel.isFloatingPanel = false
+      panel.hidesOnDeactivate = false
+      panel.isExcludedFromWindowsMenu = true
+      panel.collectionBehavior = [.fullScreenAuxiliary]
+      window = panel
+    } else {
+      window = RemoteAppWindow(
+        contentRect: frame, styleMask: [.borderless, .resizable, .closable, .miniaturizable],
+        backing: .buffered, defer: false)
+      window.isMovable = true
+      window.tabbingMode = .disallowed
+      window.animationBehavior = .documentWindow
+      window.collectionBehavior = [.fullScreenPrimary, .fullScreenAllowsTiling]
+    }
+
+    let controller = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
+    window.contentViewController = controller
+    window.isReleasedWhenClosed = false
+    window.setFrame(frame, display: false)
+    if spec.position == nil { window.center() }
+    let entry = Entry(window: window, controller: controller, kind: kind)
+    entry.cornerRadiusPx = spec.radius
+    let id = controller.viewIdentifier
+    entries[id] = entry
+    window.delegate = self
+    setTitle((args["title"] as? String) ?? "", entry: entry)
+    setIcon(args["png"] as? FlutterStandardTypedData, entry: entry)
+    applyRemoteCorners(entry)
+    if let owner = spec.owner {
+      owner.addChildWindow(window, ordered: .above)
+      if owner.isVisible && !owner.isMiniaturized {
+        window.order(.above, relativeTo: owner.windowNumber)
+      }
+    } else {
+      window.makeKeyAndOrderFront(nil)
+      NSApp.activate(ignoringOtherApps: true)
+    }
+    setRemoteFrame(entry, size: spec.size, position: spec.position)
+    queueRemoteGeometry(id: id, entry: entry)
+    result(["viewId": id])
+  }
+
+  private func updateRemoteWindow(_ entry: Entry, args: [String: Any], result: FlutterResult) {
+    guard entry.kind.isRemoteApp, args["kind"] as? String == entry.kind.rawValue,
+      let spec = remoteSpec(args, kind: entry.kind)
+    else {
+      result(badArguments("Expected the same window role, pixel bounds and a valid owner."))
+      return
+    }
+    let window = entry.window
+    if let owner = spec.owner, window.parent !== owner {
+      window.parent?.removeChildWindow(window)
+      owner.addChildWindow(window, ordered: .above)
+    }
+
+    entry.cornerRadiusPx = spec.radius
+    if entry.allowsRemotePlacement {
+      setRemoteFrame(entry, size: spec.size, position: spec.position)
+    }
+    applyRemoteCorners(entry)
+    setTitle((args["title"] as? String) ?? "", entry: entry)
+    setIcon(args["png"] as? FlutterStandardTypedData, entry: entry)
+    result(nil)
+  }
+
+  private func setTitle(_ title: String, entry: Entry) {
+    entry.window.title = title
+    if entry.kind == .remoteApp {
+      NSApp.addWindowsItem(entry.window, title: title, filename: false)
+    }
+  }
+
+  private func setIcon(_ png: FlutterStandardTypedData?, entry: Entry) {
+    guard entry.kind == .remoteApp else { return }
+    guard let png, !png.data.isEmpty else {
+      entry.window.miniwindowImage = nil
+      return
+    }
+    if let image = NSImage(data: png.data) { entry.window.miniwindowImage = image }
+  }
+
+  private func applyRemoteCorners(_ entry: Entry) {
+    let window = entry.window
+    guard let content = window.contentView else { return }
+    let radius = min(entry.cornerRadiusPx / window.backingScaleFactor,
+                     min(content.bounds.width, content.bounds.height) / 2)
+    content.wantsLayer = true
+    if let layer = content.layer, layer.cornerRadius != radius || layer.masksToBounds != (radius > 0) {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      layer.cornerRadius = radius
+      layer.masksToBounds = radius > 0
+      CATransaction.commit()
+      window.invalidateShadow()
+    }
+    if window.isOpaque == (radius > 0) {
+      window.isOpaque = radius == 0
+      window.backgroundColor = radius > 0 ? .clear : .windowBackgroundColor
+    }
+  }
+
+  private func setRemoteState(_ state: RemoteState, entry: Entry) {
+    let window = entry.window
+    if entry.fullScreenTransition {
+      entry.pendingState = state
+      return
+    }
+    let fullscreen = window.styleMask.contains(.fullScreen)
+    if fullscreen != (state == .fullscreen) {
+      if window.isMiniaturized { window.deminiaturize(nil) }
+      entry.pendingState = state == .fullscreen ? nil : state
+      entry.fullScreenTransition = true
+      window.toggleFullScreen(nil)
+      return
+    }
+    switch state {
+    case .minimized:
+      if !window.isMiniaturized { window.miniaturize(nil) }
+    case .normal, .maximized:
+      if window.isMiniaturized { window.deminiaturize(nil) }
+      if window.isZoomed != (state == .maximized) { window.zoom(nil) }
+    case .fullscreen:
+      break
+    }
   }
 
   /// Keeps a new window's title area reachable on the screen under [origin].
@@ -374,6 +647,77 @@ final class WindowManager: NSObject, NSWindowDelegate {
     NSPoint(x: p.x, y: primaryHeight - p.y - height)
   }
 
+  private struct RemoteScreen {
+    let points: NSRect
+    let pixels: NSRect
+    let scale: CGFloat
+  }
+
+  private func remoteScreens() -> [RemoteScreen] {
+    let screens = NSScreen.screens
+    let desktopScale = screens.map(\.backingScaleFactor).max() ?? 1
+    return screens.map { screen in
+      let origin = topLeft(of: screen.frame)
+      let scale = screen.backingScaleFactor
+      // Use a common scale for the display origins so their pixel rectangles
+      // cannot overlap. Within each display the offsets are real backing pixels.
+      return RemoteScreen(
+        points: NSRect(origin: origin, size: screen.frame.size),
+        pixels: NSRect(x: origin.x * desktopScale, y: origin.y * desktopScale,
+                       width: screen.frame.width * scale, height: screen.frame.height * scale),
+        scale: scale)
+    }
+  }
+
+  private func remoteScreen(at point: NSPoint, in space: KeyPath<RemoteScreen, NSRect>) -> RemoteScreen? {
+    let screens = remoteScreens()
+    if let screen = screens.first(where: { $0[keyPath: space].contains(point) }) {
+      return screen
+    }
+    func distance(_ rect: NSRect) -> CGFloat {
+      let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+      let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+      return dx * dx + dy * dy
+    }
+    return screens.min { distance($0[keyPath: space]) < distance($1[keyPath: space]) }
+  }
+
+  private func remoteScreenPosition(_ point: NSPoint) -> NSPoint {
+    guard let screen = remoteScreen(at: point, in: \.points) else { return point }
+    return NSPoint(
+      x: (screen.pixels.minX + (point.x - screen.points.minX) * screen.scale).rounded(),
+      y: (screen.pixels.minY + (point.y - screen.points.minY) * screen.scale).rounded())
+  }
+
+  private func remoteFrame(
+    size: NSSize, position: NSPoint?, fallback: NSPoint, scale: CGFloat
+  ) -> NSRect {
+    var origin = position ?? fallback
+    var ratio = scale
+    if let position, let screen = remoteScreen(at: position, in: \.pixels) {
+      ratio = screen.scale
+      origin = NSPoint(x: screen.points.minX + (position.x - screen.pixels.minX) / ratio,
+                       y: screen.points.minY + (position.y - screen.pixels.minY) / ratio)
+    }
+    let frameSize = NSSize(width: size.width / ratio, height: size.height / ratio)
+    return NSRect(origin: cocoaOrigin(forTopLeft: origin, height: frameSize.height), size: frameSize)
+  }
+
+  private func setRemoteFrame(_ entry: Entry, size: NSSize, position: NSPoint?) {
+    let window = entry.window
+    let frame = remoteFrame(size: size, position: position, fallback: topLeft(of: window.frame),
+                            scale: window.backingScaleFactor)
+    if window.frame != frame { window.setFrame(frame, display: true) }
+    // A window that straddles two displays can use the backing scale of the
+    // display holding most of its frame, even when its top-left is elsewhere.
+    let scale = window.backingScaleFactor
+    if frame.width * scale != size.width || frame.height * scale != size.height {
+      let corrected = remoteFrame(size: size, position: nil, fallback: topLeft(of: window.frame),
+                                  scale: scale)
+      window.setFrame(corrected, display: true)
+    }
+  }
+
   private func trafficLightInset() -> CGFloat {
     guard let window = entries[mainViewId]?.window,
       let zoom = window.standardWindowButton(.zoomButton)
@@ -396,7 +740,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
       let frameTL = topLeft(of: w.frame)
       windows.append([
         "viewId": id,
-        "kind": entry.kind,
+        "kind": entry.kind.rawValue,
         "x": tl.x, "y": tl.y,
         "width": screenRect.width, "height": screenRect.height,
         "frameX": frameTL.x, "frameY": frameTL.y,
@@ -425,15 +769,23 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
-    if let (id, _) = entry(for: sender) {
-      send("windowCloseRequested", ["viewId": id])
+    if let (id, entry) = entry(for: sender) {
+      send("windowCloseRequested", ["viewId": id, "remoteApp": entry.kind.isRemoteApp])
     }
     return false
   }
 
   func windowWillClose(_ notification: Notification) {
-    guard let window = notification.object as? NSWindow, let (id, _) = entry(for: window) else {
+    guard let window = notification.object as? NSWindow, let (id, entry) = entry(for: window) else {
       return
+    }
+    entry.closing = true
+    entry.geometryTimer?.invalidate()
+    if entry.kind == .remoteApp {
+      for child in window.childWindows ?? [] { child.close() }
+      NSApp.removeWindowsItem(window)
+    } else if entry.kind == .remoteAppPopup {
+      window.parent?.removeChildWindow(window)
     }
     send("windowClosed", ["viewId": id])
     // Release the controller after the close finished so the engine can drop the view.
@@ -444,27 +796,108 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 
   func windowDidUpdate(_ notification: Notification) {
-    if let w = notification.object as? NSWindow, let (_, e) = entry(for: w), e.kind != "aux" {
+    if let w = notification.object as? NSWindow, let (_, e) = entry(for: w), e.kind.hasTabChrome {
       layoutTrafficLights(w)
     }
   }
 
   func windowDidResize(_ notification: Notification) {
-    if let w = notification.object as? NSWindow, let (_, e) = entry(for: w), e.kind != "aux" {
-      layoutTrafficLights(w)
+    if let w = notification.object as? NSWindow, let (id, e) = entry(for: w) {
+      if e.kind.hasTabChrome { layoutTrafficLights(w) }
+      if e.kind.isRemoteApp {
+        sendRemoteState(id: id, entry: e)
+        applyRemoteCorners(e)
+        queueRemoteGeometry(id: id, entry: e)
+      }
+    }
+  }
+
+  func windowDidMove(_ notification: Notification) {
+    if let w = notification.object as? NSWindow, let (id, e) = entry(for: w), e.kind.isRemoteApp {
+      queueRemoteGeometry(id: id, entry: e)
+    }
+  }
+
+  func windowDidChangeScreen(_ notification: Notification) {
+    windowDidMove(notification)
+  }
+
+  func windowDidChangeBackingProperties(_ notification: Notification) {
+    if let w = notification.object as? NSWindow, let (id, e) = entry(for: w), e.kind.isRemoteApp {
+      applyRemoteCorners(e)
+      queueRemoteGeometry(id: id, entry: e)
+    }
+  }
+
+  func windowDidMiniaturize(_ notification: Notification) {
+    if let w = notification.object as? NSWindow, let (id, e) = entry(for: w), e.kind.isRemoteApp {
+      sendRemoteState(id: id, entry: e)
+    }
+  }
+
+  func windowDidDeminiaturize(_ notification: Notification) {
+    windowDidResize(notification)
+  }
+
+  private func queueRemoteGeometry(id: Int64, entry: Entry) {
+    guard !entry.closing, entry.geometryTimer == nil else { return }
+    let timer = Timer(timeInterval: 0.016, repeats: false) { [weak self, weak entry] _ in
+      guard let self, let entry else { return }
+      entry.geometryTimer = nil
+      self.sendRemoteGeometry(id: id, entry: entry)
+    }
+    entry.geometryTimer = timer
+    RunLoop.main.add(timer, forMode: .common)
+  }
+
+  private func sendRemoteGeometry(id: Int64, entry: Entry) {
+    let window = entry.window
+    guard !window.isMiniaturized, let view = window.contentView else { return }
+    let screen = window.convertToScreen(view.convert(view.bounds, to: nil))
+    let position = remoteScreenPosition(topLeft(of: screen))
+    let backingSize = view.convertToBacking(view.bounds).size
+    let size = NSSize(width: backingSize.width.rounded(), height: backingSize.height.rounded())
+    guard size.width > 0, size.height > 0 else { return }
+    let scale = window.backingScaleFactor
+    let previous = entry.lastGeometry
+    var args: [String: Any] = ["viewId": id]
+    if previous?.origin != position {
+      args["x"] = position.x
+      args["y"] = position.y
+    }
+    if previous?.size != size || previous?.scale != scale {
+      args["width"] = size.width
+      args["height"] = size.height
+      args["scale"] = scale
+    }
+    entry.lastGeometry = Geometry(origin: position, size: size, scale: scale)
+    if args.count > 1 { send("windowGeometryChanged", args) }
+  }
+
+  private func sendRemoteState(id: Int64, entry: Entry) {
+    guard !entry.fullScreenTransition, !entry.closing else { return }
+    let window = entry.window
+    let state: RemoteState
+    if window.isMiniaturized { state = .minimized }
+    else if window.styleMask.contains(.fullScreen) { state = .fullscreen }
+    else if window.isZoomed { state = .maximized }
+    else { state = .normal }
+    if state != entry.state {
+      entry.state = state
+      send("windowStateChanged", ["viewId": id, "state": state.rawValue])
     }
   }
 
   func windowDidBecomeKey(_ notification: Notification) {
     if let w = notification.object as? NSWindow, let (id, e) = entry(for: w) {
-      if e.kind != "aux" { layoutTrafficLights(w) }
-      send("windowFocusChanged", ["viewId": id, "focused": true])
+      if e.kind.hasTabChrome { layoutTrafficLights(w) }
+      send("windowFocusChanged", ["viewId": id, "focused": true, "remoteApp": e.kind.isRemoteApp])
     }
   }
 
   func windowDidResignKey(_ notification: Notification) {
-    if let w = notification.object as? NSWindow, let (id, _) = entry(for: w) {
-      send("windowFocusChanged", ["viewId": id, "focused": false])
+    if let w = notification.object as? NSWindow, let (id, e) = entry(for: w) {
+      send("windowFocusChanged", ["viewId": id, "focused": false, "remoteApp": e.kind.isRemoteApp])
     }
   }
 
@@ -476,16 +909,50 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 
   func windowDidEnterFullScreen(_ notification: Notification) {
-    if let w = notification.object as? NSWindow, let (id, _) = entry(for: w) {
+    if let w = notification.object as? NSWindow, let (id, e) = entry(for: w) {
       send("fullscreenChanged", ["viewId": id, "value": true])
+      finishRemoteFullScreen(id: id, entry: e)
     }
   }
 
   func windowDidExitFullScreen(_ notification: Notification) {
     if let w = notification.object as? NSWindow, let (id, e) = entry(for: w) {
-      if e.kind != "aux" { layoutTrafficLights(w) }
+      if e.kind.hasTabChrome { layoutTrafficLights(w) }
       send("fullscreenChanged", ["viewId": id, "value": false])
+      finishRemoteFullScreen(id: id, entry: e)
     }
+  }
+
+  func windowWillEnterFullScreen(_ notification: Notification) {
+    if let w = notification.object as? NSWindow, let (_, e) = entry(for: w), e.kind.isRemoteApp {
+      e.fullScreenTransition = true
+    }
+  }
+
+  func windowWillExitFullScreen(_ notification: Notification) {
+    windowWillEnterFullScreen(notification)
+  }
+
+  func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+    if let (id, entry) = entry(for: window) {
+      entry.pendingState = nil
+      finishRemoteFullScreen(id: id, entry: entry)
+    }
+  }
+
+  func windowDidFailToExitFullScreen(_ window: NSWindow) {
+    windowDidFailToEnterFullScreen(window)
+  }
+
+  private func finishRemoteFullScreen(id: Int64, entry: Entry) {
+    guard entry.kind.isRemoteApp, !entry.closing else { return }
+    entry.fullScreenTransition = false
+    let pending = entry.pendingState
+    entry.pendingState = nil
+    sendRemoteState(id: id, entry: entry)
+    applyRemoteCorners(entry)
+    queueRemoteGeometry(id: id, entry: entry)
+    if let pending { setRemoteState(pending, entry: entry) }
   }
 
   // MARK: Quit
@@ -496,6 +963,40 @@ final class WindowManager: NSObject, NSWindowDelegate {
     send("quitRequested", [:])
     return .terminateCancel
   }
+}
+
+private final class RemoteAppWindow: NSWindow {
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { true }
+
+  private var mouseDown: NSEvent?
+
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .leftMouseDown { mouseDown = event }
+    if event.type == .leftMouseUp { mouseDown = nil }
+    super.sendEvent(event)
+  }
+
+  func startNativeDrag() {
+    // AppKit needs the original mouse-down even when Flutter asks after an
+    // asynchronous hit test or after mouse movement has already begun.
+    guard isKeyWindow, NSEvent.pressedMouseButtons & 1 != 0, let event = mouseDown else { return }
+    mouseDown = nil
+    performDrag(with: event)
+  }
+
+  override func performClose(_ sender: Any?) {
+    if delegate?.windowShouldClose?(self) != false { close() }
+  }
+
+  override func performMiniaturize(_ sender: Any?) {
+    miniaturize(sender)
+  }
+}
+
+private final class RemoteAppPopup: NSPanel {
+  override var canBecomeKey: Bool { false }
+  override var canBecomeMain: Bool { false }
 }
 
 /// Small borderless label that follows the mouse while a tab is dragged

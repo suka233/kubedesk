@@ -4,7 +4,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 /// What a native window is used for.
-enum WindowKind { main, session, aux, foreign }
+enum WindowKind {
+  main,
+  session,
+  aux,
+  remoteApp,
+  remoteAppPopup,
+  foreign;
+
+  bool get isRemoteApp => this == remoteApp || this == remoteAppPopup;
+}
+
+/// The presentation state of a remote application's native top-level window.
+enum RemoteAppWindowState { normal, minimized, maximized, fullscreen }
 
 /// What the native layer supports on this system.
 @immutable
@@ -103,6 +115,8 @@ class ScreenWindow {
         'main' => WindowKind.main,
         'session' => WindowKind.session,
         'aux' => WindowKind.aux,
+        'remoteApp' => WindowKind.remoteApp,
+        'remoteAppPopup' => WindowKind.remoteAppPopup,
         _ => WindowKind.foreign,
       },
       content: content,
@@ -143,14 +157,18 @@ class CreateWindowSpec {
     this.resizable = true,
     this.minimizable = false,
     this.activate = true,
+    this.cornerRadiusPx = 0,
+    this.ownerViewId,
+    this.iconPng,
   });
 
   final WindowKind kind;
 
-  /// Content size in logical pixels.
+  /// Content size in physical pixels for remote app views, logical otherwise.
   final Size size;
 
-  /// Screen position of the window's top-left corner; centred when null.
+  /// Top-left in physical screen pixels for remote app views, screen units
+  /// otherwise. A null position centres a new top-level window.
   final Offset? topLeft;
   final String title;
   final Size minSize;
@@ -164,6 +182,13 @@ class CreateWindowSpec {
   /// forward. A notice that must not interrupt what the user (or somebody
   /// controlling this computer) is typing sets it to false.
   final bool activate;
+
+  /// Remote app corner radius in physical pixels.
+  final double cornerRadiusPx;
+
+  /// The owning top-level view for a remote app popup.
+  final int? ownerViewId;
+  final Uint8List? iconPng;
 }
 
 /// Events coming from the native window layer.
@@ -172,16 +197,18 @@ sealed class WindowEvent {
 }
 
 class WindowFocusChanged extends WindowEvent {
-  const WindowFocusChanged(this.viewId, this.focused);
+  const WindowFocusChanged(this.viewId, this.focused, {this.remoteApp = false});
   final int viewId;
   final bool focused;
+  final bool remoteApp;
 }
 
 /// The user asked to close a window (close button, Alt+F4, ...). The native
 /// side does not close it; Dart decides and calls [WindowHost.closeWindow].
 class WindowCloseRequested extends WindowEvent {
-  const WindowCloseRequested(this.viewId);
+  const WindowCloseRequested(this.viewId, {this.remoteApp = false});
   final int viewId;
+  final bool remoteApp;
 }
 
 class WindowClosed extends WindowEvent {
@@ -193,6 +220,21 @@ class WindowFullscreenChanged extends WindowEvent {
   const WindowFullscreenChanged(this.viewId, this.value);
   final int viewId;
   final bool value;
+}
+
+/// A coalesced native move, resize, or change in backing scale.
+class WindowGeometryChanged extends WindowEvent {
+  const WindowGeometryChanged(this.viewId, {this.screenPositionPx, this.resize});
+  final int viewId;
+  final Offset? screenPositionPx;
+  final ({Size contentSizePx, double scale})? resize;
+}
+
+/// A native presentation state change for a remote app window.
+class WindowStateChanged extends WindowEvent {
+  const WindowStateChanged(this.viewId, this.state);
+  final int viewId;
+  final RemoteAppWindowState state;
 }
 
 /// The system asked the application to quit (for example Cmd+Q).
@@ -230,6 +272,16 @@ abstract class WindowHost {
 
   /// Zooms (maximises / restores) the window like a title bar double click.
   Future<void> zoomWindow(int viewId);
+
+  /// Updates a remote app view using physical pixels.
+  Future<void> updateRemoteAppWindow(int viewId, CreateWindowSpec spec);
+
+  /// Moves a remote app view by [deltaPx] in physical pixels.
+  Future<void> moveRemoteAppWindowBy(int viewId, Offset deltaPx);
+
+  /// Sets the native presentation state of a remote app window.
+  Future<void> setRemoteAppWindowState(int viewId, RemoteAppWindowState state);
+
   Future<ScreenSnapshot> snapshot();
 
   /// Shows a small floating label with [title] that follows the pointer.
@@ -264,17 +316,49 @@ class NativeWindowHost implements WindowHost {
       false;
 
   Future<dynamic> _onCall(MethodCall call) async {
-    final args = (call.arguments as Map<Object?, Object?>?) ?? const {};
-    int id() => (args['viewId'] as num).toInt();
+    final args = switch (call.arguments) {
+      final Map<Object?, Object?> map => map,
+      _ => const <Object?, Object?>{},
+    };
+    final id = args['viewId'] is int ? args['viewId'] as int : null;
+    final remoteApp = args['remoteApp'] == true;
+    double? finite(String key) {
+      final value = args[key];
+      return value is num && value.isFinite ? value.toDouble() : null;
+    }
+
     switch (call.method) {
-      case 'windowFocusChanged':
-        _events.add(WindowFocusChanged(id(), args['focused'] as bool));
-      case 'windowCloseRequested':
-        _events.add(WindowCloseRequested(id()));
-      case 'windowClosed':
-        _events.add(WindowClosed(id()));
-      case 'fullscreenChanged':
-        _events.add(WindowFullscreenChanged(id(), args['value'] as bool));
+      case 'windowFocusChanged' when id != null && args['focused'] is bool:
+        _events.add(WindowFocusChanged(id, args['focused'] as bool, remoteApp: remoteApp));
+      case 'windowCloseRequested' when id != null:
+        _events.add(WindowCloseRequested(id, remoteApp: remoteApp));
+      case 'windowClosed' when id != null:
+        _events.add(WindowClosed(id));
+      case 'fullscreenChanged' when id != null && args['value'] is bool:
+        _events.add(WindowFullscreenChanged(id, args['value'] as bool));
+      case 'windowGeometryChanged' when id != null:
+        final x = finite('x');
+        final y = finite('y');
+        final width = finite('width');
+        final height = finite('height');
+        final scale = finite('scale');
+        final position = x != null && y != null ? Offset(x, y) : null;
+        final resize =
+            width != null && width > 0 && height != null && height > 0 && scale != null && scale > 0
+            ? (contentSizePx: Size(width, height), scale: scale)
+            : null;
+        if (position != null || resize != null) {
+          _events.add(WindowGeometryChanged(id, screenPositionPx: position, resize: resize));
+        }
+      case 'windowStateChanged' when id != null:
+        final state = switch (args['state']) {
+          'normal' => RemoteAppWindowState.normal,
+          'minimized' => RemoteAppWindowState.minimized,
+          'maximized' => RemoteAppWindowState.maximized,
+          'fullscreen' => RemoteAppWindowState.fullscreen,
+          _ => null,
+        };
+        if (state != null) _events.add(WindowStateChanged(id, state));
       case 'quitRequested':
         _events.add(const QuitRequested());
     }
@@ -313,14 +397,9 @@ class NativeWindowHost implements WindowHost {
   @override
   Future<int> createWindow(CreateWindowSpec s) async {
     final m = await _channel.invokeMapMethod<Object?, Object?>('createWindow', {
-      'kind': s.kind.name,
-      'width': s.size.width,
-      'height': s.size.height,
+      ..._windowArgs(s),
       'minWidth': s.minSize.width,
       'minHeight': s.minSize.height,
-      'x': ?s.topLeft?.dx,
-      'y': ?s.topLeft?.dy,
-      'title': s.title,
       'alwaysOnTop': s.alwaysOnTop,
       'resizable': s.resizable,
       'minimizable': s.minimizable,
@@ -328,6 +407,20 @@ class NativeWindowHost implements WindowHost {
     });
     return (m!['viewId'] as num).toInt();
   }
+
+  Map<String, Object?> _windowArgs(CreateWindowSpec s) => {
+    'kind': s.kind.name,
+    'width': s.size.width,
+    'height': s.size.height,
+    'x': ?s.topLeft?.dx,
+    'y': ?s.topLeft?.dy,
+    'title': s.title,
+    if (s.kind.isRemoteApp) ...{
+      'cornerRadiusPx': s.cornerRadiusPx,
+      'ownerViewId': ?s.ownerViewId,
+      'png': s.iconPng,
+    },
+  };
 
   Future<void> _call(String method, [Map<String, Object?>? args]) async {
     try {
@@ -369,6 +462,19 @@ class NativeWindowHost implements WindowHost {
   Future<void> startWindowDrag(int viewId) => _call('startWindowDrag', {'viewId': viewId});
   @override
   Future<void> zoomWindow(int viewId) => _call('zoomWindow', {'viewId': viewId});
+  @override
+  Future<void> updateRemoteAppWindow(int viewId, CreateWindowSpec spec) => _channel
+      .invokeMethod<void>('updateRemoteAppWindow', {'viewId': viewId, ..._windowArgs(spec)});
+  @override
+  Future<void> moveRemoteAppWindowBy(int viewId, Offset deltaPx) =>
+      _channel.invokeMethod<void>('moveRemoteAppWindowBy', {
+        'viewId': viewId,
+        'dx': deltaPx.dx,
+        'dy': deltaPx.dy,
+      });
+  @override
+  Future<void> setRemoteAppWindowState(int viewId, RemoteAppWindowState state) => _channel
+      .invokeMethod<void>('setRemoteAppWindowState', {'viewId': viewId, 'state': state.name});
   @override
   Future<void> showGhost(String title) => _call('showGhost', {'title': title});
   @override

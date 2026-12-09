@@ -51,7 +51,7 @@ DropResolution resolveDrop({
   for (final w in frontToBack) {
     if (!w.frame.contains(pointer)) continue;
     if (w.kind == WindowKind.foreign) return DropResolution.outside;
-    if (w.kind == WindowKind.aux) return DropResolution.nothing;
+    if (w.kind == WindowKind.aux || w.kind.isRemoteApp) return DropResolution.nothing;
     if (w.viewId == sourceViewId) {
       return DropResolution(DropKind.reorder, window: w);
     }
