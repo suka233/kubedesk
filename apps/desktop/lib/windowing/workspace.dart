@@ -34,6 +34,7 @@ class TabState extends ChangeNotifier {
     this.session,
     this.displayId,
     this.appView = false,
+    this.appCatalogId,
     this.icon,
     String title = '',
     this.onClose,
@@ -50,6 +51,7 @@ class TabState extends ChangeNotifier {
   /// whichever display that is now: a display tab, but not of one display that
   /// is known when it opens.
   final bool appView;
+  final int? appCatalogId;
 
   /// The picture of the application of an [appView] tab, for the tab strip.
   final Uint8List? icon;
@@ -179,8 +181,15 @@ class _WindowControlsImpl implements WindowControls {
     RemoteSession session, {
     required String title,
     Uint8List? icon,
+    int? catalogId,
     required FutureOr<void> Function() onClose,
-  }) => Workspace.instance.openAppViewWindow(session, title: title, icon: icon, onClose: onClose);
+  }) => Workspace.instance.openAppViewWindow(
+    session,
+    title: title,
+    icon: icon,
+    catalogId: catalogId,
+    onClose: onClose,
+  );
   @override
   void showSessionTab(RemoteSession session) => Workspace.instance.showSessionTab(session);
 }
@@ -410,7 +419,8 @@ class Workspace extends ChangeNotifier {
   }
 
   /// Identifier of the tab that shows one application of [session].
-  static String appViewTabId(RemoteSession session) => 'app-view-${session.sessionId}';
+  static String appViewTabId(RemoteSession session, {int? catalogId}) =>
+      'app-view-${session.sessionId}${catalogId == null ? '' : '-$catalogId'}';
 
   /// Opens a window that shows one application of the other computer and nothing
   /// else. Like [openDisplayWindow], it shares the session with the tab that is
@@ -422,9 +432,10 @@ class Workspace extends ChangeNotifier {
     RemoteSession session, {
     required String title,
     Uint8List? icon,
+    int? catalogId,
     required FutureOr<void> Function() onClose,
   }) async {
-    final id = appViewTabId(session);
+    final id = appViewTabId(session, catalogId: catalogId);
     final open = tabById(id);
     if (open != null) {
       open.defaultTitle = title;
@@ -453,6 +464,7 @@ class Workspace extends ChangeNotifier {
       kind: TabKind.display,
       session: session,
       appView: true,
+      appCatalogId: catalogId,
       icon: icon,
       title: title,
       onClose: onClose,
@@ -725,6 +737,11 @@ class Workspace extends ChangeNotifier {
     }
     final s = tab.session;
     if (s == null || _viewed(s, closing)) return false;
+    if (tab.appView &&
+        (s.appViewAccess?.appViewState.views.values.any((view) => view.display?.seamless == true) ??
+            false)) {
+      return false;
+    }
     unawaited(s.close().catchError((Object _) {}));
     return true;
   }

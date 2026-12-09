@@ -363,19 +363,25 @@ class NativeRemoteSession
     bool seamless = false,
   }) => _appView.start('take_over_app_view', appId, size, seamless: seamless);
   @override
-  Future<AppViewDisplay> resizeAppView(MatchWindowSize size) => _appView.resize(size);
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size, {int? appViewId}) =>
+      _appView.resize(size, appViewId: appViewId);
   @override
-  Future<void> endAppView() => _appView.end();
+  Future<void> endAppView({int? appViewId}) => _appView.end(appViewId: appViewId);
   @override
   Future<void> focusAppViewDisplay(int? displayId) => _appView.focus(displayId);
   @override
-  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled) => _appView.setKeyMapping(enabled);
+  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled, {int? appViewId}) =>
+      _appView.setKeyMapping(enabled, appViewId: appViewId);
 
   late final NativeAppViewWindows _appWindows = NativeAppViewWindows(_feature);
   @override
   AppViewWindows? get appViewWindows => _appWindows.current;
   @override
   Stream<AppViewWindows?> get appViewWindowChanges => _appWindows.changes;
+  @override
+  Map<int, AppViewWindows> get appViewWindowLists => _appWindows.lists;
+  @override
+  Stream<Map<int, AppViewWindows>> get appViewWindowListChanges => _appWindows.listChanges;
   @override
   Stream<AppViewDrag> get appViewDrags => _appWindows.drags;
   @override
@@ -384,7 +390,14 @@ class NativeRemoteSession
     AppViewWindowAction action, {
     int? widthPx,
     int? heightPx,
-  }) => _appWindows.operate(windowId, action, widthPx: widthPx, heightPx: heightPx);
+    int? appViewId,
+  }) => _appWindows.operate(
+    windowId,
+    action,
+    widthPx: widthPx,
+    heightPx: heightPx,
+    appViewId: appViewId,
+  );
   @override
   Future<bool> probeAppViewDrag(int streamId, int x, int y) =>
       _appWindows.probeDrag(streamId, x, y);
@@ -401,6 +414,10 @@ class NativeRemoteSession
   String? get appViewBadge => _appActivity.badge;
   @override
   Stream<String?> get appViewBadgeChanges => _appActivity.badgeChanges;
+  @override
+  Map<int, String> get appViewBadges => _appActivity.badges;
+  @override
+  Stream<Map<int, String>> get appViewBadgesChanges => _appActivity.badgesChanges;
 
   void _setVirtualDisplayAvailable(bool value) {
     if (_canAddVirtualDisplay == value) return;
@@ -891,7 +908,13 @@ class NativeRemoteSession
       case 'app_view':
         _appView.receive(event.text);
         // The icon the number was on is gone with the application.
-        if (!_appView.state.active) {
+        if (_appView.state.multiSupported) {
+          final ended = _appView.state.views.entries
+              .where((entry) => entry.value.endReason != null)
+              .map((entry) => entry.key);
+          _appActivity.removeEnded(ended);
+          appViewInput.removeEnded(ended);
+        } else if (!_appView.state.active) {
           _appActivity.reset();
           appViewInput.reset();
         }

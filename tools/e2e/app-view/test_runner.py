@@ -12,7 +12,7 @@ import zlib
 
 from pixels import check_frame
 from runner import (
-    AppProcess, Host, ProductionGuard, check_input, check_seamless, check_single_frame,
+    AppProcess, Host, ProductionGuard, check_input, check_multi_app, check_seamless, check_single_frame,
     controller_command,
 )
 
@@ -152,6 +152,34 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([step["control"] for step in steps if step["action"] == "click_target"],
                          ["editor", "second", "popup"])
         self.assertFalse(any(step["action"] == "click" for step in steps))
+
+    def test_multi_app_requires_distinct_views_and_isolated_editor_receipts(self):
+        events = self.output / "events.jsonl"
+        second = self.output / "events-second.jsonl"
+        (self.output / "controller.log").write_text(
+            'App view pair opened {"views":[7,8],"streams":[4,9]}\n'
+            'App view pair closed {"closed":7,"remaining":8}\n'
+        )
+
+        def editor(path, segments):
+            records = [{"event": "editor_click"}]
+            value = ""
+            for text in segments:
+                value += text
+                records.append({"event": "committed_text", "text": text, "value": value})
+            path.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+        editor(events, ["First app ", "中文"])
+        editor(second, ["Second app 中文", " after close"])
+        checks, errors = {}, []
+        check_multi_app(self.output, events, checks, errors)
+        self.assertEqual(errors, [])
+        self.assertTrue(all(checks["multi_app"].values()))
+
+        editor(events, ["First app 中文", "Second app 中文"])
+        check_multi_app(self.output, events, checks, errors)
+        self.assertFalse(checks["multi_app"]["first_received_only_its_text"])
+        self.assertTrue(checks["multi_app"]["second_received_only_its_text"])
 
     def test_seamless_checks_all_root_streams_drag_restore_and_popup_timings(self):
         main = {"window_id": 41, "stream_id": 4, "title": "TestWindows", "parent_window_id": None}

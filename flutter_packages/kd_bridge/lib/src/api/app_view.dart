@@ -15,11 +15,15 @@ class AppViewDisplay {
     required this.hiDpi,
     required this.appName,
     this.seamless = false,
+    this.appViewId = 0,
   });
 
   /// Display ID inside the session. It changes when the other computer has to
   /// rebuild the screen, so a caller always goes by the latest one.
   final int id;
+
+  /// Stable view ID across stage changes. Zero denotes an older connection.
+  final int appViewId;
   final int width;
   final int height;
   final bool hiDpi;
@@ -34,6 +38,7 @@ class AppViewDisplay {
   bool operator ==(Object other) =>
       other is AppViewDisplay &&
       other.id == id &&
+      other.appViewId == appViewId &&
       other.width == width &&
       other.height == height &&
       other.hiDpi == hiDpi &&
@@ -41,7 +46,7 @@ class AppViewDisplay {
       other.seamless == seamless;
 
   @override
-  int get hashCode => Object.hash(id, width, height, hiDpi, appName, seamless);
+  int get hashCode => Object.hash(id, appViewId, width, height, hiDpi, appName, seamless);
 }
 
 /// Whether Ctrl is sent as Command for the application on the screen.
@@ -91,7 +96,15 @@ enum AppViewNoticeKind {
 /// One reminder from the other computer. A newer one has a greater [seq].
 @immutable
 class AppViewNotice {
-  const AppViewNotice({required this.kind, required this.seq, this.appName, this.owner});
+  const AppViewNotice({
+    required this.kind,
+    required this.seq,
+    this.appName,
+    this.owner,
+    this.appViewId = 0,
+  });
+
+  final int appViewId;
 
   final AppViewNoticeKind kind;
 
@@ -119,11 +132,12 @@ class AppViewNotice {
       other is AppViewNotice &&
       other.kind == kind &&
       other.seq == seq &&
+      other.appViewId == appViewId &&
       other.appName == appName &&
       other.owner == owner;
 
   @override
-  int get hashCode => Object.hash(kind, seq, appName, owner);
+  int get hashCode => Object.hash(kind, seq, appName, owner, appViewId);
 }
 
 /// Why an application's screen ended.
@@ -147,12 +161,32 @@ enum AppViewEndReason {
   failed,
 }
 
+/// State of one addressed view, including its end when the display is gone.
+@immutable
+class AppViewInstanceState {
+  const AppViewInstanceState({
+    this.display,
+    this.failureCode,
+    this.endReason,
+    this.takenOverByParticipantId,
+    this.keyMapping,
+  });
+
+  final AppViewDisplay? display;
+  final String? failureCode;
+  final AppViewEndReason? endReason;
+  final int? takenOverByParticipantId;
+  final AppViewKeyMapping? keyMapping;
+}
+
 /// What the other computer says about showing one application.
 @immutable
 class AppViewState {
   const AppViewState({
     this.supported = false,
     this.windowsSupported = false,
+    this.multiSupported = false,
+    this.views = const {},
     this.available = false,
     this.display,
     this.unavailableCode,
@@ -170,6 +204,12 @@ class AppViewState {
   /// Both computers can also show each window of the application as a window of
   /// its own ([AppViewDisplay.seamless]), not only the application on one screen.
   final bool windowsSupported;
+
+  /// Multiple views can use this connection concurrently.
+  final bool multiSupported;
+
+  /// Current views and recent ends, indexed by stable application view ID.
+  final Map<int, AppViewInstanceState> views;
 
   /// It can be started now.
   final bool available;
@@ -200,6 +240,26 @@ class AppViewState {
   final AppViewNotice? notice;
 
   bool get active => display != null;
+
+  /// Session availability and the state of one view.
+  AppViewState forView(int? id) {
+    if (!multiSupported) return this;
+    final view = views[id];
+    return AppViewState(
+      supported: supported,
+      windowsSupported: windowsSupported,
+      multiSupported: multiSupported,
+      available: available,
+      unavailableCode: unavailableCode,
+      occupantParticipantId: occupantParticipantId,
+      display: view?.display,
+      failureCode: view?.failureCode,
+      endReason: view?.endReason,
+      takenOverByParticipantId: view?.takenOverByParticipantId,
+      keyMapping: view?.keyMapping,
+      notice: notice?.appViewId == id ? notice : null,
+    );
+  }
 }
 
 /// Showing a single application of the other computer on a screen of its own.
@@ -221,8 +281,8 @@ abstract interface class AppViewAccess {
 
   /// Gives the screen another size. The returned ID is the one to use from now
   /// on: it differs where the other computer had to rebuild the screen.
-  Future<AppViewDisplay> resizeAppView(MatchWindowSize size);
-  Future<void> endAppView();
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size, {int? appViewId});
+  Future<void> endAppView({int? appViewId});
 
   /// Tells the other computer which display the person is at, so that keys go to
   /// the application of that display: an application screen, or null where no
@@ -231,7 +291,7 @@ abstract interface class AppViewAccess {
 
   /// Turns the key mapping of the application on the screen on or off, and
   /// returns what it is now.
-  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled);
+  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled, {int? appViewId});
 }
 
 extension RemoteSessionAppView on RemoteSession {

@@ -90,9 +90,9 @@ class _Mac extends MockRemoteSession {
   }
 
   @override
-  Future<AppViewDisplay> resizeAppView(MatchWindowSize size) async {
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size, {int? appViewId}) async {
     await hold?.future;
-    return super.resizeAppView(size);
+    return super.resizeAppView(size, appViewId: appViewId);
   }
 }
 

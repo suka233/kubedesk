@@ -43,6 +43,8 @@ class AppLocalWindow extends ChangeNotifier {
 
   /// The window has the keyboard (it is the one the user is in).
   bool focused = false;
+  Future<void>? _activation;
+  bool get activating => _activation != null;
   RemoteAppWindowState state = RemoteAppWindowState.normal;
 
   /// Where the window's content starts on the screen; unknown until the native layer
@@ -131,9 +133,9 @@ class SessionAppWindows extends ChangeNotifier {
   SessionAppWindows(this.session, this.access, this.appView) {
     _sender = AppPointerSender(access.sendAppViewPointer);
     _subscriptions
-      ..add(access.appViewWindowChanges.listen(_onSnapshot))
+      ..add(access.appViewWindowListChanges.listen(_onSnapshots))
       ..add(access.appViewDrags.listen(_onDrag));
-    _latest = access.appViewWindows;
+    _latest = access.appViewWindowLists[appView.appViewId ?? 0];
     appView.addListener(_onAppView);
   }
 
@@ -185,12 +187,15 @@ class SessionAppWindows extends ChangeNotifier {
 
   // The news of the other computer ---------------------------------------------
 
-  void _onSnapshot(AppViewWindows? snapshot) {
-    _latest = snapshot;
+  void _onSnapshots(Map<int, AppViewWindows> snapshots) {
+    final next = snapshots[appView.appViewId ?? 0];
+    if (_latest == next) return;
+    _latest = next;
     _requestSync();
   }
 
   void _onAppView() {
+    _onSnapshots(access.appViewWindowLists);
     final now = on;
     if (now == _wasOn) return;
     _wasOn = now;
@@ -243,6 +248,11 @@ class SessionAppWindows extends ChangeNotifier {
     final snapshot = on ? _latest : null;
     if (snapshot == null) {
       await _closeAll(host);
+      if (!on) {
+        unawaited(_hostEvents?.cancel());
+        _hostEvents = null;
+        _host = null;
+      }
       return;
     }
     final tops = snapshot.topLevel;
@@ -364,6 +374,7 @@ class SessionAppWindows extends ChangeNotifier {
     if (before.streamId != top.streamId && window.focused) {
       // Its picture came from another stream: the keyboard is to follow it.
       appView.reportFocus(window, focused: true, displayId: top.streamId);
+      if (appView.appViewId != null) _bringRemoteForward(window);
     }
     if (viewId == null) return;
     // The size the other computer made of the window is the window's, unless the user
@@ -567,6 +578,7 @@ class SessionAppWindows extends ChangeNotifier {
         action,
         widthPx: wide,
         heightPx: high,
+        appViewId: appView.appViewId,
       );
       if (reply != null) _answered(window, reply, Size(wide.toDouble(), high.toDouble()));
     } on KdError catch (error) {
@@ -636,7 +648,7 @@ class SessionAppWindows extends ChangeNotifier {
 
   Future<void> _operate(AppLocalWindow window, AppViewWindowAction action) async {
     try {
-      await access.operateAppViewWindow(window.id, action);
+      await access.operateAppViewWindow(window.id, action, appViewId: appView.appViewId);
     } on KdError catch (error) {
       if (error.code == 'app_view_window_not_found') await _dropLocal(window);
     } on Object {
@@ -670,11 +682,19 @@ class SessionAppWindows extends ChangeNotifier {
   /// The other computer puts the window in front and gives it the keyboard; input that
   /// follows waits for that.
   void _bringRemoteForward(AppLocalWindow window) {
-    final work = _operate(window, AppViewWindowAction.activate);
+    final scoped = appView.appViewId != null;
+    final work = scoped && window.info.streamId != null
+        ? appView.focusSettled
+        : _operate(window, AppViewWindowAction.activate);
+    if (scoped) window._activation = work;
     _sender.barrier = work;
     unawaited(
       work.whenComplete(() {
         if (identical(_sender.barrier, work)) _sender.barrier = null;
+        if (scoped && identical(window._activation, work)) {
+          window._activation = null;
+          if (!window._closing) window.touch();
+        }
       }),
     );
   }
@@ -749,6 +769,7 @@ class SessionAppWindows extends ChangeNotifier {
   // Drags the other computer carries out -------------------------------------------
 
   void _onDrag(AppViewDrag drag) {
+    if (drag.appViewId != (appView.appViewId ?? 0)) return;
     final window = _windows[drag.windowId];
     final host = _host;
     final viewId = window?.viewId;

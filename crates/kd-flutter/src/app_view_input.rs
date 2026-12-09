@@ -230,7 +230,7 @@ pub(crate) fn emit_caret(id: &str, caret: AppViewCaret) {
     emit(NativeEvent {
         kind: "app_view_caret".into(),
         session_id: id.into(),
-        text: json!({"display":caret.display_id, "window":caret.window_id, "rect":rect})
+        text: json!({"display":caret.display_id, "window":caret.window_id, "rect":rect, "app_view_id":caret.app_view_id})
             .to_string(),
         ..Default::default()
     });

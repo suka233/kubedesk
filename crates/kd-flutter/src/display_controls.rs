@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -51,16 +51,21 @@ pub(crate) enum Request {
     },
     ResizeAppView {
         size: Viewport,
+        app_view_id: Option<u64>,
     },
-    EndAppView,
+    EndAppView {
+        app_view_id: Option<u64>,
+    },
     FocusAppViewDisplay {
         display_id: Option<u64>,
     },
     SetAppViewKeyMapping {
         enabled: bool,
+        app_view_id: Option<u64>,
     },
     AppViewWindowOperation {
         window_id: u64,
+        app_view_id: Option<u64>,
         action: WindowOperation,
         #[serde(default)]
         width_px: u32,
@@ -267,24 +272,42 @@ pub(crate) fn app_view_window(window: &kd_sdk::AppViewWindow) -> serde_json::Val
     })
 }
 
-pub(crate) fn emit_app_view_windows(
+fn app_view_windows(snapshot: &kd_sdk::AppViewWindows, send_icon: bool) -> serde_json::Value {
+    let windows: Vec<_> = snapshot.windows.iter().map(app_view_window).collect();
+    let mut payload = json!({
+        "app_view_id": snapshot.app_view_id, "display_id": snapshot.display_id, "windows": windows,
+        "stream_limit_reached": snapshot.stream_limit_reached,
+    });
+    if send_icon {
+        payload["icon_png"] = json!(BASE64_STANDARD.encode(&snapshot.icon_png));
+    }
+    payload
+}
+
+pub(crate) fn emit_app_view_window_lists(
     id: &str,
-    snapshot: Option<&kd_sdk::AppViewWindows>,
-    icon_sent: &mut bool,
+    snapshots: &BTreeMap<u64, kd_sdk::AppViewWindows>,
+    icons_sent: &mut BTreeSet<u64>,
     subscription: Vec<u64>,
+    multi: bool,
 ) {
-    let payload = if let Some(snapshot) = snapshot {
-        let windows: Vec<_> = snapshot.windows.iter().map(app_view_window).collect();
-        let mut payload = json!({"display_id": snapshot.display_id, "windows": windows, "subscribed_display_ids": subscription});
-        if !*icon_sent {
-            payload["icon_png"] = json!(BASE64_STANDARD.encode(&snapshot.icon_png));
-            *icon_sent = true;
-        }
-        payload
+    icons_sent.retain(|id| snapshots.contains_key(id));
+    let mut payload = if multi {
+        json!({
+            "views": snapshots.values().map(|snapshot| {
+                app_view_windows(snapshot, icons_sent.insert(snapshot.app_view_id))
+            }).collect::<Vec<_>>(),
+        })
     } else {
-        *icon_sent = false;
-        serde_json::Value::Null
+        snapshots
+            .get(&0)
+            .map_or(serde_json::Value::Null, |snapshot| {
+                app_view_windows(snapshot, icons_sent.insert(0))
+            })
     };
+    if !payload.is_null() {
+        payload["subscribed_display_ids"] = json!(subscription);
+    }
     emit(NativeEvent {
         kind: "app_view_windows".into(),
         session_id: id.into(),
@@ -303,7 +326,7 @@ pub(crate) fn emit_app_view_drag(id: &str, drag: kd_sdk::AppViewDrag) {
         kind: "app_view_drag".into(),
         session_id: id.into(),
         text: json!({
-            "window_id": drag.window_id, "stream_id": drag.stream_id, "phase": phase,
+            "app_view_id": drag.app_view_id, "window_id": drag.window_id, "stream_id": drag.stream_id, "phase": phase,
             "dx_points": drag.dx_points, "dy_points": drag.dy_points,
         })
         .to_string(),
@@ -317,7 +340,7 @@ pub(crate) fn emit_app_view_notification(id: &str, notification: kd_sdk::AppView
         session_id: id.into(),
         text: json!({
             "app_name": notification.app_name, "title": notification.title, "body": notification.body,
-            "timestamp_ms": notification.timestamp_ms, "sequence": notification.sequence,
+            "app_view_id": notification.app_view_id, "timestamp_ms": notification.timestamp_ms, "sequence": notification.sequence,
         }).to_string(),
         ..Default::default()
     });
@@ -327,7 +350,7 @@ pub(crate) fn emit_app_view_badge(id: &str, badge: kd_sdk::AppViewBadge) {
     emit(NativeEvent {
         kind: "app_view_badge".into(),
         session_id: id.into(),
-        text: json!({"text": badge.text}).to_string(),
+        text: json!({"text": badge.text, "app_view_id": badge.app_view_id}).to_string(),
         ..Default::default()
     });
 }
@@ -350,7 +373,7 @@ pub(crate) fn app_view_code(status: AppViewStatus) -> String {
 }
 
 pub(crate) fn app_view_key_mapping_result(mapping: AppViewKeyMapping) -> String {
-    json!({"enabled": mapping.enabled, "default": mapping.default}).to_string()
+    json!(mapping).to_string()
 }
 
 pub(crate) fn emit_app_view(id: &str, state: &AppViewState, subscription: Vec<u64>) {
@@ -366,28 +389,47 @@ pub(crate) fn emit_app_view_notice(
     let available = state.availability == AppViewStatus::Success;
     let unavailable = (state.availability != AppViewStatus::Unspecified && !available)
         .then(|| app_view_code(state.availability));
-    let end_reason = (state.end_reason != AppViewEndReason::Unspecified).then(|| {
-        state
-            .end_reason
-            .as_str_name()
-            .trim_start_matches("APP_VIEW_END_REASON_")
-            .to_ascii_lowercase()
-    });
+    let views: BTreeMap<_, _> = state
+        .views
+        .iter()
+        .map(|(id, view)| {
+            (
+                id,
+                json!({
+                    "display": view.display,
+                    "failure_code": view.failure.map(app_view_code),
+                    "end_reason": app_view_end_reason(view.end_reason),
+                    "taken_over_by_participant_id": view.taken_over_by_participant_id,
+                    "key_mapping": view.key_mapping,
+                }),
+            )
+        })
+        .collect();
     emit(NativeEvent {
         kind: "app_view".into(),
         session_id: id.into(),
         text: json!({
             "supported": state.supported, "windows_supported": state.windows_supported,
+            "multi_supported": state.multi_supported, "views": views,
             "available": available, "display": state.display,
             "unavailable_code": unavailable, "failure_code": state.failure.map(app_view_code),
             "occupant_participant_id": state.occupant_participant_id,
             "taken_over_by_participant_id": state.taken_over_by_participant_id,
-            "end_reason": end_reason, "subscribed_display_ids": subscription,
+            "end_reason": app_view_end_reason(state.end_reason), "subscribed_display_ids": subscription,
             "key_mapping": state.key_mapping, "notice": notice,
         })
         .to_string(),
         ..Default::default()
     });
+}
+
+fn app_view_end_reason(reason: AppViewEndReason) -> Option<String> {
+    (reason != AppViewEndReason::Unspecified).then(|| {
+        reason
+            .as_str_name()
+            .trim_start_matches("APP_VIEW_END_REASON_")
+            .to_ascii_lowercase()
+    })
 }
 
 pub(crate) fn emit_host_app_view(id: String, display: Option<AppViewDisplay>) {

@@ -250,11 +250,17 @@ class AppViewWindows {
     required this.windows,
     this.subscribedDisplayIds = const [],
     this.iconPng,
+    this.appViewId = 0,
+    this.streamLimitReached = false,
   });
 
   /// The stage the windows stand on (the screen [AppViewDisplay.id] names).
   final int displayId;
   final List<AppViewWindow> windows;
+  final int appViewId;
+
+  /// Some windows are listed without capture because the session reached its stream limit.
+  final bool streamLimitReached;
 
   /// The streams the other computer has subscribed this session to.
   final List<int> subscribedDisplayIds;
@@ -289,6 +295,8 @@ class AppViewWindows {
   bool operator ==(Object other) =>
       other is AppViewWindows &&
       other.displayId == displayId &&
+      other.appViewId == appViewId &&
+      other.streamLimitReached == streamLimitReached &&
       listEquals(other.windows, windows) &&
       listEquals(other.subscribedDisplayIds, subscribedDisplayIds) &&
       other.iconPng == iconPng;
@@ -296,6 +304,8 @@ class AppViewWindows {
   @override
   int get hashCode => Object.hash(
     displayId,
+    appViewId,
+    streamLimitReached,
     Object.hashAll(windows),
     Object.hashAll(subscribedDisplayIds),
     iconPng,
@@ -328,8 +338,10 @@ class AppViewDrag {
     required this.phase,
     required this.dxPoints,
     required this.dyPoints,
+    this.appViewId = 0,
   });
 
+  final int appViewId;
   final int windowId;
   final int streamId;
   final AppViewDragPhase phase;
@@ -339,6 +351,7 @@ class AppViewDrag {
   @override
   bool operator ==(Object other) =>
       other is AppViewDrag &&
+      other.appViewId == appViewId &&
       other.windowId == windowId &&
       other.streamId == streamId &&
       other.phase == phase &&
@@ -346,7 +359,7 @@ class AppViewDrag {
       other.dyPoints == dyPoints;
 
   @override
-  int get hashCode => Object.hash(windowId, streamId, phase, dxPoints, dyPoints);
+  int get hashCode => Object.hash(windowId, streamId, phase, dxPoints, dyPoints, appViewId);
 }
 
 /// What can be asked of a window of the remote application.
@@ -402,6 +415,12 @@ abstract interface class AppViewWindowsAccess {
   /// Each new list of windows, and null when the remote application ended.
   Stream<AppViewWindows?> get appViewWindowChanges;
 
+  /// Current window lists indexed by view ID, or zero on a single-app connection.
+  Map<int, AppViewWindows> get appViewWindowLists;
+
+  /// Replacement lists for all current views.
+  Stream<Map<int, AppViewWindows>> get appViewWindowListChanges;
+
   /// Windows the other computer drags (see [AppViewDrag]).
   Stream<AppViewDrag> get appViewDrags;
 
@@ -414,6 +433,7 @@ abstract interface class AppViewWindowsAccess {
     AppViewWindowAction action, {
     int? widthPx,
     int? heightPx,
+    int? appViewId,
   });
 
   /// Asks whether a press of the main button at ([x], [y]) of the window of stream

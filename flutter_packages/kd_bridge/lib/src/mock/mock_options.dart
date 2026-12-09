@@ -36,6 +36,7 @@ class MockAppViewOptions {
     this.keyMappingApplies = true,
     this.keyMappingDefault = true,
     this.windowsSupported = true,
+    this.multiSupported = false,
     this.initialWindows,
     this.nativeTitleBarPx = 0,
     this.windowFontFamily,
@@ -73,6 +74,9 @@ class MockAppViewOptions {
   /// Whether the host can show each window of the application as a window of its
   /// own, as a host of this version does; off, it only has the one screen.
   final bool windowsSupported;
+
+  /// Simulates a host that can open several application views on the connection.
+  final bool multiSupported;
 
   /// The windows the host reports when the application is started as windows of
   /// its own. Null: one window of a common size. An empty list: none; a test then

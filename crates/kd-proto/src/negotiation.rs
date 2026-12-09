@@ -15,6 +15,8 @@ pub struct NegotiatedCapabilities {
     pub app_view_notifications: bool,
     /// Whether both peers support caret placement and application file drops.
     pub app_view_input_details: bool,
+    /// Whether both peers can address multiple application views.
+    pub app_view_multi: bool,
 }
 
 /// Intersects capabilities using the controller's codec preference order.
@@ -58,6 +60,7 @@ pub fn negotiate_capabilities(
         app_view_windows: false,
         app_view_notifications: false,
         app_view_input_details: false,
+        app_view_multi: false,
     }
 }
 
@@ -91,6 +94,7 @@ mod tests {
                 app_view_windows: false,
                 app_view_notifications: false,
                 app_view_input_details: false,
+                app_view_multi: false,
             }
         );
     }
@@ -122,6 +126,7 @@ mod tests {
                 app_view_windows: false,
                 app_view_notifications: false,
                 app_view_input_details: false,
+                app_view_multi: false,
             }
         );
     }

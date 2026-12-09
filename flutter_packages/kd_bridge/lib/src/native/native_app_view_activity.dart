@@ -8,10 +8,13 @@ import '../../kd_bridge.dart';
 class NativeAppViewActivity {
   final _notifications = StreamController<AppViewNotification>.broadcast();
   final _badges = StreamController<String?>.broadcast();
-  String? _badge;
+  final _badgeChanges = StreamController<Map<int, String>>.broadcast();
+  Map<int, String> _values = const {};
 
   Stream<AppViewNotification> get notifications => _notifications.stream;
-  String? get badge => _badge;
+  String? get badge => _values.values.firstOrNull;
+  Map<int, String> get badges => _values;
+  Stream<Map<int, String>> get badgesChanges => _badgeChanges.stream;
   Stream<String?> get badgeChanges => _badges.stream;
 
   /// Takes the `app_view_notification` event. One that cannot be read, or has
@@ -28,16 +31,35 @@ class NativeAppViewActivity {
     final value = _decode(text);
     if (value == null) return;
     final label = (value['text'] as String?)?.trim();
-    _set(label == null || label.isEmpty ? null : label);
+    final id = value['app_view_id'] as int? ?? 0;
+    final next = Map<int, String>.of(_values);
+    if (label == null || label.isEmpty) {
+      if (next.remove(id) == null) return;
+    } else {
+      if (next[id] == label) return;
+      next[id] = label;
+    }
+    _set(next);
   }
 
   /// No application any more (it ended, or the session reconnected): no badge.
-  void reset() => _set(null);
+  void reset() {
+    if (_values.isNotEmpty) _set({});
+  }
 
-  void _set(String? next) {
-    if (_badge == next) return;
-    _badge = next;
-    if (!_badges.isClosed) _badges.add(next);
+  void removeEnded(Iterable<int> ids) {
+    final next = Map<int, String>.of(_values);
+    for (final id in ids) {
+      next.remove(id);
+    }
+    if (next.length != _values.length) _set(next);
+  }
+
+  void _set(Map<int, String> next) {
+    final before = badge;
+    _values = Map.unmodifiable(next);
+    if (!_badgeChanges.isClosed) _badgeChanges.add(_values);
+    if (before != badge && !_badges.isClosed) _badges.add(badge);
   }
 
   static Map<String, dynamic>? _decode(String text) {
@@ -52,5 +74,6 @@ class NativeAppViewActivity {
   Future<void> dispose() async {
     await _notifications.close();
     await _badges.close();
+    await _badgeChanges.close();
   }
 }

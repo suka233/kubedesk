@@ -44,10 +44,20 @@ pub type AppViewActivityRead =
 
 #[derive(Default)]
 pub(super) struct AppViewActivity {
+    catalog_id: u64,
     pending: Option<PendingRead>,
     next_badge: Option<Instant>,
     badge: String,
     overflow: usize,
+}
+
+impl AppViewActivity {
+    pub(super) fn new(catalog_id: u64) -> Self {
+        Self {
+            catalog_id,
+            ..Default::default()
+        }
+    }
 }
 
 struct PendingRead {
@@ -101,7 +111,7 @@ impl AppViewNotifications {
                 }
                 let key = if let Some(id) = sample.id.as_ref() {
                     // The provider's UUID can reappear in history after the application relaunches.
-                    self.hashes.hash_one((0u8, id))
+                    self.hashes.hash_one((0u8, activity.catalog_id, id))
                 } else {
                     self.hashes.hash_one((
                         1u8,
@@ -136,7 +146,10 @@ impl AppViewNotifications {
             let text = bounded_text(&text, MAX_APP_BADGE_BYTES);
             if text != activity.badge {
                 activity.badge.clone_from(&text);
-                updates.push(Payload::AppViewBadge(wire::AppViewBadge { text }));
+                updates.push(Payload::AppViewBadge(wire::AppViewBadge {
+                    text,
+                    app_view_id: 0,
+                }));
             }
         }
         updates
@@ -158,6 +171,7 @@ impl AppViewNotifications {
             body: bounded_text(&body, MAX_APP_NOTIFICATION_BODY_BYTES),
             timestamp_ms,
             sequence: self.sequence,
+            app_view_id: 0,
         })
     }
 }
@@ -182,11 +196,15 @@ impl PublishedAppView {
 
 impl HostSession {
     pub(in crate::runtime::host) fn stop_app_view_activity(&self) {
-        if let Some(member) = &self.collaboration
-            && let Some(app) = member.app_view_slot().current.borrow().as_ref()
-            && app.owner == member.peer().id()
-        {
-            app.stop_activity();
+        if self.collaboration.is_some() {
+            let owner = self.collaboration().peer().id();
+            for app in self
+                .published_app_views()
+                .into_iter()
+                .filter(|app| app.owner == owner)
+            {
+                app.stop_activity();
+            }
         }
     }
 
@@ -195,14 +213,27 @@ impl HostSession {
         grants: &[Permission],
         notifications: &mut AppViewNotifications,
     ) -> Result<()> {
-        if !grants.contains(&Permission::View) || self.app_view.is_none() {
-            return Ok(());
+        if grants.contains(&Permission::View) {
+            let owner = self.collaboration().peer().id();
+            for app in self
+                .published_app_views()
+                .into_iter()
+                .filter(|app| app.owner == owner)
+            {
+                self.poll_one_app_view_activity(app, notifications).await?;
+            }
         }
-        let owner = self.collaboration().peer().id();
-        let Some(app) = self.published_app_view().filter(|app| app.owner == owner) else {
+        Ok(())
+    }
+
+    async fn poll_one_app_view_activity(
+        &mut self,
+        app: Rc<PublishedAppView>,
+        notifications: &mut AppViewNotifications,
+    ) -> Result<()> {
+        let Some(active) = self.app_views.get_mut(&app.id) else {
             return Ok(());
         };
-        let active = self.app_view.as_mut().expect("owned app view");
         if active.lease.restoring() {
             return Ok(());
         }
@@ -246,7 +277,14 @@ impl HostSession {
             .iter()
             .filter(|update| matches!(update, Payload::AppViewNotification(_)))
             .count();
-        for update in updates {
+        for mut update in updates {
+            match &mut update {
+                Payload::AppViewNotification(notification) => {
+                    notification.app_view_id = app.scoped_id
+                }
+                Payload::AppViewBadge(badge) => badge.app_view_id = app.scoped_id,
+                _ => unreachable!("app activity update"),
+            }
             if !sender.send_if(message(update), &can_read).await? {
                 break;
             }

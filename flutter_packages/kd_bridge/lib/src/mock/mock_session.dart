@@ -710,7 +710,15 @@ class MockRemoteSession
   Future<void> subscribeDisplays(List<int> displayIds) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
     if (_matchedDisplay != null && !_matchWindowMultiDisplay) return;
-    if (displayIds.length > 4 || displayIds.toSet().length != displayIds.length) {
+    final windows = _displayList
+        .where(
+          (display) =>
+              display.kind == RemoteDisplayKind.appViewWindow && displayIds.contains(display.id),
+        )
+        .length;
+    if (windows > 8 ||
+        displayIds.length - windows > 4 ||
+        displayIds.toSet().length != displayIds.length) {
       throw const KdError('invalid_argument', 'Select up to four distinct displays');
     }
     if (!supportsMultipleDisplays && displayIds.length != 1) {
@@ -1081,16 +1089,19 @@ class MockRemoteSession
   // One application on a screen of its own --------------------------------------
 
   final _appViewEvents = StreamController<AppViewState>.broadcast();
-  AppViewDisplay? _appViewDisplay;
-  MatchWindowSize? _appViewMode;
+  final _appViews = <int, _MockAppView>{};
+  int _nextAppViewId = 1;
+
+  _MockAppView? get _activeAppView =>
+      _appViews.values.where((view) => view.display != null).firstOrNull;
+  AppViewDisplay? get _appViewDisplay => _activeAppView?.display;
+  _MockAppView? _appViewFor(int? id) => id == null ? _activeAppView : _appViews[id];
   String? _appViewFailure;
   int? _appViewOccupant;
   int? _appViewTakenOverBy;
   AppViewEndReason? _appViewEndReason;
   AppViewNotice? _appViewNotice;
   int _appViewNoticeSeq = 0;
-  bool _appViewKeyMappingOn = true;
-  bool _appViewKeyMappingTouched = false;
   int? _appViewFocus;
 
   /// The display the viewer last said it is at (`null` where no window of the
@@ -1099,6 +1110,8 @@ class MockRemoteSession
 
   bool get _appViewSupported => _virtualDisplaySupported && options.appView.supported;
   bool get _appViewWindowsSupported => _appViewSupported && options.appView.windowsSupported;
+  bool get _appViewMultiSupported =>
+      _appViewSupported && supportsMultipleDisplays && options.appView.multiSupported;
 
   List<WorkspaceApp> get _appViewApps =>
       options.appView.apps ??
@@ -1150,13 +1163,11 @@ class MockRemoteSession
     };
   }
 
-  AppViewKeyMapping? get _appViewKeyMapping => _appViewDisplay == null
+  AppViewKeyMapping? _appViewKeyMapping(_MockAppView? view) => view?.display == null
       ? null
       : AppViewKeyMapping(
           applies: options.appView.keyMappingApplies,
-          enabled: _appViewKeyMappingTouched
-              ? _appViewKeyMappingOn
-              : options.appView.keyMappingDefault,
+          enabled: view?.keyMapping ?? options.appView.keyMappingDefault,
           defaultEnabled: options.appView.keyMappingDefault,
         );
 
@@ -1166,6 +1177,17 @@ class MockRemoteSession
     return AppViewState(
       supported: _appViewSupported && !_closed,
       windowsSupported: _appViewWindowsSupported && !_closed,
+      multiSupported: _appViewMultiSupported && !_closed,
+      views: _appViewMultiSupported
+          ? Map.unmodifiable({
+              for (final entry in _appViews.entries)
+                entry.key: AppViewInstanceState(
+                  display: entry.value.display,
+                  endReason: entry.value.endReason,
+                  keyMapping: _appViewKeyMapping(entry.value),
+                ),
+            })
+          : const {},
       available: !_closed && unavailable == null,
       display: _appViewDisplay,
       unavailableCode: unavailable,
@@ -1173,7 +1195,7 @@ class MockRemoteSession
       occupantParticipantId: unavailable == 'app_view_occupied' ? _appViewOccupant : null,
       takenOverByParticipantId: _appViewTakenOverBy,
       endReason: _appViewEndReason,
-      keyMapping: _appViewKeyMapping,
+      keyMapping: _appViewKeyMapping(_activeAppView),
       notice: _appViewNotice,
     );
   }
@@ -1232,29 +1254,41 @@ class MockRemoteSession
     _checkAppView(size, replacing: replacing);
     final app = _appViewApps.where((app) => app.id == appId).firstOrNull;
     if (app == null) _failAppView('app_view_app_not_found');
-    if (_appViewDisplay != null) _failAppView('app_view_window_busy');
+    final open = _appViews.values.where((view) => view.display != null);
+    if (!_appViewMultiSupported && open.isNotEmpty) _failAppView('app_view_window_busy');
+    if (open.any((view) => view.catalogId == appId)) _failAppView('app_view_occupied');
+    if (open.length == 4) _failAppView('app_view_limit_reached');
     if (replacing) _setAppViewOccupant(null);
-    _appViewKeyMappingTouched = false;
     _appViewEndReason = null;
     _appViewTakenOverBy = null;
     _appViewNotice = null;
-    _appViewMode = size;
+    final id = _appViewMultiSupported ? _nextAppViewId++ : 0;
+    final view = _MockAppView(id, appId, size);
+    _appViews[id] = view;
     final asWindows = seamless && _appViewWindowsSupported;
-    final shown = _setAppViewDisplay(size, app.name, _nextVirtualDisplayId++, seamless: asWindows);
-    if (asWindows) scheduleMicrotask(() => _startWindows(app.name, size));
+    final shown = _setAppViewDisplay(
+      view,
+      size,
+      app.name,
+      _nextVirtualDisplayId++,
+      seamless: asWindows,
+    );
+    if (asWindows) scheduleMicrotask(() => _startWindows(shown, size));
     return shown;
   }
 
   @override
-  Future<AppViewDisplay> resizeAppView(MatchWindowSize size) async {
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size, {int? appViewId}) async {
     _checkAppView(size);
-    final current = _appViewDisplay;
-    if (current == null) _failAppView('app_view_not_active');
-    final mode = _appViewMode!;
+    final view = _appViewFor(appViewId);
+    final current = view?.display;
+    if (view == null || current == null) _failAppView('app_view_not_active');
+    final mode = view.mode;
     final rebuild =
         mode.hiDpi != size.hiDpi || size.width > mode.maxWidth || size.height > mode.maxHeight;
-    if (rebuild) _appViewMode = size;
+    if (rebuild) view.mode = size;
     return _setAppViewDisplay(
+      view,
       size,
       current.appName,
       rebuild ? _nextVirtualDisplayId++ : current.id,
@@ -1282,22 +1316,24 @@ class MockRemoteSession
   }
 
   AppViewDisplay _setAppViewDisplay(
+    _MockAppView view,
     MatchWindowSize size,
     String appName,
     int id, {
     bool seamless = false,
   }) {
-    final oldId = _appViewDisplay?.id;
+    final oldId = view.display?.id;
     _displayList.removeWhere((display) => display.id == oldId);
     final shown = AppViewDisplay(
       id: id,
+      appViewId: view.id,
       width: size.width,
       height: size.height,
       hiDpi: size.hiDpi,
       appName: appName,
       seamless: seamless,
     );
-    _appViewDisplay = shown;
+    view.display = shown;
     _appViewFailure = null;
     final right = _displayList.isEmpty ? null : _displayList.last;
     _displayList.add(
@@ -1317,8 +1353,24 @@ class MockRemoteSession
     if (!supportsMultipleDisplays) {
       _setSubscriptions([id]);
     } else {
-      if (oldId == null && !selected.contains(id)) {
-        if (selected.length == 4) selected.removeLast();
+      if (oldId == null && (!_appViewMultiSupported || !seamless)) {
+        final ordinary = selected
+            .where(
+              (id) =>
+                  _displayList.any((d) => d.id == id && d.kind != RemoteDisplayKind.appViewWindow),
+            )
+            .length;
+        if (ordinary == 4) {
+          final displaced = selected.lastIndexWhere(
+            (id) => _displayList.any(
+              (d) =>
+                  d.id == id &&
+                  d.kind != RemoteDisplayKind.appViewWindow &&
+                  d.kind != RemoteDisplayKind.appView,
+            ),
+          );
+          if (displaced >= 0) selected.removeAt(displaced);
+        }
         selected.add(id);
       }
       _setSubscriptions(selected);
@@ -1329,17 +1381,17 @@ class MockRemoteSession
   }
 
   @override
-  Future<void> endAppView() async {
+  Future<void> endAppView({int? appViewId}) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
-    if (_appViewDisplay == null) _failAppView('app_view_not_active');
-    _endAppView(AppViewEndReason.requested);
+    if (_appViewFor(appViewId)?.display == null) _failAppView('app_view_not_active');
+    _endAppView(AppViewEndReason.requested, appViewId: appViewId);
   }
 
   /// Simulates the end of the application screen: the application quit
   /// ([AppViewEndReason.appExited]), the person at the host ended it
   /// ([AppViewEndReason.hostEnded]), and so on.
-  void simulateAppViewEnd(AppViewEndReason reason, {int? takenOverBy}) =>
-      _endAppView(reason, takenOverBy: takenOverBy);
+  void simulateAppViewEnd(AppViewEndReason reason, {int? takenOverBy, int? appViewId}) =>
+      _endAppView(reason, takenOverBy: takenOverBy, appViewId: appViewId);
 
   /// Simulates another participant taking over this session's application
   /// screen.
@@ -1354,9 +1406,17 @@ class MockRemoteSession
   }
 
   /// Simulates a reminder from the host: the next one has a greater `seq`.
-  void simulateAppViewNotice(AppViewNoticeKind kind, {String? appName, String? owner, int? seq}) {
-    if (_closed || _appViewDisplay == null) return;
+  void simulateAppViewNotice(
+    AppViewNoticeKind kind, {
+    String? appName,
+    String? owner,
+    int? seq,
+    int? appViewId,
+  }) {
+    final view = _appViewFor(appViewId);
+    if (_closed || view?.display == null) return;
     _appViewNotice = AppViewNotice(
+      appViewId: view!.id,
       kind: kind,
       seq: seq ?? ++_appViewNoticeSeq,
       appName: appName,
@@ -1367,17 +1427,20 @@ class MockRemoteSession
 
   void _setAppViewOccupant(int? participantId) => _appViewOccupant = participantId;
 
-  void _endAppView(AppViewEndReason reason, {int? takenOverBy}) {
-    final shown = _appViewDisplay;
-    if (shown == null) return;
-    _appViewDisplay = null;
-    _appViewMode = null;
-    _appViewNotice = null;
+  void _endAppView(AppViewEndReason reason, {int? takenOverBy, int? appViewId}) {
+    final view = _appViewFor(appViewId);
+    final shown = view?.display;
+    if (view == null || shown == null) return;
+    view.display = null;
+    view.endReason = reason;
+    if (_appViewNotice?.appViewId == view.id) _appViewNotice = null;
     _appViewEndReason = reason;
-    _setAppBadge(null);
-    _endWindows();
-    _displayList.removeWhere((display) => display.id == shown.id);
-    final retained = _subscribed.where((id) => id != shown.id).toList();
+    _setAppBadge(null, view.id);
+    final gone = _dropWindowStreams(view, const []);
+    view.windows = null;
+    _emitWindowLists();
+    _displayList.removeWhere((display) => display.id == shown.id || gone.contains(display.id));
+    final retained = _subscribed.where((id) => id != shown.id && !gone.contains(id)).toList();
     if (retained.isEmpty && _subscribed.isNotEmpty) retained.add(_displayList.first.id);
     if (takenOverBy != null) {
       _appViewTakenOverBy = takenOverBy;
@@ -1398,24 +1461,26 @@ class MockRemoteSession
   }
 
   @override
-  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled) async {
+  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled, {int? appViewId}) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
     if (!options.appView.focusSupported) {
       throw const KdError('invalid_argument', 'Unknown request');
     }
-    if (_appViewDisplay == null) throw const KdError('app_view_not_active', 'No application');
-    _appViewKeyMappingOn = enabled;
-    _appViewKeyMappingTouched = true;
+    final view = _appViewFor(appViewId);
+    if (view == null || view.display == null) {
+      throw const KdError('app_view_not_active', 'No application');
+    }
+    view.keyMapping = enabled;
     _emitAppView();
-    return _appViewKeyMapping;
+    return _appViewKeyMapping(view);
   }
 
   // The windows of the application, each as a stream of its own -----------------
 
-  AppViewWindows? _appWindows;
+  AppViewWindows? get _appWindows => appViewWindowLists.values.firstOrNull;
+  final _appWindowListEvents = StreamController<Map<int, AppViewWindows>>.broadcast();
   final _appWindowEvents = StreamController<AppViewWindows?>.broadcast();
   final _appDragEvents = StreamController<AppViewDrag>.broadcast();
-  final List<int> _windowStreams = [];
 
   /// What the viewer asked of the windows, oldest first: for tests.
   final List<String> appViewWindowLog = [];
@@ -1435,17 +1500,23 @@ class MockRemoteSession
   @override
   Stream<AppViewWindows?> get appViewWindowChanges => _appWindowEvents.stream;
   @override
+  Map<int, AppViewWindows> get appViewWindowLists => Map.unmodifiable({
+    for (final entry in _appViews.entries) entry.key: ?entry.value.windows,
+  });
+  @override
+  Stream<Map<int, AppViewWindows>> get appViewWindowListChanges => _appWindowListEvents.stream;
+  @override
   Stream<AppViewDrag> get appViewDrags => _appDragEvents.stream;
 
-  void _startWindows(String appName, MatchWindowSize size) {
-    if (_closed || _appViewDisplay == null) return;
+  void _startWindows(AppViewDisplay stage, MatchWindowSize size) {
+    if (_closed || _appViews[stage.appViewId]?.display == null) return;
     simulateAppViewWindows(
       options.appView.initialWindows ??
           [
             AppViewWindow(
               windowId: 1,
               kind: AppViewWindowKind.normal,
-              title: appName,
+              title: stage.appName,
               widthPx: math.min(size.width, 1200),
               heightPx: math.min(size.height, 800),
               widthPoints: math.min(size.width, 1200) / 2,
@@ -1456,32 +1527,35 @@ class MockRemoteSession
               streamId: 0,
             ),
           ],
+      appViewId: stage.appViewId,
     );
   }
 
-  void _endWindows() {
-    if (_appWindows == null) return;
-    _appWindows = null;
-    _dropWindowStreams(const []);
-    if (!_appWindowEvents.isClosed) _appWindowEvents.add(null);
+  void _emitWindowLists() {
+    if (!_appWindowListEvents.isClosed) _appWindowListEvents.add(appViewWindowLists);
+    if (!_appWindowEvents.isClosed) _appWindowEvents.add(_appWindows);
   }
 
   /// Makes the list of windows the host reports [windows], as the host would after
   /// a window came, went or changed. A window of its own that names no stream
   /// (`streamId` null) is one the host has paused; one whose `streamId` is 0 is given
   /// a stream here. The pictures of the streams are drawn from the list.
-  void simulateAppViewWindows(List<AppViewWindow> windows) {
-    final stage = _appViewDisplay;
-    if (_closed || stage == null) return;
+  void simulateAppViewWindows(List<AppViewWindow> windows, {int? appViewId}) {
+    final view = _appViewFor(appViewId);
+    final stage = view?.display;
+    if (_closed || view == null || stage == null) return;
     final solved = [
       for (final w in windows)
         if (w.parentWindowId == null && w.streamId == 0)
-          _withStream(w, _streamFor(w.windowId))
+          _withStream(w, view.streamOfWindow.putIfAbsent(w.windowId, () => _nextVirtualDisplayId++))
         else
           w,
     ];
     // A menu is on the stream of its window, and the picture shows both.
-    final streamOf = {for (final w in solved) if (w.parentWindowId == null) w.windowId: w.streamId};
+    final streamOf = {
+      for (final w in solved)
+        if (w.parentWindowId == null) w.windowId: w.streamId,
+    };
     final settled = [
       for (final w in solved)
         if (w.parentWindowId != null)
@@ -1493,7 +1567,7 @@ class MockRemoteSession
       for (final w in settled)
         if (w.parentWindowId == null && w.streamId != null) w.streamId!,
     ];
-    _dropWindowStreams(streams);
+    final gone = _dropWindowStreams(view, streams);
     for (final w in settled) {
       if (w.parentWindowId != null || w.streamId == null) continue;
       final index = _displayList.indexWhere((d) => d.id == w.streamId);
@@ -1508,32 +1582,28 @@ class MockRemoteSession
       );
       if (index < 0) {
         _displayList.add(display);
-        _windowStreams.add(w.streamId!);
       } else {
         _displayList[index] = display;
       }
     }
     _displaysController.add(currentDisplays);
     final subscribed = [
-      ..._subscribed.where((id) => !_windowStreams.contains(id)),
+      ..._subscribed.where((id) => !gone.contains(id) && !streams.contains(id)),
       ...streams,
     ];
     _setSubscriptions(subscribed);
     for (final id in streams) {
       _displayFrames[id]?.render();
     }
-    _appWindows = AppViewWindows(
+    view.windows = AppViewWindows(
+      appViewId: view.id,
       displayId: stage.id,
       windows: settled,
       subscribedDisplayIds: subscribed,
-      iconPng: _appWindows?.iconPng,
+      iconPng: view.windows?.iconPng,
     );
-    if (!_appWindowEvents.isClosed) _appWindowEvents.add(_appWindows);
+    _emitWindowLists();
   }
-
-  final Map<int, int> _streamOfWindow = {};
-  int _streamFor(int windowId) =>
-      _streamOfWindow.putIfAbsent(windowId, () => _nextVirtualDisplayId++);
 
   static AppViewWindow _withStream(AppViewWindow w, int? stream) =>
       w.copyWith(streamId: () => stream);
@@ -1554,19 +1624,19 @@ class MockRemoteSession
     );
   }
 
-  void _dropWindowStreams(List<int> keep) {
-    final gone = _windowStreams.where((id) => !keep.contains(id)).toList();
-    if (gone.isEmpty) return;
-    _windowStreams.removeWhere(gone.contains);
+  Set<int> _dropWindowStreams(_MockAppView view, List<int> keep) {
+    final gone =
+        view.windows?.windows
+            .map((window) => window.streamId)
+            .whereType<int>()
+            .where((id) => !keep.contains(id))
+            .toSet() ??
+        {};
     _displayList.removeWhere((d) => gone.contains(d.id));
     for (final id in gone) {
       _displayFrames.remove(id)?.close();
     }
-    _displaysController.add(currentDisplays);
-    if (keep.isEmpty) {
-      final retained = _subscribed.where((id) => !gone.contains(id)).toList();
-      if (retained.isNotEmpty) _setSubscriptions(retained);
-    }
+    return gone;
   }
 
   /// Simulates the host dragging a window of its own: the viewer moves its own.
@@ -1578,15 +1648,20 @@ class MockRemoteSession
 
   final _appNotifications = StreamController<AppViewNotification>.broadcast();
   final _appBadgeEvents = StreamController<String?>.broadcast();
-  String? _appBadge;
+  final _appBadgeValues = <int, String>{};
+  final _appBadgesEvents = StreamController<Map<int, String>>.broadcast();
   int _appNotificationSeq = 0;
 
   @override
   Stream<AppViewNotification> get appViewNotifications => _appNotifications.stream;
   @override
-  String? get appViewBadge => _appBadge;
+  String? get appViewBadge => _appBadgeValues.values.firstOrNull;
   @override
   Stream<String?> get appViewBadgeChanges => _appBadgeEvents.stream;
+  @override
+  Map<int, String> get appViewBadges => Map.unmodifiable(_appBadgeValues);
+  @override
+  Stream<Map<int, String>> get appViewBadgesChanges => _appBadgesEvents.stream;
 
   /// Simulates a notification the application showed on the host. The next one has
   /// a greater sequence number, as the host counts them; [sequence] says another.
@@ -1597,11 +1672,13 @@ class MockRemoteSession
     String body = '',
     int? sequence,
     DateTime? at,
+    int? appViewId,
   }) {
-    final shown = _appViewDisplay;
+    final shown = _appViewFor(appViewId)?.display;
     if (_closed || shown == null || _appNotifications.isClosed) return;
     _appNotifications.add(
       AppViewNotification(
+        appViewId: shown.appViewId,
         appName: appName ?? shown.appName,
         title: title,
         body: body,
@@ -1613,16 +1690,23 @@ class MockRemoteSession
 
   /// Simulates the host changing the number on the application's icon; null or an
   /// empty text clears it. Nothing happens while no application is up.
-  void simulateAppViewBadge(String? text) {
-    if (_closed || _appViewDisplay == null) return;
-    _setAppBadge(text);
+  void simulateAppViewBadge(String? text, {int? appViewId}) {
+    final view = _appViewFor(appViewId);
+    if (_closed || view?.display == null) return;
+    _setAppBadge(text, view!.id);
   }
 
-  void _setAppBadge(String? text) {
+  void _setAppBadge(String? text, int id) {
     final next = text == null || text.trim().isEmpty ? null : text.trim();
-    if (_appBadge == next) return;
-    _appBadge = next;
-    if (!_appBadgeEvents.isClosed) _appBadgeEvents.add(next);
+    if (_appBadgeValues[id] == next) return;
+    final before = appViewBadge;
+    if (next == null) {
+      _appBadgeValues.remove(id);
+    } else {
+      _appBadgeValues[id] = next;
+    }
+    if (!_appBadgesEvents.isClosed) _appBadgesEvents.add(appViewBadges);
+    if (before != appViewBadge && !_appBadgeEvents.isClosed) _appBadgeEvents.add(appViewBadge);
   }
 
   @override
@@ -1631,9 +1715,10 @@ class MockRemoteSession
     AppViewWindowAction action, {
     int? widthPx,
     int? heightPx,
+    int? appViewId,
   }) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
-    final snapshot = _appWindows;
+    final snapshot = _appViewFor(appViewId)?.windows;
     if (snapshot == null) throw const KdError('app_view_not_active', 'No application');
     final window = snapshot.byId(windowId);
     if (window == null) throw const KdError('app_view_window_not_found', 'No such window');
@@ -1648,7 +1733,7 @@ class MockRemoteSession
         simulateAppViewWindows([
           for (final w in snapshot.windows)
             if (w.windowId != windowId && w.parentWindowId != windowId) _resetCapture(w),
-        ]);
+        ], appViewId: appViewId);
         return null;
       case AppViewWindowAction.activate:
         simulateAppViewWindows([
@@ -1657,7 +1742,7 @@ class MockRemoteSession
               _resetCapture(w.copyWith(active: w.windowId == windowId))
             else
               _resetCapture(w),
-        ]);
+        ], appViewId: appViewId);
       case AppViewWindowAction.resize || AppViewWindowAction.zoom:
         final scale = window.pixelsPerPoint;
         final wide = math.max(160, widthPx ?? window.widthPx);
@@ -1675,11 +1760,11 @@ class MockRemoteSession
               )
             else
               _resetCapture(w),
-        ]);
+        ], appViewId: appViewId);
       case AppViewWindowAction.minimize:
         break;
     }
-    return _appWindows?.byId(windowId);
+    return _appViewFor(appViewId)?.windows?.byId(windowId);
   }
 
   /// The window with its capture rectangle recomputed on the next list.
@@ -1822,7 +1907,9 @@ class MockRemoteSession
 
   ui.Image _renderScene(RemoteDisplay display, DesktopScene scene, int index) {
     if (display.kind == RemoteDisplayKind.appViewWindow) {
-      final snapshot = _appWindows;
+      final snapshot = appViewWindowLists.values
+          .where((list) => list.windows.any((w) => w.streamId == display.id))
+          .firstOrNull;
       final top = snapshot?.topLevel.where((w) => w.streamId == display.id).firstOrNull;
       if (snapshot != null && top != null) {
         return paintMockAppWindow(top, snapshot.childrenOf(top.windowId), _windowStyle);
@@ -2477,9 +2564,11 @@ class MockRemoteSession
       _matchWindowEvents,
       _appViewEvents,
       _appWindowEvents,
+      _appWindowListEvents,
       _appDragEvents,
       _appNotifications,
       _appBadgeEvents,
+      _appBadgesEvents,
       _frames,
       _cursorController,
       _viewOnlyController,
@@ -2495,6 +2584,19 @@ class MockRemoteSession
 
   /// True after [close] or a remote disconnect.
   bool get isClosed => _closed;
+}
+
+class _MockAppView {
+  _MockAppView(this.id, this.catalogId, this.mode);
+
+  final int id;
+  final int catalogId;
+  MatchWindowSize mode;
+  AppViewDisplay? display;
+  AppViewEndReason? endReason;
+  bool? keyMapping;
+  AppViewWindows? windows;
+  final streamOfWindow = <int, int>{};
 }
 
 class _MockDisplayFrames {

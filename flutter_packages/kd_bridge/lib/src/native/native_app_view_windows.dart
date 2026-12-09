@@ -12,11 +12,13 @@ class NativeAppViewWindows {
 
   final FeatureCall _call;
   final _changes = StreamController<AppViewWindows?>.broadcast();
+  final _listChanges = StreamController<Map<int, AppViewWindows>>.broadcast();
   final _drags = StreamController<AppViewDrag>.broadcast();
-  AppViewWindows? _current;
-  Uint8List? _icon;
+  Map<int, AppViewWindows> _lists = const {};
 
-  AppViewWindows? get current => _current;
+  AppViewWindows? get current => _lists.values.firstOrNull;
+  Map<int, AppViewWindows> get lists => _lists;
+  Stream<Map<int, AppViewWindows>> get listChanges => _listChanges.stream;
   Stream<AppViewWindows?> get changes => _changes.stream;
   Stream<AppViewDrag> get drags => _drags.stream;
 
@@ -28,23 +30,28 @@ class NativeAppViewWindows {
       reset();
       return;
     }
-    final icon = value['icon_png'];
-    if (icon is String) _icon = icon.isEmpty ? null : Uint8List.fromList(base64Decode(icon));
-    final windows = [
-      for (final window in (value['windows'] as List<dynamic>? ?? const []))
-        AppViewWindow.fromJson((window as Map).cast<String, dynamic>()),
-    ];
-    _set(
-      AppViewWindows(
-        displayId: value['display_id'] as int? ?? 0,
-        windows: windows,
-        subscribedDisplayIds: [
-          for (final id in (value['subscribed_display_ids'] as List<dynamic>? ?? const []))
-            id as int,
+    final subscriptions = (value['subscribed_display_ids'] as List<dynamic>? ?? const [])
+        .cast<int>();
+    final views = value['views'] as List<dynamic>?;
+    final next = <int, AppViewWindows>{};
+    for (final view in (views ?? [value]).cast<Map<String, dynamic>>()) {
+      final id = view['app_view_id'] as int? ?? 0;
+      final icon = view['icon_png'];
+      next[id] = AppViewWindows(
+        appViewId: id,
+        displayId: view['display_id'] as int? ?? 0,
+        windows: [
+          for (final window in (view['windows'] as List<dynamic>? ?? const []))
+            AppViewWindow.fromJson((window as Map).cast<String, dynamic>()),
         ],
-        iconPng: _icon,
-      ),
-    );
+        subscribedDisplayIds: subscriptions,
+        iconPng: icon is String
+            ? (icon.isEmpty ? null : Uint8List.fromList(base64Decode(icon)))
+            : _lists[id]?.iconPng,
+        streamLimitReached: view['stream_limit_reached'] == true,
+      );
+    }
+    _set(next);
   }
 
   /// Takes the `app_view_drag` event.
@@ -54,6 +61,7 @@ class NativeAppViewWindows {
     if (phase == null || _drags.isClosed) return;
     _drags.add(
       AppViewDrag(
+        appViewId: value['app_view_id'] as int? ?? 0,
         windowId: value['window_id'] as int,
         streamId: value['stream_id'] as int,
         phase: phase,
@@ -65,16 +73,14 @@ class NativeAppViewWindows {
 
   /// No application any more: it ended, or the session reconnected.
   void reset() {
-    _icon = null;
-    if (_current != null) {
-      _current = null;
-      if (!_changes.isClosed) _changes.add(null);
-    }
+    if (_lists.isNotEmpty) _set({});
   }
 
-  void _set(AppViewWindows next) {
-    _current = next;
-    if (!_changes.isClosed) _changes.add(next);
+  void _set(Map<int, AppViewWindows> next) {
+    final before = current;
+    _lists = Map.unmodifiable(next);
+    if (!_listChanges.isClosed) _listChanges.add(_lists);
+    if (before != current && !_changes.isClosed) _changes.add(current);
   }
 
   Future<AppViewWindow?> operate(
@@ -82,10 +88,12 @@ class NativeAppViewWindows {
     AppViewWindowAction action, {
     int? widthPx,
     int? heightPx,
+    int? appViewId,
   }) async {
     final reply = await _call({
       'kind': 'app_view_window_operation',
       'window_id': windowId,
+      'app_view_id': ?appViewId,
       'action': action.name,
       'width_px': ?widthPx,
       'height_px': ?heightPx,
@@ -129,5 +137,6 @@ class NativeAppViewWindows {
   Future<void> dispose() async {
     await _changes.close();
     await _drags.close();
+    await _listChanges.close();
   }
 }

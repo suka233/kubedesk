@@ -25,6 +25,11 @@ class NativeAppView {
       AppViewState(
         supported: value['supported'] as bool? ?? false,
         windowsSupported: value['windows_supported'] as bool? ?? false,
+        multiSupported: value['multi_supported'] as bool? ?? false,
+        views: Map.unmodifiable({
+          for (final entry in (value['views'] as Map<String, dynamic>? ?? const {}).entries)
+            int.parse(entry.key): _instance(entry.value as Map<String, dynamic>),
+        }),
         available: value['available'] as bool? ?? false,
         display: nativeAppViewDisplay(value['display']),
         unavailableCode: value['unavailable_code'] as String?,
@@ -47,6 +52,14 @@ class NativeAppView {
     _state = next;
     if (!_changes.isClosed) _changes.add(next);
   }
+
+  static AppViewInstanceState _instance(Map<String, dynamic> value) => AppViewInstanceState(
+    display: nativeAppViewDisplay(value['display']),
+    failureCode: value['failure_code'] as String?,
+    endReason: _endReason(value['end_reason']),
+    takenOverByParticipantId: value['taken_over_by_participant_id'] as int?,
+    keyMapping: _keyMapping(value['key_mapping']),
+  );
 
   static AppViewEndReason? _endReason(Object? value) => switch (value) {
     'requested' => AppViewEndReason.requested,
@@ -79,6 +92,7 @@ class NativeAppView {
     if (kind == null || seq is! int) return null;
     return AppViewNotice(
       kind: kind,
+      appViewId: value['app_view_id'] as int? ?? 0,
       seq: seq,
       appName: value['app_name'] as String?,
       owner: value['owner'] as String?,
@@ -125,23 +139,28 @@ class NativeAppView {
     }),
   )!;
 
-  Future<AppViewDisplay> resize(MatchWindowSize size) async => nativeAppViewDisplay(
-    await _call({'kind': 'resize_app_view', 'size': _size(size)}),
-  )!;
+  Future<AppViewDisplay> resize(MatchWindowSize size, {int? appViewId}) async =>
+      nativeAppViewDisplay(
+        await _call({'kind': 'resize_app_view', 'size': _size(size), 'app_view_id': ?appViewId}),
+      )!;
 
-  Future<void> end() async {
-    await _call({'kind': 'end_app_view'});
+  Future<void> end({int? appViewId}) async {
+    await _call({'kind': 'end_app_view', 'app_view_id': ?appViewId});
   }
 
   Future<void> focus(int? displayId) async {
     await _call({'kind': 'focus_app_view_display', 'display_id': displayId});
   }
 
-  Future<AppViewKeyMapping?> setKeyMapping(bool enabled) async {
-    final reply = await _call({'kind': 'set_app_view_key_mapping', 'enabled': enabled});
+  Future<AppViewKeyMapping?> setKeyMapping(bool enabled, {int? appViewId}) async {
+    final reply = await _call({
+      'kind': 'set_app_view_key_mapping',
+      'enabled': enabled,
+      'app_view_id': ?appViewId,
+    });
     if (reply is! Map<String, dynamic>) return null;
     return AppViewKeyMapping(
-      applies: _state.keyMapping?.applies ?? true,
+      applies: reply['applies'] as bool? ?? _state.forView(appViewId).keyMapping?.applies ?? true,
       enabled: reply['enabled'] as bool? ?? enabled,
       defaultEnabled: reply['default'] as bool? ?? false,
     );

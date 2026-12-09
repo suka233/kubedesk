@@ -58,6 +58,12 @@ pub(crate) struct DisplayOptions {
     /// Request one stream per top-level application window.
     #[arg(long, requires = "app_view", conflicts_with = "app_view_resize")]
     app_view_seamless: bool,
+    /// Open a second test application in the same session and verify focused input and closure.
+    #[arg(long, value_name = "SELECTOR", requires_all = ["app_view_seamless", "app_view_layout_events", "app_view_second_layout_events"])]
+    app_view_second: Option<String>,
+    /// Read the second application's editor geometry and input receipts.
+    #[arg(long, value_name = "FILE", requires = "app_view_second")]
+    app_view_second_layout_events: Option<PathBuf>,
     /// Save a PNG for every streamed window into this directory.
     #[arg(long, value_name = "DIR", requires = "app_view_seamless")]
     app_view_window_snapshots: Option<PathBuf>,
@@ -200,6 +206,29 @@ pub(crate) async fn run(
         } else {
             session.start_app_view(app.id, size).await?
         };
+        if let Some(selector) = options.app_view_second {
+            ensure!(
+                display.seamless && display.app_view_id != 0,
+                "peer does not support multiple seamless apps"
+            );
+            let second = find_app(&apps, &selector)?;
+            let second = session.start_app_view_windows(second.id, size).await?;
+            let first_layout = options
+                .app_view_layout_events
+                .as_deref()
+                .context("missing first app events")?;
+            let second_layout = options
+                .app_view_second_layout_events
+                .as_deref()
+                .context("missing second app events")?;
+            return windows::verify_two_apps(
+                session,
+                [display, second],
+                [first_layout, second_layout],
+                timeout,
+            )
+            .await;
+        }
         let result = async {
             if display.seamless {
                 windows::run(

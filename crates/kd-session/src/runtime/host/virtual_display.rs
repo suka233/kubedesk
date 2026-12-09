@@ -3,7 +3,7 @@ use kd_capture::VirtualDisplayKind;
 use kd_proto::v1::{self as wire, Feature, Permission, Platform, VirtualDisplayStatus as Status};
 use wire::session_message::Payload;
 
-use super::{Capture, HashMap, HostSession, VideoOutput, message};
+use super::{Capture, DisplayMap, HashMap, HostSession, VideoOutput, message};
 use crate::Result;
 
 /// The current remote virtual display shown on the local host panel.
@@ -113,23 +113,20 @@ impl HostSession {
     fn refresh_display_inventory_with_remote(&mut self, new_remote: Option<&str>) -> Result<bool> {
         let mut next = self.displays.clone();
         let mut displays = self.resources.capturer.displays()?;
-        let app_view = self.published_app_view().and_then(|published| {
-            published
-                .info(&*self.resources.capturer)
-                .map_err(|error| {
+        let app_view_ids: Vec<_> = self
+            .published_app_views()
+            .into_iter()
+            .map(|app| {
+                let info = app.info(&*self.resources.capturer).unwrap_or_else(|error| {
                     tracing::debug!(%error, "app view display geometry unavailable");
-                })
-                .ok()
-        });
-        if app_view.is_none() && self.app_view.is_some() {
-            return Err(crate::Error::AppView(wire::AppViewStatus::CreationFailed));
-        }
-        let app_view_id = app_view.map(|info| {
-            let id = info.id.clone();
-            displays.retain(|display| display.id != id);
-            displays.push(info);
-            id
-        });
+                    app.snapshot.clone()
+                });
+                displays.retain(|display| display.id != info.id);
+                let id = info.id.clone();
+                displays.push(info);
+                id
+            })
+            .collect();
         let matched_id = if let Some(active) = &self.matched_display {
             let matched = active
                 .display_info()
@@ -154,7 +151,7 @@ impl HostSession {
         displays.extend(windows);
         let changed = next.update(displays)?;
         let kinds_changed = next.classify_virtual_displays(|id| {
-            if app_view_id.as_deref() == Some(id) {
+            if app_view_ids.iter().any(|app| app == id) {
                 Some(VirtualDisplayKind::AppView)
             } else if window_ids.iter().any(|window| window == id) {
                 Some(VirtualDisplayKind::AppViewWindow)
@@ -169,15 +166,19 @@ impl HostSession {
         if !changed && !kinds_changed {
             return Ok(false);
         }
+        let multi_app = self.app_view_multi();
+        let desktop_display = |map: &DisplayMap, id| {
+            !map.is_app_view_window(id) && (!multi_app || !map.is_app_view(id))
+        };
         let desktop_changed = !next
             .entries()
             .iter()
-            .filter(|(id, _)| !next.is_app_view_window(*id))
+            .filter(|(id, _)| desktop_display(&next, *id))
             .eq(self
                 .displays
                 .entries()
                 .iter()
-                .filter(|(id, _)| !self.displays.is_app_view_window(*id)));
+                .filter(|(id, _)| desktop_display(&self.displays, *id)));
         if desktop_changed {
             self.release_input()?;
             *self.resources.input.borrow_mut() =

@@ -68,6 +68,9 @@ def build(args):
     else:
         name = binary = "TestWindows"
         identifier += ".e2e.testwindows"
+        if args.second:
+            name = "TestWindows Second"
+            identifier += ".second"
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".app-build-", dir=output.parent) as temporary:
@@ -123,6 +126,7 @@ def main():
     host.add_argument("brand", type=Path, nargs="?", default=ROOT / "config/brand.official.toml")
     windows = bundles.add_parser("windows", help="Compile and ad-hoc sign TestWindows")
     windows.add_argument("output", type=Path)
+    windows.add_argument("--second", action="store_true", help="Build a second fixture with its own bundle identifier")
     windows.add_argument("brand", type=Path, nargs="?", default=ROOT / "config/brand.official.toml")
     try:
         build(parser.parse_args())

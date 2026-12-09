@@ -356,6 +356,7 @@ class FakeWindowControls implements WindowControls {
     RemoteSession session, {
     required String title,
     Uint8List? icon,
+    int? catalogId,
     required FutureOr<void> Function() onClose,
   }) async {
     if (!canOpenWindows) return false;

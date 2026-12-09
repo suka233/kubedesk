@@ -39,31 +39,27 @@ impl HostSession {
         grants: &[Permission],
         desktop_ready: bool,
     ) -> Result<()> {
-        let active = self.app_view.as_ref().filter(|app| {
-            desktop_ready
+        let app = self.focused_app_view().and_then(|app| {
+            let active = self.app_views.get(&app.id)?;
+            (desktop_ready
                 && grants.contains(&Permission::View)
                 && grants.contains(&Permission::Input)
-                && !app.lease.restoring()
+                && !active.lease.restoring()
+                && !app.paused.get()
+                && app.owner == self.collaboration().peer().id()
+                && self
+                    .app_view_backend
+                    .as_ref()
+                    .and_then(|backend| backend.foreground())
+                    .is_some_and(|owner| owner.pid == app.target.pid))
+            .then_some((active, app))
         });
-        let target = active
-            .and_then(|_| self.published_app_view())
-            .filter(|app| {
-                !app.paused.get()
-                    && app.owner == self.collaboration().peer().id()
-                    && self
-                        .app_view_backend
-                        .as_ref()
-                        .and_then(|backend| backend.foreground())
-                        .is_some_and(|owner| owner.pid == app.target.pid)
-            });
-        let app = active.zip(target);
-        let identity = app.as_ref().map(|(owned, _)| owned.started_by_request);
+        let identity = app.as_ref().map(|(owned, _)| owned.id);
         if identity != state.active {
             state.active = identity;
             state.generation = state.generation.wrapping_add(1);
             state.dirty = true;
-            self.send_app_caret(state, wire::AppViewCaret::default())
-                .await?;
+            self.clear_app_caret(state).await?;
         }
         if state
             .pending
@@ -80,10 +76,13 @@ impl HostSession {
                 && !owned.lease.restoring()
                 && !self.macos_locked()
             {
-                let caret = rect
-                    .and_then(|caret| self.app_caret_geometry(published, caret))
-                    .unwrap_or_default();
-                self.send_app_caret(state, caret).await?;
+                if let Some(caret) =
+                    rect.and_then(|caret| self.app_caret_geometry(published, caret))
+                {
+                    self.send_app_caret(state, caret).await?;
+                } else {
+                    self.clear_app_caret(state).await?;
+                }
             }
         }
         if let Some((owned, _)) = app
@@ -99,6 +98,20 @@ impl HostSession {
                     (Instant::now(), rect)
                 }),
             ));
+        }
+        Ok(())
+    }
+
+    async fn clear_app_caret(&self, state: &mut AppCaretUpdates) -> Result<()> {
+        if state.last.rect.is_some() {
+            self.send_app_caret(
+                state,
+                wire::AppViewCaret {
+                    app_view_id: state.last.app_view_id,
+                    ..Default::default()
+                },
+            )
+            .await?;
         }
         Ok(())
     }
@@ -125,7 +138,7 @@ impl HostSession {
     ) -> Option<wire::AppViewCaret> {
         let stage = app.live_info(&*self.resources.capturer).ok()?;
         let (display_id, origin) = if app.seamless.is_some() {
-            let window = self.app_window_metadata(caret.window_id)?;
+            let window = self.app_window_metadata(app.id, caret.window_id)?;
             let root = window.parent_window_id.unwrap_or(window.window_id);
             let (origin, _) = self
                 .app_view_backend
@@ -143,6 +156,7 @@ impl HostSession {
         };
         let rect = stream_rect(caret.origin, caret.size, origin, stage.scale_factor)?;
         Some(wire::AppViewCaret {
+            app_view_id: app.scoped_id,
             display_id,
             window_id: caret.window_id,
             rect: Some(rect),

@@ -69,15 +69,15 @@ class _AppMac extends MockRemoteSession {
   }
 
   @override
-  Future<AppViewDisplay> resizeAppView(MatchWindowSize size) {
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size, {int? appViewId}) {
     resized.add(size);
-    return super.resizeAppView(size);
+    return super.resizeAppView(size, appViewId: appViewId);
   }
 
   @override
-  Future<void> endAppView() {
+  Future<void> endAppView({int? appViewId}) {
     ended++;
-    return super.endAppView();
+    return super.endAppView(appViewId: appViewId);
   }
 
   @override
@@ -87,9 +87,9 @@ class _AppMac extends MockRemoteSession {
   }
 
   @override
-  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled) {
+  Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled, {int? appViewId}) {
     mapping.add(enabled);
-    return super.setAppViewKeyMapping(enabled);
+    return super.setAppViewKeyMapping(enabled, appViewId: appViewId);
   }
 }
 
@@ -98,9 +98,9 @@ class _GatedMac extends _AppMac {
   Completer<void>? resizeGate;
 
   @override
-  Future<AppViewDisplay> resizeAppView(MatchWindowSize size) async {
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size, {int? appViewId}) async {
     await resizeGate?.future;
-    return super.resizeAppView(size);
+    return super.resizeAppView(size, appViewId: appViewId);
   }
 }
 
@@ -1655,8 +1655,8 @@ class _SlowMac extends _AppMac {
   }
 
   @override
-  Future<void> endAppView() {
+  Future<void> endAppView({int? appViewId}) {
     endedCount++;
-    return super.endAppView();
+    return super.endAppView(appViewId: appViewId);
   }
 }

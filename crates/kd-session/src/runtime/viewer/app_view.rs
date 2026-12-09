@@ -49,6 +49,8 @@ pub struct AppViewNotice {
     pub seq: u64,
     /// Session display ID of the relevant window, when known.
     pub display_id: Option<u64>,
+    /// Application view that produced this notice.
+    pub app_view_id: u64,
 }
 
 impl TryFrom<wire::AppViewNotice> for AppViewNotice {
@@ -67,8 +69,24 @@ impl TryFrom<wire::AppViewNotice> for AppViewNotice {
             owner: notice.owner,
             seq: notice.seq,
             display_id: notice.display_id,
+            app_view_id: notice.app_view_id,
         })
     }
+}
+
+/// State of one addressed application view, including its most recent end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AppViewInstanceState {
+    /// Current stage and geometry while the view is open.
+    pub display: Option<AppViewDisplay>,
+    /// Last rejected request or failed restoration for this view.
+    pub failure: Option<Status>,
+    /// Why this view was released.
+    pub end_reason: Reason,
+    /// The participant who displaced this view, when applicable.
+    pub taken_over_by_participant_id: Option<u64>,
+    /// Shortcut mapping for this view.
+    pub key_mapping: Option<AppViewKeyMapping>,
 }
 
 /// Negotiated availability and the current session's remote application state.
@@ -78,6 +96,10 @@ pub struct AppViewState {
     pub supported: bool,
     /// Whether this connection can start separate application window streams.
     pub windows_supported: bool,
+    /// Whether this connection can open several application views at once.
+    pub multi_supported: bool,
+    /// Active views and recent end states, keyed by stable view ID when negotiated.
+    pub views: BTreeMap<u64, AppViewInstanceState>,
     /// The host's current eligibility to start the feature.
     pub availability: Status,
     /// Active application display owned by this session.
@@ -99,6 +121,7 @@ pub(crate) struct AppViewControl {
     pub(super) commands: mpsc::WeakSender<Command>,
     pub(super) supported: bool,
     pub(super) windows: watch::Receiver<Option<wire::AppViewWindows>>,
+    pub(super) all_windows: watch::Receiver<BTreeMap<u64, wire::AppViewWindows>>,
 }
 
 impl AppViewControl {
@@ -208,17 +231,60 @@ impl ViewerHandle {
             .await
     }
 
+    fn sole_app_view_id(&self) -> Result<u64> {
+        let state = self.app_view.borrow();
+        if !state.multi_supported {
+            return Ok(0);
+        }
+        let mut views = state
+            .views
+            .iter()
+            .filter(|(_, view)| view.display.is_some());
+        let id = *views.next().ok_or(Error::AppView(Status::NotActive))?.0;
+        if views.next().is_some() {
+            return Err(Error::AppView(Status::InvalidRequest));
+        }
+        Ok(id)
+    }
+
     /// Resizes the application's display, which may receive a new session-local ID.
     pub async fn resize_app_view(&self, size: wire::MatchWindowSize) -> Result<AppViewDisplay> {
-        self.app_view_control
-            .open(Action::Resize, 0, size, false)
+        self.resize_app_view_for(self.sole_app_view_id()?, size)
             .await
+    }
+
+    /// Resizes the display of the addressed application view.
+    pub async fn resize_app_view_for(
+        &self,
+        app_view_id: u64,
+        size: wire::MatchWindowSize,
+    ) -> Result<AppViewDisplay> {
+        self.app_view_control
+            .send_request(wire::AppViewRequest {
+                app_view_id,
+                action: Action::Resize as i32,
+                size: Some(size),
+                ..Default::default()
+            })
+            .await?
+            .display
+            .map(Into::into)
+            .ok_or(Error::Protocol("missing app view display"))
     }
 
     /// Restores the application's windows and releases the display.
     pub async fn end_app_view(&self) -> Result<()> {
+        self.end_app_view_for(self.sole_app_view_id()?).await
+    }
+
+    /// Restores one application view's windows and releases its display.
+    pub async fn end_app_view_for(&self, app_view_id: u64) -> Result<()> {
         self.app_view_control
-            .request(Action::End, 0, None)
+            .send_request(wire::AppViewRequest {
+                app_view_id,
+                action: Action::End as i32,
+                ..Default::default()
+            })
             .await
             .map(drop)
     }
@@ -237,9 +303,20 @@ impl ViewerHandle {
 
     /// Overrides the current remote application's shortcut mapping for this session.
     pub async fn set_app_view_key_mapping(&self, enabled: bool) -> Result<AppViewKeyMapping> {
+        self.set_app_view_key_mapping_for(self.sole_app_view_id()?, enabled)
+            .await
+    }
+
+    /// Sets the mapping of the addressed application view.
+    pub async fn set_app_view_key_mapping_for(
+        &self,
+        app_view_id: u64,
+        enabled: bool,
+    ) -> Result<AppViewKeyMapping> {
         self.app_view_control
             .send_request(wire::AppViewRequest {
                 action: Action::SetKeyMapping as i32,
+                app_view_id,
                 key_mapping_enabled: Some(enabled),
                 ..Default::default()
             })
@@ -275,9 +352,24 @@ impl ViewerHandle {
         self.app_view_control.windows.clone()
     }
 
+    /// Watches the current window inventories, keyed by application view ID.
+    pub fn app_view_window_lists(&self) -> watch::Receiver<BTreeMap<u64, wire::AppViewWindows>> {
+        self.app_view_control.all_windows.clone()
+    }
+
     /// Applies a window operation and returns the window's actual geometry when available.
     pub async fn operate_app_view_window(
         &self,
+        operation: wire::AppViewWindowOperation,
+    ) -> Result<Option<wire::AppViewWindow>> {
+        self.operate_app_view_window_for(self.sole_app_view_id()?, operation)
+            .await
+    }
+
+    /// Applies an operation to a window belonging to the addressed view.
+    pub async fn operate_app_view_window_for(
+        &self,
+        app_view_id: u64,
         operation: wire::AppViewWindowOperation,
     ) -> Result<Option<wire::AppViewWindow>> {
         if !self.app_view.borrow().windows_supported {
@@ -287,6 +379,7 @@ impl ViewerHandle {
             .app_view_control
             .send_request(wire::AppViewRequest {
                 action: Action::Window as i32,
+                app_view_id,
                 window_operation: Some(operation),
                 ..Default::default()
             })
@@ -313,13 +406,28 @@ impl ViewerHandle {
 
     /// Sends a motion, button or wheel event with its window-local position on the Input channel.
     pub async fn send_app_view_pointer(&self, pointer: wire::AppViewPointer) -> Result<()> {
-        if !self
-            .app_view
-            .borrow()
-            .display
-            .as_ref()
-            .is_some_and(|display| display.seamless)
-        {
+        let state = self.app_view.borrow();
+        let active = if state.multi_supported {
+            pointer.position.is_some_and(|position| {
+                self.app_view_control
+                    .all_windows
+                    .borrow()
+                    .values()
+                    .any(|snapshot| {
+                        snapshot
+                            .windows
+                            .iter()
+                            .any(|window| window.stream_id == Some(position.display_id))
+                    })
+            })
+        } else {
+            state
+                .display
+                .as_ref()
+                .is_some_and(|display| display.seamless)
+        };
+        drop(state);
+        if !active {
             return Err(Error::AppView(Status::NotActive));
         }
         self.send_input(Payload::AppViewPointer(pointer)).await
@@ -342,6 +450,25 @@ impl ViewerSession {
         });
     }
 
+    pub(super) fn app_view_display(&self, id: u64) -> Option<AppViewDisplay> {
+        let state = self.app_view.borrow();
+        if state.multi_supported {
+            state.views.get(&id)?.display.clone()
+        } else {
+            state.display.clone()
+        }
+    }
+
+    fn remove_app_windows(&self, id: u64) {
+        let removed = self
+            .app_window_lists
+            .send_if_modified(|all| all.remove(&id).is_some());
+        if removed {
+            self.app_windows
+                .send_replace(self.app_window_lists.borrow().values().next().cloned());
+        }
+    }
+
     pub(super) async fn update_app_view(
         &self,
         result: &wire::AppViewResult,
@@ -354,7 +481,8 @@ impl ViewerSession {
         if status == Status::Unspecified {
             return Err(Error::Protocol("missing app view status"));
         }
-        let previous = self.app_view.borrow().display.clone();
+        let multi = self.app_view.borrow().multi_supported;
+        let previous = self.app_view_display(result.app_view_id);
         let display = result.display.clone().map(AppViewDisplay::from);
         let list = self.displays.borrow().clone();
         let present = |id| {
@@ -362,17 +490,19 @@ impl ViewerSession {
                 .is_some_and(|list| list.displays.iter().any(|item| item.id == id))
         };
         if let Some(display) = &display
-            && !list.as_ref().is_some_and(|list| {
-                list.displays.iter().any(|item| {
-                    item.id == display.id
-                        && item.kind() == wire::DisplayKind::AppView
-                        && (display.seamless && self.app_view.borrow().windows_supported
-                            || !display.seamless
-                                && item.width == display.width
-                                && item.height == display.height)
-                        && item.name == display.app_name
-                })
-            })
+            && ((multi && (result.app_view_id == 0 || display.app_view_id != result.app_view_id))
+                || (!multi && display.app_view_id != 0)
+                || !list.as_ref().is_some_and(|list| {
+                    list.displays.iter().any(|item| {
+                        item.id == display.id
+                            && item.kind() == wire::DisplayKind::AppView
+                            && (display.seamless && self.app_view.borrow().windows_supported
+                                || !display.seamless
+                                    && item.width == display.width
+                                    && item.height == display.height)
+                            && item.name == display.app_name
+                    })
+                }))
         {
             return Err(Error::Protocol("invalid app view display"));
         }
@@ -386,7 +516,8 @@ impl ViewerSession {
             }
             let current = self.selected.borrow().clone().unwrap_or_default();
             let mut selected = ids.clone();
-            if result.request_id == 0
+            if !multi
+                && result.request_id == 0
                 && display.is_none()
                 && let Some(old) = &previous
                 && !old.seamless
@@ -432,22 +563,57 @@ impl ViewerSession {
                     .await?;
             }
         }
-        if display.as_ref().is_none_or(|display| !display.seamless) {
-            self.app_windows
-                .send_if_modified(|windows| windows.take().is_some());
+        if display.as_ref().is_none_or(|display| !display.seamless)
+            && (!multi || result.app_view_id != 0)
+        {
+            self.remove_app_windows(result.app_view_id);
         }
         self.app_view.send_if_modified(|state| {
             let mut next = state.clone();
-            next.display = display;
-            next.key_mapping = result.key_mapping.map(Into::into);
-            next.failure = (status != Status::Success).then_some(status);
-            if next.display.is_some() {
-                next.end_reason = Reason::Unspecified;
-                next.taken_over_by_participant_id = None;
-            } else if reason != Reason::Unspecified {
-                next.end_reason = reason;
-                next.taken_over_by_participant_id =
-                    result.taken_over_by_participant_id.filter(|&id| id != 0);
+            let failure = (status != Status::Success).then_some(status);
+            let taken_over_by = result.taken_over_by_participant_id.filter(|&id| id != 0);
+            let mapping = result.key_mapping.map(Into::into);
+            if multi {
+                if result.app_view_id != 0 && (display.is_some() || reason != Reason::Unspecified) {
+                    let instance = AppViewInstanceState {
+                        display,
+                        failure,
+                        end_reason: reason,
+                        key_mapping: mapping,
+                        taken_over_by_participant_id: taken_over_by,
+                    };
+                    next.views.insert(result.app_view_id, instance.clone());
+                    // Keep end states across coalesced watch updates, with bounded history.
+                    if next.views.len() > 16
+                        && let Some((&id, _)) =
+                            next.views.iter().find(|(_, item)| item.display.is_none())
+                    {
+                        next.views.remove(&id);
+                    }
+                    let primary = next
+                        .views
+                        .values()
+                        .find(|item| item.display.is_some())
+                        .unwrap_or(&instance);
+                    next.display = primary.display.clone();
+                    next.failure = primary.failure;
+                    next.key_mapping = primary.key_mapping;
+                    next.end_reason = primary.end_reason;
+                    next.taken_over_by_participant_id = primary.taken_over_by_participant_id;
+                } else if failure.is_some() {
+                    next.failure = failure;
+                }
+            } else {
+                next.display = display;
+                next.key_mapping = mapping;
+                next.failure = failure;
+                if next.display.is_some() {
+                    next.end_reason = Reason::Unspecified;
+                    next.taken_over_by_participant_id = None;
+                } else if reason != Reason::Unspecified {
+                    next.end_reason = reason;
+                    next.taken_over_by_participant_id = taken_over_by;
+                }
             }
             if status == Status::Occupied
                 && let Some(id) = result.occupant_participant_id.filter(|&id| id != 0)
@@ -465,6 +631,11 @@ impl ViewerSession {
     }
 
     pub(super) fn disconnect_app_view(&self) {
+        self.app_window_lists.send_if_modified(|all| {
+            let changed = !all.is_empty();
+            all.clear();
+            changed
+        });
         self.app_windows
             .send_if_modified(|windows| windows.take().is_some());
         self.app_view.send_if_modified(|state| {
@@ -473,15 +644,19 @@ impl ViewerSession {
             }
             state.end_reason = Reason::Disconnected;
             state.key_mapping = None;
+            for view in state.views.values_mut() {
+                if view.display.take().is_some() {
+                    view.end_reason = Reason::Disconnected;
+                    view.key_mapping = None;
+                }
+            }
             true
         });
     }
 
     pub(super) fn update_app_windows(&self, mut snapshot: wire::AppViewWindows) -> Result<()> {
-        let state = self.app_view.borrow();
-        if !state
-            .display
-            .as_ref()
+        if !self
+            .app_view_display(snapshot.app_view_id)
             .is_some_and(|display| display.seamless && display.id == snapshot.display_id)
         {
             return Err(Error::Protocol("invalid app view window snapshot display"));
@@ -551,12 +726,22 @@ impl ViewerSession {
             }
             self.set_selected(ids);
         }
-        if snapshot.icon_png.is_empty()
-            && let Some(previous) = self.app_windows.borrow().as_ref()
-        {
-            snapshot.icon_png.clone_from(&previous.icon_png);
-        }
-        self.app_windows.send_replace(Some(snapshot));
+        self.app_window_lists.send_modify(|all| {
+            if snapshot.icon_png.is_empty()
+                && let Some(previous) = all.get(&snapshot.app_view_id)
+            {
+                snapshot.icon_png.clone_from(&previous.icon_png);
+            }
+            all.insert(snapshot.app_view_id, snapshot);
+        });
+        let primary = self.app_window_lists.borrow().values().next().cloned();
+        self.app_windows.send_if_modified(|current| {
+            if *current == primary {
+                return false;
+            }
+            *current = primary;
+            true
+        });
         Ok(())
     }
 }

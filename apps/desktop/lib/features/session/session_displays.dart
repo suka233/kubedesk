@@ -61,7 +61,7 @@ class SessionDisplayViews extends ChangeNotifier {
 
   /// The screen that shows an application, as the one who asked for it knows it
   /// (the other computer's news of it can come later than its answer).
-  int? _appId;
+  final _appDisplays = <Object, int>{};
 
   /// The screen that matches the window is what the tab shows, whatever
   /// [_mainId] is: that is the display the tab goes back to when it ends.
@@ -130,16 +130,22 @@ class SessionDisplayViews extends ChangeNotifier {
 
   /// The screen of the application of this session, as the window that shows
   /// it knows it; null once there is none. It stays subscribed while it is set.
-  void setAppDisplay(int? id) {
-    if (_appId == id) return;
-    _appId = id;
+  void setAppDisplay(int? id, {Object? owner}) {
+    final key = owner ?? this;
+    if (_appDisplays[key] == id) return;
+    if (id == null) {
+      _appDisplays.remove(key);
+    } else {
+      _appDisplays[key] = id;
+    }
     notifyListeners();
     _scheduleSync();
   }
 
   bool _isAppScreen(int? id) =>
       id != null &&
-      (id == _appId || session.currentDisplays.any((d) => d.id == id && _isAppKind(d.kind)));
+      (_appDisplays.containsValue(id) ||
+          session.currentDisplays.any((d) => d.id == id && _isAppKind(d.kind)));
 
   /// Told by the tab of the session when it is built and when it is gone.
   void attachMain() {
@@ -172,11 +178,17 @@ class SessionDisplayViews extends ChangeNotifier {
     // The screen of an application is the other computer's to add and to take
     // away: what it has subscribed stays, and what the window asked for is kept.
     for (final id in access.subscribedDisplayIds) {
-      if (!ids.contains(id) && _isAppScreen(id)) ids.add(id);
+      if (!ids.contains(id) && _isAppScreen(id) && known.any((d) => d.id == id)) ids.add(id);
     }
-    final app = _appId;
-    if (app != null && !ids.contains(app) && (known.isEmpty || known.any((d) => d.id == app))) {
-      ids.add(app);
+    for (final id in _appDisplays.values) {
+      if (!ids.contains(id) && (known.isEmpty || known.any((d) => d.id == id))) ids.add(id);
+    }
+    if (session.appViewAccess?.appViewState.multiSupported ?? false) {
+      final merged = ids
+          .where((id) => known.any((d) => d.id == id && d.kind == RemoteDisplayKind.appView))
+          .length;
+      var desktopSlots = maxDisplays - merged;
+      ids.removeWhere((id) => !_isAppScreen(id) && desktopSlots-- <= 0);
     }
     return ids;
   }

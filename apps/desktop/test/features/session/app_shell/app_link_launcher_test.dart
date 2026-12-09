@@ -204,6 +204,59 @@ void main() {
     expect(fronted, containsAll(['focus:${r.shell.rig.view(1)}', 'focus:${r.shell.rig.view(2)}']));
   });
 
+  seamlessTest('two app links use one connection and keep windows and activity scoped', (
+    tester,
+  ) async {
+    final session = SeamlessMac(appView: const MockAppViewOptions(multiSupported: true));
+    final r = await LauncherRig.create(session: session);
+    final safariLink = buildAppLink('office-mac', 'com.apple.Safari');
+    expect(await r.launcher.open(_chrome), AppLinkResult.opened);
+    expect(await r.launcher.open(safariLink), AppLinkResult.opened);
+    await settle(tester);
+
+    expect(r.connects, ['office-mac']);
+    expect(session.started, hasLength(2));
+    final chrome = r.shell.shell.entryFor('office-mac', 'com.google.Chrome')!.appView;
+    final safari = r.shell.shell.entryFor('office-mac', 'com.apple.Safari')!.appView;
+    expect(chrome.appViewId, isNotNull);
+    expect(chrome.appViewId, isNot(safari.appViewId));
+    final chromeWindow = chrome.windows!.windows.single;
+    final safariWindow = safari.windows!.windows.single;
+    expect(chromeWindow.id, safariWindow.id);
+    expect(chromeWindow.info.streamId, isNot(safariWindow.info.streamId));
+    expect(r.shell.desktop.windowGroups, hasLength(2));
+
+    session
+      ..simulateAppViewBadge('2', appViewId: chrome.appViewId)
+      ..simulateAppViewBadge('7', appViewId: safari.appViewId)
+      ..simulateAppViewNotification(title: 'Browser notice', appViewId: chrome.appViewId)
+      ..simulateAppViewNotification(title: 'Safari notice', appViewId: safari.appViewId);
+    await settle(tester);
+    expect(r.shell.desktop.badges, {chromeWindow.viewId: '2', safariWindow.viewId: '7'});
+    expect(r.shell.desktop.notifications.map((event) => event.title), [
+      'Browser notice',
+      'Safari notice',
+    ]);
+    expect(await r.launcher.open(safariLink), AppLinkResult.activated);
+    expect(session.started, hasLength(2));
+
+    await chrome.windows!.closeRemote(chromeWindow);
+    await settle(tester);
+    await tester.pump(kAppWindowsEmptyEnd);
+    await settle(tester);
+    expect(chrome.active, isFalse);
+    expect(safari.active, isTrue);
+    expect(safari.windows!.windows.single.viewId, safariWindow.viewId);
+    expect(session.isClosed, isFalse);
+    expect(r.shell.desktop.badges, {safariWindow.viewId: '7'});
+
+    await safari.windows!.closeRemote(safariWindow);
+    await settle(tester);
+    await tester.pump(kAppWindowsEmptyEnd);
+    await settle(tester);
+    expect(session.isClosed, isTrue);
+  });
+
   seamlessTest('a link for an app that is opening is not another opening', (tester) async {
     final gate = Completer<RemoteSession?>();
     final r = await LauncherRig.create(connect: (peerId, progress, presenter) => gate.future);

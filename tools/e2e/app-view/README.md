@@ -59,7 +59,17 @@ KD_E2E_HOST_LOG=info,kd_capture::macos::shareable_content=debug \
   tools/e2e/app-view/run.sh seamless \
   --host-app "$work/TestHost.app" --test-app "$work/TestWindows.app" \
   --output "$work/seamless" --production-log "$PRODUCTION_HOST_LOG"
+tools/e2e/app-view/make-test-windows.sh "$work/TestWindowsSecond.app" "$KD_BRAND_FILE" --second
+tools/e2e/app-view/run.sh multi-app \
+  --host-app "$work/TestHost.app" --test-app "$work/TestWindows.app" \
+  --second-test-app "$work/TestWindowsSecond.app" \
+  --output "$work/multi-app" --production-log "$PRODUCTION_HOST_LOG"
 ```
+
+The multi-app check opens both fixtures in one controller connection, sends
+different text to their editors, and closes the first view. It checks that the
+second window retains its stream and still accepts text. Exact editor receipts
+are recorded separately in `events.jsonl` and `events-second.jsonl`.
 
 The first Rust build may take several minutes. Set `KD_E2E_HOST_LOG` to a Rust
 log filter for the test host. It defaults to `info`. Include INFO output for
@@ -72,7 +82,7 @@ own data directory, and both sides run with discovery-server access disabled.
 The background bundle has no Dock icon or URL handler.
 
 TestWindows opens on the Mac and the host moves it to a virtual display.
-Both scenarios click the editor and send two text segments. The system
+The single-window and seamless checks click the editor and send two text segments. The system
 pointer and focus can move, so leave the mouse and keyboard idle until the
 runner exits. On completion, interruption, or failure the runner closes its
 controller, lets its host restore the test window and remove the display,

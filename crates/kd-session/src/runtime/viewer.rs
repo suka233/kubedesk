@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
@@ -25,7 +25,9 @@ use crate::{
 
 mod app_view;
 pub(super) use app_view::AppViewControl;
-pub use app_view::{AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState};
+pub use app_view::{
+    AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,
+};
 mod keyboard;
 mod video;
 
@@ -778,6 +780,7 @@ pub struct ViewerSession {
     match_window_control: MatchWindowControl,
     app_view: watch::Sender<AppViewState>,
     app_windows: watch::Sender<Option<wire::AppViewWindows>>,
+    app_window_lists: watch::Sender<BTreeMap<u64, wire::AppViewWindows>>,
     app_view_control: AppViewControl,
     cursor: watch::Sender<CursorSnapshot>,
     pending_cursor: Option<wire::CursorPosition>,
@@ -856,6 +859,9 @@ impl ViewerSession {
             && ready.negotiated.features.contains(&wire::Feature::AppView);
         let (app_view, observed_app_view) = watch::channel(AppViewState {
             supported: app_view_supported,
+            multi_supported: app_view_supported
+                && ready.negotiated.app_view_multi
+                && !ready.recording_required,
             windows_supported: app_view_supported
                 && ready.negotiated.app_view_windows
                 && !ready.recording_required,
@@ -871,10 +877,12 @@ impl ViewerSession {
             ..Default::default()
         });
         let (app_windows, observed_windows) = watch::channel(None);
+        let (app_window_lists, observed_window_lists) = watch::channel(BTreeMap::new());
         let app_view_control = AppViewControl {
             commands: commands.downgrade(),
             supported: app_view_supported,
             windows: observed_windows,
+            all_windows: observed_window_lists,
         };
         let (cursor, observed_cursor) = watch::channel(CursorSnapshot::default());
         let cursor_follow = ready
@@ -970,6 +978,7 @@ impl ViewerSession {
                 match_window_control,
                 app_view,
                 app_windows,
+                app_window_lists,
                 app_view_control,
                 cursor,
                 pending_cursor: None,
@@ -1182,6 +1191,7 @@ impl ViewerSession {
         let mut selection_after_match = VecDeque::new();
         let mut match_nonce = 0_u64;
         let app_view = self.app_view_control.supported;
+        let app_view_multi = self.app_view.borrow().multi_supported;
         let mut app_requests = HashMap::new();
         let mut app_input_controls = false;
         let mut app_focus = None;
@@ -1367,7 +1377,9 @@ impl ViewerSession {
                                 let _ = reply.send(response);
                             }
                         }
-                        Some(Payload::AppViewResult(mut result)) if app_view => {
+                        Some(payload @ (Payload::AppViewResult(_) | Payload::AppViewMultiResult(_)))
+                            if app_view && (matches!(payload, Payload::AppViewMultiResult(_)) == app_view_multi) => {
+                            let (Payload::AppViewResult(mut result) | Payload::AppViewMultiResult(mut result)) = payload else { unreachable!() };
                             if !app_input_controls && result.input_controls {
                                 app_input_controls = true;
                                 if let Some(display_id) = app_focus {
@@ -1391,10 +1403,10 @@ impl ViewerSession {
                             }
                             let pending = app_requests.remove(&result.request_id);
                             if !matches!(pending, Some((wire::AppViewAction::FocusDisplay | wire::AppViewAction::Window | wire::AppViewAction::ProbeDrag, _))) {
-                                let previous = self.app_view.borrow().display.as_ref().map(|display| display.id);
+                                let previous = self.app_view_display(result.app_view_id).map(|display| display.id);
                                 self.update_app_view(&result, &sender).await?;
                                 if previous.is_some() && app_focus == Some(previous) {
-                                    app_focus = Some(self.app_view.borrow().display.as_ref().map(|display| display.id));
+                                    app_focus = Some(self.app_view_display(result.app_view_id).map(|display| display.id));
                                 }
                             }
                             if let Some((_, reply)) = pending {
@@ -1415,14 +1427,16 @@ impl ViewerSession {
                             {
                                 return Err(Error::Protocol("invalid app view drag"));
                             }
-                            let _ = self.session.events.send(SessionEvent::AppViewDrag(drag));
+                            if !app_view_multi || self.app_view_display(drag.app_view_id).is_some() {
+                                let _ = self.session.events.send(SessionEvent::AppViewDrag(drag));
+                            }
                         }
                         Some(Payload::AppViewNotification(notification)) if ready.negotiated.app_view_notifications => {
                             if notification.sequence != 0
                                 && notification.app_name.len() <= super::MAX_APP_NAME_BYTES
                                 && notification.title.len() <= super::MAX_APP_NOTIFICATION_TITLE_BYTES
                                 && notification.body.len() <= super::MAX_APP_NOTIFICATION_BODY_BYTES
-                                && self.app_view.borrow().display.is_some()
+                                && self.app_view_display(notification.app_view_id).is_some()
                                 && self.grants.borrow().contains(&Permission::View)
                             {
                                 let _ = self.session.events.send(SessionEvent::AppViewNotification(notification));
@@ -1430,14 +1444,14 @@ impl ViewerSession {
                         }
                         Some(Payload::AppViewBadge(badge)) if ready.negotiated.app_view_notifications => {
                             if badge.text.len() <= super::MAX_APP_BADGE_BYTES
-                                && self.app_view.borrow().display.is_some()
+                                && self.app_view_display(badge.app_view_id).is_some()
                                 && self.grants.borrow().contains(&Permission::View)
                             {
                                 let _ = self.session.events.send(SessionEvent::AppViewBadge(badge));
                             }
                         }
                         Some(Payload::AppViewCaret(caret)) if ready.negotiated.app_view_input_details => {
-                            if self.app_view.borrow().display.is_some()
+                            if self.app_view_display(caret.app_view_id).is_some()
                                 && self.grants.borrow().contains(&Permission::View)
                                 && self.grants.borrow().contains(&Permission::Input)
                                 && caret.rect.as_ref().is_none_or(|rect| {
@@ -1780,7 +1794,12 @@ impl ViewerSession {
                                 app_focus = Some(request.display_id);
                             }
                             let stream = if app_input { input.as_ref().map_or(&sender, |(stream, _)| stream) } else { &sender };
-                            stream.send(message(Payload::AppViewRequest(request))).await?;
+                            let payload = if app_view_multi && !app_input {
+                                Payload::AppViewMultiRequest(request)
+                            } else {
+                                Payload::AppViewRequest(request)
+                            };
+                            stream.send(message(payload)).await?;
                             app_requests.insert(app_nonce, (action, reply));
                         }
                         Some(Command::Quality(request)) => {
@@ -1824,7 +1843,7 @@ impl ViewerSession {
                                         match self.session.recv_control().await?.payload {
                                             Some(Payload::Pong(pong)) if pong.timestamp_us == super::INPUT_BARRIER => return Ok::<_, Error>(()),
                                             Some(Payload::Close(_)) => return Ok(()),
-                                            None | Some(Payload::Pong(_) | Payload::DisplayList(_) | Payload::Permissions(_) | Payload::HostInputStatus(_) | Payload::InputSourceStatus(_) | Payload::WorkspaceTargetUpdate(_) | Payload::WindowsSessionStatus(_) | Payload::WindowsSessionList(_) | Payload::WindowsSessionResult(_) | Payload::VirtualDisplayResult(_) | Payload::MatchWindowResult(_) | Payload::AppViewResult(_) | Payload::DisplayStreamFailure(_)) => {},
+                                            None | Some(Payload::Pong(_) | Payload::DisplayList(_) | Payload::Permissions(_) | Payload::HostInputStatus(_) | Payload::InputSourceStatus(_) | Payload::WorkspaceTargetUpdate(_) | Payload::WindowsSessionStatus(_) | Payload::WindowsSessionList(_) | Payload::WindowsSessionResult(_) | Payload::VirtualDisplayResult(_) | Payload::MatchWindowResult(_) | Payload::AppViewResult(_) | Payload::AppViewMultiResult(_) | Payload::DisplayStreamFailure(_)) => {},
                                             _ => return Err(Error::Protocol("unexpected input barrier response")),
                                         }
                                     }

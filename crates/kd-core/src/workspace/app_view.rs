@@ -1,6 +1,7 @@
 use std::{
     fs::File,
     sync::{
+        Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -44,6 +45,7 @@ const RELEASE_WAIT: Duration = Duration::from_secs(3);
 
 pub(crate) struct Backend {
     catalog: Arc<Mutex<Desktop>>,
+    desktop_lock: Arc<Mutex<Weak<File>>>,
     registry: Arc<Registry>,
     session: String,
     events: broadcast::Sender<HostEvent>,
@@ -67,6 +69,7 @@ impl Backend {
                 session.clone(),
                 None,
             ))),
+            desktop_lock: Arc::default(),
             registry,
             session,
             events,
@@ -124,24 +127,31 @@ impl AppViewBackend for Backend {
         let catalog = self.catalog.clone();
         let registry = self.registry.clone();
         let security = self.security.clone();
+        let desktop_lock = self.desktop_lock.clone();
         tokio::task::spawn_blocking(move || {
             kd_capture::with_platform_context(|| {
                 let status = availability(&security);
                 if status != Code::Success {
                     return Err(status);
                 }
-                // Coordinate host instances in the same desktop login, even if they use different journals.
-                let directory = crate::default_data_dir(false).map_err(worker_error)?;
-                std::fs::create_dir_all(&directory).map_err(worker_error)?;
-                let lock = match_window::lock_desktop(&directory.join("app-view.lock")).map_err(
-                    |status| {
-                        if status == wire::VirtualDisplayStatus::Occupied {
-                            Code::Occupied
-                        } else {
-                            Code::CreationFailed
-                        }
-                    },
-                )?;
+                // Keep the cross-process lock until the last lease of this session is restored.
+                let lock = {
+                    let mut held = desktop_lock.lock().expect("app view desktop lock");
+                    if let Some(lock) = held.upgrade() {
+                        lock
+                    } else {
+                        let directory = crate::default_data_dir(false).map_err(worker_error)?;
+                        std::fs::create_dir_all(&directory).map_err(worker_error)?;
+                        let lock = match_window::lock_desktop(&directory.join("app-view.lock"))
+                            .map_err(|status| match status {
+                                wire::VirtualDisplayStatus::Occupied => Code::Occupied,
+                                _ => Code::CreationFailed,
+                            })?;
+                        let lock = Arc::new(lock);
+                        *held = Arc::downgrade(&lock);
+                        lock
+                    }
+                };
                 let (key, path, name, map_keys, mut process, launch, icon) = {
                     let mut catalog = catalog.lock().expect("app view catalog");
                     catalog.refresh_apps(&[]);
@@ -581,7 +591,7 @@ impl Drop for Lease {
 
 struct DesktopApp {
     registry: Arc<Registry>,
-    _desktop_lock: File,
+    _desktop_lock: Arc<File>,
     reservation: AppViewReservation,
     process: Process,
     name: String,

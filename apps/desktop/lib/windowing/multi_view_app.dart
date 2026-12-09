@@ -96,7 +96,11 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
       widget.sessionBuilder?.call(context, tab.session!) ?? SessionPage(session: tab.session!),
     TabKind.camera =>
       widget.cameraBuilder?.call(context, tab.session!) ?? CameraPage(session: tab.session!),
-    TabKind.display when tab.appView => SessionPage(session: tab.session!, appView: true),
+    TabKind.display when tab.appView => SessionPage(
+      session: tab.session!,
+      appView: true,
+      appCatalogId: tab.appCatalogId,
+    ),
     TabKind.display =>
       widget.displayBuilder?.call(context, tab.session!, tab.displayId!) ??
           SessionPage(session: tab.session!, displayId: tab.displayId),
