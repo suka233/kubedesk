@@ -33,3 +33,7 @@ launch the AppImage inside the x86_64 container.
 
 `just linux-desktop-test /tmp/kubedesk-desktop-test` builds a development bundle
 for the host architecture and exercises the X11 and Wayland session flows.
+
+The Docker images and cache volumes are named `kd-linux-desktop*`. Set
+`KD_LINUX_DOCKER_PREFIX` to use another name, for example when two checkouts
+build at the same time.

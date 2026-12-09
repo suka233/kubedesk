@@ -47,8 +47,10 @@ git -C "$root" ls-files -z --cached --others --exclude-standard |
     tar -C "$snapshot" -xf -
 
 test -f "$snapshot/$brand"
-cache=kd-linux-desktop-$arch
-image=kd-linux-desktop:$arch-$stage
+# Parallel checkouts can set KD_LINUX_DOCKER_PREFIX to keep their images and caches apart.
+prefix=${KD_LINUX_DOCKER_PREFIX:-kd-linux-desktop}
+cache=$prefix-$arch
+image=$prefix:$arch-$stage
 platform=linux/$arch
 BUILDX_CONFIG="${TMPDIR:-/tmp}/kd-linux-desktop-buildx" docker build \
     --platform "$platform" --target "$stage" -t "$image" "$snapshot/tools/linux-desktop"
