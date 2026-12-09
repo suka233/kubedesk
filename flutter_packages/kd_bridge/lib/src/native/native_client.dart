@@ -457,14 +457,7 @@ class NativeKubeDeskClient
     if (Platform.isLinux) {
       final support =
           jsonDecode(await _hostSetting('host_platform_support')) as Map<String, dynamic>;
-      _hostPlatformSupport = HostPlatformSupport(
-        level: HostSupportLevel.values.byName(support['level'] as String),
-        reason: switch (support['reason']) {
-          final String reason => HostUnavailableReason.values.byName(reason),
-          _ => null,
-        },
-        sessionType: support['sessionType'] as String,
-      );
+      _hostPlatformSupport = HostPlatformSupport.fromJson(support);
     }
     if (Platform.isAndroid) _androidHostApprovals = AndroidHostApprovals(incomingRequests);
     try {

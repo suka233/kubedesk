@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Exercise the installed desktop bundle with local peers and real X input."""
+"""Exercise the desktop bundle with local peers on X11 and Wayland."""
 
 import csv
 import io
 import json
 import os
 from pathlib import Path
+import pwd
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -57,6 +59,34 @@ def stop(process, sig=signal.SIGTERM):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=4)
+
+
+def image_label(get_image, wanted, top=0, bottom=None, left=0, right=None, timeout=22):
+    def visible():
+        image = get_image()
+        area = image.crop((left, top, right or image.width, bottom or image.height))
+        buffer = io.BytesIO()
+        area.save(buffer, format='PNG')
+        result = run('tesseract', 'stdin', 'stdout', '--psm', '11', 'tsv',
+                     env=os.environ | {'OMP_THREAD_LIMIT': '1'},
+                     input=buffer.getvalue(), capture_output=True)
+        lines = {}
+        for row in csv.DictReader(io.StringIO(result.stdout.decode()), delimiter='\t'):
+            word = (row.get('text') or '').strip().casefold()
+            if word:
+                key = tuple(row[key] for key in ('block_num', 'par_num', 'line_num'))
+                lines.setdefault(key, []).append((word, row))
+        text = wanted.casefold().split()
+        for line in lines.values():
+            words = [word.strip('.,:!?') for word, _ in line]
+            for offset in range(len(line) - len(text) + 1):
+                if words[offset:offset + len(text)] == text:
+                    first, last = line[offset][1], line[offset + len(text) - 1][1]
+                    return (left + (int(first['left']) + int(last['left']) + int(last['width'])) // 2,
+                            top + int(first['top']) + int(first['height']) // 2)
+        return None
+
+    return until(visible, f'visible text {wanted!r}', timeout)
 
 
 class Scope:
@@ -121,31 +151,7 @@ class Screen:
         ).stdout)).convert('RGB')
 
     def label(self, wanted, top=0, bottom=None, left=0, right=None, timeout=22):
-        def visible():
-            image = self.image()
-            area = image.crop((left, top, right or image.width, bottom or image.height))
-            buffer = io.BytesIO()
-            area.save(buffer, format='PNG')
-            result = run('tesseract', 'stdin', 'stdout', '--psm', '11', 'tsv',
-                         env=os.environ | {'OMP_THREAD_LIMIT': '1'},
-                         input=buffer.getvalue(), capture_output=True)
-            lines = {}
-            for row in csv.DictReader(io.StringIO(result.stdout.decode()), delimiter='\t'):
-                word = (row.get('text') or '').strip().casefold()
-                if word:
-                    key = tuple(row[key] for key in ('block_num', 'par_num', 'line_num'))
-                    lines.setdefault(key, []).append((word, row))
-            text = wanted.casefold().split()
-            for line in lines.values():
-                words = [word.strip('.,:!?') for word, _ in line]
-                for offset in range(len(line) - len(text) + 1):
-                    if words[offset:offset + len(text)] == text:
-                        first, last = line[offset][1], line[offset + len(text) - 1][1]
-                        return (left + (int(first['left']) + int(last['left']) + int(last['width'])) // 2,
-                                top + int(first['top']) + int(first['height']) // 2)
-            return None
-
-        return until(visible, f'visible text {wanted!r}', timeout)
+        return image_label(self.image, wanted, top, bottom, left, right, timeout)
 
     def geometry(self, window):
         values = run('xwininfo', '-id', window, env=self.env, capture_output=True, text=True).stdout
@@ -207,6 +213,7 @@ def record_ldd(app, artifacts):
             assert 'not found' not in result, f'Missing runtime library for {path.name}'
             if path.name == 'libkd_flutter.so':
                 assert not re.search(r'lib(vpx|dav1d|opus)\.so', result), result
+                assert 'libpipewire-0.3.so.0' in result, result
 
 
 def pattern_box(image):
@@ -225,8 +232,8 @@ def pattern_box(image):
 
 def connect_from_ui(screen, peer, use_pointer):
     width, height = screen.image().size
-    x, y = screen.label('Connect to a remote device', left=width // 3, bottom=height // 2)
     if use_pointer:
+        x, y = screen.label('Connect to a remote device', left=width // 3, bottom=height // 2)
         screen.click((x, y + 76 * int(screen.env['GDK_SCALE'])))
     screen.type(peer)
     screen.keys('Return')
@@ -320,7 +327,9 @@ def controller(scope, screen, app, key, artifacts, index, wayland=None):
         wm_class = screen.command('xprop', '-id', window, 'WM_CLASS').stdout.decode()
         assert wm_class.count(f'"{APP_ID}"') == 2, wm_class
     width, height = screen.image().size
-    screen.label('Connect to a remote device', left=width // 3, bottom=height // 2)
+    # Keep the left column of the centered Weston window out of the OCR sample.
+    connect_left = width // 2 - 40 if wayland else width // 3
+    screen.label('Connect to a remote device', left=connect_left, bottom=height // 2)
     if index == 1:
         screen.label('Experimental', right=500)
         home = screen.image()
@@ -340,7 +349,6 @@ def controller(scope, screen, app, key, artifacts, index, wayland=None):
         screen.label('Connect to a remote device')
         settings_screens(screen, window, artifacts)
     elif index == 'wayland':
-        screen.label('Wayland session', right=560)
         screen.image().save(artifacts / 'home-wayland.png')
     # The remote-ID field is autofocused. Keep the Weston smoke test on
     # keyboard navigation so Xvfb pointer warps cannot blur that field.
@@ -445,9 +453,11 @@ def controlled(scope, screen, clip_screen, app, key, artifacts, index):
         'xdotool', 'search', '--onlyvisible', '--name', '^Incoming connection$'
     ).stdout.decode().splitlines(), 'first-contact approval window')[0]
     bounds = screen.geometry(approval)
-    _, action_y = screen.label('Reject', top=bounds['Y'] + bounds['Height'] // 2)
-    action = (bounds['X'] + 3 * bounds['Width'] // 4, action_y)
     time.sleep(5.2)  # The first-contact warning delays approval for five seconds.
+    _, action_y = screen.label('Reject', top=bounds['Y'] + 4 * bounds['Height'] // 5,
+                               bottom=bounds['Y'] + bounds['Height'], left=bounds['X'],
+                               right=bounds['X'] + bounds['Width'] // 2)
+    action = (bounds['X'] + 3 * bounds['Width'] // 4, action_y)
     screen.click(action)
     until(lambda: approval not in screen.apps(), 'approval window closed')
     def input_received():
@@ -481,7 +491,7 @@ def probe(path):
     import gi
     gi.require_version('Gdk', '3.0')
     gi.require_version('Gtk', '3.0')
-    from gi.repository import Gdk, Gtk
+    from gi.repository import Gdk, GLib, Gtk
 
     def record(**event):
         with path.open('a') as output:
@@ -501,6 +511,17 @@ def probe(path):
     colors.load_from_data(b'window { background-color: #12d6a1; }')
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), colors,
                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    if os.environ.get('GDK_BACKEND') == 'wayland':
+        # Headless sway's screencopy waits for damage. Keep one small patch
+        # changing while leaving the screenshot sample points static.
+        marker = Gtk.Label(label='•')
+        fixed.put(marker, 15, 162)
+
+        def redraw_marker():
+            marker.set_text('○' if marker.get_text() == '•' else '•')
+            return GLib.SOURCE_CONTINUE
+
+        GLib.timeout_add(250, redraw_marker)
     window.show_all()
     Gtk.main()
 
@@ -518,13 +539,22 @@ def wayland_smoke(scope, screen, app, key, artifacts, database):
     match = until(lambda: re.search(r'xserver listening on display (:\d+)', read(log)), 'XWayland display')
     output = until(lambda: re.search(r'x11 output .*window id (\d+)', read(log)), 'Weston output window')
     screen.x('windowactivate', '--sync', output.group(1))
+    # A working session bus with no activatable desktop portal.
+    config = runtime / 'bus.conf'
+    config.write_text(f'''<busconfig>
+      <type>session</type><listen>unix:tmpdir={runtime}</listen>
+      <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/>
+      <allow own="*"/></policy></busconfig>''')
+    _, bus_log = scope.start('no-portal-bus', 'dbus-daemon', f'--config-file={config}',
+                             '--nofork', '--print-address=1')
+    bus = until(lambda: re.search(r'^unix:\S+', read(bus_log)), 'session bus without a portal')
     native = screen.env | {'GDK_BACKEND': 'wayland', 'XDG_SESSION_TYPE': 'wayland',
                            'XDG_RUNTIME_DIR': str(runtime), 'WAYLAND_DISPLAY': socket,
-                           'DISPLAY': match.group(1)}
+                           'DISPLAY': match.group(1), 'DBUS_SESSION_BUS_ADDRESS': bus.group(0)}
     controller(scope, screen, app, key, artifacts, 'wayland', native)
     data = scope.folder / 'desktop-state'
     native_log = read(data / 'core/logs/kubedesk.log')
-    assert '"level":"unavailable"' in native_log and '"reason":"waylandSession"' in native_log
+    assert '"level":"unavailable"' in native_log and '"reason":"portalUnavailable"' in native_log
     assert 'controller_only=true' in native_log and 'client host ready' not in native_log
     peer = until(lambda: device_id(data), 'controller registration ID')
     with sqlite3.connect(f'file:{database}?mode=ro', uri=True) as state:
@@ -533,6 +563,150 @@ def wayland_smoke(scope, screen, app, key, artifacts, database):
                   '--server', SERVER, '--duration', '1', peer, env=screen.env,
                   check=False, capture_output=True, text=True)
     assert refused.returncode and 'offline' in refused.stderr.lower(), refused.stderr
+
+
+def start_wayland_portal(scope):
+    runtime = scope.folder / 'runtime'
+    runtime.mkdir(mode=0o700)
+    config_home = scope.folder / 'config'
+    portal_config = config_home / 'xdg-desktop-portal-wlr'
+    portal_config.mkdir(parents=True)
+    (portal_config / 'config').write_text('[screencast]\nchooser_type=none\noutput_name=HEADLESS-1\n')
+    sway_config = scope.folder / 'sway.conf'
+    sway_config.write_text('''xwayland disable
+output HEADLESS-1 mode 1280x1000
+default_border none
+default_floating_border none
+for_window [title="^Input target$"] floating enable, move position 60 620
+for_window [title="^Incoming connection$"] floating enable
+''')
+    env = os.environ | {
+        'XDG_RUNTIME_DIR': str(runtime), 'XDG_CONFIG_HOME': str(config_home),
+        'XDG_SESSION_TYPE': 'wayland', 'XDG_CURRENT_DESKTOP': 'sway', 'GDK_BACKEND': 'wayland',
+        'WLR_BACKENDS': 'headless', 'WLR_HEADLESS_OUTPUTS': '1', 'WLR_RENDERER': 'pixman',
+        'WLR_LIBINPUT_NO_DEVICES': '1', 'LIBGL_ALWAYS_SOFTWARE': '1',
+    }
+    env.pop('DISPLAY', None)
+    env.pop('WAYLAND_DISPLAY', None)
+    scope.start('sway', 'sway', '--config', sway_config, env=env)
+    env['WAYLAND_DISPLAY'] = until(lambda: next((path.name for path in runtime.glob('wayland-*')
+                                               if path.is_socket()), None), 'sway display socket')
+    env['SWAYSOCK'] = str(until(lambda: next(iter(runtime.glob('sway-ipc.*.sock')), None), 'sway IPC'))
+    run('dbus-update-activation-environment', 'WAYLAND_DISPLAY', 'XDG_CURRENT_DESKTOP',
+        'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_SESSION_TYPE', env=env)
+    scope.start('pipewire', 'pipewire', env=env)
+    until(lambda: (runtime / 'pipewire-0').is_socket(), 'PipeWire socket')
+    scope.start('wireplumber', 'wireplumber', env=env)
+
+    def portal_ready():
+        # Let the session bus activate the portal and its sway backend.
+        return run('gdbus', 'call', '--session', '--dest', 'org.freedesktop.portal.Desktop',
+                   '--object-path', '/org/freedesktop/portal/desktop', '--method',
+                   'org.freedesktop.DBus.Properties.Get', 'org.freedesktop.portal.ScreenCast',
+                   'AvailableSourceTypes', env=env, check=False, capture_output=True).returncode == 0
+
+    until(portal_ready, 'ScreenCast interface')
+    return env
+
+
+def portal_host(scope, app, key):
+    env = start_wayland_portal(scope)
+    pointer = scope.folder / 'wayland-test-pointer'
+    run('cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-o', pointer,
+        Path(__file__).with_name('wayland-test-pointer.c'), '-lwayland-client', env=env)
+    _, pointer_log = scope.start('wayland-test-pointer', pointer, env=env)
+    until(lambda: 'test pointer ready' in read(pointer_log), 'headless Wayland pointer')
+    _, portal_calls = scope.start('portal-calls', 'dbus-monitor', '--session',
+                                 "type='method_call',interface='org.freedesktop.portal.ScreenCast',member='CreateSession'",
+                                 env=env)
+
+    def screenshot():
+        return Image.open(io.BytesIO(run('grim', '-o', 'HEADLESS-1', '-', env=env,
+                                         capture_output=True).stdout)).convert('RGB')
+
+    def window(matches):
+        tree = json.loads(run('swaymsg', '-t', 'get_tree', env=env, capture_output=True).stdout)
+        def find(node):
+            if matches(node):
+                return node
+            return next((result for child in node['nodes'] + node['floating_nodes']
+                         if (result := find(child))), None)
+        return find(tree)
+
+    data = app_data(scope, 'desktop-state')
+    prepare_password(scope, data, env)
+    _, desktop_log = start_app(scope, app, env, data, key)
+    main = until(lambda: window(lambda node: node.get('app_id') == APP_ID), 'Wayland app window')
+    peer = until(lambda: device_id(data), 'Wayland host registration')
+    native_log = data / 'core/logs/kubedesk.log'
+    until(lambda: 'client host ready' in read(native_log), 'Wayland host ready')
+    support = json.loads(re.search(r'support=(\{[^\n]*?\})', read(native_log)).group(1))
+    assert support == {'backend': 'portal', 'consent': 'eachTime', 'level': 'experimental',
+                       'reason': None, 'sessionType': 'wayland', 'viewOnly': True}, support
+    scope.start('input-probe', sys.executable, __file__, '--probe', scope.folder / 'probe.jsonl', env=env)
+    probe = until(lambda: window(lambda node: node['name'] == 'Input target'), 'test window in sway')['rect']
+    snapshot = scope.folder / 'host-frame-wayland.png'
+    connection = ['--server', SERVER, '--password', PASSWORD, peer]
+    viewer_args = (BIN / 'kubedesk', '--data-dir', scope.folder / 'viewer', 'connect', *connection)
+    viewer, viewer_log = scope.start('viewer', *viewer_args, '--snapshot', snapshot, '--duration', '40', env=env)
+
+    def approval_window():
+        # GTK's Wayland title bar may keep the application name as the window title.
+        return window(lambda node: node.get('app_id') == APP_ID and node['id'] != main['id'])
+
+    approval_node = until(approval_window, 'Wayland first-contact approval')
+    approval = approval_node['rect']
+    assert 'member=CreateSession' not in read(portal_calls), 'portal opened before app approval'
+    time.sleep(5.2)  # First-contact approval is delayed for five seconds.
+    _, action_y = image_label(screenshot, 'Reject', top=approval['y'] + 4 * approval['height'] // 5,
+                             bottom=approval['y'] + approval['height'], left=approval['x'],
+                             right=approval['x'] + approval['width'] // 2)
+    action_x = approval['x'] + 3 * approval['width'] // 4
+    run('swaymsg', f'seat seat0 cursor set {action_x} {action_y}', env=env, capture_output=True)
+    run('swaymsg', 'seat seat0 cursor press button1; seat seat0 cursor release button1',
+        env=env, capture_output=True)
+    until(lambda: not window(lambda node: node['id'] == approval_node['id']),
+          'Wayland app approval accepted')
+    until(lambda: 'member=CreateSession' in read(portal_calls), 'portal session after approval')
+    until(lambda: re.search(r'\breceived=[1-9]', read(viewer_log)), 'decoded Wayland frames')
+    assert re.search(r'grants=\[View[,\]]', read(native_log)), read(desktop_log)
+    assert not re.search(r'grants=\[[^\]]*\bInput\b', read(native_log)), read(native_log)
+    current = screenshot()
+    current.save(scope.folder / 'host-wayland.png')
+    stop(viewer, signal.SIGINT)
+    assert viewer.returncode == 0, read(viewer_log)
+    with Image.open(snapshot) as captured:
+        assert captured.size == current.size, (captured.size, current.size)
+        x, y = probe['x'], probe['y']
+        for dx, dy in [(20, 22), (320, 45), (160, 148)]:
+            for image in (captured, current):
+                actual = image.getpixel((x + dx, y + dy))[:3]
+                assert max(abs(a - b) for a, b in zip(actual, PROBE_COLOR)) <= 25, (dx, dy, actual)
+
+    again = scope.folder / 'reconnect-wayland.png'
+    until(lambda: 'host session ended' in read(native_log), 'first Wayland connection closed')
+    time.sleep(2)  # Allow the server to retire the previous connection's registration.
+    peer_two, peer_two_log = scope.start('viewer-again', *viewer_args, '--snapshot', again,
+                                         '--duration', '25', env=env)
+    until(lambda: re.search(r'\breceived=[1-9]', read(peer_two_log)), 'decoded frames after reconnect')
+    assert read(portal_calls).count('member=CreateSession') == 1, read(portal_calls)
+    stop(peer_two, signal.SIGINT)
+    assert peer_two.returncode == 0, read(peer_two_log)
+
+
+def portal_scenario(app, key, artifacts):
+    # Sway must run as an ordinary user with its own session bus.
+    user = pwd.getpwnam('desktop-test')
+    with tempfile.TemporaryDirectory(prefix='portal-host-') as directory:
+        os.chown(directory, user.pw_uid, user.pw_gid)
+        result = run('runuser', '-u', user.pw_name, '--', 'dbus-run-session', '--', sys.executable,
+                     __file__, '--portal-host', directory, app, key, check=False, timeout=145)
+        for name in ('host-wayland.png', 'host-frame-wayland.png', 'reconnect-wayland.png'):
+            source = Path(directory) / name
+            if source.is_file():
+                shutil.copyfile(source, artifacts / name)
+    print('PASS wayland-host' if result.returncode == 0 else 'FAIL wayland-host', flush=True)
+    return result.returncode == 0
 
 
 def scenario(job, root, name, artifacts, screen):
@@ -596,6 +770,7 @@ def main(artifacts, installed=False):
             lambda scope: wayland_smoke(scope, wayland, app, key, artifacts,
                                         server_dir / 'devices.sqlite3'),
             lab.folder, 'wayland', artifacts, wayland))
+        results.append(portal_scenario(app, key, artifacts))
         if not all(results):
             raise SystemExit(1)
 
@@ -603,5 +778,13 @@ def main(artifacts, installed=False):
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--probe':
         probe(Path(sys.argv[2]))
+    elif len(sys.argv) == 5 and sys.argv[1] == '--portal-host':
+        with Scope(Path(sys.argv[2])) as scope:
+            try:
+                portal_host(scope, Path(sys.argv[3]), sys.argv[4])
+            except Exception:
+                for log in sorted(scope.folder.rglob('*.log')):
+                    print(f'\n{log.relative_to(scope.folder)}\n{read(log)[-6500:]}', file=sys.stderr)
+                raise
     else:
         main(Path(sys.argv[1]), '--installed' in sys.argv[2:])

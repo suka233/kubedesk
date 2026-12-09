@@ -10,6 +10,7 @@ members = [
     "crates/kd-a11y",
     "crates/kd-codec",
     "crates/kd-input",
+    "crates/kd-portal",
     "crates/kd-clipboard",
     "crates/kd-fs",
     "crates/kd-session",
@@ -50,6 +51,7 @@ kd-capture = { path = "crates/kd-capture", default-features = false }
 kd-a11y = { path = "crates/kd-a11y" }
 kd-codec = { path = "crates/kd-codec", default-features = false }
 kd-input = { path = "crates/kd-input" }
+kd-portal = { path = "crates/kd-portal" }
 kd-clipboard = { path = "crates/kd-clipboard" }
 kd-fs = { path = "crates/kd-fs" }
 kd-session = { path = "crates/kd-session", default-features = false }

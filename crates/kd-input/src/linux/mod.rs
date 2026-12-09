@@ -320,16 +320,20 @@ impl X11Injector {
     }
 }
 
-fn keysym(ch: char) -> Result<u32> {
+pub(crate) fn unicode_keysym(ch: char) -> Option<u32> {
     match ch {
-        '\n' | '\r' => Ok(0xff0d),
-        '\t' => Ok(0xff09),
-        '\u{8}' => Ok(0xff08),
-        '\u{1b}' => Ok(0xff1b),
-        ch if ch.is_control() => Err(os("unsupported control character")),
-        ch if (ch as u32) <= 0xff => Ok(ch as u32),
-        ch => Ok(0x01000000 | ch as u32),
+        '\n' | '\r' => Some(0xff0d),
+        '\t' => Some(0xff09),
+        '\u{8}' => Some(0xff08),
+        '\u{1b}' => Some(0xff1b),
+        ch if ch.is_control() => None,
+        ch if (ch as u32) <= 0xff => Some(ch as u32),
+        ch => Some(0x01000000 | ch as u32),
     }
+}
+
+fn keysym(ch: char) -> Result<u32> {
+    unicode_keysym(ch).ok_or_else(|| os("unsupported control character"))
 }
 
 impl InputInjector for X11Injector {

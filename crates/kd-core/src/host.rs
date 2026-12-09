@@ -1151,6 +1151,11 @@ impl Node {
             if config.pattern {
                 Rc::new(pattern_resources)
             } else {
+                #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+                if crate::resources::uses_portal() {
+                    let data_dir = self.data_dir();
+                    return Rc::new(move || crate::resources::native_wayland_resources(&data_dir));
+                }
                 Rc::new(native_resources)
             }
         });
@@ -1312,6 +1317,8 @@ impl Callbacks {
 }
 
 struct Delegate {
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    portal_view_only: bool,
     #[cfg(feature = "agent")]
     agent_generation: u64,
     #[cfg(feature = "agent")]
@@ -1555,6 +1562,10 @@ impl HostDelegate for Delegate {
                     .contains(permission)
             })
             .filter(|p| {
+                #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+                if self.portal_view_only && *p == Permission::Input {
+                    return false;
+                }
                 #[cfg(feature = "agent")]
                 if self.agent_verified {
                     return matches!(
@@ -2292,7 +2303,13 @@ async fn run_host(
         })
     });
     let (switch_abort, mut switch_cancelled) = watch::channel(false);
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let portal_host = callbacks.default_resources && !callbacks.pattern && windows.is_none() && crate::resources::uses_portal();
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let portal_support = portal_host.then(kd_capture::portal::capabilities).flatten();
     let delegate = Delegate {
+        #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+        portal_view_only: portal_support.is_some_and(|support| support.remote_desktop_version.is_none()),
         #[cfg(feature = "agent")]
         agent_generation,
         #[cfg(feature = "agent")]
@@ -2368,7 +2385,8 @@ async fn run_host(
         kd_session::runtime::advertise_annotation(&mut hello);
     }
     #[cfg(all(target_os = "linux", feature = "screen", feature = "input"))]
-    if callbacks.default_resources && !callbacks.pattern && !agent_verified {
+    if callbacks.default_resources && !callbacks.pattern && !agent_verified
+        && (!portal_host || portal_support.is_some_and(|support| support.cursor_metadata)) {
         kd_session::runtime::advertise_cursor_follow(&mut hello);
     }
     #[cfg(feature = "assist")]
@@ -2408,6 +2426,8 @@ async fn run_host(
         (_, Some(resources)) => resources.capturer.independent_display_capturer().is_some(),
         _ => callbacks.pattern || kd_capture::native_multi_display_supported(),
     };
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let multi_capture = multi_capture || portal_support.is_some();
     if multi_capture && !agent_verified && !recording_required {
         kd_session::runtime::advertise_multi_display(&mut hello);
     }
@@ -2447,7 +2467,8 @@ async fn run_host(
         candidate.session.shutdown().await;
         return Err(error);
     }
-    let ceiling = candidate
+    #[allow(unused_mut)]
+    let mut ceiling = candidate
         .session
         .ready()
         .expect("authenticated")
@@ -2468,12 +2489,63 @@ async fn run_host(
     let _activity = activity::HostActivity::acquire();
     #[cfg(windows)]
     let _timer_resolution = crate::windows_timer::Resolution::request();
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let mut portal_closed = None;
+    #[allow(unused_mut)]
+    let mut narrow_input = false;
     let resources = match prepared {
         Some(resources) => resources,
         None if windows.is_some() => pattern_resources()?,
         // Agent operations own their native resources lazily through the backend.
         // The ordinary video/input driver must not open a second native desktop.
         None if ceiling.contains(&Permission::Agent) => pattern_resources()?,
+        #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+        None if portal_host && ceiling.iter().any(|permission| matches!(permission, Permission::View | Permission::Input | Permission::Annotation)) => {
+            use kd_capture::portal::{PortalError, PortalSession};
+            use kd_proto::v1::CloseReason;
+            let mut ended = candidate.session.ended();
+            let acquired = tokio::select! {
+                result = PortalSession::acquire(node.data_dir()) => result,
+                _ = ended.wait_for(|end| *end != SessionEnd::Open) => return Ok(()),
+                _ = stopped.wait_for(|stop| *stop) => {
+                    candidate.session.close(CloseReason::HostShutdown).await?;
+                    return Ok(());
+                }
+                reason = terminated(directive.clone()) => {
+                    candidate.session.close(reason).await?;
+                    return Ok(());
+                }
+            };
+            let session = match acquired {
+                Ok(session) => session,
+                Err(error) => {
+                    let reason = match error {
+                        PortalError::Denied | PortalError::RestoreRejected | PortalError::Closed => CloseReason::PermissionDenied,
+                        _ => CloseReason::InternalError,
+                    };
+                    let _ = candidate.session.close(reason).await;
+                    return Err(crate::resources::portal_error(error));
+                }
+            };
+            portal_closed = Some(session.closed());
+            if !session.has_input() && ceiling.contains(&Permission::Input) {
+                narrow_input = true;
+                ceiling.retain(|p| *p != Permission::Input);
+                desired.clone_from(&ceiling);
+                directive_sender.send_modify(|directive| directive.ceiling = Some(ceiling.clone()));
+            }
+            let capture_session = session.clone();
+            let capture = tokio::task::spawn_blocking(move || kd_capture::PortalCapturer::new(capture_session))
+                .await.map_err(|_| kd_session::Error::Closed)?;
+            match capture {
+                Ok(capture) => crate::resources::portal_resources(session, capture)?,
+                Err(error) => {
+                    let reason = if session.is_closed() { CloseReason::PermissionDenied } else { CloseReason::InternalError };
+                    let _ = candidate.session.close(reason).await;
+                    return Err(kd_session::Error::from(error).into());
+                }
+            }
+        }
         None if ceiling
             .iter()
             .any(|permission| matches!(permission, Permission::View | Permission::Input | Permission::Annotation)) =>
@@ -2497,6 +2569,9 @@ async fn run_host(
     let unattended = delegate.approval.get() == crate::SessionApproval::Automatic;
     let selected_console = windows.as_ref().map(|windows| windows.selected_console.subscribe());
     let (driver, handle) = HostSession::new(candidate.session, resources, Box::new(delegate))?;
+    if narrow_input {
+        handle.set_permissions(ceiling.clone()).await?;
+    }
     let mut driver = driver.with_collaboration(callbacks.collaboration.clone(), session_id.clone());
     #[cfg(all(target_os = "macos", feature = "screen", feature = "input"))]
     if remote_virtual_displays {
@@ -2674,6 +2749,15 @@ async fn run_host(
     });
     let driver = driver.run();
     tokio::pin!(driver);
+    let portal_revoked = async {
+        #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+        if let Some(mut closed) = portal_closed {
+            let _ = closed.wait_for(|closed| *closed).await;
+            return;
+        }
+        std::future::pending::<()>().await;
+    };
+    tokio::pin!(portal_revoked);
     let local_terminated = terminated(directive_sender.subscribe());
     tokio::pin!(local_terminated);
     let terminated = terminated(directive);
@@ -2729,7 +2813,19 @@ async fn run_host(
                 }
                 std::future::pending::<()>().await
             } => {}
-            result = &mut driver => break result.map(|_| ()).map_err(Error::from),
+            result = async {
+                tokio::select! {
+                    biased;
+                    _ = &mut portal_revoked => None,
+                    result = &mut driver => Some(result),
+                }
+            } => {
+                if let Some(result) = result { break result.map(|_| ()).map_err(Error::from); }
+                tracing::info!(%session_id, "Wayland desktop portal ended screen sharing");
+                let _ = callbacks.events.send(HostEvent::Error("The Wayland desktop portal ended screen sharing".into()));
+                handle.close(kd_proto::v1::CloseReason::PermissionDenied).await?;
+                break driver.await.map(|_| ()).map_err(Error::from);
+            }
             _ = stopped.changed() => { handle.close(kd_proto::v1::CloseReason::HostShutdown).await?; break driver.await.map(|_| ()).map_err(Error::from); }
             Ok(_) = switch_cancelled.wait_for(|cancelled| *cancelled) => { handle.close(kd_proto::v1::CloseReason::Normal).await?; break driver.await.map(|_| ()).map_err(Error::from); }
             reason = &mut local_terminated => { handle.close(reason).await?; break driver.await.map(|_| ()).map_err(Error::from); }

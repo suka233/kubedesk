@@ -1,26 +1,5 @@
-#[cfg(any(target_os = "linux", test))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LinuxSession {
-    X11,
-    Wayland { xwayland: bool },
-    NoDisplay,
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn linux_session(
-    session_type: Option<&std::ffi::OsStr>,
-    wayland_display: Option<&std::ffi::OsStr>,
-    display: Option<&std::ffi::OsStr>,
-) -> LinuxSession {
-    let has_x11 = display.is_some_and(|display| !display.is_empty());
-    if session_type == Some("wayland".as_ref()) || wayland_display.is_some() {
-        LinuxSession::Wayland { xwayland: has_x11 }
-    } else if has_x11 {
-        LinuxSession::X11
-    } else {
-        LinuxSession::NoDisplay
-    }
-}
+#[cfg(target_os = "linux")]
+use kd_sdk::unstable_internal::internal::kd_capture::portal::{self, Capabilities, LinuxSession};
 
 pub(crate) fn uses_app_clipboard() -> bool {
     #[cfg(target_os = "linux")]
@@ -31,62 +10,84 @@ pub(crate) fn uses_app_clipboard() -> bool {
 
 #[cfg(target_os = "linux")]
 fn session() -> LinuxSession {
-    // Runtime tests model a desktop that can host, whatever display the test machine has.
+    // Runtime tests model a desktop that can host on any test machine.
     if cfg!(test) {
-        return LinuxSession::X11;
+        LinuxSession::X11
+    } else {
+        LinuxSession::detect()
     }
-    static SESSION: std::sync::OnceLock<LinuxSession> = std::sync::OnceLock::new();
-    *SESSION.get_or_init(|| {
-        linux_session(
-            std::env::var_os("XDG_SESSION_TYPE").as_deref(),
-            std::env::var_os("WAYLAND_DISPLAY").as_deref(),
-            std::env::var_os("DISPLAY").as_deref(),
-        )
-    })
 }
 
 pub(crate) fn can_host() -> bool {
     #[cfg(target_os = "linux")]
-    return session() == LinuxSession::X11;
+    return match session() {
+        LinuxSession::X11 => true,
+        LinuxSession::Wayland { .. } => portal::capabilities().is_some(),
+        LinuxSession::NoDisplay => false,
+    };
     #[cfg(not(target_os = "linux"))]
     true
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn support() -> serde_json::Value {
-    let (level, session_type, reason) = match session() {
-        LinuxSession::X11 => ("experimental", "x11", None),
-        LinuxSession::Wayland { .. } => ("unavailable", "wayland", Some("waylandSession")),
-        LinuxSession::NoDisplay => ("unavailable", "", Some("noDisplay")),
-    };
-    serde_json::json!({"level": level, "sessionType": session_type, "reason": reason})
+    let session = session();
+    let portal = matches!(session, LinuxSession::Wayland { .. })
+        .then(portal::capabilities)
+        .flatten();
+    support_for(session, portal)
 }
 
-#[cfg(test)]
+#[cfg(target_os = "linux")]
+fn support_for(session: LinuxSession, portal: Option<Capabilities>) -> serde_json::Value {
+    use serde_json::json;
+    match session {
+        LinuxSession::X11 => json!({
+            "level": "experimental", "sessionType": "x11", "reason": null,
+            "backend": "x11", "consent": "none", "viewOnly": false,
+        }),
+        LinuxSession::Wayland { .. } => match portal {
+            Some(portal) => json!({
+                "level": "experimental", "sessionType": "wayland", "reason": null,
+                "backend": "portal",
+                "consent": if portal.remote_desktop_version.is_some_and(|version| version >= 2) { "once" } else { "eachTime" },
+                "viewOnly": portal.remote_desktop_version.is_none(),
+            }),
+            None => {
+                json!({"level": "unavailable", "sessionType": "wayland", "reason": "portalUnavailable"})
+            }
+        },
+        LinuxSession::NoDisplay => {
+            json!({"level": "unavailable", "sessionType": "", "reason": "noDisplay"})
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
     #[test]
-    fn session_detection_prefers_wayland_even_with_xwayland() {
-        let x11 = Some(":0".as_ref());
-        let wayland = Some("wayland-0".as_ref());
-        assert_eq!(linux_session(None, None, x11), LinuxSession::X11);
-        assert_eq!(
-            linux_session(None, wayland, x11),
-            LinuxSession::Wayland { xwayland: true }
-        );
-        assert_eq!(
-            linux_session(Some("wayland".as_ref()), None, x11),
-            LinuxSession::Wayland { xwayland: true }
-        );
-        assert_eq!(
-            linux_session(None, wayland, None),
-            LinuxSession::Wayland { xwayland: false }
-        );
-        assert_eq!(linux_session(None, None, None), LinuxSession::NoDisplay);
-        assert_eq!(
-            linux_session(Some("x11".as_ref()), None, Some("".as_ref())),
-            LinuxSession::NoDisplay
-        );
+    fn wayland_reports_available_portal_capabilities() {
+        let wayland = LinuxSession::Wayland { xwayland: true };
+        for (version, consent, view_only) in [
+            (Some(2), "once", false),
+            (Some(1), "eachTime", false),
+            (None, "eachTime", true),
+        ] {
+            let support = support_for(
+                wayland,
+                Some(Capabilities {
+                    remote_desktop_version: version,
+                    cursor_metadata: false,
+                }),
+            );
+            assert_eq!(support["level"], "experimental");
+            assert_eq!(support["backend"], "portal");
+            assert_eq!(support["consent"], consent);
+            assert_eq!(support["viewOnly"], view_only);
+        }
+        assert_eq!(support_for(wayland, None)["reason"], "portalUnavailable");
+        assert_eq!(support_for(LinuxSession::X11, None)["consent"], "none");
     }
 }

@@ -5,7 +5,7 @@ enum HostSupportLevel {
   /// Fully supported (macOS, Windows).
   supported,
 
-  /// Works with known gaps (Linux X11 sessions).
+  /// Works with known gaps on Linux.
   experimental,
 
   /// This device can only control other devices.
@@ -14,14 +14,21 @@ enum HostSupportLevel {
 
 /// Why hosting is unavailable on this desktop.
 enum HostUnavailableReason {
-  /// The graphical session uses Wayland. Sharing it requires the desktop
-  /// portal, which is not supported yet. Signing in with an X11 (Xorg)
-  /// session enables hosting.
+  /// An older native bridge did not support hosting in Wayland sessions.
   waylandSession,
+
+  /// The Wayland session has no desktop portal for sharing monitors.
+  portalUnavailable,
 
   /// No graphical display was found.
   noDisplay,
 }
+
+/// Native capture and input backend reported by the Linux bridge.
+enum HostCaptureBackend { x11, portal }
+
+/// When the desktop asks for screen sharing consent.
+enum HostConsent { none, once, eachTime }
 
 /// Hosting support of the local desktop. Fixed for the lifetime of the
 /// process: changing the session type requires signing in again.
@@ -30,12 +37,37 @@ class HostPlatformSupport {
     required this.level,
     this.reason,
     this.sessionType = '',
+    this.backend,
+    this.consent = HostConsent.none,
+    this.viewOnly = false,
   }) : assert((level == HostSupportLevel.unavailable) == (reason != null));
 
   const HostPlatformSupport.supported()
     : level = HostSupportLevel.supported,
       reason = null,
-      sessionType = '';
+      sessionType = '',
+      backend = null,
+      consent = HostConsent.none,
+      viewOnly = false;
+
+  factory HostPlatformSupport.fromJson(Map<String, Object?> json) =>
+      HostPlatformSupport(
+        level: HostSupportLevel.values.byName(json['level'] as String),
+        reason: switch (json['reason']) {
+          final String reason => HostUnavailableReason.values.byName(reason),
+          _ => null,
+        },
+        sessionType: json['sessionType'] as String,
+        backend: switch (json['backend']) {
+          final String backend => HostCaptureBackend.values.byName(backend),
+          _ => null,
+        },
+        consent: switch (json['consent']) {
+          final String consent => HostConsent.values.byName(consent),
+          _ => HostConsent.none,
+        },
+        viewOnly: json['viewOnly'] == true,
+      );
 
   final HostSupportLevel level;
 
@@ -45,6 +77,12 @@ class HostPlatformSupport {
   /// Session type reported by the desktop, such as `x11` or `wayland`.
   /// Empty when not applicable. For display only.
   final String sessionType;
+
+  final HostCaptureBackend? backend;
+  final HostConsent consent;
+
+  /// Whether the desktop can share its screen without accepting remote input.
+  final bool viewOnly;
 
   /// Whether this device registers as a host that others can connect to.
   bool get canHost => level != HostSupportLevel.unavailable;

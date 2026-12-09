@@ -6,6 +6,12 @@ use kd_session::runtime::{DisplayMap, HostResources, RegistryEncoderFactory};
 
 use crate::Result;
 
+#[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+use kd_capture::{
+    Capturer,
+    portal::{LinuxSession, PortalError, PortalSession},
+};
+
 /// Creates platform resources on the thread that will run the host session.
 pub type ResourceFactory = Rc<dyn Fn() -> Result<HostResources>>;
 
@@ -14,8 +20,70 @@ pub fn native_resources() -> Result<HostResources> {
     if !cfg!(feature = "screen") && !cfg!(feature = "input") {
         return pattern_resources();
     }
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    match LinuxSession::detect() {
+        LinuxSession::Wayland { .. } => {
+            return native_wayland_resources(&crate::default_data_dir(false)?);
+        }
+        LinuxSession::NoDisplay => {
+            return Err(kd_session::Error::from(kd_capture::CaptureError::Unsupported).into());
+        }
+        LinuxSession::X11 => {}
+    }
     let capturer = kd_capture::default_capturer().map_err(kd_session::Error::from)?;
     native_resources_with_capture(capturer)
+}
+
+#[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+pub(crate) fn uses_portal() -> bool {
+    matches!(LinuxSession::detect(), LinuxSession::Wayland { .. })
+}
+
+#[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+pub(crate) fn portal_error(error: PortalError) -> crate::Error {
+    kd_session::Error::from(kd_capture::CaptureError::Platform(error.to_string())).into()
+}
+
+#[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+pub(crate) fn native_wayland_resources(data_dir: &std::path::Path) -> Result<HostResources> {
+    let session = PortalSession::acquire_blocking(data_dir.to_owned()).map_err(portal_error)?;
+    let capture =
+        kd_capture::PortalCapturer::new(session.clone()).map_err(kd_session::Error::from)?;
+    portal_resources(session, capture)
+}
+
+#[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+pub(crate) fn portal_resources(
+    session: PortalSession,
+    capturer: kd_capture::PortalCapturer,
+) -> Result<HostResources> {
+    let map = DisplayMap::new(capturer.displays().map_err(kd_session::Error::from)?)?;
+    let bindings: Vec<_> = session
+        .monitors()
+        .iter()
+        .filter_map(|monitor| map.id(&monitor.id).map(|id| (id, monitor.node_id)))
+        .collect();
+    let cursor = capturer.cursor_source();
+    let rebuild_input = Box::new(
+        move |displays| -> kd_input::Result<Box<dyn InputInjector>> {
+            if cfg!(feature = "input") && session.has_input() {
+                Ok(Box::new(kd_input::PortalInjector::new(
+                    session.clone(),
+                    displays,
+                    &bindings,
+                )?))
+            } else {
+                Ok(Box::new(NullInput))
+            }
+        },
+    );
+    Ok(HostResources {
+        capturer: Box::new(capturer),
+        cursor,
+        input: rebuild_input(map.input_geometries()).map_err(kd_session::Error::from)?,
+        encoders: native_encoders(),
+        rebuild_input,
+    })
 }
 
 /// Configures native input and encoders against an application-provided screen source.

@@ -12,14 +12,50 @@ void main() {
   test('the mock reports the configured hosting support', () {
     const wayland = HostPlatformSupport(
       level: HostSupportLevel.unavailable,
-      reason: HostUnavailableReason.waylandSession,
+      reason: HostUnavailableReason.portalUnavailable,
       sessionType: 'wayland',
     );
     final client = MockKubeDeskClient(
-      options: const MockOptions.test(platform: DevicePlatform.linux, hostPlatformSupport: wayland),
+      options: const MockOptions.test(
+        platform: DevicePlatform.linux,
+        hostPlatformSupport: wayland,
+      ),
     );
     expect(client.hostSupport.canHost, isFalse);
-    expect(client.hostSupport.reason, HostUnavailableReason.waylandSession);
+    expect(client.hostSupport.reason, HostUnavailableReason.portalUnavailable);
+  });
+
+  test(
+    'portal hosting support carries consent and view-only access through the mock',
+    () {
+      final support = HostPlatformSupport.fromJson({
+        'level': 'experimental',
+        'sessionType': 'wayland',
+        'backend': 'portal',
+        'consent': 'eachTime',
+        'viewOnly': true,
+      });
+      final client = MockKubeDeskClient(
+        options: MockOptions.test(
+          platform: DevicePlatform.linux,
+          hostPlatformSupport: support,
+        ),
+      );
+      expect(client.hostSupport.canHost, isTrue);
+      expect(client.hostSupport.backend, HostCaptureBackend.portal);
+      expect(client.hostSupport.consent, HostConsent.eachTime);
+      expect(client.hostSupport.viewOnly, isTrue);
+    },
+  );
+
+  test('hosting defaults work with an older native bridge', () {
+    final support = HostPlatformSupport.fromJson({
+      'level': 'experimental',
+      'sessionType': 'x11',
+    });
+    expect(support.consent, HostConsent.none);
+    expect(support.viewOnly, isFalse);
+    expect(support.backend, isNull);
   });
 
   test('manual update downloads end at the available phase', () async {

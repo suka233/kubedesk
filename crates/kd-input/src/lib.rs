@@ -17,6 +17,10 @@ pub use native::*;
 
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod linux;
+#[cfg(all(feature = "native", target_os = "linux"))]
+mod wayland;
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub use wayland::PortalInjector;
 #[cfg(all(feature = "native", target_os = "macos"))]
 mod macos;
 #[cfg(all(feature = "native", target_os = "macos"))]

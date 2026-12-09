@@ -18,7 +18,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git wget unzip xz-utils zip \
     build-essential clang cmake ninja-build pkg-config \
-    libgtk-3-dev libasound2-dev meson nasm \
+    libgtk-3-dev libasound2-dev libpipewire-0.3-dev meson nasm \
     && rm -rf /var/lib/apt/lists/*
 
 RUN case "$TARGETARCH" in arm64) rust_arch=aarch64;; amd64) rust_arch=x86_64;; *) exit 1;; esac \
@@ -43,7 +43,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 FROM builder AS test
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    dbus-x11 desktop-file-utils fonts-dejavu-core imagemagick libegl-mesa0 \
-    libgl1-mesa-dri openbox python3-gi python3-pil python3-tomli tesseract-ocr \
-    tesseract-ocr-eng weston xwayland xclip xdg-utils xdotool x11-utils xvfb xauth \
+    dbus-x11 desktop-file-utils fonts-dejavu-core grim imagemagick libegl-mesa0 \
+    libgl1-mesa-dri openbox pipewire python3-gi python3-pil python3-tomli sway tesseract-ocr \
+    tesseract-ocr-eng weston wireplumber xdg-desktop-portal xdg-desktop-portal-wlr xwayland xclip xdg-utils \
+    xdotool x11-utils xvfb xauth \
     && rm -rf /var/lib/apt/lists/*
+
+RUN rustup component add clippy && useradd --create-home desktop-test

@@ -19,6 +19,7 @@ native = [
     "dep:objc2-foundation",
     "dep:windows-sys",
     "dep:x11rb",
+    "dep:kd-portal",
 ]
 
 [dependencies]
@@ -40,6 +41,7 @@ windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Foundati
 anyhow.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+kd-portal = { workspace = true, optional = true }
 x11rb = { workspace = true, optional = true, features = ["xtest", "randr"] }
 
 [[example]]
