@@ -24,6 +24,8 @@ struct ConfirmedRoot {
     kind: Kind,
     title: String,
     focused: bool,
+    title_bar: Option<LogicalRect>,
+    window_buttons: Option<LogicalRect>,
 }
 
 pub(super) fn supported() -> bool {
@@ -227,6 +229,8 @@ pub(super) fn inventory(
             };
             root.title.clone_from(title);
             root.focused = item.focused;
+            root.title_bar = item.title_bar;
+            root.window_buttons = item.window_buttons;
             root
         } else if let Some(root) = classification.confirmed_roots.get_mut(&window.id)
             && !ax.iter().any(|item| item.sheets.contains(&window.id))
@@ -237,18 +241,17 @@ pub(super) fn inventory(
             continue;
         };
         root.stage = window_stage;
-        roots.push((
-            window,
-            metadata(
-                (z, window),
-                root.kind,
-                None,
-                &root.title,
-                foreground && root.focused,
-                window_stage,
-            ),
+        let mut info = metadata(
+            (z, window),
+            root.kind,
+            None,
+            &root.title,
+            foreground && root.focused,
             window_stage,
-        ));
+        );
+        info.title_bar = root.title_bar.map(window_rect);
+        info.window_buttons = root.window_buttons.map(window_rect);
+        roots.push((window, info, window_stage));
     }
     classification
         .confirmed_roots
@@ -305,6 +308,15 @@ pub(super) fn inventory(
         .collect()
 }
 
+fn window_rect(rect: LogicalRect) -> wire::AppViewWindowRect {
+    wire::AppViewWindowRect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +352,8 @@ mod tests {
             dialog,
             focused,
             has_close_button: false,
+            title_bar: None,
+            window_buttons: None,
             sheets,
         }
     }

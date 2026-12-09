@@ -266,6 +266,7 @@ pub(crate) fn app_view_window(window: &kd_sdk::AppViewWindow) -> serde_json::Val
         .as_str_name()
         .trim_start_matches("APP_VIEW_WINDOW_KIND_")
         .to_ascii_lowercase();
+    let rect = |bounds: &kd_sdk::AppViewWindowRect| json!({ "x": bounds.x, "y": bounds.y, "width": bounds.width, "height": bounds.height });
     json!({
         "window_id": window.window_id, "kind": kind, "parent_window_id": window.parent_window_id,
         "title": window.title, "width_px": window.width_px, "height_px": window.height_px,
@@ -275,6 +276,8 @@ pub(crate) fn app_view_window(window: &kd_sdk::AppViewWindow) -> serde_json::Val
         "stream_id": window.stream_id, "capture_x_px": window.capture_x_px,
         "capture_y_px": window.capture_y_px, "capture_width_px": window.capture_width_px,
         "capture_height_px": window.capture_height_px,
+        "title_bar": window.title_bar.as_ref().map(rect),
+        "window_buttons": window.window_buttons.as_ref().map(rect),
     })
 }
 

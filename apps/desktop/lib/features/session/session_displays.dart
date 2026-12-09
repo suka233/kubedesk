@@ -43,6 +43,9 @@ class SessionDisplayViews extends ChangeNotifier {
     if (appView != null) {
       _onAppViewChanged(appView.appViewState);
       appView.appViewChanges.listen(_onAppViewChanged);
+      session.displays.listen((_) {
+        if (_seamlessStages.isNotEmpty) _scheduleSync();
+      });
     }
   }
 
@@ -204,14 +207,22 @@ class SessionDisplayViews extends ChangeNotifier {
       }
     }
     final known = session.currentDisplays;
+    final hostAppIds = {
+      for (final id in access.subscribedDisplayIds)
+        // Window subscriptions can arrive before the display inventory. Keep
+        // those IDs until we can tell a desktop apart from an app stream.
+        if (known.any((d) => d.id == id) ? _isAppScreen(id) : _seamlessStages.isNotEmpty) id,
+    };
+    bool isApp(int id) => hostAppIds.contains(id) || _isAppScreen(id);
+
     for (final id in _windows) {
       // A display that is gone cannot be subscribed any more.
       if (!ids.contains(id) && (known.isEmpty || known.any((d) => d.id == id))) ids.add(id);
     }
     // The screen of an application is the other computer's to add and to take
     // away: what it has subscribed stays, and what the window asked for is kept.
-    for (final id in access.subscribedDisplayIds) {
-      if (!ids.contains(id) && _isAppScreen(id) && known.any((d) => d.id == id)) ids.add(id);
+    for (final id in hostAppIds) {
+      if (!ids.contains(id)) ids.add(id);
     }
     for (final id in _appDisplays.values) {
       if (!ids.contains(id) && (known.isEmpty || known.any((d) => d.id == id))) ids.add(id);
@@ -219,7 +230,7 @@ class SessionDisplayViews extends ChangeNotifier {
     ids.removeWhere(_seamlessStages.contains);
     if (_appOnly) {
       final matched = _matchedId;
-      ids.removeWhere((id) => !_isAppScreen(id) && id != matched && !_isMatchScreen(id));
+      ids.removeWhere((id) => !isApp(id) && id != matched && !_isMatchScreen(id));
       if (matched != null &&
           access.subscribedDisplayIds.contains(matched) &&
           !ids.contains(matched)) {
@@ -231,7 +242,7 @@ class SessionDisplayViews extends ChangeNotifier {
           .where((id) => known.any((d) => d.id == id && d.kind == RemoteDisplayKind.appView))
           .length;
       var desktopSlots = maxDisplays - merged;
-      ids.removeWhere((id) => !_isAppScreen(id) && desktopSlots-- <= 0);
+      ids.removeWhere((id) => !isApp(id) && desktopSlots-- <= 0);
     }
     return ids;
   }
@@ -313,7 +324,12 @@ class SessionDisplayViews extends ChangeNotifier {
       }
       _matchOnMain = first == _matchedId;
       // A display that has a window is not where the tab goes: it keeps its own.
-      if (!_matchOnMain && !_windows.contains(first) && !_isAppScreen(first)) _mainId = first;
+      if (!_matchOnMain &&
+          !_windows.contains(first) &&
+          !_isAppScreen(first) &&
+          session.currentDisplays.any((d) => d.id == first)) {
+        _mainId = first;
+      }
     }
     final wanted = _wanted();
     if (wanted.isNotEmpty && !listEquals(wanted, ids)) _scheduleSync();

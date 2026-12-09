@@ -27,9 +27,9 @@ enum _Route { idle, probing, waiting, dragging, forwarding }
 /// press, the moves and the release, as they are), or to the system, which drags the
 /// window by what it takes to be the title bar.
 ///
-/// A press in the top part of a window is first asked about, as the other computer
-/// knows what is a title bar and this side does not. While the answer is on its way
-/// nothing is sent. If it is a title bar, the press waits until the pointer has moved
+/// Where a window has no title bar geometry, a press in its top part asks the other
+/// computer about it. While the answer is on its way nothing is sent. For a title bar,
+/// the press waits until the pointer has moved
 /// as far as a drag needs, and then the window is dragged by the system and no press
 /// is sent at all; released before that, it was a click, which is sent whole (two of
 /// them in a row maximise the window, as on any title bar). If it is not, the press
@@ -61,19 +61,24 @@ class AppWindowPress {
 
   bool get forwarding => _route == _Route.forwarding;
 
-  /// The main button went down at [at]. With [maybeTitle] it may be on the title bar
-  /// (it is asked); with [viewOnly] nothing is ever sent, so the top part of the window
-  /// is where it is dragged by without asking.
-  void down(Offset at, {required bool maybeTitle, required bool viewOnly}) {
+  /// The main button went down at [at]. [nativeTitle] starts a local gesture.
+  /// [maybeTitle] probes an older host, or starts a local gesture in view-only mode.
+  void down(
+    Offset at, {
+    required bool maybeTitle,
+    required bool viewOnly,
+    bool nativeTitle = false,
+  }) {
     if (_route != _Route.idle) cancel();
     _downAt = at;
     _last = at;
     _released = false;
     _silent = viewOnly;
-    if (viewOnly) {
-      _route = maybeTitle ? _Route.waiting : _Route.idle;
+    if (nativeTitle || (viewOnly && maybeTitle)) {
+      _route = _Route.waiting;
       return;
     }
+    if (viewOnly) return;
     if (!maybeTitle) {
       _route = _Route.forwarding;
       _host.sendButton(at, down: true);

@@ -120,9 +120,14 @@ class AppLinkLauncher extends ChangeNotifier {
   AppLinkFailure? get failure => _failure;
 
   /// Opens what [links] bring, including the one that started this program.
-  void listen(Stream<Uri> links) {
+  void listen(Stream<Uri> links, {bool quitOnInitialCancellation = false}) {
+    var initial = quitOnInitialCancellation;
     _subscription ??= links.listen(
-      (link) => unawaited(open(link)),
+      (link) {
+        final quitOnCancel = initial;
+        initial = false;
+        unawaited(open(link, quitOnCancel: quitOnCancel));
+      },
       // A link the native layer could not give is no reason to stop listening.
       onError: (Object _) {},
     );
@@ -172,7 +177,7 @@ class AppLinkLauncher extends ChangeNotifier {
   // Opening ------------------------------------------------------------------------
 
   /// Opens the app that [link] names, or brings it forward.
-  Future<AppLinkResult> open(Uri link) {
+  Future<AppLinkResult> open(Uri link, {bool quitOnCancel = false}) {
     final parsed = parseAppLink(link.toString());
     if (parsed == null || parsed.pathSegments.length != 2 || _disposed) {
       if (!_disposed) NativeKubeDeskClient.logAppView('event=link_parse status=invalid');
@@ -185,7 +190,11 @@ class AppLinkLauncher extends ChangeNotifier {
     // A second click while the first is still opening is not another opening.
     final running = _running[key];
     if (running != null) return running;
-    final work = _queue.then((_) => _open(parsed, peerId, appKey));
+    final work = _queue.then((_) async {
+      final result = await _open(parsed, peerId, appKey);
+      if (quitOnCancel && result == AppLinkResult.cancelled) await _quitIfEmpty();
+      return result;
+    });
     _queue = work.then<void>((_) {}, onError: (Object _) {});
     _running[key] = work;
     unawaited(
@@ -198,7 +207,10 @@ class AppLinkLauncher extends ChangeNotifier {
 
   Future<AppLinkResult> _open(Uri link, String peerId, String appKey) async {
     if (_disposed) return AppLinkResult.cancelled;
-    if (shell.activate(peerId, appKey)) return AppLinkResult.activated;
+    final existing = shell.entryFor(peerId, appKey)?.appView.session;
+    if (existing != null && _connected(existing) && shell.activate(peerId, appKey)) {
+      return AppLinkResult.activated;
+    }
     final l = _l10n();
     final known = shell.memory.record(peerId, appKey);
     final progress = AppOpeningProgress(
@@ -211,7 +223,21 @@ class AppLinkLauncher extends ChangeNotifier {
     RemoteSession? session;
     var owned = false;
     try {
-      session = _liveSession(peerId);
+      session = existing != null && !existing.currentState.isClosed
+          ? existing
+          : _liveSession(peerId);
+      if (session != null && !await _waitForConnection(session, progress)) session = null;
+      if (_disposed || progress.cancelled) {
+        await _abandon(session, owned, progress);
+        return AppLinkResult.cancelled;
+      }
+      if (session != null &&
+          identical(shell.entryFor(peerId, appKey)?.appView.session, session) &&
+          shell.activate(peerId, appKey)) {
+        progress.finish();
+        await presenter.hide();
+        return AppLinkResult.activated;
+      }
       if (session == null) {
         owned = true;
         NativeKubeDeskClient.logAppView('event=link_connect status=starting');
@@ -304,6 +330,35 @@ class AppLinkLauncher extends ChangeNotifier {
   }
 
   static String? _codeOf(Object error) => error is KdError ? error.code : null;
+
+  static bool _connected(RemoteSession session) =>
+      session.currentState.kind == SessionStateKind.connected &&
+      (session.health?.linkStatus.health ?? LinkHealth.good) == LinkHealth.good;
+
+  Future<bool> _waitForConnection(RemoteSession session, AppOpeningProgress progress) async {
+    if (_connected(session)) return true;
+    final done = Completer<bool>();
+    void check() {
+      if (done.isCompleted) return;
+      if (progress.cancelled || session.currentState.isClosed) {
+        done.complete(false);
+      } else if (_connected(session)) {
+        done.complete(true);
+      }
+    }
+
+    final state = session.state.listen((_) => check());
+    final health = session.health?.linkStatusChanges.listen((_) => check());
+    progress.addListener(check);
+    check();
+    try {
+      return await done.future;
+    } finally {
+      progress.removeListener(check);
+      unawaited(state.cancel());
+      unawaited(health?.cancel());
+    }
+  }
 
   /// The app of [apps] that [appKey] names: by identifier (exactly, and else with no
   /// regard to case), and by name where an app has no identifier.
@@ -429,6 +484,21 @@ class AppLinkLauncher extends ChangeNotifier {
     }
   }
 
+  Future<void> _quitIfEmpty() async {
+    if (_disposed ||
+        _running.length > 1 ||
+        workspace.windows.length != 1 ||
+        workspace.auxWindows.isNotEmpty ||
+        shell.entries.any((entry) => entry.hasWindows)) {
+      return;
+    }
+    final main = workspace.mainWindow;
+    if (main.tabs.every((tab) => tab.isHome) &&
+        workspace.hostSessionsAffectedByClosing(main) == 0) {
+      await workspace.closeWindowNow(main.viewId);
+    }
+  }
+
   /// The app could not be opened: the card goes, the main window comes with the reason.
   Future<AppLinkResult> _fail(
     Uri link,
@@ -438,6 +508,9 @@ class AppLinkLauncher extends ChangeNotifier {
     String? code, {
     KdError? error,
   }) async {
+    if (!progress.cancelled) {
+      await presenter.showMain().then<void>((_) {}, onError: (Object _) {});
+    }
     await _abandon(session, owned, progress);
     if (progress.cancelled) return AppLinkResult.cancelled;
     _failure = AppLinkFailure(
@@ -448,7 +521,6 @@ class AppLinkLauncher extends ChangeNotifier {
       error: error,
     );
     notifyListeners();
-    unawaited(presenter.showMain().then<void>((_) {}, onError: (Object _) {}));
     return AppLinkResult.failed;
   }
 
@@ -476,13 +548,18 @@ class AppLinkLauncher extends ChangeNotifier {
     } on KdError catch (error) {
       progress.onCancel = null;
       if (progress.cancelled) return null;
-      final context = mainContext?.call();
-      // Without a main window to ask in, or while it is asking something else, the
-      // reason is all that can be given.
-      if (context == null || ConnectFlow.running.value) rethrow;
-      // The card steps aside for the dialogs of the main window, which has to be seen.
-      await presenter.hide();
+      if (ConnectFlow.running.value) rethrow;
+      // A direct launch can have the card as its only visible window. Show
+      // the main window before closing the card so the runner stays alive.
       await presenter.showMain();
+      var context = mainContext?.call();
+      if (context == null) {
+        await WidgetsBinding.instance.endOfFrame;
+        context = mainContext?.call();
+      }
+      if (context == null || !context.mounted || ConnectFlow.running.value) rethrow;
+      await presenter.hide();
+      if (progress.cancelled) return null;
       if (!context.mounted) rethrow;
       final session = await ConnectFlow.run(
         context,

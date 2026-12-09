@@ -5072,6 +5072,17 @@ mod tests {
                 stream_id: Some(6),
                 capture_x_px: -14,
                 capture_width_px: 820,
+                title_bar: Some(kd_sdk::AppViewWindowRect {
+                    width: 400.0,
+                    height: 28.0,
+                    ..Default::default()
+                }),
+                window_buttons: Some(kd_sdk::AppViewWindowRect {
+                    x: 8.0,
+                    y: 5.0,
+                    width: 58.0,
+                    height: 14.0,
+                }),
                 ..Default::default()
             }],
             icon_png: vec![137, 80, 78, 71],
@@ -5093,6 +5104,8 @@ mod tests {
             assert_eq!(json["windows"][0]["kind"], "normal");
             assert_eq!(json["windows"][0]["capture_x_px"], -14);
             assert_eq!(json["windows"][0]["stream_id"], 6);
+            assert_eq!(json["windows"][0]["title_bar"]["height"], 28.0);
+            assert_eq!(json["windows"][0]["window_buttons"]["x"], 8.0);
             assert_eq!(json.get("icon_png").is_some(), first);
         }
         display_controls::emit_app_view_drag(

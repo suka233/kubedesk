@@ -465,6 +465,28 @@ void main() {
       expect(rig.session.appViewWindowLog, ['minimize 1', 'activate 1']);
     });
 
+    seamlessTest('the window controls can minimize, maximize, restore, and close', (tester) async {
+      final rig = SeamlessRig.create();
+      await rig.open(tester);
+      await rig.list(tester, [window(1), window(2)]);
+      final local = rig.windows.windowById(1)!;
+      final viewId = local.viewId!;
+      rig.windows.toggleMaximized(local);
+      await settle(tester);
+      expect(rig.host.remoteAppStates[viewId], RemoteAppWindowState.maximized);
+      rig.windows.toggleMaximized(local);
+      await settle(tester);
+      expect(rig.host.remoteAppStates[viewId], RemoteAppWindowState.normal);
+      await rig.windows.minimize(local);
+      await settle(tester);
+      expect(rig.host.remoteAppStates[viewId], RemoteAppWindowState.minimized);
+      expect(rig.windows.windowById(1), isNotNull);
+      await rig.windows.closeRemote(local);
+      await settle(tester);
+      expect(rig.windows.windowById(1), isNull);
+      expect(rig.windows.windowById(2), isNotNull);
+    });
+
     seamlessTest('closing asks the app, and the window goes when the app has closed it', (
       tester,
     ) async {

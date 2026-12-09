@@ -80,13 +80,13 @@ class SeamlessMac extends MockRemoteSession {
     int titleBar = 0,
     super.peerName = 'Office Mac',
     super.peerId = 'office-mac',
+    super.sessionId = 'seamless-1',
   }) : super(
          options: MockOptions.test(
            remoteVirtualDisplays: true,
            appView:
                appView ?? MockAppViewOptions(initialWindows: const [], nativeTitleBarPx: titleBar),
          ),
-         sessionId: 'seamless-1',
          peerPlatform: DevicePlatform.macos,
        );
 

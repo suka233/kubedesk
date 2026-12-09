@@ -102,12 +102,112 @@ pub struct AppWindow {
     pub focused: bool,
     /// Whether Accessibility exposes a close button for the window.
     pub has_close_button: bool,
+    /// Native title bar in points from the top-left corner of the window.
+    pub title_bar: Option<LogicalRect>,
+    /// Bounds enclosing the native window buttons, in window-relative points.
+    pub window_buttons: Option<LogicalRect>,
     /// Attached sheets whose Quartz window IDs can be resolved.
     pub sheets: Vec<u64>,
 }
 
 fn id(element: &Element) -> Option<u64> {
     window_id(element.raw())
+}
+
+fn element_attribute(element: &Element, name: &str) -> Option<Element> {
+    element
+        .attribute(name)
+        .ok()
+        .flatten()
+        .and_then(Element::from_value)
+}
+
+fn window_chrome(
+    window: &Element,
+    title_bar: Option<&Element>,
+    close: Option<&Element>,
+) -> Option<(LogicalRect, Option<LogicalRect>)> {
+    let title_bar = title_bar.and_then(Element::logical_bounds);
+    let title =
+        element_attribute(window, "AXTitleUIElement").and_then(|element| element.logical_bounds());
+    if title_bar.is_none() && title.is_none() {
+        return None;
+    }
+    let frame = window.logical_bounds()?;
+    if !frame.width.is_finite() || frame.width <= 0.0 || !frame.height.is_finite() {
+        return None;
+    }
+    let minimize = element_attribute(window, "AXMinimizeButton");
+    let zoom = element_attribute(window, "AXZoomButton");
+    let buttons = [close, minimize.as_ref(), zoom.as_ref()];
+    let buttons = button_regions(
+        frame,
+        buttons
+            .into_iter()
+            .flatten()
+            .filter_map(Element::logical_bounds),
+    );
+    let content_top = || {
+        let count = window.count("AXContents").ok()?.min(128);
+        window
+            .elements("AXContents", count)
+            .ok()?
+            .iter()
+            .filter_map(Element::logical_bounds)
+            .map(|bounds| bounds.y)
+            .min_by(f64::total_cmp)
+    };
+    let button_bottom = buttons.map_or(0.0, |bounds| bounds.y + bounds.height);
+    let height = if let Some(bar) = title_bar {
+        bar.y + bar.height - frame.y
+    } else if let Some(top) = content_top() {
+        top - frame.y
+    } else {
+        // Some AX trees flatten the content view into controls with arbitrary
+        // top margins. Use only the extent of the measured system controls.
+        let title = title?;
+        (title.y + title.height - frame.y).max(button_bottom)
+    };
+    if !height.is_finite() || height <= 0.0 || height < button_bottom || height >= frame.height {
+        return None;
+    }
+    Some((
+        LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: frame.width,
+            height,
+        },
+        buttons,
+    ))
+}
+
+fn button_regions(
+    frame: LogicalRect,
+    buttons: impl Iterator<Item = LogicalRect>,
+) -> Option<LogicalRect> {
+    buttons
+        .filter_map(|button| {
+            let x = button.x - frame.x;
+            let y = button.y - frame.y;
+            (x >= 0.0
+                && y >= 0.0
+                && button.width > 0.0
+                && button.height > 0.0
+                && x + button.width <= frame.width
+                && y + button.height <= frame.height)
+                .then_some(LogicalRect { x, y, ..button })
+        })
+        .reduce(|left, right| {
+            let x = left.x.min(right.x);
+            let y = left.y.min(right.y);
+            LogicalRect {
+                x,
+                y,
+                width: (left.x + left.width).max(right.x + right.width) - x,
+                height: (left.y + left.height).max(right.y + right.height) - y,
+            }
+        })
 }
 
 fn window_id(element: CFTypeRef) -> Option<u64> {
@@ -250,19 +350,12 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
         if !top_level && !debug {
             continue;
         }
-        let element_attribute = |name| {
-            element
-                .attribute(name)
-                .ok()
-                .flatten()
-                .and_then(Element::from_value)
-        };
-        let has_close_button = element_attribute("AXCloseButton").is_some();
+        let close_button = element_attribute(&element, "AXCloseButton");
         let title = (dialogs || debug)
             .then(|| element.text("AXTitle"))
             .flatten();
         if debug {
-            let parent = element_attribute("AXParent");
+            let parent = element_attribute(&element, "AXParent");
             tracing::debug!(
                 pid = owner.pid,
                 window_id = number,
@@ -271,8 +364,8 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
                 ?title,
                 ax_main = ?element.boolean("AXMain"),
                 ax_minimized = ?element.boolean("AXMinimized"),
-                ax_close_button = has_close_button,
-                ax_minimize_button = element_attribute("AXMinimizeButton").is_some(),
+                ax_close_button = close_button.is_some(),
+                ax_minimize_button = element_attribute(&element, "AXMinimizeButton").is_some(),
                 ax_size = ?element.read_logical_size().ok().map(|size| (size.width, size.height)),
                 ax_parent_role = ?parent.as_ref().and_then(|parent| parent.text("AXRole")),
                 ax_parent_pid = ?parent.as_ref().and_then(Element::pid),
@@ -283,21 +376,36 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
         if !top_level {
             continue;
         }
-        let sheets = if dialogs {
-            element
+        let mut sheets = Vec::new();
+        let chrome = if dialogs {
+            let children = element
                 .elements(
                     "AXChildren",
                     element.count("AXChildren").unwrap_or(0).min(128),
                 )
-                .unwrap_or_default()
-                .iter()
-                .filter(|child| child.text("AXRole").as_deref() == Some("AXSheet"))
-                .filter_map(id)
-                .filter(|&sheet| sheet != number)
-                .collect()
+                .unwrap_or_default();
+            let mut title_bar = None;
+            for child in &children {
+                match child.text("AXRole").as_deref() {
+                    Some("AXTitleBar") => title_bar = Some(child),
+                    Some("AXSheet") => {
+                        if let Some(sheet) = id(child).filter(|&sheet| sheet != number) {
+                            sheets.push(sheet);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            window_chrome(&element, title_bar, close_button.as_ref())
         } else {
-            Vec::new()
+            None
         };
+        tracing::debug!(
+            pid = owner.pid,
+            window_id = number,
+            ?chrome,
+            "app view window chrome"
+        );
         results.push(AppWindow {
             window: Window {
                 id: WindowId(number),
@@ -310,7 +418,9 @@ pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
             },
             dialog,
             focused: Some(number) == main,
-            has_close_button,
+            has_close_button: close_button.is_some(),
+            title_bar: chrome.map(|(title_bar, _)| title_bar),
+            window_buttons: chrome.and_then(|(_, window_buttons)| window_buttons),
             sheets,
         });
     }
@@ -652,6 +762,37 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn native_buttons_are_enclosed_in_window_relative_points() {
+        let frame = LogicalRect {
+            x: -620.0,
+            y: 124.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        let button = |x, y| LogicalRect {
+            x,
+            y,
+            width: 14.0,
+            height: 14.0,
+        };
+        let buttons = [
+            button(-612.0, 129.0),
+            button(-590.0, 130.0),
+            button(-568.0, 131.0),
+        ];
+        assert_eq!(
+            button_regions(frame, buttons.into_iter()),
+            Some(LogicalRect {
+                x: 8.0,
+                y: 5.0,
+                width: 58.0,
+                height: 16.0,
+            })
+        );
+        assert_eq!(button_regions(frame, [button(0.0, 0.0)].into_iter()), None);
+    }
 
     #[test]
     fn observer_services_and_removes_its_source_on_the_worker_thread() {

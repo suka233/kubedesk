@@ -105,6 +105,7 @@ Future<void> launchDesktop({
         dataDir: dataDir,
         client: client,
         workspace: workspace,
+        quitOnInitialCancellation: arguments.contains('--app-link-launch'),
       );
       debugPrint('stage=dart_local elapsed_ms=${elapsed.elapsedMilliseconds}');
     } on Object catch (error) {
