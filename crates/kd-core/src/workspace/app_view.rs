@@ -1024,15 +1024,7 @@ impl DesktopApp {
             &registry,
             std::mem::take(&mut self.windows).into_values(),
             || restore_geometry(&registry),
-            |window, placement, area| {
-                restore_within_display(
-                    window,
-                    placement,
-                    area,
-                    restore_app_view_native,
-                    native::rect,
-                )
-            },
+            restore_app_view_native,
             || {
                 let mut result = Ok(());
                 for display in displays {
@@ -1767,7 +1759,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_keeps_usable_positions_and_only_restores_windows_that_need_it() {
+    fn startup_rechecks_app_view_frames_and_keeps_usable_match_positions() {
         let root = tempfile::tempdir().unwrap();
         {
             let registry = Registry::new(Arc::new(journal::Journal::new(root.path().into())));
@@ -1816,12 +1808,9 @@ mod tests {
                     &physical,
                     |window| {
                         let x = match window.id.0 {
-                            // These positions differ from the saved placements but are usable.
-                            5 => 240.0,
-                            6 => 1550.0,
-                            // Still on a temporary display, or too far right to use.
-                            3 => 2600.0,
-                            _ => FRAME.x,
+                            6 => 1550.0,  // Usable on a physical display.
+                            7 => FRAME.x, // Still off the physical displays.
+                            _ => panic!("app view recovery requires a frame restore"),
                         };
                         Ok(LogicalRect {
                             x,
@@ -1832,7 +1821,7 @@ mod tests {
                     |record, placement| {
                         let id = record.window.id.0;
                         let (_, chosen) = virtual_restore_placement(record, placement, &physical)?;
-                        let expected = if matches!(id, 1 | 7) {
+                        let expected = if matches!(id, 1 | 5 | 7) {
                             (1500.0, 360.0)
                         } else {
                             (100.0, 60.0)
@@ -1856,7 +1845,7 @@ mod tests {
         assert_eq!(remaining[0].window, window(4));
         let mut restored = restored.into_inner();
         restored.sort_unstable();
-        assert_eq!(restored, [1, 2, 3, 4, 7]);
+        assert_eq!(restored, [1, 2, 3, 4, 5, 7]);
     }
 
     #[test]
@@ -1884,33 +1873,18 @@ mod tests {
                     physical: vec![(7, area)],
                 })
             },
-            |window, placement, area| {
+            |window, _, area| {
                 attempts.set(attempts.get() + 1);
                 assert!(journal.load(window).unwrap().is_some());
-                restore_within_display(
-                    window,
-                    placement,
-                    area,
-                    |_, _| {
-                        Err(kd_a11y::Error::Platform(
-                            "window did not accept the saved frame".into(),
-                        ))
-                    },
-                    |_| {
-                        if removed.get() {
-                            assert_eq!(area, MOVED);
-                            Ok(LogicalRect {
-                                height: placement.bounds.height - 30.0,
-                                ..placement.bounds
-                            })
-                        } else {
-                            Ok(LogicalRect {
-                                x: 3000.0,
-                                ..placement.bounds
-                            })
-                        }
-                    },
-                )
+                if removed.get() {
+                    assert_eq!(area, MOVED);
+                    Ok(())
+                } else {
+                    assert_eq!(area, SCREEN);
+                    Err(kd_a11y::Error::Platform(
+                        "window did not accept the saved width".into(),
+                    ))
+                }
             },
             || {
                 assert!(journal.load(window(1)).unwrap().is_some());
@@ -1921,5 +1895,83 @@ mod tests {
         .unwrap();
         assert_eq!(attempts.get(), 2);
         assert!(journal.records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_window_on_its_original_display_keeps_its_record_until_its_frame_is_restored() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = Arc::new(journal::Journal::new(root.path().into()));
+        let registry = Registry::new(journal.clone());
+        let window = window(1);
+        let mut original = placement();
+        original.mode = WindowMode::Normal;
+        original.normal_bounds = None;
+        original.bounds.width = 680.0;
+        let mut saved =
+            SavedWindow::save(&registry, window, &[(7, SCREEN)], false, |_| Ok(original)).unwrap();
+        saved.moved = true;
+        let actual = Cell::new(LogicalRect {
+            width: 800.0,
+            ..original.bounds
+        });
+        assert!(window_on_display(actual.get(), SCREEN));
+        let attempts = Cell::new(0);
+        let accepts_size = Cell::new(false);
+        let restore = |_, requested: Placement, area| {
+            assert_eq!(area, SCREEN);
+            assert_eq!(requested.bounds, original.bounds);
+            attempts.set(attempts.get() + 1);
+            if accepts_size.get() {
+                actual.set(requested.bounds);
+                Ok(())
+            } else {
+                Err(kd_a11y::Error::Platform("window kept its width".into()))
+            }
+        };
+        assert_eq!(
+            finish_windows(
+                &registry,
+                [saved],
+                || Ok(RestoreGeometry {
+                    displays: vec![(7, SCREEN)],
+                    physical: vec![(7, SCREEN)],
+                }),
+                restore,
+                || Ok(()),
+            ),
+            Err(Code::MoveFailed)
+        );
+        assert_eq!(attempts.get(), 2);
+        assert!(journal.load(window).unwrap().is_some());
+
+        let recover = || {
+            journal::recover(
+                &*journal,
+                |record, placement| {
+                    let physical = [(7, SCREEN)];
+                    recover_virtual_placement(
+                        record,
+                        placement,
+                        &physical,
+                        |_| Ok(actual.get()),
+                        |record, placement| {
+                            let ((_, area), requested) =
+                                virtual_restore_placement(record, placement, &physical)?;
+                            restore(record.window, requested, area)
+                        },
+                    )
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        };
+        recover();
+        assert_eq!(attempts.get(), 3);
+        assert!(journal.load(window).unwrap().is_some());
+        accepts_size.set(true);
+        recover();
+        assert_eq!(attempts.get(), 4);
+        assert_eq!(actual.get(), original.bounds);
+        assert!(journal.load(window).unwrap().is_none());
     }
 }

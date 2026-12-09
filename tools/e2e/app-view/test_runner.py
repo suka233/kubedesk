@@ -5,12 +5,16 @@ import json
 import struct
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zlib
 
 from pixels import check_frame
-from runner import AppProcess, Host, ProductionGuard, check_input, check_seamless, check_single_frame
+from runner import (
+    AppProcess, Host, ProductionGuard, check_input, check_seamless, check_single_frame,
+    controller_command,
+)
 
 
 def png_chunk(kind, payload):
@@ -125,6 +129,29 @@ class RunnerTests(unittest.TestCase):
         check_single_frame(path, errors, expected)
         self.assertEqual(errors, [])
         self.assertEqual(len(expected), 2)
+
+    def test_both_scenarios_request_live_control_positions(self):
+        manifest = self.output / "launch.json"
+        manifest.write_text('{"test_id":"fixture"}')
+        host = SimpleNamespace(
+            manifest=manifest, process=SimpleNamespace(executable="test-host"), password="password-file"
+        )
+        fixture = SimpleNamespace(identifier="com.example.test")
+        status = {"listen": "127.0.0.1:1234"}
+        events = self.output / "events.jsonl"
+        single, _ = controller_command(host, status, fixture, self.output, "single-window", events)
+        seamless, _ = controller_command(host, status, fixture, self.output, "seamless", events)
+
+        for command in [single, seamless]:
+            self.assertEqual(command[command.index("--app-view-layout-events") + 1], events)
+        self.assertNotIn("--app-view-input", single)
+        self.assertEqual(single[single.index("--app-view-target-input") + 1], "editor")
+
+        steps = [json.loads(value) for flag, value in zip(seamless, seamless[1:])
+                 if flag == "--app-view-window-step"]
+        self.assertEqual([step["control"] for step in steps if step["action"] == "click_target"],
+                         ["editor", "second", "popup"])
+        self.assertFalse(any(step["action"] == "click" for step in steps))
 
     def test_seamless_checks_all_root_streams_drag_restore_and_popup_timings(self):
         main = {"window_id": 41, "stream_id": 4, "title": "TestWindows", "parent_window_id": None}

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub use crate::platform::workspace::{
     AppWindow, AppWindowObserver, activate_application, app_window_identity_supported, app_windows,
     application_at_position, keyboard_focus_application, move_and_resize, move_window,
-    native_titlebar, resize_window,
+    native_titlebar, resize_window, restore_on_display,
 };
 pub use crate::platform::workspace::{
     activate, close, exit_special, installed_apps, launch, new_window, placement, process, quit,

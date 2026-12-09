@@ -45,6 +45,10 @@ pub(super) enum Step {
         x: i32,
         y: i32,
     },
+    ClickTarget {
+        window: Target,
+        control: String,
+    },
     Key {
         window: Target,
         code: String,
@@ -80,6 +84,7 @@ pub(super) async fn run(
     events: &mut broadcast::Receiver<SessionEvent>,
     directory: Option<&Path>,
     steps: Vec<Step>,
+    layouts: Option<&Path>,
     hold: Option<u64>,
     timeout: Duration,
 ) -> Result<()> {
@@ -95,7 +100,15 @@ pub(super) async fn run(
     for step in steps {
         tokio::time::timeout(
             timeout,
-            perform(session, events, &mut changes, step, directory, timeout),
+            perform(
+                session,
+                events,
+                &mut changes,
+                step,
+                directory,
+                layouts,
+                timeout,
+            ),
         )
         .await??;
     }
@@ -121,6 +134,7 @@ async fn perform(
     changes: &mut watch::Receiver<Option<AppViewWindows>>,
     step: Step,
     directory: Option<&Path>,
+    layouts: Option<&Path>,
     timeout: Duration,
 ) -> Result<()> {
     let snapshot = changes
@@ -132,6 +146,7 @@ async fn perform(
         | Step::Activate { window }
         | Step::Close { window }
         | Step::Click { window, .. }
+        | Step::ClickTarget { window, .. }
         | Step::Key { window, .. }
         | Step::Text { window, .. }
         | Step::Drag { window, .. }
@@ -217,9 +232,11 @@ async fn perform(
             drop(snapshot);
             session.focus_app_view_display(Some(stream)).await?;
             match step {
-                Step::Click { x, y, .. } => {
-                    pointer(session, stream, x, y, Some(true)).await?;
-                    pointer(session, stream, x, y, Some(false)).await?;
+                Step::Click { x, y, .. } => click(session, stream, x, y).await?,
+                Step::ClickTarget { control, .. } => {
+                    let layouts = layouts.context("click_target needs --app-view-layout-events")?;
+                    let [x, y] = layout::click_point(layouts, &control, None).await?;
+                    click(session, stream, x, y).await?;
                 }
                 Step::Key { code, .. } => {
                     session
@@ -318,6 +335,11 @@ async fn operate(
             height_px: size.1,
         })
         .await?)
+}
+
+async fn click(session: &RemoteSession, stream: u64, x: i32, y: i32) -> Result<()> {
+    pointer(session, stream, x, y, Some(true)).await?;
+    pointer(session, stream, x, y, Some(false)).await
 }
 
 async fn pointer(

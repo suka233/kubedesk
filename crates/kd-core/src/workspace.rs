@@ -1048,12 +1048,16 @@ fn restore_virtual_native(
     physical: &[(u32, kd_capture::Rect)],
 ) -> kd_a11y::Result<()> {
     let ((_, area), placement) = virtual_restore_placement(record, placement, physical)?;
-    let restore = if record.app_view.is_some() {
-        restore_app_view_native
-    } else {
-        native::restore
-    };
-    restore_within_display(record.window, placement, area, restore, native::rect)
+    if record.app_view.is_some() {
+        return restore_app_view_native(record.window, placement, area);
+    }
+    restore_within_display(
+        record.window,
+        placement,
+        area,
+        native::restore,
+        native::rect,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -1142,6 +1146,9 @@ fn recover_virtual_placement(
     rect: impl FnOnce(Window) -> kd_a11y::Result<LogicalRect>,
     restore: impl FnOnce(Record, Placement) -> kd_a11y::Result<()>,
 ) -> kd_a11y::Result<()> {
+    if record.app_view.is_some() {
+        return restore(record, placement);
+    }
     let bounds = rect(record.window)?;
     if let Some((display_id, _)) = physical
         .iter()
@@ -1196,13 +1203,23 @@ fn restore_within_display(
 }
 
 #[cfg(target_os = "macos")]
-fn restore_app_view_native(window: Window, mut placement: Placement) -> kd_a11y::Result<()> {
+fn restore_app_view_native(
+    window: Window,
+    mut placement: Placement,
+    area: kd_capture::Rect,
+) -> kd_a11y::Result<()> {
     if placement.mode == WindowMode::Fullscreen {
         native::exit_special(window)?;
         // An interruption during fullscreen exit can leave only the original fullscreen frame.
         placement.normal_bounds.get_or_insert(placement.bounds);
     }
-    native::restore(window, placement)
+    let restored = native::restore_on_display(window, placement, as_logical(area));
+    if matches!(restored, Err(ref error) if !matches!(error, kd_a11y::Error::WindowNotFound))
+        && matches!(native::rect(window), Err(kd_a11y::Error::WindowNotFound))
+    {
+        return Err(kd_a11y::Error::WindowNotFound);
+    }
+    restored
 }
 
 #[cfg(target_os = "macos")]
