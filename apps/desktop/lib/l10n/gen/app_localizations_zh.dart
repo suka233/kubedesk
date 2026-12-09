@@ -3627,6 +3627,128 @@ class AppLocalizationsZh extends AppLocalizations {
   String get installReasonUnknown => '安装程序因为未说明的原因停止了。';
 
   @override
+  String installerOfferNewerTitle(String product, String version) {
+    return '安装 $product $version？';
+  }
+
+  @override
+  String get installerOfferInstalledLabel => '已安装';
+
+  @override
+  String get installerOfferNewLabel => '新版本';
+
+  @override
+  String get installerOfferThisInstallerLabel => '这个安装包';
+
+  @override
+  String installerOfferVersionsNewer(String installed, String version) {
+    return '已安装 $installed，新版本 $version';
+  }
+
+  @override
+  String installerOfferVersionsOlder(String installed, String version) {
+    return '已安装 $installed，这个安装包 $version';
+  }
+
+  @override
+  String get installerOfferStepAdmin => '需要管理员授权，Windows 会弹出确认窗口';
+
+  @override
+  String installerOfferStepClose(String product) {
+    return '会关闭这台电脑上所有用户正在运行的 $product，后台服务也会短暂重启';
+  }
+
+  @override
+  String get installerOfferStepReopen => '装好后自动重新打开';
+
+  @override
+  String installerOfferFile(String name) {
+    return '安装包文件：$name';
+  }
+
+  @override
+  String get installerOfferLater => '稍后';
+
+  @override
+  String get installerOfferInstall => '安装';
+
+  @override
+  String get installerOfferRetry => '重试';
+
+  @override
+  String get installerOfferPreparing => '正在准备安装…';
+
+  @override
+  String get installerOfferBusyTitle => '先结束正在进行的远程会话';
+
+  @override
+  String installerOfferBusyBody(String product) {
+    return '安装会关闭 $product，连着的会话会中断。结束它们之后，再点“安装”。';
+  }
+
+  @override
+  String get installerOfferFailedTitle => '没能开始安装';
+
+  @override
+  String get installerOfferFailedBody => '再试一次。如果还是不行，过一会儿重新打开安装包。';
+
+  @override
+  String installerOfferFailedWith(String error) {
+    return '没能开始安装：$error';
+  }
+
+  @override
+  String get installerOfferOlderTitle => '要退回旧版本吗？';
+
+  @override
+  String installerOfferOlderLead(String version, String installed) {
+    return '这个安装包（$version）比已安装的版本（$installed）旧。';
+  }
+
+  @override
+  String get installerOfferOlderNote => '旧版本可能读不了新版本保存的设置。装完后，自动更新还会提示有新版本。';
+
+  @override
+  String get installerOfferKeep => '保留当前版本';
+
+  @override
+  String get installerOfferInstallOlder => '安装旧版本';
+
+  @override
+  String installerOfferSame(String version) {
+    return '已安装这个版本（$version）';
+  }
+
+  @override
+  String get installerOfferReinstall => '重新安装';
+
+  @override
+  String get installerOfferReinstallBusy => '先结束正在进行的远程会话，再重新安装。';
+
+  @override
+  String get installerOfferUnrecognized => '无法识别这个安装包';
+
+  @override
+  String installerOutcomeSucceeded(String product, String version) {
+    return '已更新到 $product $version';
+  }
+
+  @override
+  String installerOutcomeCancelled(String version) {
+    return '没有安装 $version：已取消管理员授权。想安装时再打开一次安装包即可。';
+  }
+
+  @override
+  String installerOutcomeFailed(String version) {
+    return '没有安装 $version';
+  }
+
+  @override
+  String installerOutcomeFailedWith(String version, String error) {
+    return '没有安装 $version：$error';
+  }
+
+  @override
   String get hostServiceTitle => '后台运行：状态与权限';
 
   @override

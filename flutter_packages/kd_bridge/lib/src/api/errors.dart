@@ -6,6 +6,9 @@ abstract final class KdErrorCode {
   /// The user dismissed an operating system confirmation.
   static const cancelled = 'cancelled';
 
+  /// The opened file has no readable installer resource for this product.
+  static const unrecognizedInstaller = 'unrecognized_installer';
+
   /// Protected settings need local PIN verification.
   static const settingsLocked = 'settings_locked';
 

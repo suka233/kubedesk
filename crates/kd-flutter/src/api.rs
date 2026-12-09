@@ -402,26 +402,38 @@ pub fn create_desktop_updater() -> Result<DesktopUpdater, BridgeError> {
 }
 
 impl DesktopUpdater {
-    /// Checks, downloads or installs on a native worker thread.
+    /// Runs an update or installer offer operation on a native worker thread.
     pub fn request(
         &self,
         operation: u32,
         active_sessions: u32,
         proxy: Option<String>,
+        installer_path: Option<String>,
     ) -> Result<String, BridgeError> {
         let proxy = parse_proxy(proxy)?;
         self.0
-            .request(operation, active_sessions, proxy.as_ref())
+            .request_with_installer(
+                operation,
+                active_sessions,
+                proxy.as_ref(),
+                installer_path.as_deref().map(std::path::Path::new),
+            )
             .map(|value| value.to_string())
             .map_err(update_error)
     }
 }
 
 fn update_error(error: kd_sdk::Error) -> BridgeError {
-    match error {
-        kd_sdk::Error::Proxy(_) => error.into(),
-        _ => BridgeError::new("update", error.to_string()),
-    }
+    let code = match &error {
+        kd_sdk::Error::Proxy(_) | kd_sdk::Error::Unsupported(_) => return error.into(),
+        kd_sdk::Error::Operation(inner) => match inner.downcast_ref::<kd_sdk::updates::Error>() {
+            Some(kd_sdk::updates::Error::UnrecognizedInstaller) => "unrecognized_installer",
+            Some(kd_sdk::updates::Error::Busy) => "busy",
+            _ => "update",
+        },
+        _ => "update",
+    };
+    BridgeError::new(code, error.to_string())
 }
 
 /// Prevents new sessions from starting while the updater hands off installation.

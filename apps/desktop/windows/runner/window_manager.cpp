@@ -356,11 +356,30 @@ void WindowManager::Initialize(FlutterDesktopEngineRef engine) {
         }
         result->Success(Value(std::exchange(guest_links_, {})));
       });
+  installer_offer_channel_ = std::make_unique<flutter::MethodChannel<Value>>(
+      registrar_->messenger(), "kubedesk/installer-offers",
+      &flutter::StandardMethodCodec::GetInstance());
+  installer_offer_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<Value>& call,
+             std::unique_ptr<Result> result) {
+        if (call.method_name() != "takePending") {
+          result->NotImplemented();
+          return;
+        }
+        result->Success(Value(std::exchange(installer_offers_, {})));
+      });
 }
 
 void WindowManager::ReceiveGuestLink(std::string link) {
   guest_links_.emplace_back(std::move(link));
   if (guest_link_channel_) guest_link_channel_->InvokeMethod("pending", nullptr);
+}
+
+void WindowManager::ReceiveInstallerOffer(std::string path) {
+  installer_offers_.emplace_back(std::move(path));
+  if (installer_offer_channel_) {
+    installer_offer_channel_->InvokeMethod("pending", nullptr);
+  }
 }
 
 void WindowManager::AttachMain(FlutterDesktopViewControllerRef controller,
@@ -396,6 +415,7 @@ void WindowManager::DestroyAll() {
   }
   channel_.reset();
   guest_link_channel_.reset();
+  installer_offer_channel_.reset();
   installation_.reset();
   registrar_.reset();
 }

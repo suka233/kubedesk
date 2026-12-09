@@ -1,21 +1,27 @@
 import 'dart:async';
 
+import '../api/errors.dart';
+import '../api/installer_offers.dart';
 import '../api/maintenance.dart';
 import '../api/models.dart';
 import '../update_check_schedule.dart';
 
 /// In-memory desktop maintenance that simulates checks without fetching updates.
-class MockDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSettings {
+class MockDesktopMaintenance
+    implements DesktopMaintenance, AutomaticUpdateSettings, InstallerOffers {
   MockDesktopMaintenance({this.updatesEnabled = true, this._autoCheckForUpdates = true});
 
   /// Whether the simulated build has an update channel.
   final bool updatesEnabled;
   final _updates = StreamController<UpdateStatus>.broadcast();
   final _autoCheckChanges = StreamController<bool>.broadcast();
+  final _installerOfferChanges = StreamController<InstallerOffer?>.broadcast();
   late final _autoChecks = UpdateCheckSchedule(checkForUpdates);
   bool _started = false;
   bool _autoCheckForUpdates;
   UpdateStatus _current = const UpdateStatus(phase: UpdatePhase.disabled);
+  InstallerOffer? _currentInstallerOffer;
+  InstallOutcome? _installOutcome;
 
   /// Starts the update simulation. Called by the mock client on startup.
   void start() {
@@ -40,6 +46,41 @@ class MockDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSetti
   bool get autoCheckForUpdates => _autoCheckForUpdates;
   @override
   Stream<bool> get autoCheckForUpdatesChanges => _autoCheckChanges.stream;
+
+  /// Simulates opening an installer. A later offer replaces the current one.
+  void simulateInstallerOffer(InstallerOffer offer) => _publishInstallerOffer(offer);
+
+  /// Provides a one-time result for the next [takeInstallOutcome] call.
+  void simulateInstallOutcome(InstallOutcome outcome) => _installOutcome = outcome;
+
+  @override
+  InstallerOffer? get currentInstallerOffer => _currentInstallerOffer;
+
+  @override
+  Stream<InstallerOffer?> get installerOfferChanges => _installerOfferChanges.stream;
+
+  @override
+  Stream<KdError> get installerOfferFailures => const Stream.empty();
+
+  @override
+  Future<void> installOffer() => dismissOffer();
+
+  @override
+  Future<void> dismissOffer() async {
+    if (_currentInstallerOffer != null) _publishInstallerOffer(null);
+  }
+
+  @override
+  InstallOutcome? takeInstallOutcome() {
+    final outcome = _installOutcome;
+    _installOutcome = null;
+    return outcome;
+  }
+
+  void _publishInstallerOffer(InstallerOffer? offer) {
+    _currentInstallerOffer = offer;
+    _installerOfferChanges.add(offer);
+  }
 
   @override
   Future<void> setAutoCheckForUpdates(bool enabled) async {
@@ -94,6 +135,10 @@ class MockDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSetti
   Future<void> dispose() async {
     _started = false;
     _autoChecks.stop();
-    await Future.wait([_updates.close(), _autoCheckChanges.close()]);
+    await Future.wait([
+      _updates.close(),
+      _autoCheckChanges.close(),
+      _installerOfferChanges.close(),
+    ]);
   }
 }

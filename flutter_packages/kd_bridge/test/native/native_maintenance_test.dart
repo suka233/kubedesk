@@ -2,16 +2,109 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/native.dart';
 import 'package:kd_bridge/src/native/generated/api.dart' as rust;
+import 'package:kd_bridge/src/native/native_maintenance.dart';
 import 'package:kd_bridge/src/native/native_store.dart';
 
 import '_settings_api.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Windows installer offers use the startup queue and replace the pending offer', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final directory = await Directory.systemTemp.createTemp('installer-offers-');
+    addTearDown(() => directory.delete(recursive: true));
+    final updater = _TestInstallerUpdater();
+    final api = _UpdateApi(updater)..install();
+    addTearDown(api.dispose);
+    const channel = MethodChannel('kubedesk/installer-offers');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final pending = ['invalid.exe', 'Older setup.exe'];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'takePending');
+      final paths = pending.toList();
+      pending.clear();
+      return paths;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    Future<void> push(String path) async {
+      pending.add(path);
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(const MethodCall('pending')),
+        null,
+      );
+    }
+
+    var sessions = 0;
+    final maintenance = NativeDesktopMaintenance(
+      dataDir: directory.path,
+      store: NativeStore(directory),
+      activeSessions: () => sessions,
+      server: () => (address: '', pin: ''),
+      proxy: () => null,
+      hostDevice: () => throw StateError('Unexpected host request'),
+      hasFixedPassword: () => false,
+      setFixedPassword: (_) async {},
+      beginHostHandoff: () async {},
+      finishHostHandoff: () async {},
+      prepareToExit: () async => fail('An active session must prevent exiting'),
+    );
+    addTearDown(maintenance.dispose);
+    await maintenance.start();
+    expect(pending, isEmpty);
+    expect(maintenance.currentInstallerOffer?.kind, InstallerOfferKind.older);
+
+    final outcome = maintenance.takeInstallOutcome();
+    expect(outcome?.version, '2.0.0');
+    expect(outcome?.succeeded, isFalse);
+    expect(outcome?.cancelled, isTrue);
+    expect(maintenance.takeInstallOutcome(), isNull);
+    expect(updater.operations.where((op) => op == 7), hasLength(1));
+
+    final changes = <InstallerOffer?>[];
+    final changesSubscription = maintenance.installerOfferChanges.listen(changes.add);
+    addTearDown(changesSubscription.cancel);
+    final failures = <String>[];
+    final failureSubscription = maintenance.installerOfferFailures.listen(
+      (error) => failures.add(error.code),
+    );
+    addTearDown(failureSubscription.cancel);
+    await Future<void>.delayed(Duration.zero);
+    expect(failures, [KdErrorCode.unrecognizedInstaller]);
+
+    final received = maintenance.installerOfferChanges.first;
+    await push('Newer setup.exe');
+    final offer = (await received)!;
+    expect(offer.kind, InstallerOfferKind.newer);
+    expect(offer.installedVersion, '1.0.0');
+    expect(offer.fileName, 'Newer setup.exe');
+    final rejected = maintenance.installerOfferFailures.first;
+    await push('invalid.exe');
+    expect((await rejected).code, KdErrorCode.unrecognizedInstaller);
+    expect(maintenance.currentInstallerOffer, same(offer));
+    expect(failures, List.filled(2, KdErrorCode.unrecognizedInstaller));
+
+    sessions = 1;
+    await expectLater(
+      maintenance.installOffer(),
+      throwsA(isA<KdError>().having((error) => error.code, 'code', 'busy')),
+    );
+    expect(maintenance.currentInstallerOffer, same(offer));
+    expect(updater.operations, isNot(contains(5)));
+    await maintenance.dismissOffer();
+    await maintenance.dismissOffer();
+    expect(maintenance.currentInstallerOffer, isNull);
+    expect(changes, [offer, null]);
+    expect(updater.operations.where((op) => op == 6), hasLength(1));
+  });
 
   group('native desktop maintenance', () {
     late Directory directory;
@@ -247,6 +340,7 @@ class _TestUpdater implements rust.DesktopUpdater {
     required int operation,
     required int activeSessions,
     String? proxy,
+    String? installerPath,
   }) async {
     switch (operation) {
       case 0:
@@ -263,8 +357,53 @@ class _TestUpdater implements rust.DesktopUpdater {
       case 2:
         await download!.future;
         return '{}';
+      case 7:
+        return '{}';
       default:
         throw StateError('Unexpected update operation $operation');
+    }
+  }
+}
+
+class _TestInstallerUpdater extends _TestUpdater {
+  _TestInstallerUpdater() : super(enabled: false);
+
+  final operations = <int>[];
+
+  @override
+  Future<String> request({
+    required int operation,
+    required int activeSessions,
+    String? proxy,
+    String? installerPath,
+  }) async {
+    operations.add(operation);
+    switch (operation) {
+      case 4:
+        if (installerPath == 'invalid.exe') {
+          throw const rust.BridgeError(code: KdErrorCode.unrecognizedInstaller, message: 'Invalid');
+        }
+        final older = installerPath == 'Older setup.exe';
+        return jsonEncode({
+          'kind': older ? 'older' : 'newer',
+          'version': older ? '0.9.0' : '2.0.0',
+          'installed_version': '1.0.0',
+          'file_name': installerPath,
+        });
+      case 6:
+        return '{}';
+      case 7:
+        return jsonEncode({
+          'outcome': {
+            'succeeded': false,
+            'cancelled': true,
+            'error': '',
+            'exit_code': 1223,
+            'version': '2.0.0',
+          },
+        });
+      default:
+        return super.request(operation: operation, activeSessions: activeSessions, proxy: proxy);
     }
   }
 }
