@@ -126,7 +126,26 @@ fn availability(
 }
 
 fn drm_resources() -> kd_core::Result<HostResources> {
-    let capturer = DrmCapturer::new().map_err(kd_core::FeatureError::from)?;
+    let capturer = match DrmCapturer::new() {
+        Ok(capturer) => capturer,
+        Err(first) => {
+            // A locked or idle desktop can switch its outputs off. A key press
+            // wakes them; wait for the mode to come back and look again.
+            if let Err(error) = wake_outputs() {
+                tracing::warn!(%error, "could not wake the displays");
+                return Err(kd_core::FeatureError::from(first).into());
+            }
+            let mut result = Err(first);
+            for _ in 0..6 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                result = DrmCapturer::new();
+                if result.is_ok() {
+                    break;
+                }
+            }
+            result.map_err(kd_core::FeatureError::from)?
+        }
+    };
     let displays = DisplayMap::new(capturer.displays().map_err(kd_core::FeatureError::from)?)?;
     let rebuild_input = Box::new(|displays| -> kd_input::Result<Box<dyn InputInjector>> {
         Ok(Box::new(UinputInjector::new(displays)?))
@@ -138,6 +157,23 @@ fn drm_resources() -> kd_core::Result<HostResources> {
         encoders: Box::new(RegistryEncoderFactory),
         rebuild_input,
     })
+}
+
+/// Presses Shift on a short-lived virtual keyboard, which wakes switched-off outputs.
+fn wake_outputs() -> kd_input::Result<()> {
+    let mut device = UinputInjector::new(vec![kd_input::DisplayGeometry {
+        id: 0,
+        pixel_width: 1,
+        pixel_height: 1,
+        scale_factor: 1.0,
+        origin_x: 0.0,
+        origin_y: 0.0,
+    }])?;
+    // The compositor needs a moment to open a new input device.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let shift = kd_input::HidUsage::keyboard(0xe1);
+    device.key(shift, true)?;
+    device.key(shift, false)
 }
 
 async fn run() -> Result<()> {
