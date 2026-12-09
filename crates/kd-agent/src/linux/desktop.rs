@@ -618,6 +618,10 @@ mod tests {
             environment[OsStr::new("HOME")],
             Some(OsStr::new("/example"))
         );
+        // The native portal looks up authorization in the helper user's data directory.
+        for key in ["KD_DATA_DIR", "XDG_DATA_HOME"] {
+            assert!(!environment.contains_key(OsStr::new(key)));
+        }
         assert_eq!(environment[OsStr::new("USER")], Some(OsStr::new("example")));
         assert_eq!(
             environment[OsStr::new("XDG_RUNTIME_DIR")],

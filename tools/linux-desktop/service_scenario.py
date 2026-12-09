@@ -18,7 +18,7 @@ import wave
 from PIL import Image
 
 from scenarios import (BIN, PASSWORD, PROBE_COLOR, SERVER, Screen, read, read_events, run,
-                       start_wayland_portal, stop, until)
+                       start_wayland_portal, stop, until, wait_for_delayed_portal_frame)
 
 SOCKET = '/run/kubedesk/panel.sock'
 STATE = Path('/var/lib/kubedesk')
@@ -167,10 +167,12 @@ def _set_mode(mode):
     return {'kind': 'ApprovalMode', 'mode': mode}
 
 
-def _clipboard(scope, host_env, viewer_screen, peer, viewer_dir, display, as_user=()):
+def _clipboard(scope, host_env, viewer_screen, peer, viewer_dir, display, as_user=(), delayed_consent=False):
     process, log = scope.start(f'{display}-clipboard', BIN / 'kubedesk', '--data-dir', viewer_dir,
-        'connect', '--server', SERVER, '--password', PASSWORD, peer, '--duration', '30',
+        'connect', '--server', SERVER, '--password', PASSWORD, peer, '--duration', '55' if delayed_consent else '30',
         '--snapshot', scope.folder / f'{display}-clipboard.png', '--test-clipboard', env=viewer_screen.env)
+    if delayed_consent:
+        wait_for_delayed_portal_frame(process, log, host_env)
 
     def clipboard_ready():
         output = read(log)
@@ -355,7 +357,7 @@ def _exercise(scope, screen, app, key, evidence):
     print('PASS unattended fixed password captured video and injected input without a prompt.', flush=True)
 
     # GTK can activate the portal on this bus as soon as the X11 panel starts.
-    wayland = start_wayland_portal(scope, login_env, _as_user(user), xwayland=True)
+    wayland = start_wayland_portal(scope, login_env, _as_user(user), xwayland=True, delayed_consent=True)
 
     # The regular user's Flutter application uses this same service instead of hosting again.
     data = Path('/home/desktop-user/client')
@@ -454,6 +456,7 @@ def _exercise(scope, screen, app, key, evidence):
 
     _write_seat(seat, first | {'wayland': True, 'display': wayland['WAYLAND_DISPLAY'],
                                'xwayland_display': wayland['DISPLAY']})
+    assert 'Ok' in _panel([drm_capture])['replies'][0]
     helper = _wait_helper(service, user_uid, user_gid, extra_gid)
     until(online, 'Wayland and XWayland helper')
     scope.start('xwayland-service-probe', *_as_user(user), sys.executable,
@@ -461,7 +464,12 @@ def _exercise(scope, screen, app, key, evidence):
                 runtime / 'service-probe.jsonl', env=wayland | {'GDK_BACKEND': 'x11'})
     until(lambda: run(*_as_user(user), 'xdotool', 'search', '--onlyvisible', '--name', '^Input target$',
                       env=wayland, check=False, capture_output=True).returncode == 0, 'XWayland test window')
-    _clipboard(scope, wayland, second, peer, viewer, 'XWayland', _as_user(user))
+    agent_log = scope.folder / 'agent.log'
+    before = len(read(agent_log))
+    _clipboard(scope, wayland, second, peer, viewer, 'XWayland', _as_user(user), delayed_consent=True)
+    assert _helper_pids(service) == [helper], read(agent_log)[before:]
+    assert 'desktop portal could not open; trying DRM helper' not in read(agent_log)[before:]
+    print('PASS delayed portal consent kept the original service helper and delivered frames.', flush=True)
 
     stop(service)
     assert service.returncode == 0 and not Path(SOCKET).exists()

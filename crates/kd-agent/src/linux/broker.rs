@@ -1,6 +1,7 @@
 //! Routes desktop RPC to one helper for the lifetime of its foreground login.
 
 use anyhow::{Result, ensure};
+use kd_capture::portal::PortalSession;
 use kd_core::{ServiceDesktopResources, internal::kd_session::runtime::ClipboardFactory};
 use std::{
     collections::HashSet,
@@ -35,32 +36,62 @@ use super::{
 
 struct Call {
     packet: Packet<Request>,
-    reply: Option<(Instant, mpsc::SyncSender<io::Result<Packet<Response>>>)>,
+    deadline: Option<Instant>,
+    reply: Option<mpsc::SyncSender<io::Result<Packet<Response>>>>,
 }
 
 pub(super) struct Broker {
     sender: queue::Sender<Call>,
     runtime: Handle,
     features: watch::Receiver<UserFeatures>,
+    wayland: bool,
 }
 
-fn timeout(command: &Operation) -> Duration {
-    if matches!(command, Operation::Open | Operation::OpenWithCapabilities) {
-        // The desktop portal can require local confirmation during initialization.
-        Duration::from_secs(55)
+const REQUEST_WAIT: Duration = Duration::from_secs(5);
+const NATIVE_OPEN_WAIT: Duration = Duration::from_secs(55);
+// The portal enforces the authorization deadline. Leave time after consent
+// for the helper to negotiate PipeWire formats and reply to Open.
+const PORTAL_OPEN_WAIT: Duration =
+    PortalSession::CONSENT_TIMEOUT.saturating_add(Duration::from_secs(15));
+// PipeWire capture may retry while waiting up to ten seconds for its first frame.
+const PORTAL_CAPTURE_WAIT: Duration = Duration::from_secs(15);
+
+fn opens_resources(command: &Operation) -> bool {
+    matches!(command, Operation::Open | Operation::OpenWithCapabilities)
+}
+
+fn request_wait(command: &Operation, wayland: bool) -> Duration {
+    if wayland
+        && matches!(
+            command,
+            Operation::Start { .. } | Operation::StartDisplay { .. }
+        )
+    {
+        PORTAL_CAPTURE_WAIT
     } else {
-        Duration::from_secs(5)
+        REQUEST_WAIT
     }
 }
 
 impl Rpc for Broker {
     fn call(&self, packet: Packet<Request>) -> io::Result<Packet<Response>> {
-        let wait = timeout(&packet.message.command) + Duration::from_secs(1);
+        // The relay times Open from dispatch so a queued connection gets its
+        // own authorization window and a DRM retry has its own deadline.
+        let wait = (!opens_resources(&packet.message.command)).then(|| {
+            let mut wait =
+                request_wait(&packet.message.command, self.wayland) + Duration::from_secs(1);
+            if self.wayland {
+                // Requests can queue behind the first frame on the ordered helper pipe.
+                wait += PORTAL_CAPTURE_WAIT;
+            }
+            wait
+        });
         let (reply, response) = mpsc::sync_channel(1);
         self.sender
             .try_send(Call {
                 packet,
-                reply: Some((Instant::now() + wait, reply)),
+                deadline: wait.map(|wait| Instant::now() + wait),
+                reply: Some(reply),
             })
             .map_err(|error| {
                 io::Error::new(
@@ -72,7 +103,13 @@ impl Rpc for Broker {
                     "desktop helper is unavailable",
                 )
             })?;
-        response.recv_timeout(wait).map_err(|error| match error {
+        let response = match wait {
+            Some(wait) => response.recv_timeout(wait),
+            None => response
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        response.map_err(|error| match error {
             mpsc::RecvTimeoutError::Timeout => {
                 io::Error::new(io::ErrorKind::TimedOut, "desktop helper did not answer")
             }
@@ -86,6 +123,7 @@ impl Rpc for Broker {
         // Cleanup must reach a live helper even when the regular bounded queue is full.
         if let Err(queue::error::TrySendError::Full(call)) = self.sender.try_send(Call {
             packet,
+            deadline: None,
             reply: None,
         }) {
             let sender = self.sender.clone();
@@ -147,6 +185,7 @@ struct Endpoint {
     child: Child,
     stream: UnixStream,
     drm: bool,
+    wayland: bool,
     clipboard: Option<Arc<user_rpc::Endpoint>>,
     features: UserFeatures,
 }
@@ -218,6 +257,7 @@ impl Endpoint {
             child,
             stream,
             drm,
+            wayland: desktop.is_wayland(),
             clipboard,
             features,
         })
@@ -255,8 +295,6 @@ impl Endpoint {
     }
 }
 
-const PORTAL_FALLBACK_WAIT: Duration = Duration::from_secs(20);
-
 fn opened(response: &io::Result<Packet<Response>>) -> bool {
     matches!(response, Ok(packet) if matches!(packet.message, Response::Opened { .. } | Response::Codecs(_)))
 }
@@ -287,15 +325,24 @@ async fn relay(
                 Operation::AudioStart | Operation::AudioRead | Operation::AudioStop
             )
         {
-            if let Some((_, reply)) = call.reply {
+            if let Some(reply) = call.reply {
                 let _ = reply.send(Ok(Packet::new(Response::Error(
                     "No user session audio is available".into(),
                 ))));
             }
             continue;
         }
-        let wait = timeout(&request.command);
-        let wait = if let Some((deadline, _)) = &call.reply {
+        let open = opens_resources(&request.command);
+        let wait = if open {
+            if active.wayland {
+                PORTAL_OPEN_WAIT
+            } else {
+                NATIVE_OPEN_WAIT
+            }
+        } else {
+            request_wait(&request.command, active.wayland)
+        };
+        let wait = if let Some(deadline) = call.deadline {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 continue;
             };
@@ -303,21 +350,8 @@ async fn relay(
         } else {
             wait
         };
-        let open = matches!(
-            request.command,
-            Operation::Open | Operation::OpenWithCapabilities
-        );
-        let try_fallback = open && portal.is_some() && slots.is_empty() && !active.drm;
-        let mut response = active
-            .request(
-                &call.packet,
-                if try_fallback {
-                    wait.min(PORTAL_FALLBACK_WAIT)
-                } else {
-                    wait
-                },
-            )
-            .await;
+        let try_fallback = open && portal.is_some() && slots.is_empty() && active.wayland;
+        let mut response = active.request(&call.packet, wait).await;
         if try_fallback && !opened(&response) {
             features.send_replace(UserFeatures::default());
             let reason = match &response {
@@ -334,13 +368,8 @@ async fn relay(
                 .await;
             match Endpoint::launch(executable, Backend::Drm, false) {
                 Ok(drm) => {
-                    let wait = call.reply.as_ref().map_or(wait, |(deadline, _)| {
-                        deadline.saturating_duration_since(Instant::now())
-                    });
                     let drm = endpoint.insert(drm);
-                    response = drm
-                        .request(&call.packet, wait.min(Duration::from_secs(5)))
-                        .await;
+                    response = drm.request(&call.packet, REQUEST_WAIT).await;
                 }
                 Err(error) => {
                     response = Ok(Packet::new(Response::Error(format!(
@@ -373,7 +402,7 @@ async fn relay(
         {
             tracing::warn!(%reason, "desktop helper operation failed");
         }
-        if let Some((_, reply)) = call.reply {
+        if let Some(reply) = call.reply {
             let _ = reply.send(response);
         }
         if failed {
@@ -419,6 +448,7 @@ pub(super) async fn supervise(
             match Endpoint::launch(executable, backend, user) {
                 Ok(endpoint) => {
                     let (features, current_features) = watch::channel(endpoint.features.clone());
+                    let wayland = endpoint.wayland;
                     let mut endpoint = Some(endpoint);
                     let portal = match backend {
                         Backend::Session(desktop) if enabled && desktop.is_wayland() => {
@@ -431,6 +461,7 @@ pub(super) async fn supervise(
                         sender,
                         runtime: Handle::current(),
                         features: current_features,
+                        wayland,
                     });
                     epoch += 1;
                     attached.send_replace(Some(Attachment {
