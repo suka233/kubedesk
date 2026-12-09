@@ -1,4 +1,8 @@
-use std::{collections::HashSet, rc::Weak, sync::OnceLock};
+use std::{
+    collections::HashSet,
+    rc::Weak,
+    sync::{OnceLock, atomic::AtomicBool},
+};
 
 use async_trait::async_trait;
 use futures::future::LocalBoxFuture;
@@ -16,9 +20,12 @@ use super::{
 
 type Outcome<T> = std::result::Result<T, Status>;
 
+mod activity;
 mod input;
 mod keys;
 mod windows;
+pub(super) use activity::AppViewNotifications;
+pub use activity::{AppViewActivityRead, AppViewActivitySnapshot, AppViewNotificationSample};
 pub(super) use input::AppViewInput;
 pub(super) use keys::Key;
 use windows::SeamlessHost;
@@ -121,6 +128,10 @@ pub trait AppViewLease: Send {
     fn icon_png(&self) -> Vec<u8> {
         Vec::new()
     }
+    /// Makes a read-only notification and badge query for the selected process.
+    fn activity_reader(&self) -> Option<AppViewActivityRead> {
+        None
+    }
     /// Applies a controller operation to a top-level window.
     fn operate_window(&mut self, _operation: wire::AppViewWindowOperation) -> Outcome<()> {
         Err(Status::Unsupported)
@@ -220,6 +231,7 @@ pub(super) struct PublishedAppView {
     key_mapping_enabled: Cell<bool>,
     snapshot: DisplayInfo,
     paused: Cell<bool>,
+    activity_allowed: Arc<AtomicBool>,
     stream: RefCell<Weak<AppViewStream>>,
     seamless: Option<SeamlessHost>,
 }
@@ -244,6 +256,7 @@ impl PublishedAppView {
 
     fn pause(&self) {
         self.paused.set(true);
+        self.stop_activity();
         if let Some(stream) = self.stream.take().upgrade() {
             stream.stop();
         }
@@ -326,6 +339,7 @@ pub(super) struct OwnedAppView {
     started_by_request: u64,
     initial_system_windows: Arc<OnceLock<HashSet<(u32, u64)>>>,
     key_mapping_override: Option<bool>,
+    activity: activity::AppViewActivity,
 }
 
 #[derive(Clone, Copy)]
@@ -652,6 +666,7 @@ impl HostSession {
                     started_by_request: id,
                     initial_system_windows,
                     key_mapping_override: None,
+                    activity: activity::AppViewActivity::default(),
                 }),
                 takeover,
             )
@@ -1007,6 +1022,7 @@ impl HostSession {
             initial_system_windows: state.initial_system_windows.clone(),
             snapshot,
             paused: Cell::new(false),
+            activity_allowed: Arc::new(AtomicBool::new(true)),
             stream: RefCell::default(),
             seamless,
         });
@@ -1104,6 +1120,7 @@ impl HostSession {
     }
 
     pub(super) async fn restore_app_view(&mut self) {
+        self.stop_app_view_activity();
         if self
             .app_view_operation
             .as_ref()

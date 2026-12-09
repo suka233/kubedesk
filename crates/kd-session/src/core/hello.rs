@@ -108,6 +108,57 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
             && device.app_view_windows
             && negotiated.features.contains(&Feature::MultiDisplay)
             && negotiated.channels.contains(&ChannelKind::Input);
+        negotiated.app_view_notifications =
+            controller.app_view_notifications && device.app_view_notifications;
     }
     Ok(negotiated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kd_proto::v1::Capabilities;
+    use prost::Message;
+
+    #[test]
+    fn application_notifications_require_both_hello_flags_and_app_view() {
+        let legacy = Hello {
+            protocol_version: kd_proto::PROTOCOL_VERSION,
+            capabilities: Some(Capabilities {
+                channels: vec![ChannelKind::Control as i32, ChannelKind::Video as i32],
+                ..Default::default()
+            }),
+            app_view: true,
+            ..Default::default()
+        };
+        let legacy = Hello::decode(legacy.encode_to_vec().as_slice()).unwrap();
+        let updated = Hello {
+            app_view_notifications: true,
+            ..legacy.clone()
+        };
+        for (controller, device) in [
+            (&legacy, &updated),
+            (&updated, &legacy),
+            (&updated, &updated),
+        ] {
+            let caps = negotiate_hello(Role::Controller, controller, device).unwrap();
+            assert_eq!(
+                caps,
+                negotiate_hello(Role::Device, device, controller).unwrap()
+            );
+            assert_eq!(caps.features, [Feature::AppView]);
+            assert_eq!(
+                caps.app_view_notifications,
+                controller.app_view_notifications && device.app_view_notifications
+            );
+        }
+
+        let mut desktop_only = updated.clone();
+        desktop_only.app_view = false;
+        assert!(
+            !negotiate_hello(Role::Device, &updated, &desktop_only)
+                .unwrap()
+                .app_view_notifications
+        );
+    }
 }

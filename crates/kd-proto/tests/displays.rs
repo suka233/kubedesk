@@ -264,6 +264,42 @@ fn app_view_hello_field_is_compatible_with_legacy_peers() {
             .unwrap()
             .app_view_windows
     );
+    assert!(
+        !wire::Hello::decode(old.as_slice())
+            .unwrap()
+            .app_view_notifications
+    );
+    let notifications = wire::Hello {
+        app_view_notifications: true,
+        ..Default::default()
+    };
+    assert_eq!(notifications.encode_to_vec(), [0xc8, 0x36, 0x01]);
+    hello.app_view_notifications = true;
+    assert!(
+        SingleWindowHello::decode(hello.encode_to_vec().as_slice())
+            .unwrap()
+            .app_view
+    );
+}
+
+#[test]
+fn application_activity_payloads_keep_their_control_tags() {
+    app_view_round_trip(
+        866,
+        Payload::AppViewNotification(wire::AppViewNotification {
+            app_name: "Example".into(),
+            title: "New message".into(),
+            body: "Hello".into(),
+            timestamp_ms: 1_800_000_000_000,
+            sequence: 3,
+        }),
+    );
+    for text in ["7", "99+", ""] {
+        app_view_round_trip(
+            867,
+            Payload::AppViewBadge(wire::AppViewBadge { text: text.into() }),
+        );
+    }
 }
 
 #[test]

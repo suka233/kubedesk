@@ -217,6 +217,10 @@ pub enum SessionEvent {
     AppViewNotice(super::AppViewNotice),
     /// Cumulative position of a window being dragged through remote input.
     AppViewDrag(kd_proto::v1::AppViewDrag),
+    /// A visible notification from the remote application owned by this session.
+    AppViewNotification(kd_proto::v1::AppViewNotification),
+    /// The current Dock badge of the remote application, empty when cleared.
+    AppViewBadge(kd_proto::v1::AppViewBadge),
     InputRejected,
     HostInputStatus(kd_proto::v1::HostInputIssue),
     LinkStatus(super::LinkStatus),

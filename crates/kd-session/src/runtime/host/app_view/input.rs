@@ -934,6 +934,7 @@ mod tests {
                 .unwrap()
                 .remove(0),
             paused: Cell::new(false),
+            activity_allowed: Arc::new(AtomicBool::new(true)),
             stream: RefCell::default(),
             seamless: None,
         };

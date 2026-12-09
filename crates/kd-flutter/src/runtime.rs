@@ -4298,6 +4298,8 @@ async fn session_loop(
                         display_controls::emit_app_view_notice(&id, &app_view.borrow(), session.subscribed_displays(), Some(notice));
                     }
                     Ok(SessionEvent::AppViewDrag(drag)) => display_controls::emit_app_view_drag(&id, drag),
+                    Ok(SessionEvent::AppViewNotification(notification)) => display_controls::emit_app_view_notification(&id, notification),
+                    Ok(SessionEvent::AppViewBadge(badge)) => display_controls::emit_app_view_badge(&id, badge),
                     Ok(cursor @ (SessionEvent::CursorShape(_) | SessionEvent::CursorPosition(_) | SessionEvent::CursorHidden)) => {
                         emit_cursor(&id, cursor, session.cursor_follow());
                     }
@@ -4978,6 +4980,44 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&native.text).unwrap();
         assert_eq!(json["phase"], "end");
         assert_eq!(json["dy_points"], 1.5);
+    }
+
+    #[test]
+    fn app_view_notification_and_badge_keep_the_session_and_json_fields() {
+        use serde_json::json;
+        display_controls::emit_app_view_notification(
+            "session-one",
+            kd_sdk::AppViewNotification {
+                app_name: "Example".into(),
+                title: "消息".into(),
+                body: "First line\nSecond line".into(),
+                timestamp_ms: 1_800_000_000_000,
+                sequence: 2,
+            },
+        );
+        let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
+        assert_eq!(event.kind, "app_view_notification");
+        assert_eq!(event.session_id, "session-one");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&event.text).unwrap(),
+            json!({
+                "app_name": "Example", "title": "消息", "body": "First line\nSecond line",
+                "timestamp_ms": 1_800_000_000_000u64, "sequence": 2,
+            })
+        );
+        for text in ["7", ""] {
+            display_controls::emit_app_view_badge(
+                "session-one",
+                kd_sdk::AppViewBadge { text: text.into() },
+            );
+            let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
+            assert_eq!(event.kind, "app_view_badge");
+            assert_eq!(event.session_id, "session-one");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&event.text).unwrap(),
+                json!({"text": text})
+            );
+        }
     }
 
     #[test]

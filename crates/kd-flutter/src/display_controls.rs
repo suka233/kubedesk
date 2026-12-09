@@ -311,6 +311,27 @@ pub(crate) fn emit_app_view_drag(id: &str, drag: kd_sdk::AppViewDrag) {
     });
 }
 
+pub(crate) fn emit_app_view_notification(id: &str, notification: kd_sdk::AppViewNotification) {
+    emit(NativeEvent {
+        kind: "app_view_notification".into(),
+        session_id: id.into(),
+        text: json!({
+            "app_name": notification.app_name, "title": notification.title, "body": notification.body,
+            "timestamp_ms": notification.timestamp_ms, "sequence": notification.sequence,
+        }).to_string(),
+        ..Default::default()
+    });
+}
+
+pub(crate) fn emit_app_view_badge(id: &str, badge: kd_sdk::AppViewBadge) {
+    emit(NativeEvent {
+        kind: "app_view_badge".into(),
+        session_id: id.into(),
+        text: json!({"text": badge.text}).to_string(),
+        ..Default::default()
+    });
+}
+
 pub(crate) fn emit_host_match_window(id: String, display: Option<MatchedDisplay>) {
     emit(NativeEvent {
         kind: "host_match_window".into(),
