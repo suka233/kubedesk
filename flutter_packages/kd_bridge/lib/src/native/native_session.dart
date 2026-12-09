@@ -386,6 +386,9 @@ class NativeRemoteSession
     int? heightPx,
   }) => _appWindows.operate(windowId, action, widthPx: widthPx, heightPx: heightPx);
   @override
+  Future<void> reportAppViewWindowVisibility(int windowId, int streamId, bool visible) =>
+      _appWindows.reportVisibility(windowId, streamId, visible);
+  @override
   Future<bool> probeAppViewDrag(int streamId, int x, int y) =>
       _appWindows.probeDrag(streamId, x, y);
   @override

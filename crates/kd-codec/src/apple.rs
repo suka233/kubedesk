@@ -346,6 +346,21 @@ impl Encoder {
                 kVTCompressionPropertyKey_AllowFrameReordering,
                 no.as_ref(),
             )?;
+            #[cfg(target_os = "macos")]
+            if encoder.state.config.text_content {
+                for (key, value) in [
+                    (kVTCompressionPropertyKey_MaxFrameDelayCount, 0),
+                    (kVTCompressionPropertyKey_MaxAllowedFrameQP, 30),
+                ] {
+                    if let Err(error) = compression_property(
+                        &encoder.session,
+                        key,
+                        CFNumber::new_i32(value).as_ref(),
+                    ) {
+                        tracing::debug!(%error, ?key, "window encoder option unavailable");
+                    }
+                }
+            }
             compression_property(
                 &encoder.session,
                 kVTCompressionPropertyKey_MaxKeyFrameInterval,

@@ -64,7 +64,7 @@ kd_vpx_encoder *kd_vpx_encoder_new(int32_t kind, const kd_vpx_config *config,
     cfg->rc_end_usage = VPX_CBR;
     cfg->rc_target_bitrate = config->bitrate_kbps;
     cfg->rc_min_quantizer = config->min_quantizer;
-    cfg->rc_max_quantizer = 63;
+    cfg->rc_max_quantizer = config->max_quantizer;
     cfg->rc_dropframe_thresh = 0;
     cfg->rc_resize_allowed = 0;
     cfg->rc_undershoot_pct = 50;

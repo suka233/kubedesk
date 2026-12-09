@@ -20,6 +20,20 @@ impl DisplayFrameReceiver {
     }
 }
 
+/// Bounded diagnostic subscription to individual decoded video frames.
+#[cfg(feature = "unstable-internal")]
+pub struct DecodedVideoFrames(tokio::sync::broadcast::Receiver<Arc<kd_core::VideoFrame>>);
+
+#[cfg(feature = "unstable-internal")]
+impl DecodedVideoFrames {
+    /// Receives the next frame, reporting any diagnostic subscriber overrun.
+    pub async fn recv(
+        &mut self,
+    ) -> std::result::Result<Arc<VideoFrame>, tokio::sync::broadcast::error::RecvError> {
+        self.0.recv().await.map(video_frame)
+    }
+}
+
 /// Latest decoded frame from any subscribed remote display.
 #[cfg(feature = "unstable-internal")]
 pub struct FrameReceiver(kd_core::internal::kd_session::runtime::FrameReceiver);
@@ -260,6 +274,16 @@ pub struct VideoFrame {
     source: Arc<kd_core::VideoFrame>,
 }
 impl VideoFrame {
+    /// Local monotonic time at the end of the decode operation.
+    pub fn decoded_at(&self) -> std::time::Instant {
+        self.source.decoded_at
+    }
+
+    /// Encoded video payload size, without transport framing.
+    pub fn encoded_bytes(&self) -> usize {
+        self.source.encoded_bytes
+    }
+
     /// Borrows the Y, U, V planes, without copying.
     pub fn i420_planes(&self) -> [&[u8]; 3] {
         let planes = &self.source.pixels.planes;
@@ -634,6 +658,11 @@ impl RemoteSession {
     pub fn frames_for_display(&self, id: u64) -> DisplayFrameReceiver {
         DisplayFrameReceiver(self.inner.frames_for_display(id))
     }
+    /// Observes individual decoded video frames for diagnostics.
+    #[cfg(feature = "unstable-internal")]
+    pub fn decoded_video_frames(&self) -> DecodedVideoFrames {
+        DecodedVideoFrames(self.inner.decoded_video_frames())
+    }
     /// Creates a virtual display and returns its session-local ID.
     pub async fn add_virtual_display(&self, width: u32, height: u32) -> Result<u64> {
         Ok(self.inner.add_virtual_display(width, height).await?)
@@ -707,6 +736,18 @@ impl RemoteSession {
         &self,
     ) -> tokio::sync::watch::Receiver<Option<crate::AppViewWindows>> {
         self.inner.app_view_windows_changes()
+    }
+    /// Reports whether the controller's native app window is visible.
+    pub async fn report_app_view_window_visibility(
+        &self,
+        window_id: u64,
+        stream_id: u64,
+        visible: bool,
+    ) -> Result<()> {
+        Ok(self
+            .inner
+            .report_app_view_window_visibility(window_id, stream_id, visible)
+            .await?)
     }
 
     /// Operates on a window ID from the current inventory.

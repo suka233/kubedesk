@@ -126,6 +126,7 @@ message SessionMessage {
     AppViewFiles app_view_files = 869;
 
     Presence presence = 870;
+    AppViewWindowVisibility app_view_window_visibility = 873;
   }
 }
 
@@ -165,6 +166,8 @@ message Hello {
   bool app_view_notifications = 873;
   // Supports remote caret geometry and application file drag and drop.
   bool app_view_input_details = 874;
+  // Supports reporting whether the controller's native window is visible.
+  bool app_view_window_visibility = 876;
 }
 
 message Presence {
@@ -929,6 +932,13 @@ message AppViewWindow {
   sint32 capture_y_px = 16;
   uint32 capture_width_px = 17;
   uint32 capture_height_px = 18;
+}
+
+// Sent by the controller on Control for a top-level app window.
+message AppViewWindowVisibility {
+  uint64 window_id = 1;
+  uint64 stream_id = 2;
+  bool visible = 3;
 }
 
 message AppViewWindows {

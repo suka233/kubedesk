@@ -93,6 +93,7 @@ class SeamlessMac extends MockRemoteSession {
   final startedSeamless = <bool>[];
   final started = <MatchWindowSize>[];
   final focus = <int?>[];
+  final windowVisibility = <(int, int, bool)>[];
   int ended = 0;
   KdError? startError;
   bool answerAsSingleScreen = false;
@@ -130,6 +131,11 @@ class SeamlessMac extends MockRemoteSession {
       return Future.value(appViewWindows?.byId(windowId));
     }
     return super.operateAppViewWindow(windowId, action, widthPx: widthPx, heightPx: heightPx);
+  }
+
+  @override
+  Future<void> reportAppViewWindowVisibility(int windowId, int streamId, bool visible) async {
+    windowVisibility.add((windowId, streamId, visible));
   }
 
   @override

@@ -244,6 +244,13 @@ class WindowStateChanged extends WindowEvent {
   final RemoteAppWindowState state;
 }
 
+/// Whether any of a remote app window can be seen on the controller.
+class WindowVisibilityChanged extends WindowEvent {
+  const WindowVisibilityChanged(this.viewId, this.visible);
+  final int viewId;
+  final bool visible;
+}
+
 /// The system asked the application to quit (for example Cmd+Q).
 class QuitRequested extends WindowEvent {
   const QuitRequested();
@@ -368,6 +375,8 @@ class NativeWindowHost implements WindowHost {
           _ => null,
         };
         if (state != null) _events.add(WindowStateChanged(id, state));
+      case 'windowVisibilityChanged' when id != null && args['visible'] is bool:
+        _events.add(WindowVisibilityChanged(id, args['visible'] as bool));
       case 'quitRequested':
         _events.add(const QuitRequested());
     }

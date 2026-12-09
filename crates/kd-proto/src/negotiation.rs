@@ -15,6 +15,8 @@ pub struct NegotiatedCapabilities {
     pub app_view_notifications: bool,
     /// Whether both peers support caret placement and application file drops.
     pub app_view_input_details: bool,
+    /// Whether both peers understand native app window visibility on Control.
+    pub app_view_window_visibility: bool,
 }
 
 /// Intersects capabilities using the controller's codec preference order.
@@ -58,6 +60,7 @@ pub fn negotiate_capabilities(
         app_view_windows: false,
         app_view_notifications: false,
         app_view_input_details: false,
+        app_view_window_visibility: false,
     }
 }
 
@@ -91,6 +94,7 @@ mod tests {
                 app_view_windows: false,
                 app_view_notifications: false,
                 app_view_input_details: false,
+                app_view_window_visibility: false,
             }
         );
     }
@@ -122,6 +126,7 @@ mod tests {
                 app_view_windows: false,
                 app_view_notifications: false,
                 app_view_input_details: false,
+                app_view_window_visibility: false,
             }
         );
     }

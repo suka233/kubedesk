@@ -113,6 +113,9 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
         negotiated.app_view_input_details = controller.app_view_input_details
             && device.app_view_input_details
             && negotiated.channels.contains(&ChannelKind::Input);
+        negotiated.app_view_window_visibility = negotiated.app_view_windows
+            && controller.app_view_window_visibility
+            && device.app_view_window_visibility;
     }
     Ok(negotiated)
 }
@@ -209,5 +212,42 @@ mod tests {
             assert_eq!(legacy.features, caps.features);
             assert_eq!(legacy.channels, caps.channels);
         }
+    }
+
+    #[test]
+    fn window_visibility_requires_two_capable_seamless_peers() {
+        let controller = Hello {
+            protocol_version: kd_proto::PROTOCOL_VERSION,
+            capabilities: Some(Capabilities {
+                channels: [ChannelKind::Control, ChannelKind::Video, ChannelKind::Input]
+                    .map(|kind| kind as i32)
+                    .to_vec(),
+                features: vec![Feature::MultiDisplay as i32],
+                ..Default::default()
+            }),
+            app_view: true,
+            app_view_windows: true,
+            app_view_window_visibility: true,
+            ..Default::default()
+        };
+        let mut host = controller.clone();
+        assert!(
+            negotiate_hello(Role::Controller, &controller, &host)
+                .unwrap()
+                .app_view_window_visibility
+        );
+        host.app_view_window_visibility = false;
+        for (controller, host) in [(&controller, &host), (&host, &controller)] {
+            let caps = negotiate_hello(Role::Controller, controller, host).unwrap();
+            assert!(caps.app_view_windows);
+            assert!(!caps.app_view_window_visibility);
+        }
+        host.app_view_windows = false;
+        host.app_view_window_visibility = true;
+        assert!(
+            !negotiate_hello(Role::Controller, &controller, &host)
+                .unwrap()
+                .app_view_window_visibility
+        );
     }
 }

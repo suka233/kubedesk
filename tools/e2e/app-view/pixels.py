@@ -1,5 +1,6 @@
 """Check the decoded RGBA PNG produced by the command-line controller."""
 
+import math
 import struct
 import zlib
 
@@ -120,3 +121,66 @@ def check_frame(path, *, check_corners=True):
         "black_corners": [corner for corner, count in corners.items() if count >= 5],
     })
     return result
+
+
+def raw_rows(path):
+    with path.open("rb") as file:
+        width, height, stride = map(int, file.readline(100).split())
+        if not (640 <= width <= 4096 and 360 <= height <= 4096 and width * 4 <= stride <= 32768):
+            raise ValueError("Unexpected raw window dimensions")
+        data = file.read()
+    if len(data) != stride * height:
+        raise ValueError("Truncated raw window frame")
+    rows = [data[offset:offset + width * 4] for offset in range(0, len(data), stride)]
+    return width, height, rows
+
+
+def timecode(width, rows):
+    scale = lambda point: point * width // 640
+    row = rows[scale(28)]
+    fields = bytearray(7)
+    for index in range(56):
+        green = row[scale(28 + index * 8) * 4 + 1]
+        if 95 < green < 160:
+            return None
+        fields[index // 8] = (fields[index // 8] << 1) | (green >= 160)
+    crc = 0
+    for value in fields[1:6]:
+        crc ^= value
+        for _ in range(8):
+            crc = ((crc << 1) & 255) ^ (7 if crc & 128 else 0)
+    if fields[0] != 0xa7 or fields[-1] != crc:
+        return None
+    return int.from_bytes(fields[1:6], "big")
+
+
+def text_psnr(width, raw, decoded):
+    # The fixture draws neutral, fine text in this rectangle. Luma still
+    # accounts for any tints introduced by the capture or codec.
+    x1, y1, x2, y2 = (point * width // 640 for point in (24, 56, 480, 312))
+    error = 0.0
+    for y in range(y1, y2):
+        reference, comparison = raw[y], decoded[y]
+        for offset in range(x1 * 4, x2 * 4, 4):
+            red = reference[offset + 2] - comparison[offset]
+            green = reference[offset + 1] - comparison[offset + 1]
+            blue = reference[offset] - comparison[offset + 2]
+            error += (0.2126 * red + 0.7152 * green + 0.0722 * blue) ** 2
+    mse = error / ((x2 - x1) * (y2 - y1))
+    return {"text_psnr_db": 10 * math.log10(255 ** 2 / mse) if mse else None, "text_exact": mse == 0}
+
+
+def latency_quality(output, references):
+    pairs, rejected = [], []
+    for reference in references:
+        rw, rh, raw = raw_rows(output / reference["raw"])
+        dw, dh, decoded = png_rows(output / reference["decoded"])
+        stamp = reference["timecode_ms"]
+        if ((rw, rh) != (dw, dh)
+                or stamp is None or timecode(rw, raw) != stamp or timecode(dw, decoded) != stamp):
+            rejected.append(reference)
+            continue
+        pairs.append(dict(reference, **text_psnr(rw, raw, decoded)))
+    if not pairs:
+        raise ValueError("No raw and decoded frames have the same checked timecode")
+    return {"matched": pairs, "rejected": rejected}

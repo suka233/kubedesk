@@ -324,6 +324,38 @@ impl ViewerHandle {
         }
         self.send_input(Payload::AppViewPointer(pointer)).await
     }
+
+    /// Reports the controller window's visibility if both peers negotiated it.
+    pub async fn report_app_view_window_visibility(
+        &self,
+        window_id: u64,
+        stream_id: u64,
+        visible: bool,
+    ) -> Result<()> {
+        let session = self.session.upgrade().ok_or(Error::Closed)?;
+        if !session
+            .ready()
+            .is_some_and(|ready| ready.negotiated.app_view_window_visibility)
+            || !self
+                .app_view
+                .borrow()
+                .display
+                .as_ref()
+                .is_some_and(|display| display.seamless)
+        {
+            return Ok(());
+        }
+        session
+            .control_sender()
+            .send(message(Payload::AppViewWindowVisibility(
+                wire::AppViewWindowVisibility {
+                    window_id,
+                    stream_id,
+                    visible,
+                },
+            )))
+            .await
+    }
 }
 
 impl ViewerSession {

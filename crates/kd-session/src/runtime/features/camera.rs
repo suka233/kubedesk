@@ -530,6 +530,8 @@ async fn receive_video(
                         path_generation: 0,
                         pixels,
                         decode_time: start.elapsed(),
+                        decoded_at: std::time::Instant::now(),
+                        encoded_bytes: packet.data.len(),
                     });
                 }
             }

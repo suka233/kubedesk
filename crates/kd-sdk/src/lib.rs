@@ -29,6 +29,8 @@ pub mod permissions;
 pub mod updates;
 /// Optional host assistance resources.
 pub type AssistanceOptions = kd_core::AssistanceOptions;
+#[cfg(feature = "unstable-internal")]
+pub use handles::DecodedVideoFrames;
 pub use handles::{
     DisplayFrameReceiver, HostHandle, RemoteSession, VideoFrame, WindowsSessionControl, frame_bgra,
 };

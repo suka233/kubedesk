@@ -421,6 +421,9 @@ abstract interface class AppViewWindowsAccess {
   /// the system, so that the press is not sent. Reads, changes nothing.
   Future<bool> probeAppViewDrag(int streamId, int x, int y);
 
+  /// Reports whether a native top-level window has any visible content.
+  Future<void> reportAppViewWindowVisibility(int windowId, int streamId, bool visible);
+
   /// Sends [event] at ([x], [y]) of the window of stream [streamId]: physical
   /// pixels from the top-left corner of the window's content. A menu is part of the
   /// window's picture and has its position in the same pixels, possibly negative.

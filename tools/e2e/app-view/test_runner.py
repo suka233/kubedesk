@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 import zlib
 
-from pixels import check_frame
+from pixels import check_frame, latency_quality
 from runner import (
     AppProcess, Host, ProductionGuard, check_input, check_seamless, check_single_frame,
     controller_command,
@@ -110,6 +110,42 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["top_band_rows"], 12)
         self.assertEqual(len(result["black_corners"]), 4)
 
+    def test_latency_quality_rejects_a_different_or_corrupt_timecode(self):
+        width, height, stride = 640, 360, 2560
+        stamp = 0x0123456789
+        fields = bytearray([0xa7, 1, 35, 69, 103, 137])
+        crc = 0
+        for value in fields[1:]:
+            crc ^= value
+            for _ in range(8):
+                crc = ((crc << 1) & 255) ^ (7 if crc & 128 else 0)
+        fields.append(crc)
+        pixels = bytearray([255, 255, 255, 255] * width * height)
+        for index in range(56):
+            offset = 28 * stride + (28 + index * 8) * 4
+            if fields[index // 8] & (128 >> (index % 8)) == 0:
+                pixels[offset:offset + 3] = bytes(3)
+        raw = self.output / "raw.bgra"
+        raw.write_bytes(f"{width} {height} {stride}\n".encode() + pixels)
+        png = self.output / "decoded.png"
+        png.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + png_chunk(b"IDAT", zlib.compress(b"".join(
+                b"\0" + pixels[offset:offset + stride] for offset in range(0, len(pixels), stride)
+            )))
+            + png_chunk(b"IEND", b"")
+        )
+        reference = {"raw": raw.name, "decoded": png.name, "timecode_ms": stamp}
+        wrong = dict(reference, timecode_ms=stamp + 1)
+        decoded = latency_quality(self.output, [reference, wrong])
+        self.assertTrue(decoded["matched"][0]["text_exact"])
+        self.assertEqual(decoded["rejected"], [wrong])
+        pixels[28 * stride + (28 + 8 * 8) * 4 + 1] = 255
+        raw.write_bytes(f"{width} {height} {stride}\n".encode() + pixels)
+        with self.assertRaisesRegex(ValueError, "same checked timecode"):
+            latency_quality(self.output, [reference])
+
     def test_notices_text_committed_after_the_editor_mouse_down(self):
         events = self.output / "events.jsonl"
         events.write_text(
@@ -141,11 +177,15 @@ class RunnerTests(unittest.TestCase):
         events = self.output / "events.jsonl"
         single, _ = controller_command(host, status, fixture, self.output, "single-window", events)
         seamless, _ = controller_command(host, status, fixture, self.output, "seamless", events)
+        latency, _ = controller_command(host, status, fixture, self.output, "latency", events)
 
         for command in [single, seamless]:
             self.assertEqual(command[command.index("--app-view-layout-events") + 1], events)
         self.assertNotIn("--app-view-input", single)
         self.assertEqual(single[single.index("--app-view-target-input") + 1], "editor")
+        self.assertIn("--app-view-seamless", latency)
+        self.assertEqual(latency[latency.index("--app-view-latency") + 1], self.output)
+        self.assertNotIn("--app-view-window-step", latency)
 
         steps = [json.loads(value) for flag, value in zip(seamless, seamless[1:])
                  if flag == "--app-view-window-step"]

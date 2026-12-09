@@ -67,6 +67,11 @@ pub(crate) enum Request {
         #[serde(default)]
         height_px: u32,
     },
+    ReportAppViewWindowVisibility {
+        window_id: u64,
+        stream_id: u64,
+        visible: bool,
+    },
     ProbeAppViewDrag {
         stream_id: u64,
         x: i32,
@@ -161,6 +166,7 @@ pub(crate) fn request(payload: &str) -> Option<Result<Request, BridgeError>> {
         | "focus_app_view_display"
         | "set_app_view_key_mapping"
         | "app_view_window_operation"
+        | "report_app_view_window_visibility"
         | "probe_app_view_drag"
         | "send_app_view_pointer"
         | "set_preferred_video_codec" => Some(

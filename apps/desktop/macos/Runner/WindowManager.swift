@@ -34,6 +34,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     var cornerRadiusPx: CGFloat = 0
     var geometryTimer: Timer?
     var lastGeometry: Geometry?
+    var reportedVisibility: Bool?
     var state = RemoteState.normal
     var pendingState: RemoteState?
     var fullScreenTransition = false
@@ -534,6 +535,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     setRemoteFrame(entry, size: spec.size, position: spec.position)
     result(["viewId": id])
     sendRemoteGeometry(id: id, entry: entry)
+    sendRemoteVisibility(window)
   }
 
   private func updateRemoteWindow(_ entry: Entry, args: [String: Any], result: FlutterResult) {
@@ -830,7 +832,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
       for child in window.childWindows ?? [] { child.close() }
       NSApp.removeWindowsItem(window)
     } else if entry.kind == .remoteAppPopup {
-      window.parent?.removeChildWindow(window)
+      if let owner = window.parent {
+        owner.removeChildWindow(window)
+        sendRemoteVisibility(owner)
+      }
     }
     send("windowClosed", ["viewId": id, "remoteApp": entry.kind.isRemoteApp])
     // Release the controller after the close finished so the engine can drop the view.
@@ -886,11 +891,30 @@ final class WindowManager: NSObject, NSWindowDelegate {
   func windowDidMiniaturize(_ notification: Notification) {
     if let w = notification.object as? NSWindow, let (id, e) = entry(for: w), e.kind.isRemoteApp {
       sendRemoteState(id: id, entry: e)
+      sendRemoteVisibility(w)
     }
   }
 
   func windowDidDeminiaturize(_ notification: Notification) {
     windowDidResize(notification)
+    windowDidChangeOcclusionState(notification)
+  }
+
+  func windowDidChangeOcclusionState(_ notification: Notification) {
+    if let window = notification.object as? NSWindow { sendRemoteVisibility(window) }
+  }
+
+  private func sendRemoteVisibility(_ window: NSWindow) {
+    let root = window.parent ?? window
+    guard let (id, entry) = entry(for: root), entry.kind == .remoteApp, !entry.closing else {
+      return
+    }
+    let visible = !root.isMiniaturized && ([root] + (root.childWindows ?? [])).contains {
+      $0.isVisible && $0.occlusionState.contains(.visible)
+    }
+    guard entry.reportedVisibility != visible else { return }
+    entry.reportedVisibility = visible
+    send("windowVisibilityChanged", ["viewId": id, "visible": visible])
   }
 
   private func queueRemoteGeometry(id: Int64, entry: Entry) {

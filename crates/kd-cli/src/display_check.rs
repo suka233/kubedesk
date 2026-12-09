@@ -9,6 +9,8 @@ use kd_sdk::{
     RemoteSession, SessionEvent, VideoFrame, WorkspaceApp,
 };
 
+#[cfg(target_os = "macos")]
+mod latency;
 mod layout;
 mod windows;
 
@@ -61,6 +63,10 @@ pub(crate) struct DisplayOptions {
     /// Save a PNG for every streamed window into this directory.
     #[arg(long, value_name = "DIR", requires = "app_view_seamless")]
     app_view_window_snapshots: Option<PathBuf>,
+    /// Measure the local timing fixture and write window video measurements to DIR.
+    #[cfg(target_os = "macos")]
+    #[arg(long, value_name = "DIR", requires = "app_view_seamless", conflicts_with_all = ["app_view_window_snapshots", "app_view_window_step", "app_view_hold"])]
+    app_view_latency: Option<PathBuf>,
     /// Run an ordered window action specified as JSON. Repeat for multiple actions.
     #[arg(long, value_name = "JSON", requires = "app_view_seamless", value_parser = windows::parse)]
     app_view_window_step: Vec<windows::Step>,
@@ -193,6 +199,11 @@ pub(crate) async fn run(
         let mut events = session.events();
         let mut activity = tokio::task::JoinSet::new();
         activity.spawn(print_app_view_activity(session.events()));
+        #[cfg(target_os = "macos")]
+        let latency_frames = options
+            .app_view_latency
+            .as_ref()
+            .map(|_| session.decoded_video_frames());
         let mut display = if options.app_view_take_over {
             take_over_app(session, app.id, size, timeout, options.app_view_seamless).await?
         } else if options.app_view_seamless {
@@ -201,6 +212,14 @@ pub(crate) async fn run(
             session.start_app_view(app.id, size).await?
         };
         let result = async {
+            #[cfg(target_os = "macos")]
+            if let (Some(directory), Some(frames)) = (options.app_view_latency, latency_frames) {
+                ensure!(
+                    display.seamless,
+                    "latency measurement requires window streams"
+                );
+                return latency::run(session, frames, &directory, timeout).await;
+            }
             if display.seamless {
                 windows::run(
                     session,

@@ -19,6 +19,7 @@ struct Config {
     bitrate_kbps: u32,
     keyframe_interval: u32,
     min_quantizer: u32,
+    max_quantizer: u32,
     threads: u32,
     cpu_used: i32,
 }
@@ -133,6 +134,11 @@ impl Encoder {
             bitrate_kbps: config.bitrate_kbps,
             keyframe_interval: config.keyframe_interval,
             min_quantizer: u32::from(config.min_quantizer),
+            max_quantizer: u32::from(if config.text_content {
+                40.max(config.min_quantizer)
+            } else {
+                63
+            }),
             threads: config.threads,
             cpu_used: i32::from(config.cpu_used),
         };

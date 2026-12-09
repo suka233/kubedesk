@@ -104,6 +104,7 @@ class WindowManager {
       std::optional<RECT> last_content;
       double last_scale = 0;
       std::string state = "normal";
+      std::optional<bool> visible;
       double corner_radius = 0;
       RECT region_rect = {};
       int region_diameter = 0;
@@ -124,6 +125,7 @@ class WindowManager {
   void QueueRemoteGeometry(Entry& entry);
   void SendRemoteGeometry(Entry& entry);
   void SendRemoteState(Entry& entry);
+  void SendRemoteVisibility(Entry& entry);
   void ApplyRemoteCorners(Entry& entry);
   void RequestQuit() { quit_requested_ = true; }
   Value Snapshot();

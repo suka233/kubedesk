@@ -303,6 +303,25 @@ fn application_activity_payloads_keep_their_control_tags() {
 }
 
 #[test]
+fn app_window_visibility_keeps_its_hello_and_control_tags() {
+    let hello = wire::Hello {
+        app_view_window_visibility: true,
+        ..Default::default()
+    };
+    assert_eq!(hello.encode_to_vec(), [0xe0, 0x36, 0x01]);
+    for visible in [false, true] {
+        app_view_round_trip(
+            873,
+            Payload::AppViewWindowVisibility(wire::AppViewWindowVisibility {
+                window_id: 14,
+                stream_id: 80,
+                visible,
+            }),
+        );
+    }
+}
+
+#[test]
 fn seamless_windows_wire_round_trips() {
     let position = wire::MouseMove {
         display_id: 5,

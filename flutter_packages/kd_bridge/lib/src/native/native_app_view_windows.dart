@@ -93,6 +93,15 @@ class NativeAppViewWindows {
     return reply is Map<String, dynamic> ? AppViewWindow.fromJson(reply) : null;
   }
 
+  Future<void> reportVisibility(int windowId, int streamId, bool visible) async {
+    await _call({
+      'kind': 'report_app_view_window_visibility',
+      'window_id': windowId,
+      'stream_id': streamId,
+      'visible': visible,
+    });
+  }
+
   Future<bool> probeDrag(int streamId, int x, int y) async {
     final reply = await _call({
       'kind': 'probe_app_view_drag',

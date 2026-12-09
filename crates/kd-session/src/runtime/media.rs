@@ -443,6 +443,11 @@ pub fn advertise_app_view_input_details(hello: &mut Hello) {
     hello.app_view_input_details = hello.app_view;
 }
 
+/// Advertises reporting native app window visibility.
+pub fn advertise_app_view_window_visibility(hello: &mut Hello) {
+    hello.app_view_window_visibility = hello.app_view_windows;
+}
+
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {
     if let Some(caps) = &mut hello.capabilities
         && caps.channels.contains(&(ChannelKind::Video as i32))
@@ -525,6 +530,7 @@ fn viewer_hello_for(
         advertise_app_view_notifications(&mut hello);
         if matches!(platform, Platform::Macos | Platform::Windows) {
             advertise_app_view_input_details(&mut hello);
+            advertise_app_view_window_visibility(&mut hello);
         }
     }
     #[cfg(feature = "workspace")]

@@ -1041,6 +1041,11 @@ impl RemoteSession {
     pub fn frames_for_display(&self, id: u64) -> crate::DisplayFrameReceiver {
         self.viewer.frames_for_display(id)
     }
+    /// Observes individual decoded video frames for diagnostics.
+    #[doc(hidden)]
+    pub fn decoded_video_frames(&self) -> tokio::sync::broadcast::Receiver<Arc<VideoFrame>> {
+        self.viewer.decoded_video_frames()
+    }
     /// Creates a virtual display and returns its ID in the session inventory.
     pub async fn add_virtual_display(&self, width: u32, height: u32) -> Result<u64> {
         Ok(self.viewer.add_virtual_display(width, height).await?)
@@ -1114,6 +1119,18 @@ impl RemoteSession {
         &self,
     ) -> tokio::sync::watch::Receiver<Option<crate::AppViewWindows>> {
         self.viewer.app_view_windows_changes()
+    }
+    /// Reports whether a local native app window can be seen.
+    pub async fn report_app_view_window_visibility(
+        &self,
+        window_id: u64,
+        stream_id: u64,
+        visible: bool,
+    ) -> Result<()> {
+        Ok(self
+            .viewer
+            .report_app_view_window_visibility(window_id, stream_id, visible)
+            .await?)
     }
 
     /// Operates on a window ID from the current inventory.
