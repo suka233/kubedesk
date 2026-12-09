@@ -16,13 +16,18 @@ KD_BRAND_FILE=config/brand.example.toml just linux-desktop-package /tmp/kubedesk
 The builder uses Ubuntu 22.04, pins both software video codecs and links them
 into the native SDK. A local Linux build needs `libpipewire-0.3-dev`, Clang,
 and `pkg-config` alongside the GTK and codec development packages. The output
-directory contains the packages and SHA-256
-files. The deb installs the desktop launcher as `kubedesk-desktop`. The AppImage
-extracts its payload to a temporary directory at launch and uses the system
-desktop libraries, including `libpipewire-0.3.so.0`. On Ubuntu 22.04, install
-`libpipewire-0.3-0` if the AppImage host does not already have it. The deb
-declares its PipeWire dependency automatically. Wayland hosting also needs
-a working desktop portal and PipeWire session in the signed-in desktop.
+directory contains the packages and SHA-256 files. The deb installs the desktop
+launcher as `kubedesk-desktop`, the agent under `/opt/kubedesk`, and
+`kubedesk-agent.service` under `/usr/lib/systemd/system`. Installation starts
+and enables the unit on a running systemd system. Removal stops and disables it,
+and purging removes the service identity and settings in `/var/lib/kubedesk`.
+The deb declares its PipeWire dependency automatically.
+
+The AppImage packages the portable desktop application. It extracts its payload
+to a temporary directory at launch and uses the system desktop libraries,
+including `libpipewire-0.3.so.0`. On Ubuntu 22.04, install `libpipewire-0.3-0`
+if the AppImage host does not already have it. Wayland hosting also needs a
+working desktop portal and PipeWire session in the signed-in desktop.
 
 On an x86_64 Docker host or an ARM64 host with x86_64 emulation, run the
 installation, launch and purge checks:
@@ -37,9 +42,17 @@ for the Docker host architecture. The smoke check uses this executable to
 launch the AppImage inside the x86_64 container.
 
 `just linux-desktop-test /tmp/kubedesk-desktop-test` builds a development bundle
-for the host architecture and exercises the X11 and Wayland session flows.
-The Wayland capture test runs sway, its ScreenCast portal, and PipeWire in
-the container and compares a downloaded frame with the compositor output.
+for the host architecture and exercises the X11, Wayland, and system service
+flows. The Wayland capture test runs sway, its ScreenCast portal, and PipeWire in
+the container and compares a downloaded frame with the compositor output. The
+service test uses a fixture for the foreground login and real Xvfb displays.
+Screenshots and service diagnostics are written to the output directory.
+
+Run the Rust and Flutter checks in the same Linux environment:
+
+```sh
+bash tools/linux-desktop/run.sh /tmp/kubedesk-desktop-checks --checks
+```
 
 The Docker images and cache volumes are named `kd-linux-desktop*`. Set
 `KD_LINUX_DOCKER_PREFIX` to use another name, for example when two checkouts

@@ -99,6 +99,7 @@ pub enum Command {
     },
     ReleaseAll,
     Open,
+    OpenWithCapabilities,
     Close,
     Displays,
     #[cfg(windows)]
@@ -450,6 +451,10 @@ pub enum Response {
     Ok,
     Error(String),
     Codecs(Vec<Codec>),
+    Opened {
+        codecs: Vec<Codec>,
+        independent_capture: bool,
+    },
     Displays(Vec<Display>),
     #[cfg(windows)]
     HardwareActivity(Option<(u64, u64)>),
@@ -459,7 +464,22 @@ pub enum Response {
     Diagnostic(String),
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) async fn exchange_helper(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    packet: &Packet<Request>,
+    timeout: std::time::Duration,
+    log: impl FnMut(&str),
+) -> io::Result<Packet<Response>> {
+    tokio::time::timeout(timeout, async {
+        write(stream, packet).await?;
+        read_helper_response(stream, log).await
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "helper request timed out"))?
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) async fn read_helper_response(
     reader: &mut (impl AsyncRead + Unpin),
     mut log: impl FnMut(&str),

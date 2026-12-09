@@ -35,6 +35,34 @@ void main() {
     );
   });
 
+  test('Linux reports live unattended and system service state', () async {
+    api.service = true;
+    api.backgroundStatus = {
+      'available': true,
+      'enabled': true,
+      'hasPassword': true,
+      'deviceId': 'service-device',
+      'sessions': 2,
+      'permissionsGranted': false,
+      'error': 'No active local session on seat0',
+    };
+    await client.start(dataDir: directory.path);
+    final unattended = await client.unattendedStatus();
+    expect(unattended.backgroundAvailable, isTrue);
+    expect(unattended.backgroundEnabled, isTrue);
+    expect(unattended.hasFixedPassword, isTrue);
+    expect(unattended.permissionsGranted, isFalse);
+    final maintenance = client.desktopMaintenance!;
+    expect(maintenance.hostServiceSupported, isTrue);
+    final attached = await maintenance.hostServiceStatus();
+    expect(attached.deviceId, 'service-device');
+    expect(attached.sessions, 2);
+    expect(attached.error, 'No active local session on seat0');
+    api.backgroundStatus = {'available': false, 'enabled': false};
+    expect((await client.unattendedStatus()).backgroundEnabled, isFalse);
+    expect((await maintenance.hostServiceStatus()).registration, 'notRegistered');
+  }, skip: !Platform.isLinux);
+
   tearDown(() async {
     await client.dispose();
     await api.dispose();

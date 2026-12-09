@@ -1,4 +1,4 @@
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod cli;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -10,7 +10,12 @@ fn main() -> anyhow::Result<()> {
     macos::main()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn main() -> anyhow::Result<()> {
+    kd_agent::linux::main()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn main() -> anyhow::Result<()> {
     cli::main()
 }

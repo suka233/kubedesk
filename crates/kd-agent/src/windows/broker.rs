@@ -151,17 +151,18 @@ async fn exchange(
     stop: &AtomicBool,
 ) -> io::Result<Packet<Response>> {
     tokio::select! {
-        result = tokio::time::timeout(Duration::from_secs(12), async {
-            protocol::write(&mut connection.pipe, packet).await?;
-            read_response(connection).await
-        }) => result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "helper request timed out"))?,
+        result = exchange_timed(connection, packet, Duration::from_secs(12)) => result,
         _ = stopping(stop) => Err(io::Error::new(io::ErrorKind::Interrupted, "service is stopping")),
     }
 }
 
-async fn read_response(connection: &mut Connection) -> io::Result<Packet<Response>> {
+async fn exchange_timed(
+    connection: &mut Connection,
+    packet: &Packet<Request>,
+    wait: Duration,
+) -> io::Result<Packet<Response>> {
     let (session, pid) = (connection.session, connection.child.pid);
-    protocol::read_helper_response(&mut connection.pipe, |message| {
+    protocol::exchange_helper(&mut connection.pipe, packet, wait, |message| {
         tracing::info!(session, pid, line = %message.trim_end(), "desktop helper diagnostic");
     })
     .await
@@ -209,24 +210,21 @@ async fn release(connection: &mut Option<Connection>) {
     if let Some(connection) = connection.as_mut()
         && connection.child.running()
     {
-        let result = tokio::time::timeout(Duration::from_millis(300), async {
-            protocol::write(
-                &mut connection.pipe,
-                &Packet::new(Request {
-                    slot: 0,
-                    command: Command::ReleaseAll,
-                }),
-            )
-            .await?;
-            read_response(connection).await
-        })
+        let result = exchange_timed(
+            connection,
+            &Packet::new(Request {
+                slot: 0,
+                command: Command::ReleaseAll,
+            }),
+            Duration::from_millis(300),
+        )
         .await;
         if !matches!(
             result,
-            Ok(Ok(Packet {
+            Ok(Packet {
                 message: Response::Ok,
                 ..
-            }))
+            })
         ) {
             tracing::debug!("old helper did not confirm input release");
         }

@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+case "$1" in
+    configure|abort-remove|abort-upgrade|abort-deconfigure)
+        if [ -d /run/systemd/system ] && [ "$(cat /proc/1/comm)" = systemd ] &&
+           command -v systemctl >/dev/null; then
+            systemctl daemon-reload
+            systemctl enable --now kubedesk-agent.service
+        fi
+        ;;
+esac

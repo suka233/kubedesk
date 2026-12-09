@@ -1,0 +1,21 @@
+[Unit]
+Description=KubeDesk desktop service
+Wants=systemd-logind.service
+After=network.target systemd-logind.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/opt/kubedesk/kubedesk-agent service
+Restart=on-failure
+RestartSec=2s
+StateDirectory=kubedesk
+StateDirectoryMode=0700
+RuntimeDirectory=kubedesk
+RuntimeDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=true
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

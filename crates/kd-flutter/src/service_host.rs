@@ -34,6 +34,21 @@ pub(crate) struct ServiceHost {
     pub switch_ready: bool,
 }
 impl ServiceHost {
+    #[cfg(target_os = "linux")]
+    pub fn system_status(&self) -> serde_json::Value {
+        let snapshot = &self.snapshot;
+        serde_json::json!({
+            "available": true,
+            "enabled": true,
+            "hasPassword": snapshot.has_fixed_password,
+            "deviceId": snapshot.device_id,
+            "sessions": snapshot.sessions.len(),
+            "permissionsGranted": snapshot.desktop_unavailable.is_none(),
+            "readOnly": snapshot.settings_read_only,
+            "error": snapshot.desktop_unavailable.as_ref().or(snapshot.error_message.as_ref()),
+        })
+    }
+
     pub fn security_supported(&self) -> bool {
         self.snapshot.host_security_supported
     }

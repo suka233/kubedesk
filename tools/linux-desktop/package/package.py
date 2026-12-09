@@ -88,6 +88,12 @@ def build_deb(scratch, bundle, brand, codec_prefix, arch, engine_arch, version, 
     stage = scratch / "debian/kubedesk"
     payload = stage / "opt/kubedesk"
     shutil.copytree(bundle, payload, symlinks=True)
+    for name in ("kubedesk-agent", "kubedesk-approval"):
+        install(Path(os.environ["CARGO_TARGET_DIR"]) / "release" / name, payload / name)
+        (payload / name).chmod(0o755)
+    run("strip", "--strip-unneeded", payload / "kubedesk-approval")
+    unit = "kubedesk-agent.service"
+    install(HERE / unit, stage / "usr/lib/systemd/system" / unit)
     launcher = stage / "usr/bin/kubedesk-desktop"
     launcher.parent.mkdir(parents=True)
     launcher.symlink_to("/opt/kubedesk/kubedesk-desktop")
@@ -117,9 +123,13 @@ def build_deb(scratch, bundle, brand, codec_prefix, arch, engine_arch, version, 
     size = run("du", "-sk", stage, capture_output=True).stdout.split()[0]
     control = stage / "DEBIAN/control"
     control.parent.mkdir()
+    for name in ("postinst", "prerm", "postrm"):
+        install(HERE / name, control.parent / name)
+        (control.parent / name).chmod(0o755)
     libraries = sorted((payload / "lib").glob("*.so"))
     result = run("dpkg-shlibdeps", "-O", f"-S{stage}", f"-l{payload / 'lib'}",
-                 payload / "kubedesk-desktop", *libraries, cwd=scratch, capture_output=True)
+                 payload / "kubedesk-desktop", payload / "kubedesk-agent",
+                 payload / "kubedesk-approval", *libraries, cwd=scratch, capture_output=True)
     if result.stderr:
         print(result.stderr, end="", flush=True)
     depends = result.stdout.strip().removeprefix("shlibs:Depends=")

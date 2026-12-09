@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+if [ -d /run/systemd/system ] && [ "$(cat /proc/1/comm)" = systemd ] &&
+   command -v systemctl >/dev/null; then
+    case "$1" in
+        remove)
+            systemctl stop kubedesk-agent.service
+            systemctl disable kubedesk-agent.service
+            ;;
+        upgrade) systemctl stop kubedesk-agent.service ;;
+    esac
+fi

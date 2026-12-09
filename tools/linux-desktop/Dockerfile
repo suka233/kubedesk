@@ -30,6 +30,7 @@ ENV RUSTUP_TOOLCHAIN=$RUST_VERSION
 
 # The tagged SDK can bootstrap its Linux ARM64 Dart and engine artifacts even
 # when the full SDK archive is only published for x86_64.
+ARG FLUTTER_STORAGE_BASE_URL
 RUN git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git /opt/flutter \
     && flutter precache --linux \
     && flutter --version
