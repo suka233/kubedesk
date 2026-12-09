@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fs::File, sync::mpsc, thread, time::Instant};
+use std::{fs::File, sync::mpsc, thread, time::Instant};
 
 use async_trait::async_trait;
 use kd_a11y::{PermissionStatus, WindowId};
@@ -161,14 +161,14 @@ impl AppViewBackend for Backend {
                         Code::LaunchFailed
                     })?;
                 }
-                let mut ignored_windows = HashSet::new();
+                let mut window_classification = windows::WindowClassification::default();
                 let initial = wait_for_windows(
                     was_running,
                     &mut process,
                     &key,
                     &security,
                     seamless,
-                    &mut ignored_windows,
+                    &mut window_classification,
                 )?;
                 let process = process.ok_or(Code::AppNotFound)?;
                 let mut desktop = DesktopApp {
@@ -182,7 +182,7 @@ impl AppViewBackend for Backend {
                     windows: HashMap::new(),
                     window_updates: seamless.then(|| watch::channel(Vec::new()).0),
                     ax_windows: Vec::new(),
-                    ignored_windows,
+                    window_classification,
                 };
                 desktop.activate(size, initial, &security)?;
                 let primary = physical_primary(&desktop.registry)
@@ -222,6 +222,11 @@ impl AppViewBackend for Backend {
 
     fn foreground(&self) -> Option<DesktopApplication> {
         kd_capture::with_platform_context(kd_capture::macos_foreground_application)
+    }
+
+    fn keyboard_focus(&self) -> Option<DesktopApplication> {
+        let (pid, name) = native::keyboard_focus_application()?;
+        Some(DesktopApplication { pid, name })
     }
 
     fn activate(&self, pid: u32) -> bool {
@@ -314,7 +319,7 @@ fn wait_for_windows(
     key: &Path,
     security: &watch::Receiver<HostSecuritySettings>,
     seamless: bool,
-    ignored_windows: &mut HashSet<u64>,
+    window_classification: &mut windows::WindowClassification,
 ) -> Outcome<Vec<native::AppWindow>> {
     let deadline = Instant::now() + WINDOW_WAIT;
     let mut requested_window = false;
@@ -333,7 +338,7 @@ fn wait_for_windows(
             if !running(owner) {
                 return Err(Code::NoWindow);
             }
-            match windows::top_level(owner, seamless, ignored_windows) {
+            match windows::top_level(owner, seamless, window_classification) {
                 Ok(windows) if !windows.is_empty() => return Ok(windows),
                 Ok(_) if was_running && !requested_window => {
                     requested_window = true;
@@ -547,7 +552,7 @@ struct DesktopApp {
     windows: HashMap<Window, SavedWindow>,
     window_updates: Option<watch::Sender<Vec<wire::AppViewWindow>>>,
     ax_windows: Vec<native::AppWindow>,
-    ignored_windows: HashSet<u64>,
+    window_classification: windows::WindowClassification,
 }
 
 #[derive(Clone, Copy)]
@@ -734,7 +739,8 @@ impl DesktopApp {
                 .window_moves
                 .lock()
                 .expect("window placement changes");
-            self.ax_windows = windows::top_level(self.process, true, &mut self.ignored_windows)?;
+            self.ax_windows =
+                windows::top_level(self.process, true, &mut self.window_classification)?;
             DisplayArrangement::position_app_views().map_err(display_error)?;
             let largest = self
                 .ax_windows
@@ -787,7 +793,7 @@ impl DesktopApp {
             self.process.pid,
             foreground,
             |window| self.windows.get(&window).is_some_and(|saved| saved.placed),
-            &mut self.ignored_windows,
+            &mut self.window_classification,
         );
         updates.send_if_modified(|current| {
             if *current == next {
@@ -886,19 +892,20 @@ impl DesktopApp {
             }
             _ => return Err(Code::InvalidRequest),
         };
-        self.ax_windows = windows::top_level(self.process, true, &mut self.ignored_windows)?;
+        self.ax_windows = windows::top_level(self.process, true, &mut self.window_classification)?;
         self.publish_window_frames(resized)
     }
 
     fn move_windows(&mut self, retile: bool) -> Outcome<()> {
         let seamless = self.window_updates.is_some();
         if seamless && retile {
-            self.ax_windows = windows::top_level(self.process, true, &mut self.ignored_windows)?;
+            self.ax_windows =
+                windows::top_level(self.process, true, &mut self.window_classification)?;
         }
         let windows = if seamless {
             self.ax_windows.iter().map(|item| item.window).collect()
         } else {
-            windows::top_level(self.process, false, &mut self.ignored_windows)?
+            windows::top_level(self.process, false, &mut self.window_classification)?
                 .into_iter()
                 .map(|item| item.window)
                 .collect::<Vec<_>>()

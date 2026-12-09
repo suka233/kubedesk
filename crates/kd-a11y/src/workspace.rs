@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 pub use crate::platform::workspace::{
     AppWindow, AppWindowObserver, activate_application, app_window_identity_supported, app_windows,
-    application_at_position, move_and_resize, move_window, native_titlebar, resize_window,
+    application_at_position, keyboard_focus_application, move_and_resize, move_window,
+    native_titlebar, resize_window,
 };
 pub use crate::platform::workspace::{
     activate, close, exit_special, installed_apps, launch, new_window, placement, process, quit,

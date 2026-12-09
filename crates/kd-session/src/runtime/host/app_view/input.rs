@@ -24,68 +24,63 @@ fn input_blocked(event: &str, display_id: Option<u64>, reason: &str) {
     tracing::debug!(event, ?display_id, reason, "app view input blocked");
 }
 
+fn notification_center(owner: &str) -> bool {
+    matches!(
+        owner,
+        NOTIFICATION_CENTER | "Notification Center" | "NotificationCenter"
+    )
+}
+
 fn system_window(window: &DesktopWindow) -> bool {
-    match window.owner.name.as_str() {
-        NOTIFICATION_CENTER => window.size.0 >= 200.0 && window.size.1 >= 96.0,
-        name => SYSTEM_DIALOG_OWNERS.contains(&name),
+    let owner = window.owner.name.as_str();
+    if notification_center(owner) {
+        window.size.0 >= 200.0 && window.size.1 >= 96.0
+    } else {
+        SYSTEM_DIALOG_OWNERS.contains(&owner)
     }
 }
 
 pub(super) fn system_window_ids(windows: &[DesktopWindow]) -> HashSet<(u32, u64)> {
     windows
         .iter()
-        .filter(|window| {
-            let owner = window.owner.name.as_str();
-            owner == NOTIFICATION_CENTER || SYSTEM_DIALOG_OWNERS.contains(&owner)
-        })
+        .filter(|window| system_foreground(&window.owner.name))
         .map(|window| (window.owner.pid, window.id))
         .collect()
 }
 
 fn system_foreground(owner: &str) -> bool {
-    SYSTEM_DIALOG_OWNERS.contains(&owner) || matches!(owner, "Spotlight" | "loginwindow")
+    SYSTEM_DIALOG_OWNERS.contains(&owner)
+        || notification_center(owner)
+        || matches!(owner, "Spotlight" | "loginwindow")
 }
 
 fn foreign_foreground(owner: &DesktopApplication, target_pid: u32) -> bool {
     owner.pid != target_pid
         && owner.pid != std::process::id()
         && !system_foreground(&owner.name)
-        && !matches!(
-            owner.name.as_str(),
-            NOTIFICATION_CENTER
-                | "Notification Center"
-                | "NotificationCenter"
-                | "Window Server"
-                | "WindowServer"
-        )
+        && !matches!(owner.name.as_str(), "Window Server" | "WindowServer")
 }
 
-fn keyboard_blocker<'a>(
-    windows: &'a [DesktopWindow],
-    foreground: Option<&DesktopApplication>,
-    app: &PublishedAppView,
+fn system_input_owner(
     backend: &dyn AppViewBackend,
-) -> Option<&'a DesktopWindow> {
-    const HIGH_WINDOW_LEVEL: i32 = 1_000;
-    let foreground_pid = foreground.map(|owner| owner.pid);
-    let foreground_window = windows
-        .iter()
-        .position(|window| Some(window.owner.pid) == foreground_pid);
-    windows.iter().enumerate().find_map(|(index, window)| {
-        (window.owner.pid != app.target.pid
-            && system_window(window)
-            // A high layer only affects precedence among recognized system dialogs.
-            && (window.layer >= HIGH_WINDOW_LEVEL
-                || Some(window.owner.pid) == foreground_pid
-                || foreground_window.is_some_and(|front| index < front))
-            // Notifications on a different screen do not capture the app's keyboard input.
-            && !(window.owner.name == NOTIFICATION_CENTER
-                && Some(window.owner.pid) != foreground_pid
-                && backend
-                    .window_display(window)
-                    .is_some_and(|display| display != app.snapshot.id)))
-        .then_some(window)
-    })
+    foreground: Option<&DesktopApplication>,
+    windows: &[DesktopWindow],
+    target_pid: u32,
+) -> Option<DesktopApplication> {
+    let system_owner = |owner: &DesktopApplication| {
+        if owner.pid == target_pid {
+            return None;
+        }
+        // Quartz can name a system service whose workspace name is localized.
+        windows
+            .iter()
+            .find(|window| window.owner.pid == owner.pid && system_foreground(&window.owner.name))
+            .map(|window| window.owner.clone())
+            .or_else(|| system_foreground(&owner.name).then(|| owner.clone()))
+    };
+    foreground
+        .and_then(system_owner)
+        .or_else(|| backend.keyboard_focus().as_ref().and_then(system_owner))
 }
 
 impl PublishedAppView {
@@ -117,6 +112,13 @@ enum Pointer {
 enum PointerHit {
     Desktop,
     App(Rc<PublishedAppView>),
+    Blocked,
+}
+
+#[derive(PartialEq, Eq)]
+enum ForegroundStatus {
+    AlreadyActive,
+    Activated,
     Blocked,
 }
 
@@ -434,10 +436,7 @@ impl HostSession {
             let Ok(windows) = backend.desktop_windows() else {
                 return;
             };
-            if foreground
-                .as_ref()
-                .is_some_and(|owner| system_foreground(&owner.name))
-                || keyboard_blocker(&windows, foreground.as_ref(), app, backend).is_some()
+            if system_input_owner(backend, foreground.as_ref(), &windows, app.target.pid).is_some()
             {
                 return;
             }
@@ -488,7 +487,8 @@ impl HostSession {
             return None;
         }
         let backend = self.app_view_backend.as_ref().expect("app view backend");
-        self.ensure_app_foreground(input, &app, backend.as_ref(), display_id, false, event)
+        (self.ensure_app_foreground(input, &app, backend.as_ref(), display_id, false, event)
+            != ForegroundStatus::Blocked)
             .then_some(app)
     }
 
@@ -500,8 +500,7 @@ impl HostSession {
         display_id: Option<u64>,
         switching_focus: bool,
         event: &str,
-    ) -> bool {
-        let mut foreground = backend.foreground();
+    ) -> ForegroundStatus {
         let windows = match backend.desktop_windows() {
             Ok(windows) => windows,
             Err(error) => {
@@ -509,27 +508,23 @@ impl HostSession {
                     event, ?display_id, %error, reason = "desktop_windows_unavailable",
                     "app view input blocked"
                 );
-                return false;
+                return ForegroundStatus::Blocked;
             }
         };
+        input.track_app(app);
         app.establish_system_window_baseline(backend);
-        if let Some(blocker) = keyboard_blocker(&windows, foreground.as_ref(), app, backend) {
-            tracing::debug!(
-                event, ?display_id, window_id = blocker.id, blocker_pid = blocker.owner.pid,
-                owner = %blocker.owner.name, reason = "system_window", "app view input blocked"
-            );
-            self.report_system_window(input, app, backend, blocker);
-            return false;
-        }
+        let foreground = backend.foreground();
         if !switching_focus {
             self.report_foreground(input, app, backend, foreground.as_ref(), &windows);
         }
+        let target_frontmost = |owner: Option<&DesktopApplication>| {
+            owner.is_some_and(|owner| owner.pid == app.target.pid)
+        };
         if !switching_focus
-            && foreground
-                .as_ref()
-                .is_some_and(|owner| owner.pid == app.target.pid)
+            && target_frontmost(foreground.as_ref())
+            && system_input_owner(backend, foreground.as_ref(), &windows, app.target.pid).is_none()
         {
-            return true;
+            return ForegroundStatus::AlreadyActive;
         }
         let window_id = display_id
             .and_then(|id| self.window_for_stream(id))
@@ -537,16 +532,6 @@ impl HostSession {
         let deadline = Instant::now() + ACTIVATION_BUDGET;
         let mut attempts = 0;
         while attempts < ACTIVATION_ATTEMPTS {
-            if let Some(owner) = foreground
-                .as_ref()
-                .filter(|owner| system_foreground(&owner.name))
-            {
-                tracing::debug!(
-                    event, ?display_id, foreground_pid = owner.pid, owner = %owner.name,
-                    reason = "system_foreground", "app view input blocked"
-                );
-                return false;
-            }
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -557,20 +542,38 @@ impl HostSession {
                 || backend.activate_target(&app.target, attempt_deadline),
                 |id| backend.raise_app_window(&app.target, id, attempt_deadline),
             );
-            foreground = backend.foreground();
+            let foreground = backend.foreground();
             if activated
-                && foreground
-                    .as_ref()
-                    .is_some_and(|owner| owner.pid == app.target.pid)
+                && target_frontmost(foreground.as_ref())
+                && system_input_owner(backend, foreground.as_ref(), &windows, app.target.pid)
+                    .is_none()
             {
                 input.foreign_foreground = None;
-                return true;
+                return ForegroundStatus::Activated;
             }
             if attempts < ACTIVATION_ATTEMPTS {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 std::thread::sleep(remaining.min(ACTIVATION_RETRY_DELAY));
-                foreground = backend.foreground();
             }
+        }
+        let windows = backend.desktop_windows().unwrap_or(windows);
+        let foreground = backend.foreground();
+        if let Some(owner) =
+            system_input_owner(backend, foreground.as_ref(), &windows, app.target.pid)
+        {
+            let window = windows.iter().find(|window| window.owner.pid == owner.pid);
+            let reason = if window.is_some() {
+                "system_window"
+            } else {
+                "system_foreground"
+            };
+            tracing::debug!(
+                event, ?display_id, window_id = ?window.map(|window| window.id),
+                blocker_pid = owner.pid, owner = %owner.name, reason, attempts,
+                "app view input blocked"
+            );
+            self.report_system_window(input, app, backend, &owner, window, true);
+            return ForegroundStatus::Blocked;
         }
         let owner = foreground.unwrap_or_else(|| DesktopApplication {
             pid: 0,
@@ -594,7 +597,7 @@ impl HostSession {
             self.notice_display(backend, window),
             Instant::now(),
         );
-        false
+        ForegroundStatus::Blocked
     }
 
     pub(in crate::runtime::host) fn app_view_motion(
@@ -855,31 +858,31 @@ impl HostSession {
         };
         input.track_app(&app);
         let backend = self.app_view_backend.as_ref().expect("app view backend");
-        if activate
-            && backend
-                .foreground()
-                .is_none_or(|owner| owner.pid != app.target.pid)
-        {
-            if !self.ensure_app_foreground(input, &app, backend.as_ref(), display_id, false, event)
-            {
+        if activate {
+            let status =
+                self.ensure_app_foreground(input, &app, backend.as_ref(), display_id, false, event);
+            if status == ForegroundStatus::Blocked {
                 return Ok(PointerHit::Blocked);
             }
-            // Raising a window can change the mapping from stream pixels to the desktop.
-            let Some((raised_point, _)) = self.app_view_pointer(&mouse) else {
-                input_blocked(
-                    event,
-                    display_id,
-                    "pointer_position_unavailable_after_activation",
-                );
-                return Ok(PointerHit::Blocked);
-            };
-            point = raised_point;
-            positioned = None;
+            if status == ForegroundStatus::Activated {
+                // Raising a window can change the mapping from stream pixels to the desktop.
+                let Some((raised_point, _)) = self.app_view_pointer(&mouse) else {
+                    input_blocked(
+                        event,
+                        display_id,
+                        "pointer_position_unavailable_after_activation",
+                    );
+                    return Ok(PointerHit::Blocked);
+                };
+                point = raised_point;
+                positioned = None;
+            }
         }
         if let Some(owner) = backend.application_at_position(point)
             && owner.pid != app.target.pid
         {
-            let reason = if system_foreground(&owner.name) || owner.name == NOTIFICATION_CENTER {
+            let system = system_foreground(&owner.name);
+            let reason = if system {
                 "system_window_at_pointer"
             } else {
                 "foreign_process_at_pointer"
@@ -888,13 +891,24 @@ impl HostSession {
                 event, ?display_id, reason, target_pid = app.target.pid, hit_pid = owner.pid,
                 owner = %owner.name, "app view input blocked"
             );
-            input.notify(
-                &app,
-                NoticeKind::InputBlocked,
-                &owner,
-                display_id,
-                Instant::now(),
-            );
+            let baseline_hit = system
+                && app.initial_system_windows.get().is_some_and(|baseline| {
+                    backend.desktop_windows().is_ok_and(|windows| {
+                        windows
+                            .iter()
+                            .find(|window| window.owner.pid == owner.pid && window.contains(point))
+                            .is_some_and(|window| baseline.contains(&(owner.pid, window.id)))
+                    })
+                });
+            if !baseline_hit {
+                input.notify(
+                    &app,
+                    NoticeKind::InputBlocked,
+                    &owner,
+                    display_id,
+                    Instant::now(),
+                );
+            }
             return Ok(PointerHit::Blocked);
         }
         if let Some((_, id)) = self.window_for_stream(mouse.display_id)
@@ -947,7 +961,14 @@ impl HostSession {
                     .iter()
                     .filter(|window| window.owner.pid != app.target.pid && system_window(window))
                 {
-                    self.report_system_window(&mut input, &app, backend.as_ref(), window);
+                    self.report_system_window(
+                        &mut input,
+                        &app,
+                        backend.as_ref(),
+                        &window.owner,
+                        Some(window),
+                        false,
+                    );
                 }
                 if focused {
                     let foreground = backend.foreground();
@@ -986,25 +1007,31 @@ impl HostSession {
         input: &mut AppViewInput,
         app: &PublishedAppView,
         backend: &dyn AppViewBackend,
-        window: &DesktopWindow,
+        owner: &DesktopApplication,
+        window: Option<&DesktopWindow>,
+        blocks_input: bool,
     ) {
-        let key = (window.owner.pid, window.id);
-        if app
-            .initial_system_windows
-            .get()
-            .is_some_and(|initial| !initial.contains(&key))
+        let window_id = window.map(|window| window.id);
+        let key = (owner.pid, window_id.unwrap_or(0));
+        if input.notices_enabled
+            && (blocks_input
+                || app
+                    .initial_system_windows
+                    .get()
+                    .is_some_and(|initial| !initial.contains(&key)))
             && input.seen_windows.insert(key)
         {
             tracing::debug!(
-                window_id = window.id,
-                pid = window.owner.pid,
-                "new app view system window"
+                ?window_id,
+                pid = owner.pid,
+                blocks_input,
+                "app view system window notice"
             );
             input.notify(
                 app,
                 NoticeKind::SystemWindow,
-                &window.owner,
-                self.notice_display(backend, Some(window)),
+                owner,
+                self.notice_display(backend, window),
                 Instant::now(),
             );
         }
@@ -1056,7 +1083,7 @@ fn remember_foreground(input: &mut AppViewInput, backend: &dyn AppViewBackend, f
         && let Some(id) = focus.display
         && let Some(owner) = backend
             .foreground()
-            .filter(|owner| !system_foreground(&owner.name) && owner.name != NOTIFICATION_CENTER)
+            .filter(|owner| !system_foreground(&owner.name))
     {
         input.frontmost.insert(id, owner.pid);
     }

@@ -24,13 +24,20 @@ pub use app_windows::{
     AppWindow, AppWindowObserver, activate_application, app_window_identity_supported, app_windows,
 };
 
-const HIT_TEST_WAIT: Duration = Duration::from_millis(16);
+const INPUT_LOOKUP_WAIT: Duration = Duration::from_millis(16);
 
-struct HitTest {
-    x: f32,
-    y: f32,
+enum InputElement {
+    AtPoint {
+        x: f32,
+        y: f32,
+        titlebar: Option<Window>,
+    },
+    Focused,
+}
+
+struct InputLookup {
+    element: InputElement,
     deadline: Instant,
-    titlebar: Option<Window>,
     result: mpsc::Sender<Option<Hit>>,
 }
 
@@ -45,20 +52,33 @@ pub fn application_at_position(x: f64, y: f64) -> Option<(u32, String)> {
     hit_at_position(x, y, None).map(|hit| (hit.pid, hit.name))
 }
 
+/// Looks up the owner of the system-wide AX keyboard focus within the input latency budget.
+pub fn keyboard_focus_application() -> Option<(u32, String)> {
+    lookup_input_element(InputElement::Focused).map(|hit| (hit.pid, hit.name))
+}
+
 /// Checks whether the hit belongs to the identified window's native title bar.
 pub fn native_titlebar(window: Window, x: f64, y: f64) -> bool {
     hit_at_position(x, y, Some(window)).is_some_and(|hit| hit.titlebar)
 }
 
 fn hit_at_position(x: f64, y: f64, titlebar: Option<Window>) -> Option<Hit> {
-    static WORKER: OnceLock<Option<mpsc::SyncSender<HitTest>>> = OnceLock::new();
-    let deadline = Instant::now() + HIT_TEST_WAIT;
+    lookup_input_element(InputElement::AtPoint {
+        x: x as f32,
+        y: y as f32,
+        titlebar,
+    })
+}
+
+fn lookup_input_element(element: InputElement) -> Option<Hit> {
+    static WORKER: OnceLock<Option<mpsc::SyncSender<InputLookup>>> = OnceLock::new();
+    let deadline = Instant::now() + INPUT_LOOKUP_WAIT;
     let worker = WORKER.get_or_init(|| {
         // A busy AX connection can outlast the input deadline. Bound its queue and
         // leave the process-wide AX messaging timeout used by other operations alone.
-        let (sender, requests) = mpsc::sync_channel::<HitTest>(1);
+        let (sender, requests) = mpsc::sync_channel::<InputLookup>(1);
         thread::Builder::new()
-            .name("accessibility-hit-test".into())
+            .name("accessibility-input-lookup".into())
             .spawn(move || {
                 let system = Element::system_wide();
                 for request in requests {
@@ -66,7 +86,20 @@ fn hit_at_position(x: f64, y: f64, titlebar: Option<Window>) -> Option<Hit> {
                         continue;
                     }
                     let owner = objc2::rc::autoreleasepool(|_| {
-                        let element = system.as_ref()?.at_position(request.x, request.y)?;
+                        let system = system.as_ref()?;
+                        let (element, titlebar) = match request.element {
+                            InputElement::AtPoint { x, y, titlebar } => {
+                                (system.at_position(x, y)?, titlebar)
+                            }
+                            InputElement::Focused => (
+                                system
+                                    .attribute("AXFocusedUIElement")
+                                    .ok()
+                                    .flatten()
+                                    .and_then(Element::from_value)?,
+                                None,
+                            ),
+                        };
                         let pid = element.pid()?;
                         let name =
                             NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
@@ -74,7 +107,7 @@ fn hit_at_position(x: f64, y: f64, titlebar: Option<Window>) -> Option<Hit> {
                                     app.localizedName().or_else(|| app.bundleIdentifier())
                                 })
                                 .map_or_else(|| format!("PID {pid}"), |name| name.to_string());
-                        let titlebar = request.titlebar.is_some_and(|window| {
+                        let titlebar = titlebar.is_some_and(|window| {
                             window.owner.pid == pid as u32
                                 && app_windows::is_titlebar(&element, window)
                         });
@@ -93,11 +126,9 @@ fn hit_at_position(x: f64, y: f64, titlebar: Option<Window>) -> Option<Hit> {
     let (result, response) = mpsc::channel();
     worker
         .as_ref()?
-        .try_send(HitTest {
-            x: x as f32,
-            y: y as f32,
+        .try_send(InputLookup {
+            element,
             deadline,
-            titlebar,
             result,
         })
         .ok()?;

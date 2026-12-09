@@ -1,10 +1,21 @@
 //! Combines AX top-level window identities and titles with Quartz's live stacking order.
 
+use std::collections::HashSet;
+
 use super::*;
 use crate::workspace::match_window::overlaps;
 use kd_a11y::workspace::AppWindow;
 use kd_capture::DisplayInfo;
 use wire::{AppViewWindow as WindowInfo, AppViewWindowKind as Kind};
+
+const MIN_WINDOW_WIDTH: f64 = 120.0;
+const MIN_WINDOW_HEIGHT: f64 = 60.0;
+
+#[derive(Default)]
+pub(super) struct WindowClassification {
+    small_auxiliary: HashSet<u64>,
+    ignored: HashSet<u64>,
+}
 
 pub(super) fn supported() -> bool {
     native::app_window_identity_supported()
@@ -13,14 +24,14 @@ pub(super) fn supported() -> bool {
 pub(super) fn top_level(
     owner: Process,
     seamless: bool,
-    ignored: &mut HashSet<u64>,
+    classification: &mut WindowClassification,
 ) -> Outcome<Vec<AppWindow>> {
     let ax = native::app_windows(owner, seamless).map_err(window_error)?;
     let quartz = kd_capture::macos_all_desktop_windows().map_err(display_error)?;
-    let candidates = placement_candidates(ax, &quartz);
+    let candidates = placement_candidates(owner, ax, &quartz, classification);
     if !seamless {
         log_ignored(
-            ignored,
+            &mut classification.ignored,
             quartz.iter().filter(|window| {
                 window.owner.pid == owner.pid
                     && !candidates.iter().any(|item| item.window.id.0 == window.id)
@@ -30,15 +41,43 @@ pub(super) fn top_level(
     Ok(candidates)
 }
 
-fn placement_candidates(mut ax: Vec<AppWindow>, quartz: &[DesktopWindow]) -> Vec<AppWindow> {
-    ax.retain(|item| {
-        quartz.iter().any(|window| {
-            window.layer == 0
-                && window.id == item.window.id.0
-                && window.owner.pid == item.window.owner.pid
-        })
-    });
+fn placement_candidates(
+    owner: Process,
+    mut ax: Vec<AppWindow>,
+    quartz: &[DesktopWindow],
+    classification: &mut WindowClassification,
+) -> Vec<AppWindow> {
+    let windows = quartz.iter().filter(|window| window.owner.pid == owner.pid);
+    let auxiliary = &mut classification.small_auxiliary;
+    // Keep the decision while a window is hidden or while AX omits it.
+    auxiliary.retain(|id| windows.clone().any(|window| window.id == *id));
+    let mut eligible = HashSet::new();
+    for window in windows.filter(|window| window.layer == 0 && visible(window)) {
+        let (width, height) = window.size;
+        if width >= MIN_WINDOW_WIDTH && height >= MIN_WINDOW_HEIGHT {
+            auxiliary.remove(&window.id);
+        } else if !ax.iter().any(|item| {
+            item.window.id.0 == window.id && item.window.owner == owner && item.has_close_button
+        }) && auxiliary.insert(window.id)
+        {
+            tracing::debug!(
+                window_id = window.id,
+                pid = owner.pid,
+                width,
+                height,
+                "classified small app view window as auxiliary"
+            );
+        }
+        if !auxiliary.contains(&window.id) {
+            eligible.insert(window.id);
+        }
+    }
+    ax.retain(|item| item.window.owner == owner && eligible.contains(&item.window.id.0));
     ax
+}
+
+fn visible(window: &DesktopWindow) -> bool {
+    window.visible && window.size.0 > 0.0 && window.size.1 > 0.0
 }
 
 fn log_ignored<'a>(ignored: &mut HashSet<u64>, windows: impl Iterator<Item = &'a DesktopWindow>) {
@@ -81,7 +120,7 @@ pub(super) fn inventory(
     pid: u32,
     foreground: bool,
     placed: impl Fn(Window) -> bool,
-    ignored: &mut HashSet<u64>,
+    classification: &mut WindowClassification,
 ) -> Vec<WindowInfo> {
     let (x, y) = (stage.position_points.x, stage.position_points.y);
     let scale = stage.scale_factor;
@@ -94,7 +133,7 @@ pub(super) fn inventory(
     let surfaces = quartz
         .iter()
         .enumerate()
-        .filter(|(_, window)| window.owner.pid == pid);
+        .filter(|(_, window)| window.owner.pid == pid && visible(window));
     let metadata = |z: usize, window: &DesktopWindow, kind: Kind, parent, title: &str, active| {
         let mut title_end = title.len().min(1024);
         while !title.is_char_boundary(title_end) {
@@ -154,7 +193,7 @@ pub(super) fn inventory(
             roots
                 .iter()
                 .find(|(_, item)| item.window_id == owner.window.id.0)
-        } else if window.layer != 0 {
+        } else if window.layer != 0 || classification.small_auxiliary.contains(&window.id) {
             let mut overlapping = roots
                 .iter()
                 .filter(|(root, _)| overlaps(frame(root), frame(window)));
@@ -184,7 +223,7 @@ pub(super) fn inventory(
             auxiliary.push(window);
         }
     }
-    log_ignored(ignored, auxiliary.into_iter());
+    log_ignored(&mut classification.ignored, auxiliary.into_iter());
     roots
         .into_iter()
         .map(|(_, item)| item)
@@ -196,6 +235,40 @@ pub(super) fn inventory(
 mod tests {
     use super::*;
     use kd_capture::Point;
+
+    const OWNER: Process = Process {
+        pid: 50,
+        started: 4,
+    };
+
+    fn surface(id: u64, pid: u32, layer: i32, x: f64) -> DesktopWindow {
+        DesktopWindow {
+            id,
+            title: format!("Window {id}"),
+            owner: DesktopApplication {
+                pid,
+                name: "Editor".into(),
+            },
+            layer,
+            visible: true,
+            origin: LogicalPoint { x, y: 30.0 },
+            size: (120.0, 90.0),
+        }
+    }
+
+    fn ax_window(id: u64, dialog: bool, focused: bool, sheets: Vec<u64>) -> AppWindow {
+        AppWindow {
+            window: Window {
+                id: WindowId(id),
+                owner: OWNER,
+            },
+            title: format!("Window {id}"),
+            dialog,
+            focused,
+            has_close_button: false,
+            sheets,
+        }
+    }
 
     #[test]
     fn places_only_ax_roots_and_composites_overlapping_popups_and_sheets() {
@@ -210,39 +283,18 @@ mod tests {
             is_primary: false,
             is_virtual: true,
         };
-        let surface = |id, pid, layer, x| DesktopWindow {
-            id,
-            title: format!("Window {id}"),
-            owner: DesktopApplication {
-                pid,
-                name: "Editor".into(),
-            },
-            layer,
-            origin: LogicalPoint { x, y: 30.0 },
-            size: (120.0, 90.0),
-        };
-        let ax_window = |id, dialog, focused, sheets| AppWindow {
-            window: Window {
-                id: WindowId(id),
-                owner: Process {
-                    pid: 50,
-                    started: 4,
-                },
-            },
-            title: format!("Window {id}"),
-            dialog,
-            focused,
-            sheets,
-        };
         let ax = vec![
             ax_window(3, false, false, vec![1]),
             ax_window(4, true, true, Vec::new()),
             ax_window(5, false, false, Vec::new()),
             ax_window(7, false, false, Vec::new()),
+            ax_window(8, false, false, Vec::new()),
             ax_window(9, true, false, Vec::new()),
         ];
         let mut auxiliary = surface(8, 50, 0, 805.0);
         auxiliary.size = (66.0, 20.0);
+        let mut isolated = surface(12, 50, 0, 1200.0);
+        isolated.size = auxiliary.size;
         let quartz = [
             surface(1, 50, 0, 996.0),
             surface(2, 50, 8, 805.0),
@@ -255,14 +307,23 @@ mod tests {
             surface(9, 50, 8, 940.0),
             surface(10, 50, 8, 1200.0),
             surface(11, 50, -1, 970.0),
+            isolated,
         ];
-        let placed = placement_candidates(ax, &quartz);
+        let mut classification = WindowClassification::default();
+        let placed = placement_candidates(OWNER, ax, &quartz, &mut classification);
         let placement_ids: Vec<_> = placed.iter().map(|item| item.window.id.0).collect();
         assert_eq!(placement_ids, [3, 4, 7]);
-        let mut ignored = HashSet::new();
-        let inventory = inventory(&placed, &quartz, &stage, 50, true, |_| true, &mut ignored);
-        assert_eq!(inventory.len(), 6);
-        assert_eq!(ignored, HashSet::from([6, 8, 10]));
+        let inventory = inventory(
+            &placed,
+            &quartz,
+            &stage,
+            50,
+            true,
+            |_| true,
+            &mut classification,
+        );
+        assert_eq!(inventory.len(), 7);
+        assert_eq!(classification.ignored, HashSet::from([6, 10, 12]));
         let find = |id| {
             inventory
                 .iter()
@@ -273,6 +334,8 @@ mod tests {
         assert_eq!(find(1).kind(), Kind::Sheet);
         assert_eq!(find(2).parent_window_id, Some(4));
         assert_eq!(find(2).kind(), Kind::Popup);
+        assert_eq!(find(8).parent_window_id, Some(4));
+        assert_eq!(find(8).kind(), Kind::Popup);
         // The elevated AX dialog overlaps window 3 with its edge, despite starting outside it.
         assert_eq!(find(9).parent_window_id, Some(3));
         assert_eq!(find(9).kind(), Kind::Popup);
@@ -281,5 +344,59 @@ mod tests {
         assert_eq!(find(3).width_px, 240);
         assert!(find(4).active);
         assert_eq!(find(4).kind(), Kind::Dialog);
+    }
+
+    #[test]
+    fn small_auxiliary_windows_stay_auxiliary_until_they_grow_or_close() {
+        let mut classification = WindowClassification::default();
+        let mut quartz = [surface(1, OWNER.pid, 0, 0.0)];
+        quartz[0].size = (66.0, 20.0);
+        assert!(placement_candidates(OWNER, Vec::new(), &quartz, &mut classification).is_empty());
+
+        let mut scan = |quartz: &[DesktopWindow], has_close_button| {
+            let mut window = ax_window(1, false, false, Vec::new());
+            window.has_close_button = has_close_button;
+            placement_candidates(OWNER, vec![window], quartz, &mut classification)
+        };
+        assert!(scan(&quartz, false).is_empty());
+        quartz[0].visible = false;
+        assert!(scan(&quartz, true).is_empty());
+        quartz[0].visible = true;
+        quartz[0].size = (120.0, 20.0);
+        assert!(scan(&quartz, true).is_empty());
+        quartz[0].size = (66.0, 60.0);
+        assert!(scan(&quartz, true).is_empty());
+        quartz[0].size = (120.0, 60.0);
+        assert_eq!(scan(&quartz, false).len(), 1);
+
+        quartz[0].size = (66.0, 20.0);
+        assert!(scan(&quartz, false).is_empty());
+        assert!(scan(&[], true).is_empty());
+        assert_eq!(scan(&quartz, true).len(), 1);
+    }
+
+    #[test]
+    fn placement_ignores_invisible_windows_and_preserves_large_borderless_windows() {
+        let mut quartz = [
+            surface(1, OWNER.pid, 0, 0.0),
+            surface(2, OWNER.pid, 0, 0.0),
+            surface(3, OWNER.pid, 0, 0.0),
+            surface(4, OWNER.pid, 0, 0.0),
+        ];
+        quartz[0].size = (440.0, 260.0);
+        quartz[1].size = (66.0, 20.0);
+        quartz[2].visible = false;
+        quartz[3].size = (0.0, 0.0);
+        let mut ax: Vec<_> = (1..=4)
+            .map(|id| ax_window(id, false, false, Vec::new()))
+            .collect();
+        ax[0].title = "Custom title bar".into();
+        for item in &mut ax[1..] {
+            item.has_close_button = true;
+        }
+        let mut classification = WindowClassification::default();
+        let placed = placement_candidates(OWNER, ax, &quartz, &mut classification);
+        let ids: Vec<_> = placed.iter().map(|item| item.window.id.0).collect();
+        assert_eq!(ids, [1, 2]);
     }
 }
