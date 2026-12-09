@@ -10,6 +10,8 @@ import 'package:kd_bridge/native.dart';
 import 'brand.dart';
 import 'features/host/host_banner.dart';
 import 'features/host/host_coordinator.dart';
+import 'features/session/app_shell/app_link_banner.dart';
+import 'features/session/app_shell/remote_app_desktop.dart';
 import 'features/session/app_windows/app_window_registry.dart';
 import 'features/settings/maintenance_notice.dart';
 import 'shell/app_view_memory.dart';
@@ -44,7 +46,10 @@ Future<void> launchDesktop({
   // that failed halfway cannot be started again. The failed client is released
   // first, as far as it can be.
   KubeDeskClient? attempted;
+  RemoteAppDesktop? desktop;
   Future<void> startup() async {
+    desktop?.dispose();
+    desktop = null;
     final failed = attempted;
     if (failed is NativeKubeDeskClient) {
       try {
@@ -95,6 +100,12 @@ Future<void> launchDesktop({
           ? RemoteAppWindows(workspace.host)
           : null;
       HostCoordinator(client: client, workspace: workspace).start();
+      // Last, so that the link that started the program finds everything it needs.
+      desktop = await RemoteAppDesktop.start(
+        dataDir: dataDir,
+        client: client,
+        workspace: workspace,
+      );
       debugPrint('stage=dart_local elapsed_ms=${elapsed.elapsedMilliseconds}');
     } on Object catch (error) {
       final message = 'stage=dart_local_failed error=$error';
@@ -130,7 +141,8 @@ Future<void> launchDesktop({
         return MultiViewApp(
           workspace: workspace,
           launchArguments: arguments,
-          bannerBuilder: (context) => const Column(children: [HostBanner(), MaintenanceNotice()]),
+          bannerBuilder: (context) =>
+              const Column(children: [HostBanner(), MaintenanceNotice(), AppLinkBanner()]),
         );
       },
     ),

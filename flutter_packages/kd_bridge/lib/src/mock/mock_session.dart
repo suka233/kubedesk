@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import '../api/app_view.dart';
+import '../api/app_view_activity.dart';
 import '../api/app_view_windows.dart';
 import '../api/assistance.dart';
 import '../api/collaboration.dart';
@@ -52,7 +53,8 @@ class MockRemoteSession
         SessionDisplayAccess,
         MatchWindowAccess,
         AppViewAccess,
-        AppViewWindowsAccess {
+        AppViewWindowsAccess,
+        AppViewActivityAccess {
   final MockSessionCollaboration? _customCollaboration;
   late final mockCollaboration =
       _customCollaboration ??
@@ -1372,6 +1374,7 @@ class MockRemoteSession
     _appViewMode = null;
     _appViewNotice = null;
     _appViewEndReason = reason;
+    _setAppBadge(null);
     _endWindows();
     _displayList.removeWhere((display) => display.id == shown.id);
     final retained = _subscribed.where((id) => id != shown.id).toList();
@@ -1569,6 +1572,57 @@ class MockRemoteSession
   /// Simulates the host dragging a window of its own: the viewer moves its own.
   void simulateAppViewDrag(AppViewDrag drag) {
     if (!_closed && !_appDragEvents.isClosed) _appDragEvents.add(drag);
+  }
+
+  // What the application tells: its notifications and the number on its icon ----
+
+  final _appNotifications = StreamController<AppViewNotification>.broadcast();
+  final _appBadgeEvents = StreamController<String?>.broadcast();
+  String? _appBadge;
+  int _appNotificationSeq = 0;
+
+  @override
+  Stream<AppViewNotification> get appViewNotifications => _appNotifications.stream;
+  @override
+  String? get appViewBadge => _appBadge;
+  @override
+  Stream<String?> get appViewBadgeChanges => _appBadgeEvents.stream;
+
+  /// Simulates a notification the application showed on the host. The next one has
+  /// a greater sequence number, as the host counts them; [sequence] says another.
+  /// Nothing happens while no application is up.
+  void simulateAppViewNotification({
+    String? appName,
+    String title = '',
+    String body = '',
+    int? sequence,
+    DateTime? at,
+  }) {
+    final shown = _appViewDisplay;
+    if (_closed || shown == null || _appNotifications.isClosed) return;
+    _appNotifications.add(
+      AppViewNotification(
+        appName: appName ?? shown.appName,
+        title: title,
+        body: body,
+        timestampMs: (at ?? DateTime.now()).millisecondsSinceEpoch,
+        sequence: sequence ?? ++_appNotificationSeq,
+      ),
+    );
+  }
+
+  /// Simulates the host changing the number on the application's icon; null or an
+  /// empty text clears it. Nothing happens while no application is up.
+  void simulateAppViewBadge(String? text) {
+    if (_closed || _appViewDisplay == null) return;
+    _setAppBadge(text);
+  }
+
+  void _setAppBadge(String? text) {
+    final next = text == null || text.trim().isEmpty ? null : text.trim();
+    if (_appBadge == next) return;
+    _appBadge = next;
+    if (!_appBadgeEvents.isClosed) _appBadgeEvents.add(next);
   }
 
   @override
@@ -2424,6 +2478,8 @@ class MockRemoteSession
       _appViewEvents,
       _appWindowEvents,
       _appDragEvents,
+      _appNotifications,
+      _appBadgeEvents,
       _frames,
       _cursorController,
       _viewOnlyController,

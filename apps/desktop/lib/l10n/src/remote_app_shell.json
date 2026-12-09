@@ -1,0 +1,182 @@
+{
+  "appShortcutTooltip": {
+    "en": "Shortcut",
+    "zh": "快捷方式",
+    "desc": "Tooltip of the button that puts a shortcut of a remote app in the Start menu or on the desktop"
+  },
+  "appShortcutTooltipAdded": {
+    "en": "Shortcut added. Click to manage it.",
+    "zh": "已添加快捷方式，点这里管理"
+  },
+  "appShortcutHint": {
+    "en": "Open this app straight from the Start menu, the desktop or the taskbar, without opening KubeDesk first.",
+    "zh": "不用先打开 KubeDesk，直接从开始菜单、桌面或任务栏打开这个应用。",
+    "desc": "Line at the top of the shortcut menu on Windows"
+  },
+  "appShortcutHintMac": {
+    "en": "Open this app straight from Launchpad or the Dock, without opening KubeDesk first.",
+    "zh": "不用先打开 KubeDesk，直接从启动台或程序坞打开这个应用。",
+    "desc": "Line at the top of the shortcut menu on a Mac"
+  },
+  "appShortcutAddMenu": {
+    "en": "Add to Start menu",
+    "zh": "添加到开始菜单"
+  },
+  "appShortcutAddDesktop": {
+    "en": "Add to desktop",
+    "zh": "添加到桌面"
+  },
+  "appShortcutAddApplications": {
+    "en": "Add to Applications",
+    "zh": "添加到应用程序"
+  },
+  "appShortcutInMenu": {
+    "en": "In the Start menu",
+    "zh": "已在开始菜单"
+  },
+  "appShortcutOnDesktop": {
+    "en": "On the desktop",
+    "zh": "已在桌面"
+  },
+  "appShortcutInApplications": {
+    "en": "In Applications",
+    "zh": "已在应用程序"
+  },
+  "appShortcutRemove": {
+    "en": "Remove shortcut",
+    "zh": "移除快捷方式"
+  },
+  "appShortcutName": {
+    "en": "{app} ({device})",
+    "zh": "{app}（{device}）",
+    "desc": "The name of the shortcut of a remote app, also the name of its group in the task bar: the app and the computer it runs on",
+    "placeholders": {
+      "app": "String",
+      "device": "String"
+    }
+  },
+  "appShortcutDone": {
+    "en": "Shortcut added",
+    "zh": "已添加快捷方式"
+  },
+  "appShortcutRemoved": {
+    "en": "Shortcut removed",
+    "zh": "已移除快捷方式"
+  },
+  "appShortcutFailed": {
+    "en": "The shortcut could not be added",
+    "zh": "没能添加快捷方式"
+  },
+  "appShortcutRemoveFailed": {
+    "en": "The shortcut could not be removed",
+    "zh": "没能移除快捷方式"
+  },
+  "appNotificationSource": {
+    "en": "From {app} on {device}",
+    "zh": "来自「{device}」上的 {app}",
+    "desc": "Last line of a notification of a remote app that is shown here: which app and which computer it came from",
+    "placeholders": {
+      "app": "String",
+      "device": "String"
+    }
+  },
+  "trayOpenApp": {
+    "en": "Open {product}",
+    "zh": "打开 {product}",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "trayRemoteApps": {
+    "en": "Remote apps in use",
+    "zh": "正在使用的远程应用"
+  },
+  "trayAppUnread": {
+    "en": "{label} · {badge} unread",
+    "zh": "{label} · 未读 {badge}",
+    "desc": "Entry of a remote app in the tray menu while it has something unread: the badge is what the app shows on its icon",
+    "placeholders": {
+      "label": "String",
+      "badge": "String"
+    }
+  },
+  "trayQuit": {
+    "en": "Quit",
+    "zh": "退出"
+  },
+  "appLinkOpening": {
+    "en": "Opening {app} ({device})…",
+    "zh": "正在打开 {app}（{device}）…",
+    "desc": "Title of the small card shown while a remote app opens from a shortcut, with the main window kept away",
+    "placeholders": {
+      "app": "String",
+      "device": "String"
+    }
+  },
+  "appLinkStepStarting": {
+    "en": "Starting {app} on the other computer…",
+    "zh": "正在对方电脑上启动 {app}…",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "appLinkStepWindows": {
+    "en": "Waiting for its window…",
+    "zh": "等待应用窗口出现…"
+  },
+  "appLinkHint": {
+    "en": "Only the app's window will stay open.",
+    "zh": "连上后只会留下应用的窗口。"
+  },
+  "appLinkFailedMessage": {
+    "en": "Why: {reason}",
+    "zh": "原因：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "settingsSectionRemoteApps": {
+    "en": "Remote apps",
+    "zh": "远程应用"
+  },
+  "settingsKeepInTray": {
+    "en": "Keep in the tray when the main window is closed",
+    "zh": "关闭主窗口后留在托盘"
+  },
+  "settingsKeepInTrayHint": {
+    "en": "While a remote app is open, closing the main window only hides it and the app windows keep working. Quit from the tray menu.",
+    "zh": "有远程应用开着时，关闭主窗口只是把它收起来，应用窗口照常使用。要退出，请在托盘菜单里选「退出」。"
+  },
+  "settingsKeepInMenuBar": {
+    "en": "Keep in the menu bar when the main window is closed",
+    "zh": "关闭主窗口后留在菜单栏"
+  },
+  "settingsKeepInMenuBarHint": {
+    "en": "While a remote app is open, closing the main window only hides it and the app windows keep working. Quit from the menu bar item.",
+    "zh": "有远程应用开着时，关闭主窗口只是把它收起来，应用窗口照常使用。要退出，请在菜单栏图标里选「退出」。"
+  },
+  "settingsAppNotifications": {
+    "en": "Notifications from remote apps",
+    "zh": "远程应用的通知"
+  },
+  "settingsAppNotificationsHint": {
+    "en": "Show what a remote app notifies on the other computer here too. Turn it off for each app and computer below. KubeDesk can only read what the other computer's system lets it read, so a notification can be missed.",
+    "zh": "对方电脑上远程应用弹出的通知，在这台电脑上也提醒你。下面可以按电脑和应用分别关闭。只能读到对方系统开放的内容，不保证一条不漏。"
+  },
+  "settingsAppNotificationsEmpty": {
+    "en": "The remote apps you use will be listed here.",
+    "zh": "用过的远程应用会列在这里。"
+  },
+  "settingsAppNotificationsFor": {
+    "en": "Notifications from {app} on {device}",
+    "zh": "「{device}」上 {app} 的通知",
+    "placeholders": {
+      "app": "String",
+      "device": "String"
+    }
+  },
+  "settingsAppHasShortcut": {
+    "en": "Shortcut",
+    "zh": "有快捷方式"
+  }
+}

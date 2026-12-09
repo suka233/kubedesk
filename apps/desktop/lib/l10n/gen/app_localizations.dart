@@ -7077,6 +7077,222 @@ abstract class AppLocalizations {
   /// **'The number of people connected changed. Please confirm again'**
   String get powerCountChanged;
 
+  /// Tooltip of the button that puts a shortcut of a remote app in the Start menu or on the desktop
+  ///
+  /// In en, this message translates to:
+  /// **'Shortcut'**
+  String get appShortcutTooltip;
+
+  /// No description provided for @appShortcutTooltipAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'Shortcut added. Click to manage it.'**
+  String get appShortcutTooltipAdded;
+
+  /// Line at the top of the shortcut menu on Windows
+  ///
+  /// In en, this message translates to:
+  /// **'Open this app straight from the Start menu, the desktop or the taskbar, without opening KubeDesk first.'**
+  String get appShortcutHint;
+
+  /// Line at the top of the shortcut menu on a Mac
+  ///
+  /// In en, this message translates to:
+  /// **'Open this app straight from Launchpad or the Dock, without opening KubeDesk first.'**
+  String get appShortcutHintMac;
+
+  /// No description provided for @appShortcutAddMenu.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to Start menu'**
+  String get appShortcutAddMenu;
+
+  /// No description provided for @appShortcutAddDesktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to desktop'**
+  String get appShortcutAddDesktop;
+
+  /// No description provided for @appShortcutAddApplications.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to Applications'**
+  String get appShortcutAddApplications;
+
+  /// No description provided for @appShortcutInMenu.
+  ///
+  /// In en, this message translates to:
+  /// **'In the Start menu'**
+  String get appShortcutInMenu;
+
+  /// No description provided for @appShortcutOnDesktop.
+  ///
+  /// In en, this message translates to:
+  /// **'On the desktop'**
+  String get appShortcutOnDesktop;
+
+  /// No description provided for @appShortcutInApplications.
+  ///
+  /// In en, this message translates to:
+  /// **'In Applications'**
+  String get appShortcutInApplications;
+
+  /// No description provided for @appShortcutRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove shortcut'**
+  String get appShortcutRemove;
+
+  /// The name of the shortcut of a remote app, also the name of its group in the task bar: the app and the computer it runs on
+  ///
+  /// In en, this message translates to:
+  /// **'{app} ({device})'**
+  String appShortcutName(String app, String device);
+
+  /// No description provided for @appShortcutDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Shortcut added'**
+  String get appShortcutDone;
+
+  /// No description provided for @appShortcutRemoved.
+  ///
+  /// In en, this message translates to:
+  /// **'Shortcut removed'**
+  String get appShortcutRemoved;
+
+  /// No description provided for @appShortcutFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The shortcut could not be added'**
+  String get appShortcutFailed;
+
+  /// No description provided for @appShortcutRemoveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The shortcut could not be removed'**
+  String get appShortcutRemoveFailed;
+
+  /// Last line of a notification of a remote app that is shown here: which app and which computer it came from
+  ///
+  /// In en, this message translates to:
+  /// **'From {app} on {device}'**
+  String appNotificationSource(String app, String device);
+
+  /// No description provided for @trayOpenApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Open {product}'**
+  String trayOpenApp(String product);
+
+  /// No description provided for @trayRemoteApps.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote apps in use'**
+  String get trayRemoteApps;
+
+  /// Entry of a remote app in the tray menu while it has something unread: the badge is what the app shows on its icon
+  ///
+  /// In en, this message translates to:
+  /// **'{label} · {badge} unread'**
+  String trayAppUnread(String label, String badge);
+
+  /// No description provided for @trayQuit.
+  ///
+  /// In en, this message translates to:
+  /// **'Quit'**
+  String get trayQuit;
+
+  /// Title of the small card shown while a remote app opens from a shortcut, with the main window kept away
+  ///
+  /// In en, this message translates to:
+  /// **'Opening {app} ({device})…'**
+  String appLinkOpening(String app, String device);
+
+  /// No description provided for @appLinkStepStarting.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting {app} on the other computer…'**
+  String appLinkStepStarting(String app);
+
+  /// No description provided for @appLinkStepWindows.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for its window…'**
+  String get appLinkStepWindows;
+
+  /// No description provided for @appLinkHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the app\'s window will stay open.'**
+  String get appLinkHint;
+
+  /// No description provided for @appLinkFailedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Why: {reason}'**
+  String appLinkFailedMessage(String reason);
+
+  /// No description provided for @settingsSectionRemoteApps.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote apps'**
+  String get settingsSectionRemoteApps;
+
+  /// No description provided for @settingsKeepInTray.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep in the tray when the main window is closed'**
+  String get settingsKeepInTray;
+
+  /// No description provided for @settingsKeepInTrayHint.
+  ///
+  /// In en, this message translates to:
+  /// **'While a remote app is open, closing the main window only hides it and the app windows keep working. Quit from the tray menu.'**
+  String get settingsKeepInTrayHint;
+
+  /// No description provided for @settingsKeepInMenuBar.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep in the menu bar when the main window is closed'**
+  String get settingsKeepInMenuBar;
+
+  /// No description provided for @settingsKeepInMenuBarHint.
+  ///
+  /// In en, this message translates to:
+  /// **'While a remote app is open, closing the main window only hides it and the app windows keep working. Quit from the menu bar item.'**
+  String get settingsKeepInMenuBarHint;
+
+  /// No description provided for @settingsAppNotifications.
+  ///
+  /// In en, this message translates to:
+  /// **'Notifications from remote apps'**
+  String get settingsAppNotifications;
+
+  /// No description provided for @settingsAppNotificationsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Show what a remote app notifies on the other computer here too. Turn it off for each app and computer below. KubeDesk can only read what the other computer\'s system lets it read, so a notification can be missed.'**
+  String get settingsAppNotificationsHint;
+
+  /// No description provided for @settingsAppNotificationsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'The remote apps you use will be listed here.'**
+  String get settingsAppNotificationsEmpty;
+
+  /// No description provided for @settingsAppNotificationsFor.
+  ///
+  /// In en, this message translates to:
+  /// **'Notifications from {app} on {device}'**
+  String settingsAppNotificationsFor(String app, String device);
+
+  /// No description provided for @settingsAppHasShortcut.
+  ///
+  /// In en, this message translates to:
+  /// **'Shortcut'**
+  String get settingsAppHasShortcut;
+
   /// No description provided for @homeServerRetryNow.
   ///
   /// In en, this message translates to:
