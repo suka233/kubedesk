@@ -139,6 +139,7 @@ struct ForegroundCandidate {
 pub(in crate::runtime::host) struct AppViewInput {
     focus: Focus,
     focus_reported: bool,
+    recent_app_focus: Vec<(u64, u64)>,
     notices_enabled: bool,
     frontmost: HashMap<u64, u32>,
     pointer: Pointer,
@@ -161,6 +162,11 @@ impl AppViewInput {
     pub(in crate::runtime::host) fn remap_display(&mut self, old: u64, new: u64) {
         if self.focus.display == Some(old) {
             self.focus.display = Some(new);
+        }
+        for (_, display) in &mut self.recent_app_focus {
+            if *display == old {
+                *display = new;
+            }
         }
         if let Some(pid) = self.frontmost.remove(&old) {
             self.frontmost.insert(new, pid);
@@ -210,6 +216,13 @@ impl AppViewInput {
 
     pub(super) fn forget_app(&mut self, owner: u64, id: u64) {
         self.app_notices.remove(&(owner, id));
+        self.recent_app_focus
+            .retain(|&(app, _)| id != 0 && app != id);
+    }
+
+    fn remember_app_focus(&mut self, app: u64, display: u64) {
+        self.recent_app_focus.retain(|&(id, _)| id != app);
+        self.recent_app_focus.push((app, display));
     }
 
     fn reset_foreground_notices(&mut self) {
@@ -298,6 +311,20 @@ impl HostSession {
         })
     }
 
+    fn app_view_input_allowed(&self, grants: &[Permission]) -> bool {
+        grants.contains(&Permission::View)
+            && grants.contains(&Permission::Input)
+            && self.collaboration().peer().can_inject()
+            && self.windows_ready()
+            && !self.macos_locked()
+            && self.read_macos_screen_lock() != Some(true)
+            && !self.elevation_preparing()
+            && !self
+                .features
+                .as_ref()
+                .is_some_and(|features| features.input_suspended())
+    }
+
     pub(in crate::runtime::host) async fn app_view_input_request(
         &mut self,
         request: wire::AppViewRequest,
@@ -308,17 +335,7 @@ impl HostSession {
             return Err(Error::Protocol("invalid app view request ID"));
         }
         self.app_view_input.borrow_mut().enable_notices(true);
-        let allowed = grants.contains(&Permission::View)
-            && grants.contains(&Permission::Input)
-            && self.collaboration().peer().can_inject()
-            && self.windows_ready()
-            && !self.macos_locked()
-            && self.read_macos_screen_lock() != Some(true)
-            && !self.elevation_preparing()
-            && !self
-                .features
-                .as_ref()
-                .is_some_and(|features| features.input_suspended());
+        let allowed = self.app_view_input_allowed(grants);
         if request.action() == Action::ProbeDrag {
             let native_drag = allowed
                 && request.pointer.as_ref().is_some_and(|mouse| {
@@ -337,7 +354,7 @@ impl HostSession {
                 .await;
         }
         if request.action() == Action::FocusDisplay {
-            self.app_view_focus(request.display_id, allowed);
+            self.app_view_focus(request.display_id, allowed, true);
             return self
                 .session
                 .control_sender()
@@ -382,7 +399,7 @@ impl HostSession {
         .await
     }
 
-    fn app_view_focus(&self, display_id: Option<u64>, allowed: bool) {
+    fn app_view_focus(&self, display_id: Option<u64>, allowed: bool, reported: bool) {
         if display_id.is_some_and(|id| self.displays.get(id).is_none())
             && (self.has_owned_window_app() || self.app_view_multi())
         {
@@ -395,7 +412,7 @@ impl HostSession {
             app_view: display_id.is_some_and(|id| self.displays.is_app_view(id)),
         };
         let mut input = self.app_view_input.borrow_mut();
-        input.focus_reported = true;
+        input.focus_reported |= reported;
         let previous = std::mem::replace(&mut input.focus, next);
         if previous == next {
             return;
@@ -430,10 +447,53 @@ impl HostSession {
                 input_blocked("focus", display_id, "app_view_paused");
                 return;
             }
+            if self.app_view_multi()
+                && let Some(display) = display_id.filter(|_| next.app_view)
+            {
+                input.remember_app_focus(app.id, display);
+            }
             let backend = self.app_view_backend.as_ref().expect("app view backend");
             remember_foreground(&mut input, backend.as_ref(), previous);
             self.restore_app_view_focus(&mut input, &app, backend.as_ref());
         }
+    }
+
+    pub(super) fn restore_focus_after_app_view_end(&self, grants: &[Permission]) {
+        if !self.app_view_multi() {
+            return;
+        }
+        let input = self.app_view_input.borrow();
+        if !input.focus.app_view
+            || input
+                .focus
+                .display
+                .and_then(|id| self.app_view_for_display(id))
+                .is_some_and(|app| !app.paused.get())
+        {
+            return;
+        }
+        let live_display = |id, preferred: Option<u64>| {
+            let app = self.owned_app_view(id).filter(|app| !app.paused.get())?;
+            preferred
+                .filter(|&display| {
+                    self.app_view_for_display(display)
+                        .is_some_and(|current| Rc::ptr_eq(&current, &app))
+                })
+                .or_else(|| self.displays.id(&app.snapshot.id))
+        };
+        let next = if self.app_view_end_all.is_some() {
+            None
+        } else {
+            input
+                .recent_app_focus
+                .iter()
+                .rev()
+                .map(|&(app, display)| (app, Some(display)))
+                .chain(self.app_views.keys().rev().map(|&app| (app, None)))
+                .find_map(|(app, display)| live_display(app, display))
+        };
+        drop(input);
+        self.app_view_focus(next, self.app_view_input_allowed(grants), false);
     }
 
     pub(super) fn remember_app_view_foreground(&self) {
@@ -456,6 +516,7 @@ impl HostSession {
                 display: Some(id),
                 app_view: true,
             };
+            input.remember_app_focus(app.id, id);
         }
         if input.focus_reported || self.app_view_multi() {
             if let Some(focused) = input

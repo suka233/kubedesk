@@ -1088,6 +1088,7 @@ impl HostSession {
                 self.clear_app_view(target);
                 self.apply_window_budgets();
                 self.refresh_display_inventory()?;
+                self.restore_focus_after_app_view_end(grants);
                 self.prune_app_window_streams(&mut video);
                 selection.retain(|&id| self.displays.get(id).is_some());
                 if grants.contains(&Permission::View) {

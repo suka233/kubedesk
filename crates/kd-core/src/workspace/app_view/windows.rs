@@ -1,6 +1,6 @@
 //! Combines AX top-level window identities and titles with Quartz's live stacking order.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::workspace::match_window::overlaps;
@@ -15,6 +15,7 @@ const MIN_WINDOW_HEIGHT: f64 = 60.0;
 pub(super) struct WindowClassification {
     small_auxiliary: HashSet<u64>,
     ignored: HashSet<u64>,
+    root_stages: HashMap<u64, LogicalRect>,
 }
 
 pub(super) fn supported() -> bool {
@@ -134,7 +135,12 @@ pub(super) fn inventory(
         .iter()
         .enumerate()
         .filter(|(_, window)| window.owner.pid == pid && visible(window));
-    let metadata = |z: usize, window: &DesktopWindow, kind: Kind, parent, title: &str, active| {
+    let metadata = |(z, window): (usize, &DesktopWindow),
+                    kind: Kind,
+                    parent,
+                    title: &str,
+                    active,
+                    stage: LogicalRect| {
         let mut title_end = title.len().min(1024);
         while !title.is_char_boundary(title_end) {
             title_end -= 1;
@@ -148,8 +154,8 @@ pub(super) fn inventory(
             height_px: (window.size.1 * scale).round() as u32,
             width_points: window.size.0,
             height_points: window.size.1,
-            x_points: window.origin.x - x,
-            y_points: window.origin.y - y,
+            x_points: window.origin.x - stage.x,
+            y_points: window.origin.y - stage.y,
             z_order: z as u32,
             active,
             corner_radius_points: 0.0,
@@ -158,66 +164,90 @@ pub(super) fn inventory(
     };
     let mut roots = Vec::new();
     for (z, window) in surfaces.clone() {
-        if window.layer == 0
-            && frame_fits(frame(window), stage_bounds)
-            && let Some(item) = ax
-                .iter()
-                .find(|item| item.window.id.0 == window.id && placed(item.window))
-        {
-            let kind = if item.dialog {
-                Kind::Dialog
-            } else {
-                Kind::Normal
-            };
-            let title = if item.title.is_empty() {
-                &window.title
-            } else {
-                &item.title
-            };
-            roots.push((
-                window,
-                metadata(z, window, kind, None, title, foreground && item.focused),
-            ));
+        if window.layer != 0 {
+            continue;
         }
+        let Some(item) = ax
+            .iter()
+            .find(|item| item.window.id.0 == window.id && placed(item.window))
+        else {
+            continue;
+        };
+        let bounds = frame(window);
+        let window_stage = if frame_fits(bounds, stage_bounds) {
+            classification.root_stages.insert(window.id, stage_bounds);
+            stage_bounds
+        } else if let Some(&previous) = classification.root_stages.get(&window.id)
+            && (previous.x, previous.y) != (stage_bounds.x, stage_bounds.y)
+            && frame_fits(bounds, previous)
+        {
+            // The remaining display can move before Quartz updates its window frames.
+            previous
+        } else {
+            continue;
+        };
+        let kind = if item.dialog {
+            Kind::Dialog
+        } else {
+            Kind::Normal
+        };
+        let title = if item.title.is_empty() {
+            &window.title
+        } else {
+            &item.title
+        };
+        roots.push((
+            window,
+            metadata(
+                (z, window),
+                kind,
+                None,
+                title,
+                foreground && item.focused,
+                window_stage,
+            ),
+            window_stage,
+        ));
     }
+    classification
+        .root_stages
+        .retain(|&id, _| roots.iter().any(|(window, _, _)| window.id == id));
     let mut popups = Vec::new();
     let mut auxiliary = Vec::new();
     for (z, window) in surfaces {
         if window.layer == 0 && ax.iter().any(|item| item.window.id.0 == window.id) {
             continue;
         }
+        let bounds = frame(window);
         let sheet_owner = ax.iter().find(|item| item.sheets.contains(&window.id));
-        let parent = if !overlaps(frame(window), stage_bounds) {
-            None
-        } else if let Some(owner) = sheet_owner {
-            roots
-                .iter()
-                .find(|(_, item)| item.window_id == owner.window.id.0)
+        let mut in_stage = roots
+            .iter()
+            .filter(|(_, _, stage)| overlaps(bounds, *stage));
+        let parent = if let Some(owner) = sheet_owner {
+            in_stage.find(|(_, item, _)| item.window_id == owner.window.id.0)
         } else if window.layer != 0 || classification.small_auxiliary.contains(&window.id) {
-            let mut overlapping = roots
-                .iter()
-                .filter(|(root, _)| overlaps(frame(root), frame(window)));
+            let mut overlapping = in_stage.filter(|(root, _, _)| overlaps(frame(root), bounds));
             overlapping
                 .clone()
-                .find(|(root, _)| root.contains(window.origin))
-                .or_else(|| overlapping.clone().find(|(_, item)| item.active))
+                .find(|(root, _, _)| root.contains(window.origin))
+                .or_else(|| overlapping.clone().find(|(_, item, _)| item.active))
                 .or_else(|| overlapping.next())
         } else {
             None
         };
-        if let Some((_, parent)) = parent {
+        if let Some((_, parent, stage)) = parent {
             let kind = if sheet_owner.is_some() {
                 Kind::Sheet
             } else {
                 Kind::Popup
             };
             popups.push(metadata(
-                z,
-                window,
+                (z, window),
                 kind,
                 Some(parent.window_id),
                 &window.title,
                 false,
+                *stage,
             ));
         } else {
             auxiliary.push(window);
@@ -226,7 +256,7 @@ pub(super) fn inventory(
     log_ignored(&mut classification.ignored, auxiliary.into_iter());
     roots
         .into_iter()
-        .map(|(_, item)| item)
+        .map(|(_, item, _)| item)
         .chain(popups)
         .collect()
 }
@@ -344,6 +374,56 @@ mod tests {
         assert_eq!(find(3).width_px, 240);
         assert!(find(4).active);
         assert_eq!(find(4).kind(), Kind::Dialog);
+    }
+
+    #[test]
+    fn closing_one_app_preserves_a_window_during_the_stage_move() {
+        let mut stage = DisplayInfo {
+            id: "stage".into(),
+            name: "Remote App".into(),
+            width: 640,
+            height: 480,
+            scale_factor: 1.0,
+            position_pixels: Point { x: 1280, y: 0 },
+            position_points: LogicalPoint { x: 1280.0, y: 0.0 },
+            is_primary: false,
+            is_virtual: true,
+        };
+        let ax = [ax_window(3, false, true, Vec::new())];
+        let mut quartz = [
+            surface(3, OWNER.pid, 0, 1290.0),
+            surface(4, OWNER.pid, 8, 1300.0),
+        ];
+        let mut classification = WindowClassification::default();
+        let mut scan = |quartz: &[DesktopWindow], stage: &DisplayInfo| {
+            inventory(
+                &ax,
+                quartz,
+                stage,
+                OWNER.pid,
+                true,
+                |_| true,
+                &mut classification,
+            )
+        };
+        let before = scan(&quartz, &stage);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].x_points, 10.0);
+
+        stage.position_points.x = 640.0;
+        stage.position_pixels.x = 640;
+        assert_eq!(scan(&quartz, &stage), before);
+        assert_eq!(scan(&quartz, &stage), before);
+
+        quartz[0].origin.x = 650.0;
+        quartz[1].origin.x = 660.0;
+        assert_eq!(scan(&quartz, &stage), before);
+
+        stage.position_points.x = 0.0;
+        stage.position_pixels.x = 0;
+        assert_eq!(scan(&quartz, &stage), before);
+        assert!(scan(&quartz[1..], &stage).is_empty());
+        assert!(scan(&quartz, &stage).is_empty());
     }
 
     #[test]

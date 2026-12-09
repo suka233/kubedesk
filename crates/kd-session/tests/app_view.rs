@@ -3839,6 +3839,122 @@ async fn two_apps_share_one_connection_but_other_sessions_stay_occupied() {
 }
 
 #[tokio::test]
+async fn closing_one_app_preserves_the_others_stream_and_input() {
+    app_lab(async {
+        for first_focused in [false, true] {
+            let lab = Lab::new();
+            lab.state.lock().unwrap().windows = vec![
+                window_at(41, 40.0, 25.0, 200.0, 120.0),
+                visible_window(51, SECOND_PID, 0, 60.0),
+            ];
+            let peer = multi_app_peer(&lab, "Owner", (true, true)).await;
+            let viewer = &peer.viewer;
+            viewer.list_app_view_apps().await.unwrap();
+            let first = viewer.start_app_view_windows(APP_ID, MODE).await.unwrap();
+            let second = viewer
+                .start_app_view_windows(SECOND_APP, MODE)
+                .await
+                .unwrap();
+            let mut lists = viewer.app_view_window_lists();
+            let [first_stream, second_stream] = {
+                let windows = lists.wait_for(|lists| lists.len() == 2).await.unwrap();
+                [first.app_view_id, second.app_view_id]
+                    .map(|id| windows[&id].windows[0].stream_id.unwrap())
+            };
+            let mut frames = viewer.frames_for_display(second_stream);
+            frames.recv().await.unwrap();
+            viewer
+                .focus_app_view_display(Some(second_stream))
+                .await
+                .unwrap();
+            if first_focused {
+                viewer
+                    .focus_app_view_display(Some(first_stream))
+                    .await
+                    .unwrap();
+            }
+            peer.input.lock().unwrap().clear();
+
+            viewer.end_app_view_for(first.app_view_id).await.unwrap();
+            if first_focused {
+                let restored = "restored focus";
+                text(viewer, restored).await;
+                wait_for(|| {
+                    peer.input
+                        .lock()
+                        .unwrap()
+                        .contains(&Action::Text(restored.into()))
+                })
+                .await;
+            }
+            viewer
+                .focus_app_view_display(Some(second_stream))
+                .await
+                .unwrap();
+            text(viewer, "after close").await;
+
+            let expected = Action::Text("after close".into());
+            wait_for(|| peer.input.lock().unwrap().contains(&expected)).await;
+            if !first_focused {
+                assert!(!peer.input.lock().unwrap().contains(&Action::Release));
+            }
+            assert_eq!(
+                lab.state.lock().unwrap().foreground,
+                Some(application(SECOND_PID))
+            );
+            {
+                let remaining = lists.borrow();
+                assert_eq!(remaining.len(), 1);
+                assert_eq!(
+                    remaining[&second.app_view_id].windows[0].stream_id,
+                    Some(second_stream)
+                );
+            }
+            {
+                let mut desktop = lab.state.lock().unwrap();
+                desktop
+                    .windows
+                    .iter_mut()
+                    .find(|window| window.id == 51)
+                    .unwrap()
+                    .size = (200.0, 120.0);
+                desktop.publish_windows();
+            }
+            loop {
+                let frame = frames.recv().await.unwrap();
+                if (frame.pixels.width, frame.pixels.height) == (200, 120) {
+                    break;
+                }
+            }
+            assert_eq!(
+                lab.state
+                    .lock()
+                    .unwrap()
+                    .steps
+                    .iter()
+                    .filter(|step| {
+                        matches!(step, Step::WindowCapture(region) if region.windows[0].id == 51)
+                    })
+                    .count(),
+                1
+            );
+
+            viewer.end_app_view_for(second.app_view_id).await.unwrap();
+            assert!(viewer.app_view_window_lists().borrow().is_empty());
+            assert!(lab.state.lock().unwrap().views.is_empty());
+            let desktop = viewer.wait_displays().await.unwrap().displays[0].id;
+            viewer.subscribe_displays(vec![desktop]).await.unwrap();
+            viewer.frames_for_display(desktop).recv().await.unwrap();
+            let desktop_text = Action::Text("back on the desktop".into());
+            text(viewer, "back on the desktop").await;
+            wait_for(|| peer.input.lock().unwrap().contains(&desktop_text)).await;
+            peer.close().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn window_stream_budget_is_shared_and_returns_to_the_remaining_app() {
     app_lab(async {
         let lab = Lab::new();
