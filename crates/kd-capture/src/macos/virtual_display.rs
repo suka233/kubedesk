@@ -653,6 +653,11 @@ impl VirtualDisplay {
         active_bounds(self.id).ok_or_else(|| CaptureError::DisplayNotFound(self.id.to_string()))
     }
 
+    /// Usable Quartz bounds without the menu bar and Dock, if AppKit lists the display.
+    pub fn work_area(&self) -> Result<Option<Rect>> {
+        super::work_areas(Some(self.id)).map(|areas| areas.into_iter().next())
+    }
+
     /// Makes this display primary, aligning it with `source` in a layout saved before creation.
     /// A display being replaced is moved aside until its windows can be migrated.
     pub fn make_primary(

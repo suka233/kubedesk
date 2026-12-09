@@ -1,4 +1,4 @@
-use std::rc::Weak;
+use std::{collections::HashSet, rc::Weak, sync::OnceLock};
 
 use async_trait::async_trait;
 use futures::future::LocalBoxFuture;
@@ -152,6 +152,10 @@ pub trait AppViewBackend {
     fn desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
         Err(CaptureError::Unsupported)
     }
+    /// Desktop windows for the notice baseline, including windows currently hidden.
+    fn initial_desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
+        self.desktop_windows()
+    }
     /// Returns the native input hit owner at a global desktop point, if available.
     fn application_at_position(&self, _point: LogicalPoint) -> Option<DesktopApplication> {
         None
@@ -215,6 +219,7 @@ pub(super) struct PublishedAppView {
     owner: u64,
     started_by_request: u64,
     target: AppViewTarget,
+    initial_system_windows: Arc<OnceLock<HashSet<(u32, u64)>>>,
     key_mapping_default: bool,
     key_mapping_enabled: Cell<bool>,
     snapshot: DisplayInfo,
@@ -323,6 +328,7 @@ pub(super) struct OwnedAppView {
     prior: Vec<u64>,
     displaced: Option<u64>,
     started_by_request: u64,
+    initial_system_windows: Arc<OnceLock<HashSet<(u32, u64)>>>,
     key_mapping_override: Option<bool>,
 }
 
@@ -621,6 +627,13 @@ impl HostSession {
             .reserve(member.peer().id(), String::new(), takeover.as_ref())
             .map_err(|_| Status::Occupied)?;
         let backend = self.app_view_backend.clone().ok_or(Status::Unsupported)?;
+        let initial_system_windows = Arc::new(match backend.initial_desktop_windows() {
+            Ok(windows) => OnceLock::from(input::system_window_ids(&windows)),
+            Err(error) => {
+                tracing::debug!(%error, "could not snapshot system windows at app view start");
+                OnceLock::new()
+            }
+        });
         self.remember_app_view_foreground();
         if let Err(error) = self.release_input() {
             tracing::warn!(%error, "could not release input for app view");
@@ -641,6 +654,7 @@ impl HostSession {
                     prior: start.prior,
                     displaced: None,
                     started_by_request: id,
+                    initial_system_windows,
                     key_mapping_override: None,
                 }),
                 takeover,
@@ -962,7 +976,7 @@ impl HostSession {
     }
 
     async fn install_app_view(&mut self, video: &mut MatchWindowVideo<'_>) -> Result<()> {
-        let state = self.app_view.as_ref().expect("active app view");
+        let state = self.app_view.as_mut().expect("active app view");
         let target = state.lease.target();
         let mut snapshot = self
             .resources
@@ -970,6 +984,21 @@ impl HostSession {
             .app_view_display_info(target.display)?;
         snapshot.name.clone_from(&target.app_name);
         let old = state.display.as_ref().map(|display| display.id);
+        if old.is_none()
+            && let Ok(windows) = self
+                .app_view_backend
+                .as_deref()
+                .expect("active app backend")
+                .initial_desktop_windows()
+        {
+            // The display arrangement may reveal an old window during startup.
+            let mut baseline = input::system_window_ids(&windows);
+            if let Some(initial) = state.initial_system_windows.get() {
+                baseline.extend(initial);
+            }
+            state.initial_system_windows = Arc::new(OnceLock::from(baseline));
+        }
+        let state = self.app_view.as_ref().expect("active app view");
         let previous = self.owned_window_app();
         let seamless = state.lease.window_changes().map(|updates| {
             let icon = if old.is_none() {
@@ -994,6 +1023,7 @@ impl HostSession {
             key_mapping_default,
             key_mapping_enabled: Cell::new(enabled),
             target,
+            initial_system_windows: state.initial_system_windows.clone(),
             snapshot,
             paused: Cell::new(false),
             stream: RefCell::default(),

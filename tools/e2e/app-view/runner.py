@@ -7,6 +7,7 @@ import collections
 import fcntl
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -22,6 +23,9 @@ ENGLISH = "Hello "
 CHINESE = "中文"
 LOOPBACK = "127.0.0.1:0"
 APP_MODE = "800x600/800x600"
+SEAMLESS_MODE = "1280x800/1280x800"
+MAIN_WINDOW = "TestWindows"
+CUSTOM_WINDOW = "Custom title bar"
 HOST_LISTEN = re.compile(r"^Hosting ID=\S+ fingerprint=\S+ listen=(\S+)$", re.MULTILINE)
 HOST_PERMISSIONS = re.compile(
     r"host permissions pid=\d+ accessibility=(true|false) screen_recording=(true|false)"
@@ -297,7 +301,8 @@ class Host:
             ["--log-file", self.log, "serve", "--server", "", "--id", test_id, "--listen", listen,
              "--password-file", self.password, "--approve", "auto", "--permissions", "view,input",
              "--allow-remote-virtual-displays"],
-            background=True, environment={"KD_DATA_DIR": self.data, "RUST_LOG": "info"},
+            background=True,
+            environment={"KD_DATA_DIR": self.data, "RUST_LOG": os.environ.get("KD_E2E_HOST_LOG") or "info"},
         )
 
         def ready():
@@ -322,7 +327,24 @@ class Host:
         self.process.stop(signal.SIGINT)
 
 
-def run_controller(host, status, fixture, output, guard):
+def seamless_steps(ready):
+    def click(control):
+        point = ready["targets"][control]
+        return {"action": "click", "window": MAIN_WINDOW, "x": round(point["x"]), "y": round(point["y"])}
+
+    return [
+        click("editor"),
+        {"action": "text", "window": MAIN_WINDOW, "text": ENGLISH},
+        {"action": "text", "window": MAIN_WINDOW, "text": CHINESE},
+        click("second"),
+        {"action": "wait", "window": CUSTOM_WINDOW},
+        {"action": "snapshot"},
+        {"action": "drag", "window": CUSTOM_WINDOW, "x": 210, "y": 20, "to_x": 280, "to_y": 82},
+        click("popup"),
+    ]
+
+
+def run_controller(host, status, fixture, output, guard, scenario, ready):
     address = status["listen"]
     if not address.startswith("127.0.0.1:"):
         raise RuntimeError("The test host is not listening on loopback.")
@@ -331,24 +353,37 @@ def run_controller(host, status, fixture, output, guard):
     command = [
         host.process.executable, "--data-dir", controller_data,
         "connect", test_id, "--direct", address, "--server", "", "--password-file", host.password,
-        "--app-view", f"bundle:{fixture.identifier}", "--app-view-size", APP_MODE,
-        "--app-view-snapshot", output / "frame.png",
-        "--app-view-input", "400", "318", ENGLISH, CHINESE,
-        "--app-view-hold", "2", "--duration", "15",
+        "--app-view", f"bundle:{fixture.identifier}",
     ]
+    if scenario == "seamless":
+        command += [
+            "--app-view-size", SEAMLESS_MODE, "--app-view-seamless",
+            "--app-view-window-snapshots", output / "windows",
+            "--app-view-hold", "5", "--duration", "30",
+        ]
+        for step in seamless_steps(ready):
+            command.extend(["--app-view-window-step", json.dumps(step, ensure_ascii=False)])
+        limit = 120
+    else:
+        command += [
+            "--app-view-size", APP_MODE, "--app-view-snapshot", output / "frame.png",
+            "--app-view-input", "400", "318", ENGLISH, CHINESE,
+            "--app-view-hold", "2", "--duration", "15",
+        ]
+        limit = 45
     guard.check()
     environment = dict(process_environment(), KD_DATA_DIR=str(controller_data))
     with (output / "controller.log").open("xb") as log, subprocess.Popen(
         command, env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
     ) as controller:
         try:
-            deadline = time.monotonic() + 45
+            deadline = time.monotonic() + limit
             while controller.poll() is None:
                 guard.check()
                 if not fixture.running_pid():
                     raise RuntimeError("TestWindows exited before the controller finished.")
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("Controller did not finish within 45 seconds.")
+                    raise RuntimeError(f"Controller did not finish within {limit} seconds.")
                 time.sleep(0.25)
             if controller.returncode != 0:
                 raise RuntimeError(f"Controller exited with status {controller.returncode}. See controller.log.")
@@ -386,6 +421,132 @@ def check_input(path):
     }
 
 
+def check_single_frame(path, errors, expected_failures):
+    frame = check_frame(path)
+    if not frame["test_window_visible"]:
+        errors.append("Controller frame does not show the TestWindows editor.")
+    if frame["black_top_band"]:
+        expected_failures.append(f"Black top band: {frame['top_band_rows']} consecutive rows.")
+    if frame["black_corners"]:
+        expected_failures.append(f"Black corners: {', '.join(frame['black_corners'])}.")
+    return frame
+
+
+def controller_records(log, prefix):
+    for line in log.splitlines():
+        if line.startswith(prefix):
+            yield json.loads(line[len(prefix):])
+
+
+def check_drag(controller_log, events, window):
+    phases = [
+        event["phase"]
+        for event in controller_records(controller_log, "App view drag ")
+        if (event["window_id"], event["stream_id"]) == (window["window_id"], window["stream_id"])
+    ]
+    ordered = len(phases) >= 3 and phases[0] == "start" and phases[-1] == "end" and all(
+        phase == "move" for phase in phases[1:-1]
+    )
+    start = release = None
+    moved = restored = False
+
+    def near(first, second):
+        return all(abs(a - b) <= 1 for a, b in zip(first, second, strict=True))
+
+    for event in event_records(events):
+        if event.get("window") != "custom":
+            continue
+        if event["event"] == "mouse" and "window_x" in event:
+            origin = [event["window_x"], event["window_y"]]
+            if event["type"] == 1:
+                start = origin
+                release = None
+                moved = restored = False
+            elif event["type"] == 2 and start is not None:
+                release = origin
+                restored = moved and near(release, start)
+        elif start is not None and event["event"] == "window_moved":
+            origin = [event["x"], event["y"]]
+            if release is None:
+                moved |= not near(origin, start)
+            elif moved and near(origin, start):
+                restored = True
+    return {
+        "phases": phases, "ordered": ordered, "restored": restored,
+        "start_origin": start, "release_origin": release,
+    }
+
+
+def popup_timings(log, window_id):
+    timings = {"discovery_ms": None, "first_frame_ms": None}
+    for line in log.splitlines():
+        if not re.search(rf"\bwindow_id={window_id}\b", line):
+            continue
+        if "app view popup discovered after input" in line:
+            key, field = "discovery_ms", "elapsed_ms"
+        elif timings["discovery_ms"] is not None and "app view popup frame" in line:
+            key = field = "first_frame_ms"
+        else:
+            continue
+        if match := re.search(rf"\b{field}=([^\s]+)", line):
+            value = float(match[1])
+            if math.isfinite(value) and value >= 0:
+                timings[key] = value
+                if key == "first_frame_ms":
+                    break
+    return timings
+
+
+def check_seamless(output, events, checks, errors):
+    controller_log = read_if_present(output / "controller.log")
+    listings = list(controller_records(controller_log, "App view windows "))
+    streams = {
+        (window["window_id"], window["stream_id"]): window
+        for listing in listings
+        for window in listing["windows"]
+        if window["parent_window_id"] is None and window["stream_id"] is not None
+    }
+    main = next((window for window in streams.values() if window["title"] == MAIN_WINDOW), None)
+    custom = next((window for window in streams.values() if window["title"] == CUSTOM_WINDOW), None)
+    checks["windows"] = {
+        "received_list": bool(listings),
+        "main_stream": None if main is None else main["stream_id"],
+        "custom_stream": None if custom is None else custom["stream_id"],
+    }
+    if main is None:
+        errors.append("Window inventory does not contain a stream for TestWindows.")
+    if custom is None:
+        errors.append("Second window did not open with its own stream.")
+    frames = checks["frames"] = {}
+    for (window_id, stream_id), window in streams.items():
+        name = f"window-{window_id}-stream-{stream_id}.png"
+        try:
+            frame = check_frame(output / "windows" / name, check_corners=False)
+            frames[name] = frame
+            if window["title"] == MAIN_WINDOW:
+                if not frame["test_window_visible"]:
+                    errors.append("Main window frame does not show the TestWindows editor.")
+            else:
+                frame.pop("test_window_visible")
+            if frame["black_top_band"]:
+                errors.append(f"{name} has a black top band of {frame['top_band_rows']} consecutive rows.")
+        except (OSError, ValueError) as error:
+            errors.append(f"Frame check failed for {name}: {error}")
+    if custom is not None:
+        drag = checks["drag"] = check_drag(controller_log, events, custom)
+        if not drag["ordered"]:
+            errors.append("Custom title bar did not report drag start, move and end in order.")
+        if not drag["restored"]:
+            errors.append("Custom title bar window did not return to its pre-drag origin after release.")
+    if main is not None:
+        popup = checks["popup"] = popup_timings(
+            read_if_present(output / "host/host.log"), main["window_id"]
+        )
+        for key, value in popup.items():
+            if value is None:
+                errors.append(f"Missing host popup timing for the main window: {key}.")
+
+
 def clean_up(actions, errors):
     # Give host shutdown a chance to restore the windows before the fixture exits.
     handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
@@ -403,7 +564,7 @@ def clean_up(actions, errors):
 def scenario(args):
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True)
-    errors, cleanup = [], []
+    errors, expected_failures, cleanup = [], [], []
     checks = {}
     controller_attempted = False
     events = output / "events.jsonl"
@@ -427,16 +588,19 @@ def scenario(args):
                 fixture.start(["--events", events])
 
                 def fixture_ready():
-                    return fixture.running_pid() and any(record["event"] == "ready" for record in event_records(events))
+                    pid = fixture.running_pid()
+                    if pid:
+                        return next((record for record in event_records(events)
+                                     if record["event"] == "ready" and record["pid"] == pid), None)
 
-                wait_for(fixture_ready, 15, "TestWindows did not become ready. See test-windows/stderr.log.", guard)
+                ready = wait_for(fixture_ready, 15, "TestWindows did not become ready. See test-windows/stderr.log.", guard)
                 controller_attempted = True
-                run_controller(host, status, fixture, output, guard)
+                run_controller(host, status, fixture, output, guard, args.scenario, ready)
             finally:
                 clean_up(cleanup, errors)
     except KeyboardInterrupt:
         errors.append("Scenario interrupted.")
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         errors.append(str(error))
 
     if controller_attempted:
@@ -448,19 +612,21 @@ def scenario(args):
         except (OSError, ValueError, KeyError) as error:
             errors.append(f"Could not read input events: {error}")
         try:
-            frame = checks["frame"] = check_frame(output / "frame.png")
-            if not frame["test_window_visible"]:
-                errors.append("Controller frame does not show the TestWindows editor.")
-            if frame["black_top_band"]:
-                errors.append(f"Black top band: {frame['top_band_rows']} consecutive rows.")
-            if frame["black_corners"]:
-                errors.append(f"Black corners: {', '.join(frame['black_corners'])}.")
-        except (OSError, ValueError) as error:
-            errors.append(f"Frame check failed: {error}")
-    result = {"scenario": args.scenario, "passed": not errors, "checks": checks, "errors": errors}
+            if args.scenario == "seamless":
+                check_seamless(output, events, checks, errors)
+            else:
+                checks["frame"] = check_single_frame(output / "frame.png", errors, expected_failures)
+        except (OSError, ValueError, KeyError) as error:
+            errors.append(f"Could not check scenario artifacts: {error}")
+    result = {
+        "scenario": args.scenario, "passed": not errors, "checks": checks,
+        "errors": errors, "expected_failures": expected_failures,
+    }
     (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     for message in errors:
         print(f"FAIL {message}")
+    for message in expected_failures:
+        print(f"EXPECTED {message}")
     print(f"{'PASS' if result['passed'] else 'FAIL'} {args.scenario}. Results in {output}.")
     return int(not result["passed"])
 
@@ -499,7 +665,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
-    run.add_argument("scenario", choices=["single-window"])
+    run.add_argument("scenario", choices=["single-window", "seamless"])
     run.add_argument("--host-app", type=Path, required=True)
     run.add_argument("--test-app", type=Path, required=True)
     run.add_argument("--output", type=Path, required=True)

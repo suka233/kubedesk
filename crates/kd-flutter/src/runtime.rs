@@ -3497,7 +3497,6 @@ impl Root {
             Ok(HostEvent::SessionEnded {
                 session_id, reason_code, ..
             }) => {
-                tracing::info!(%session_id, reason = reason_code, "host session ended");
                 self.host_peers.remove(&session_id);
                 self.close_agent_confirmations(Some(&session_id));
                 self.agent_confirmation_events

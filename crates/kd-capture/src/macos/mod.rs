@@ -33,6 +33,7 @@ mod app_window;
 pub(super) mod desktop;
 mod match_capture;
 pub(super) mod match_recovery;
+mod shareable_content;
 pub(super) mod virtual_display;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -386,9 +387,9 @@ fn session_inventory(
     Ok(displays)
 }
 
-pub(super) fn work_areas() -> Result<Vec<Rect>> {
+pub(super) fn work_areas(display: Option<u32>) -> Result<Vec<Rect>> {
     if let Some(main) = MainThreadMarker::new() {
-        return Ok(work_areas_on_main(main));
+        return Ok(work_areas_on_main(main, display));
     }
     const TIMEOUT: Duration = Duration::from_secs(1);
     let started = Instant::now();
@@ -397,14 +398,14 @@ pub(super) fn work_areas() -> Result<Vec<Rect>> {
         if started.elapsed() < TIMEOUT
             && let Some(main) = MainThreadMarker::new()
         {
-            let _ = tx.send(work_areas_on_main(main));
+            let _ = tx.send(work_areas_on_main(main, display));
         }
     });
     rx.recv_timeout(TIMEOUT)
         .map_err(|_| CaptureError::Timeout("reading macOS work areas"))
 }
 
-fn work_areas_on_main(main: MainThreadMarker) -> Vec<Rect> {
+fn work_areas_on_main(main: MainThreadMarker, display: Option<u32>) -> Vec<Rect> {
     let screens = NSScreen::screens(main);
     let key = NSString::from_str("NSScreenNumber");
     let primary_height = screens
@@ -413,7 +414,11 @@ fn work_areas_on_main(main: MainThreadMarker) -> Vec<Rect> {
     screens
         .iter()
         .filter(|screen| {
-            screen_number(screen, &key).is_none_or(|id| !virtual_display::is_hidden_display(id))
+            let id = screen_number(screen, &key);
+            match display {
+                Some(display) => id == Some(display),
+                None => id.is_none_or(|id| !virtual_display::is_hidden_display(id)),
+            }
         })
         .map(|screen| {
             let frame = screen.visibleFrame();
@@ -474,37 +479,7 @@ fn rgba_image(image: &CGImage, width: usize, height: usize) -> Result<Vec<u8>> {
 }
 
 fn shareable_content() -> Result<Retained<SCShareableContent>> {
-    capture_content(false, CALLBACK_TIMEOUT)
-}
-
-fn capture_content(on_screen: bool, timeout: Duration) -> Result<Retained<SCShareableContent>> {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let callback = RcBlock::new(
-        move |content: *mut SCShareableContent, error: *mut NSError| {
-            // SAFETY: Callback arguments are live for this invocation; retain the immutable
-            // content snapshot before returning it to the waiting caller.
-            let result = unsafe {
-                if let Some(error) = error.as_ref() {
-                    Err(CaptureError::Platform(error.to_string()))
-                } else {
-                    Retained::retain(content)
-                        .ok_or_else(|| CaptureError::Platform("empty display snapshot".into()))
-                }
-            };
-            let _ = sender.send(result);
-        },
-    );
-    // SAFETY: The framework copies the block; captures remain alive through completion.
-    unsafe {
-        if on_screen {
-            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true, true, &callback);
-        } else {
-            SCShareableContent::getShareableContentWithCompletionHandler(&callback);
-        }
-    }
-    receiver
-        .recv_timeout(timeout)
-        .map_err(|_| CaptureError::Timeout("enumerating capture content"))?
+    shareable_content::fresh(CALLBACK_TIMEOUT)
 }
 
 fn complete(stream: &SCStream, start: bool) -> Result<()> {
@@ -667,7 +642,7 @@ fn select_application<T>(
 }
 
 pub(super) fn visible_windows() -> Result<Vec<WindowTarget>> {
-    let windows = desktop::window_list()?;
+    let windows = desktop::window_list(CGWindowListOption::OptionOnScreenOnly)?;
     Ok(windows
         .iter()
         .filter_map(|window| {
@@ -971,9 +946,22 @@ impl MacCapturer {
         format: PixelFormat,
         match_diagnostics: Option<match_capture::Diagnostics>,
     ) -> Result<FrameReceiver> {
-        self.stop()?;
         let (sender, receiver) = frame_channel();
-        let output = Output::new(sender, format, match_diagnostics);
+        self.start_stream(
+            filter,
+            config,
+            Output::new(sender, format, match_diagnostics),
+        )?;
+        Ok(receiver)
+    }
+
+    fn start_stream(
+        &mut self,
+        filter: &SCContentFilter,
+        config: &SCStreamConfiguration,
+        output: Retained<Output>,
+    ) -> Result<()> {
+        self.stop()?;
         let queue = DispatchQueue::new("capture.frames", None);
         // SAFETY: All Objective-C arguments have the documented types and outlive setup.
         let stream = unsafe {
@@ -1001,7 +989,7 @@ impl MacCapturer {
         };
         complete(&session.stream, true)?;
         self.session = Some(session);
-        Ok(receiver)
+        Ok(())
     }
 }
 

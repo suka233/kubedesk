@@ -51,6 +51,10 @@ pub enum Error {
     /// Caller-supplied options are outside supported limits.
     #[error("invalid accessibility input: {0}")]
     InvalidInput(&'static str),
+    /// macOS Accessibility could not complete a message to the application or server.
+    #[cfg(target_os = "macos")]
+    #[error("desktop platform error: AXError -25204 (CannotComplete)")]
+    CannotComplete,
     /// A native API failed.
     #[error("desktop platform error: {0}")]
     Platform(String),

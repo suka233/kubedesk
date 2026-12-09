@@ -5,7 +5,7 @@ use kd_sdk::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use super::*;
 
@@ -14,6 +14,16 @@ use super::*;
 pub(super) enum Target {
     Id(u64),
     Title(String),
+}
+
+impl Target {
+    fn matches(&self, window: &AppViewWindow) -> bool {
+        window.parent_window_id.is_none()
+            && match self {
+                Self::Id(id) => window.window_id == *id,
+                Self::Title(title) => window.title == *title,
+            }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -55,6 +65,9 @@ pub(super) enum Step {
         x: i32,
         y: i32,
     },
+    Wait {
+        window: Target,
+    },
     Snapshot,
 }
 
@@ -64,6 +77,7 @@ pub(super) fn parse(value: &str) -> Result<Step> {
 
 pub(super) async fn run(
     session: &RemoteSession,
+    events: &mut broadcast::Receiver<SessionEvent>,
     directory: Option<&Path>,
     steps: Vec<Step>,
     hold: Option<u64>,
@@ -76,12 +90,12 @@ pub(super) async fn run(
         .expect("checked snapshot");
     print_windows(&snapshot);
     if let Some(directory) = directory {
-        snapshots(session, &snapshot, directory, timeout).await?;
+        snapshots(session, events, &snapshot, directory, timeout).await?;
     }
     for step in steps {
         tokio::time::timeout(
             timeout,
-            perform(session, &mut changes, step, directory, timeout),
+            perform(session, events, &mut changes, step, directory, timeout),
         )
         .await??;
     }
@@ -103,6 +117,7 @@ pub(super) async fn run(
 
 async fn perform(
     session: &RemoteSession,
+    events: &mut broadcast::Receiver<SessionEvent>,
     changes: &mut watch::Receiver<Option<AppViewWindows>>,
     step: Step,
     directory: Option<&Path>,
@@ -121,9 +136,26 @@ async fn perform(
         | Step::Text { window, .. }
         | Step::Drag { window, .. }
         | Step::ProbeDrag { window, .. } => window,
+        Step::Wait { window } => {
+            let snapshot = changes
+                .wait_for(|snapshot| {
+                    snapshot.as_ref().is_none_or(|snapshot| {
+                        snapshot
+                            .windows
+                            .iter()
+                            .any(|entry| window.matches(entry) && entry.stream_id.is_some())
+                    })
+                })
+                .await?;
+            let snapshot = snapshot.as_ref().context("app view ended")?;
+            find_window(snapshot, window)?;
+            print_windows(snapshot);
+            return Ok(());
+        }
         Step::Snapshot => {
             return snapshots(
                 session,
+                events,
                 &snapshot,
                 directory.context("snapshot step needs --app-view-window-snapshots")?,
                 timeout,
@@ -258,13 +290,10 @@ async fn perform(
 }
 
 fn find_window<'a>(snapshot: &'a AppViewWindows, target: &Target) -> Result<&'a AppViewWindow> {
-    let mut windows = snapshot.windows.iter().filter(|window| {
-        window.parent_window_id.is_none()
-            && match target {
-                Target::Id(id) => window.window_id == *id,
-                Target::Title(title) => window.title == *title,
-            }
-    });
+    let mut windows = snapshot
+        .windows
+        .iter()
+        .filter(|window| target.matches(window));
     let window = windows
         .next()
         .with_context(|| format!("no window matches {target:?}"))?;
@@ -332,12 +361,12 @@ fn print_windows(snapshot: &AppViewWindows) {
 
 async fn snapshots(
     session: &RemoteSession,
+    events: &mut broadcast::Receiver<SessionEvent>,
     snapshot: &AppViewWindows,
     directory: &Path,
     timeout: Duration,
 ) -> Result<()> {
     std::fs::create_dir_all(directory)?;
-    let mut events = session.events();
     for window in snapshot
         .windows
         .iter()
@@ -348,10 +377,11 @@ async fn snapshots(
         };
         let frame = wait_for_frame(
             session,
-            &mut events,
+            events,
             stream,
             Some((window.capture_width_px, window.capture_height_px)),
             timeout,
+            true,
         )
         .await?;
         save_frame(

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, thread::JoinHandle};
 
 use core_foundation::runloop::{
     CFRunLoop, CFRunLoopRunResult, CFRunLoopSource, CFRunLoopSourceRef, kCFRunLoopDefaultMode,
@@ -24,6 +24,10 @@ const WINDOW_NOTIFICATIONS: &[&str] = &[
     "AXWindowMiniaturized",
     "AXWindowDeminiaturized",
 ];
+const OBSERVER_POLL: Duration = Duration::from_millis(50);
+const OBSERVER_AX_TIMEOUT: f32 = 0.25;
+const NOTIFICATION_UNSUPPORTED: i32 = -25207;
+const NOTIFICATION_ALREADY_REGISTERED: i32 = -25209;
 
 type Callback = unsafe extern "C" fn(CFTypeRef, CFTypeRef, CFStringRef, *mut c_void);
 
@@ -44,8 +48,10 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-unsafe extern "C" fn changed(_: CFTypeRef, _: CFTypeRef, _: CFStringRef, _: *mut c_void) {
-    // The run loop returns after servicing the observer source.
+unsafe extern "C" fn changed(_: CFTypeRef, _: CFTypeRef, _: CFStringRef, context: *mut c_void) {
+    // SAFETY: The worker's sender outlives its registrations and run loop source.
+    let changes = unsafe { &*context.cast::<mpsc::SyncSender<()>>() };
+    let _ = changes.try_send(());
 }
 
 /// A window identified through its owning application's accessibility tree.
@@ -78,14 +84,81 @@ fn elements(app: &Element) -> Result<Vec<Element>> {
     app.elements("AXWindows", app.count("AXWindows")?.min(256))
 }
 
+/// Activates an application and raises the requested window, or its main window.
+pub fn activate_application(owner: Process, window_id: Option<WindowId>) -> Result<()> {
+    const AX_TIMEOUT: f32 = 0.05;
+    reject_own_window(owner.pid)?;
+    let app = application(owner)?;
+    if app.isHidden() {
+        app.unhide();
+    }
+    let accessibility = (|| {
+        let app = Element::application(owner.pid)?;
+        app.set_messaging_timeout(AX_TIMEOUT)?;
+        let value = CFBoolean::true_value();
+        let frontmost = app.set("AXFrontmost", &value);
+        let window = match window_id {
+            Some(wanted) => elements(&app)?
+                .into_iter()
+                .find(|window| id(window) == Some(wanted.0))
+                .ok_or(Error::WindowNotFound)?,
+            None => app
+                .attribute("AXMainWindow")
+                .ok()
+                .flatten()
+                .or_else(|| app.attribute("AXFocusedWindow").ok().flatten())
+                .and_then(Element::from_value)
+                .or_else(|| app.elements("AXWindows", 1).ok()?.into_iter().next())
+                .ok_or(Error::WindowNotFound)?,
+        };
+        window.set_messaging_timeout(AX_TIMEOUT)?;
+        if window.boolean("AXMinimized") == Some(true) {
+            window.set("AXMinimized", &CFBoolean::false_value())?;
+        }
+        let main = window.set("AXMain", &value);
+        window.perform("AXRaise").and(main).and(frontmost)
+    })();
+    if let Err(error) = &accessibility {
+        tracing::debug!(pid = owner.pid, ?window_id, %error, "accessibility activation incomplete");
+    }
+
+    let wait_for_foreground = |timeout| {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .is_some_and(|current| current.processIdentifier() == app.processIdentifier())
+            {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(4)));
+        }
+    };
+    if !wait_for_foreground(Duration::from_millis(150)) {
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+        if !wait_for_foreground(Duration::from_millis(80)) {
+            return Err(accessibility
+                .err()
+                .unwrap_or_else(|| Error::Platform("application denied activation".into())));
+        }
+    }
+    if window_id.is_some() && matches!(accessibility, Err(Error::WindowNotFound)) {
+        return accessibility;
+    }
+    Ok(())
+}
+
 /// Enumerates an application's standard windows, optionally including top-level dialogs.
 pub fn app_windows(owner: Process, dialogs: bool) -> Result<Vec<AppWindow>> {
     if process(owner.pid)? != owner {
         return Err(Error::WindowNotFound);
     }
     let app = Element::application(owner.pid)?;
-    // SAFETY: The application element is live during the messaging call.
-    ax_result(unsafe { AXUIElementSetMessagingTimeout(app.raw(), 0.25) })?;
+    app.set_messaging_timeout(0.25)?;
     let main = app
         .attribute("AXFocusedWindow")
         .ok()
@@ -166,20 +239,114 @@ pub(super) fn is_titlebar(hit: &Element, window: Window) -> bool {
                 .is_some_and(|title| title == hit.0))
 }
 
-/// Accessibility observer bound to the calling thread's run loop.
+/// Accessibility notifications serviced by a dedicated run loop thread.
 pub struct AppWindowObserver {
-    observer: CFType,
-    source: CFRunLoopSource,
-    run_loop: CFRunLoop,
-    app: Element,
-    windows: HashMap<u64, Element>,
-    // The observer and run loop source must be used and released on the same thread.
-    _thread: std::marker::PhantomData<Rc<()>>,
+    changes: mpsc::Receiver<()>,
+    refresh: Option<mpsc::SyncSender<()>>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl AppWindowObserver {
-    /// Registers application notifications with the calling thread's run loop.
+    /// Starts the worker that registers and drains the application's notifications.
     pub fn new(owner: Process) -> Result<Self> {
+        Self::spawn(move |requests, changes| {
+            let run = || {
+                let mut observer =
+                    objc2::rc::autoreleasepool(|_| NativeObserver::new(owner, &changes))?;
+                tracing::info!(pid = owner.pid, "app view AX observer created");
+                let result = run_observer(&requests, || observer.sync());
+                objc2::rc::autoreleasepool(|_| drop(observer));
+                tracing::info!(pid = owner.pid, "app view AX observer stopped");
+                result
+            };
+            if let Err(error) = run() {
+                tracing::info!(pid = owner.pid, %error, "app view AX observer failed");
+            }
+        })
+    }
+
+    fn spawn(
+        work: impl FnOnce(mpsc::Receiver<()>, mpsc::SyncSender<()>) + Send + 'static,
+    ) -> Result<Self> {
+        let (changed, changes) = mpsc::sync_channel(1);
+        let (refresh, requests) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("accessibility-app-windows".into())
+            .spawn(move || work(requests, changed))
+            .map_err(platform_error)?;
+        Ok(Self {
+            changes,
+            refresh: Some(refresh),
+            worker: Some(worker),
+        })
+    }
+
+    /// Schedules a refresh of per-window registrations on the observer thread.
+    pub fn sync(&self) {
+        if let Some(refresh) = &self.refresh {
+            let _ = refresh.try_send(());
+        }
+    }
+
+    /// Waits for a window change or reports that the observer stopped.
+    pub fn wait(&self, timeout: Duration) -> Result<bool> {
+        match self.changes.recv_timeout(timeout) {
+            Ok(()) => Ok(true),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(false),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(Error::WorkerStopped),
+        }
+    }
+}
+
+impl Drop for AppWindowObserver {
+    fn drop(&mut self) {
+        self.refresh.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn run_observer(requests: &mpsc::Receiver<()>, mut sync: impl FnMut() -> Result<()>) -> Result<()> {
+    // SAFETY: CoreFoundation exports the run loop mode as a process-lifetime constant.
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    loop {
+        let mut refresh = false;
+        loop {
+            match requests.try_recv() {
+                Ok(()) => refresh = true,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        if refresh {
+            objc2::rc::autoreleasepool(|_| sync())?;
+        }
+        let result =
+            objc2::rc::autoreleasepool(|_| CFRunLoop::run_in_mode(mode, OBSERVER_POLL, false));
+        if matches!(
+            result,
+            CFRunLoopRunResult::Finished | CFRunLoopRunResult::Stopped
+        ) {
+            return Err(Error::WorkerStopped);
+        }
+    }
+}
+
+struct NativeObserver<'a> {
+    // Drop the registrations before detaching the source and releasing the observer.
+    windows: HashMap<u64, Notifications>,
+    app: Notifications,
+    _source: ObserverSource,
+    observer: CFType,
+    changes: &'a mpsc::SyncSender<()>,
+}
+
+impl<'a> NativeObserver<'a> {
+    fn new(owner: Process, changes: &'a mpsc::SyncSender<()>) -> Result<Self> {
+        if process(owner.pid)? != owner {
+            return Err(Error::WindowNotFound);
+        }
         let app = Element::application(owner.pid)?;
         let mut observer = ptr::null();
         // SAFETY: The output is writable and the callback matches AXObserverCallback.
@@ -187,87 +354,218 @@ impl AppWindowObserver {
         if observer.is_null() {
             return Err(Error::Unavailable("application window observer".into()));
         }
-        // SAFETY: AXObserverCreate transferred one reference. Its source is retained here.
-        let (observer, source) = unsafe {
-            let observer = CFType::wrap_under_create_rule(observer);
-            let source = CFRunLoopSource::wrap_under_get_rule(AXObserverGetRunLoopSource(
-                observer.as_CFTypeRef(),
+        // SAFETY: AXObserverCreate transferred one reference. The live observer owns its source.
+        let observer = unsafe { CFType::wrap_under_create_rule(observer) };
+        // SAFETY: The observer remains live while borrowing its source.
+        let source = unsafe { AXObserverGetRunLoopSource(observer.as_CFTypeRef()) };
+        if source.is_null() {
+            return Err(Error::Unavailable(
+                "application window observer source".into(),
             ));
-            (observer, source)
-        };
-        let run_loop = CFRunLoop::get_current();
-        // SAFETY: CoreFoundation exports the run loop mode as a process-lifetime constant.
-        run_loop.add_source(&source, unsafe { kCFRunLoopDefaultMode });
-        let observer = Self {
-            observer,
-            source,
-            run_loop,
+        }
+        // SAFETY: The source is nonnull and retained by the observer.
+        let source =
+            ObserverSource::attach(unsafe { CFRunLoopSource::wrap_under_get_rule(source) });
+        let app = Notifications::register(&observer, app, APPLICATION_NOTIFICATIONS, changes)?;
+        if app.names.is_empty() {
+            return Err(Error::Unsupported("application window notifications"));
+        }
+        Ok(Self {
+            _source: source,
             app,
+            observer,
             windows: HashMap::new(),
-            _thread: std::marker::PhantomData,
-        };
-        observer.add(&observer.app, APPLICATION_NOTIFICATIONS);
-        Ok(observer)
+            changes,
+        })
     }
 
-    /// Registers per-window changes as windows enter or leave the Accessibility tree.
-    pub fn sync(&mut self) {
-        let Ok(elements) = elements(&self.app) else {
-            return;
-        };
+    fn sync(&mut self) -> Result<()> {
+        let elements = elements(&self.app.element)?;
         let mut previous = std::mem::take(&mut self.windows);
         for element in elements {
             let Some(id) = id(&element) else { continue };
-            if previous.remove(&id).is_none() {
-                self.add(&element, WINDOW_NOTIFICATIONS);
-            }
-            self.windows.insert(id, element);
-        }
-        for (_, element) in previous {
-            for name in WINDOW_NOTIFICATIONS {
-                let name = CFString::new(name);
-                // SAFETY: Both AX objects and the notification string are live during removal.
-                unsafe {
-                    AXObserverRemoveNotification(
-                        self.observer.as_CFTypeRef(),
-                        element.raw(),
-                        name.as_concrete_TypeRef(),
-                    )
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.windows.entry(id) {
+                let notifications = match previous.remove(&id) {
+                    Some(notifications) => notifications,
+                    None => Notifications::register(
+                        &self.observer,
+                        element,
+                        WINDOW_NOTIFICATIONS,
+                        self.changes,
+                    )?,
                 };
+                entry.insert(notifications);
             }
         }
-    }
-
-    fn add(&self, element: &Element, names: &[&str]) {
-        for name in names {
-            let name = CFString::new(name);
-            // SAFETY: Both AX objects and the notification string are live during registration.
-            unsafe {
-                AXObserverAddNotification(
-                    self.observer.as_CFTypeRef(),
-                    element.raw(),
-                    name.as_concrete_TypeRef(),
-                    ptr::null_mut(),
-                )
-            };
-        }
-    }
-
-    /// Waits up to the polling interval for a native window change.
-    pub fn wait(&self, timeout: Duration) -> bool {
-        // SAFETY: The current thread owns the observer source in this run loop mode.
-        let result = CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, timeout, true);
-        if result == CFRunLoopRunResult::Finished {
-            thread::sleep(timeout);
-        }
-        result == CFRunLoopRunResult::HandledSource
+        Ok(())
     }
 }
 
-impl Drop for AppWindowObserver {
+struct Notifications {
+    observer: CFType,
+    element: Element,
+    names: Vec<CFString>,
+}
+
+impl Notifications {
+    fn register(
+        observer: &CFType,
+        element: Element,
+        names: &[&str],
+        changes: &mpsc::SyncSender<()>,
+    ) -> Result<Self> {
+        element.set_messaging_timeout(OBSERVER_AX_TIMEOUT)?;
+        let mut registration = Self {
+            observer: observer.clone(),
+            element,
+            names: Vec::new(),
+        };
+        for name in names {
+            let name = CFString::new(name);
+            // SAFETY: Both AX objects and the name are live. The sender stays on the worker until
+            // after the source and every registration have been released.
+            let status = unsafe {
+                AXObserverAddNotification(
+                    observer.as_CFTypeRef(),
+                    registration.element.raw(),
+                    name.as_concrete_TypeRef(),
+                    ptr::from_ref(changes).cast_mut().cast(),
+                )
+            };
+            match status {
+                0 | NOTIFICATION_ALREADY_REGISTERED => registration.names.push(name),
+                NOTIFICATION_UNSUPPORTED => {}
+                status => ax_result(status)?,
+            }
+        }
+        Ok(registration)
+    }
+}
+
+impl Drop for Notifications {
+    fn drop(&mut self) {
+        for name in &self.names {
+            // SAFETY: Both AX objects and the registered name remain live during removal.
+            let status = unsafe {
+                AXObserverRemoveNotification(
+                    self.observer.as_CFTypeRef(),
+                    self.element.raw(),
+                    name.as_concrete_TypeRef(),
+                )
+            };
+            if status != 0 {
+                tracing::debug!(status, "could not remove app view AX notification");
+            }
+        }
+    }
+}
+
+struct ObserverSource {
+    source: CFRunLoopSource,
+    run_loop: CFRunLoop,
+}
+
+impl ObserverSource {
+    fn attach(source: CFRunLoopSource) -> Self {
+        let run_loop = CFRunLoop::get_current();
+        // SAFETY: CoreFoundation exports the run loop mode as a process-lifetime constant.
+        run_loop.add_source(&source, unsafe { kCFRunLoopDefaultMode });
+        Self { source, run_loop }
+    }
+}
+
+impl Drop for ObserverSource {
     fn drop(&mut self) {
         // SAFETY: The run loop and its source belong to this thread.
         self.run_loop
             .remove_source(&self.source, unsafe { kCFRunLoopDefaultMode });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core_foundation::{
+        base::kCFAllocatorDefault,
+        runloop::{CFRunLoopSourceContext, CFRunLoopSourceCreate, CFRunLoopSourceSignal},
+    };
+
+    use super::*;
+
+    #[test]
+    fn observer_services_and_removes_its_source_on_the_worker_thread() {
+        struct Context {
+            changes: mpsc::SyncSender<()>,
+            performed: mpsc::Sender<thread::ThreadId>,
+        }
+
+        extern "C" fn perform(info: *const c_void) {
+            // SAFETY: The worker keeps Context live until the source has been detached.
+            let context = unsafe { &*info.cast::<Context>() };
+            let _ = context.performed.send(thread::current().id());
+            // SAFETY: The callback only reads the live sender passed as its context.
+            unsafe {
+                changed(
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::from_ref(&context.changes).cast_mut().cast(),
+                );
+            }
+        }
+
+        let caller = thread::current().id();
+        let (performed, callback) = mpsc::channel();
+        let (removed, cleanup) = mpsc::channel();
+        let observer = AppWindowObserver::spawn(move |requests, changes| {
+            let context = Context { changes, performed };
+            let mut source_context = CFRunLoopSourceContext {
+                version: 0,
+                info: ptr::from_ref(&context).cast_mut().cast(),
+                retain: None,
+                release: None,
+                copyDescription: None,
+                equal: None,
+                hash: None,
+                schedule: None,
+                cancel: None,
+                perform,
+            };
+            // SAFETY: The context and its referent outlive the test source.
+            let raw = unsafe { CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &mut source_context) };
+            assert!(!raw.is_null());
+            // SAFETY: The create-rule reference is nonnull and owned by this worker.
+            let source = unsafe { CFRunLoopSource::wrap_under_create_rule(raw) };
+            let registered = ObserverSource::attach(source.clone());
+            let run_loop = CFRunLoop::get_current();
+            // SAFETY: The mode is a process-lifetime constant.
+            let mode = unsafe { kCFRunLoopDefaultMode };
+            assert!(run_loop.contains_source(&source, mode));
+            run_observer(&requests, || {
+                // SAFETY: The worker owns this still-registered source.
+                unsafe { CFRunLoopSourceSignal(raw) };
+                Ok(())
+            })
+            .unwrap();
+            drop(registered);
+            assert!(!run_loop.contains_source(&source, mode));
+            removed.send(thread::current().id()).unwrap();
+        })
+        .unwrap();
+
+        observer.sync();
+        assert!(observer.wait(Duration::from_secs(5)).unwrap());
+        let worker = callback.try_recv().unwrap();
+        assert_ne!(worker, caller);
+        drop(observer);
+        assert_eq!(cleanup.try_recv().unwrap(), worker);
+    }
+
+    #[test]
+    fn observer_reports_when_its_worker_stops() {
+        let observer = AppWindowObserver::spawn(|_, _| {}).unwrap();
+        assert!(matches!(
+            observer.wait(Duration::from_secs(5)),
+            Err(Error::WorkerStopped)
+        ));
     }
 }

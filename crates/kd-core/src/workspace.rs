@@ -1173,6 +1173,7 @@ fn restore_within_display(
         && matches!(
             error,
             kd_a11y::Error::Platform(_)
+                | kd_a11y::Error::CannotComplete
                 | kd_a11y::Error::Unavailable(_)
                 | kd_a11y::Error::Unsupported(_)
                 | kd_a11y::Error::StaleElement

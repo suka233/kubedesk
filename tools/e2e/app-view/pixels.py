@@ -81,7 +81,7 @@ def fixture_color(row, x):
     return alpha >= 128 and min(green, blue) >= 150 and min(green, blue) - red >= 55
 
 
-def check_frame(path):
+def check_frame(path, *, check_corners=True):
     width, height, rows = png_rows(path)
     # The turquoise editor is centered and taller than the menu-bar offset.
     expected_scene = any(
@@ -95,6 +95,14 @@ def check_frame(path):
         band = band + 1 if black * 10 >= len(samples) * 9 else 0
         longest_band = max(longest_band, band)
 
+    result = {
+        "test_window_visible": expected_scene,
+        "top_band_rows": longest_band,
+        "black_top_band": longest_band >= 4,
+    }
+    if not check_corners:
+        return result
+
     corners = {}
     for name, right, bottom in [
         ("top-left", False, False),
@@ -107,10 +115,8 @@ def check_frame(path):
             for y in range(8)
             for x in range(8 - y)
         )
-    return {
-        "test_window_visible": expected_scene,
-        "top_band_rows": longest_band,
+    result.update({
         "black_pixels_by_corner": corners,
-        "black_top_band": longest_band >= 4,
         "black_corners": [corner for corner, count in corners.items() if count >= 5],
-    }
+    })
+    return result

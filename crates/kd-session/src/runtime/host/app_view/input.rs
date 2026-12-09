@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use wire::AppViewNoticeKind as NoticeKind;
 
 use super::{keys::Keys, *};
@@ -7,6 +5,7 @@ use crate::core::is_app_view_input;
 
 const NOTICE_INTERVAL: Duration = Duration::from_secs(1);
 const FOREGROUND_DEBOUNCE: Duration = Duration::from_secs(1);
+const NOTIFICATION_CENTER: &str = "UserNotificationCenter";
 const SYSTEM_DIALOG_OWNERS: &[&str] = &[
     "SecurityAgent",
     "coreautha",
@@ -19,9 +18,20 @@ const SYSTEM_DIALOG_OWNERS: &[&str] = &[
 
 fn system_window(window: &DesktopWindow) -> bool {
     match window.owner.name.as_str() {
-        "UserNotificationCenter" => window.size.0 >= 200.0 && window.size.1 >= 96.0,
+        NOTIFICATION_CENTER => window.size.0 >= 200.0 && window.size.1 >= 96.0,
         name => SYSTEM_DIALOG_OWNERS.contains(&name),
     }
+}
+
+pub(super) fn system_window_ids(windows: &[DesktopWindow]) -> HashSet<(u32, u64)> {
+    windows
+        .iter()
+        .filter(|window| {
+            let owner = window.owner.name.as_str();
+            owner == NOTIFICATION_CENTER || SYSTEM_DIALOG_OWNERS.contains(&owner)
+        })
+        .map(|window| (window.owner.pid, window.id))
+        .collect()
 }
 
 fn system_foreground(owner: &str) -> bool {
@@ -34,7 +44,7 @@ fn foreign_foreground(owner: &DesktopApplication, target_pid: u32) -> bool {
         && !system_foreground(&owner.name)
         && !matches!(
             owner.name.as_str(),
-            "UserNotificationCenter"
+            NOTIFICATION_CENTER
                 | "Notification Center"
                 | "NotificationCenter"
                 | "Window Server"
@@ -45,7 +55,8 @@ fn foreign_foreground(owner: &DesktopApplication, target_pid: u32) -> bool {
 fn keyboard_blocker<'a>(
     windows: &'a [DesktopWindow],
     foreground: Option<&DesktopApplication>,
-    app_pid: u32,
+    app: &PublishedAppView,
+    backend: &dyn AppViewBackend,
 ) -> Option<&'a DesktopWindow> {
     const HIGH_WINDOW_LEVEL: i32 = 1_000;
     let foreground_pid = foreground.map(|owner| owner.pid);
@@ -53,14 +64,32 @@ fn keyboard_blocker<'a>(
         .iter()
         .position(|window| Some(window.owner.pid) == foreground_pid);
     windows.iter().enumerate().find_map(|(index, window)| {
-        (window.owner.pid != app_pid
+        (window.owner.pid != app.target.pid
             && system_window(window)
             // A high layer only affects precedence among recognized system dialogs.
             && (window.layer >= HIGH_WINDOW_LEVEL
                 || Some(window.owner.pid) == foreground_pid
-                || foreground_window.is_some_and(|front| index < front)))
+                || foreground_window.is_some_and(|front| index < front))
+            // Notifications on a different screen do not capture the app's keyboard input.
+            && !(window.owner.name == NOTIFICATION_CENTER
+                && Some(window.owner.pid) != foreground_pid
+                && backend
+                    .window_display(window)
+                    .is_some_and(|display| display != app.snapshot.id)))
         .then_some(window)
     })
+}
+
+impl PublishedAppView {
+    pub(super) fn establish_system_window_baseline(&self, backend: &dyn AppViewBackend) {
+        // If the window server was unavailable at start, use its first successful snapshot.
+        if self.initial_system_windows.get().is_none()
+            && let Ok(windows) = backend.initial_desktop_windows()
+        {
+            self.initial_system_windows
+                .get_or_init(|| system_window_ids(&windows));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -369,7 +398,7 @@ impl HostSession {
             self.restore_app_view_focus(&mut input, app, backend.as_ref());
         } else {
             // Controllers predating focus reports expect the app to be active after opening it.
-            self.ensure_app_foreground(&mut input, app, backend.as_ref(), true);
+            self.ensure_app_foreground(&mut input, app, backend.as_ref(), None, true);
         }
     }
 
@@ -381,7 +410,7 @@ impl HostSession {
     ) {
         if input.focus.app_view {
             if self.focuses_app_view(input.focus, app) {
-                self.ensure_app_foreground(input, app, backend, true);
+                self.ensure_app_foreground(input, app, backend, input.focus.display, true);
             }
         } else if let Some(pid) = input.focus.display.and_then(|id| input.frontmost.get(&id)) {
             let foreground = backend.foreground();
@@ -391,7 +420,7 @@ impl HostSession {
             if foreground
                 .as_ref()
                 .is_some_and(|owner| system_foreground(&owner.name))
-                || keyboard_blocker(&windows, foreground.as_ref(), app.target.pid).is_some()
+                || keyboard_blocker(&windows, foreground.as_ref(), app, backend).is_some()
             {
                 return;
             }
@@ -413,13 +442,15 @@ impl HostSession {
         input: &mut AppViewInput,
         app: &PublishedAppView,
         backend: &dyn AppViewBackend,
+        display_id: Option<u64>,
         switching_focus: bool,
     ) -> bool {
         let foreground = backend.foreground();
         let Ok(windows) = backend.desktop_windows() else {
             return false;
         };
-        if let Some(blocker) = keyboard_blocker(&windows, foreground.as_ref(), app.target.pid) {
+        app.establish_system_window_baseline(backend);
+        if let Some(blocker) = keyboard_blocker(&windows, foreground.as_ref(), app, backend) {
             self.report_system_window(input, app, backend, blocker);
             return false;
         }
@@ -434,27 +465,43 @@ impl HostSession {
                 return false;
             }
         }
-        let activated = input
-            .focus
-            .display
+        let window_id = display_id
             .and_then(|id| self.window_for_stream(id))
-            .map(|(_, id)| id)
-            .map_or_else(
-                || backend.activate_target(&app.target),
-                |id| backend.raise_app_window(&app.target, id),
-            )
-            && backend
-                .foreground()
-                .is_some_and(|owner| owner.pid == app.target.pid);
-        if activated {
-            input.foreign_foreground = None;
-        }
-        tracing::debug!(
-            pid = app.target.pid,
-            activated,
-            "restored application foreground"
+            .map(|(_, id)| id);
+        let activated = window_id.map_or_else(
+            || backend.activate_target(&app.target),
+            |id| backend.raise_app_window(&app.target, id),
         );
-        activated
+        let current = backend.foreground();
+        if activated
+            && current
+                .as_ref()
+                .is_some_and(|owner| owner.pid == app.target.pid)
+        {
+            input.foreign_foreground = None;
+            return true;
+        }
+        let owner = current
+            .or(foreground)
+            .unwrap_or_else(|| DesktopApplication {
+                pid: 0,
+                name: String::new(),
+            });
+        tracing::warn!(
+            pid = app.target.pid,
+            foreground_pid = owner.pid,
+            ?window_id,
+            "could not activate app view application"
+        );
+        let window = windows.iter().find(|window| window.owner.pid == owner.pid);
+        input.notify(
+            app,
+            NoticeKind::ForegroundChanged,
+            &owner,
+            self.notice_display(backend, window),
+            Instant::now(),
+        );
+        false
     }
 
     pub(in crate::runtime::host) fn app_view_motion(
@@ -531,6 +578,7 @@ impl HostSession {
         can_view: bool,
     ) -> Result<bool> {
         let mut input = self.app_view_input.borrow_mut();
+        let focused_display = input.focus.display;
         match payload {
             Payload::KeyEvent(event) => {
                 let Some((key, down)) = Key::parse(event)? else {
@@ -547,7 +595,13 @@ impl HostSession {
                         .published_app_view()
                         .filter(|app| !app.paused.get() && self.focuses_app_view(input.focus, app))
                     && let Some(backend) = &self.app_view_backend
-                    && self.ensure_app_foreground(&mut input, &app, backend.as_ref(), false)
+                    && self.ensure_app_foreground(
+                        &mut input,
+                        &app,
+                        backend.as_ref(),
+                        focused_display,
+                        false,
+                    )
                 {
                     let mapping = self
                         .app_view_mapping_applies()
@@ -567,7 +621,13 @@ impl HostSession {
                         .published_app_view()
                         .filter(|app| !app.paused.get() && self.focuses_app_view(input.focus, app))
                     && let Some(backend) = &self.app_view_backend
-                    && self.ensure_app_foreground(&mut input, &app, backend.as_ref(), false)
+                    && self.ensure_app_foreground(
+                        &mut input,
+                        &app,
+                        backend.as_ref(),
+                        focused_display,
+                        false,
+                    )
                 {
                     Ok(false)
                 } else {
@@ -595,6 +655,33 @@ impl HostSession {
                         Ok(false)
                     }
                     (PointerHit::App(app), None) if down => {
+                        let Pointer::App(mouse, _) = input.pointer else {
+                            unreachable!("app view hit requires an app view pointer");
+                        };
+                        let backend = self.app_view_backend.as_ref().expect("app view backend");
+                        if backend
+                            .foreground()
+                            .is_none_or(|owner| owner.pid != app.target.pid)
+                        {
+                            let activated = self.ensure_app_foreground(
+                                &mut input,
+                                &app,
+                                backend.as_ref(),
+                                Some(mouse.display_id),
+                                false,
+                            );
+                            // Raising an application can change its window and cursor position.
+                            input.pointer = Pointer::App(mouse, None);
+                            if !activated
+                                || !matches!(
+                                    self.app_view_hit(&mut input, injector, can_view)?,
+                                    PointerHit::App(_)
+                                )
+                            {
+                                input.buttons.insert(event.button(), Button::Blocked);
+                                return Ok(true);
+                            }
+                        }
                         if self.focuses_app_view(input.focus, &app)
                             && self.app_view_mapping_applies()
                         {
@@ -607,11 +694,19 @@ impl HostSession {
                         input
                             .buttons
                             .insert(event.button(), Button::App(app.target.pid));
-                        if let Pointer::App(mouse, _) = input.pointer {
-                            self.record_window_click(mouse.display_id);
-                            if event.button() == wire::MouseButtonKind::Left {
-                                self.begin_window_drag(mouse.display_id);
-                            }
+                        if let Pointer::App(_, Some(point)) = input.pointer {
+                            tracing::debug!(
+                                display_id = mouse.display_id,
+                                frame_x = mouse.x,
+                                frame_y = mouse.y,
+                                quartz_x = point.x,
+                                quartz_y = point.y,
+                                "posting app view button down"
+                            );
+                        }
+                        self.record_window_click(mouse.display_id);
+                        if event.button() == wire::MouseButtonKind::Left {
+                            self.begin_window_drag(mouse.display_id);
                         }
                         injector.mouse_button(button, true)?;
                         Ok(true)
@@ -711,9 +806,12 @@ impl HostSession {
         {
             let mut input = self.app_view_input.borrow_mut();
             let focused = self.focuses_app_view(input.focus, &app);
-            if input.notices_enabled && (app.owner == self.collaboration().peer().id() || focused) {
+            if input.notices_enabled
+                && (app.owner == self.collaboration().peer().id() || focused)
+                && let Ok(windows) = backend.desktop_windows()
+            {
                 input.track_app(&app);
-                let windows = backend.desktop_windows().unwrap_or_default();
+                app.establish_system_window_baseline(backend.as_ref());
                 for window in windows
                     .iter()
                     .filter(|window| window.owner.pid != app.target.pid && system_window(window))
@@ -759,7 +857,18 @@ impl HostSession {
         backend: &dyn AppViewBackend,
         window: &DesktopWindow,
     ) {
-        if input.seen_windows.insert((window.owner.pid, window.id)) {
+        let key = (window.owner.pid, window.id);
+        if app
+            .initial_system_windows
+            .get()
+            .is_some_and(|initial| !initial.contains(&key))
+            && input.seen_windows.insert(key)
+        {
+            tracing::debug!(
+                window_id = window.id,
+                pid = window.owner.pid,
+                "new app view system window"
+            );
             input.notify(
                 app,
                 NoticeKind::SystemWindow,
@@ -814,9 +923,9 @@ impl HostSession {
 fn remember_foreground(input: &mut AppViewInput, backend: &dyn AppViewBackend, focus: Focus) {
     if !focus.app_view
         && let Some(id) = focus.display
-        && let Some(owner) = backend.foreground().filter(|owner| {
-            !system_foreground(&owner.name) && owner.name != "UserNotificationCenter"
-        })
+        && let Some(owner) = backend
+            .foreground()
+            .filter(|owner| !system_foreground(&owner.name) && owner.name != NOTIFICATION_CENTER)
     {
         input.frontmost.insert(id, owner.pid);
     }
@@ -841,6 +950,7 @@ mod tests {
                 process_started: None,
                 app_name: "Browser".into(),
             },
+            initial_system_windows: Arc::default(),
             key_mapping_default: true,
             key_mapping_enabled: Cell::new(true),
             snapshot: PatternCapturer::new(320, 180)

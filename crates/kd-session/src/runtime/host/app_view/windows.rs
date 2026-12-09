@@ -352,7 +352,11 @@ impl HostSession {
                 region,
             },
         );
-        tracing::info!(window_id = id, stream_id, "app view window capture started");
+        tracing::debug!(
+            window_id = id,
+            stream_id,
+            "starting app view window capture"
+        );
         Ok(stream)
     }
 

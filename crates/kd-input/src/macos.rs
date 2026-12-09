@@ -258,12 +258,23 @@ impl Platform {
         held: &HeldInputs,
     ) -> Result<()> {
         let (x, y) = displays.point(id, x, y, true)?;
-        self.move_pointer(x, y, held)
+        self.post_motion(CGPoint::new(x, y), false, held)
     }
 
     pub(crate) fn move_pointer(&mut self, x: f64, y: f64, held: &HeldInputs) -> Result<()> {
+        self.post_motion(CGPoint::new(x, y), true, held)
+    }
+
+    fn post_motion(&mut self, position: CGPoint, absolute: bool, held: &HeldInputs) -> Result<()> {
         ensure_permission()?;
-        let position = CGPoint::new(x, y);
+        if absolute {
+            // Workspace targets are already in global Quartz points. Anchor the
+            // cursor there before posting, independent of the last HID position.
+            CGDisplay::warp_mouse_cursor_position(position).map_err(|error| InputError::Os {
+                operation: "position workspace cursor",
+                source: std::io::Error::from_raw_os_error(error),
+            })?;
+        }
         let drag = held
             .iter()
             .filter_map(|input| {
@@ -284,14 +295,16 @@ impl Platform {
         let event = CGEvent::new_mouse_event(self.source.clone(), kind, position, button)
             .map_err(event_error)?;
         event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, number);
-        event.set_integer_value_field(
-            EventField::MOUSE_EVENT_DELTA_X,
-            (position.x - self.position.x).round() as i64,
-        );
-        event.set_integer_value_field(
-            EventField::MOUSE_EVENT_DELTA_Y,
-            (position.y - self.position.y).round() as i64,
-        );
+        if !absolute {
+            event.set_integer_value_field(
+                EventField::MOUSE_EVENT_DELTA_X,
+                (position.x - self.position.x).round() as i64,
+            );
+            event.set_integer_value_field(
+                EventField::MOUSE_EVENT_DELTA_Y,
+                (position.y - self.position.y).round() as i64,
+            );
+        }
         event.set_flags(modifier_flags(self.caps_lock, held, None));
         event.post(CGEventTapLocation::HID);
         self.position = position;

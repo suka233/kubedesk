@@ -16,6 +16,24 @@ pub(super) fn top_level(owner: Process, dialogs: bool) -> kd_a11y::Result<Vec<Wi
         .collect())
 }
 
+pub(super) fn frame(window: &DesktopWindow) -> LogicalRect {
+    LogicalRect {
+        x: window.origin.x,
+        y: window.origin.y,
+        width: window.size.0,
+        height: window.size.1,
+    }
+}
+
+pub(super) fn frame_fits(window: LogicalRect, stage: LogicalRect) -> bool {
+    window.width > 0.0
+        && window.height > 0.0
+        && window.x >= stage.x
+        && window.y >= stage.y
+        && window.x + window.width <= stage.x + stage.width
+        && window.y + window.height <= stage.y + stage.height
+}
+
 pub(super) fn inventory(
     ax: &[AppWindow],
     quartz: &[DesktopWindow],
@@ -26,17 +44,19 @@ pub(super) fn inventory(
 ) -> Vec<WindowInfo> {
     let (x, y) = (stage.position_points.x, stage.position_points.y);
     let scale = stage.scale_factor;
-    let stage_size = (
-        f64::from(stage.width) / scale,
-        f64::from(stage.height) / scale,
-    );
+    let stage_bounds = LogicalRect {
+        x,
+        y,
+        width: f64::from(stage.width) / scale,
+        height: f64::from(stage.height) / scale,
+    };
     let surfaces: Vec<_> = quartz
         .iter()
         .enumerate()
         .filter(|(_, window)| {
             window.owner.pid == pid
-                && window.origin.x < x + stage_size.0
-                && window.origin.y < y + stage_size.1
+                && window.origin.x < x + stage_bounds.width
+                && window.origin.y < y + stage_bounds.height
                 && window.origin.x + window.size.0 > x
                 && window.origin.y + window.size.1 > y
         })
@@ -65,9 +85,10 @@ pub(super) fn inventory(
     };
     let mut roots = Vec::new();
     for &(z, window) in &surfaces {
-        if let Some(item) = ax
-            .iter()
-            .find(|item| item.window.id.0 == window.id && placed(item.window))
+        if frame_fits(frame(window), stage_bounds)
+            && let Some(item) = ax
+                .iter()
+                .find(|item| item.window.id.0 == window.id && placed(item.window))
             && !ax.iter().any(|owner| owner.sheets.contains(&window.id))
         {
             let kind = if item.dialog {
@@ -173,6 +194,7 @@ mod tests {
         let ax = [
             ax_window(3, false, false, vec![1]),
             ax_window(4, true, true, Vec::new()),
+            ax_window(7, false, false, Vec::new()),
         ];
         let quartz = [
             surface(1, 50, 0, 996.0),
@@ -181,6 +203,7 @@ mod tests {
             surface(4, 50, 0, 800.0),
             surface(5, 52, 10, 800.0),
             surface(6, 50, 10, 300.0),
+            surface(7, 50, 0, 1380.0),
         ];
         let inventory = inventory(&ax, &quartz, &stage, 50, true, |_| true);
         assert_eq!(inventory.len(), 4);

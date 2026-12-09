@@ -2166,6 +2166,29 @@ fn log_host_session_error(session_id: &str, error: &Error) {
     }
 }
 
+struct HostSessionEndLog<'a> {
+    session_id: Option<&'a str>,
+    state: watch::Receiver<SessionEnd>,
+}
+
+impl HostSessionEndLog<'_> {
+    fn finish(&mut self, reason_if_open: &'static str) {
+        if let Some(session_id) = self.session_id.take() {
+            let reason = match &*self.state.borrow() {
+                SessionEnd::Open => reason_if_open,
+                end => end.code(),
+            };
+            tracing::info!(%session_id, %reason, "host session ended");
+        }
+    }
+}
+
+impl Drop for HostSessionEndLog<'_> {
+    fn drop(&mut self) {
+        self.finish("cancelled");
+    }
+}
+
 struct ActiveRegistration {
     id: String,
     active: ActiveSessions,
@@ -2232,15 +2255,22 @@ async fn run_host(
     local_policy: bool,
 ) -> Result<()> {
     // The public registry is keyed by the handshake/server ID, including offline sessions.
+    let mut end_log = HostSessionEndLog {
+        session_id: Some(&session_id),
+        state: candidate.session.ended(),
+    };
     #[cfg(feature = "agent")]
     let mut agent_retired = callbacks.agent.retired.subscribe();
     #[cfg(feature = "agent")]
     let agent_generation = *agent_retired.borrow();
-    let _update_lease = node.session_lease()?;
+    let _update_lease = node
+        .session_lease()
+        .inspect_err(|_| end_log.finish("internal_error"))?;
     let directive_sender = watch::Sender::new(directive.borrow().clone());
     {
         let mut active = callbacks.active.lock().expect("active sessions poisoned");
         if *stopped.borrow() {
+            end_log.finish("host_shutdown");
             return Err(Error::Closed);
         }
         active.insert(session_id.clone(), directive_sender.clone());
@@ -2263,6 +2293,7 @@ async fn run_host(
             .close(kd_proto::v1::CloseReason::PermissionDenied)
             .await?;
         candidate.session.shutdown().await;
+        end_log.finish("permission_denied");
         return Err(kd_session::Error::PermissionDenied.into());
     }
     let traffic = candidate.session.traffic();
@@ -2711,6 +2742,10 @@ async fn run_host(
     let result = loop {
         tokio::select! {
             _ = &mut report, if reporting => reporting = false,
+            _ = async { let _ = end_log.state.wait_for(|end| *end != SessionEnd::Open).await; }, if end_log.session_id.is_some() => {
+                // Log transport termination even if restoring the desktop takes longer.
+                end_log.finish("network");
+            }
             _ = async {
                 let changed = async {
                     if let Some(status) = &mut path_status && status.wait_for(|status| {
@@ -2840,6 +2875,11 @@ async fn run_host(
     }
     result
     }.await;
+    end_log.finish(if result.is_err() {
+        "internal_error"
+    } else {
+        "unknown"
+    });
     let server_id = hosted
         .server_id
         .lock()

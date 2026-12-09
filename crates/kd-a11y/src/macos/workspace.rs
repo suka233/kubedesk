@@ -20,7 +20,9 @@ use std::{
 };
 
 mod app_windows;
-pub use app_windows::{AppWindow, AppWindowObserver, app_window_identity_supported, app_windows};
+pub use app_windows::{
+    AppWindow, AppWindowObserver, activate_application, app_window_identity_supported, app_windows,
+};
 
 const HIT_TEST_WAIT: Duration = Duration::from_millis(16);
 
@@ -214,6 +216,7 @@ fn select_window<W>(
     let unidentified =
         || Error::Unavailable("could not uniquely identify the accessibility window".into());
     if let Some(exact_id) = exact_id {
+        let mut failed = None;
         for window in windows {
             match exact_id(&window) {
                 Ok(candidate)
@@ -222,10 +225,11 @@ fn select_window<W>(
                     return Ok(window);
                 }
                 Err(error @ Error::PermissionDenied(_)) => return Err(error),
+                Err(error @ Error::CannotComplete) => failed = Some(error),
                 _ => {}
             }
         }
-        return Err(unidentified());
+        return Err(failed.unwrap_or_else(unidentified));
     }
 
     let matches_bounds = |rect: LogicalRect| {
@@ -298,10 +302,13 @@ pub fn activate(window: Window, _allow_input: bool) -> Result<()> {
 /// Reads geometry and fullscreen state before changing the window.
 pub fn placement(window: Window) -> Result<Placement> {
     let element = element(window)?;
-    let bounds = element
-        .logical_bounds()
-        .ok_or(Error::Unsupported("window geometry"))?;
-    let mode = if element.boolean("AXFullScreen") == Some(true) {
+    let bounds = element.read_logical_bounds()?;
+    let mode = if element
+        .attribute("AXFullScreen")?
+        .as_ref()
+        .and_then(cf_boolean)
+        == Some(true)
+    {
         WindowMode::Fullscreen
     } else {
         WindowMode::Normal
@@ -332,18 +339,21 @@ fn fullscreen(element: &Element, enabled: bool) -> Result<()> {
 /// Leaves fullscreen before resizing and returns the normal geometry.
 pub fn exit_special(window: Window) -> Result<LogicalRect> {
     let element = element(window)?;
-    if element.boolean("AXFullScreen") == Some(true) {
+    if element
+        .attribute("AXFullScreen")?
+        .as_ref()
+        .and_then(cf_boolean)
+        == Some(true)
+    {
         fullscreen(&element, false)?;
     }
-    element
-        .logical_bounds()
-        .ok_or(Error::Unsupported("window geometry"))
+    element.read_logical_bounds()
 }
 
 trait WindowFrame {
     fn can_resize(&self) -> Result<bool>;
     fn position(&self) -> Option<CGPoint>;
-    fn bounds(&self) -> Option<LogicalRect>;
+    fn bounds(&self) -> Result<LogicalRect>;
     fn set_position(&self, position: CGPoint) -> Result<()>;
     fn set_size(&self, size: CGSize) -> Result<()>;
 }
@@ -354,11 +364,11 @@ impl WindowFrame for Element {
     }
 
     fn position(&self) -> Option<CGPoint> {
-        self.logical_position()
+        self.read_logical_position().ok()
     }
 
-    fn bounds(&self) -> Option<LogicalRect> {
-        self.logical_bounds()
+    fn bounds(&self) -> Result<LogicalRect> {
+        self.read_logical_bounds()
     }
 
     fn set_position(&self, position: CGPoint) -> Result<()> {
@@ -406,10 +416,7 @@ fn change_bounds(
         return Err(Error::Unsupported("window resizing"));
     }
     set_bounds(frame, rect, resizable)?;
-    let actual = frame
-        .bounds()
-        .ok_or(Error::Unsupported("window geometry"))?;
-    Ok((actual, resizable))
+    Ok((frame.bounds()?, resizable))
 }
 
 /// Attempts to set a window's frame; the application may impose a minimum size.
@@ -445,7 +452,7 @@ fn bounds_match(
             .position()
             .is_some_and(|point| position_matches(point.x, point.y));
     }
-    frame.bounds().is_some_and(|actual| {
+    frame.bounds().is_ok_and(|actual| {
         position_matches(actual.x, actual.y)
             && close(actual.width, rect.width)
             && close(actual.height, rect.height)
@@ -677,9 +684,9 @@ mod tests {
             Some(CGPoint::new(actual.x, actual.y))
         }
 
-        fn bounds(&self) -> Option<LogicalRect> {
+        fn bounds(&self) -> Result<LogicalRect> {
             self.calls.borrow_mut().push(FrameCall::ReadBounds);
-            Some(self.actual.get())
+            Ok(self.actual.get())
         }
 
         fn set_position(&self, position: CGPoint) -> Result<()> {
