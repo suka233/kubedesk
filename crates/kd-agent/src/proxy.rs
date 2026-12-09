@@ -33,6 +33,7 @@ struct Lease {
     rpc: Arc<dyn Rpc>,
     slot: u64,
     codecs: Vec<codec::CodecKind>,
+    independent_capture: bool,
     next_encoder: AtomicU64,
     next_capture: AtomicU64,
 }
@@ -92,9 +93,24 @@ fn codec_error(error: impl std::fmt::Display) -> codec::Error {
 
 /// Creates adapters consumed by kd-core's unchanged authenticated host pipeline.
 pub fn resources(rpc: Arc<dyn Rpc>, slot: u64) -> kd_core::Result<HostResources> {
-    let lease = open_lease(rpc, slot)?;
+    Ok(resources_from_lease(open_lease(rpc, slot, Command::Open)?))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn resources_async(
+    rpc: Arc<dyn Rpc>,
+    slot: u64,
+) -> kd_core::Result<HostResources> {
+    let lease =
+        tokio::task::spawn_blocking(move || open_lease(rpc, slot, Command::OpenWithCapabilities))
+            .await
+            .map_err(|error| kd_core::Error::Connection(error.to_string()))??;
+    Ok(resources_from_lease(lease))
+}
+
+fn resources_from_lease(lease: Arc<Lease>) -> HostResources {
     let rebuild = lease.clone();
-    Ok(HostResources {
+    HostResources {
         capturer: Box::new(Capture {
             lease: lease.clone(),
             capture_id: None,
@@ -120,24 +136,28 @@ pub fn resources(rpc: Arc<dyn Rpc>, slot: u64) -> kd_core::Result<HostResources>
                 sas_down: false,
             }))
         }),
-    })
+    }
 }
 
-fn open_lease(rpc: Arc<dyn Rpc>, slot: u64) -> kd_core::Result<Arc<Lease>> {
-    let response = rpc.call(Packet::new(Request {
-        slot,
-        command: Command::Open,
-    }))?;
-    let Response::Codecs(codecs) = response.message else {
-        return Err(kd_core::Error::Connection(format!(
-            "helper open failed: {:?}",
-            response.message
-        )));
+fn open_lease(rpc: Arc<dyn Rpc>, slot: u64, command: Command) -> kd_core::Result<Arc<Lease>> {
+    let response = rpc.call(Packet::new(Request { slot, command }))?;
+    let (codecs, independent_capture) = match response.message {
+        Response::Codecs(codecs) => (codecs, true),
+        Response::Opened {
+            codecs,
+            independent_capture,
+        } => (codecs, independent_capture),
+        message => {
+            return Err(kd_core::Error::Connection(format!(
+                "helper open failed: {message:?}"
+            )));
+        }
     };
     Ok(Arc::new(Lease {
         rpc,
         slot,
         codecs: codecs.into_iter().map(Into::into).collect(),
+        independent_capture,
         next_encoder: AtomicU64::new(1),
         next_capture: AtomicU64::new(1),
     }))
@@ -164,6 +184,9 @@ impl Capture {
 
 impl Capturer for Capture {
     fn display_capture_factory(&self) -> Option<capture::DisplayCaptureFactory> {
+        if !self.lease.independent_capture {
+            return None;
+        }
         let lease = self.lease.clone();
         Some(Box::new(move || {
             let capture_id = Some(lease.next_capture.fetch_add(1, Ordering::Relaxed));
@@ -177,6 +200,9 @@ impl Capturer for Capture {
     }
 
     fn independent_display_capturer(&self) -> Option<Box<dyn Capturer>> {
+        if !self.lease.independent_capture {
+            return None;
+        }
         Some(Box::new(Self {
             lease: self.lease.clone(),
             capture_id: Some(self.lease.next_capture.fetch_add(1, Ordering::Relaxed)),
@@ -288,6 +314,39 @@ impl Capturer for Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    struct SingleCapture;
+
+    impl Rpc for SingleCapture {
+        fn call(&self, packet: Packet<Request>) -> io::Result<Packet<Response>> {
+            assert!(matches!(
+                packet.message.command,
+                Command::OpenWithCapabilities
+            ));
+            Ok(Packet::new(Response::Opened {
+                codecs: Vec::new(),
+                independent_capture: false,
+            }))
+        }
+
+        fn notify(&self, _: Packet<Request>) {}
+
+        fn secure_attention(&self) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_single_capture_helper_does_not_advertise_independent_streams() {
+        let resources = resources_async(Arc::new(SingleCapture), 0).await.unwrap();
+        assert!(resources.capturer.display_capture_factory().is_none());
+        assert!(resources.capturer.independent_display_capturer().is_none());
     }
 }
 

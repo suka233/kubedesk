@@ -17,14 +17,14 @@ case "$mode" in
         arch=amd64
         deb=$(CDPATH= cd -- "$(dirname -- "$3")" && printf '%s/%s' "$PWD" "$(basename -- "$3")")
         ;;
-    '')
+    --checks|'')
         case "$(docker info --format '{{.Architecture}}')" in
             aarch64|arm64) arch=arm64 ;;
             x86_64|amd64) arch=amd64 ;;
             *) echo "Linux desktop tests require an ARM64 or x86_64 Docker host" >&2; exit 1 ;;
         esac
         ;;
-    *) echo "Usage: $0 output [--package amd64|arm64 | --deb path]" >&2; exit 1 ;;
+    *) echo "Usage: $0 output [--package amd64|arm64 | --deb path | --checks]" >&2; exit 1 ;;
 esac
 case "$arch" in
     amd64|arm64) ;;
@@ -53,6 +53,7 @@ cache=$prefix-$arch
 image=$prefix:$arch-$stage
 platform=linux/$arch
 BUILDX_CONFIG="${TMPDIR:-/tmp}/kd-linux-desktop-buildx" docker build \
+    --build-arg FLUTTER_STORAGE_BASE_URL \
     --platform "$platform" --target "$stage" -t "$image" "$snapshot/tools/linux-desktop"
 
 cache_mount() {
@@ -75,6 +76,8 @@ if [[ $mode == --package ]]; then
     bundle_mount="type=volume,dst=/workspace/apps/desktop/build"
 elif [[ $mode == --deb ]]; then
     build_mode=peers
+elif [[ $mode == --checks ]]; then
+    build_mode=checks
 fi
 
 docker run --rm --init --platform "$platform" \
@@ -85,7 +88,7 @@ docker run --rm --init --platform "$platform" \
     --mount "$(cache_mount pub /pub-cache)" \
     "$image" sh /source/tools/linux-desktop/build.sh "$build_mode" "$brand"
 
-if [[ $mode == --package ]]; then
+if [[ $mode == --package || $mode == --checks ]]; then
     exit 0
 fi
 

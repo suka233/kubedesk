@@ -23,7 +23,7 @@ mounts=(
     --mount "type=bind,src=$packages,dst=/packages,readonly"
     --mount "type=bind,src=$scripts,dst=/scripts,readonly"
 )
-launch=("$appimage" --appimage-extract-and-run)
+launch=("$appimage")
 if [[ -n ${KD_LINUX_APPIMAGE_RUNNER:-} ]]; then
     runner=$(CDPATH= cd -- "$(dirname -- "$KD_LINUX_APPIMAGE_RUNNER")" && pwd)
     runner="$runner/$(basename -- "$KD_LINUX_APPIMAGE_RUNNER")"
@@ -37,6 +37,7 @@ for distribution in "$@"; do
     mkdir -p "$dest"
     (
         container=$(docker create --platform linux/amd64 --init --network bridge --shm-size=512m \
+            --env http_proxy --env https_proxy --env no_proxy \
             "${mounts[@]}" "$distribution" sleep infinity)
         cleanup() {
             docker cp "$container:/tmp/evidence/." "$dest/" 2>/dev/null || true
@@ -53,6 +54,20 @@ for distribution in "$@"; do
             apt-get install -y --no-install-recommends "$1"
             dpkg-query -W -f="\${Status}\n" kubedesk
             dpkg-query -L kubedesk > /tmp/evidence/deb-paths.txt
+            test "$(cat /proc/1/comm)" != systemd
+            for path in /opt/kubedesk/kubedesk-agent /opt/kubedesk/kubedesk-approval \
+                /var/lib/dpkg/info/kubedesk.postinst /var/lib/dpkg/info/kubedesk.prerm \
+                /var/lib/dpkg/info/kubedesk.postrm; do
+                test -x "$path"
+            done
+            test -f /usr/lib/systemd/system/kubedesk-agent.service
+            grep -Fx "Type=simple" /usr/lib/systemd/system/kubedesk-agent.service
+            /opt/kubedesk/kubedesk-agent --version
+            if grep -aFq KD_TEST_SEAT_FILE /opt/kubedesk/kubedesk-agent; then
+                echo "The production agent includes the test seat source" >&2
+                exit 1
+            fi
+            echo "PASS deb installed its service and scripts without systemd"
             apt-cache policy libgtk-3-0 libgtk-3-0t64 libasound2 libasound2t64
             apt-get install -y --no-install-recommends dbus-x11 fonts-dejavu-core \
                 imagemagick openbox tesseract-ocr tesseract-ocr-eng x11-utils xauth xdotool xvfb
@@ -72,7 +87,13 @@ for distribution in "$@"; do
             while IFS= read -r path; do
                 if [ -f "$path" ] || [ -L "$path" ]; then printf "%s\n" "$path"; fi
             done < /tmp/evidence/deb-paths.txt > /tmp/package-files
+            install -d -m 0700 /var/lib/kubedesk
+            printf "example service state\n" > /var/lib/kubedesk/identity.key
+            apt-get remove -y kubedesk
+            test -f /var/lib/kubedesk/identity.key
             apt-get purge -y kubedesk
+            test ! -e /var/lib/kubedesk
+            test ! -e /run/kubedesk/panel.sock
             while IFS= read -r path; do
                 if [ -e "$path" ] || [ -L "$path" ]; then
                     echo "Package file remains: $path" >&2
@@ -82,8 +103,18 @@ for distribution in "$@"; do
             test ! -e /opt/kubedesk
             echo "PASS purge removed all $(wc -l < /tmp/package-files) packaged files and links"
         '
+        docker exec --user smoke "$container" sh -eu -c '
+            scratch=$(mktemp -d)
+            trap "rm -rf -- \"$scratch\"" EXIT
+            cd "$scratch"
+            "$@" --appimage-extract >/dev/null
+            test -x squashfs-root/kubedesk-desktop
+            test -z "$(find squashfs-root -name kubedesk-agent -o \
+                -name kubedesk-agent.service -o -name kubedesk-approval)"
+            echo "PASS AppImage contains the desktop only"
+        ' sh "${launch[@]}"
         docker exec --user smoke "$container" dbus-run-session -- xvfb-run -a \
             -s '-screen 0 1280x850x24' sh /scripts/smoke-window.sh "$id" appimage \
-            "$appimage" "${launch[@]}"
+            "$appimage" "${launch[@]}" --appimage-extract-and-run
     ) 2>&1 | tee "$dest/smoke.log"
 done

@@ -596,6 +596,11 @@ def main(artifacts, installed=False):
             lambda scope: wayland_smoke(scope, wayland, app, key, artifacts,
                                         server_dir / 'devices.sqlite3'),
             lab.folder, 'wayland', artifacts, wayland))
+        from service_scenario import exercise
+        service_screen = Screen(lab, ':98', '1280x960')
+        results.append(scenario(
+            lambda scope: exercise(scope, service_screen, app, key, artifacts),
+            lab.folder, 'service', artifacts, service_screen))
         if not all(results):
             raise SystemExit(1)
 

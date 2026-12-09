@@ -25,6 +25,7 @@ class NativeDesktopMaintenance
     required this.beginHostHandoff,
     required this.finishHostHandoff,
     required this.prepareToExit,
+    this.hostSetting,
   });
   final String dataDir;
   final NativeStore _store;
@@ -37,6 +38,7 @@ class NativeDesktopMaintenance
   final Future<void> Function() beginHostHandoff;
   final Future<void> Function() finishHostHandoff;
   final Future<void> Function() prepareToExit;
+  final Future<String> Function(String kind)? hostSetting;
   static const _channel = MethodChannel('kubedesk/maintenance');
   static const _installerOfferChannel = MethodChannel('kubedesk/installer-offers');
   static const _sessionsBusy = KdError('busy', 'End active sessions before updating');
@@ -585,7 +587,67 @@ class NativeLinuxDesktopMaintenance extends NativeDesktopMaintenance
     required super.beginHostHandoff,
     required super.finishHostHandoff,
     required super.prepareToExit,
+    super.hostSetting,
   });
+
+  bool _serviceAvailable = false;
+
+  @override
+  bool get hostServiceSupported => _serviceAvailable;
+
+  @override
+  Future<void> start() async {
+    await super.start();
+    if (hostSetting != null) await hostServiceStatus();
+  }
+
+  Future<Map<String, dynamic>> _serviceState() async {
+    final query = hostSetting;
+    if (query == null) return {};
+    final state = jsonDecode(await query('background_status')) as Map<String, dynamic>;
+    _serviceAvailable = state['available'] == true;
+    return state;
+  }
+
+  @override
+  Future<HostServiceStatus> hostServiceStatus() async {
+    final state = await _serviceState();
+    return HostServiceStatus(
+      registration: _serviceAvailable ? 'registered' : 'notRegistered',
+      enabled: state['enabled'] == true,
+      hasPassword: state['hasPassword'] == true,
+      deviceId: state['deviceId'] as String? ?? '',
+      sessions: state['sessions'] as int? ?? 0,
+      error: state['error'] as String? ?? '',
+    );
+  }
+
+  @override
+  Future<SystemPermissionStatus> helperPermissions() async {
+    final state = await _serviceState();
+    final granted = state['permissionsGranted'] == true;
+    return SystemPermissionStatus(
+      applicable: state.containsKey('permissionsGranted'),
+      screenRecording: granted,
+      accessibility: granted,
+    );
+  }
+
+  @override
+  Future<void> setHostServiceEnabled(bool enabled, {String? Function()? proxyOverride}) =>
+      _systemServiceSettings();
+
+  @override
+  Future<void> uninstallHostService() => _systemServiceSettings();
+
+  @override
+  Future<void> openLoginSettings() => _systemServiceSettings();
+
+  @override
+  Future<void> openHelperSettings(SystemPermission permission) => _systemServiceSettings();
+
+  Future<void> _systemServiceSettings() async =>
+      throw const KdError('unsupported', 'Manage the installed service with systemd');
 
   @override
   String get updateDownloadUrl =>

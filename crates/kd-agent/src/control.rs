@@ -46,6 +46,25 @@ impl Fallback for Deny {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PanelPeer {
+    pub session: Option<u32>,
+    pub console_login: Option<u64>,
+    pub interactive: bool,
+    pub settings_read_only: bool,
+}
+
+struct Attachment {
+    id: u64,
+    interactive: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PanelKey {
+    Desktop(Option<u32>),
+    Observer(u64),
+}
+
 /// One host's control surface. Dropping it retires every connection and observer.
 pub struct Panel {
     host: Rc<HostHandle>,
@@ -55,7 +74,7 @@ pub struct Panel {
     pending: RefCell<HashMap<String, u64>>,
     confirmations: RefCell<HashMap<String, u64>>,
     paused: RefCell<HashSet<String>>,
-    attached: RefCell<HashMap<Option<u32>, u64>>,
+    attached: RefCell<HashMap<PanelKey, Attachment>>,
     healthy: Cell<bool>,
     next_connection: Cell<u64>,
     epoch: u64,
@@ -268,6 +287,20 @@ impl Panel {
     pub fn use_shared_host_state(&self) {
         self.change(|snapshot| snapshot.shared_host_state = true);
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn service_desktop(&self, unavailable: Option<&str>) {
+        self.change(|snapshot| {
+            snapshot.desktop_unavailable = unavailable.map(str::to_owned);
+            snapshot.switch_supported = false;
+            snapshot.group_chat_supported = false;
+        });
+    }
+
+    fn has_interactive_panel(&self) -> bool {
+        self.attached.borrow().values().any(|peer| peer.interactive)
+    }
+
     fn key(&self, id: u64) -> String {
         format!("{}-{id}", self.epoch)
     }
@@ -280,7 +313,7 @@ impl Panel {
                 if self.host.approval_permissions(request.request_id).is_none() {
                     return;
                 }
-                if !self.attached.borrow().is_empty() {
+                if self.has_interactive_panel() {
                     let id = self.key(request.request_id);
                     self.pending
                         .borrow_mut()
@@ -517,7 +550,7 @@ impl Panel {
                 requested_at,
                 expires_at,
             } => {
-                if !self.attached.borrow().is_empty() {
+                if self.has_interactive_panel() {
                     let id = self.key(approval_id);
                     self.confirmations
                         .borrow_mut()
@@ -640,6 +673,10 @@ impl Panel {
         self.host.lock_settings();
         self.attached.borrow_mut().clear();
         self.fallback.attached(false);
+        self.clear_approvals();
+    }
+
+    pub(crate) fn clear_approvals(&self) {
         for (_, id) in self.pending.borrow_mut().drain() {
             self.host.approve(id, false);
         }
@@ -953,10 +990,34 @@ impl Panel {
 
     pub(crate) async fn serve_panel<S>(
         self: Rc<Self>,
-        mut stream: S,
+        stream: S,
         windows_session: Option<u32>,
         console_login: Option<u64>,
         authorized: impl Fn() -> bool + 'static,
+    ) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + 'static,
+    {
+        self.serve_peer(
+            stream,
+            PanelPeer {
+                session: windows_session,
+                console_login,
+                interactive: true,
+                settings_read_only: false,
+            },
+            authorized,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    pub(crate) async fn serve_peer<S>(
+        self: Rc<Self>,
+        mut stream: S,
+        peer: PanelPeer,
+        authorized: impl Fn() -> bool + 'static,
+        permitted: impl Fn(&Command) -> Result<(), Failure> + 'static,
     ) -> io::Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin + 'static,
@@ -989,46 +1050,68 @@ impl Panel {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
         let id = self.next_connection.get() + 1;
+        let key = if peer.interactive {
+            PanelKey::Desktop(peer.session)
+        } else {
+            PanelKey::Observer(id)
+        };
+        let had_interactive = self.has_interactive_panel();
         {
             let mut attached = self.attached.borrow_mut();
-            let std::collections::hash_map::Entry::Vacant(entry) = attached.entry(windows_session)
-            else {
+            let std::collections::hash_map::Entry::Vacant(entry) = attached.entry(key) else {
                 return Err(io::Error::from(io::ErrorKind::PermissionDenied));
             };
-            entry.insert(id);
+            entry.insert(Attachment {
+                id,
+                interactive: peer.interactive,
+            });
         }
         self.next_connection.set(id);
-        if self.attached.borrow().len() == 1 {
+        if peer.interactive && !had_interactive {
             self.fallback.attached(true);
         }
-        struct Lease(Rc<Panel>, Option<u32>, u64);
+        struct Lease(Rc<Panel>, PanelKey, u64);
         impl Drop for Lease {
             fn drop(&mut self) {
                 let mut attached = self.0.attached.borrow_mut();
-                if attached.get(&self.1) != Some(&self.2) {
+                let Some(peer) = attached.get(&self.1).filter(|peer| peer.id == self.2) else {
                     return;
-                }
+                };
+                let was_interactive = peer.interactive;
                 attached.remove(&self.1);
                 if attached.is_empty() {
                     drop(attached);
                     self.0.detach_current();
+                } else if was_interactive && !attached.values().any(|peer| peer.interactive) {
+                    drop(attached);
+                    self.0.host.lock_settings();
+                    self.0.fallback.attached(false);
+                    self.0.clear_approvals();
                 }
             }
         }
-        let _lease = Lease(self.clone(), windows_session, id);
+        let _lease = Lease(self.clone(), key, id);
         let valid = || {
             authorized()
                 && self.healthy.get()
-                && self.attached.borrow().get(&windows_session) == Some(&id)
+                && self
+                    .attached
+                    .borrow()
+                    .get(&key)
+                    .is_some_and(|peer| peer.id == id)
         };
         let mut events = self.events.subscribe();
         let mut states = self.states.subscribe();
         let state_message = |states: &mut watch::Receiver<Snapshot>| {
-            ServerMessage::State(Box::new(
-                states
-                    .borrow_and_update()
-                    .for_panel(fraud_warnings_supported),
-            ))
+            let mut state = states
+                .borrow_and_update()
+                .for_panel(fraud_warnings_supported);
+            state.settings_read_only = peer.settings_read_only;
+            if !peer.interactive {
+                state.incoming.clear();
+                state.confirmations.clear();
+            }
+            ServerMessage::State(Box::new(state))
         };
         tokio::time::timeout(
             Duration::from_secs(3),
@@ -1058,7 +1141,13 @@ impl Panel {
                 request = incoming.recv() => {
                     if !valid() { break; }
                     match request {
-                        Some(ClientMessage::Call { id, command }) => ServerMessage::Reply { id, result: self.call(command, console_login, fraud_warnings_supported).await },
+                        Some(ClientMessage::Call { id, command }) => {
+                            let result = match permitted(&command) {
+                                Ok(()) => self.call(command, peer.console_login, fraud_warnings_supported).await,
+                                Err(error) => Err(error),
+                            };
+                            ServerMessage::Reply { id, result }
+                        }
                         _ => break,
                     }
                 }
@@ -1066,7 +1155,7 @@ impl Panel {
                     match event {
                         Ok(PanelEvent::Rejection(_)) if !host_rejections => continue,
                         Ok(PanelEvent::GroupChat { desktop_id, .. })
-                            if !group_chat || desktop_id != console_login.unwrap_or_default() => continue,
+                            if !group_chat || desktop_id != peer.console_login.unwrap_or_default() => continue,
                         Ok(event) => ServerMessage::Event(event),
                         Err(_) => break,
                     }
@@ -1258,6 +1347,31 @@ impl Drop for LocalListener {
         let _ = std::fs::remove_file(&self.path);
     }
 }
+#[cfg(unix)]
+pub(crate) fn bind_unix(
+    path: &std::path::Path,
+    owner: u32,
+    mode: u32,
+) -> io::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_socket() || metadata.uid() != owner {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            std::fs::remove_file(path)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = tokio::net::UnixListener::bind(path)?;
+    if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(listener)
+}
+
 /// Binds a 0600 socket in an existing private directory and validates every peer UID.
 #[cfg(unix)]
 pub fn listen_unix(
@@ -1265,7 +1379,7 @@ pub fn listen_unix(
     panel: Rc<Panel>,
     authorized: impl Fn() -> bool + Clone + 'static,
 ) -> io::Result<LocalListener> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let parent = std::fs::symlink_metadata(
         path.parent()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
@@ -1273,15 +1387,8 @@ pub fn listen_unix(
     if !parent.is_dir() || parent.permissions().mode() & 0o077 != 0 {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
-    if let Ok(metadata) = std::fs::symlink_metadata(path) {
-        if !metadata.file_type().is_socket() || metadata.uid() != parent.uid() {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-        }
-        std::fs::remove_file(path)?;
-    }
-    let listener = tokio::net::UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     let uid = parent.uid();
+    let listener = bind_unix(path, uid, 0o600)?;
     let (stop, mut stopped) = tokio::sync::oneshot::channel();
     let task = tokio::task::spawn_local(async move {
         let mut connections = tokio::task::JoinSet::new();

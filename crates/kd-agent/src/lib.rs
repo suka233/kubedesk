@@ -7,6 +7,8 @@ pub mod control_protocol;
 #[cfg(any(windows, test))]
 mod diagnostics;
 pub mod helper;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod protocol;
 pub mod proxy;
 pub mod replay;

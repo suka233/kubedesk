@@ -518,6 +518,7 @@ class NativeKubeDeskClient
         prepareToExit: () async {
           await nativeCall(rust.stop);
         },
+        hostSetting: _hostSetting,
       );
       await _maintenance!.start();
     }
@@ -1082,10 +1083,11 @@ class NativeKubeDeskClient
     var available = Platform.isMacOS;
     var enabled = _serviceMode;
     var granted = true;
-    if (Platform.isWindows) {
+    if (Platform.isWindows || Platform.isLinux) {
       final state = jsonDecode(await _hostSetting('background_status')) as Map<String, dynamic>;
       available = state['available'] as bool;
       enabled = state['enabled'] as bool;
+      granted = state['permissionsGranted'] as bool? ?? (!Platform.isLinux || !enabled);
     }
     if (Platform.isMacOS) {
       try {

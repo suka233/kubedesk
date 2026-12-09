@@ -1197,7 +1197,7 @@ impl Root {
         }
         self.info = Some(service.apply(snapshot)?);
         self.service = Some(service);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         tracing::info!("local service control panel connected");
         Ok(())
     }
@@ -1246,6 +1246,22 @@ impl Root {
             text: "{\"enabled\":false}".into(),
             ..Default::default()
         });
+        if cfg!(target_os = "linux")
+            && !host_platform::can_host()
+            && let Some(desk) = self.desk.clone()
+        {
+            let info = local_client_info(&desk);
+            self.info = Some(info.clone());
+            emit(NativeEvent {
+                kind: "client".into(),
+                client: Some(info),
+                ..Default::default()
+            });
+            if let Err(error) = self.start_controller_registration(desk).await {
+                self.publish_start_error(error);
+            }
+            return;
+        }
         if let Err(error) = self.start_app_host().await {
             emit(NativeEvent {
                 kind: "host_error".into(),
@@ -1818,9 +1834,21 @@ impl Root {
                     kd_agent::windows::control::service_available(),
                     kd_agent::windows::control::service_running(),
                 );
-                #[cfg(not(windows))]
+                #[cfg(target_os = "linux")]
+                let value = if let Some(service) = &self.service {
+                    service.system_status()
+                } else {
+                    use kd_agent::control_client::{
+                        linux_service_installed, linux_service_running,
+                    };
+                    let enabled = linux_service_running().await;
+                    serde_json::json!({"available": linux_service_installed() || enabled, "enabled": enabled})
+                };
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let (available, enabled) = (cfg!(target_os = "macos"), self.service.is_some());
-                serde_json::json!({"available": available, "enabled": enabled}).to_string()
+                #[cfg(not(target_os = "linux"))]
+                let value = serde_json::json!({"available": available, "enabled": enabled});
+                value.to_string()
             })),
             _ => None,
         };
@@ -2136,7 +2164,11 @@ impl Root {
                     if network_check.is_empty() && self.desk.as_ref().is_some_and(|desk| desk.core_node().server_address().is_some()) {
                         network_check.spawn_blocking(read_interfaces.clone());
                     }
-                    if self.startup.is_empty() && (cfg!(windows) || cfg!(target_os = "macos") && self.service.is_none()) && event_sink_ready() {
+                    let linux_panel = cfg!(target_os = "linux") && self.host_peers.is_empty();
+                    if self.startup.is_empty()
+                        && (cfg!(windows) || self.service.is_none() && (cfg!(target_os = "macos") || linux_panel))
+                        && event_sink_ready()
+                    {
                         self.update_desktop_backend().await;
                     }
                 },
@@ -2528,6 +2560,11 @@ impl Root {
         self.agent_enabled = agent_enabled;
         self.lan_discovery = lan_discovery;
         logging::set_directory(&directory);
+        let linux_service = if cfg!(target_os = "linux") {
+            Self::connect_service(&self.service_directory).await
+        } else {
+            None
+        };
         #[cfg(target_os = "linux")]
         tracing::info!(support = %host_platform::support(), "desktop host platform");
         #[cfg(windows)]
@@ -2552,8 +2589,9 @@ impl Root {
             desk.local_addr()?.port()
         });
         let has_server = desk.core_node().server_address().is_some();
-        let service_expected = windows_controller || self.macos_controller;
-        let can_host = host_platform::can_host();
+        let service_expected =
+            windows_controller || self.macos_controller || linux_service.is_some();
+        let can_host = linux_service.is_some() || host_platform::can_host();
         let mut info = local_client_info(&desk);
         if service_expected {
             info.device_id = None;
@@ -2624,7 +2662,9 @@ impl Root {
             let options = self.app_host_options();
             let otp_length = self.otp_length;
             self.startup.spawn_local(async move {
-                if !cfg!(any(windows, target_os = "linux"))
+                if let Some(connection) = linux_service {
+                    StartupHost::Service(connection)
+                } else if cfg!(target_os = "macos")
                     && let Some(connection) = Self::connect_service(&directory).await
                 {
                     StartupHost::Service(connection)
@@ -2640,7 +2680,13 @@ impl Root {
             });
             return Ok(info);
         }
-        if !cfg!(any(windows, target_os = "linux")) && self.try_service().await {
+        let attached = if let Some((client, states)) = linux_service {
+            self.attach_service(client, states).await?;
+            true
+        } else {
+            cfg!(target_os = "macos") && self.try_service().await
+        };
+        if attached {
             return self
                 .info
                 .clone()
