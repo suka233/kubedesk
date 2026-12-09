@@ -23,7 +23,8 @@ mod app_activity;
 mod app_windows;
 pub use app_activity::{AppActivity, AppNotification, read_app_activity};
 pub use app_windows::{
-    AppWindow, AppWindowObserver, activate_application, app_window_identity_supported, app_windows,
+    AppCaret, AppWindow, AppWindowObserver, activate_application, app_caret,
+    app_window_identity_supported, app_windows,
 };
 
 const HIT_TEST_WAIT: Duration = Duration::from_millis(16);

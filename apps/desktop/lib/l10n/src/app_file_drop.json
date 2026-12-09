@@ -1,0 +1,28 @@
+{
+  "appFilesDropCount": {
+    "en": "{count, plural, one{Drop 1 item} other{Drop {count} items}}",
+    "zh": "松开以传送 {count} 项",
+    "desc": "File count while dragging files onto a remote application",
+    "placeholders": {"count": "int"}
+  },
+  "appFilesDropDenied": {
+    "en": "File drop needs remote input, file and clipboard access.",
+    "zh": "拖入需要远程输入、文件和剪贴板权限。",
+    "desc": "Why a remote app window cannot accept this file drop"
+  },
+  "appFilesUploading": {
+    "en": "Sending files…",
+    "zh": "正在传送文件…",
+    "desc": "Progress hint after dropping files in a remote application"
+  },
+  "appFilesPasted": {
+    "en": "Files pasted into the remote app.",
+    "zh": "已向远程应用粘贴文件。",
+    "desc": "Result after the remote host injected the paste shortcut"
+  },
+  "appFilesDropFailed": {
+    "en": "Could not paste the dropped files.",
+    "zh": "无法粘贴拖入的文件。",
+    "desc": "Error after attempting to paste a file selection"
+  }
+}

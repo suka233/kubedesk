@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     time::UNIX_EPOCH,
 };
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::{io::Write, path::Path, sync::Arc};
 use unicode_normalization::UnicodeNormalization;
 
@@ -91,13 +91,38 @@ impl LocalFiles {
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| Error::Invalid("file name must be UTF-8".into()))?
                 .to_owned();
-            result.collect(path, name)?;
+            result.collect(path, name, false, 100_000)?;
         }
         validate(&result.descriptors)?;
         Ok(result)
     }
 
-    fn collect(&mut self, path: PathBuf, name: String) -> Result<()> {
+    /// Snapshots a drop with portable names and unique names within each directory.
+    pub fn from_drag_paths(paths: Vec<PathBuf>, max_entries: usize) -> Result<Self> {
+        let mut result = Self {
+            descriptors: Vec::new(),
+            paths: Vec::new(),
+        };
+        let mut names = BTreeSet::new();
+        for path in paths {
+            let leaf = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| Error::Invalid("file name must be UTF-8".into()))?;
+            let name = unique_drag_name(leaf, &mut names);
+            result.collect(path, name, true, max_entries)?;
+        }
+        validate(&result.descriptors)?;
+        Ok(result)
+    }
+
+    fn collect(
+        &mut self,
+        path: PathBuf,
+        name: String,
+        rename: bool,
+        max_entries: usize,
+    ) -> Result<()> {
         if name.encode_utf16().count() >= 260 {
             return Err(Error::Invalid("file path is too long".into()));
         }
@@ -118,21 +143,29 @@ impl LocalFiles {
             is_directory: meta.is_dir(),
         });
         self.paths.push(path.clone());
-        if self.paths.len() > 100_000 {
+        if self.paths.len() > max_entries {
             return Err(Error::Invalid("too many files".into()));
         }
         if meta.is_dir() {
-            let mut children = fs::read_dir(path)?
+            let children = fs::read_dir(path)?
+                .take(max_entries.saturating_sub(self.paths.len()) + 1)
                 .map(|e| e.map(|e| e.path()))
                 .collect::<io::Result<Vec<_>>>()?;
+            let mut children = children;
             children.sort();
+            let mut names = BTreeSet::new();
             for child in children {
                 let leaf = child
                     .file_name()
                     .and_then(|s| s.to_str())
                     .ok_or_else(|| Error::Invalid("file name must be UTF-8".into()))?;
+                let leaf = if rename {
+                    unique_drag_name(leaf, &mut names)
+                } else {
+                    leaf.to_owned()
+                };
                 let relative = format!("{name}/{leaf}");
-                self.collect(child, relative)?;
+                self.collect(child, relative, rename, max_entries)?;
             }
         }
         Ok(())
@@ -142,6 +175,46 @@ impl LocalFiles {
     pub fn descriptors(&self) -> &[FileDescriptor] {
         &self.descriptors
     }
+}
+
+fn unique_drag_name(leaf: &str, names: &mut BTreeSet<String>) -> String {
+    let cleaned: String = leaf
+        .chars()
+        .map(|c| {
+            if c.is_control() || "\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut name = cleaned.trim_end_matches([' ', '.']).to_owned();
+    if name.is_empty()
+        || validate(&[FileDescriptor {
+            path: name.clone(),
+            size: 0,
+            modified_unix_ms: None,
+            is_directory: false,
+        }])
+        .is_err()
+    {
+        name.insert(0, '_');
+    }
+    let key = |name: &str| name.nfc().flat_map(char::to_lowercase).collect::<String>();
+    if names.insert(key(&name)) {
+        return name;
+    }
+    let (stem, suffix) = name
+        .rfind('.')
+        .filter(|&index| index > 0)
+        .map_or((name.as_str(), ""), |index| name.split_at(index));
+    for index in 2.. {
+        let alternative = format!("{stem} ({index}){suffix}");
+        if names.insert(key(&alternative)) {
+            return alternative;
+        }
+    }
+    unreachable!("the file selection is bounded")
 }
 
 impl FileContentProvider for LocalFiles {
@@ -168,7 +241,7 @@ pub(crate) fn report_error(provider: &dyn FileContentProvider, index: usize, err
     tracing::warn!(index, %error, "clipboard file transfer failed");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn set_modified(file: &File, milliseconds: u64) -> io::Result<()> {
     let time = UNIX_EPOCH
         .checked_add(std::time::Duration::from_millis(milliseconds))
@@ -176,12 +249,14 @@ fn set_modified(file: &File, milliseconds: u64) -> io::Result<()> {
     file.set_modified(time)
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn materialize(
+/// Writes a validated selection into a new, private directory owned by the caller.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn materialize(
     descriptors: &[FileDescriptor],
     provider: &Arc<dyn FileContentProvider>,
     destination: &Path,
 ) -> Result<()> {
+    validate(descriptors)?;
     // The caller owns a new private directory. Nothing here is exposed until the
     // whole tree is complete; partial transfers are removed with that directory.
     for (index, entry) in descriptors.iter().enumerate() {

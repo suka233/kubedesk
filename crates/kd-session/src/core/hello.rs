@@ -110,6 +110,9 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
             && negotiated.channels.contains(&ChannelKind::Input);
         negotiated.app_view_notifications =
             controller.app_view_notifications && device.app_view_notifications;
+        negotiated.app_view_input_details = controller.app_view_input_details
+            && device.app_view_input_details
+            && negotiated.channels.contains(&ChannelKind::Input);
     }
     Ok(negotiated)
 }
@@ -160,5 +163,51 @@ mod tests {
                 .unwrap()
                 .app_view_notifications
         );
+    }
+
+    #[test]
+    fn application_input_details_keep_clipboard_in_both_window_modes() {
+        let base = Hello {
+            protocol_version: kd_proto::PROTOCOL_VERSION,
+            capabilities: Some(Capabilities {
+                channels: [
+                    ChannelKind::Control,
+                    ChannelKind::Video,
+                    ChannelKind::Clipboard,
+                    ChannelKind::Input,
+                ]
+                .map(|kind| kind as i32)
+                .to_vec(),
+                features: vec![Feature::PngClipboard as i32, Feature::MultiDisplay as i32],
+                ..Default::default()
+            }),
+            app_view: true,
+            app_view_input_details: true,
+            ..Default::default()
+        };
+        for seamless in [false, true] {
+            let controller = Hello {
+                app_view_windows: seamless,
+                ..base.clone()
+            };
+            let mut host = controller.clone();
+            let caps = negotiate_hello(Role::Controller, &controller, &host).unwrap();
+            assert!(caps.app_view_input_details);
+            assert_eq!(caps.app_view_windows, seamless);
+            assert!(caps.channels.contains(&ChannelKind::Clipboard));
+            assert_eq!(
+                caps.features,
+                [
+                    Feature::PngClipboard,
+                    Feature::MultiDisplay,
+                    Feature::AppView
+                ]
+            );
+            host.app_view_input_details = false;
+            let legacy = negotiate_hello(Role::Controller, &controller, &host).unwrap();
+            assert!(!legacy.app_view_input_details);
+            assert_eq!(legacy.features, caps.features);
+            assert_eq!(legacy.channels, caps.channels);
+        }
     }
 }

@@ -12,6 +12,7 @@ import 'generated/api.dart' as rust;
 import 'native_annotation.dart';
 import 'native_app_view.dart';
 import 'native_app_view_activity.dart';
+import 'native_app_view_input.dart';
 import 'native_app_view_windows.dart';
 import 'native_assistance.dart' show nativeMatchedDisplay;
 import 'native_chat.dart';
@@ -66,6 +67,7 @@ class NativeRemoteSession
         MatchWindowAccess,
         AppViewAccess,
         AppViewWindowsAccess,
+        AppViewInputAccess,
         AppViewActivityAccess {
   NativeRemoteSession(
     this.info, {
@@ -391,6 +393,8 @@ class NativeRemoteSession
       _appWindows.sendPointer(streamId, x, y, event);
 
   final NativeAppViewActivity _appActivity = NativeAppViewActivity();
+  @override
+  late final NativeAppViewInput appViewInput = NativeAppViewInput(_feature);
   @override
   Stream<AppViewNotification> get appViewNotifications => _appActivity.notifications;
   @override
@@ -887,7 +891,10 @@ class NativeRemoteSession
       case 'app_view':
         _appView.receive(event.text);
         // The icon the number was on is gone with the application.
-        if (!_appView.state.active) _appActivity.reset();
+        if (!_appView.state.active) {
+          _appActivity.reset();
+          appViewInput.reset();
+        }
       case 'app_view_windows':
         _appWindows.receive(event.text);
       case 'app_view_drag':
@@ -896,6 +903,10 @@ class NativeRemoteSession
         _appActivity.receiveNotification(event.text);
       case 'app_view_badge':
         _appActivity.receiveBadge(event.text);
+      case 'app_view_caret':
+        appViewInput.receiveCaret(event.text);
+      case 'app_view_files':
+        appViewInput.receiveFiles(event.text);
       case 'chat':
         _chat.receive(event.text);
       case 'jobs':
@@ -1400,6 +1411,7 @@ class NativeRemoteSession
   }();
 
   Future<void> disposeStreams() async {
+    appViewInput.dispose();
     for (final terminal in _terminals.values) {
       terminal.dispose();
     }

@@ -174,6 +174,16 @@ pub fn png_to_dib(png_bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(result)
 }
 
+// A 32-bit BI_RGB DIB lets consumers that only ask for CF_DIB paste the image.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn legacy_dib(dib_v5: &[u8]) -> Vec<u8> {
+    let mut result = dib_v5[..40].to_vec();
+    result[0..4].copy_from_slice(&40u32.to_le_bytes());
+    result[16..20].copy_from_slice(&0u32.to_le_bytes());
+    result.extend_from_slice(&dib_v5[124..]);
+    result
+}
+
 /// Decodes 24/32-bit BI_RGB or 32-bit BI_BITFIELDS DIBs, top-down or bottom-up.
 pub fn dib_to_png(bytes: &[u8]) -> Result<Vec<u8>> {
     let header = u32_at(bytes, 0)? as usize;
@@ -340,6 +350,15 @@ mod tests {
         assert_eq!(
             decode(&dib_to_png(&dib).unwrap(), ImageFormat::Png).unwrap(),
             image
+        );
+        let legacy = legacy_dib(&dib);
+        let opaque = image::RgbaImage::from_fn(image.width(), image.height(), |x, y| {
+            let [r, g, b, _] = image.get_pixel(x, y).0;
+            image::Rgba([r, g, b, 255])
+        });
+        assert_eq!(
+            decode(&dib_to_png(&legacy).unwrap(), ImageFormat::Png).unwrap(),
+            opaque
         );
         let mut tiff = Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(image.clone())

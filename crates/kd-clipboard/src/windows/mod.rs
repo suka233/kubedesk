@@ -1,3 +1,4 @@
+pub(crate) mod app_drag;
 mod data_object;
 mod stream;
 
@@ -223,6 +224,12 @@ impl Backend for WinClipboard {
         let sequence = self.sequence();
         let _opened = Opened::new(self.window)?;
         let mut contents = Vec::new();
+        if let Some(png) = read_global(self.png)? {
+            formats::validate_png(&png)?;
+            contents.push(ClipboardContent::Image(png));
+        } else if let Some(dib) = read_global(CF_DIBV5.0)?.or(read_global(CF_DIB.0)?) {
+            contents.push(ClipboardContent::Image(formats::dib_to_png(&dib)?));
+        }
         let mut file_provider: Option<Arc<dyn FileContentProvider>> = None;
         if self.owns_change()
             && let Some((entries, provider)) = &self.deferred
@@ -233,8 +240,7 @@ impl Backend for WinClipboard {
         // SAFETY: CF_HDROP is queried while the clipboard is open; DragQueryFileW
         // receives buffers sized using its length query, with an explicit cap.
         unsafe {
-            if file_provider.is_none() && IsClipboardFormatAvailable(u32::from(CF_HDROP.0)).is_ok()
-            {
+            if contents.is_empty() && IsClipboardFormatAvailable(u32::from(CF_HDROP.0)).is_ok() {
                 let handle = HDROP(GetClipboardData(u32::from(CF_HDROP.0)).map_err(native)?.0);
                 let count = DragQueryFileW(handle, u32::MAX, None);
                 if count == 0 || count > 100_000 {
@@ -259,12 +265,6 @@ impl Backend for WinClipboard {
                 contents.push(ClipboardContent::Files(local.descriptors().to_vec()));
                 file_provider = Some(local);
             }
-        }
-        if let Some(png) = read_global(self.png)? {
-            formats::validate_png(&png)?;
-            contents.push(ClipboardContent::Image(png));
-        } else if let Some(dib) = read_global(CF_DIBV5.0)?.or(read_global(CF_DIB.0)?) {
-            contents.push(ClipboardContent::Image(formats::dib_to_png(&dib)?));
         }
         let text = read_global(CF_UNICODETEXT.0)?
             .map(|bytes| unicode(&bytes))
@@ -297,7 +297,9 @@ impl Backend for WinClipboard {
                 (CF_UNICODETEXT.0, text_bytes(&alt_text)?),
             ],
             ClipboardContent::Image(png) => {
-                vec![(CF_DIBV5.0, formats::png_to_dib(&png)?), (self.png, png)]
+                let dib = formats::png_to_dib(&png)?;
+                let legacy = formats::legacy_dib(&dib);
+                vec![(CF_DIBV5.0, dib), (CF_DIB.0, legacy), (self.png, png)]
             }
             ClipboardContent::Files(_) => {
                 return Err(Error::Invalid("use write_files_deferred for files".into()));
@@ -322,6 +324,7 @@ impl Backend for WinClipboard {
                 entries: entries.clone(),
                 provider: provider.clone(),
                 contents_format: self.contents,
+                ready: None,
             }),
         })?;
         self.deferred = Some((entries, provider));

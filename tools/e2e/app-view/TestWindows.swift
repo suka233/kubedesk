@@ -72,6 +72,111 @@ final class Editor: NSTextView {
             events.write("committed_text", ["text": text, "value": string])
         }
     }
+
+    override func firstRect(forCharacterRange range: NSRange,
+                            actualRange: NSRangePointer?) -> NSRect {
+        let rect = super.firstRect(forCharacterRange: range, actualRange: actualRange)
+        events.write("ime_rect", ["x": rect.minX, "y": rect.minY,
+                                  "width": rect.width, "height": rect.height])
+        return rect
+    }
+}
+
+final class FileReceiver: NSView {
+    private let events: EventLog
+
+    init(events: EventLog) {
+        self.events = events
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        let label = NSTextField(labelWithString: "Paste or drop files here")
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { fatalError("FileReceiver is created in code") }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
+
+    @objc func paste(_ sender: Any?) {
+        _ = accept(.general, event: "files_pasted")
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingPasteboard.types?.contains(.fileURL) == true ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        accept(sender.draggingPasteboard, event: "files_dropped")
+    }
+
+    private func accept(_ board: NSPasteboard, event: String) -> Bool {
+        let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            as? [URL] ?? []
+        guard !urls.isEmpty else { return false }
+        let files = urls.map { url -> [String: Any] in
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            return ["name": url.lastPathComponent, "size": size]
+        }
+        events.write(event, ["files": files])
+        return true
+    }
+}
+
+final class FileSource: NSTextField, NSDraggingSource {
+    private var file: URL?
+    private var directory: URL?
+    private var started = false
+
+    init() {
+        super.init(frame: .zero)
+        stringValue = "Drag sample.txt out"
+        isEditable = false
+        isSelectable = false
+        alignment = .center
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            directory = temp
+            let sample = temp.appendingPathComponent("sample.txt")
+            try Data("Remote application file drag\n".utf8).write(to: sample)
+            file = sample
+        } catch {
+            stringValue = "Drag sample unavailable"
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("FileSource is created in code") }
+
+    func cleanUp() {
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    override func mouseDown(with event: NSEvent) { started = false }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !started, let file else { return }
+        started = true
+        let item = NSDraggingItem(pasteboardWriter: file as NSURL)
+        item.setDraggingFrame(bounds, contents: NSWorkspace.shared.icon(forFile: file.path))
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext)
+        -> NSDragOperation { .copy }
 }
 
 final class ClockView: NSView {
@@ -147,6 +252,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     private var secondWindow: NSWindow?
     private var eventMonitor: Any?
     private var badgeIsSet = false
+    private let fileSource = FileSource()
 
     init(events: EventLog) { self.events = events }
 
@@ -178,6 +284,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     func applicationWillTerminate(_ notification: Notification) {
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
         NSApp.dockTile.badgeLabel = nil
+        fileSource.cleanUp()
     }
 
     private func installMenu() {
@@ -193,6 +300,11 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         tests.submenu?.addItem(menuItem("Show sheet", #selector(showSheet)))
         tests.submenu?.addItem(menuItem("Show alert", #selector(showAlert)))
         bar.addItem(tests)
+        let edit = NSMenuItem()
+        edit.submenu = NSMenu(title: "Edit")
+        edit.submenu?.addItem(withTitle: "Paste", action: #selector(FileReceiver.paste(_:)),
+                              keyEquivalent: "v")
+        bar.addItem(edit)
         NSApp.mainMenu = bar
     }
 
@@ -254,6 +366,10 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         contextMenu.addItem(menuItem("Record menu selection", #selector(recordMenu)))
         content.menu = contextMenu
         let editor = Editor(events: events)
+        let fileReceiver = FileReceiver(events: events)
+        let files = NSStackView(views: [fileReceiver, fileSource])
+        files.distribution = .fillEqually
+        files.spacing = 8
         let animation = ClockView()
         let choices = NSPopUpButton()
         choices.addItems(withTitles: ["First choice", "Second choice", "Third choice"])
@@ -270,7 +386,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             NSButton(title: "Send notification", target: self, action: #selector(sendNotification)),
             NSButton(title: "Toggle Dock badge", target: self, action: #selector(toggleBadge)),
         ])
-        for view in [editor, animation, actions, extras] {
+        for view in [editor, animation, actions, extras, files] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
@@ -283,13 +399,18 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             editor.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             editor.widthAnchor.constraint(equalToConstant: 420),
             editor.heightAnchor.constraint(equalToConstant: 112),
+            files.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            files.bottomAnchor.constraint(equalTo: animation.topAnchor, constant: -8),
+            files.widthAnchor.constraint(equalTo: editor.widthAnchor),
+            files.heightAnchor.constraint(equalToConstant: 26),
             animation.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             animation.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24),
             animation.widthAnchor.constraint(equalTo: editor.widthAnchor),
             animation.heightAnchor.constraint(equalToConstant: 64),
         ])
         window.initialFirstResponder = choices
-        return (window, ["editor": editor, "popup": choices, "second": second])
+        return (window, ["editor": editor, "popup": choices, "second": second,
+                         "file_receiver": fileReceiver, "file_source": fileSource])
     }
 
     @objc private func showSecond() {

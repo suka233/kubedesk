@@ -1,0 +1,637 @@
+use std::{
+    collections::BTreeMap,
+    io::{self, Read},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use kd_clipboard::{FileContentProvider, FileDescriptor, LocalFiles};
+use tokio::sync::{Semaphore, mpsc, oneshot};
+
+use super::{
+    ChannelKind, Context, Error, FeatureHandle, MessageReceiver, MessageSender, Payload,
+    Permission, Result, Role, SessionEnd, clipboard, message, wire,
+};
+use wire::{AppViewFiles as Selection, AppViewFilesAction as Action};
+
+pub(in crate::runtime) const MAX_ENTRIES: usize = 4096;
+
+pub(super) struct AppFiles {
+    next: AtomicU64,
+    source: Mutex<Option<LocalOffer>>,
+    peer: Mutex<Option<Selection>>,
+    upload: Mutex<Option<(u64, oneshot::Sender<bool>)>>,
+    take: Mutex<Option<(u64, oneshot::Sender<bool>)>>,
+    reads: Semaphore,
+}
+
+impl Default for AppFiles {
+    fn default() -> Self {
+        Self {
+            next: AtomicU64::new(0),
+            source: Mutex::new(None),
+            peer: Mutex::new(None),
+            upload: Mutex::new(None),
+            take: Mutex::new(None),
+            reads: Semaphore::new(kd_fs::MAX_TRANSFERS),
+        }
+    }
+}
+
+struct LocalOffer {
+    selection: Selection,
+    files: Arc<LocalFiles>,
+    epoch: u64,
+    ready: bool,
+}
+
+fn descriptor_entries(files: &LocalFiles) -> Vec<wire::AppViewFile> {
+    let mut directories = BTreeMap::new();
+    files
+        .descriptors()
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let (parent_index, name) = entry
+                .path
+                .rsplit_once('/')
+                .map_or((None, entry.path.as_str()), |(parent, name)| {
+                    (Some(directories[parent]), name)
+                });
+            if entry.is_directory {
+                directories.insert(entry.path.as_str(), index as u32);
+            }
+            wire::AppViewFile {
+                name: name.into(),
+                size: entry.size,
+                parent_index,
+                directory: entry.is_directory,
+            }
+        })
+        .collect()
+}
+
+fn validate(selection: &Selection) -> Result<Vec<FileDescriptor>> {
+    if selection.id == 0 || selection.display_id == 0 || selection.files.len() > MAX_ENTRIES {
+        return Err(Error::Protocol("invalid application file selection"));
+    }
+    let mut entries: Vec<FileDescriptor> = Vec::with_capacity(selection.files.len());
+    for child in &selection.files {
+        if child.name.contains('/') || child.name.encode_utf16().count() >= 260 {
+            return Err(Error::Protocol("invalid application file name"));
+        }
+        let path = if let Some(parent) = child.parent_index {
+            let parent = entries
+                .get(parent as usize)
+                .filter(|parent| parent.is_directory)
+                .ok_or(Error::Protocol("invalid application file parent"))?;
+            format!("{}/{}", parent.path, child.name)
+        } else {
+            child.name.clone()
+        };
+        if path.encode_utf16().count() >= 260 {
+            return Err(Error::Protocol("application file name is too long"));
+        }
+        entries.push(FileDescriptor {
+            path,
+            size: child.size,
+            modified_unix_ms: None,
+            is_directory: child.directory,
+        });
+    }
+    kd_clipboard::validate_files(&entries)?;
+    if entries
+        .iter()
+        .try_fold(0u64, |sum, entry| sum.checked_add(entry.size))
+        .is_none()
+    {
+        return Err(Error::Protocol("application file selection is too large"));
+    }
+    Ok(entries)
+}
+
+impl Context {
+    fn require_app_files(&self, upload: bool) -> Result<u64> {
+        if !self
+            .session
+            .ready()
+            .is_some_and(|ready| ready.negotiated.app_view_input_details)
+        {
+            return Err(Error::Unsupported("application file drops"));
+        }
+        self.negotiated(ChannelKind::File)?;
+        self.negotiated(ChannelKind::Clipboard)?;
+        self.require(Permission::View)?;
+        self.require(Permission::Input)?;
+        self.require(if upload {
+            Permission::FileWrite
+        } else {
+            Permission::FileRead
+        })?;
+        self.require(if upload {
+            Permission::ClipboardWrite
+        } else {
+            Permission::ClipboardRead
+        })?;
+        clipboard::collaboration_epoch(self).ok_or(Error::PermissionDenied)
+    }
+
+    fn offer_app_files(
+        &self,
+        upload: bool,
+        display_id: u64,
+        files: LocalFiles,
+    ) -> Result<Selection> {
+        let epoch = self.require_app_files(upload)?;
+        let id = 2 * (self.app_files.next.fetch_add(1, Ordering::Relaxed) + 1) - u64::from(!upload);
+        let selection = Selection {
+            id,
+            display_id,
+            files: descriptor_entries(&files),
+            action: if upload {
+                Action::Upload
+            } else {
+                Action::Offer
+            } as i32,
+            drop_point: None,
+        };
+        validate(&selection)?;
+        let mut source = self.app_files.source.lock().expect("app file offer");
+        if source.is_some() {
+            return Err(Error::Protocol("application file selection already active"));
+        }
+        *source = Some(LocalOffer {
+            selection: selection.clone(),
+            files: Arc::new(files),
+            epoch,
+            ready: upload,
+        });
+        Ok(selection)
+    }
+
+    fn clear_app_files(&self, id: u64) -> Option<Selection> {
+        let mut source = self.app_files.source.lock().expect("app file offer");
+        if id == 0
+            || source
+                .as_ref()
+                .is_some_and(|source| source.selection.id == id)
+        {
+            return source.take().map(|source| source.selection);
+        }
+        None
+    }
+
+    fn allowed_source(&self, id: u64, epoch: u64, upload: bool) -> Result<()> {
+        if self.require_app_files(upload)? != epoch
+            || !self
+                .app_files
+                .source
+                .lock()
+                .expect("app file offer")
+                .as_ref()
+                .is_some_and(|source| source.selection.id == id && source.ready)
+        {
+            return Err(Error::PermissionDenied);
+        }
+        Ok(())
+    }
+}
+
+struct UploadLease<'a> {
+    ctx: &'a Context,
+    id: u64,
+}
+
+struct DragReply<'a> {
+    files: &'a AppFiles,
+    id: u64,
+}
+
+impl Drop for DragReply<'_> {
+    fn drop(&mut self) {
+        let mut reply = self.files.take.lock().expect("drag reply");
+        if reply.as_ref().is_some_and(|(id, _)| *id == self.id) {
+            reply.take();
+        }
+    }
+}
+impl Drop for UploadLease<'_> {
+    fn drop(&mut self) {
+        self.ctx.clear_app_files(self.id);
+        self.ctx
+            .app_files
+            .upload
+            .lock()
+            .expect("upload reply")
+            .take();
+    }
+}
+
+/// A verified remote drag selection. Opens file contents on demand through the file channel.
+#[derive(Clone)]
+pub struct AppViewRemoteFiles {
+    context: Weak<Context>,
+    entries: Vec<FileDescriptor>,
+    id: u64,
+    epoch: u64,
+    upload: bool,
+}
+
+impl AppViewRemoteFiles {
+    fn new(context: &Arc<Context>, selection: &Selection, upload: bool) -> Result<Self> {
+        Ok(Self {
+            context: Arc::downgrade(context),
+            entries: validate(selection)?,
+            id: selection.id,
+            epoch: context.require_app_files(upload)?,
+            upload,
+        })
+    }
+
+    /// Portable file descriptors in their original index order.
+    pub fn descriptors(&self) -> &[FileDescriptor] {
+        &self.entries
+    }
+
+    fn allowed(&self, context: &Context) -> Result<()> {
+        if context.require_app_files(self.upload)? != self.epoch {
+            return Err(Error::PermissionDenied);
+        }
+        Ok(())
+    }
+
+    /// Checks that the session and the permissions behind this selection are still live.
+    pub fn available(&self) -> bool {
+        self.context
+            .upgrade()
+            .is_some_and(|context| self.allowed(&context).is_ok())
+    }
+
+    /// Stages the whole selection in a private directory, removed on failure.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn stage(&self) -> Result<tempfile::TempDir> {
+        let context = self.context.upgrade().ok_or(Error::Closed)?;
+        self.allowed(&context)?;
+        let directory = tempfile::Builder::new().prefix("app-files-").tempdir()?;
+        let provider: Arc<dyn FileContentProvider> = Arc::new(self.clone());
+        kd_clipboard::materialize_files(&self.entries, &provider, directory.path())?;
+        self.allowed(&context)?;
+        Ok(directory)
+    }
+}
+
+impl FileContentProvider for AppViewRemoteFiles {
+    fn open(&self, index: usize) -> io::Result<Box<dyn Read + Send>> {
+        let size = self
+            .entries
+            .get(index)
+            .filter(|entry| !entry.is_directory)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid drag file index"))?
+            .size;
+        let ctx = self
+            .context
+            .upgrade()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "file session ended"))?;
+        self.allowed(&ctx).map_err(io::Error::other)?;
+        let (tx, chunks) = mpsc::channel(2);
+        let context = ctx.clone();
+        let files = self.clone();
+        ctx.spawn(async move {
+            let read = wire::OpenRead {
+                app_view_file_id: files.id,
+                clipboard_file_index: index as u32,
+                ..Default::default()
+            };
+            let result = clipboard::pull_data(
+                &context,
+                read,
+                size,
+                tx.clone(),
+                || files.allowed(&context),
+                async {
+                    let mut grants = context.session.permission_changes();
+                    while files.allowed(&context).is_ok() && grants.changed().await.is_ok() {}
+                },
+            )
+            .await;
+            let _ = tx
+                .send(result.map(|_| Vec::new()).map_err(io::Error::other))
+                .await;
+            Ok(())
+        })
+        .map_err(io::Error::other)?;
+        Ok(Box::new(clipboard::NetworkReader {
+            chunks,
+            current: io::Cursor::new(Vec::new()),
+            completed: false,
+        }))
+    }
+}
+
+pub(super) async fn serve(
+    ctx: Arc<Context>,
+    sender: MessageSender,
+    receiver: &mut MessageReceiver,
+    read: wire::OpenRead,
+) -> Result<()> {
+    let id = read.app_view_file_id;
+    let upload = ctx.session.info().role == Role::Controller;
+    let result = async {
+        let _read = ctx
+            .app_files
+            .reads
+            .try_acquire()
+            .map_err(|_| Error::Unavailable)?;
+        let epoch = ctx.require_app_files(upload)?;
+        if !read.path.is_empty()
+            || read.offset != 0
+            || !read.prefix_checksum.is_empty()
+            || read.clipboard_sequence != 0
+            || read.request_id != if upload { 1 } else { 2 }
+        {
+            return Err(Error::Protocol("invalid application file request"));
+        }
+        let (size, provider) = {
+            let source = ctx.app_files.source.lock().expect("app file offer");
+            let source = source
+                .as_ref()
+                .filter(|source| source.selection.id == id && source.ready && source.epoch == epoch)
+                .ok_or(Error::PermissionDenied)?;
+            let entry = source
+                .files
+                .descriptors()
+                .get(read.clipboard_file_index as usize)
+                .filter(|entry| !entry.is_directory)
+                .ok_or(Error::PermissionDenied)?;
+            (entry.size, source.files.clone())
+        };
+        clipboard::send_data(
+            sender.clone(),
+            receiver,
+            read.clone(),
+            size,
+            provider,
+            || ctx.allowed_source(id, epoch, upload),
+        )
+        .await
+    }
+    .await;
+    if result.is_err() {
+        let _ = sender
+            .send_wait(message(Payload::FileError(wire::FileError {
+                request_id: read.request_id,
+                code: wire::FileErrorCode::PermissionDenied as i32,
+            })))
+            .await;
+    }
+    let _ = sender.finish().await;
+    result
+}
+
+impl FeatureHandle {
+    /// Whether the current session grants inbound and outbound application drops.
+    pub fn app_view_file_permissions(&self) -> (bool, bool) {
+        (
+            self.context.require_app_files(true).is_ok(),
+            self.context.require_app_files(false).is_ok(),
+        )
+    }
+
+    /// Makes a local selection available to the host, then waits for paste injection.
+    pub async fn upload_app_view_files(
+        &self,
+        position: wire::MouseMove,
+        paths: Vec<PathBuf>,
+    ) -> Result<()> {
+        let ctx = &self.context;
+        ctx.require_app_files(true)?;
+        let files =
+            tokio::task::spawn_blocking(move || LocalFiles::from_drag_paths(paths, MAX_ENTRIES))
+                .await
+                .map_err(|_| Error::Closed)??;
+        let mut selection = ctx.offer_app_files(true, position.display_id, files)?;
+        selection.drop_point = Some(position);
+        let _lease = UploadLease {
+            ctx,
+            id: selection.id,
+        };
+        let (tx, rx) = oneshot::channel();
+        *ctx.app_files.upload.lock().expect("upload reply") = Some((selection.id, tx));
+        self.send_app_files(selection).await?;
+        let mut ended = ctx.session.ended();
+        tokio::select! {
+            result = rx => if result.map_err(|_| Error::Closed)? { Ok(()) } else { Err(Error::PermissionDenied) },
+            _ = ended.wait_for(|end| *end != SessionEnd::Open) => Err(Error::Closed),
+            _ = ctx.denied(Permission::FileWrite) => Err(Error::PermissionDenied),
+            _ = ctx.denied(Permission::ClipboardWrite) => Err(Error::PermissionDenied),
+            _ = ctx.denied(Permission::Input) => Err(Error::PermissionDenied),
+        }
+    }
+
+    /// Requests cancellation of the host drag before exposing a local drag source.
+    pub async fn take_app_view_files(&self, id: u64) -> Result<AppViewRemoteFiles> {
+        let ctx = &self.context;
+        let offer = ctx
+            .app_files
+            .peer
+            .lock()
+            .expect("remote drag offer")
+            .clone()
+            .filter(|offer| offer.id == id)
+            .ok_or(Error::Unavailable)?;
+        let files = AppViewRemoteFiles::new(ctx, &offer, false)?;
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut taken = ctx.app_files.take.lock().expect("drag reply");
+            if taken.is_some() {
+                return Err(Error::Unavailable);
+            }
+            *taken = Some((id, tx));
+        }
+        let _reply = DragReply {
+            files: &ctx.app_files,
+            id,
+        };
+        self.send_app_files(Selection {
+            id,
+            display_id: offer.display_id,
+            action: Action::Take as i32,
+            ..Default::default()
+        })
+        .await?;
+        if tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)?
+        {
+            files.allowed(ctx)?;
+            Ok(files)
+        } else {
+            Err(Error::PermissionDenied)
+        }
+    }
+
+    /// Releases the remote selection after the system ends the local drag.
+    pub async fn finish_app_view_files(&self, id: u64) -> Result<()> {
+        {
+            let mut remote = self
+                .context
+                .app_files
+                .peer
+                .lock()
+                .expect("remote drag offer");
+            if remote.as_ref().is_some_and(|offer| offer.id == id) {
+                remote.take();
+            }
+        }
+        self.send_app_files(Selection {
+            id,
+            action: Action::Finish as i32,
+            ..Default::default()
+        })
+        .await
+    }
+
+    pub(in crate::runtime) async fn send_app_files(&self, selection: Selection) -> Result<()> {
+        self.context
+            .session
+            .control_sender()
+            .send(message(Payload::AppViewFiles(selection)))
+            .await
+    }
+
+    pub(in crate::runtime) fn update_app_files(&self, selection: &Selection) -> bool {
+        let ctx = &self.context;
+        let id = selection.id;
+        match selection.action() {
+            Action::Offer
+                if id % 2 == 1
+                    && ctx.require_app_files(false).is_ok()
+                    && validate(selection).is_ok() =>
+            {
+                *ctx.app_files.peer.lock().expect("remote drag offer") = Some(selection.clone());
+                true
+            }
+            Action::Finish if id % 2 == 1 => {
+                let mut peer = ctx.app_files.peer.lock().expect("remote drag offer");
+                if peer.as_ref().is_some_and(|offer| offer.id == id) {
+                    peer.take();
+                    true
+                } else {
+                    false
+                }
+            }
+            action @ (Action::Ready | Action::Uploaded | Action::Rejected) if id != 0 => {
+                let (slot, success) = if id % 2 == 1 {
+                    (&ctx.app_files.take, action == Action::Ready)
+                } else {
+                    (&ctx.app_files.upload, action == Action::Uploaded)
+                };
+                let mut slot = slot.lock().expect("app file reply");
+                if slot.as_ref().is_some_and(|(pending, _)| *pending == id)
+                    && let Some((_, tx)) = slot.take()
+                {
+                    let _ = tx.send(success);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::runtime) fn offer_host_drag(
+        &self,
+        display: u64,
+        files: LocalFiles,
+    ) -> Result<Selection> {
+        self.context.offer_app_files(false, display, files)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::runtime) fn ready_host_drag(&self, id: u64, display_id: u64) -> Result<()> {
+        let epoch = self.context.require_app_files(false)?;
+        let mut offer = self
+            .context
+            .app_files
+            .source
+            .lock()
+            .expect("app file offer");
+        let offer = offer
+            .as_mut()
+            .filter(|offer| {
+                offer.selection.id == id
+                    && offer.selection.display_id == display_id
+                    && offer.epoch == epoch
+                    && !offer.ready
+            })
+            .ok_or(Error::PermissionDenied)?;
+        offer.ready = true;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::runtime) fn clear_host_drag(&self, id: u64) -> Option<Selection> {
+        self.context.clear_app_files(id)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "clipboard"))]
+    pub(in crate::runtime) fn collect_host_drag(&self, paths: Vec<PathBuf>) -> Result<LocalFiles> {
+        self.context.require_app_files(false)?;
+        if let Some(root) = &self.context.options.file_root {
+            let root = root.canonicalize()?;
+            for path in &paths {
+                if !path.canonicalize()?.starts_with(&root) {
+                    return Err(Error::PermissionDenied);
+                }
+            }
+        }
+        Ok(LocalFiles::from_drag_paths(paths, MAX_ENTRIES)?)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "clipboard"))]
+    pub(in crate::runtime) fn receive_app_file_upload(
+        &self,
+        selection: &Selection,
+    ) -> Result<AppViewRemoteFiles> {
+        if !selection.id.is_multiple_of(2) {
+            return Err(Error::Protocol("invalid file upload ID"));
+        }
+        AppViewRemoteFiles::new(&self.context, selection, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_manifest_uses_leaf_names_and_validates_directory_indexes() {
+        let directory = tempfile::tempdir().unwrap();
+        let photos = directory.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        std::fs::write(photos.join("example.png"), [1, 2, 3]).unwrap();
+        let files = LocalFiles::from_drag_paths(vec![photos], MAX_ENTRIES).unwrap();
+        let mut selection = Selection {
+            id: 2,
+            display_id: 1,
+            action: Action::Upload as i32,
+            files: descriptor_entries(&files),
+            drop_point: None,
+        };
+        assert_eq!(selection.files[0].name, "photos");
+        assert_eq!(selection.files[1].name, "example.png");
+        assert_eq!(selection.files[1].parent_index, Some(0));
+        assert_eq!(selection.files[1].size, 3);
+        assert_eq!(validate(&selection).unwrap()[1].path, "photos/example.png");
+        selection.files[1].parent_index = Some(1);
+        assert!(validate(&selection).is_err());
+        selection.files[1].parent_index = Some(0);
+        selection.files[1].name = "../example.png".into();
+        assert!(validate(&selection).is_err());
+    }
+}

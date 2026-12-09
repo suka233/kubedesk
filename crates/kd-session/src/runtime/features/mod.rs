@@ -3,6 +3,10 @@
 #[cfg(feature = "agent")]
 mod agent;
 pub(crate) mod annotation;
+#[cfg(feature = "files")]
+pub(in crate::runtime) mod app_files;
+#[cfg(feature = "files")]
+pub use app_files::AppViewRemoteFiles;
 #[cfg(feature = "audio")]
 mod audio;
 #[cfg(feature = "screen")]
@@ -263,6 +267,8 @@ struct Context {
     offer: Mutex<Option<(u64, Arc<ClipboardSnapshot>, u64)>>,
     app_offer: Mutex<Option<clipboard::AppOffer>>,
     next_offer: AtomicU64,
+    #[cfg(feature = "files")]
+    app_files: app_files::AppFiles,
     #[cfg(feature = "workspace")]
     workspace_dispatch: OnceCell<tokio::sync::mpsc::Sender<super::host::HostCommand>>,
     #[cfg(feature = "workspace")]
@@ -655,6 +661,15 @@ pub(crate) struct Features {
     context: Arc<Context>,
 }
 impl Features {
+    #[cfg(feature = "files")]
+    pub(super) fn app_files(&self) -> FeatureHandle {
+        FeatureHandle {
+            context: self.context.clone(),
+            match_window: None,
+            app_view: None,
+        }
+    }
+
     pub(crate) fn input_suspended(&self) -> bool {
         self.context.input_suspended()
     }
@@ -769,6 +784,8 @@ impl Features {
             offer: Mutex::new(None),
             app_offer: Mutex::new(None),
             next_offer: AtomicU64::new(1),
+            #[cfg(feature = "files")]
+            app_files: app_files::AppFiles::default(),
             #[cfg(feature = "workspace")]
             workspace_dispatch: OnceCell::new(),
             #[cfg(feature = "workspace")]

@@ -438,6 +438,11 @@ pub fn advertise_app_view_notifications(hello: &mut Hello) {
     hello.app_view_notifications = hello.app_view;
 }
 
+/// Advertises application caret placement and file drag and drop.
+pub fn advertise_app_view_input_details(hello: &mut Hello) {
+    hello.app_view_input_details = hello.app_view;
+}
+
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {
     if let Some(caps) = &mut hello.capabilities
         && caps.channels.contains(&(ChannelKind::Video as i32))
@@ -518,6 +523,9 @@ fn viewer_hello_for(
         advertise_app_view(&mut hello);
         advertise_app_view_windows(&mut hello);
         advertise_app_view_notifications(&mut hello);
+        if matches!(platform, Platform::Macos | Platform::Windows) {
+            advertise_app_view_input_details(&mut hello);
+        }
     }
     #[cfg(feature = "workspace")]
     super::features::workspace::advertise_workspace(

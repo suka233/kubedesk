@@ -1,4 +1,13 @@
-use std::{collections::HashSet, fs::File, sync::mpsc, thread, time::Instant};
+use std::{
+    collections::HashSet,
+    fs::File,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Instant,
+};
 
 use async_trait::async_trait;
 use kd_a11y::{PermissionStatus, WindowId};
@@ -369,6 +378,7 @@ struct Lease {
     exited: watch::Receiver<bool>,
     windows: Option<watch::Receiver<Vec<wire::AppViewWindow>>>,
     icon: Vec<u8>,
+    caret_dirty: Arc<AtomicBool>,
 }
 
 impl Lease {
@@ -392,12 +402,14 @@ impl Lease {
         );
         let observed = Arc::downgrade(&desktop);
         let (stop, stopped) = mpsc::channel::<()>();
+        let caret_dirty = Arc::new(AtomicBool::new(true));
+        let observed_caret = caret_dirty.clone();
         let (exited, app_exited) = watch::channel(false);
         thread::Builder::new()
             .name("app-view.windows".into())
             .spawn(move || {
-                let mut observer = if seamless {
-                    match native::AppWindowObserver::new(process) {
+                let mut observer = {
+                    match native::AppWindowObserver::with_caret(process, Some(observed_caret)) {
                         Ok(observer) => Some(observer),
                         Err(error) => {
                             tracing::info!(pid = process.pid, %error, "app view AX observer failed");
@@ -405,8 +417,6 @@ impl Lease {
                             None
                         }
                     }
-                } else {
-                    None
                 };
                 let mut next_ax = Instant::now();
                 loop {
@@ -477,6 +487,7 @@ impl Lease {
             exited: app_exited,
             windows,
             icon,
+            caret_dirty,
         })
     }
 }
@@ -484,6 +495,24 @@ impl Lease {
 impl AppViewLease for Lease {
     fn activity_reader(&self) -> Option<kd_session::runtime::AppViewActivityRead> {
         activity::activity_reader(self)
+    }
+
+    fn caret_reader(&self, force: bool) -> Option<kd_session::runtime::AppViewCaretRead> {
+        if !self.caret_dirty.swap(false, Ordering::AcqRel) && !force {
+            return None;
+        }
+        let owner = app_process(&self.target)?;
+        Some(Box::new(move || {
+            let caret = native::app_caret(owner)?;
+            Some(kd_session::runtime::AppViewScreenCaret {
+                window_id: caret.window_id,
+                origin: LogicalPoint {
+                    x: caret.bounds.x,
+                    y: caret.bounds.y,
+                },
+                size: (caret.bounds.width, caret.bounds.height),
+            })
+        }))
     }
 
     fn target(&self) -> AppViewTarget {
@@ -500,6 +529,7 @@ impl AppViewLease for Lease {
             kd_capture::with_platform_context(|| desktop.resize(size))?;
             Ok(desktop.target())
         })?;
+        self.caret_dirty.store(true, Ordering::Release);
         Ok(())
     }
 

@@ -766,6 +766,23 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostAnnotationFailed => '没有成功，请再试一次。';
 
   @override
+  String appFilesDropCount(int count) {
+    return '松开以传送 $count 项';
+  }
+
+  @override
+  String get appFilesDropDenied => '拖入需要远程输入、文件和剪贴板权限。';
+
+  @override
+  String get appFilesUploading => '正在传送文件…';
+
+  @override
+  String get appFilesPasted => '已向远程应用粘贴文件。';
+
+  @override
+  String get appFilesDropFailed => '无法粘贴拖入的文件。';
+
+  @override
   String get sessionPermView => '查看屏幕';
 
   @override

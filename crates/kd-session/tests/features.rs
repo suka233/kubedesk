@@ -423,10 +423,42 @@ async fn clipboard_formats_lazy_files_loop_guard_and_revocation() {
             image::DynamicImage::new_rgba8(2, 2)
                 .write_to(&mut png, image::ImageFormat::Png)
                 .unwrap();
-            host.external(vec![Content::Image(png.into_inner())], None);
+            let picture = Content::Image(png.into_inner());
+            #[cfg(feature = "files")]
+            let image_file = Arc::new(BytesProvider {
+                bytes: vec![0],
+                opens: Default::default(),
+            });
+            #[cfg(feature = "files")]
+            host.external(
+                vec![
+                    picture.clone(),
+                    Content::Files(vec![FileDescriptor {
+                        path: "image.png".into(),
+                        size: 1,
+                        modified_unix_ms: None,
+                        is_directory: false,
+                    }]),
+                ],
+                Some(image_file.clone()),
+            );
+            #[cfg(not(feature = "files"))]
+            host.external(vec![picture.clone()], None);
             assert_clipboard_event(&mut viewer_events, wire::ClipboardFormat::Png, true, None)
                 .await;
-            assert_eq!(viewer.contents(), host.contents());
+            assert_eq!(viewer.contents(), vec![picture.clone()]);
+            #[cfg(feature = "files")]
+            assert_eq!(image_file.opens.load(Ordering::SeqCst), 0);
+
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgba8(3, 2)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let reverse_picture = Content::Image(png.into_inner());
+            viewer.external(vec![reverse_picture.clone()], None);
+            assert_clipboard_event(&mut viewer_events, wire::ClipboardFormat::Png, false, None)
+                .await;
+            support::wait_for(|| host.contents() == vec![reverse_picture.clone()]).await;
             viewer.external(
                 vec![
                     Content::Html {
@@ -549,7 +581,7 @@ async fn clipboard_formats_lazy_files_loop_guard_and_revocation() {
             assert_eq!(reverse.opens.load(Ordering::SeqCst), 1);
             // Only remote writes count; notifications from those writes must not be re-offered.
             tokio::time::sleep(Duration::from_millis(200)).await;
-            assert_eq!(host.writes.load(Ordering::SeqCst), 3);
+            assert_eq!(host.writes.load(Ordering::SeqCst), 4); // Text, PNG, HTML, files.
             assert_eq!(viewer.writes.load(Ordering::SeqCst), 3);
             running
                 .host_handle
@@ -569,7 +601,7 @@ async fn clipboard_formats_lazy_files_loop_guard_and_revocation() {
             assert_eq!(provider.opens.load(Ordering::SeqCst), 1);
             viewer.external(vec![Content::Text("revoked".into())], None);
             tokio::time::sleep(Duration::from_millis(150)).await;
-            assert_eq!(host.writes.load(Ordering::SeqCst), 3);
+            assert_eq!(host.writes.load(Ordering::SeqCst), 4);
             running.close().await;
             assert_eq!(
                 Arc::strong_count(&host),

@@ -1533,6 +1533,36 @@ abstract class AppLocalizations {
   /// **'That did not work. Try again.'**
   String get hostAnnotationFailed;
 
+  /// File count while dragging files onto a remote application
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Drop 1 item} other{Drop {count} items}}'**
+  String appFilesDropCount(int count);
+
+  /// Why a remote app window cannot accept this file drop
+  ///
+  /// In en, this message translates to:
+  /// **'File drop needs remote input, file and clipboard access.'**
+  String get appFilesDropDenied;
+
+  /// Progress hint after dropping files in a remote application
+  ///
+  /// In en, this message translates to:
+  /// **'Sending files…'**
+  String get appFilesUploading;
+
+  /// Result after the remote host injected the paste shortcut
+  ///
+  /// In en, this message translates to:
+  /// **'Files pasted into the remote app.'**
+  String get appFilesPasted;
+
+  /// Error after attempting to paste a file selection
+  ///
+  /// In en, this message translates to:
+  /// **'Could not paste the dropped files.'**
+  String get appFilesDropFailed;
+
   /// No description provided for @sessionPermView.
   ///
   /// In en, this message translates to:

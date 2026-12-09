@@ -21,6 +21,13 @@ use super::{
 type Outcome<T> = std::result::Result<T, Status>;
 
 mod activity;
+mod caret;
+#[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+mod file_drop;
+pub(super) use caret::AppCaretUpdates;
+pub use caret::{AppViewCaretRead, AppViewScreenCaret};
+#[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+pub(super) use file_drop::AppFileDrops;
 mod input;
 mod keys;
 mod windows;
@@ -130,6 +137,10 @@ pub trait AppViewLease: Send {
     }
     /// Makes a read-only notification and badge query for the selected process.
     fn activity_reader(&self) -> Option<AppViewActivityRead> {
+        None
+    }
+    /// Takes a pending focused-text query for this lease. A forced query follows input or activation.
+    fn caret_reader(&self, _force: bool) -> Option<AppViewCaretRead> {
         None
     }
     /// Applies a controller operation to a top-level window.
@@ -738,6 +749,10 @@ impl HostSession {
         let Some(mut active) = self.app_view.take() else {
             return false;
         };
+        #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+        if let Some(features) = &self.features {
+            features.app_files().clear_host_drag(0);
+        }
         if active.lease.restoring() {
             self.clear_window_drag();
         }

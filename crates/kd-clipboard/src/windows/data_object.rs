@@ -1,6 +1,12 @@
 use super::stream::FileStream;
 use crate::{FileContentProvider, FileDescriptor};
-use std::{mem::ManuallyDrop, sync::Arc};
+use std::{
+    mem::ManuallyDrop,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use windows::Win32::{
     Foundation::*,
     System::{Com::*, Memory::*},
@@ -8,10 +14,13 @@ use windows::Win32::{
 };
 use windows::core::{BOOL, HRESULT, Ref, implement};
 
+const E_PENDING: HRESULT = HRESULT(0x8000_000a_u32 as i32);
+
 pub(super) struct DeferredFiles {
     pub entries: Vec<FileDescriptor>,
     pub provider: Arc<dyn FileContentProvider>,
     pub contents_format: u16,
+    pub ready: Option<Arc<AtomicBool>>,
 }
 
 #[implement(IDataObject)]
@@ -109,6 +118,13 @@ impl IDataObject_Impl for DataObject_Impl {
             .files
             .as_ref()
             .ok_or_else(|| windows::core::Error::from_hresult(DV_E_FORMATETC))?;
+        if files
+            .ready
+            .as_ref()
+            .is_some_and(|ready| !ready.load(Ordering::Acquire))
+        {
+            return Err(E_PENDING.into());
+        }
         let index = requested.lindex as usize;
         let stream = FileStream::create(files.provider.clone(), index, files.entries[index].size);
         Ok(STGMEDIUM {

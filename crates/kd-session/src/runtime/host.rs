@@ -44,14 +44,16 @@ mod video;
 mod virtual_display;
 mod windows_sessions;
 
+#[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+use app_view::AppFileDrops;
 pub(super) use app_view::AppViewSlot;
-pub use app_view::{
-    AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewDisplay, AppViewLease,
-    AppViewNotificationSample, AppViewReservation, AppViewTarget,
-};
 use app_view::{
-    AppViewAvailability, AppViewEnd, AppViewInput, AppViewNotifications, AppViewOperation,
-    AppViewStream, Key, OwnedAppView,
+    AppCaretUpdates, AppViewAvailability, AppViewEnd, AppViewInput, AppViewNotifications,
+    AppViewOperation, AppViewStream, Key, OwnedAppView,
+};
+pub use app_view::{
+    AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewCaretRead, AppViewDisplay,
+    AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewTarget,
 };
 use cursor::CursorFeedback;
 use match_window::{
@@ -1346,6 +1348,12 @@ impl HostSession {
         let mut match_slot = member.match_window_slot().subscribe();
         let app_view_negotiated = self.app_view_negotiated();
         let app_view_notifications = app_view_negotiated && ready.negotiated.app_view_notifications;
+        let app_view_input_details = app_view_negotiated && ready.negotiated.app_view_input_details;
+        let mut caret = AppCaretUpdates::default();
+        #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+        let mut file_drops = AppFileDrops::default();
+        let mut details_tick = tokio::time::interval(Duration::from_millis(34));
+        details_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut app_view_activity = AppViewNotifications::default();
         let mut app_view_slot = member.app_view_slot().reservation.subscribe();
         if app_view_negotiated {
@@ -1840,6 +1848,12 @@ impl HostSession {
                             if app_view_requests.len() >= 16 { return Err(Error::Protocol("too many pending app view requests")); }
                             app_view_requests.push_back(request);
                         }
+                        Some(Payload::AppViewFiles(selection)) if app_view_input_details => {
+                            #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+                            self.app_file_request(&mut file_drops, selection, !desktop_locked && desktop_ready && !suspended).await?;
+                            #[cfg(not(all(target_os = "macos", feature = "files", feature = "clipboard")))]
+                            let _ = selection;
+                        }
                         Some(Payload::SelectWindowsSession(request)) => self.select_windows_session(request, &grants).await?,
                         Some(Payload::KeyframeRequest(request)) => {
                             if let Some(active) = capture.iter_mut().chain(&mut concurrent).find(|capture| capture.id == request.display_id) {
@@ -1975,7 +1989,11 @@ impl HostSession {
                                     continue;
                                 }
                             }
+                            let text = matches!(&input.payload, Some(Payload::TextInput(_)));
                             let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut(), grants.contains(&Permission::View)) else { continue; };
+                            if app_view_input_details && text && result.is_ok() {
+                                caret.text_injected();
+                            }
                             self.send_app_view_notices().await?;
                             self.send_window_drags().await?;
                             input_monitor.injected(result.is_ok());
@@ -2288,6 +2306,12 @@ impl HostSession {
                             Err(error) => return Err(error),
                         }
                     }
+                }
+                _ = details_tick.tick(), if app_view_input_details => {
+                    details_tick.reset();
+                    self.poll_app_caret(&mut caret, &grants, !desktop_locked && desktop_ready && !suspended).await?;
+                    #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
+                    self.poll_app_files(&mut file_drops, !desktop_locked && desktop_ready && !suspended).await?;
                 }
                 _ = tick.tick() => {
                     if app_view_notifications && !desktop_locked {

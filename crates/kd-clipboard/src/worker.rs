@@ -12,12 +12,29 @@ use std::sync::{
 static OWN_SEQUENCE: Mutex<Option<u64>> = Mutex::new(None);
 
 pub(crate) fn writing<T>(write: impl FnOnce() -> (T, u64)) -> T {
+    writing_if(|| {
+        let (result, sequence) = write();
+        (result, Some(sequence))
+    })
+}
+
+pub(crate) fn writing_if<T>(write: impl FnOnce() -> (T, Option<u64>)) -> T {
     let mut own = OWN_SEQUENCE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (result, sequence) = write();
-    *own = Some(sequence);
+    if let Some(sequence) = sequence {
+        *own = Some(sequence);
+    }
     result
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn after_write<T>(read: impl FnOnce() -> T) -> T {
+    let _own = OWN_SEQUENCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    read()
 }
 
 pub(crate) enum Request {

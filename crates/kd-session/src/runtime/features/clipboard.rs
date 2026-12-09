@@ -13,6 +13,7 @@ use kd_proto::v1::{
 use prost::Message;
 #[cfg(feature = "files")]
 use std::{
+    future::Future,
     io::{self, Read},
     sync::Weak,
 };
@@ -51,7 +52,7 @@ pub(super) fn app_managed(ctx: &Context) -> bool {
         && ctx.options.clipboard.is_none()
 }
 
-fn collaboration_epoch(ctx: &Context) -> Option<u64> {
+pub(super) fn collaboration_epoch(ctx: &Context) -> Option<u64> {
     ctx.collaboration
         .as_ref()
         .map_or(Some(0), |peer| peer.clipboard())
@@ -329,7 +330,13 @@ async fn serve_inner(
                 let Some(epoch) = collaboration_epoch(&ctx) else { continue; };
                 if !changed || !ctx.clip_state.borrow().enabled || ctx.require(ctx.clip_out()).is_err() { continue; }
                 let reading = clipboard.clone();
-                let snapshot = tokio::task::spawn_blocking(move || reading.read()).await.map_err(|_| Error::Closed)??;
+                let snapshot = match tokio::task::spawn_blocking(move || reading.read()).await.map_err(|_| Error::Closed)? {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        tracing::debug!(%error, "clipboard read will retry on the next change");
+                        continue;
+                    }
+                };
                 if written.as_ref().and_then(|contents| contents.first()) == snapshot.contents.first() { continue; }
                 publish(&ctx, &sender, snapshot, epoch).await?;
             }
@@ -342,12 +349,14 @@ async fn serve_inner(
                     if !ctx.clip_state.borrow().enabled || ctx.require(ctx.clip_in()).is_err() { continue; }
                     if offer.sequence == 0 || offer.sequence <= peer_sequence || offer.formats.len() > 4 || offer.files.len() > 4096 { return Err(Error::Protocol("invalid clipboard offer")); }
                     peer_sequence = offer.sequence;
-                    if native.is_none() && offer.formats.contains(&(Format::Files as i32)) {
+                    if native.is_none() && offer.formats.contains(&(Format::Files as i32))
+                        && !offer.formats.contains(&(Format::Png as i32))
+                    {
                         emit(&ctx, Format::Files, true, None, None, true);
                         continue;
                     }
                     let preferred = if native.is_some() {
-                        &[Format::Files, Format::Png, Format::Html, Format::Text][..]
+                        &[Format::Png, Format::Files, Format::Html, Format::Text][..]
                     } else {
                         &[Format::Png, Format::Text, Format::Html][..]
                     };
@@ -618,10 +627,10 @@ struct RemoteFiles {
     descriptors: Vec<FileDescriptor>,
 }
 #[cfg(feature = "files")]
-struct NetworkReader {
-    chunks: mpsc::Receiver<io::Result<Vec<u8>>>,
-    current: io::Cursor<Vec<u8>>,
-    completed: bool,
+pub(super) struct NetworkReader {
+    pub(super) chunks: mpsc::Receiver<io::Result<Vec<u8>>>,
+    pub(super) current: io::Cursor<Vec<u8>>,
+    pub(super) completed: bool,
 }
 #[cfg(feature = "files")]
 impl Read for NetworkReader {
@@ -723,6 +732,37 @@ async fn pull_file(
     if !ctx.clip_state.borrow().enabled {
         return Err(Error::PermissionDenied);
     }
+    let read = wire::OpenRead {
+        clipboard_sequence: sequence,
+        clipboard_file_index: index as u32,
+        ..Default::default()
+    };
+    pull_data(
+        &ctx,
+        read,
+        size,
+        chunks,
+        || ctx.require(ctx.clip_in()),
+        async {
+            tokio::select! {
+                _ = ctx.denied(ctx.clip_in()) => {},
+                _ = disabled(&ctx) => {},
+            }
+        },
+    )
+    .await
+}
+
+#[cfg(feature = "files")]
+pub(super) async fn pull_data(
+    ctx: &Context,
+    mut read: wire::OpenRead,
+    size: u64,
+    chunks: mpsc::Sender<io::Result<Vec<u8>>>,
+    allowed: impl Fn() -> Result<()>,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    allowed()?;
     // Complete the opening exchange before allowing feature cancellation. The
     // initial response proves the peer consumed the preamble, so subsequent
     // feature cancellation can safely reset the stream.
@@ -732,14 +772,8 @@ async fn pull_file(
     } else {
         1
     };
-    sender
-        .send(message(Payload::OpenRead(wire::OpenRead {
-            request_id,
-            clipboard_sequence: sequence,
-            clipboard_file_index: index as u32,
-            ..Default::default()
-        })))
-        .await?;
+    read.request_id = request_id;
+    sender.send(message(Payload::OpenRead(read))).await?;
     match receive(&mut receiver).await?.payload {
         Some(Payload::FileAck(ack))
             if ack.request_id == request_id
@@ -752,7 +786,7 @@ async fn pull_file(
         let mut offset = 0;
         let mut hasher = blake3::Hasher::new();
         loop {
-            ctx.require(ctx.clip_in())?;
+            allowed()?;
             match receive(&mut receiver).await?.payload {
                 Some(Payload::FileChunk(chunk))
                     if chunk.request_id == request_id
@@ -761,6 +795,7 @@ async fn pull_file(
                         && chunk.data.len() <= kd_fs::CHUNK_SIZE
                         && chunk.data.len() as u64 <= size.saturating_sub(offset) =>
                 {
+                    allowed()?;
                     offset += chunk.data.len() as u64;
                     hasher.update(&chunk.data);
                     chunks
@@ -774,18 +809,18 @@ async fn pull_file(
                         && done.algorithm == wire::ChecksumAlgorithm::Blake3 as i32
                         && done.checksum == hasher.finalize().as_bytes() =>
                 {
+                    allowed()?;
                     sender.send_wait(message(Payload::FileDone(done))).await?;
                     sender.finish().await?;
                     return Ok(());
                 }
-                _ => return Err(Error::Protocol("invalid clipboard file data")),
+                _ => return Err(Error::Protocol("invalid deferred file data")),
             }
         }
     };
     tokio::select! {
         biased;
-        _ = ctx.denied(ctx.clip_in()) => Err(Error::PermissionDenied),
-        _ = disabled(&ctx) => Err(Error::PermissionDenied),
+        _ = stop => Err(Error::PermissionDenied),
         result = transfer => result,
     }
 }
@@ -824,6 +859,7 @@ async fn send_file(
         || read.offset != 0
         || read.request_id == 0
         || !read.prefix_checksum.is_empty()
+        || read.app_view_file_id != 0
     {
         return Err(Error::Protocol("invalid clipboard file request"));
     }
@@ -857,6 +893,22 @@ async fn send_file(
         .file_provider
         .clone()
         .ok_or(Error::PermissionDenied)?;
+    send_data(sender, receiver, read, descriptor.size, provider, || {
+        ctx.require(ctx.clip_out())
+    })
+    .await
+}
+
+#[cfg(feature = "files")]
+pub(super) async fn send_data(
+    sender: MessageSender,
+    receiver: &mut MessageReceiver,
+    read: wire::OpenRead,
+    size: u64,
+    provider: Arc<dyn FileContentProvider>,
+    allowed: impl Fn() -> Result<()>,
+) -> Result<()> {
+    allowed()?;
     let mut source =
         tokio::task::spawn_blocking(move || provider.open(read.clipboard_file_index as usize))
             .await
@@ -864,7 +916,7 @@ async fn send_file(
     sender
         .send(message(Payload::FileAck(wire::FileAck {
             request_id: read.request_id,
-            total_size: descriptor.size,
+            total_size: size,
             prefix_checksum: blake3::hash(&[]).as_bytes().to_vec(),
             ..Default::default()
         })))
@@ -881,12 +933,12 @@ async fn send_file(
         .await
         .map_err(|_| Error::Closed)??;
         source = reader;
-        ctx.require(ctx.clip_out())?;
+        allowed()?;
         if data.is_empty() {
             break;
         }
-        if data.len() as u64 > descriptor.size.saturating_sub(offset) {
-            return Err(Error::Protocol("clipboard file size changed"));
+        if data.len() as u64 > size.saturating_sub(offset) {
+            return Err(Error::Protocol("deferred file size changed"));
         }
         hasher.update(&data);
         let length = data.len();
@@ -899,8 +951,8 @@ async fn send_file(
             .await?;
         offset += length as u64;
     }
-    if offset != descriptor.size {
-        return Err(Error::Protocol("clipboard file size changed"));
+    if offset != size {
+        return Err(Error::Protocol("deferred file size changed"));
     }
     let done = wire::FileDone {
         request_id: read.request_id,

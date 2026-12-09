@@ -6,6 +6,7 @@ mod account;
 mod android;
 mod annotation;
 pub mod api;
+mod app_view_input;
 mod assistance;
 mod camera;
 mod collaboration;

@@ -1,10 +1,20 @@
-use std::{collections::HashMap, thread::JoinHandle};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+};
 
 use core_foundation::runloop::{
     CFRunLoop, CFRunLoopRunResult, CFRunLoopSource, CFRunLoopSourceRef, kCFRunLoopDefaultMode,
 };
 
 use super::*;
+
+mod caret;
+pub use caret::{AppCaret, app_caret};
 
 const APPLICATION_NOTIFICATIONS: &[&str] = &[
     "AXWindowCreated",
@@ -48,10 +58,23 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-unsafe extern "C" fn changed(_: CFTypeRef, _: CFTypeRef, _: CFStringRef, context: *mut c_void) {
-    // SAFETY: The worker's sender outlives its registrations and run loop source.
-    let changes = unsafe { &*context.cast::<mpsc::SyncSender<()>>() };
-    let _ = changes.try_send(());
+struct ObserverChanges {
+    windows: mpsc::SyncSender<()>,
+    caret: Option<Arc<AtomicBool>>,
+}
+
+unsafe extern "C" fn changed(_: CFTypeRef, _: CFTypeRef, name: CFStringRef, context: *mut c_void) {
+    // SAFETY: The worker retains the notification context until all registrations are removed.
+    let changes = unsafe { &*context.cast::<ObserverChanges>() };
+    if let Some(caret) = &changes.caret {
+        caret.store(true, Ordering::Release);
+        // SAFETY: AX supplies the live notification name for the duration of this callback.
+        if unsafe { CFString::wrap_under_get_rule(name) } == CFString::new("AXSelectedTextChanged")
+        {
+            return;
+        }
+    }
+    let _ = changes.windows.try_send(());
 }
 
 /// A window identified through its owning application's accessibility tree.
@@ -277,10 +300,15 @@ pub struct AppWindowObserver {
 impl AppWindowObserver {
     /// Starts the worker that registers and drains the application's notifications.
     pub fn new(owner: Process) -> Result<Self> {
+        Self::with_caret(owner, None)
+    }
+
+    /// Marks the caret dirty on focus and text selection notifications.
+    pub fn with_caret(owner: Process, caret: Option<Arc<AtomicBool>>) -> Result<Self> {
         Self::spawn(move |requests, changes| {
             let run = || {
                 let mut observer =
-                    objc2::rc::autoreleasepool(|_| NativeObserver::new(owner, &changes))?;
+                    objc2::rc::autoreleasepool(|_| NativeObserver::new(owner, &changes, caret))?;
                 tracing::info!(pid = owner.pid, "app view AX observer created");
                 let result = run_observer(&requests, || observer.sync());
                 objc2::rc::autoreleasepool(|_| drop(observer));
@@ -361,17 +389,22 @@ fn run_observer(requests: &mpsc::Receiver<()>, mut sync: impl FnMut() -> Result<
     }
 }
 
-struct NativeObserver<'a> {
+struct NativeObserver {
     // Drop the registrations before detaching the source and releasing the observer.
     windows: HashMap<u64, Notifications>,
+    selection: Option<Notifications>,
     app: Notifications,
     _source: ObserverSource,
     observer: CFType,
-    changes: &'a mpsc::SyncSender<()>,
+    changes: Box<ObserverChanges>,
 }
 
-impl<'a> NativeObserver<'a> {
-    fn new(owner: Process, changes: &'a mpsc::SyncSender<()>) -> Result<Self> {
+impl NativeObserver {
+    fn new(
+        owner: Process,
+        changes: &mpsc::SyncSender<()>,
+        caret: Option<Arc<AtomicBool>>,
+    ) -> Result<Self> {
         if process(owner.pid)? != owner {
             return Err(Error::WindowNotFound);
         }
@@ -394,20 +427,32 @@ impl<'a> NativeObserver<'a> {
         // SAFETY: The source is nonnull and retained by the observer.
         let source =
             ObserverSource::attach(unsafe { CFRunLoopSource::wrap_under_get_rule(source) });
-        let app = Notifications::register(&observer, app, APPLICATION_NOTIFICATIONS, changes)?;
+        let mut names = APPLICATION_NOTIFICATIONS.to_vec();
+        if caret.is_some() {
+            names.push("AXFocusedUIElementChanged");
+        }
+        let changes = Box::new(ObserverChanges {
+            windows: changes.clone(),
+            caret,
+        });
+        let app = Notifications::register(&observer, app, &names, &changes)?;
         if app.names.is_empty() {
             return Err(Error::Unsupported("application window notifications"));
         }
-        Ok(Self {
+        let mut result = Self {
             _source: source,
             app,
             observer,
             windows: HashMap::new(),
+            selection: None,
             changes,
-        })
+        };
+        result.sync_selection();
+        Ok(result)
     }
 
     fn sync(&mut self) -> Result<()> {
+        self.sync_selection();
         let elements = elements(&self.app.element)?;
         let mut previous = std::mem::take(&mut self.windows);
         for element in elements {
@@ -419,13 +464,38 @@ impl<'a> NativeObserver<'a> {
                         &self.observer,
                         element,
                         WINDOW_NOTIFICATIONS,
-                        self.changes,
+                        &self.changes,
                     )?,
                 };
                 entry.insert(notifications);
             }
         }
         Ok(())
+    }
+
+    fn sync_selection(&mut self) {
+        if self.changes.caret.is_none() {
+            return;
+        }
+        let focused = caret::focused(&self.app.element);
+        if let (Some(registration), Some(element)) = (&self.selection, &focused)
+            && registration.element.0 == element.0
+        {
+            return;
+        }
+        if let Some(caret) = &self.changes.caret {
+            caret.store(true, Ordering::Release);
+        }
+        self.selection = focused.and_then(|element| {
+            Notifications::register(
+                &self.observer,
+                element,
+                &["AXSelectedTextChanged"],
+                &self.changes,
+            )
+            .ok()
+            .filter(|registration| !registration.names.is_empty())
+        });
     }
 }
 
@@ -440,7 +510,7 @@ impl Notifications {
         observer: &CFType,
         element: Element,
         names: &[&str],
-        changes: &mpsc::SyncSender<()>,
+        changes: &ObserverChanges,
     ) -> Result<Self> {
         element.set_messaging_timeout(OBSERVER_AX_TIMEOUT)?;
         let mut registration = Self {
@@ -522,7 +592,7 @@ mod tests {
     #[test]
     fn observer_services_and_removes_its_source_on_the_worker_thread() {
         struct Context {
-            changes: mpsc::SyncSender<()>,
+            changes: ObserverChanges,
             performed: mpsc::Sender<thread::ThreadId>,
         }
 
@@ -530,7 +600,7 @@ mod tests {
             // SAFETY: The worker keeps Context live until the source has been detached.
             let context = unsafe { &*info.cast::<Context>() };
             let _ = context.performed.send(thread::current().id());
-            // SAFETY: The callback only reads the live sender passed as its context.
+            // SAFETY: The callback sees the live observer context. This test registers no caret.
             unsafe {
                 changed(
                     ptr::null(),
@@ -545,7 +615,13 @@ mod tests {
         let (performed, callback) = mpsc::channel();
         let (removed, cleanup) = mpsc::channel();
         let observer = AppWindowObserver::spawn(move |requests, changes| {
-            let context = Context { changes, performed };
+            let context = Context {
+                changes: ObserverChanges {
+                    windows: changes,
+                    caret: None,
+                },
+                performed,
+            };
             let mut source_context = CFRunLoopSourceContext {
                 version: 0,
                 info: ptr::from_ref(&context).cast_mut().cast(),

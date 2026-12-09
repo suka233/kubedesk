@@ -344,7 +344,10 @@ impl State {
                     }));
             }
             Payload::OpenRead(request) => {
-                if request.clipboard_sequence != 0 || request.clipboard_file_index != 0 {
+                if request.clipboard_sequence != 0
+                    || request.clipboard_file_index != 0
+                    || request.app_view_file_id != 0
+                {
                     return reject(Code::InvalidRequest);
                 }
                 self.check_slot()?;

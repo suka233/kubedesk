@@ -17,6 +17,8 @@ pub use kd_proto::v1::{
 mod diagnostics;
 pub use diagnostics::SessionDiagnostics;
 mod features;
+#[cfg(feature = "files")]
+pub use features::AppViewRemoteFiles;
 #[cfg(feature = "audio")]
 pub use features::AudioBackend;
 #[cfg(feature = "assist")]
@@ -75,11 +77,11 @@ pub use features::{
     SpawnedTerminal, TerminalBackend, TerminalProcess,
 };
 pub use host::{
-    AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewDisplay, AppViewLease,
-    AppViewNotificationSample, AppViewReservation, AppViewTarget, CongestionController,
-    CongestionSample, HostHandle, HostResources, HostSession, InputRebuilder, MatchWindowBackend,
-    MatchWindowLease, MatchWindowReservation, MatchedDisplay, RemoteVirtualDisplay,
-    VirtualDisplayBackend, VirtualDisplayLease,
+    AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewCaretRead, AppViewDisplay,
+    AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewTarget,
+    CongestionController, CongestionSample, HostHandle, HostResources, HostSession, InputRebuilder,
+    MatchWindowBackend, MatchWindowLease, MatchWindowReservation, MatchedDisplay,
+    RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease,
 };
 pub use kd_proto::v1::{
     AppViewEndReason, AppViewStatus, DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize,
@@ -92,10 +94,10 @@ pub(super) const MAX_APP_NOTIFICATION_BODY_BYTES: usize = 4096;
 pub(super) const MAX_APP_BADGE_BYTES: usize = 128;
 pub use media::{
     DisplayMap, EncoderFactory, MAX_SUBSCRIBED_DISPLAYS, RegistryEncoderFactory,
-    advertise_app_view, advertise_app_view_notifications, advertise_app_view_windows,
-    advertise_cursor_follow, advertise_match_window, advertise_multi_display,
-    advertise_virtual_display, available_permissions, capture_frame, codec_kind, host_hello,
-    prefer_video_codec, viewer_hello,
+    advertise_app_view, advertise_app_view_input_details, advertise_app_view_notifications,
+    advertise_app_view_windows, advertise_cursor_follow, advertise_match_window,
+    advertise_multi_display, advertise_virtual_display, available_permissions, capture_frame,
+    codec_kind, host_hello, prefer_video_codec, viewer_hello,
 };
 pub use secure::{
     Channel, ControllerHandoff, ExpectedPeer, MessageReceiver, MessageSender, SecureSession,

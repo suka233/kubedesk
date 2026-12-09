@@ -20,6 +20,8 @@ import '../annotation/shared_ink.dart';
 import '../collaboration/collaboration_live.dart';
 import '../collaboration/collaboration_overlay.dart';
 import '../collaboration/follow_live.dart';
+import 'app_windows/app_file_target.dart';
+import 'app_windows/app_window_keys.dart';
 import 'display_layout.dart';
 import 'display_picture.dart';
 import 'native_cursor.dart';
@@ -86,9 +88,11 @@ class RemoteVideoView extends StatefulWidget {
     this.displayId,
     this.tiled = false,
     this.holdSize,
+    this.remoteApp = false,
   });
 
   final RemoteSession session;
+  final bool remoteApp;
 
   /// While set, the picture is laid out as if the display had this size, whatever
   /// size it reports: the window of a remote app holds the shape of the picture
@@ -172,6 +176,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
   late RemoteKeyboard _keyboard;
   late ImeBridge _ime;
   late RemotePointer _pointer;
+  AppFileTarget? _fileTarget;
   final ScrollController _h = ScrollController();
   final ScrollController _v = ScrollController();
   final GlobalKey _boxKey = GlobalKey();
@@ -278,6 +283,10 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     super.initState();
     _bindFocusNode();
     _createInput();
+    if (widget.remoteApp) {
+      final files = _fileTarget = AppFileTarget(widget.session, _pointer.handoff, _fileDropPoint);
+      files.api?.caret.addListener(_scheduleImeGeometry);
+    }
     _data.state.addListener(_syncLive);
     _data.viewOnly.addListener(_syncLive);
     widget.inputBlock?.addListener(_syncLive);
@@ -417,6 +426,8 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     _externalAt.dispose();
     _pen.dispose();
     _pointer.dispose();
+    _fileTarget?.api?.caret.removeListener(_scheduleImeGeometry);
+    _fileTarget?.dispose();
     _ime.detach();
     _syncWindowsIme(null);
     _keyboard.dispose();
@@ -733,6 +744,11 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
       changed = true;
     }
     _syncIme();
+    _fileTarget?.update(
+      view: _viewId,
+      display: widget.displayId,
+      live: _inputAllowed && !_annotating,
+    );
     if (lostKeys) _keyboard.releaseAll();
     _syncNativeCursor();
     if (changed) setState(() {});
@@ -787,7 +803,21 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     return true;
   }
 
+  (int, int)? _fileDropPoint(Offset viewPoint) {
+    final layout = _layout;
+    final display = _shownDisplay;
+    final box = _boxKey.currentContext?.findRenderObject();
+    if (layout == null || display == null || box is! RenderBox || !box.attached) return null;
+    final at = box.globalToLocal(viewPoint) + _scroll;
+    if (!layout.hits(at)) return null;
+    return (
+      ((at.dx - layout.picture.left) * display.width / layout.picture.width).floor(),
+      ((at.dy - layout.picture.top) * display.height / layout.picture.height).floor(),
+    );
+  }
+
   void _onPointer(PointerEvent e) {
+    if (_fileTarget?.pointer(e) ?? false) return;
     if (e is PointerDownEvent && !_focusNode.hasFocus) {
       _wantsFocus = true;
       _focusNode.requestFocus();
@@ -992,15 +1022,38 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     final anchor = layout == null ? visible.topLeft : layout.toCanvas(_caretAnchor) - scroll;
     final width = math.min(2.0, visible.width);
     final height = math.min(visible.height, (18.0 * (layout?.meanScale ?? 1.0)).clamp(14.0, 36.0));
+    final remote = _fileTarget?.api?.caret.value;
+    final display = _shownDisplay;
+    final candidate =
+        remote != null &&
+            layout != null &&
+            display != null &&
+            remote.displayId == display.id &&
+            display.width > 0 &&
+            display.height > 0
+        ? AppWindowKeys.fitCaret(
+            Rect.fromLTWH(
+              layout.picture.left -
+                  scroll.dx +
+                  remote.rect.left * layout.picture.width / display.width,
+              layout.picture.top -
+                  scroll.dy +
+                  remote.rect.top * layout.picture.height / display.height,
+              remote.rect.width * layout.picture.width / display.width,
+              remote.rect.height * layout.picture.height / display.height,
+            ),
+            visible,
+          )
+        : Rect.fromLTWH(
+            anchor.dx.clamp(visible.left, visible.right - width),
+            anchor.dy.clamp(visible.top, visible.bottom - height),
+            width,
+            height,
+          );
     _ime.updateGeometry(
       size: box.size,
       transform: box.getTransformTo(null),
-      caret: Rect.fromLTWH(
-        anchor.dx.clamp(visible.left, visible.right - width),
-        anchor.dy.clamp(visible.top, visible.bottom - height),
-        width,
-        height,
-      ),
+      caret: candidate,
     );
   }
 
@@ -1073,6 +1126,11 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
                           : _buildPicture(layout),
                     ),
                   if (layout != null && widget.annotation != null) _buildPen(layout),
+                  if (_fileTarget case final files?)
+                    ListenableBuilder(
+                      listenable: files,
+                      builder: (context, _) => files.hint(context),
+                    ),
                 ],
               ),
             ),

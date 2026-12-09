@@ -803,6 +803,29 @@ class AppLocalizationsEn extends AppLocalizations {
   String get hostAnnotationFailed => 'That did not work. Try again.';
 
   @override
+  String appFilesDropCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Drop $count items',
+      one: 'Drop 1 item',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get appFilesDropDenied => 'File drop needs remote input, file and clipboard access.';
+
+  @override
+  String get appFilesUploading => 'Sending files…';
+
+  @override
+  String get appFilesPasted => 'Files pasted into the remote app.';
+
+  @override
+  String get appFilesDropFailed => 'Could not paste the dropped files.';
+
+  @override
   String get sessionPermView => 'View screen';
 
   @override

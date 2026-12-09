@@ -221,6 +221,10 @@ pub enum SessionEvent {
     AppViewNotification(kd_proto::v1::AppViewNotification),
     /// The current Dock badge of the remote application, empty when cleared.
     AppViewBadge(kd_proto::v1::AppViewBadge),
+    /// Insertion rectangle of the remote application, or a clear update.
+    AppViewCaret(kd_proto::v1::AppViewCaret),
+    /// File selection changes for the active application drag.
+    AppViewFiles(kd_proto::v1::AppViewFiles),
     InputRejected,
     HostInputStatus(kd_proto::v1::HostInputIssue),
     /// Lock state of the host's macOS login, if reported.

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "desktop_integration.h"
+#include "app_file_drop.h"
 #include "win32_window.h"
 #include "windows_install.h"
 
@@ -145,6 +146,7 @@ class WindowManager {
   std::unique_ptr<flutter::MethodChannel<Value>> channel_;
   std::unique_ptr<flutter::MethodChannel<Value>> guest_link_channel_;
   std::unique_ptr<WindowsInstall> installation_;
+  std::unique_ptr<AppFileDrops> app_files_;
   flutter::EncodableList guest_links_;
   DesktopIntegration desktop_;
   std::map<int64_t, Entry> entries_;

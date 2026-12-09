@@ -28,6 +28,8 @@ const PNG: &str = "public.png";
 const TIFF: &str = "public.tiff";
 const FILE_URL: &str = "public.file-url";
 
+pub(crate) mod app_files;
+
 struct Deferred {
     entries: Vec<FileDescriptor>,
     provider: Arc<dyn FileContentProvider>,
@@ -156,7 +158,23 @@ impl Backend for MacClipboard {
     }
     fn read(&mut self) -> Result<ClipboardSnapshot> {
         let sequence = self.sequence();
+        if app_files::is_temporary(sequence) {
+            return Ok(ClipboardSnapshot {
+                sequence,
+                contents: Vec::new(),
+                file_provider: None,
+            });
+        }
         let mut contents = Vec::new();
+        if let Some(data) = self.pasteboard.dataForType(&NSString::from_str(PNG)) {
+            let bytes = data.to_vec();
+            formats::validate_png(&bytes)?;
+            contents.push(ClipboardContent::Image(bytes));
+        } else if let Some(data) = self.pasteboard.dataForType(&NSString::from_str(TIFF)) {
+            contents.push(ClipboardContent::Image(formats::tiff_to_png(
+                &data.to_vec(),
+            )?));
+        }
         let mut file_provider: Option<Arc<dyn FileContentProvider>> = None;
         if let Some((generation, deferred)) = &self.current
             && *generation == sequence
@@ -164,7 +182,7 @@ impl Backend for MacClipboard {
             contents.push(ClipboardContent::Files(deferred.entries.clone()));
             file_provider = Some(deferred.provider.clone());
         }
-        if file_provider.is_none() {
+        if contents.is_empty() {
             let mut paths = Vec::new();
             if let Some(items) = self.pasteboard.pasteboardItems() {
                 for index in 0..items.count() {
@@ -190,15 +208,6 @@ impl Backend for MacClipboard {
                 contents.push(ClipboardContent::Files(local.descriptors().to_vec()));
                 file_provider = Some(local);
             }
-        }
-        if let Some(data) = self.pasteboard.dataForType(&NSString::from_str(PNG)) {
-            let bytes = data.to_vec();
-            formats::validate_png(&bytes)?;
-            contents.push(ClipboardContent::Image(bytes));
-        } else if let Some(data) = self.pasteboard.dataForType(&NSString::from_str(TIFF)) {
-            contents.push(ClipboardContent::Image(formats::tiff_to_png(
-                &data.to_vec(),
-            )?));
         }
         let text = self.string(TEXT);
         if let Some(html) = self.string(HTML) {
