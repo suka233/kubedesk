@@ -1120,7 +1120,7 @@ void main() {
         text: jsonEncode({
           'link': 'good',
           'input': 'ok',
-          if (screenLocked != null) 'macosScreenLocked': screenLocked,
+          'macosScreenLocked': ?screenLocked,
         }),
       ),
     );
