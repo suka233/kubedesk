@@ -45,8 +45,12 @@ base64.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures.workspace = true
+kd-capture = { workspace = true, features = ["drm"] }
+kd-input = { workspace = true, features = ["uinput"] }
 libc.workspace = true
 nix = { workspace = true, features = ["user"] }
+tempfile.workspace = true
+toml_edit = "0.25.19"
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 
 [lints]

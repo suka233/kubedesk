@@ -140,7 +140,7 @@ def build_deb(scratch, bundle, brand, codec_prefix, arch, engine_arch, version, 
     dependencies = depends.split(", ")
     detected = {dependency.split()[0] for dependency in dependencies}
     for name in ("xdg-utils", "libglib2.0-bin", "ca-certificates", "libegl1", "libgles2",
-                 "libegl-mesa0", "libgl1-mesa-dri"):
+                 "libegl-mesa0", "libgl1-mesa-dri", "libdrm2", "libgbm1"):
         if name not in detected:
             dependencies.append(name)
     depends = ", ".join(dependencies)

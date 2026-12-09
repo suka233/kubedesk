@@ -8,9 +8,12 @@ mod session;
 
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
+use kd_capture::{Capturer, DrmCapturer};
 use kd_core::{
     HostConfig, HostPolicy, Node, NodeConfig, Permission, ServiceDesktop, ServiceDesktopAccess,
+    internal::kd_session::runtime::{DisplayMap, HostResources, RegistryEncoderFactory},
 };
+use kd_input::{InputInjector, UinputInjector};
 use std::{
     cell::Cell,
     io,
@@ -50,6 +53,8 @@ enum Entry {
     Helper {
         #[arg(long)]
         fd: RawFd,
+        #[arg(long)]
+        drm: bool,
     },
 }
 
@@ -81,10 +86,10 @@ pub fn main() -> Result<()> {
                 .build()?
                 .block_on(LocalSet::new().run_until(run()))
         }
-        Entry::Helper { fd } => tokio::runtime::Builder::new_current_thread()
+        Entry::Helper { fd, drm } => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(broker::run_helper(fd)),
+            .block_on(broker::run_helper(fd, drm)),
     }
 }
 
@@ -107,8 +112,9 @@ fn root_directory(path: &Path, mode: u32) -> Result<()> {
 fn availability(
     seat: &session::Seat,
     helper: Option<&broker::Attachment>,
+    drm_enabled: bool,
 ) -> (u64, ServiceDesktopAccess) {
-    let Some(helper) = helper.filter(|helper| helper.generation == seat.generation) else {
+    let Some(helper) = helper.filter(|helper| helper.current(seat, drm_enabled)) else {
         return (0, ServiceDesktopAccess::Unavailable);
     };
     let access = if seat.interactive() {
@@ -117,6 +123,21 @@ fn availability(
         ServiceDesktopAccess::Locked
     };
     (helper.epoch, access)
+}
+
+fn drm_resources() -> kd_core::Result<HostResources> {
+    let capturer = DrmCapturer::new().map_err(kd_core::FeatureError::from)?;
+    let displays = DisplayMap::new(capturer.displays().map_err(kd_core::FeatureError::from)?)?;
+    let rebuild_input = Box::new(|displays| -> kd_input::Result<Box<dyn InputInjector>> {
+        Ok(Box::new(UinputInjector::new(displays)?))
+    });
+    Ok(HostResources {
+        cursor: capturer.cursor_source(),
+        capturer: Box::new(capturer),
+        input: rebuild_input(displays.input_geometries()).map_err(kd_core::FeatureError::from)?,
+        encoders: Box::new(RegistryEncoderFactory),
+        rebuild_input,
+    })
 }
 
 async fn run() -> Result<()> {
@@ -140,29 +161,42 @@ async fn run() -> Result<()> {
         "Waiting for the Linux login manager",
     ));
     let (helper, mut attached) = watch::channel(None);
+    let (drm_capture, mut drm_enabled) = watch::channel(settings.drm_capture);
     let mut tasks = JoinSet::new();
     tasks.spawn(session::watch(seat));
     {
         let executable = executable.clone();
         let seats = seats.clone();
-        tasks.spawn(async move { broker::supervise(&executable, seats, helper).await });
+        let drm_enabled = drm_enabled.clone();
+        tasks
+            .spawn(async move { broker::supervise(&executable, seats, drm_enabled, helper).await });
     }
     let desktop = ServiceDesktop {
         state: Rc::new({
             let seats = seats.clone();
             let attached = attached.clone();
-            move || availability(&seats.borrow(), attached.borrow().as_ref())
+            let drm_enabled = drm_enabled.clone();
+            move || {
+                availability(
+                    &seats.borrow(),
+                    attached.borrow().as_ref(),
+                    *drm_enabled.borrow(),
+                )
+            }
         }),
         open: Rc::new({
             let seats = seats.clone();
             let attached = attached.clone();
+            let drm_enabled = drm_enabled.clone();
             let slot = Cell::new(0);
             move |epoch| {
-                let generation = seats.borrow().generation;
                 let helper = attached
                     .borrow()
                     .as_ref()
-                    .filter(|helper| helper.epoch == epoch && helper.generation == generation)
+                    .filter(|helper| {
+                        helper.epoch == epoch
+                            && helper.current(&seats.borrow(), *drm_enabled.borrow())
+                    })
                     .cloned();
                 let slot = slot.replace(slot.get() + 1);
                 Box::pin(async move {
@@ -201,6 +235,7 @@ async fn run() -> Result<()> {
         seats.clone(),
     );
     let panel = Panel::start(&node, host.clone(), false, false, Rc::new(consent))?;
+    panel.configure_drm_capture(data, drm_capture);
     let listener = panel::serve(socket, panel.clone(), seats.clone());
     tokio::pin!(listener);
     let mut last = None;
@@ -210,6 +245,7 @@ async fn run() -> Result<()> {
         let (epoch, access) = availability(
             &seats.borrow_and_update(),
             attached.borrow_and_update().as_ref(),
+            *drm_enabled.borrow_and_update(),
         );
         let next = (epoch, access);
         if last.replace(next).is_some_and(|previous| previous != next) {
@@ -219,8 +255,12 @@ async fn run() -> Result<()> {
         }
         let seat = seats.borrow();
         let reason = match (access, &seat.desktop) {
-            (ServiceDesktopAccess::Unavailable, Ok(_)) => Some("Waiting for the desktop helper"),
-            (ServiceDesktopAccess::Unavailable, Err(reason)) => Some(*reason),
+            (ServiceDesktopAccess::Unavailable, Err(reason))
+                if !(*drm_enabled.borrow() && seat.needs_drm()) =>
+            {
+                Some(*reason)
+            }
+            (ServiceDesktopAccess::Unavailable, _) => Some("Waiting for the desktop helper"),
             _ => None,
         };
         panel.service_desktop(reason);
@@ -232,6 +272,7 @@ async fn run() -> Result<()> {
             _ = interrupt.recv() => break Ok(()),
             _ = seats.changed() => {}
             _ = attached.changed() => {}
+            _ = drm_enabled.changed() => {}
             Ok(()) = status.changed() => {
                 tracing::info!(status = ?*status.borrow_and_update(), device = node.registered_id(), "server status changed");
             }

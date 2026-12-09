@@ -211,6 +211,9 @@ def _exercise(scope, screen, app, key, evidence):
     refused = run(*_as_user(user), BIN / 'kubedesk-agent', 'service', check=False,
                   text=True, capture_output=True)
     assert refused.returncode != 0 and 'requires root' in refused.stderr
+    refused = run(*_as_user(user), BIN / 'kubedesk-agent', 'helper', '--fd', '0', '--drm',
+                  check=False, text=True, capture_output=True)
+    assert refused.returncode != 0 and 'DRM helper requires root' in refused.stderr
 
     second = Screen(scope, ':99', '1120x740')
     first_target = _target(scope, screen, 'first')
@@ -235,9 +238,11 @@ def _exercise(scope, screen, app, key, evidence):
     peer = until(online, 'service registered and attached')['device_id']
     enabled = _panel([_password(PASSWORD), _set_mode('alwaysConfirm')])
     assert all('Ok' in reply for reply in enabled['replies']), enabled
-    ordinary = _user_panel(user, [_password('example-change-password'), _set_mode('passwordDirect')])
+    drm_capture = {'kind': 'DrmCapture', 'enabled': True}
+    ordinary = _user_panel(user, [_password('example-change-password'), _set_mode('passwordDirect'), drm_capture])
     assert ordinary['snapshot']['settings_read_only'] is True
     assert ordinary['snapshot']['has_fixed_password'] is True
+    assert ordinary['snapshot']['drm_capture'] is False
     assert all(reply['Err']['code'] == 'permission_denied' for reply in ordinary['replies']), ordinary
     _user_panel(admin, refused=True)
     print(f'PASS root service and helper under uid {user_uid}. Ordinary panel is read-only.', flush=True)
@@ -306,9 +311,36 @@ def _exercise(scope, screen, app, key, evidence):
     assert state['status'] == 'online' and state['device_id'] == peer
     until(lambda: not _helper_pids(service), 'no helper for Wayland greeter')
     _deny(scope, second, peer, viewer, PASSWORD, 'greeter-unavailable')
+    print('PASS disabled DRM left the Wayland greeter unavailable.', flush=True)
+
+    assert 'Ok' in _panel([drm_capture])['replies'][0]
+    root_helper = _wait_helper(service, 0, 0, 0)
+    assert b'\0--drm\0' in _proc_args(root_helper)
+    assert _panel(())['snapshot']['drm_capture'] is True
+    assert 'drm_capture = true' in (STATE / 'agent.toml').read_text()
+
+    if not Path('/dev/dri').exists():
+        _write_seat(seat, next_seat | {'wayland': True, 'display': 'wayland-test'})
+        portal = _wait_helper(service, admin_uid, admin_gid, extra_gid, root_helper)
+        until(online, 'unlocked Wayland helper')
+        process, log = scope.start('portal-fallback', BIN / 'kubedesk', '--data-dir', viewer,
+            'connect', '--server', SERVER, '--password', PASSWORD, peer, '--duration', '30')
+        assert process.wait(timeout=35) != 0, read(log)
+        agent_log = read(scope.folder / 'agent.log')
+        assert 'desktop portal could not open; trying DRM helper' in agent_log, agent_log
+        assert 'DRM capture: /dev/dri' in agent_log, agent_log
+        _wait_helper(service, admin_uid, admin_gid, extra_gid, portal)
+        print('PASS an approved portal request tried DRM, reported the missing device, and restored the user helper.', flush=True)
+
+    _write_seat(seat, next_seat | {'greeter': True, 'wayland': True})
+    assert 'Ok' in _panel([drm_capture | {'enabled': False}])['replies'][0]
+    until(disabled, 'Wayland greeter after disabling DRM')
+    until(lambda: not _helper_pids(service), 'DRM helper retired')
+    assert _panel(())['snapshot']['drm_capture'] is False
+    print('PASS the administrator setting started and retired the root DRM helper.', flush=True)
+
     stop(service)
     assert service.returncode == 0 and not Path(SOCKET).exists()
-    print('PASS unsupported greeter stayed registered and rejected the connection.', flush=True)
 
 
 if __name__ == '__main__' and sys.argv[1:] == ['--panel']:

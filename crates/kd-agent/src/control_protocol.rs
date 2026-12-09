@@ -123,6 +123,9 @@ pub struct Snapshot {
     pub has_fixed_password: bool,
     #[serde(default)]
     pub approval_mode: kd_core::ApprovalMode,
+    /// Linux DRM capture setting, present when the service supports the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drm_capture: Option<bool>,
     #[serde(default)]
     pub shared_host_state: bool,
     pub sessions: Vec<Session>,
@@ -328,6 +331,10 @@ pub enum Command {
     },
     ApprovalMode {
         mode: kd_core::ApprovalMode,
+    },
+    #[cfg(target_os = "linux")]
+    DrmCapture {
+        enabled: bool,
     },
     UnlockSettings {
         pin: String,

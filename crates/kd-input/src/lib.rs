@@ -17,6 +17,10 @@ pub use native::*;
 
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod linux;
+#[cfg(all(feature = "uinput", target_os = "linux"))]
+mod uinput;
+#[cfg(all(feature = "uinput", target_os = "linux"))]
+pub use uinput::UinputInjector;
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod wayland;
 #[cfg(all(feature = "native", target_os = "linux"))]

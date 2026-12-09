@@ -45,8 +45,22 @@ impl ServiceHost {
             "sessions": snapshot.sessions.len(),
             "permissionsGranted": snapshot.desktop_unavailable.is_none(),
             "readOnly": snapshot.settings_read_only,
+            "drmCapture": snapshot.drm_capture,
             "error": snapshot.desktop_unavailable.as_ref().or(snapshot.error_message.as_ref()),
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub async fn set_drm_capture(&mut self, enabled: bool) -> Result<(), BridgeError> {
+        if self.snapshot.drm_capture.is_none() {
+            return Err(BridgeError::new(
+                "unsupported",
+                "The Linux service does not expose DRM capture",
+            ));
+        }
+        self.call(Command::DrmCapture { enabled }).await?;
+        self.snapshot.drm_capture = Some(enabled);
+        Ok(())
     }
 
     pub fn security_supported(&self) -> bool {

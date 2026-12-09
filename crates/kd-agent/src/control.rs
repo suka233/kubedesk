@@ -83,6 +83,8 @@ pub struct Panel {
     require_fixed: bool,
     switch_ready: Cell<bool>,
     switch_links: RefCell<JoinSet<()>>,
+    #[cfg(target_os = "linux")]
+    drm_capture: RefCell<Option<(std::path::PathBuf, watch::Sender<bool>)>>,
 }
 impl Drop for Panel {
     fn drop(&mut self) {
@@ -167,6 +169,8 @@ impl Panel {
             require_fixed,
             switch_ready: Cell::new(false),
             switch_links: Default::default(),
+            #[cfg(target_os = "linux")]
+            drm_capture: RefCell::new(None),
         });
         let weak = Rc::downgrade(&panel);
         let task = tokio::task::spawn_local(async move {
@@ -295,6 +299,18 @@ impl Panel {
             snapshot.switch_supported = false;
             snapshot.group_chat_supported = false;
         });
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn configure_drm_capture(
+        &self,
+        directory: &std::path::Path,
+        enabled: watch::Sender<bool>,
+    ) {
+        let initial = *enabled.borrow();
+        self.drm_capture
+            .replace(Some((directory.to_owned(), enabled)));
+        self.change(|state| state.drm_capture = Some(initial));
     }
 
     fn has_interactive_panel(&self) -> bool {
@@ -723,6 +739,27 @@ impl Panel {
             Command::ApprovalMode { mode } => {
                 self.host.set_approval_mode(mode).map_err(core_error)?;
                 self.change(|state| state.approval_mode = self.host.approval_mode());
+            }
+            #[cfg(target_os = "linux")]
+            Command::DrmCapture { enabled } => {
+                self.host.require_settings_unlocked().map_err(core_error)?;
+                let configuration = self.drm_capture.borrow();
+                let (directory, active) = configuration.as_ref().ok_or_else(|| {
+                    Failure::new(
+                        "unsupported",
+                        "DRM capture requires the Linux system service",
+                    )
+                })?;
+                if *active.borrow() != enabled {
+                    crate::config::Settings::set_drm_capture(directory, enabled).map_err(
+                        |error| {
+                            tracing::warn!(%error, "could not save DRM capture setting");
+                            Failure::new("internal", "Could not save DRM capture setting")
+                        },
+                    )?;
+                    active.send_replace(enabled);
+                    self.change(|state| state.drm_capture = Some(enabled));
+                }
             }
             Command::UnlockSettings { pin } => {
                 self.host.unlock_settings(&pin).map_err(core_error)?

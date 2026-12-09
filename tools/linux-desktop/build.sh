@@ -15,7 +15,8 @@ if [ "$1" = checks ]; then
   rustup component add clippy
   cargo clippy --locked --workspace --all-targets --features kd-agent/linux-service-test -- -D warnings
   PS1= RUST_TEST_THREADS=1 cargo test --locked -j 1 \
-    -p kd-agent -p kd-core -p kd-flutter --features kd-agent/linux-service-test
+    -p kd-agent -p kd-capture -p kd-core -p kd-flutter -p kd-input -p kd-portal \
+    --features kd-agent/linux-service-test
   flutter pub get --enforce-lockfile
   for project in flutter_packages/kd_bridge apps/desktop; do
     (cd "$project" && flutter test --no-pub)

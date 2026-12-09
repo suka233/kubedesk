@@ -1828,6 +1828,21 @@ impl Root {
                     .await
                     .map(|_| "null".into()),
             ),
+            #[cfg(target_os = "linux")]
+            "set_drm_capture" => Some(match (&mut self.service, request.text.parse::<bool>()) {
+                (Some(service), Ok(enabled)) => service
+                    .set_drm_capture(enabled)
+                    .await
+                    .map(|_| "null".into()),
+                (None, _) => Err(BridgeError::new(
+                    "offline",
+                    "The Linux service panel is unavailable",
+                )),
+                (_, Err(_)) => Err(BridgeError::new(
+                    "invalid_argument",
+                    "Expected a DRM capture boolean",
+                )),
+            }),
             "background_status" => Some(Ok({
                 #[cfg(windows)]
                 let (available, enabled) = (

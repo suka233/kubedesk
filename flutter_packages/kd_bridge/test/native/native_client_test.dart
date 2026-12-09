@@ -35,32 +35,55 @@ void main() {
     );
   });
 
-  test('Linux reports live unattended and system service state', () async {
+  test(
+    'Linux reports live unattended and system service state',
+    () async {
+      api.service = true;
+      api.backgroundStatus = {
+        'available': true,
+        'enabled': true,
+        'hasPassword': true,
+        'deviceId': 'service-device',
+        'sessions': 2,
+        'permissionsGranted': false,
+        'drmCapture': false,
+        'readOnly': true,
+        'error': 'No active local session on seat0',
+      };
+      await client.start(dataDir: directory.path);
+      final unattended = await client.unattendedStatus();
+      expect(unattended.backgroundAvailable, isTrue);
+      expect(unattended.backgroundEnabled, isTrue);
+      expect(unattended.hasFixedPassword, isTrue);
+      expect(unattended.permissionsGranted, isFalse);
+      expect(unattended.drmCapture, isFalse);
+      expect(unattended.readOnly, isTrue);
+      final maintenance = client.desktopMaintenance!;
+      expect(maintenance.hostServiceSupported, isTrue);
+      final attached = await maintenance.hostServiceStatus();
+      expect(attached.deviceId, 'service-device');
+      expect(attached.sessions, 2);
+      expect(attached.error, 'No active local session on seat0');
+      api.backgroundStatus = {'available': false, 'enabled': false};
+      expect((await client.unattendedStatus()).backgroundEnabled, isFalse);
+      expect((await client.unattendedStatus()).drmCapture, isNull);
+      expect(
+        (await maintenance.hostServiceStatus()).registration,
+        'notRegistered',
+      );
+    },
+    skip: !Platform.isLinux,
+  );
+
+  test('Linux forwards the DRM setting to the service panel', () async {
     api.service = true;
-    api.backgroundStatus = {
-      'available': true,
-      'enabled': true,
-      'hasPassword': true,
-      'deviceId': 'service-device',
-      'sessions': 2,
-      'permissionsGranted': false,
-      'error': 'No active local session on seat0',
-    };
     await client.start(dataDir: directory.path);
-    final unattended = await client.unattendedStatus();
-    expect(unattended.backgroundAvailable, isTrue);
-    expect(unattended.backgroundEnabled, isTrue);
-    expect(unattended.hasFixedPassword, isTrue);
-    expect(unattended.permissionsGranted, isFalse);
-    final maintenance = client.desktopMaintenance!;
-    expect(maintenance.hostServiceSupported, isTrue);
-    final attached = await maintenance.hostServiceStatus();
-    expect(attached.deviceId, 'service-device');
-    expect(attached.sessions, 2);
-    expect(attached.error, 'No active local session on seat0');
-    api.backgroundStatus = {'available': false, 'enabled': false};
-    expect((await client.unattendedStatus()).backgroundEnabled, isFalse);
-    expect((await maintenance.hostServiceStatus()).registration, 'notRegistered');
+    await client.connectTargets.setDrmCapture(true);
+    await client.connectTargets.setDrmCapture(false);
+    expect(
+      api.hostCalls.where((call) => call['kind'] == 'set_drm_capture').map((call) => call['text']),
+      ['true', 'false'],
+    );
   }, skip: !Platform.isLinux);
 
   tearDown(() async {

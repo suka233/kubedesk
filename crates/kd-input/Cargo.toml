@@ -8,6 +8,7 @@ publish.workspace = true
 
 [features]
 default = ["native"]
+uinput = ["native", "dep:libc", "dep:nix"]
 native = [
     "dep:thiserror",
     "dep:tracing",
@@ -42,6 +43,8 @@ anyhow.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 kd-portal = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+nix = { workspace = true, optional = true, features = ["ioctl"] }
 x11rb = { workspace = true, optional = true, features = ["xtest", "randr"] }
 
 [[example]]

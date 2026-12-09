@@ -1,10 +1,11 @@
-use crate::Frame;
+use crate::{CaptureError, Frame};
 use tokio::sync::watch;
 
 #[derive(Clone, Default)]
 struct Packet {
     sequence: u64,
     frame: Option<Frame>,
+    error: Option<CaptureError>,
 }
 
 /// Producer for a single retained frame. Publishing replaces the previous frame.
@@ -45,6 +46,14 @@ impl FrameSender {
     pub fn is_closed(&self) -> bool {
         self.0.is_closed()
     }
+
+    #[cfg(all(feature = "drm", target_os = "linux"))]
+    pub(crate) fn fail(self, error: CaptureError) {
+        self.0.send_modify(|packet| {
+            packet.frame = None;
+            packet.error = Some(error);
+        });
+    }
 }
 
 impl FrameReceiver {
@@ -60,6 +69,11 @@ impl FrameReceiver {
     /// Whether the producer has stopped publishing.
     pub fn is_closed(&self) -> bool {
         self.inner.has_changed().is_err()
+    }
+
+    /// Returns the backend's diagnostic after the stream ends with an error.
+    pub fn terminal_error(&self) -> Option<CaptureError> {
+        self.inner.borrow().error.clone()
     }
 
     /// Waits for the newest frame, or returns None once capture has stopped.

@@ -20,6 +20,10 @@ mod channel;
     test
 ))]
 mod cursor;
+#[cfg(all(feature = "drm", target_os = "linux"))]
+mod drm;
+#[cfg(all(feature = "drm", target_os = "linux"))]
+pub use drm::DrmCapturer;
 mod frame;
 mod geometry;
 #[cfg(all(feature = "native", target_os = "linux"))]
@@ -37,7 +41,11 @@ mod rotation;
 mod macos;
 #[cfg(all(feature = "native", target_os = "windows"))]
 pub mod windows;
-#[cfg(any(test, all(feature = "native", target_os = "windows")))]
+#[cfg(any(
+    test,
+    all(feature = "native", target_os = "windows"),
+    all(feature = "drm", target_os = "linux")
+))]
 mod worker;
 
 pub use channel::{FrameReceiver, FrameSender, frame_channel};

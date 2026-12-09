@@ -705,6 +705,7 @@ class MockKubeDeskClient extends KubeDeskClient
 
   HostBackend _hostBackend = HostBackend.app;
   HostServiceConnection _hostServiceConnection = HostServiceConnection.notRunning;
+  bool _drmCapture = false;
   WindowsHostStatus? _hostServiceStatus;
   static const _appDeviceId = 'app-731520';
   final StreamController<HostBackend> _hostBackendController = StreamController.broadcast();
@@ -1405,9 +1406,9 @@ class MockKubeDeskClient extends KubeDeskClient
   Future<UnattendedStatus> unattendedStatus() async {
     final mac = options.platform == DevicePlatform.macos;
     final windows = options.platform == DevicePlatform.windows;
+    final linux = options.platform == DevicePlatform.linux;
     // A Linux desktop has a background service only when its package installed one.
-    final linuxInstalled =
-        options.platform == DevicePlatform.linux && (_maintenance?.hostServiceSupported ?? false);
+    final linuxInstalled = linux && (_maintenance?.hostServiceSupported ?? false);
     final service =
         _hostBackend == HostBackend.service ||
         _hostServiceConnection == HostServiceConnection.otherSession ||
@@ -1425,7 +1426,26 @@ class MockKubeDeskClient extends KubeDeskClient
           (mac && (_settings.launchAtLogin || service)) || ((windows || linuxInstalled) && service),
       permissionsGranted: !mac || (_permissions.screenRecording && _permissions.accessibility),
       approvalMode: _settings.approvalMode,
+      drmCapture: linux && service && _hostServiceConnection != HostServiceConnection.otherSession
+          ? _drmCapture
+          : null,
+      readOnly: linux && _hostServiceConnection == HostServiceConnection.readOnly,
     );
+  }
+
+  @override
+  Future<void> setDrmCapture(bool enabled) async {
+    if (options.platform != DevicePlatform.linux) {
+      throw const KdError(
+        'unsupported',
+        'DRM capture requires the Linux system service',
+      );
+    }
+    _requireFullHostPanel();
+    if (_hostServiceConnection != HostServiceConnection.attached) {
+      throw const KdError('offline', 'The Linux service panel is unavailable');
+    }
+    _drmCapture = enabled;
   }
 
   /// The current permission state without a round trip.

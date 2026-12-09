@@ -53,11 +53,10 @@ over a private inherited socket.
 
 X11 helpers can serve user sessions, display manager sign-in screens, and lock
 screens. An X11 display manager that keeps its Xorg cookie root-only can use a
-root helper for its sign-in screen. Wayland user sessions use the native
-backend available in the build. A Wayland sign-in screen or a terminal login
-leaves the service registered and reports the desktop as unavailable. Switching
-the foreground desktop or replacing a failed helper ends sessions using that
-desktop. Controllers can reconnect once the new helper is available.
+root helper for its sign-in screen. Unlocked Wayland sessions prefer the desktop
+portal. Switching the foreground desktop or replacing a failed helper ends
+sessions using that desktop. Controllers can reconnect to the same device once
+the new helper is available.
 
 The panel socket is `/run/kubedesk/panel.sock`. Kernel peer credentials identify
 root and the active login. Root and members of `sudo`, `admin`, or `wheel`
@@ -78,6 +77,7 @@ Root owns `/var/lib/kubedesk` with mode 0700. Set optional service overrides in
 ```toml
 server = "https://example.com"
 unattended = "fixedPasswordDirect"
+drm_capture = false
 ```
 
 `unattended` also accepts `alwaysConfirm`, `passwordDirect`, and the legacy
@@ -85,3 +85,22 @@ boolean values. With the setting omitted, administrators can change the mode
 from the panel. Set the fixed password from an administrator's panel. Use
 `systemctl status kubedesk-agent` to check the unit and
 `journalctl -u kubedesk-agent` to inspect its logs.
+
+### Experimental DRM capture
+
+Enable `drm_capture` in the administrator's panel or set it to `true` in
+`agent.toml` and restart the unit. The setting defaults to `false`. With the
+setting enabled, an active DRM output can be shared on a Wayland sign-in screen,
+on a Wayland lock screen, or while the seat is at a terminal or has no login.
+The same root helper can serve an approved connection on an unlocked Wayland
+desktop if its portal rejects initialization or fails to answer within 20
+seconds. The service tries the portal again after the fallback connections end.
+The usual fixed-password and approval policy applies to all of these paths.
+
+Only the dedicated root helper opens DRM devices and `/dev/uinput`. The desktop
+app and ordinary login helpers use their X11 or portal backends. The DRM path
+requires an active primary plane and a kernel with uinput. It uses the physical
+CRTC layout to map the absolute pointer. Character and text injection assume a
+US keyboard layout. The available EGL driver determines which tiled layouts can
+be captured. Proprietary NVIDIA drivers and displays without an active scanout
+are outside the supported configuration.

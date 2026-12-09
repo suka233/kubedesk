@@ -67,6 +67,7 @@ enum Display {
         authority: Option<PathBuf>,
     },
     Wayland(OsString),
+    Drm,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -295,6 +296,19 @@ fn session_language(login: &Login, proc: &Path) -> Option<OsString> {
 }
 
 impl Desktop {
+    pub fn drm() -> io::Result<Self> {
+        let account = Account::lookup(0, "root").map_err(io::Error::other)?;
+        Ok(Self {
+            account,
+            display: Display::Drm,
+            language: None,
+        })
+    }
+
+    pub fn is_wayland(&self) -> bool {
+        matches!(self.display, Display::Wayland(_))
+    }
+
     pub fn resolve(login: &Login, account: Account, proc: &Path) -> Result<Self, &'static str> {
         let (display, root_helper) = find_display(login, &account, proc)?;
         let account = if root_helper {
@@ -314,16 +328,21 @@ impl Desktop {
     #[cfg(feature = "linux-service-test")]
     pub fn fixture(
         account: Account,
-        name: &str,
+        login: &Login,
         authority: Option<PathBuf>,
     ) -> Result<Self, &'static str> {
-        x11_number(name).ok_or("Invalid fixture display")?;
+        let display = if login.kind == Kind::Wayland {
+            Display::Wayland(login.display.clone().into())
+        } else {
+            x11_number(&login.display).ok_or("Invalid fixture display")?;
+            Display::X11 {
+                name: login.display.clone(),
+                authority,
+            }
+        };
         Ok(Self {
             account,
-            display: Display::X11 {
-                name: name.into(),
-                authority,
-            },
+            display,
             language: None,
         })
     }
@@ -363,6 +382,7 @@ impl Desktop {
                     .env("XDG_SESSION_TYPE", "wayland")
                     .env("WAYLAND_DISPLAY", name);
             }
+            Display::Drm => {}
         }
 
         let uid = account.uid;
@@ -496,6 +516,10 @@ mod tests {
             Some(OsStr::new("/example"))
         );
         assert_eq!(environment[OsStr::new("USER")], Some(OsStr::new("example")));
+        assert_eq!(
+            environment[OsStr::new("LANG")],
+            Some(OsStr::new("en_US.UTF-8"))
+        );
         assert_eq!(
             environment[OsStr::new("XDG_RUNTIME_DIR")],
             Some(OsStr::new("/run/user/1001"))

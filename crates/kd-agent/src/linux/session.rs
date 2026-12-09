@@ -20,6 +20,7 @@ const SEAT_PATH: &str = "/org/freedesktop/login1/seat/seat0";
 pub(super) enum Kind {
     X11,
     Wayland,
+    Tty,
     Other,
 }
 
@@ -64,6 +65,7 @@ impl Login {
         let kind = match take::<String>(&mut properties, "Type")?.as_str() {
             "x11" => Kind::X11,
             "wayland" => Kind::Wayland,
+            "tty" => Kind::Tty,
             _ => Kind::Other,
         };
         let class = match take::<String>(&mut properties, "Class")?.as_str() {
@@ -120,6 +122,7 @@ pub(super) struct Seat {
     pub login: Option<Login>,
     pub account: Option<Account>,
     pub desktop: Result<Desktop, &'static str>,
+    vacant: bool,
 }
 
 impl Seat {
@@ -129,12 +132,16 @@ impl Seat {
             login: None,
             account: None,
             desktop: Err(reason),
+            vacant: false,
         }
     }
 
     fn resolve(login: Option<Login>) -> Self {
         let Some(login) = login else {
-            return Self::unavailable("No active local session on seat0");
+            return Self {
+                vacant: true,
+                ..Self::unavailable("No active local session on seat0")
+            };
         };
         if !login.local_active {
             return Self::unavailable("No active local session on seat0");
@@ -156,11 +163,24 @@ impl Seat {
             login: Some(login),
             account,
             desktop,
+            vacant: false,
         }
     }
 
     pub fn interactive(&self) -> bool {
         self.desktop.is_ok() && self.login.as_ref().is_some_and(Login::interactive)
+    }
+
+    pub fn needs_drm(&self) -> bool {
+        self.vacant
+            || self.login.as_ref().is_some_and(|login| match login.kind {
+                Kind::Tty => true,
+                Kind::Wayland => {
+                    login.system_screen()
+                        || login.user_session() && (login.locked || self.desktop.is_err())
+                }
+                _ => false,
+            })
     }
 
     fn publish(mut self, state: &watch::Sender<Self>) {
@@ -327,16 +347,17 @@ async fn watch_fixture(state: &watch::Sender<Seat>, path: PathBuf) {
                 let account = Account::lookup(login.uid, &login.name).ok();
                 let desktop = login.support().and_then(|()| {
                     let account = account.as_ref().ok_or("Fixture user unavailable")?;
-                    Desktop::fixture(account.clone(), &login.display, value.authority)
+                    Desktop::fixture(account.clone(), &login, value.authority)
                 });
                 Seat {
                     generation: 0,
                     login: Some(login),
                     account,
                     desktop,
+                    vacant: false,
                 }
             }
-            Ok(None) => Seat::unavailable("No active local session on seat0"),
+            Ok(None) => Seat::resolve(None),
             Err(error) => {
                 tracing::debug!(%error, "invalid seat fixture");
                 Seat::unavailable("The test seat is unavailable")
@@ -405,6 +426,30 @@ mod tests {
         let login = Login::parse("c1".into(), values).unwrap();
         assert!(login.support().is_ok());
         assert!(!login.interactive());
+    }
+
+    #[test]
+    fn drm_selection_requires_a_known_local_console_and_keeps_x11() {
+        assert!(!Seat::unavailable("logind is unavailable").needs_drm());
+        assert!(Seat::resolve(None).needs_drm());
+        for (kind, class, remote, locked, expected) in [
+            ("wayland", "greeter", false, false, true),
+            ("wayland", "lock-screen", false, true, true),
+            ("wayland", "user", false, true, true),
+            ("wayland", "user", true, true, false),
+            ("tty", "user", false, false, true),
+            ("x11", "user", false, true, false),
+            ("x11", "greeter", false, false, false),
+        ] {
+            let mut values = props(kind, class, remote, "active");
+            values.insert("LockedHint".into(), locked.into());
+            let login = Login::parse("c1".into(), values).unwrap();
+            assert_eq!(
+                Seat::resolve(Some(login)).needs_drm(),
+                expected,
+                "{kind} {class}"
+            );
+        }
     }
 
     #[test]
