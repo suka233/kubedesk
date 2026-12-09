@@ -29,7 +29,7 @@ use tokio::{
 };
 use tracing_subscriber::EnvFilter;
 
-use crate::{config::Settings, control::Panel, proxy};
+use crate::{config::Settings, control::Panel};
 
 const DATA: &str = "/var/lib/kubedesk";
 pub(crate) const PANEL_SOCKET: &str = "/run/kubedesk/panel.sock";
@@ -55,6 +55,8 @@ enum Entry {
         fd: RawFd,
         #[arg(long)]
         drm: bool,
+        #[arg(long)]
+        clipboard_fd: Option<RawFd>,
     },
 }
 
@@ -86,10 +88,14 @@ pub fn main() -> Result<()> {
                 .build()?
                 .block_on(LocalSet::new().run_until(run()))
         }
-        Entry::Helper { fd, drm } => tokio::runtime::Builder::new_current_thread()
+        Entry::Helper {
+            fd,
+            drm,
+            clipboard_fd,
+        } => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(broker::run_helper(fd, drm)),
+            .block_on(broker::run_helper(fd, drm, clipboard_fd)),
     }
 }
 
@@ -115,7 +121,10 @@ fn availability(
     drm_enabled: bool,
 ) -> (u64, ServiceDesktopAccess) {
     let Some(helper) = helper.filter(|helper| helper.current(seat, drm_enabled)) else {
-        return (0, ServiceDesktopAccess::Unavailable);
+        return (
+            0,
+            ServiceDesktopAccess::Unavailable(seat.unavailable_reason(drm_enabled)),
+        );
     };
     let access = if seat.interactive() {
         ServiceDesktopAccess::Interactive
@@ -238,7 +247,7 @@ async fn run() -> Result<()> {
                 Box::pin(async move {
                     let helper =
                         helper.ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
-                    proxy::resources_async(helper.rpc, slot).await
+                    helper.open(slot).await
                 })
             }
         }),
@@ -254,7 +263,13 @@ async fn run() -> Result<()> {
         approval_mode_managed: settings.unattended.is_some(),
         security_overrides: settings.host_security,
         policy: HostPolicy {
-            permissions: vec![Permission::View, Permission::Input],
+            permissions: vec![
+                Permission::View,
+                Permission::Input,
+                Permission::ClipboardRead,
+                Permission::ClipboardWrite,
+                Permission::Audio,
+            ],
             echo_chat: false,
             ..Default::default()
         },
@@ -291,12 +306,12 @@ async fn run() -> Result<()> {
         }
         let seat = seats.borrow();
         let reason = match (access, &seat.desktop) {
-            (ServiceDesktopAccess::Unavailable, Err(reason))
+            (ServiceDesktopAccess::Unavailable(_), Err(reason))
                 if !(*drm_enabled.borrow() && seat.needs_drm()) =>
             {
                 Some(*reason)
             }
-            (ServiceDesktopAccess::Unavailable, _) => Some("Waiting for the desktop helper"),
+            (ServiceDesktopAccess::Unavailable(_), _) => Some("Waiting for the desktop helper"),
             _ => None,
         };
         panel.service_desktop(reason);

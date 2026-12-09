@@ -6,17 +6,27 @@ packages=$(CDPATH= cd -- "$1" && pwd)
 mkdir -p "$2"
 evidence=$(CDPATH= cd -- "$2" && pwd)
 shift 2
-if [[ $# == 0 ]]; then set -- ubuntu:22.04 ubuntu:24.04 debian:12 linuxdeepin/deepin:25; fi
 
 shopt -s nullglob
-debs=("$packages"/KubeDesk-*-linux-x86_64.deb)
-images=("$packages"/KubeDesk-*-linux-x86_64.AppImage)
+debs=("$packages"/KubeDesk-*-linux-*.deb)
+images=("$packages"/KubeDesk-*-linux-*.AppImage)
 if [[ ${#debs[@]} != 1 || ${#images[@]} != 1 || ${debs[0]%.deb} != "${images[0]%.AppImage}" ]]; then
-    echo "Expected one matching pair of x86_64 deb and AppImage packages" >&2
+    echo "Expected one matching pair of deb and AppImage packages" >&2
     exit 1
 fi
 deb=/packages/${debs[0]##*/}
 appimage=/packages/${images[0]##*/}
+arch=${deb##*-linux-}
+arch=${arch%.deb}
+case "$arch" in
+    x86_64) platform=amd64 ;;
+    aarch64) platform=arm64 ;;
+    *) echo "Unsupported package architecture: $arch" >&2; exit 1 ;;
+esac
+if [[ $# == 0 ]]; then
+    set -- ubuntu:22.04 ubuntu:24.04 debian:12
+    if [[ $platform == amd64 ]]; then set -- "$@" linuxdeepin/deepin:25; fi
+fi
 (cd "$packages" && shasum -a 256 -c "${deb##*/}.sha256" "${appimage##*/}.sha256")
 
 mounts=(
@@ -36,7 +46,7 @@ for distribution in "$@"; do
     dest="$evidence/$label"
     mkdir -p "$dest"
     (
-        container=$(docker create --platform linux/amd64 --init --network bridge --shm-size=512m \
+        container=$(docker create --platform "linux/$platform" --init --network bridge --shm-size=512m \
             --env http_proxy --env https_proxy --env no_proxy \
             "${mounts[@]}" "$distribution" sleep infinity)
         cleanup() {
@@ -53,6 +63,7 @@ for distribution in "$@"; do
             apt-get update
             apt-get install -y --no-install-recommends "$1"
             dpkg-query -W -f="\${Status}\n" kubedesk
+            test "$(dpkg-query -W -f="\${Architecture}" kubedesk)" = "$(dpkg --print-architecture)"
             dpkg-query -L kubedesk > /tmp/evidence/deb-paths.txt
             test "$(cat /proc/1/comm)" != systemd
             for path in /opt/kubedesk/kubedesk-agent /opt/kubedesk/kubedesk-approval \
@@ -81,7 +92,7 @@ for distribution in "$@"; do
         entry=$(docker exec "$container" dpkg-query -L kubedesk | grep -E '^/usr/share/applications/[^/]+\.desktop$')
         id=$(basename "$entry" .desktop)
         docker exec --user smoke "$container" dbus-run-session -- xvfb-run -a \
-            -s '-screen 0 1280x850x24' sh /scripts/smoke-window.sh "$id" deb '' kubedesk-desktop
+            -s '-screen 0 1280x850x24' sh /scripts/smoke-window.sh "$id" deb "$arch" '' kubedesk-desktop
         docker exec "$container" sh -eu -c '
             test "$(readlink /usr/bin/kubedesk-desktop)" = /opt/kubedesk/kubedesk-desktop
             while IFS= read -r path; do
@@ -114,7 +125,7 @@ for distribution in "$@"; do
             echo "PASS AppImage contains the desktop only"
         ' sh "${launch[@]}"
         docker exec --user smoke "$container" dbus-run-session -- xvfb-run -a \
-            -s '-screen 0 1280x850x24' sh /scripts/smoke-window.sh "$id" appimage \
+            -s '-screen 0 1280x850x24' sh /scripts/smoke-window.sh "$id" appimage "$arch" \
             "$appimage" "${launch[@]}" --appimage-extract-and-run
     ) 2>&1 | tee "$dest/smoke.log"
 done

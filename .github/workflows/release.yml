@@ -166,7 +166,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config libasound2-dev libdav1d-dev libvpx-dev
+            build-essential clang cmake pkg-config libasound2-dev libdav1d-dev libpipewire-0.3-dev libvpx-dev
       - name: Build the native CLI
         run: cargo build --locked --release -p kd-cli --bin kubedesk
       - name: Package the binary and checksum
@@ -209,8 +209,9 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: linux-desktop-x86_64
+          pattern: linux-desktop-*
           path: dist
+          merge-multiple: true
       - name: Upload the Linux assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -221,9 +222,16 @@ jobs:
           cd dist
           x86="kubedesk-$VERSION-linux-x86_64.tar.gz"
           arm="kubedesk-$VERSION-linux-aarch64.tar.gz"
-          deb="KubeDesk-$VERSION-linux-x86_64.deb"
-          appimage="KubeDesk-$VERSION-linux-x86_64.AppImage"
-          sha256sum --check "$x86.sha256" "$arm.sha256" "$deb.sha256" "$appimage.sha256"
+          desktop=()
+          checksums=("$x86.sha256" "$arm.sha256")
+          for arch in x86_64 aarch64; do
+            for format in deb AppImage; do
+              asset="KubeDesk-$VERSION-linux-$arch.$format"
+              desktop+=("$asset" "$asset.sha256")
+              checksums+=("$asset.sha256")
+            done
+          done
+          sha256sum --check "${checksums[@]}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             # Another platform workflow may create the draft first.
             gh release create "$TAG" --verify-tag --draft --title "$TAG" || \
@@ -231,7 +239,7 @@ jobs:
           fi
           assets=("$x86" "$x86.sha256" "$arm" "$arm.sha256")
           if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]; then
-            assets+=("$deb" "$deb.sha256" "$appimage" "$appimage.sha256")
+            assets+=("${desktop[@]}")
           else
             echo '::warning::Skipped the Linux desktop packages: the release is already published.'
           fi

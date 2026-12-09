@@ -10,6 +10,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 use zbus::{Connection, MatchRule, MessageStream, fdo::PropertiesProxy, message::Type};
 
 use super::desktop::{Account, Desktop};
+use kd_core::internal::kd_proto::v1::DesktopUnavailable;
 
 const LOGIN: &str = "org.freedesktop.login1";
 const SEAT: &str = "org.freedesktop.login1.Seat";
@@ -171,6 +172,19 @@ impl Seat {
         self.desktop.is_ok() && self.login.as_ref().is_some_and(Login::interactive)
     }
 
+    pub fn unavailable_reason(&self, drm_enabled: bool) -> DesktopUnavailable {
+        if self.desktop.is_ok() || (drm_enabled && self.needs_drm()) {
+            return DesktopUnavailable::HelperPending;
+        }
+        match &self.login {
+            Some(login) if login.kind == Kind::Wayland && login.system_screen() => {
+                DesktopUnavailable::WaylandSignIn
+            }
+            Some(login) if login.kind == Kind::Tty => DesktopUnavailable::TextConsole,
+            _ => DesktopUnavailable::NoGraphicalSession,
+        }
+    }
+
     pub fn needs_drm(&self) -> bool {
         self.vacant
             || self.login.as_ref().is_some_and(|login| match login.kind {
@@ -307,6 +321,10 @@ async fn watch_fixture(state: &watch::Sender<Seat>, path: PathBuf) {
         greeter: bool,
         #[serde(default)]
         wayland: bool,
+        #[serde(default)]
+        tty: bool,
+        #[serde(default)]
+        xwayland_display: Option<String>,
     }
     let read = || -> Result<Option<Fixture>> {
         let file = std::fs::OpenOptions::new()
@@ -323,7 +341,9 @@ async fn watch_fixture(state: &watch::Sender<Seat>, path: PathBuf) {
     loop {
         let seat = match read() {
             Ok(Some(value)) => {
-                let kind = if value.wayland {
+                let kind = if value.tty {
+                    Kind::Tty
+                } else if value.wayland {
                     Kind::Wayland
                 } else {
                     Kind::X11
@@ -347,7 +367,12 @@ async fn watch_fixture(state: &watch::Sender<Seat>, path: PathBuf) {
                 let account = Account::lookup(login.uid, &login.name).ok();
                 let desktop = login.support().and_then(|()| {
                     let account = account.as_ref().ok_or("Fixture user unavailable")?;
-                    Desktop::fixture(account.clone(), &login, value.authority)
+                    Desktop::fixture(
+                        account.clone(),
+                        &login,
+                        value.authority,
+                        value.xwayland_display,
+                    )
                 });
                 Seat {
                     generation: 0,
@@ -375,6 +400,81 @@ async fn watch_fixture(state: &watch::Sender<Seat>, path: PathBuf) {
 mod tests {
     use super::*;
     use zbus::zvariant::{ObjectPath, Value};
+
+    #[tokio::test]
+    #[ignore = "requires an isolated system bus"]
+    async fn logind_inhibit_uses_one_fd_for_overlapping_connections() {
+        use std::{
+            io::{ErrorKind, Read},
+            os::unix::net::UnixStream,
+            sync::{
+                Arc, Mutex,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+        use zbus::zvariant::OwnedFd;
+
+        struct Logind {
+            requests: Arc<AtomicUsize>,
+            read_end: Arc<Mutex<Option<UnixStream>>>,
+        }
+
+        #[zbus::interface(name = "org.freedesktop.login1.Manager")]
+        impl Logind {
+            fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> OwnedFd {
+                assert_eq!((what, who, mode), ("sleep:idle", "KubeDesk", "block"));
+                assert!(!why.is_empty());
+                self.requests.fetch_add(1, Ordering::Relaxed);
+                let (read_end, write_end) = UnixStream::pair().unwrap();
+                read_end.set_nonblocking(true).unwrap();
+                *self.read_end.lock().unwrap() = Some(read_end);
+                std::os::fd::OwnedFd::from(write_end).into()
+            }
+        }
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let read_end = Arc::new(Mutex::new(None));
+        let _bus = zbus::connection::Builder::system()
+            .unwrap()
+            .name(LOGIN)
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/login1",
+                Logind {
+                    requests: requests.clone(),
+                    read_end: read_end.clone(),
+                },
+            )
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let first = kd_capture::portal::SleepInhibitor::acquire().await.unwrap();
+        let second = kd_capture::portal::SleepInhibitor::acquire().await.unwrap();
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        let mut read_end = read_end.lock().unwrap().take().unwrap();
+        let mut byte = [0];
+        drop(first);
+        assert_eq!(
+            read_end.read(&mut byte).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        drop(second);
+        // The server-side writer also closes once zbus releases its reply.
+        time::timeout(Duration::from_secs(2), async {
+            loop {
+                match read_end.read(&mut byte) {
+                    Ok(0) => break,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        time::sleep(Duration::from_millis(10)).await;
+                    }
+                    other => panic!("unexpected inhibitor socket result: {other:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
 
     fn props(kind: &str, class: &str, remote: bool, state: &str) -> HashMap<String, OwnedValue> {
         let user = ObjectPath::try_from("/org/freedesktop/login1/user/_1001").unwrap();
@@ -426,6 +526,86 @@ mod tests {
         let login = Login::parse("c1".into(), values).unwrap();
         assert!(login.support().is_ok());
         assert!(!login.interactive());
+    }
+
+    #[test]
+    fn reasons_distinguish_a_missing_desktop_from_a_pending_helper() {
+        let unavailable = Seat::resolve(None);
+        assert_eq!(
+            unavailable.unavailable_reason(false),
+            DesktopUnavailable::NoGraphicalSession
+        );
+        assert_eq!(
+            unavailable.unavailable_reason(true),
+            DesktopUnavailable::HelperPending
+        );
+        for (kind, class, expected) in [
+            ("tty", "user", DesktopUnavailable::TextConsole),
+            ("wayland", "greeter", DesktopUnavailable::WaylandSignIn),
+        ] {
+            let login = Login::parse("c1".into(), props(kind, class, false, "active")).unwrap();
+            let seat = Seat::resolve(Some(login));
+            assert_eq!(seat.unavailable_reason(false), expected);
+            assert_eq!(
+                seat.unavailable_reason(true),
+                DesktopUnavailable::HelperPending
+            );
+        }
+    }
+
+    #[test]
+    fn wayland_helper_uses_only_xwayland_credentials_from_its_login() {
+        let proc = tempfile::tempdir().unwrap();
+        let user = nix::unistd::User::from_uid(nix::unistd::getuid())
+            .unwrap()
+            .unwrap();
+        let uid = user.uid.as_raw();
+        let authority = proc.path().join("authority");
+        std::fs::write(&authority, "").unwrap();
+        let mut login =
+            Login::parse("c1".into(), props("wayland", "user", false, "active")).unwrap();
+        login.uid = uid;
+        let account = Account::lookup(uid, &user.name).unwrap();
+        for (pid, session, display, wayland) in [
+            (42, "c1", "example.com:42", "wayland-2"),
+            (43, "c2", ":43", "wayland-2"),
+            (44, "c1", ":44", "wayland-3"),
+            (45, "c1", ":45", "wayland-2"),
+        ] {
+            let process = proc.path().join(pid.to_string());
+            std::fs::create_dir(&process).unwrap();
+            std::fs::write(process.join("status"), format!("Uid:\t{uid}\t{uid}\n")).unwrap();
+            if pid == login.leader {
+                std::fs::write(
+                    process.join("cgroup"),
+                    format!("0::/user.slice/user-{uid}.slice/session-c1.scope"),
+                )
+                .unwrap();
+            }
+            std::fs::write(
+                process.join("environ"),
+                format!("XDG_SESSION_ID={session}\0WAYLAND_DISPLAY={wayland}\0DISPLAY={display}\0XAUTHORITY={}\0", authority.display()),
+            ).unwrap();
+        }
+        let desktop = Desktop::resolve(&login, account.clone(), proc.path()).unwrap();
+        assert!(desktop.has_clipboard());
+        let command = desktop.command(Path::new("/example/helper"), &[]);
+        let environment: HashMap<_, _> = command.get_envs().collect();
+        let var = |key| {
+            environment
+                .get(std::ffi::OsStr::new(key))
+                .copied()
+                .flatten()
+        };
+        assert_eq!(
+            var("XDG_SESSION_TYPE"),
+            Some(std::ffi::OsStr::new("wayland"))
+        );
+        assert_eq!(var("DISPLAY"), Some(std::ffi::OsStr::new(":45")));
+        assert_eq!(var("XAUTHORITY"), Some(authority.as_os_str()));
+        std::fs::remove_dir_all(proc.path().join("45")).unwrap();
+        let desktop = Desktop::resolve(&login, account, proc.path()).unwrap();
+        assert!(!desktop.has_clipboard());
     }
 
     #[test]
@@ -482,7 +662,7 @@ mod tests {
             .unwrap();
         let account = Account::lookup(user.uid.as_raw(), &user.name).unwrap();
         let desktop = Desktop::resolve(&login, account, proc.path()).unwrap();
-        let command = desktop.command(Path::new("/example/helper"), None);
+        let command = desktop.command(Path::new("/example/helper"), &[]);
         assert_eq!(
             command
                 .get_envs()

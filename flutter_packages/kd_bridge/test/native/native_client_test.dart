@@ -441,6 +441,27 @@ void main() {
     }
   });
 
+  test('native connect preserves desktop refusal codes and messages', () async {
+    await client.start(dataDir: directory.path);
+    for (final (code, message) in [
+      (KdErrorCode.linuxWaylandSignIn, 'Wayland sign-in is unavailable.'),
+      (KdErrorCode.linuxTextConsole, 'The host is on a text console.'),
+      (KdErrorCode.linuxNoGraphicalSession, 'The host has no graphical session.'),
+      (KdErrorCode.linuxDesktopHelperPending, 'The host desktop is getting ready.'),
+      (KdErrorCode.linuxDesktopConfirmationUnavailable, 'The host cannot confirm requests.'),
+    ]) {
+      api.connectError = rust.BridgeError(code: code, message: message);
+      await expectLater(
+        client.connect(const ConnectRequest(peerId: 'example-device')),
+        throwsA(
+          isA<KdError>()
+              .having((error) => error.code, 'code', code)
+              .having((error) => error.message, 'message', message),
+        ),
+      );
+    }
+  });
+
   test('native display events reach the connected viewer', () async {
     api.connectReply = const rust.SessionInfo(
       sessionId: 'viewer',

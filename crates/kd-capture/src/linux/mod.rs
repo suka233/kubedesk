@@ -29,8 +29,32 @@ fn connect() -> Result<(RustConnection, usize)> {
     x11rb::connect(None).map_err(platform)
 }
 
+fn scale_from_resources(resources: &[u8]) -> f64 {
+    String::from_utf8_lossy(resources)
+        .lines()
+        .rev()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim() == "Xft.dpi")
+        .and_then(|(_, value)| value.trim().parse::<f64>().ok())
+        .map(|dpi| dpi / 96.0)
+        .filter(|&scale| (scale as f32).is_normal() && scale > 0.0)
+        .unwrap_or(1.0)
+}
+
 fn enumerate(conn: &RustConnection, screen: usize) -> Result<Vec<DisplayInfo>> {
     let root = conn.setup().roots[screen].root;
+    let scale_factor = conn
+        .get_property(
+            false,
+            conn.setup().roots[0].root,
+            AtomEnum::RESOURCE_MANAGER,
+            AtomEnum::STRING,
+            0,
+            u32::MAX,
+        )
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map_or(1.0, |reply| scale_from_resources(&reply.value));
     let version = conn
         .randr_query_version(1, 3)
         .map_err(platform)?
@@ -83,11 +107,11 @@ fn enumerate(conn: &RustConnection, screen: usize) -> Result<Vec<DisplayInfo>> {
             name: String::from_utf8_lossy(&info.name).into_owned(),
             width: u32::from(crtc.width),
             height: u32::from(crtc.height),
-            scale_factor: 1.0,
+            scale_factor,
             position_pixels,
             position_points: LogicalPoint {
-                x: f64::from(crtc.x),
-                y: f64::from(crtc.y),
+                x: f64::from(crtc.x) / scale_factor,
+                y: f64::from(crtc.y) / scale_factor,
             },
             is_primary: output == primary,
             is_virtual: false,
@@ -113,6 +137,10 @@ pub(crate) struct X11Capturer {
 }
 
 impl Capturer for X11Capturer {
+    fn independent_display_capturer(&self) -> Option<Box<dyn Capturer>> {
+        Some(Box::<Self>::default())
+    }
+
     fn display_capture_factory(&self) -> Option<crate::DisplayCaptureFactory> {
         Some(Box::new(|| Box::<Self>::default()))
     }

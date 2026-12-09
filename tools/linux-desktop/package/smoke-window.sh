@@ -3,8 +3,9 @@ set -eu
 
 id=$1
 format=$2
-expected_image=$3
-shift 3
+arch=$3
+expected_image=$4
+shift 4
 state=$(mktemp -d)
 wm=
 process=
@@ -77,7 +78,7 @@ if [ "$format" = appimage ]; then
 else
     if grep -q '^APPIMAGE=' "$environment"; then exit 1; fi
 fi
-grep -F "desktop update platform platform=\"linux-x86_64-$format\"" "$native_log"
+grep -F "desktop update platform platform=\"linux-$arch-$format\"" "$native_log"
 
 cp "$native_log" "/tmp/evidence/$format-sdk.log"
 # Stop the GTK process before purging the package or leaving the AppImage sandbox.

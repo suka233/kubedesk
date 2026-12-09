@@ -29,8 +29,8 @@ including `libpipewire-0.3.so.0`. On Ubuntu 22.04, install `libpipewire-0.3-0`
 if the AppImage host does not already have it. Wayland hosting also needs a
 working desktop portal and PipeWire session in the signed-in desktop.
 
-On an x86_64 Docker host or an ARM64 host with x86_64 emulation, run the
-installation, launch and purge checks:
+Run the installation, launch and purge checks on either package architecture.
+The test picks the Docker platform from the package filename.
 
 ```sh
 bash tools/linux-desktop/package/smoke.sh /tmp/kubedesk-packages /tmp/kubedesk-smoke

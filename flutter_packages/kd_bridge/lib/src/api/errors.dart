@@ -39,6 +39,21 @@ abstract final class KdErrorCode {
   /// The peer user declined the request.
   static const rejected = 'rejected';
 
+  /// The service cannot share the Wayland sign-in screen.
+  static const linuxWaylandSignIn = 'linux_wayland_sign_in';
+
+  /// The host is on a Linux text console.
+  static const linuxTextConsole = 'linux_text_console';
+
+  /// The host has no available graphical session.
+  static const linuxNoGraphicalSession = 'linux_no_graphical_session';
+
+  /// The service is waiting for its desktop helper.
+  static const linuxDesktopHelperPending = 'linux_desktop_helper_pending';
+
+  /// The locked desktop or sign-in screen cannot confirm the connection.
+  static const linuxDesktopConfirmationUnavailable = 'linux_desktop_confirmation_unavailable';
+
   /// The target device is waiting for a server administrator to approve its registration.
   static const pendingApproval = 'pending_approval';
 

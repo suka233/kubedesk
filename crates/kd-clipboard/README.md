@@ -1,7 +1,10 @@
 # Clipboard
 
-Synchronous clipboard access for macOS and Windows. Other platforms return
-`Error::Unsupported`.
+Synchronous clipboard access for macOS, Windows, and Linux with an X server.
+On Linux the backend connects to `DISPLAY`, using `XAUTHORITY` when supplied.
+It works with XWayland when the session exposes its X display and clipboard
+bridge. A Wayland session without XWayland has no native adapter in this crate.
+Other operating systems return `Error::Unsupported`.
 
 ```rust,no_run
 use kd_clipboard::clipboard;
@@ -17,8 +20,9 @@ includes its plain text alternative. File descriptors use relative UTF-8 paths,
 sizes and optional Unix modification times in milliseconds. Directories and all
 their descendants are separate entries. Parent directories must be explicit and
 match the spelling of descendant paths exactly.
-Paths must be valid on both supported systems, with fewer than 260 UTF-16 units;
-device names, traversal, symlinks and case-insensitive duplicates are rejected.
+Paths must be portable across the supported systems and use fewer than
+260 UTF-16 units. Device names, traversal, symlinks and case-insensitive
+duplicates are rejected.
 
 `LocalFiles::from_paths` builds an indexed provider for a local selection.
 `ClipboardSnapshot::file_provider` reads a copied local selection using the same
@@ -51,13 +55,22 @@ requiring a seekable remote reader. Directories have attributes, files have
 64-bit sizes, and filenames retain their extensions. Transfers are synchronous;
 very large or slow transfers may block the receiving application's paste UI.
 
+On Linux, the X11 selection advertises UTF-8 text, HTML, PNG, and local files
+using `text/uri-list` and `x-special/gnome-copied-files`. Larger selections
+use X11 incremental transfers. A file paste first writes the selection to a
+private temporary directory and then supplies its URLs. Keep the clipboard
+handle alive until the paste completes. Availability of other formats
+across XWayland depends on the compositor and the receiving application.
+
 `watch()` returns a blocking receiver of external change events. macOS polls
-every 250 ms; Windows uses a hidden message window and clipboard notifications.
+every 250 ms. Windows uses a hidden message window and clipboard notifications.
+Linux uses XFixes selection notifications.
 Self-generated writes are suppressed. A slow subscriber may receive coalesced
 events and should read the current snapshot after a notification. Dropping the
-handle stops its worker and releases deferred clipboard ownership. Immediate
-text, HTML and images remain available. Shutdown waits for an active callback;
-providers should use transport timeouts so shutdown can finish.
+handle stops its worker and releases deferred clipboard ownership. Linux
+clipboard managers can retain immediate contents after the owner exits.
+Shutdown waits for an active callback. Providers should use transport timeouts
+so shutdown can finish.
 
 Run `cargo run -p kd-clipboard --example clip_demo --` with one of:
 

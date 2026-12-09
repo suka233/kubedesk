@@ -95,6 +95,8 @@ pub struct FeatureOptions {
     pub agent: Option<tokio::sync::mpsc::Sender<AgentCall>>,
     /// Injected clipboard, including deterministic test implementations.
     pub clipboard: Option<Arc<dyn Clipboard>>,
+    /// Opens a clipboard pinned to the authenticated service desktop.
+    pub clipboard_factory: Option<ClipboardFactory>,
     /// Opens the native clipboard on first use when no adapter was supplied.
     pub native_clipboard: bool,
     /// Exchanges text and PNGs with the application when no adapter was supplied.
@@ -135,6 +137,7 @@ impl Default for FeatureOptions {
             #[cfg(feature = "agent")]
             agent: None,
             clipboard: None,
+            clipboard_factory: None,
             native_clipboard: false,
             app_clipboard: false,
             #[cfg(feature = "workspace")]

@@ -32,6 +32,16 @@ The JSON format is:
       "url": "https://example.com/releases/KubeDesk-0.2.0-linux-x86_64.AppImage",
       "size": 123456,
       "sha256": "replace with the 64 hexadecimal SHA-256 characters"
+    },
+    "linux-aarch64-deb": {
+      "url": "https://example.com/releases/KubeDesk-0.2.0-linux-aarch64.deb",
+      "size": 123456,
+      "sha256": "replace with the 64 hexadecimal SHA-256 characters"
+    },
+    "linux-aarch64-appimage": {
+      "url": "https://example.com/releases/KubeDesk-0.2.0-linux-aarch64.AppImage",
+      "size": 123456,
+      "sha256": "replace with the 64 hexadecimal SHA-256 characters"
     }
   }
 }

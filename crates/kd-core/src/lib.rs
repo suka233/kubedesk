@@ -62,7 +62,7 @@ pub use host::WorkspaceAdjustment;
 pub use host::windows_local_input_activity;
 pub use host::{
     HostConfig, HostEvent, HostHandle, HostRejection, HostRejectionReason, HostServerStatus,
-    ServiceDesktop, ServiceDesktopAccess, WindowsSessionProvider,
+    ServiceDesktop, ServiceDesktopAccess, ServiceDesktopResources, WindowsSessionProvider,
 };
 /// Native assistance failures, independent of optional platform backends.
 pub use kd_assist::Error as AssistanceError;

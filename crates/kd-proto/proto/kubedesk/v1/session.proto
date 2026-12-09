@@ -600,10 +600,21 @@ enum AuthStatus {
   AUTH_STATUS_UNSUPPORTED_METHOD = 6;
 }
 
+// Optional detail for a denied request when the service cannot share its desktop.
+enum DesktopUnavailable {
+  DESKTOP_UNAVAILABLE_UNSPECIFIED = 0;
+  DESKTOP_UNAVAILABLE_WAYLAND_SIGN_IN = 1;
+  DESKTOP_UNAVAILABLE_TEXT_CONSOLE = 2;
+  DESKTOP_UNAVAILABLE_NO_GRAPHICAL_SESSION = 3;
+  DESKTOP_UNAVAILABLE_HELPER_PENDING = 4;
+  DESKTOP_UNAVAILABLE_CONFIRMATION_UNAVAILABLE = 5;
+}
+
 // Only the device issues grants. A non-success result grants no permissions.
 message AuthResult {
   AuthStatus status = 1;
   repeated Permission granted_permissions = 2;
+  DesktopUnavailable desktop_unavailable = 3;
 }
 
 // Replaces the entire granted set; an empty set revokes all permissions.

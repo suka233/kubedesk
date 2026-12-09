@@ -15,8 +15,16 @@ if [ "$1" = checks ]; then
   rustup component add clippy
   cargo clippy --locked --workspace --all-targets --features kd-agent/linux-service-test -- -D warnings
   PS1= RUST_TEST_THREADS=1 cargo test --locked -j 1 \
-    -p kd-agent -p kd-capture -p kd-core -p kd-flutter -p kd-input -p kd-portal \
+    -p kd-agent -p kd-assist -p kd-capture -p kd-clipboard -p kd-core -p kd-flutter \
+    -p kd-input -p kd-portal -p kd-proto -p kd-sdk -p kd-session \
     --features kd-agent/linux-service-test
+  xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' cargo test --locked -p kd-capture \
+    linux::tests::x11_capture_changes_with_window -- --ignored --exact
+  dbus-run-session -- sh -ec '
+    export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+    cargo test --locked -p kd-agent --features linux-service-test \
+      linux::session::tests::logind_inhibit_uses_one_fd_for_overlapping_connections -- --ignored --exact
+  '
   flutter pub get --enforce-lockfile
   for project in flutter_packages/kd_bridge apps/desktop; do
     (cd "$project" && flutter test --no-pub)

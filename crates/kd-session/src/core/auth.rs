@@ -9,7 +9,7 @@ use kd_crypto::{
 };
 use kd_proto::v1::{
     Argon2Parameters, AuthChallenge, AuthConfirm, AuthMethod, AuthPake, AuthResult, AuthStatus,
-    PasswordChallenge, PasswordKind, Permission,
+    DesktopUnavailable, PasswordChallenge, PasswordKind, Permission,
 };
 use zeroize::Zeroizing;
 
@@ -115,6 +115,8 @@ pub enum ApprovalDecision {
     Allow(Vec<Permission>),
     /// Refuse the connection.
     Deny,
+    /// Refuse the connection because this desktop cannot accept it.
+    DesktopUnavailable(DesktopUnavailable),
 }
 
 enum HostState {
@@ -319,8 +321,12 @@ impl HostAuth {
             return Err(Error::Protocol("authentication factors incomplete"));
         }
         self.state = HostState::Failed;
-        let ApprovalDecision::Allow(approved) = decision else {
-            return Err(Error::Authentication(AuthStatus::Denied));
+        let approved = match decision {
+            ApprovalDecision::Allow(approved) => approved,
+            ApprovalDecision::Deny => return Err(Error::Authentication(AuthStatus::Denied)),
+            ApprovalDecision::DesktopUnavailable(reason) => {
+                return Err(Error::DesktopUnavailable(reason));
+            }
         };
         let policy = self.policy.lock().expect("policy lock poisoned");
         let grants = self
@@ -337,6 +343,7 @@ impl HostAuth {
         Ok(AuthResult {
             status: AuthStatus::Success as i32,
             granted_permissions: grants,
+            desktop_unavailable: 0,
         })
     }
 }
@@ -550,10 +557,7 @@ impl ViewerAuth {
         let status = AuthStatus::try_from(result.status)
             .map_err(|_| Error::Protocol("unknown authentication result"))?;
         if status != AuthStatus::Success {
-            if !result.granted_permissions.is_empty() {
-                return Err(Error::Protocol("failed authentication grants permissions"));
-            }
-            return Err(Error::Authentication(status));
+            return Err(auth_rejection(result, status));
         }
         if !matches!(self.state, ViewerState::Verified) {
             return Err(Error::Protocol("unconfirmed authentication"));
@@ -564,4 +568,17 @@ impl ViewerAuth {
         }
         Ok(grants)
     }
+}
+
+pub(crate) fn auth_rejection(result: &AuthResult, status: AuthStatus) -> Error {
+    if !result.granted_permissions.is_empty() {
+        return Error::Protocol("failed authentication grants permissions");
+    }
+    if status == AuthStatus::Denied
+        && let Ok(reason) = DesktopUnavailable::try_from(result.desktop_unavailable)
+        && reason != DesktopUnavailable::Unspecified
+    {
+        return Error::DesktopUnavailable(reason);
+    }
+    Error::Authentication(status)
 }

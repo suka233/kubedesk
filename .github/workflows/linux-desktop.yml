@@ -13,8 +13,18 @@ permissions:
 
 jobs:
   package:
-    name: Linux desktop (x86_64)
-    runs-on: ubuntu-24.04
+    name: Linux desktop (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            platform: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            platform: arm64
+            runner: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
       KD_BRAND_FILE: ${{ github.workspace }}/config/brand.official.toml
@@ -29,22 +39,23 @@ jobs:
             ${{ runner.temp }}/linux-desktop-cache/registry/cache
             ${{ runner.temp }}/linux-desktop-cache/registry/index
             ${{ runner.temp }}/linux-desktop-cache/codecs
-          key: linux-desktop-amd64-jammy-${{ hashFiles('Cargo.lock', 'tools/linux-desktop/package/runtime/Cargo.lock', 'tools/linux-desktop/Dockerfile', 'tools/linux-desktop/static-codecs.sh') }}
-          restore-keys: linux-desktop-amd64-jammy-
+          key: linux-desktop-${{ matrix.platform }}-jammy-${{ hashFiles('Cargo.lock', 'tools/linux-desktop/package/runtime/Cargo.lock', 'tools/linux-desktop/Dockerfile', 'tools/linux-desktop/static-codecs.sh') }}
+          restore-keys: linux-desktop-${{ matrix.platform }}-jammy-
       - name: Build and lint the packages
         env:
           KD_LINUX_CACHE_DIR: ${{ runner.temp }}/linux-desktop-cache
-        run: bash tools/linux-desktop/run.sh "$RUNNER_TEMP/linux-desktop" --package amd64
+          PLATFORM: ${{ matrix.platform }}
+        run: bash tools/linux-desktop/run.sh "$RUNNER_TEMP/linux-desktop" --package "$PLATFORM"
       - name: Install and launch on Ubuntu 22.04
         run: |
           bash tools/linux-desktop/package/smoke.sh "$RUNNER_TEMP/linux-desktop" \
             "$RUNNER_TEMP/linux-desktop-smoke" ubuntu:22.04
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: linux-desktop-x86_64
+          name: linux-desktop-${{ matrix.arch }}
           path: |
-            ${{ runner.temp }}/linux-desktop/KubeDesk-*-linux-x86_64.deb*
-            ${{ runner.temp }}/linux-desktop/KubeDesk-*-linux-x86_64.AppImage*
+            ${{ runner.temp }}/linux-desktop/KubeDesk-*-linux-${{ matrix.arch }}.deb*
+            ${{ runner.temp }}/linux-desktop/KubeDesk-*-linux-${{ matrix.arch }}.AppImage*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
