@@ -117,7 +117,6 @@ pub(super) fn wait_until_ready(ready: &mpsc::Receiver<Result<()>>) -> Result<()>
 #[derive(Default)]
 struct State {
     video: Option<sys::spa_video_info_raw>,
-    pending_format: Option<sys::spa_video_info_raw>,
     error: Option<CaptureError>,
     last_frame: Option<Instant>,
     cursor: CursorUpdate,
@@ -131,7 +130,7 @@ fn capture(
     ready: &mut Option<mpsc::SyncSender<Result<()>>>,
 ) -> Result<()> {
     let node = display.monitor.node_id;
-    let cursor_metadata = session.cursor_metadata() && output.is_some();
+    let cursor_metadata = session.cursor_metadata();
     let fd = session.open_pipewire().map_err(platform)?;
     let main = pw::MainLoop::new().map_err(platform)?;
     let context = pw::Context::new(&main).map_err(platform)?;
@@ -149,6 +148,7 @@ fn capture(
     )
     .map_err(platform)?;
     let state = Rc::new(RefCell::new(State::default()));
+    let format_display = display.clone();
     let process_output = output.cloned();
     let process_display = display.clone();
     let period =
@@ -170,17 +170,20 @@ fn capture(
                 }
             }
         })
-        .param_changed(|id, state, param| {
+        .param_changed(move |id, state, param| {
             if id == sys::SPA_PARAM_Format {
                 let mut state = state.borrow_mut();
                 state.video = None;
-                state.pending_format = None;
                 if param.is_null() {
                     return;
                 }
                 // SAFETY: PipeWire owns the format POD for this callback.
                 match unsafe { parse_format(param) } {
-                    Ok(video) => state.pending_format = Some(video),
+                    Ok(video) => {
+                        *format_display.pixels.lock().unwrap() =
+                            (video.size.width, video.size.height);
+                        state.video = Some(video);
+                    }
                     Err(error) => state.error = Some(error),
                 }
             }
@@ -208,13 +211,14 @@ fn capture(
         })
         .register()
         .map_err(platform)?;
-    let format = serialize(format())?;
+    let params = stream_params(cursor_metadata)?;
+    let mut pods: Vec<_> = params.iter().map(|param| param.as_ptr().cast()).collect();
     stream
         .connect(
             Direction::Input,
             Some(node),
             StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS,
-            &mut [format.as_ptr().cast()],
+            &mut pods,
         )
         .map_err(platform)?;
 
@@ -226,28 +230,17 @@ fn capture(
         if main.iterate(LOOP_INTERVAL) < 0 {
             return Err(platform("the PipeWire event loop failed"));
         }
-        let (error, negotiated) = {
-            let mut state = state.borrow_mut();
-            (state.error.take(), state.pending_format.take())
-        };
-        if let Some(error) = error {
+        let mut state = state.borrow_mut();
+        if let Some(error) = state.error.take() {
             return Err(error);
         }
-        if let Some(video) = negotiated {
-            *display.pixels.lock().unwrap() = (video.size.width, video.size.height);
-            if output.is_none() {
+        if ready.is_some() {
+            if state.last_frame.is_some() || (output.is_none() && state.video.is_some()) {
                 if let Some(ready) = ready.take() {
                     let _ = ready.send(Ok(()));
                 }
-                return Ok(());
-            }
-            configure_buffers(&stream, cursor_metadata)?;
-            state.borrow_mut().video = Some(video);
-        }
-        if ready.is_some() {
-            if state.borrow().last_frame.is_some() {
-                if let Some(ready) = ready.take() {
-                    let _ = ready.send(Ok(()));
+                if output.is_none() {
+                    return Ok(());
                 }
             } else if output.is_some() && started.elapsed() >= FIRST_FRAME_TIMEOUT {
                 return Err(CaptureError::Timeout(
@@ -352,30 +345,44 @@ unsafe fn parse_format(param: *const sys::spa_pod) -> Result<sys::spa_video_info
     Ok(video)
 }
 
-fn configure_buffers<D>(stream: &Stream<D>, cursor: bool) -> Result<()> {
+fn stream_params(cursor: bool) -> Result<Vec<Vec<u64>>> {
     let types = (1 << sys::SPA_DATA_MemFd) | (1 << sys::SPA_DATA_MemPtr);
-    let buffers = serialize(Object {
+    // PipeWire can reuse the buffer pool allocated during the display probe.
+    // Advertise the capture requirements before that first link is negotiated.
+    let buffers = Object {
         type_: sys::SPA_TYPE_OBJECT_ParamBuffers,
         id: sys::SPA_PARAM_Buffers,
-        properties: vec![property(
-            sys::SPA_PARAM_BUFFERS_dataType,
-            Value::Choice(ChoiceValue::Int(Choice(
-                ChoiceFlags::empty(),
-                ChoiceEnum::Flags {
-                    default: types,
-                    flags: vec![types],
-                },
-            ))),
-        )],
-    })?;
-    let mut params = vec![buffers.as_ptr().cast()];
-    let metadata;
+        properties: vec![
+            property(
+                sys::SPA_PARAM_BUFFERS_buffers,
+                Value::Choice(ChoiceValue::Int(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Range {
+                        default: 4,
+                        min: 2,
+                        max: 16,
+                    },
+                ))),
+            ),
+            property(
+                sys::SPA_PARAM_BUFFERS_dataType,
+                Value::Choice(ChoiceValue::Int(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Flags {
+                        default: types,
+                        flags: vec![types],
+                    },
+                ))),
+            ),
+        ],
+    };
+    let mut params = vec![format(), buffers];
     if cursor {
         let size = |side: i32| {
             (size_of::<sys::spa_meta_cursor>() + size_of::<sys::spa_meta_bitmap>()) as i32
                 + side * side * 4
         };
-        metadata = serialize(Object {
+        params.push(Object {
             type_: sys::SPA_TYPE_OBJECT_ParamMeta,
             id: sys::SPA_PARAM_Meta,
             properties: vec![
@@ -395,10 +402,9 @@ fn configure_buffers<D>(stream: &Stream<D>, cursor: bool) -> Result<()> {
                     ))),
                 ),
             ],
-        })?;
-        params.push(metadata.as_ptr().cast());
+        });
     }
-    stream.update_params(&mut params).map_err(platform)
+    params.into_iter().map(serialize).collect()
 }
 
 impl Output {
@@ -541,6 +547,30 @@ fn video_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pipewire::spa::pod::deserialize::PodDeserializer;
+
+    #[test]
+    fn display_probe_advertises_multiple_buffers_at_connect() {
+        let params = stream_params(false).unwrap();
+        let bytes: Vec<_> = params[1]
+            .iter()
+            .flat_map(|word| word.to_ne_bytes())
+            .collect();
+        let (_, Value::Object(buffers)) = PodDeserializer::deserialize_from(&bytes).unwrap() else {
+            panic!("expected a buffer parameter object");
+        };
+        assert_eq!(buffers.id, sys::SPA_PARAM_Buffers);
+        assert!(buffers.properties.iter().any(|param| {
+            param.key == sys::SPA_PARAM_BUFFERS_buffers
+                && matches!(
+                    param.value,
+                    Value::Choice(ChoiceValue::Int(Choice(
+                        _,
+                        ChoiceEnum::Range { min: 2, .. }
+                    )))
+                )
+        }));
+    }
 
     #[test]
     fn pipewire_video_is_copied_to_bgra_and_checks_the_chunk() {
