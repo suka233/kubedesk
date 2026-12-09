@@ -13,6 +13,7 @@ mod control_switch;
 mod display_controls;
 mod features;
 mod frb_generated;
+mod host_platform;
 mod host_security;
 mod logging;
 mod runtime;

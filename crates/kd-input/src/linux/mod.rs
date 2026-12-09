@@ -188,7 +188,7 @@ impl X11Injector {
         Ok(code)
     }
 
-    fn reserve_character(&self, ch: char) -> Result<CharacterKey> {
+    fn reserve_character(&self, ch: char) -> Result<Option<CharacterKey>> {
         // Only hold the server while selecting and remapping a free key. Other
         // clients must run normally while consuming the generated key events.
         with_server_grab(&self.conn, || {
@@ -216,19 +216,19 @@ impl X11Injector {
             if width == 0 {
                 return Err(os("empty X11 keymap"));
             }
-            let free = map
-                .keysyms
-                .chunks_exact(width)
-                .enumerate()
-                .rev()
-                .find(|(index, symbols)| {
-                    let code = setup.min_keycode + *index as u8;
-                    symbols.iter().all(|symbol| *symbol == 0)
-                        && !modifiers.keycodes.contains(&code)
-                        && pressed[usize::from(code / 8)] & (1 << (code % 8)) == 0
-                        && !self.characters.values().any(|entry| entry.code == code)
-                })
-                .ok_or_else(|| os("no unused X11 keycode for Unicode input"))?;
+            let free =
+                map.keysyms
+                    .chunks_exact(width)
+                    .enumerate()
+                    .rev()
+                    .find(|(index, symbols)| {
+                        let code = setup.min_keycode + *index as u8;
+                        symbols.iter().all(|symbol| *symbol == 0)
+                            && !modifiers.keycodes.contains(&code)
+                            && pressed[usize::from(code / 8)] & (1 << (code % 8)) == 0
+                            && !self.characters.values().any(|entry| entry.code == code)
+                    });
+            let Some(free) = free else { return Ok(None) };
             let code = setup.min_keycode + free.0 as u8;
             let symbol = keysym(ch)?;
             let original = free.1.to_vec();
@@ -237,19 +237,15 @@ impl X11Injector {
                 .map_err(os)?
                 .check()
                 .map_err(os)?;
-            Ok(CharacterKey {
+            Ok(Some(CharacterKey {
                 code,
                 original,
                 symbol,
-            })
+            }))
         })
     }
 
     fn restore_character(&self, key: &CharacterKey) -> Result<()> {
-        // XSync only synchronizes the server. A short dwell gives ordinary event
-        // loops time to consume the mapping before it is restored; X11 has no
-        // acknowledgement that an arbitrary application committed a character.
-        std::thread::sleep(Duration::from_millis(20));
         with_server_grab(&self.conn, || {
             let current = self
                 .conn
@@ -274,6 +270,35 @@ impl X11Injector {
                 .check()
                 .map_err(os)
         })
+    }
+
+    fn release_character(&mut self, ch: char) -> Result<()> {
+        let key = &self.characters[&ch];
+        if self.held.contains(&Held::Char(ch)) {
+            self.fake(KEY_RELEASE_EVENT, key.code, 0, 0)?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.restore_character(key)?;
+        self.characters.remove(&ch);
+        self.forget(Held::Char(ch));
+        Ok(())
+    }
+
+    fn finish_text_batch(&mut self, batch: &mut Vec<char>) -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        // XSync only acknowledges the server. Keep every keysym assigned while
+        // the focused client translates the queued key events for this batch.
+        std::thread::sleep(Duration::from_millis(80));
+        let mut first = None;
+        for ch in batch.drain(..) {
+            if let Err(error) = self.release_character(ch) {
+                self.track(Held::Char(ch), true);
+                first.get_or_insert(error);
+            }
+        }
+        first.map_or(Ok(()), Err)
     }
 
     fn track(&mut self, input: Held, down: bool) {
@@ -406,32 +431,21 @@ impl InputInjector for X11Injector {
 
     fn key_char(&mut self, ch: char, down: bool) -> Result<()> {
         if down && !self.characters.contains_key(&ch) {
-            let key = self.reserve_character(ch)?;
+            let key = self
+                .reserve_character(ch)?
+                .ok_or_else(|| os("no unused X11 keycode for Unicode input"))?;
             self.characters.insert(ch, key);
         }
         let Some(key) = self.characters.get(&ch) else {
             return Ok(());
         };
-        let code = key.code;
-        self.track(Held::Char(ch), down);
-        self.fake(
-            if down {
-                KEY_PRESS_EVENT
-            } else {
-                KEY_RELEASE_EVENT
-            },
-            code,
-            0,
-            0,
-        )?;
         if down {
+            let code = key.code;
+            self.track(Held::Char(ch), true);
+            self.fake(KEY_PRESS_EVENT, code, 0, 0)?;
             std::thread::sleep(Duration::from_millis(20));
         } else {
-            if let Some(key) = self.characters.get(&ch) {
-                self.restore_character(key)?;
-            }
-            self.characters.remove(&ch);
-            self.forget(Held::Char(ch));
+            self.release_character(ch)?;
         }
         Ok(())
     }
@@ -440,11 +454,29 @@ impl InputInjector for X11Injector {
         if text.chars().any(|ch| self.characters.contains_key(&ch)) {
             return Err(InputError::CharacterHeld);
         }
-        for ch in text.chars() {
-            self.key_char(ch, true)?;
-            self.key_char(ch, false)?;
-        }
-        Ok(())
+        let mut batch = Vec::new();
+        let sent = (|| {
+            for ch in text.chars() {
+                if !self.characters.contains_key(&ch) {
+                    let mut key = self.reserve_character(ch)?;
+                    if key.is_none() && !batch.is_empty() {
+                        self.finish_text_batch(&mut batch)?;
+                        key = self.reserve_character(ch)?;
+                    }
+                    self.characters.insert(
+                        ch,
+                        key.ok_or_else(|| os("no unused X11 keycode for Unicode input"))?,
+                    );
+                    batch.push(ch);
+                }
+                self.key_char(ch, true)?;
+                self.fake(KEY_RELEASE_EVENT, self.characters[&ch].code, 0, 0)?;
+                self.forget(Held::Char(ch));
+            }
+            Ok(())
+        })();
+        let restored = self.finish_text_batch(&mut batch);
+        sent.and(restored)
     }
 
     fn release_all(&mut self) -> Result<()> {

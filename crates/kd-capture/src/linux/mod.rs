@@ -528,16 +528,23 @@ fn cursor_image(conn: &RustConnection) -> Result<CursorState> {
     }
     let rgba = straight_rgba(&cursor.cursor_image);
     let visible = rgba.chunks_exact(4).any(|pixel| pixel[3] != 0);
-    Ok(CursorState {
-        shape: CursorShape::new(
+    // GTK can hide the pointer with a transparent 1x1 XFixes cursor whose
+    // hotspot is (1, 1). Keep the hidden shape valid for the cursor channel.
+    let shape = if visible {
+        CursorShape::new(
             u32::from(cursor.width),
             u32::from(cursor.height),
             Point {
-                x: i32::from(cursor.xhot),
-                y: i32::from(cursor.yhot),
+                x: i32::from(cursor.xhot.min(cursor.width - 1)),
+                y: i32::from(cursor.yhot.min(cursor.height - 1)),
             },
             rgba.into(),
-        ),
+        )
+    } else {
+        CursorShape::new(1, 1, Point { x: 0, y: 0 }, Bytes::from_static(&[0; 4]))
+    };
+    Ok(CursorState {
+        shape,
         position_pixels: Point {
             x: i32::from(cursor.x),
             y: i32::from(cursor.y),

@@ -12,7 +12,7 @@ use crate::{
     runtime::emit,
 };
 
-pub(crate) const DESKTOP: bool = cfg!(any(target_os = "macos", windows));
+pub(crate) const DESKTOP: bool = cfg!(any(target_os = "macos", windows, target_os = "linux"));
 
 #[derive(Clone)]
 pub(crate) enum Backend {

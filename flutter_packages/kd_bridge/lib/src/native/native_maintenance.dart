@@ -49,6 +49,7 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
   bool _checkAfterOperation = false;
   Map<String, dynamic> _brand = {};
   String _version = '';
+  String _verifiedDownloadUrl = '';
   UpdateStatus _current = const UpdateStatus(phase: UpdatePhase.disabled);
 
   Future<void> start() {
@@ -156,11 +157,19 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
       final response = await _updater!.request(1, proxy: proxy());
       final available = response['available'] as Map<String, dynamic>?;
       final channel = available?['channel'] as Map<String, dynamic>?;
+      final manual = this is ManualUpdateDownload;
+      if (manual) {
+        final platforms = channel?['platforms'] as Map<String, dynamic>?;
+        final artifact = platforms?[available?['platform']] as Map<String, dynamic>?;
+        _verifiedDownloadUrl = artifact?['url'] as String? ?? '';
+      }
       _publish(
         channel == null
             ? const UpdateStatus(phase: UpdatePhase.idle)
             : UpdateStatus(
-                phase: response['downloaded'] == true ? UpdatePhase.ready : UpdatePhase.available,
+                phase: !manual && response['downloaded'] == true
+                    ? UpdatePhase.ready
+                    : UpdatePhase.available,
                 version: channel['version'] as String,
                 notes: channel['notes'] as String,
               ),
@@ -408,4 +417,39 @@ class NativeDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSet
     await _updater?.dispose();
     await Future.wait([_updates.close(), _autoCheckChanges.close()]);
   }
+}
+
+/// Opens authenticated package links in the Linux desktop browser.
+class NativeLinuxDesktopMaintenance extends NativeDesktopMaintenance
+    implements ManualUpdateDownload {
+  NativeLinuxDesktopMaintenance({
+    required super.dataDir,
+    required super.store,
+    required super.activeSessions,
+    required super.server,
+    required super.proxy,
+    required super.hostDevice,
+    required super.hasFixedPassword,
+    required super.setFixedPassword,
+    required super.beginHostHandoff,
+    required super.finishHostHandoff,
+    required super.prepareToExit,
+  });
+
+  @override
+  String get updateDownloadUrl =>
+      currentUpdate.phase == UpdatePhase.available ? _verifiedDownloadUrl : '';
+
+  @override
+  Future<void> openUpdateDownload() async {
+    final url = updateDownloadUrl;
+    if (url.isEmpty) return;
+    await NativeDesktopMaintenance._channel.invokeMethod<void>('openUrl', url);
+  }
+
+  @override
+  Future<void> downloadUpdate() async {}
+
+  @override
+  Future<void> installUpdate() async {}
 }

@@ -2359,6 +2359,10 @@ async fn run_host(
     if annotation.is_some() {
         kd_session::runtime::advertise_annotation(&mut hello);
     }
+    #[cfg(all(target_os = "linux", feature = "screen", feature = "input"))]
+    if callbacks.default_resources && !callbacks.pattern && !agent_verified {
+        kd_session::runtime::advertise_cursor_follow(&mut hello);
+    }
     #[cfg(feature = "assist")]
     let elevation = callbacks.assistance.elevation.clone();
     #[cfg(feature = "assist")]

@@ -409,6 +409,9 @@ impl DesktopUpdater {
         active_sessions: u32,
         proxy: Option<String>,
     ) -> Result<String, BridgeError> {
+        if cfg!(target_os = "linux") && matches!(operation, 2 | 3) {
+            return Err(BridgeError::unsupported("in-place updates"));
+        }
         let proxy = parse_proxy(proxy)?;
         self.0
             .request(operation, active_sessions, proxy.as_ref())

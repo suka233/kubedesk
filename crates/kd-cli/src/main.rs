@@ -324,6 +324,8 @@ struct HeadlessOptions {
     test_swipe: Vec<i32>,
     #[arg(long, hide = true, requires = "snapshot")]
     test_text: Option<String>,
+    #[arg(long, hide = true, requires = "snapshot")]
+    test_clipboard: bool,
 }
 
 struct IdentityUi {
@@ -820,6 +822,10 @@ async fn run_headless(mut session: kd_sdk::RemoteSession, connect: HeadlessOptio
             let _ = session.close().await;
             return Err(error);
         }
+    }
+    if connect.test_clipboard {
+        session.set_clipboard_enabled(true).await?;
+        println!("Clipboard synchronization enabled");
     }
     let started = tokio::time::Instant::now();
     let deadline = started + Duration::from_secs(connect.duration.unwrap_or(10));

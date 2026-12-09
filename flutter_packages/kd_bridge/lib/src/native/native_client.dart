@@ -50,6 +50,7 @@ class NativeKubeDeskClient
         VoiceClient,
         CameraClient,
         ConnectTargets,
+        HostPlatformSupportAccess,
         ControlSwitchAccess {
   /// Enable [cursorFollow] when the desktop session view presents a local pointer.
   factory NativeKubeDeskClient({
@@ -90,6 +91,10 @@ class NativeKubeDeskClient
   GroupChatAccess get hostGroupChatAccess => _groupChat;
 
   final bool _cursorFollow;
+
+  @override
+  HostPlatformSupport get hostPlatformSupport => _hostPlatformSupport;
+  HostPlatformSupport _hostPlatformSupport = const HostPlatformSupport.supported();
 
   late final NativeQr _qr;
 
@@ -448,6 +453,18 @@ class NativeKubeDeskClient
       },
     );
     await ready.future.timeout(const Duration(seconds: 5));
+    if (Platform.isLinux) {
+      final support =
+          jsonDecode(await _hostSetting('host_platform_support')) as Map<String, dynamic>;
+      _hostPlatformSupport = HostPlatformSupport(
+        level: HostSupportLevel.values.byName(support['level'] as String),
+        reason: switch (support['reason']) {
+          final String reason => HostUnavailableReason.values.byName(reason),
+          _ => null,
+        },
+        sessionType: support['sessionType'] as String,
+      );
+    }
     if (Platform.isAndroid) _androidHostApprovals = AndroidHostApprovals(incomingRequests);
     try {
       await _configure(_store.settings);
@@ -473,8 +490,11 @@ class NativeKubeDeskClient
       }
     }
     unawaited(_accountRestore = _restoreAccount());
-    if (Platform.isMacOS || Platform.isWindows) {
-      _maintenance = NativeDesktopMaintenance(
+    if (Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
+      final createMaintenance = Platform.isLinux
+          ? NativeLinuxDesktopMaintenance.new
+          : NativeDesktopMaintenance.new;
+      _maintenance = createMaintenance(
         dataDir: dataDir,
         store: _store,
         activeSessions: () => _sessions.length + _activeHosts.length + _stages.length,
@@ -1607,7 +1627,11 @@ class NativeKubeDeskClient
     }
     _store.settings = settings;
     await _store.save();
-    if (proxyChanged && old.launchAtLogin && settings.launchAtLogin && _maintenance != null) {
+    if (Platform.isMacOS &&
+        proxyChanged &&
+        old.launchAtLogin &&
+        settings.launchAtLogin &&
+        _maintenance != null) {
       try {
         await _maintenance!.setHostServiceProxy(proxy);
       } on KdError catch (error) {

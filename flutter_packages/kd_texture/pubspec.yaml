@@ -23,6 +23,8 @@ flutter:
         pluginClass: KdTexturePlugin
       ios:
         pluginClass: KdTexturePlugin
+      linux:
+        pluginClass: KdTexturePlugin
       macos:
         pluginClass: KdTexturePlugin
       windows:

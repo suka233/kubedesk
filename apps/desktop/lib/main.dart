@@ -10,6 +10,7 @@ import 'package:kd_bridge/native.dart';
 import 'brand.dart';
 import 'features/host/host_banner.dart';
 import 'features/host/host_coordinator.dart';
+import 'features/session/native_cursor.dart';
 import 'features/settings/maintenance_notice.dart';
 import 'shell/clipboard_memory.dart';
 import 'shell/codec_memory.dart';
@@ -31,6 +32,7 @@ Future<void> launchDesktop({
 }) async {
   final elapsed = Stopwatch()..start();
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isLinux) NativeCursor.instance = const _LinuxNativeCursor();
   installDartErrorReporting();
 
   final useMock =
@@ -133,4 +135,11 @@ Future<void> launchDesktop({
   await first;
   final session = await KubeDeskClient.instance.connect(initialConnection);
   Workspace.instance.openSession(session);
+}
+
+class _LinuxNativeCursor extends TextureNativeCursor {
+  const _LinuxNativeCursor();
+
+  @override
+  bool get supported => true;
 }

@@ -13,12 +13,13 @@ class WindowCapabilities {
     this.platform = 'unknown',
     this.multiView = false,
     this.ghost = false,
+    this.screenPositions = true,
     this.mainViewId = 0,
     this.chromeHeight = 40,
     this.leadingInset = 0,
   });
 
-  /// `macos`, `windows` or `unknown`.
+  /// `macos`, `windows`, `linux` or `unknown`.
   final String platform;
 
   /// Whether extra windows (extra Flutter views) can be created.
@@ -26,10 +27,13 @@ class WindowCapabilities {
 
   /// Whether a floating label can follow the pointer outside all windows.
   final bool ghost;
+
+  /// Whether native coordinates can identify the window under a dragged tab.
+  final bool screenPositions;
   final int mainViewId;
 
   /// Height of the strip drawn inside the native title area (macOS), or the
-  /// height used for the strip below the native caption (Windows).
+  /// height used for the strip below the native caption (Windows and Linux).
   final double chromeHeight;
 
   /// Width reserved for native window buttons at the leading edge of the
@@ -46,6 +50,7 @@ class WindowCapabilities {
     platform: (m['platform'] as String?) ?? 'unknown',
     multiView: (m['multiView'] as bool?) ?? false,
     ghost: (m['ghost'] as bool?) ?? false,
+    screenPositions: (m['screenPositions'] as bool?) ?? true,
     mainViewId: (m['mainViewId'] as num?)?.toInt() ?? 0,
     chromeHeight: (m['chromeHeight'] as num?)?.toDouble() ?? 40,
     leadingInset: (m['leadingInset'] as num?)?.toDouble() ?? 0,
@@ -212,8 +217,8 @@ abstract class WindowHost {
   Future<void> setFullscreen(int viewId, bool value);
   Future<void> setMinSize(int viewId, Size size);
 
-  /// Resizes the content area to [size] (logical pixels), keeping the
-  /// window's top-left corner where it is.
+  /// Resizes the content area to [size] (logical pixels) from the window's
+  /// top-left corner.
   Future<void> setContentSize(int viewId, Size size);
 
   /// Moves the window so its top-left corner is at [topLeft] (screen units).

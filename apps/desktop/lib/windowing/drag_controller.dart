@@ -69,7 +69,7 @@ class DragController extends ChangeNotifier {
   }
 
   /// Starts dragging [tab] out of the window [viewId].
-  Future<void> begin(TabState tab, int viewId) async {
+  Future<void> begin(TabState tab, int viewId, {Offset? local}) async {
     if (active || tab.isHome) return;
     _tab = tab;
     _sourceViewId = viewId;
@@ -77,7 +77,7 @@ class DragController extends ChangeNotifier {
     _resolution = DropResolution.nothing;
     HardwareKeyboard.instance.addHandler(_onKey);
     notifyListeners();
-    await update();
+    await update(local: local);
   }
 
   bool _onKey(KeyEvent e) {
@@ -90,8 +90,14 @@ class DragController extends ChangeNotifier {
 
   /// Re-reads the pointer and windows and updates the drop target. Calls that
   /// arrive while one is running are merged into a single follow-up.
-  Future<void> update() async {
+  Future<void> update({Offset? local}) async {
     if (!active) return;
+    if (!workspace.capabilities.screenPositions) {
+      // Wayland supplies view-local events while the pointer is grabbed.
+      final index = local == null ? null : _strips[_sourceViewId]?.indexAt(local);
+      if (index != null) workspace.reorderTab(_tab!.id, index);
+      return;
+    }
     if (_busy) {
       _dirty = true;
       return;
@@ -151,9 +157,14 @@ class DragController extends ChangeNotifier {
   }
 
   /// Finishes the drag: performs the move or tear-off the pointer is over.
-  Future<void> end() async {
+  Future<void> end({Offset? local}) async {
     final tab = _tab;
     if (tab == null) return;
+    if (!workspace.capabilities.screenPositions) {
+      await update(local: local);
+      _reset();
+      return;
+    }
     _ending = true;
     // Wait for a running update, then read the final position once more.
     while (_busy) {

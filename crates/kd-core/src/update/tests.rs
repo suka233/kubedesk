@@ -1,8 +1,77 @@
 use axum::{Router, extract::Path as RoutePath, response::Redirect, routing::get};
 use axum_server::tls_rustls::RustlsConfig;
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{Signer, SigningKey};
 
 use super::*;
+
+#[tokio::test]
+async fn signed_channel_accepts_linux_entries_next_to_existing_installers() {
+    let artifact = Artifact {
+        url: "https://example.com/installer".into(),
+        size: 1,
+        sha256: "0".repeat(64),
+    };
+    let published = [
+        "macos-aarch64",
+        "macos-x86_64",
+        "windows-x86_64",
+        "linux-x86_64-deb",
+        "linux-x86_64-appimage",
+    ];
+    let bytes = serde_json::to_vec(&Channel {
+        version: "0.2.0".into(),
+        released_at: "2026-01-01T00:00:00Z".into(),
+        notes: String::new(),
+        platforms: published
+            .into_iter()
+            .map(|platform| (platform.into(), artifact.clone()))
+            .collect(),
+    })
+    .unwrap();
+    let key = SigningKey::from_bytes(&[63; 32]);
+    let signature = key.sign(&bytes).to_bytes();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/channel.json", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let routes = Router::new()
+            .route("/channel.json", get(move || async move { bytes }))
+            .route(
+                "/channel.json.sig",
+                get(move || async move { signature.to_vec() }),
+            );
+        axum::serve(listener, routes).await.unwrap();
+    });
+    for platform in published {
+        let updater =
+            Updater::new(&url, key.verifying_key().to_bytes(), "0.1.4", platform).unwrap();
+        let update = updater.check().await.unwrap().unwrap();
+        assert_eq!(update.platform, platform);
+        assert_eq!(update.artifact().url, artifact.url);
+    }
+    for appimage in [false, true] {
+        let platform = platform_id("linux", "aarch64", appimage).unwrap();
+        let updater =
+            Updater::new(&url, key.verifying_key().to_bytes(), "0.1.4", platform).unwrap();
+        assert!(updater.check().await.unwrap().is_none());
+    }
+    assert_eq!(
+        platform_id("linux", "x86_64", false).unwrap(),
+        "linux-x86_64-deb"
+    );
+    assert_eq!(
+        platform_id("linux", "x86_64", true).unwrap(),
+        "linux-x86_64-appimage"
+    );
+    assert_eq!(
+        platform_id("linux", "aarch64", false).unwrap(),
+        "linux-aarch64-deb"
+    );
+    assert_eq!(
+        platform_id("linux", "aarch64", true).unwrap(),
+        "linux-aarch64-appimage"
+    );
+    server.abort();
+}
 
 #[tokio::test]
 async fn installer_download_follows_https_redirect_and_rejects_http() {

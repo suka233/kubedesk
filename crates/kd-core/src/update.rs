@@ -450,10 +450,22 @@ fn validate_url(value: &str) -> Result<Url> {
 
 /// Returns this binary's channel platform identifier.
 pub fn platform() -> Result<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Ok("macos-aarch64"),
-        ("macos", "x86_64") => Ok("macos-x86_64"),
-        ("windows", "x86_64") => Ok("windows-x86_64"),
+    platform_id(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::var_os("APPIMAGE").is_some(),
+    )
+}
+
+fn platform_id(os: &str, arch: &str, appimage: bool) -> Result<&'static str> {
+    match (os, arch, appimage) {
+        ("macos", "aarch64", _) => Ok("macos-aarch64"),
+        ("macos", "x86_64", _) => Ok("macos-x86_64"),
+        ("windows", "x86_64", _) => Ok("windows-x86_64"),
+        ("linux", "x86_64", true) => Ok("linux-x86_64-appimage"),
+        ("linux", "x86_64", false) => Ok("linux-x86_64-deb"),
+        ("linux", "aarch64", true) => Ok("linux-aarch64-appimage"),
+        ("linux", "aarch64", false) => Ok("linux-aarch64-deb"),
         _ => Err(Error::Invalid(
             "updates are not supported on this platform".into(),
         )),

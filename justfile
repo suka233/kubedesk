@@ -100,6 +100,10 @@ wasm:
 linux-test:
     sh tools/linux-test/run.sh
 
+# Build and exercise the Linux release bundle, saving evidence in the given directory.
+linux-desktop-test artifacts:
+    sh tools/linux-desktop/run.sh {{ quote(artifacts) }}
+
 # Run isolated local NAT and network impairment scenarios.
 netsim scenario="all":
     sh tools/netsim/run.sh {{ quote(scenario) }}
