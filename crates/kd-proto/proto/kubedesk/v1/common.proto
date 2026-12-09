@@ -83,6 +83,7 @@ enum Feature {
   FEATURE_GROUP_VOICE = 31;
   // Window-match results can describe a subscription to several displays.
   FEATURE_MATCH_WINDOW_MULTI_DISPLAY = 32;
+  // Internal negotiation marker. Advertise support through Hello.app_view.
   FEATURE_APP_VIEW = 33;
 }
 

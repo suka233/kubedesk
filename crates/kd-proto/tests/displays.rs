@@ -211,6 +211,39 @@ fn window_takeover_extends_the_existing_wire_messages() {
 }
 
 #[test]
+fn app_view_hello_field_is_compatible_with_legacy_peers() {
+    #[derive(Clone, PartialEq, Message)]
+    struct LegacyHello {
+        #[prost(message, optional, tag = "4")]
+        capabilities: Option<wire::Capabilities>,
+    }
+
+    let app_view_only = wire::Hello {
+        app_view: true,
+        ..Default::default()
+    };
+    assert_eq!(app_view_only.encode_to_vec(), [0xe8, 0x35, 0x01]); // Field 861, varint true.
+
+    let legacy = LegacyHello {
+        capabilities: Some(wire::Capabilities {
+            channels: vec![
+                wire::ChannelKind::Control as i32,
+                wire::ChannelKind::Video as i32,
+            ],
+            ..Default::default()
+        }),
+    };
+    let legacy_bytes = legacy.encode_to_vec();
+    let mut hello = wire::Hello::decode(legacy_bytes.as_slice()).unwrap();
+    assert!(!hello.app_view);
+
+    hello.app_view = true;
+    let bytes = hello.encode_to_vec();
+    assert_eq!(wire::Hello::decode(bytes.as_slice()).unwrap(), hello);
+    assert_eq!(LegacyHello::decode(bytes.as_slice()).unwrap(), legacy);
+}
+
+#[test]
 fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
     use wire::{AppViewAction as Action, AppViewEndReason as Reason, AppViewStatus as Status};
     assert_eq!(Feature::AppView as i32, 33);

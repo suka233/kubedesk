@@ -146,6 +146,8 @@ message Hello {
   bool annotation_requested = 831;
   // Opts into window match takeover requests and unsolicited taken-over results.
   bool match_window_takeover = 859;
+  // Supports remote application sessions over the video channel.
+  bool app_view = 861;
   // Optional account display name. The existing handshake label supplies the device name.
   // This is a presentation label supplied by the controller; it confers no authorization.
   string participant_name = 870;

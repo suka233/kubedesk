@@ -386,13 +386,8 @@ impl Lab {
         };
         let mut viewer = viewer_hello(&grants);
         viewer.platform = platform as i32;
-        advertise_app_view(&mut viewer);
-        let caps = viewer.capabilities.as_mut().unwrap();
-        caps.codecs = vec![wire::Codec::Vp8 as i32];
-        if !supported {
-            caps.features
-                .retain(|&feature| feature != Feature::AppView as i32);
-        }
+        viewer.app_view = supported;
+        viewer.capabilities.as_mut().unwrap().codecs = vec![wire::Codec::Vp8 as i32];
         let host_ui = HostUi::default();
         let viewer_ui = ViewerUi::default();
         let (accepted, connected) = tokio::join!(
@@ -470,6 +465,48 @@ async fn app_lab(exercise: impl Future<Output = ()>) {
     tokio::time::timeout(Duration::from_secs(25), LocalSet::new().run_until(exercise))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn app_view_is_negotiated_only_when_both_peers_advertise_it() {
+    app_lab(async {
+        for (host_support, viewer_support) in [(true, true), (true, false), (false, true)] {
+            let mut links = pair(MemoryOptions::default()).await;
+            let resources = resources(Arc::default(), 320, 180);
+            let mut host = host_hello(&*resources.encoders);
+            host.platform = Platform::Macos as i32;
+            if host_support {
+                advertise_app_view(&mut host);
+            }
+            let mut viewer = viewer_hello(&[Permission::View]);
+            viewer.platform = Platform::Windows as i32;
+            viewer.app_view = false;
+            if viewer_support {
+                advertise_app_view(&mut viewer);
+            }
+
+            let host_ui = HostUi::default();
+            let viewer_ui = ViewerUi::default();
+            let (accepted, connected) = tokio::join!(
+                links.host.authenticate_host(host, policy(false), &host_ui),
+                links
+                    .viewer
+                    .authenticate_viewer(viewer, &viewer_ui, &mut links.viewer_cache),
+            );
+            accepted.unwrap();
+            connected.unwrap();
+            for link in [&links.host, &links.viewer] {
+                let ready = link.ready().unwrap();
+                assert!(ready.permissions.contains(&Permission::View));
+                assert_eq!(
+                    ready.negotiated.features.contains(&Feature::AppView),
+                    host_support && viewer_support,
+                    "host support: {host_support}, viewer support: {viewer_support}"
+                );
+            }
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

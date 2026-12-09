@@ -260,7 +260,7 @@ pub(super) fn local_platform() -> Platform {
     }
 }
 
-fn hello(codecs: &[CodecKind], requested: &[Permission]) -> Hello {
+fn hello(platform: Platform, codecs: &[CodecKind], requested: &[Permission]) -> Hello {
     let codecs: Vec<_> = if cfg!(feature = "screen") {
         codecs.iter().map(|&kind| wire_codec(kind) as i32).collect()
     } else {
@@ -271,7 +271,7 @@ fn hello(codecs: &[CodecKind], requested: &[Permission]) -> Hello {
         session_health: true,
         protocol_version: kd_proto::PROTOCOL_VERSION,
         product_version: env!("CARGO_PKG_VERSION").into(),
-        platform: local_platform() as i32,
+        platform: platform as i32,
         capabilities: Some(Capabilities {
             codecs,
             channels: CHANNELS
@@ -353,15 +353,20 @@ pub fn advertise_camera(hello: &mut Hello) {
 
 /// Advertises actual encoder support. The viewer orders the shared codecs.
 pub fn host_hello(factory: &dyn EncoderFactory) -> Hello {
-    let mut hello = if cfg!(feature = "screen") {
-        hello(factory.available(), &[])
+    let codecs = if cfg!(feature = "screen") {
+        factory.available()
     } else {
-        hello(&[], &[])
+        &[]
     };
-    if cfg!(any(target_os = "macos", target_os = "windows")) {
+    host_hello_for(local_platform(), codecs)
+}
+
+fn host_hello_for(platform: Platform, codecs: &[CodecKind]) -> Hello {
+    let mut hello = hello(platform, codecs, &[]);
+    if matches!(platform, Platform::Macos | Platform::Windows) {
         advertise_cursor_follow(&mut hello);
     }
-    if cfg!(all(target_os = "macos", feature = "input")) {
+    if platform == Platform::Macos && cfg!(feature = "input") {
         advertise_input_method(&mut hello);
     }
     hello
@@ -409,7 +414,10 @@ pub fn advertise_match_window(hello: &mut Hello) {
 
 /// Advertises the remote application protocol alongside display subscriptions.
 pub fn advertise_app_view(hello: &mut Hello) {
-    advertise_display_feature(hello, Feature::AppView);
+    hello.app_view = hello
+        .capabilities
+        .as_ref()
+        .is_some_and(|caps| caps.channels.contains(&(ChannelKind::Video as i32)));
 }
 
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {
@@ -437,8 +445,22 @@ fn viewer_decoders() -> &'static [CodecKind] {
 
 /// Advertises actual decoder support and explicit viewer permission requests.
 pub fn viewer_hello(requested: &[Permission]) -> Hello {
+    viewer_hello_for(
+        local_platform(),
+        requested,
+        DESKTOP_ANNOTATION,
+        viewer_decoders,
+    )
+}
+
+fn viewer_hello_for(
+    platform: Platform,
+    requested: &[Permission],
+    desktop_annotation: bool,
+    decoders: impl Fn() -> &'static [CodecKind],
+) -> Hello {
     let video = cfg!(feature = "screen") && requested.contains(&Permission::View);
-    let mut hello = hello(if video { viewer_decoders() } else { &[] }, requested);
+    let mut hello = hello(platform, if video { decoders() } else { &[] }, requested);
     if video {
         super::advertise_annotation_view(&mut hello);
     }
@@ -446,10 +468,10 @@ pub fn viewer_hello(requested: &[Permission]) -> Hello {
         advertise_input_method(&mut hello);
     }
     #[cfg(feature = "screen")]
-    if requested.contains(&Permission::Camera) && viewer_decoders().contains(&CodecKind::Vp8) {
+    if requested.contains(&Permission::Camera) && decoders().contains(&CodecKind::Vp8) {
         advertise_camera(&mut hello);
     }
-    if DESKTOP_ANNOTATION
+    if desktop_annotation
         && (requested.contains(&Permission::Input) || requested.contains(&Permission::Annotation))
     {
         super::advertise_annotation(&mut hello);
@@ -471,7 +493,7 @@ pub fn viewer_hello(requested: &[Permission]) -> Hello {
             });
         return hello;
     }
-    if !cfg!(any(target_os = "android", target_os = "ios")) {
+    if !matches!(platform, Platform::Android | Platform::Ios) {
         advertise_multi_display(&mut hello);
         advertise_virtual_display(&mut hello);
         advertise_match_window(&mut hello);
@@ -736,6 +758,98 @@ impl DisplayMap {
 mod capability_tests {
     use super::*;
 
+    #[test]
+    fn app_view_advertisement_requires_video() {
+        let mut hello = viewer_hello(&[]);
+        advertise_app_view(&mut hello);
+        assert!(!hello.app_view);
+    }
+
+    #[cfg(all(
+        feature = "screen",
+        feature = "input",
+        feature = "clipboard",
+        feature = "files",
+        feature = "audio",
+        feature = "assist",
+        feature = "workspace",
+    ))]
+    #[test]
+    fn full_native_hellos_fit_the_legacy_feature_limit() {
+        use crate::{
+            Role,
+            core::validate_hello,
+            runtime::{
+                HostElevation, advertise_annotation, advertise_workspace,
+                features::workspace::OPERATIONS, windows_sessions,
+            },
+        };
+
+        let permissions = available_permissions();
+        let windows_operations: Vec<_> = OPERATIONS
+            .iter()
+            .copied()
+            .filter(|feature| *feature != Feature::WorkspaceVirtualDisplay)
+            .collect();
+        for (platform, controller_count, device_count) in [
+            (Platform::Windows, 32, 27),
+            (Platform::Macos, 32, 30),
+            (Platform::Linux, 32, 14),
+            (Platform::Android, 27, 14),
+            (Platform::Ios, 27, 14),
+        ] {
+            let desktop = matches!(
+                platform,
+                Platform::Windows | Platform::Macos | Platform::Linux
+            );
+            let mut controller = viewer_hello_for(platform, &permissions, desktop, || {
+                codec_preference(platform)
+            });
+            advertise_voice(&mut controller, true);
+            advertise_group_voice(&mut controller);
+            advertise_cursor_follow(&mut controller);
+
+            let mut device = host_hello_for(platform, &DESKTOP_PREFERENCE);
+            advertise_voice(&mut device, false);
+            advertise_group_voice(&mut device);
+            advertise_camera(&mut device);
+            advertise_annotation(&mut device);
+            advertise_multi_display(&mut device);
+            match platform {
+                Platform::Windows => {
+                    windows_sessions::advertise(&mut device);
+                    HostElevation::Administrator(None).advertise(&mut device);
+                    advertise_workspace(&mut device, &windows_operations);
+                }
+                Platform::Macos => {
+                    advertise_workspace(&mut device, OPERATIONS);
+                    advertise_virtual_display(&mut device);
+                    advertise_match_window(&mut device);
+                    advertise_app_view(&mut device);
+                }
+                _ => {}
+            }
+
+            for (role, mut hello, expected) in [
+                (Role::Controller, controller, controller_count),
+                (Role::Device, device, device_count),
+            ] {
+                // The embedding enables control switching when its backend is available.
+                let features = &mut hello.capabilities.as_mut().unwrap().features;
+                features.push(Feature::ControlSwitch as i32);
+                let count = features.len();
+                assert!(
+                    count <= 32,
+                    "{platform:?} {role:?} advertised {count} features"
+                );
+                assert_eq!(count, expected, "{platform:?} {role:?}");
+                assert!(!features.contains(&(Feature::AppView as i32)));
+                validate_hello(&hello).unwrap();
+                println!("{platform:?} {role:?} advertised {count} features");
+            }
+        }
+    }
+
     #[cfg(feature = "screen")]
     #[test]
     fn explicit_preference_preserves_order_and_falls_back_when_the_host_lacks_it() {
@@ -743,8 +857,7 @@ mod capability_tests {
         for platform in [Platform::Macos, Platform::Ios] {
             let mobile = platform == Platform::Ios;
             let default = codec_preference(platform);
-            let mut controller = hello(default, &[Permission::View]);
-            controller.platform = platform as i32;
+            let mut controller = hello(platform, default, &[Permission::View]);
             prefer_video_codec(&mut controller, Codec::H265);
             let capabilities = controller.capabilities.as_ref().unwrap();
             assert_eq!(
@@ -754,7 +867,7 @@ mod capability_tests {
                     .map(|codec| wire_codec(codec) as i32)
                     .collect::<Vec<_>>()
             );
-            let all = hello(&[Av1, H264, Vp8, H265, Vp9], &[]);
+            let all = hello(Platform::Macos, &[Av1, H264, Vp8, H265, Vp9], &[]);
             let negotiate = |host| {
                 crate::core::negotiate_hello(crate::Role::Controller, &controller, host).unwrap()
             };
@@ -773,7 +886,7 @@ mod capability_tests {
                 Some(if mobile { Codec::H264 } else { Codec::Av1 })
             );
 
-            let host = hello(&[Vp9, Vp8, H264], &[]);
+            let host = hello(Platform::Macos, &[Vp9, Vp8, H264], &[]);
             let negotiated = negotiate(&host);
             assert_eq!(negotiated.codec, Some(Codec::H264));
         }
@@ -836,6 +949,7 @@ mod capability_tests {
         });
         let viewer = |infos| {
             hello(
+                Platform::Windows,
                 &viewer_codecs(infos, Platform::Windows),
                 &[Permission::View],
             )
@@ -847,7 +961,11 @@ mod capability_tests {
             (&encoders[..2], viewer(&decoders), Codec::Vp9),
             (&encoders[..1], viewer(&decoders), Codec::Vp8),
         ] {
-            let host = hello(&advertised(encoders, true, &DESKTOP_PREFERENCE), &[]);
+            let host = hello(
+                Platform::Macos,
+                &advertised(encoders, true, &DESKTOP_PREFERENCE),
+                &[],
+            );
             let negotiated =
                 crate::core::negotiate_hello(crate::Role::Controller, &viewer, &host).unwrap();
             assert_eq!(negotiated.codec, Some(expected));
@@ -870,6 +988,7 @@ mod capability_tests {
             ..h264
         };
         let viewer = hello(
+            Platform::Ios,
             &viewer_codecs(&[vp8, vp9, h264], Platform::Ios),
             &[Permission::View],
         );
@@ -880,7 +999,11 @@ mod capability_tests {
             (&[vp8, vp9, h264], Codec::Vp9),
             (&[vp8], Codec::Vp8),
         ] {
-            let host = hello(&advertised(encoders, true, &DESKTOP_PREFERENCE), &[]);
+            let host = hello(
+                Platform::Macos,
+                &advertised(encoders, true, &DESKTOP_PREFERENCE),
+                &[],
+            );
             let negotiated = negotiate_hello(Role::Controller, &viewer, &host).unwrap();
             assert_eq!(negotiated.codec, Some(expected));
             assert_eq!(

@@ -15,8 +15,8 @@ pub struct NegotiatedCapabilities {
 ///
 /// Unknown values and unspecified codec/feature values are ignored. Control
 /// (wire value zero) is valid. Channels and features are deduplicated in the
-/// controller's order. No codec is required for a session without video; even
-/// with a mutual Video channel, callers must check `codec` before starting it.
+/// controller's order. AppView is negotiated through Hello. Starting video
+/// requires the Video channel and a shared codec.
 pub fn negotiate_capabilities(
     controller: &Capabilities,
     device: &Capabilities,
@@ -38,7 +38,7 @@ pub fn negotiate_capabilities(
     let mut features = Vec::new();
     for raw in &controller.features {
         if let Ok(feature) = Feature::try_from(*raw)
-            && feature != Feature::Unspecified
+            && !matches!(feature, Feature::Unspecified | Feature::AppView)
             && device.features.contains(raw)
             && !features.contains(&feature)
         {
@@ -58,15 +58,16 @@ mod tests {
 
     #[test]
     fn controller_preference_wins_and_unknowns_are_not_negotiated() {
+        let app_view = Feature::AppView as i32;
         let controller = Capabilities {
             codecs: vec![999, 0, Codec::Av1 as i32, Codec::Vp9 as i32],
             channels: vec![999, 0, 1, 0, 2, 4, 4],
-            features: vec![999, 0, 2, 1, 2, 4],
+            features: vec![999, 0, 2, 1, 2, 4, app_view],
         };
         let device = Capabilities {
             codecs: vec![999, 0, Codec::Vp9 as i32, Codec::Av1 as i32],
             channels: vec![999, 4, 0, 1],
-            features: vec![999, 0, 1, 2],
+            features: vec![999, 0, 1, 2, app_view],
         };
         assert_eq!(
             negotiate_capabilities(&controller, &device),

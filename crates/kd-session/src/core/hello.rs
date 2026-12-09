@@ -1,8 +1,6 @@
-#[cfg(feature = "runtime")]
-use kd_proto::v1::{ChannelKind, Feature};
 use kd_proto::{
     NegotiatedCapabilities, negotiate_capabilities,
-    v1::{Hello, Permission},
+    v1::{ChannelKind, Feature, Hello, Permission},
 };
 
 use crate::{Error, Result, Role};
@@ -81,6 +79,8 @@ pub fn validate_hello(hello: &Hello) -> Result<()> {
         || hello.participant_name.chars().any(char::is_control)
         || caps.codecs.len() > 32
         || caps.channels.len() > 32
+        // Older peers enforce this limit. Advertise new features in dedicated
+        // Hello fields, as with match_window_takeover.
         || caps.features.len() > 32
         || !caps.channels.contains(&0)
     {
@@ -98,8 +98,12 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
         Role::Controller => (local, peer),
         Role::Device => (peer, local),
     };
-    Ok(negotiate_capabilities(
+    let mut negotiated = negotiate_capabilities(
         controller.capabilities.as_ref().expect("validated Hello"),
         device.capabilities.as_ref().expect("validated Hello"),
-    ))
+    );
+    if controller.app_view && device.app_view && negotiated.channels.contains(&ChannelKind::Video) {
+        negotiated.features.push(Feature::AppView);
+    }
+    Ok(negotiated)
 }
