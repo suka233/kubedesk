@@ -483,9 +483,14 @@ mod tests {
                 administrator: false,
             },
             display: Display::Wayland("wayland-2".into()),
+            language: Some("zh_CN.UTF-8".into()),
         };
         let command = desktop.command(Path::new("/example/agent"), Some(3));
         let environment: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            environment[OsStr::new("LANG")],
+            Some(OsStr::new("zh_CN.UTF-8"))
+        );
         assert_eq!(
             environment[OsStr::new("HOME")],
             Some(OsStr::new("/example"))
