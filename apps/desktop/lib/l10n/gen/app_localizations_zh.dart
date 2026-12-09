@@ -4645,6 +4645,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appViewEndedBodyExited => '它在对方电脑上已经关闭，这里没有可显示的内容了。';
 
   @override
+  String get appWindowPaused => '已暂停';
+
+  @override
+  String get appWindowPausedHint => '点一下这个窗口，会自动恢复显示。';
+
+  @override
+  String appViewStartFailedBecause(String app, String reason) {
+    return '没能打开 $app：$reason';
+  }
+
+  @override
   String get sessionAssistNotAllowed => '对方未授权';
 
   @override

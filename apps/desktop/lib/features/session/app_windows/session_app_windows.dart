@@ -1,0 +1,722 @@
+import 'dart:async';
+import 'dart:ui';
+
+import 'package:flutter/foundation.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+
+import '../session_app_view.dart';
+import 'app_pointer_sender.dart';
+import 'app_window_geometry.dart';
+import 'app_window_registry.dart';
+import 'app_window_view.dart';
+import 'remote_app_windows_contract.dart';
+
+/// How long after the last change of the size of a window the other computer is asked
+/// for it: a drag of the edge is one request, not a hundred.
+const Duration kAppWindowResizeDebounce = Duration(milliseconds: 120);
+
+/// How long the application has no window before it is ended: its last window was
+/// closed, and nothing else is there to use. (A window that closes and another that
+/// opens in its place do not end it.)
+const Duration kAppWindowsEmptyEnd = Duration(milliseconds: 1500);
+
+/// How long the other computer has to show a first window after the application was
+/// started.
+const Duration kAppWindowsFirstWait = Duration(seconds: 15);
+
+/// One window of the remote application, as this computer has it: what the other
+/// computer says it is, and the native window that stands for it.
+class AppLocalWindow extends ChangeNotifier {
+  AppLocalWindow(this.id, this._info, this._children);
+
+  /// The window's ID on the other computer.
+  final int id;
+
+  /// The view of the native window; null until it is open.
+  int? viewId;
+  AppViewWindow _info;
+  List<AppViewWindow> _children;
+
+  /// The picture of the application's icon, where it has one.
+  Uint8List? icon;
+
+  /// The window has the keyboard (it is the one the user is in).
+  bool focused = false;
+  RemoteAppWindowState state = RemoteAppWindowState.normal;
+
+  /// Where the window's content starts on the screen; unknown until the native layer
+  /// says.
+  Offset? screenPosition;
+
+  /// The size the native window has, and the one the other computer has for it.
+  Size? localSize;
+  Size? hostSize;
+
+  /// What the native window is, as far as this side knows: what it was last told to be,
+  /// and the size the user gave it since.
+  RemoteAppWindowSpec? applied;
+
+  /// The size this side last set the native window to, which it reports back.
+  Size? setSize;
+
+  /// How far a drag the other computer carries out has moved the window so far.
+  Offset dragShift = Offset.zero;
+
+  /// The user is changing the size: a request is waiting or on its way.
+  bool sizing = false;
+  Timer? _resizeTimer;
+  bool _closing = false;
+
+  AppViewWindow get info => _info;
+
+  /// The menus and sheets that belong to the window.
+  List<AppViewWindow> get children => _children;
+
+  /// The picture of the window is not there: the other computer has no stream for it
+  /// now.
+  bool get paused => _info.paused;
+
+  bool get maximized =>
+      state == RemoteAppWindowState.maximized || state == RemoteAppWindowState.fullscreen;
+
+  void setInfo(AppViewWindow info, List<AppViewWindow> children) {
+    if (_info == info && listEquals(_children, children)) return;
+    _info = info;
+    _children = children;
+    notifyListeners();
+  }
+
+  void touch() => notifyListeners();
+}
+
+/// A menu or drop-down list of the remote application that reaches out of its
+/// window, in a native window of its own.
+class AppLocalPopup extends ChangeNotifier {
+  AppLocalPopup(this.id, this._info, this._parent);
+
+  final int id;
+  int? viewId;
+  AppViewWindow _info;
+  AppViewWindow _parent;
+  Offset? screenPosition;
+
+  AppViewWindow get info => _info;
+  AppViewWindow get parent => _parent;
+
+  void set(AppViewWindow info, AppViewWindow parent) {
+    if (_info == info && _parent == parent) return;
+    _info = info;
+    _parent = parent;
+    notifyListeners();
+  }
+}
+
+/// The windows of a remote application on this computer, one for each of the other
+/// computer's.
+///
+/// It follows the list of windows the other computer sends: a window that is new gets
+/// a native window of its size, one that is gone has its window closed, and a menu that
+/// reaches out of its window gets a window of its own where it belongs on the screen.
+/// What the user does to those windows is handed to the other computer: a new size, a
+/// maximised window, a closed one, the keyboard moving to another. And what the other
+/// computer does (it drags a window by its own title bar) is done to the windows here.
+///
+/// Like [SessionAppView], which owns it, one is kept per session.
+class SessionAppWindows extends ChangeNotifier {
+  SessionAppWindows(this.session, this.access, this.appView) {
+    _sender = AppPointerSender(access.sendAppViewPointer);
+    _subscriptions
+      ..add(access.appViewWindowChanges.listen(_onSnapshot))
+      ..add(access.appViewDrags.listen(_onDrag));
+    _latest = access.appViewWindows;
+    appView.addListener(_onAppView);
+  }
+
+  final RemoteSession session;
+  final AppViewWindowsAccess access;
+  final SessionAppView appView;
+
+  final List<StreamSubscription<Object?>> _subscriptions = [];
+  late final AppPointerSender _sender;
+  AppViewWindows? _latest;
+  final Map<int, AppLocalWindow> _windows = {};
+  final Map<int, AppLocalWindow> _byView = {};
+  final Map<int, AppLocalPopup> _popups = {};
+  final Map<int, AppLocalPopup> _popupsByView = {};
+  RemoteAppWindows? _host;
+  StreamSubscription<RemoteAppWindowEvent>? _hostEvents;
+  bool _syncing = false;
+  bool _again = false;
+  bool _disposed = false;
+  bool _hadWindows = false;
+  Timer? _emptyTimer;
+  Timer? _firstTimer;
+  bool _wasOn = false;
+  int? _lastFocused;
+
+  /// What the input of the windows is sent through.
+  AppPointerSender get sender => _sender;
+
+  /// The windows, in no particular order.
+  Iterable<AppLocalWindow> get windows => _windows.values;
+
+  /// The popups that have a window of their own.
+  Iterable<AppLocalPopup> get popups => _popups.values;
+
+  AppLocalWindow? windowById(int id) => _windows[id];
+
+  /// The window the user is in, or the one that was last.
+  AppLocalWindow? get focusedWindow {
+    for (final window in _windows.values) {
+      if (window.focused) return window;
+    }
+    return _windows[_lastFocused];
+  }
+
+  /// Whether the application is shown as windows, and there is a layer to make them.
+  bool get on =>
+      appView.seamless && RemoteAppViewRegistry.instance.windows != null && appView.display != null;
+
+  // The news of the other computer ---------------------------------------------
+
+  void _onSnapshot(AppViewWindows? snapshot) {
+    _latest = snapshot;
+    _requestSync();
+  }
+
+  void _onAppView() {
+    final now = on;
+    if (now == _wasOn) return;
+    _wasOn = now;
+    if (now) {
+      _firstTimer?.cancel();
+      _hadWindows = false;
+      _firstTimer = Timer(kAppWindowsFirstWait, _noWindowCame);
+    } else {
+      _firstTimer?.cancel();
+    }
+    _requestSync();
+  }
+
+  void _noWindowCame() {
+    if (_disposed || !on || _hadWindows) return;
+    appView.failOpening('app_view_no_window');
+  }
+
+  void _requestSync() {
+    if (_disposed) return;
+    _again = true;
+    if (!_syncing) unawaited(_run());
+  }
+
+  Future<void> _run() async {
+    _syncing = true;
+    try {
+      while (_again && !_disposed) {
+        _again = false;
+        await _syncOnce();
+      }
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  RemoteAppWindows? _hostNow() {
+    final host = RemoteAppViewRegistry.instance.windows;
+    if (!identical(host, _host)) {
+      unawaited(_hostEvents?.cancel());
+      _host = host;
+      _hostEvents = host?.events.listen(_onHostEvent);
+    }
+    return host;
+  }
+
+  Future<void> _syncOnce() async {
+    final host = _hostNow();
+    if (host == null) return;
+    final snapshot = on ? _latest : null;
+    if (snapshot == null) {
+      await _closeAll(host);
+      return;
+    }
+    final tops = snapshot.topLevel;
+    final alive = {for (final top in tops) top.windowId};
+    for (final id in _windows.keys.where((id) => !alive.contains(id)).toList()) {
+      await _closeWindow(host, _windows[id]!);
+    }
+    // The one in front is opened last, so that it is in front.
+    for (final top in tops.reversed) {
+      final children = snapshot.childrenOf(top.windowId);
+      final known = _windows[top.windowId];
+      if (known == null) {
+        await _open(host, top, children, snapshot);
+      } else {
+        _follow(host, known, top, children, snapshot);
+      }
+    }
+    await _syncPopups(host, snapshot);
+    _hadWindows = _hadWindows || tops.isNotEmpty;
+    if (tops.isNotEmpty) _firstTimer?.cancel();
+    _watchEmpty(tops.isEmpty);
+    notifyListeners();
+  }
+
+  Future<void> _closeAll(RemoteAppWindows host) async {
+    _emptyTimer?.cancel();
+    for (final window in _windows.values.toList()) {
+      await _closeWindow(host, window);
+    }
+    _hadWindows = false;
+    notifyListeners();
+  }
+
+  void _watchEmpty(bool empty) {
+    if (!empty || !_hadWindows) {
+      _emptyTimer?.cancel();
+      _emptyTimer = null;
+      return;
+    }
+    _emptyTimer ??= Timer(kAppWindowsEmptyEnd, () {
+      _emptyTimer = null;
+      if (_disposed || !on || _windows.isNotEmpty) return;
+      // The last window was closed: the application is not there to use any more.
+      unawaited(appView.endNow());
+    });
+  }
+
+  // Windows --------------------------------------------------------------------
+
+  RemoteAppWindowSpec _spec(AppLocalWindow window, {Size? size}) {
+    final info = window.info;
+    return RemoteAppWindowSpec(
+      role: RemoteAppWindowRole.window,
+      title: info.title.isEmpty ? (appView.appName ?? '') : info.title,
+      iconPng: window.icon,
+      contentSizePx: size ?? window.localSize ?? appWindowSizePx(info),
+      cornerRadiusPx: window.maximized ? 0 : appWindowCornerPx(info),
+    );
+  }
+
+  Future<void> _open(
+    RemoteAppWindows host,
+    AppViewWindow top,
+    List<AppViewWindow> children,
+    AppViewWindows snapshot,
+  ) async {
+    final window = AppLocalWindow(top.windowId, top, children)
+      ..icon = snapshot.iconPng ?? appView.launch?.icon
+      ..hostSize = appWindowSizePx(top);
+    window.localSize = window.hostSize;
+    final spec = _spec(window);
+    window.applied = spec;
+    window.setSize = spec.contentSizePx;
+    _windows[window.id] = window;
+    try {
+      final viewId = await host.open(spec);
+      if (_disposed || window._closing) {
+        unawaited(host.close(viewId).then<void>((_) {}, onError: (Object _) {}));
+        return;
+      }
+      window.viewId = viewId;
+      _byView[viewId] = window;
+      RemoteAppViewRegistry.instance.register(
+        viewId,
+        (context) => AppWindowView(windows: this, window: window),
+      );
+      if (window.info.active) unawaited(_safe(host.activate(viewId)));
+    } on Object catch (error) {
+      _windows.remove(window.id);
+      if (kDebugMode) debugPrint('remote app window not opened: $error');
+    }
+  }
+
+  /// A window that is there already: what changed is passed on to its native window.
+  void _follow(
+    RemoteAppWindows host,
+    AppLocalWindow window,
+    AppViewWindow top,
+    List<AppViewWindow> children,
+    AppViewWindows snapshot,
+  ) {
+    final before = window.info;
+    window.setInfo(top, children);
+    window.icon = snapshot.iconPng ?? window.icon;
+    final viewId = window.viewId;
+    final hostSize = appWindowSizePx(top);
+    final hostChanged = window.hostSize == null || !sameWindowSize(window.hostSize!, hostSize);
+    window.hostSize = hostSize;
+    if (before.streamId != top.streamId && window.focused) {
+      // Its picture came from another stream: the keyboard is to follow it.
+      appView.reportFocus(window, focused: true, displayId: top.streamId);
+    }
+    if (viewId == null) return;
+    // The size the other computer made of the window is the window's, unless the user
+    // is changing it just now: that is asked for when they stop.
+    Size? size;
+    if (hostChanged && !window.sizing && !sameWindowSize(window.localSize ?? hostSize, hostSize)) {
+      size = hostSize;
+    }
+    final spec = _spec(window, size: size);
+    final applied = window.applied;
+    if (applied != null &&
+        applied.title == spec.title &&
+        applied.cornerRadiusPx == spec.cornerRadiusPx &&
+        identical(applied.iconPng, spec.iconPng) &&
+        sameWindowSize(applied.contentSizePx, spec.contentSizePx)) {
+      return;
+    }
+    window.applied = spec;
+    window.setSize = spec.contentSizePx;
+    if (size != null) window.localSize = size;
+    unawaited(_safe(host.update(viewId, spec)));
+  }
+
+  Future<void> _closeWindow(RemoteAppWindows host, AppLocalWindow window) async {
+    window._closing = true;
+    window._resizeTimer?.cancel();
+    _windows.remove(window.id);
+    appView.forgetFocus(window);
+    for (final popup in _popups.values.where((p) => p.parent.windowId == window.id).toList()) {
+      await _closePopup(host, popup);
+    }
+    final viewId = window.viewId;
+    if (viewId == null) return;
+    _byView.remove(viewId);
+    RemoteAppViewRegistry.instance.unregister(viewId);
+    await _safe(host.close(viewId));
+  }
+
+  Future<void> _safe(Future<void> work) async {
+    try {
+      await work;
+    } on Object catch (error) {
+      if (kDebugMode) debugPrint('remote app window call failed: $error');
+    }
+  }
+
+  // Menus that reach out ---------------------------------------------------------
+
+  Future<void> _syncPopups(RemoteAppWindows host, AppViewWindows snapshot) async {
+    final wanted = <int, (AppLocalWindow, AppViewWindow)>{};
+    for (final window in _windows.values) {
+      for (final popup in popupsReachingOut(window.info, window.children)) {
+        wanted[popup.windowId] = (window, popup);
+      }
+    }
+    for (final popup in _popups.values.toList()) {
+      if (!wanted.containsKey(popup.id)) await _closePopup(host, popup);
+    }
+    for (final entry in wanted.entries) {
+      final (window, info) = entry.value;
+      final position = window.screenPosition;
+      final viewId = window.viewId;
+      // Where it goes on the screen is only known once the window has said where it is.
+      if (position == null || viewId == null) continue;
+      final at = popupScreenPosition(position, window.info, info);
+      final spec = RemoteAppWindowSpec(
+        role: RemoteAppWindowRole.popup,
+        title: '',
+        contentSizePx: appWindowSizePx(info),
+        cornerRadiusPx: appPopupCornerPx(window.info),
+        ownerViewId: viewId,
+        screenPositionPx: at,
+      );
+      final known = _popups[info.windowId];
+      if (known == null) {
+        final popup = AppLocalPopup(info.windowId, info, window.info)..screenPosition = at;
+        _popups[popup.id] = popup;
+        try {
+          final popupView = await host.open(spec);
+          if (!_popups.containsKey(popup.id)) {
+            unawaited(_safe(host.close(popupView)));
+            continue;
+          }
+          popup.viewId = popupView;
+          _popupsByView[popupView] = popup;
+          RemoteAppViewRegistry.instance.register(
+            popupView,
+            (context) => AppPopupView(windows: this, popup: popup),
+          );
+        } on Object catch (error) {
+          _popups.remove(popup.id);
+          if (kDebugMode) debugPrint('remote app popup not opened: $error');
+        }
+      } else {
+        final moved =
+            known.screenPosition != at || known.info != info || known.parent != window.info;
+        known.set(info, window.info);
+        known.screenPosition = at;
+        final popupView = known.viewId;
+        if (moved && popupView != null) unawaited(_safe(host.update(popupView, spec)));
+      }
+    }
+  }
+
+  Future<void> _closePopup(RemoteAppWindows host, AppLocalPopup popup) async {
+    _popups.remove(popup.id);
+    final viewId = popup.viewId;
+    if (viewId == null) return;
+    _popupsByView.remove(viewId);
+    RemoteAppViewRegistry.instance.unregister(viewId);
+    await _safe(host.close(viewId));
+  }
+
+  // What happens to the native windows -------------------------------------------
+
+  void _onHostEvent(RemoteAppWindowEvent event) {
+    final window = _byView[event.viewId];
+    if (window == null) return;
+    switch (event) {
+      case RemoteAppWindowMoved(:final screenPositionPx):
+        final first = window.screenPosition == null;
+        window.screenPosition = screenPositionPx;
+        // The menus that stand outside follow the window (and are placed once it is
+        // known where it is).
+        if (first || _popups.values.any((p) => p.parent.windowId == window.id)) _requestSync();
+      case RemoteAppWindowResized(:final contentSizePx):
+        _onResized(window, contentSizePx);
+      case RemoteAppWindowStateChanged(:final state):
+        _onState(window, state);
+      case RemoteAppWindowActivated(:final active):
+        _setFocused(window, active);
+      case RemoteAppWindowCloseRequested():
+        unawaited(closeRemote(window));
+    }
+  }
+
+  void _onResized(AppLocalWindow window, Size size) {
+    final echo = window.setSize != null && sameWindowSize(window.setSize!, size);
+    window.localSize = size;
+    window.applied = _spec(window, size: size);
+    if (echo && !window.sizing) return;
+    window.sizing = true;
+    window._resizeTimer?.cancel();
+    window._resizeTimer = Timer(kAppWindowResizeDebounce, () => unawaited(_commitSize(window)));
+  }
+
+  /// The user stopped changing the size: the other computer is asked for it.
+  Future<void> _commitSize(AppLocalWindow window) async {
+    window._resizeTimer = null;
+    final size = window.localSize;
+    if (_disposed || window._closing || size == null) {
+      window.sizing = false;
+      return;
+    }
+    final settled = window.hostSize != null && sameWindowSize(window.hostSize!, size);
+    if (settled) {
+      window.sizing = false;
+      return;
+    }
+    final action = window.maximized ? AppViewWindowAction.zoom : AppViewWindowAction.resize;
+    final wide = size.width.round();
+    final high = size.height.round();
+    try {
+      final reply = await access.operateAppViewWindow(
+        window.id,
+        action,
+        widthPx: wide,
+        heightPx: high,
+      );
+      if (reply != null) _answered(window, reply, Size(wide.toDouble(), high.toDouble()));
+    } on KdError catch (error) {
+      if (error.code == 'app_view_window_not_found') {
+        await _dropLocal(window);
+        return;
+      }
+      appView.reportWindowFailure(error.code);
+    } on Object {
+      // The session is going; there is nobody to ask.
+    } finally {
+      if (window._resizeTimer == null) {
+        window.sizing = false;
+        _requestSync();
+      }
+    }
+  }
+
+  /// The other computer made the window what [reply] says. Where that is not what
+  /// was asked for (the application has a smallest or a largest size), the window
+  /// here is that size too.
+  void _answered(AppLocalWindow window, AppViewWindow reply, Size asked) {
+    final actual = appWindowSizePx(reply);
+    window.hostSize = actual;
+    final viewId = window.viewId;
+    if (viewId == null || sameWindowSize(actual, asked) || window._resizeTimer != null) return;
+    final host = _host;
+    if (host == null) return;
+    window.localSize = actual;
+    final spec = _spec(window, size: actual);
+    window.applied = spec;
+    window.setSize = actual;
+    unawaited(_safe(host.update(viewId, spec)));
+  }
+
+  void _onState(AppLocalWindow window, RemoteAppWindowState state) {
+    final before = window.state;
+    if (before == state) return;
+    window.state = state;
+    window.touch();
+    switch (state) {
+      case RemoteAppWindowState.minimized:
+        unawaited(_operate(window, AppViewWindowAction.minimize));
+      case RemoteAppWindowState.normal:
+        // Back from being minimised: it is the window in use again.
+        if (before == RemoteAppWindowState.minimized) {
+          unawaited(_operate(window, AppViewWindowAction.activate));
+        }
+      case RemoteAppWindowState.maximized || RemoteAppWindowState.fullscreen:
+        break;
+    }
+    // The size that goes with the new state follows in a moment; asked for even where
+    // it does not.
+    if (state != RemoteAppWindowState.minimized) {
+      window.sizing = true;
+      window._resizeTimer?.cancel();
+      window._resizeTimer = Timer(kAppWindowResizeDebounce, () => unawaited(_commitSize(window)));
+    }
+    // Corners are square where the window fills the screen.
+    final host = _host;
+    final viewId = window.viewId;
+    if (host != null && viewId != null && (before.index >= 2 || state.index >= 2)) {
+      final spec = _spec(window);
+      window.applied = spec;
+      window.setSize = spec.contentSizePx;
+      unawaited(_safe(host.update(viewId, spec)));
+    }
+  }
+
+  Future<void> _operate(AppLocalWindow window, AppViewWindowAction action) async {
+    try {
+      await access.operateAppViewWindow(window.id, action);
+    } on KdError catch (error) {
+      if (error.code == 'app_view_window_not_found') await _dropLocal(window);
+    } on Object {
+      // Nobody left to tell.
+    }
+  }
+
+  /// The window is gone on the other computer's side: its native window goes too.
+  Future<void> _dropLocal(AppLocalWindow window) async {
+    final host = _host;
+    if (host != null) await _closeWindow(host, window);
+    notifyListeners();
+  }
+
+  /// The user closed the window (Alt+F4, the task bar): the application is asked to,
+  /// and the window goes when it is gone from the list. It may stay (the application
+  /// asks to save first).
+  Future<void> closeRemote(AppLocalWindow window) => _operate(window, AppViewWindowAction.close);
+
+  /// The keyboard went into [window] (it was activated), or left it.
+  void _setFocused(AppLocalWindow window, bool focused) {
+    if (window.focused == focused) return;
+    window.focused = focused;
+    if (focused) _lastFocused = window.id;
+    appView.reportFocus(window, focused: focused, displayId: window.info.streamId);
+    if (focused) _bringRemoteForward(window);
+    window.touch();
+    notifyListeners();
+  }
+
+  /// The other computer puts the window in front and gives it the keyboard; input that
+  /// follows waits for that.
+  void _bringRemoteForward(AppLocalWindow window) {
+    final work = _operate(window, AppViewWindowAction.activate);
+    _sender.barrier = work;
+    unawaited(
+      work.whenComplete(() {
+        if (identical(_sender.barrier, work)) _sender.barrier = null;
+      }),
+    );
+  }
+
+  /// Brings the windows of the application to the front, the one the user was in
+  /// last the foremost.
+  void bringForward() {
+    final host = _host;
+    if (host == null) return;
+    final last = focusedWindow;
+    for (final window in _windows.values) {
+      final viewId = window.viewId;
+      if (viewId != null && window != last) unawaited(_safe(host.activate(viewId)));
+    }
+    final viewId = last?.viewId;
+    if (viewId != null) unawaited(_safe(host.activate(viewId)));
+  }
+
+  // Input ------------------------------------------------------------------------
+
+  Future<bool> probeDrag(AppLocalWindow window, int x, int y) async {
+    final stream = window.info.streamId;
+    if (stream == null) return false;
+    return access.probeAppViewDrag(stream, x, y);
+  }
+
+  void startNativeDrag(AppLocalWindow window) {
+    final viewId = window.viewId;
+    final host = _host;
+    if (viewId != null && host != null) unawaited(_safe(host.startNativeDrag(viewId)));
+  }
+
+  /// A double click on the title bar.
+  void toggleMaximized(AppLocalWindow window) {
+    final viewId = window.viewId;
+    final host = _host;
+    if (viewId == null || host == null) return;
+    unawaited(
+      _safe(
+        host.setState(
+          viewId,
+          window.maximized ? RemoteAppWindowState.normal : RemoteAppWindowState.maximized,
+        ),
+      ),
+    );
+  }
+
+  Future<void> setWindowState(AppLocalWindow window, RemoteAppWindowState state) async {
+    final viewId = window.viewId;
+    final host = _host;
+    if (viewId != null && host != null) await _safe(host.setState(viewId, state));
+  }
+
+  // Drags the other computer carries out -------------------------------------------
+
+  void _onDrag(AppViewDrag drag) {
+    final window = _windows[drag.windowId];
+    final host = _host;
+    final viewId = window?.viewId;
+    if (window == null || host == null || viewId == null) return;
+    if (drag.phase == AppViewDragPhase.start) window.dragShift = Offset.zero;
+    final target = dragShiftPx(drag, window.info.pixelsPerPoint);
+    final delta = target - window.dragShift;
+    if (delta != Offset.zero) {
+      window.dragShift = target;
+      unawaited(_safe(host.moveBy(viewId, delta)));
+    }
+    // The pointer goes back to being told in the window's own place when the drag is over.
+    // (What was moved stays moved; the shift is only what the pointer has to add.)
+    if (drag.phase == AppViewDragPhase.end) window.dragShift = Offset.zero;
+  }
+
+  // The end ----------------------------------------------------------------------
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _emptyTimer?.cancel();
+    _firstTimer?.cancel();
+    appView.removeListener(_onAppView);
+    for (final subscription in _subscriptions) {
+      unawaited(subscription.cancel());
+    }
+    unawaited(_hostEvents?.cancel());
+    _sender.dispose();
+    final host = _host;
+    if (host != null) {
+      for (final window in _windows.values.toList()) {
+        unawaited(_closeWindow(host, window));
+      }
+    }
+    super.dispose();
+  }
+}

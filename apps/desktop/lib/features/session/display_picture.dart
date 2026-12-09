@@ -13,10 +13,20 @@ import 'display_text.dart';
 /// reports a failure the error stands in the place of the picture, and nothing
 /// else is affected.
 class DisplayPicture extends StatefulWidget {
-  const DisplayPicture({super.key, required this.session, required this.displayId});
+  const DisplayPicture({
+    super.key,
+    required this.session,
+    required this.displayId,
+    this.showFailure = true,
+  });
 
   final RemoteSession session;
   final int displayId;
+
+  /// Whether a failure of the display is told over the picture. A second copy of the
+  /// picture that only lends its pixels (to paint over what is black in a corner) does
+  /// not tell it again.
+  final bool showFailure;
 
   @override
   State<DisplayPicture> createState() => _DisplayPictureState();
@@ -95,11 +105,12 @@ class _DisplayPictureState extends State<DisplayPicture> {
               painter: _DisplayFramePainter(_access, widget.displayId, repaint: _frame),
             ),
           ),
-        DisplayFailureLayer(
-          session: widget.session,
-          displayId: widget.displayId,
-          recovered: _frame,
-        ),
+        if (widget.showFailure)
+          DisplayFailureLayer(
+            session: widget.session,
+            displayId: widget.displayId,
+            recovered: _frame,
+          ),
       ],
     );
   }

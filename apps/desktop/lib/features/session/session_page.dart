@@ -461,6 +461,17 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       );
       return;
     }
+    if (event.kind == AppViewEventKind.opening || event.kind == AppViewEventKind.openFailed) {
+      // The app opens as windows of its own, which have no card to say how it goes:
+      // the tab it was asked in says it, once.
+      if (widget.appView || !TabScope.isActive(context)) return;
+      showKdToast(
+        context,
+        appViewEventText(l, event, device: _peerName),
+        tone: event.kind == AppViewEventKind.openFailed ? KdTone.danger : KdTone.neutral,
+      );
+      return;
+    }
     if (widget.appView) showKdToast(context, appViewEventText(l, event), tone: KdTone.danger);
   }
 

@@ -4973,6 +4973,17 @@ class AppLocalizationsEn extends AppLocalizations {
       'It was closed over there, so there is nothing left to show here.';
 
   @override
+  String get appWindowPaused => 'Paused';
+
+  @override
+  String get appWindowPausedHint => 'Click this window and it picks up again.';
+
+  @override
+  String appViewStartFailedBecause(String app, String reason) {
+    return '$app could not be opened: $reason';
+  }
+
+  @override
   String get sessionAssistNotAllowed => 'Not allowed by the other side';
 
   @override

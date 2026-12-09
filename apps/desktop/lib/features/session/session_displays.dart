@@ -23,7 +23,9 @@ class DisplayLimitReached implements Exception {
 ///
 /// The screen that shows one application (a remote app) is not one of the
 /// displays the tab can show: it has a window of its own, and it stays subscribed
-/// for as long as the other computer has it, whatever the tab shows.
+/// for as long as the other computer has it, whatever the tab shows. The same goes for
+/// the pictures of the windows of an app that is shown as windows of its own: the other
+/// computer subscribes them as the windows come and go, and they are left as they are.
 ///
 /// The screen that matches the window of the session is one display like the
 /// others. It takes the picture of the tab when it comes up, and gives it back
@@ -119,8 +121,12 @@ class SessionDisplayViews extends ChangeNotifier {
   /// menu and the tiled picture are about.
   static List<RemoteDisplay> normalDisplays(List<RemoteDisplay> displays) => [
     for (final d in displays)
-      if (d.kind != RemoteDisplayKind.appView) d,
+      if (!_isAppKind(d.kind)) d,
   ];
+
+  /// The screen of an application, or the picture of one of its windows.
+  static bool _isAppKind(RemoteDisplayKind? kind) =>
+      kind == RemoteDisplayKind.appView || kind == RemoteDisplayKind.appViewWindow;
 
   /// The screen of the application of this session, as the window that shows
   /// it knows it; null once there is none. It stays subscribed while it is set.
@@ -133,8 +139,7 @@ class SessionDisplayViews extends ChangeNotifier {
 
   bool _isAppScreen(int? id) =>
       id != null &&
-      (id == _appId ||
-          session.currentDisplays.any((d) => d.id == id && d.kind == RemoteDisplayKind.appView));
+      (id == _appId || session.currentDisplays.any((d) => d.id == id && _isAppKind(d.kind)));
 
   /// Told by the tab of the session when it is built and when it is gone.
   void attachMain() {
