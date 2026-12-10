@@ -4165,6 +4165,10 @@
   },
   "sessionMatchHint": "The other screen follows this window's size, so there are no black bars",
   "sessionMatchStarting": "Turning on…",
+  "sessionMatchOpening": "Matching the window…",
+  "@sessionMatchOpening": {
+    "description": "Small notice over the picture while the other computer makes the screen that has the size of this window; the picture shown meanwhile is the one from before"
+  },
   "sessionMatchSize": "{width}×{height}",
   "@sessionMatchSize": {
     "description": "Size of the screen that matches the window, in pixels",

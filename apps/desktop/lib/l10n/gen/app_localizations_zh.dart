@@ -5622,6 +5622,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionMatchStarting => '正在开启…';
 
   @override
+  String get sessionMatchOpening => '正在匹配窗口…';
+
+  @override
   String sessionMatchSize(int width, int height) {
     return '$width×$height';
   }

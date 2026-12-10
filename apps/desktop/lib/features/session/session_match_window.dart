@@ -21,6 +21,16 @@ const Size kMatchWindowMinSize = Size(320, 180);
 /// Scaling from which the automatic HiDPI choice is on.
 const double kMatchWindowHiDpiScale = 1.75;
 
+/// How long the picture is stretched over the window while the other computer
+/// catches up with a new size, counted from the last change of the window. A
+/// picture that is not there by then is shown in its own shape again.
+const Duration kMatchStretchLimit = Duration(seconds: 3);
+
+/// How long the picture from before the matching is kept while the screen that
+/// matches the window has none of its own. Past it the picture of the screen is
+/// shown as it is, whatever it has.
+const Duration kMatchOpeningLimit = Duration(seconds: 30);
+
 /// Where the picture is drawn: its area, and the screen it is drawn on.
 @immutable
 class MatchArea {
@@ -96,6 +106,16 @@ bool _sameSize(MatchWindowSize a, MatchWindowSize b) =>
     a.maxWidth == b.maxWidth &&
     a.maxHeight == b.maxHeight;
 
+/// Whether a picture of [width] x [height] pixels has the shape of [display],
+/// so that it fills the screen's place without bars or distortion that can be
+/// seen. The same shape in another number of pixels (a HiDPI screen) counts.
+bool _hasShapeOf(int width, int height, MatchedDisplay display) {
+  if (width <= 0 || height <= 0 || display.width <= 0 || display.height <= 0) return false;
+  final picture = width / height;
+  final screen = display.width / display.height;
+  return (picture - screen).abs() <= screen * 0.005;
+}
+
 /// What the other computer says while somebody else has the matching.
 const String kMatchWindowOccupied = 'virtual_display_occupied';
 
@@ -170,8 +190,13 @@ class SessionMatchWindow extends ChangeNotifier {
     _wasPaused = pause != null;
     access.matchWindowChanges.listen(_onState);
     _views.addListener(_onViews);
+    session.frames?.listen((_) => _onFrame());
     session.state.listen((state) {
-      if (state.isClosed) _timer?.cancel();
+      if (state.isClosed) {
+        _timer?.cancel();
+        _stretchTimer?.cancel();
+        _openingTimer?.cancel();
+      }
     });
   }
 
@@ -203,6 +228,18 @@ class SessionMatchWindow extends ChangeNotifier {
   Timer? _timer;
   final _notices = StreamController<MatchWindowNotice>.broadcast();
 
+  // The picture while the other computer catches up; see [opening] and
+  // [stretching]. They are worked out whenever listeners are told, never by the
+  // getters, which the page asks while it builds.
+  bool _awaitingFirst = false;
+  bool _opening = false;
+  bool _stretching = false;
+  bool _stretchGaveUp = false;
+  bool _computing = false;
+  Size? _before;
+  Timer? _openingTimer;
+  Timer? _stretchTimer;
+
   /// What the other computer says now: whether it can do it, and the screen.
   MatchWindowState get state => access.matchWindowState;
 
@@ -230,6 +267,27 @@ class SessionMatchWindow extends ChangeNotifier {
       : _views.tiled
       ? MatchPause.tiled
       : MatchPause.elsewhere;
+
+  /// Switching it on (or taking it over) is under way, or it is on and the screen
+  /// has no picture of its own yet. The other computer needs seconds to make the
+  /// screen, move the windows and start sending it: the picture from before is
+  /// kept meanwhile, and the user is told what is going on. It ends with the
+  /// first picture of the screen; where frames do not pass through here (a native
+  /// texture) that cannot be seen, and it ends when the other computer has
+  /// answered. [kMatchOpeningLimit] is the longest it lasts.
+  bool get opening => _opening;
+
+  /// The size of the display whose picture is kept while the tab shows the new
+  /// screen but [opening]; null when the tab does not (it still shows that
+  /// display itself, or something else).
+  Size? get holdSize => _opening && following ? _before : null;
+
+  /// The window has a shape that the screen does not have yet, and the picture
+  /// of the screen is not there in the new shape: the page stretches what it has
+  /// over the whole window, as a black bar is worse than a little distortion. It
+  /// ends when the picture comes, or [kMatchStretchLimit] after the last change
+  /// of the window.
+  bool get stretching => _stretching;
 
   /// Taking the matching over from somebody else is under way. The other side
   /// first puts its windows back and then opens the new screen, which can take
@@ -269,12 +327,24 @@ class SessionMatchWindow extends ChangeNotifier {
     } else if (following) {
       _wait();
     }
+    _review();
   }
 
   /// Starts the pause again; the other computer is asked when it is over.
   void _wait() {
     _timer?.cancel();
-    _timer = Timer(kMatchWindowDebounce, () => unawaited(_resize()));
+    _timer = Timer(kMatchWindowDebounce, () {
+      unawaited(_resize());
+      _review();
+    });
+    _restartStretchLimit();
+  }
+
+  /// The window changed: the picture is stretched for at most [kMatchStretchLimit]
+  /// from now (the limit starts with the stretching, which is looked at next).
+  void _restartStretchLimit() {
+    _stretchGaveUp = false;
+    _stretchTimer?.cancel();
   }
 
   /// The tab shows the screen by itself again, or no longer does. Nothing is
@@ -289,6 +359,7 @@ class SessionMatchWindow extends ChangeNotifier {
     } else if (active) {
       _wait();
     }
+    _review();
   }
 
   /// The switch of the menu.
@@ -304,6 +375,7 @@ class SessionMatchWindow extends ChangeNotifier {
     _timer?.cancel();
     if (!active) return;
     _busy = true;
+    _awaitingFirst = false;
     notifyListeners();
     try {
       await access.endMatchWindow();
@@ -324,6 +396,7 @@ class SessionMatchWindow extends ChangeNotifier {
     notifyListeners();
     if (active) {
       _timer?.cancel();
+      _restartStretchLimit();
       await _resize();
     }
   }
@@ -336,6 +409,7 @@ class SessionMatchWindow extends ChangeNotifier {
     final size = area == null ? null : matchWindowSizeFor(area, _choice.hiDpi);
     if (size == null || _busy || active || session.currentState.isClosed) return;
     _busy = _takingOver = true;
+    _beginOpening();
     notifyListeners();
     try {
       await access.takeOverMatchWindow(size);
@@ -344,6 +418,7 @@ class SessionMatchWindow extends ChangeNotifier {
       _choice = MatchWindowChoice(on: true, hiDpi: _choice.hiDpi);
       _remember();
     } on Object catch (error) {
+      _awaitingFirst = false;
       _notices.add(MatchWindowNotice(MatchWindowNoticeKind.takeOverFailed, _codeOf(error)));
     } finally {
       _busy = _takingOver = false;
@@ -378,6 +453,7 @@ class SessionMatchWindow extends ChangeNotifier {
     final size = _area == null ? null : matchWindowSizeFor(_area!, _choice.hiDpi);
     if (size == null || _busy || session.currentState.isClosed) return;
     _busy = _starting = true;
+    _beginOpening();
     notifyListeners();
     try {
       await access.startMatchWindow(size);
@@ -386,6 +462,7 @@ class SessionMatchWindow extends ChangeNotifier {
       // The normal picture stays. What was chosen is not forgotten: the next
       // session tries again.
       _on = false;
+      _awaitingFirst = false;
       final code = _codeOf(error);
       _notices.add(
         code == kMatchWindowOccupied
@@ -441,6 +518,9 @@ class SessionMatchWindow extends ChangeNotifier {
     _wasPaused = pause != null;
     if (ended) {
       _timer?.cancel();
+      _stretchTimer?.cancel();
+      _stretchGaveUp = false;
+      _awaitingFirst = false;
       _requested = null;
       // Ended by the user's own switch it is not news; so is a session that
       // is over. Otherwise the other side did it, and the user is told once.
@@ -456,6 +536,104 @@ class SessionMatchWindow extends ChangeNotifier {
     }
     notifyListeners();
     _maybeStart();
+  }
+
+  /// The tab keeps what it shows until the screen that is about to match the
+  /// window has a picture. Called when a request for the screen goes out.
+  void _beginOpening() {
+    _awaitingFirst = true;
+    final shown = _views.mainDisplayId;
+    final display = session.currentDisplays.where((d) => d.id == shown).firstOrNull;
+    _before = display == null ? null : Size(display.width.toDouble(), display.height.toDouble());
+    _openingTimer?.cancel();
+    _openingTimer = Timer(kMatchOpeningLimit, () {
+      _awaitingFirst = false;
+      _review();
+    });
+  }
+
+  /// Frames of the session come through here (not as a native texture): the
+  /// picture of the screen may have arrived.
+  void _onFrame() {
+    if (_opening || _stretching) _review();
+  }
+
+  /// Tells the listeners if what the picture waits for has changed.
+  void _review() {
+    if (_computing) return;
+    final opening = _opening;
+    final stretching = _stretching;
+    _work();
+    if (opening != _opening || stretching != _stretching) super.notifyListeners();
+  }
+
+  /// Everything that is told is worked out first, so that a listener that asks
+  /// gets the answer for now.
+  @override
+  void notifyListeners() {
+    if (!_computing) _work();
+    super.notifyListeners();
+  }
+
+  void _work() {
+    _computing = true;
+    try {
+      if (session.currentState.isClosed) {
+        _awaitingFirst = false;
+        _opening = _stretching = false;
+        return;
+      }
+      if (_awaitingFirst && _arrived()) {
+        _awaitingFirst = false;
+        _openingTimer?.cancel();
+      }
+      _opening = _awaitingFirst;
+      _stretching = !_opening && _stretches();
+      // Nothing waits for these once there is nothing to wait for.
+      if (!_opening) _openingTimer?.cancel();
+      if (!_stretching) {
+        _stretchTimer?.cancel();
+      } else if (!(_stretchTimer?.isActive ?? false)) {
+        _stretchTimer = Timer(kMatchStretchLimit, () {
+          _stretchGaveUp = true;
+          _review();
+        });
+      }
+    } finally {
+      _computing = false;
+    }
+  }
+
+  /// Whether frames pass through here, so that it can be seen what size the
+  /// picture has. A native texture shows nothing of that.
+  bool get _seesFrames => session.textureId == null && session.frames != null;
+
+  /// The picture the page draws has the shape of [display].
+  bool _pictureFits(MatchedDisplay display) {
+    final frame = session.latestFrame;
+    return frame != null && _hasShapeOf(frame.width, frame.height, display);
+  }
+
+  /// The screen has its first picture, or the other computer answered (it is
+  /// done, or it failed) where that cannot be seen.
+  bool _arrived() {
+    final display = state.display;
+    if (display != null && _seesFrames) return _pictureFits(display);
+    return !_busy;
+  }
+
+  /// The window is not the shape of the screen yet, or the picture is not.
+  bool _stretches() {
+    final display = state.display;
+    final want = _area == null ? null : matchWindowSizeFor(_area!, _choice.hiDpi);
+    if (!_on || !following || _stretchGaveUp || display == null || want == null) return false;
+    final asked = _requested;
+    // What the other computer made of the request is what it is, also where it
+    // is not what was asked for.
+    final settled =
+        !_busy && !(_timer?.isActive ?? false) && asked != null && _sameSize(want, asked);
+    final sized = settled || (display.width == want.width && display.height == want.height);
+    return !(sized && (!_seesFrames || _pictureFits(display)));
   }
 
   static String? _codeOf(Object error) => error is KdError ? error.code : null;

@@ -88,6 +88,7 @@ class RemoteVideoView extends StatefulWidget {
     this.displayId,
     this.tiled = false,
     this.holdSize,
+    this.heldPicture = false,
     this.remoteApp = false,
     this.appViewId = 0,
   });
@@ -103,6 +104,12 @@ class RemoteVideoView extends StatefulWidget {
   /// for as long as the other computer takes to follow a new size, so that the
   /// old picture is scaled, not stretched.
   final Size? holdSize;
+
+  /// The picture is the last one of a display that is not the one the session is
+  /// on any more, kept until the new one has its first (see [holdSize]). It is
+  /// not live: the pointer is not forwarded, and the cursor of the other computer
+  /// is not drawn on it, as neither belongs to what is shown.
+  final bool heldPicture;
 
   /// Shows this display of the session instead of the session's own picture.
   final int? displayId;
@@ -388,6 +395,10 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
       WidgetsBinding.instance.addPostFrameCallback((_) => _onCollaboration());
     }
     if (old.showRemoteCursor != widget.showRemoteCursor) _syncNativeCursor();
+    if (old.heldPicture != widget.heldPicture) {
+      if (widget.heldPicture) _pointer.releaseButtons();
+      _syncNativeCursor();
+    }
     if (old.inputMethodMode != widget.inputMethodMode) {
       // Whatever the old input method had under way ends with it.
       _syncIme();
@@ -650,6 +661,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     final shape = c.shape;
     if (_followActive &&
         !_spectating &&
+        !widget.heldPicture &&
         _pointerInside &&
         widget.showRemoteCursor &&
         c.visible &&
@@ -830,7 +842,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     if (_annotating) {
       _annotate(e);
     } else if (_pointerLive) {
-      _pointer.handle(e);
+      if (!widget.heldPicture) _pointer.handle(e);
     } else if (_spectatorSends) {
       _spectate(e);
     }
@@ -1214,6 +1226,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
               final hideLocal =
                   !_follows &&
                   widget.showRemoteCursor &&
+                  !widget.heldPicture &&
                   _pointerLive &&
                   c.visible &&
                   c.shape != null;
@@ -1381,7 +1394,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
           ),
         ),
       ..._buildInkAuthors(layout, displayId: _shownDisplay?.id),
-      if (widget.showRemoteCursor) _buildCursor(layout, displayId: shown),
+      if (widget.showRemoteCursor && !widget.heldPicture) _buildCursor(layout, displayId: shown),
       ..._buildCollaboration(layout, displayId: _shownDisplay?.id),
     ];
   }

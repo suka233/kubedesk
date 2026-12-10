@@ -6033,6 +6033,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionMatchStarting => 'Turning on…';
 
   @override
+  String get sessionMatchOpening => 'Matching the window…';
+
+  @override
   String sessionMatchSize(int width, int height) {
     return '$width×$height';
   }
