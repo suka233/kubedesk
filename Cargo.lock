@@ -2767,6 +2767,7 @@ dependencies = [
  "futures",
  "getrandom 0.2.17",
  "image",
+ "kd-capture",
  "kd-sdk",
  "kd-server",
  "kd-testkit",

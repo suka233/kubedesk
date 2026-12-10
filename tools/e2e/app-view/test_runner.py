@@ -13,7 +13,7 @@ import zlib
 from pixels import check_frame, latency_quality
 from runner import (
     AppProcess, Host, ProductionGuard, check_input, check_multi_app, check_seamless, check_single_frame,
-    controller_command,
+    controller_command, popup_timings,
 )
 
 
@@ -289,10 +289,48 @@ class RunnerTests(unittest.TestCase):
         fixture_png(custom_frame, defects=True)
         events.write_text("".join(json.dumps(dict(record, window="custom")) + "\n" for record in records[:-1]))
         controller.write_text(controller.read_text().replace("81.25", "100"))
+        host_log.write_text(host_log.read_text().replace("42.5", "50"))
         check_seamless(self.output, events, {}, errors)
         self.assertTrue(any("black top band" in error for error in errors))
         self.assertTrue(any("pre-drag origin" in error for error in errors))
         self.assertTrue(any("expected under 100 ms" in error for error in errors))
+        self.assertTrue(any("expected under 50 ms" in error for error in errors))
+
+    def test_popup_trace_joins_the_measured_press_and_frame(self):
+        host = """
+app view popup input window_id=41 stream_id=4 received_us=10000 injected_us=20000 posted_us=21000
+app view popup discovered after input window_id=41 popup_id=40 injected_us=20000 quartz_us=30000 inventory_us=31000
+app view popup input window_id=41 stream_id=4 received_us=101000 injected_us=107000 posted_us=108000
+app view popup capture sample window_id=41 sample_us=126000
+app view popup discovered after input window_id=41 popup_id=43 injected_us=107000 quartz_started_us=131000 quartz_us=132000 inventory_us=134000 fast=true
+app view popup layout refreshed window_id=41 popup_id=43 injected_us=107000 layout_us=139000 crop_changed=false
+app view popup video sent stream_id=4 pts_us=12000 sample_us=127000 encode_queued_us=130000 encode_started_us=132000 encoded_us=140000 video_queued_us=141000 write_started_us=143000 sent_us=146000
+"""
+        controller = (
+            'App view popup click {"window_id":41,"stream_id":4,"click_us":100000}\n'
+            'app view popup video decoded stream_id=5 pts_us=12000 video_received_us=146000 decoded_us=150000\n'
+            'app view popup video decoded \x1b[3mstream_id\x1b[0m=4 pts_us=12000 video_received_us=148000 decoded_us=152000\n'
+            'App view popup decoded {"window_id":41,"stream_id":4,"pts_us":12000,"decoded_us":152000,"first_frame_ms":52}\n'
+        )
+        events = [
+            {"event": "popup_mouse_down", "window_id": 41, "uptime_us": 109000},
+            {"event": "popup_tracking_started", "window_id": 41, "uptime_us": 113000},
+        ]
+        popup = popup_timings(host, controller, 41, events)
+        self.assertEqual(popup["discovery_ms"], 25)
+        self.assertEqual(popup["first_frame_ms"], 52)
+        self.assertTrue(popup["fast_probe"])
+        self.assertFalse(popup["crop_changed"])
+        self.assertLess(popup["timestamps_us"]["sample_us"], popup["timestamps_us"]["quartz_us"])
+        self.assertEqual(popup["segments_ms"]["injection_to_app_mouse_down"], 2)
+        self.assertEqual(popup["segments_ms"]["quartz_query"], 1)
+        self.assertEqual(popup["segments_ms"]["send_to_receive"], 2)
+        self.assertEqual(popup["segments_ms"]["receive_to_decode"], 4)
+
+        popup = popup_timings(host.replace("pts_us=12000", "pts_us=11000"), controller, 41, events)
+        self.assertEqual(popup["first_sent_pts_us"], 11000)
+        self.assertEqual(popup["first_decoded_pts_us"], 12000)
+        self.assertNotIn("send_to_receive", popup["segments_ms"])
 
     def test_stop_authority_requires_both_executable_and_stdout(self):
         app = self.output / "Test.app"

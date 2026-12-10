@@ -1,3 +1,4 @@
+use kd_capture::popup_trace;
 use wire::AppViewNoticeKind as NoticeKind;
 
 use super::{keys::Keys, *};
@@ -119,7 +120,7 @@ enum Pointer {
 
 enum PointerHit {
     Desktop,
-    App(Rc<PublishedAppView>),
+    App(Rc<PublishedAppView>, DisplayInfo),
     Blocked,
 }
 
@@ -350,7 +351,7 @@ impl HostSession {
                     let Some((app, id)) = self.window_for_stream(mouse.display_id) else {
                         return false;
                     };
-                    let Some((point, _)) = self.app_window_point(mouse) else {
+                    let Some((point, ..)) = self.app_window_point(mouse) else {
                         return false;
                     };
                     self.app_view_backend
@@ -766,7 +767,7 @@ impl HostSession {
                     !self.app_view_multi() || self.focuses_app_view(input.focus, &app)
                 })
             {
-                if let Some((point, local)) = self.app_view_pointer(mouse) {
+                if let Some((point, local, _)) = self.app_view_pointer(mouse) {
                     injector.mouse_move_workspace(point.x, point.y)?;
                     input.pointer = Pointer::App(*mouse, Some(point));
                     if let Some(cursor) = cursor {
@@ -791,6 +792,7 @@ impl HostSession {
         injector: &mut dyn InputInjector,
         cursor: Option<&mut CursorFeedback>,
         can_view: bool,
+        received_at: Instant,
     ) -> Result<()> {
         use wire::app_view_pointer::Action;
         let Some(mouse) = pointer.position else {
@@ -829,7 +831,7 @@ impl HostSession {
             }
         };
         self.app_view_input.borrow_mut().pointer = Pointer::App(mouse, None);
-        if self.filter_app_view_input(&payload, injector, can_view)? {
+        if self.filter_app_view_input(&payload, injector, can_view, received_at)? {
             Ok(())
         } else {
             inject(injector, &self.displays, message(payload), cursor)
@@ -841,6 +843,7 @@ impl HostSession {
         payload: &Payload,
         injector: &mut dyn InputInjector,
         can_view: bool,
+        received_at: Instant,
     ) -> Result<bool> {
         let mut input = self.app_view_input.borrow_mut();
         let focused_display = input.focus.display;
@@ -942,7 +945,7 @@ impl HostSession {
                         }
                         Ok(false)
                     }
-                    (PointerHit::App(app), None) if down => {
+                    (PointerHit::App(app, stage), None) if down => {
                         let Pointer::App(mouse, _) = input.pointer else {
                             unreachable!("app view hit requires an app view pointer");
                         };
@@ -968,7 +971,6 @@ impl HostSession {
                                 "posting app view button down"
                             );
                         }
-                        self.record_window_click(mouse.display_id);
                         if event.button() == wire::MouseButtonKind::Left {
                             self.begin_window_drag(mouse.display_id);
                         }
@@ -978,7 +980,24 @@ impl HostSession {
                                 features.app_files().app_view_file_permissions().1
                             }))
                         .then(kd_clipboard::drag_change_count);
+                        let injected_at = Instant::now();
+                        // Quartz may publish the menu while the native post is still returning.
+                        let window_id =
+                            self.record_window_click(mouse.display_id, &stage, injected_at);
                         injector.mouse_button(button, true)?;
+                        let posted_at = Instant::now();
+                        if let Some(window_id) = window_id
+                            && popup_trace::enabled()
+                        {
+                            tracing::info!(
+                                window_id,
+                                stream_id = mouse.display_id,
+                                received_us = popup_trace::uptime_us(received_at),
+                                injected_us = popup_trace::uptime_us(injected_at),
+                                posted_us = popup_trace::uptime_us(posted_at),
+                                "app view popup input"
+                            );
+                        }
                         #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
                         if let Some(baseline) = file_baseline {
                             input.file_press_serial = input.file_press_serial.wrapping_add(1);
@@ -990,7 +1009,7 @@ impl HostSession {
                         }
                         Ok(true)
                     }
-                    (PointerHit::App(app), Some(Button::App(pid))) if app.target.pid == pid => {
+                    (PointerHit::App(app, _), Some(Button::App(pid))) if app.target.pid == pid => {
                         if !down {
                             injector.mouse_button(button, false)?;
                             input.buttons.remove(&event.button());
@@ -1065,7 +1084,7 @@ impl HostSession {
             input_blocked(event, display_id, "inactive_app_view");
             return Ok(PointerHit::Blocked);
         }
-        let Some((mut point, _)) = self.app_view_pointer(&mouse) else {
+        let Some((mut point, _, mut stage)) = self.app_view_pointer(&mouse) else {
             input_blocked(event, display_id, "unavailable_pointer_position");
             return Ok(PointerHit::Blocked);
         };
@@ -1078,7 +1097,7 @@ impl HostSession {
             }
             if status == ForegroundStatus::Activated {
                 // Raising a window can change the mapping from stream pixels to the desktop.
-                let Some((raised_point, _)) = self.app_view_pointer(&mouse) else {
+                let Some((raised_point, _, raised_stage)) = self.app_view_pointer(&mouse) else {
                     input_blocked(
                         event,
                         display_id,
@@ -1087,6 +1106,7 @@ impl HostSession {
                     return Ok(PointerHit::Blocked);
                 };
                 point = raised_point;
+                stage = raised_stage;
                 positioned = None;
             }
         }
@@ -1149,7 +1169,7 @@ impl HostSession {
                 *position = Some(point);
             }
         }
-        Ok(PointerHit::App(app))
+        Ok(PointerHit::App(app, stage))
     }
 
     pub(in crate::runtime::host) async fn poll_app_view_notices(

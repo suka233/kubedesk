@@ -1,4 +1,5 @@
 use super::*;
+use crate::popup_trace;
 use objc2_core_foundation::{CFArray, CFBoolean};
 use std::{sync::atomic::AtomicBool, thread};
 
@@ -35,6 +36,7 @@ pub(super) struct Regions {
     requested: u64,
     applied: Option<Applied>,
     ambiguous_crop: bool,
+    traced_popup: bool,
 }
 
 impl Regions {
@@ -286,13 +288,12 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     };
     tracing::trace!(display_time, status = ?attachments(sample).as_deref().and_then(frame_status),
         "received app view window sample");
-    let Some(update) = regions
-        .lock()
-        .expect("window capture regions")
-        .for_sample(display_time)
-        .cloned()
-    else {
-        return;
+    let (update, trace_popup) = {
+        let regions = regions.lock().expect("window capture regions");
+        let Some(update) = regions.for_sample(display_time).cloned() else {
+            return;
+        };
+        (update, !regions.traced_popup && popup_trace::enabled())
     };
     let mut frame = match copy_frame(sample, output.ivars().format) {
         Ok(Some(frame)) => frame,
@@ -303,6 +304,14 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
             return;
         }
     };
+    if trace_popup && popup_trace::in_capture(&frame) {
+        regions.lock().expect("window capture regions").traced_popup = true;
+        tracing::info!(
+            window_id = update.region.windows[0].id,
+            sample_us = popup_trace::uptime_us(frame.timestamp),
+            "app view popup capture sample"
+        );
+    }
     // Geometry can change before the AX notification or the next inventory poll.
     if !aligned(&update.region, (frame.width, frame.height), live_crop) {
         tracing::trace!(

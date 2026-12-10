@@ -8,9 +8,16 @@ use super::*;
 pub(super) fn window_list(
     options: CGWindowListOption,
 ) -> Result<CFRetained<CFArray<CFDictionary<CFString, CFType>>>> {
+    relative_window_list(options, kCGNullWindowID)
+}
+
+fn relative_window_list(
+    options: CGWindowListOption,
+    relative: CGWindowID,
+) -> Result<CFRetained<CFArray<CFDictionary<CFString, CFType>>>> {
     let windows = CGWindowListCopyWindowInfo(
         options | CGWindowListOption::ExcludeDesktopElements,
-        kCGNullWindowID,
+        relative,
     )
     .ok_or_else(|| CaptureError::Platform("Core Graphics window server unavailable".into()))?;
     // SAFETY: Quartz returns an array of window dictionaries with CFString keys.
@@ -19,25 +26,49 @@ pub(super) fn window_list(
 
 /// Lists visible windows from front to back, excluding this process and the desktop wallpaper.
 pub fn desktop_windows() -> Result<Vec<DesktopWindow>> {
-    read_windows(CGWindowListOption::OptionOnScreenOnly)
+    Ok(read_windows(
+        window_list(CGWindowListOption::OptionOnScreenOnly)?,
+        true,
+        None,
+    ))
 }
 
 /// Lists desktop windows including those that are hidden or on another Space.
 pub fn all_desktop_windows() -> Result<Vec<DesktopWindow>> {
-    read_windows(CGWindowListOption::OptionAll)
+    Ok(read_windows(
+        window_list(CGWindowListOption::OptionAll)?,
+        false,
+        None,
+    ))
 }
 
-fn read_windows(options: CGWindowListOption) -> Result<Vec<DesktopWindow>> {
-    let windows = window_list(options)?;
-    let only_visible = options == CGWindowListOption::OptionOnScreenOnly;
-    Ok(windows
+/// Reads the given on-screen window and windows above it belonging to the same process.
+pub fn windows_above(target: WindowTarget) -> Result<Vec<DesktopWindow>> {
+    let id = CGWindowID::try_from(target.id).map_err(|_| CaptureError::WindowNotFound)?;
+    let windows = relative_window_list(
+        CGWindowListOption::OptionOnScreenAboveWindow | CGWindowListOption::OptionIncludingWindow,
+        id,
+    )?;
+    Ok(read_windows(windows, true, Some(target.owner_pid)))
+}
+
+fn read_windows(
+    windows: CFRetained<CFArray<CFDictionary<CFString, CFType>>>,
+    only_visible: bool,
+    owner_pid: Option<u32>,
+) -> Vec<DesktopWindow> {
+    windows
         .iter()
         .filter_map(|window| {
             let number = |key| window.get(key)?.downcast::<CFNumber>().ok();
             // SAFETY: The dictionary keys are static Core Graphics strings.
-            let (pid, id, layer, bounds, owner, alpha) = unsafe {
+            let pid = u32::try_from(number(unsafe { kCGWindowOwnerPID })?.as_i64()?).ok()?;
+            if pid == std::process::id() || owner_pid.is_some_and(|owner| pid != owner) {
+                return None;
+            }
+            // SAFETY: The dictionary keys are static Core Graphics strings.
+            let (id, layer, bounds, owner, alpha) = unsafe {
                 (
-                    u32::try_from(number(kCGWindowOwnerPID)?.as_i64()?).ok()?,
                     u64::try_from(number(kCGWindowNumber)?.as_i64()?).ok()?,
                     i32::try_from(number(kCGWindowLayer)?.as_i64()?).ok()?,
                     window
@@ -57,7 +88,7 @@ fn read_windows(options: CGWindowListOption) -> Result<Vec<DesktopWindow>> {
                     .and_then(|value| value.downcast::<CFBoolean>().ok())
                     .is_some_and(|onscreen| onscreen.value()))
                 && alpha.is_none_or(|alpha| alpha > 0.0);
-            if pid == std::process::id() || only_visible && !visible {
+            if only_visible && !visible {
                 return None;
             }
             let mut rect = CGRect::default();
@@ -87,7 +118,7 @@ fn read_windows(options: CGWindowListOption) -> Result<Vec<DesktopWindow>> {
                 size: (rect.size.width, rect.size.height),
             })
         })
-        .collect())
+        .collect()
 }
 
 /// Returns the active display with the largest portion of a window.

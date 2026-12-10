@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use kd_capture::popup_trace::uptime_us;
 use kd_sdk::{AppViewWindows, DecodedVideoFrames, RemoteSession, VideoFrame};
 use serde_json::json;
 use tokio::time::{timeout, timeout_at};
@@ -13,16 +14,6 @@ use tokio::time::{timeout, timeout_at};
 const DURATION: Duration = Duration::from_secs(12);
 const FIXTURE_WIDTH: usize = 640;
 const FIXTURE_HEIGHT: usize = 360;
-const CLOCK_UPTIME_RAW: std::ffi::c_uint = 8;
-
-unsafe extern "C" {
-    fn clock_gettime_nsec_np(clock: std::ffi::c_uint) -> u64;
-}
-
-fn uptime_ns() -> u64 {
-    // SAFETY: CLOCK_UPTIME_RAW takes no pointer and uses the same clock as the fixture.
-    unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
-}
 
 fn timecode(frame: &VideoFrame) -> Option<u64> {
     read_timecode(
@@ -132,7 +123,7 @@ pub(super) async fn run(
     let mut references = Vec::new();
     remember_reference(directory, &initial, &mut references);
     let start = Instant::now();
-    let start_ms = uptime_ns() / 1_000_000;
+    let start_ms = uptime_us(start) / 1_000;
     std::fs::File::create_new(directory.join("start"))?;
     let deadline = tokio::time::Instant::from_std(start + DURATION);
     let mut count = 0;
@@ -156,11 +147,7 @@ pub(super) async fn run(
         }
         bytes += frame.encoded_bytes();
         decode.push(frame.decode_time.as_secs_f64() * 1_000.0);
-        let now = Instant::now();
-        let decoded_ms = uptime_ns()
-            .saturating_sub(now.duration_since(frame.decoded_at()).as_nanos() as u64)
-            as f64
-            / 1_000_000.0;
+        let decoded_ms = uptime_us(frame.decoded_at()) as f64 / 1_000.0;
         if let Some(stamp) = timecode(&frame).filter(|&stamp| {
             stamp >= start_ms
                 && stamp as f64 <= decoded_ms

@@ -11,6 +11,8 @@ mod frame;
 mod geometry;
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod linux;
+#[doc(hidden)]
+pub mod popup_trace;
 #[cfg(any(all(feature = "native", target_os = "windows"), test))]
 mod rotation;
 
@@ -398,6 +400,7 @@ pub use macos::desktop::{
     activate_application as macos_activate_application,
     all_desktop_windows as macos_all_desktop_windows, desktop_windows as macos_desktop_windows,
     foreground_application as macos_foreground_application, window_display as macos_window_display,
+    windows_above as macos_windows_above,
 };
 
 /// Tests availability of the macOS workspace display runtime.

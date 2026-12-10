@@ -107,8 +107,7 @@ final value must agree on `Hello 中文`.
 - The seamless scenario opens the second window using the fixture button and
   drags its custom title bar. It checks the controller's ordered drag phases and
   the fixture's report that the window returned to its original position.
-  The host log must record popup discovery and the first frame after applying
-  the popup filter to the main window stream.
+  It also checks discovery and decoding of the main window's menu.
 
 | Output | Contents |
 | --- | --- |
@@ -142,8 +141,16 @@ each changed timecode. The raw and decoded reference files use the same video
 timestamp and checked timecode. Text-region luma PSNR and the fixture's draw rate
 are in each case's result.
 
-The seamless scenario times the first frame containing the fixture's menu marker
-from the controller's click to completed decoding. It requires under 100 ms.
+The seamless scenario requires menu discovery less than 50 ms after host input
+injection and decoding of the first frame containing the menu marker less than
+100 ms after the controller sends the click.
+
+Read `checks.popup` in `result.json` for the segment durations and boot-relative
+microsecond timestamps. The runner enables menu timing on both ends. It joins
+window events by window ID and injected input time, and video events by stream ID
+and presentation timestamp. Capture and discovery run concurrently, so a sample
+can precede the window inventory update. The timestamps share a clock on the
+loopback Mac used by this scenario.
 
 ## Run the host separately
 

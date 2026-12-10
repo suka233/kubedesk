@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, HashSet};
 
-use kd_capture::{AppWindowCapture, Point, WindowTarget};
-use wire::{AppViewDragPhase as Phase, AppViewWindow as Window, AppViewWindowAction as Operation};
+use kd_capture::{AppWindowCapture, Point, WindowTarget, popup_trace};
+use wire::{
+    AppViewDragPhase as Phase, AppViewWindow as Window, AppViewWindowAction as Operation,
+    AppViewWindowKind as Kind,
+};
 
 use super::*;
 use crate::runtime::media::MAX_APP_VIEW_STREAMS;
@@ -19,8 +22,15 @@ struct Layout {
     activation: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum LayoutChange {
+    Unchanged,
+    PopupMetadata,
+    Capture,
+}
+
 impl Layout {
-    fn refresh(&mut self, mut windows: Vec<Window>, stage: &DisplayInfo) -> bool {
+    fn refresh(&mut self, mut windows: Vec<Window>, stage: &DisplayInfo) -> LayoutChange {
         windows.truncate(MAX_WINDOWS);
         let front = windows
             .iter()
@@ -74,13 +84,33 @@ impl Layout {
             }
         }
         if self.windows == windows && self.regions == regions && self.ranked == ranked {
-            return false;
+            return LayoutChange::Unchanged;
         }
+        let change = if self.regions == regions
+            && self.ranked == ranked
+            && windows_without_popups(&self.windows).eq(windows_without_popups(&windows))
+        {
+            LayoutChange::PopupMetadata
+        } else {
+            LayoutChange::Capture
+        };
         self.windows = windows;
         self.regions = regions;
         self.ranked = ranked;
-        true
+        change
     }
+}
+
+fn windows_without_popups(windows: &[Window]) -> impl Iterator<Item = Window> {
+    windows
+        .iter()
+        .filter(|window| window.kind() != Kind::Popup)
+        .map(|window| {
+            let mut window = window.clone();
+            // Inserting a popup shifts Quartz's numeric ranks without reordering the roots.
+            window.z_order = 0;
+            window
+        })
 }
 
 fn crop<'a>(
@@ -88,6 +118,15 @@ fn crop<'a>(
     children: impl Iterator<Item = &'a Window>,
     stage: &DisplayInfo,
 ) -> Option<AppWindowCapture> {
+    let children = children.filter(|window| {
+        // In-crop popups are already in the process-filtered pixels. Keep their
+        // geometry out of the capture update and the per-sample Quartz check.
+        window.kind() != Kind::Popup
+            || window.x_points < root.x_points
+            || window.y_points < root.y_points
+            || window.x_points + window.width_points > root.x_points + root.width_points
+            || window.y_points + window.height_points > root.y_points + root.height_points
+    });
     AppWindowCapture::crop(
         0,
         (stage.width, stage.height),
@@ -164,29 +203,44 @@ impl SeamlessHost {
         }
     }
 
-    pub(super) fn refresh(&self, stage: &DisplayInfo) -> bool {
+    pub(super) fn refresh(&self, stage: &DisplayInfo) -> LayoutChange {
         let windows = self.updates.borrow_mut().borrow_and_update().clone();
         let mut layout = self.layout.borrow_mut();
-        if let Some((id, click)) = self.last_click.get()
-            && click.elapsed() < Duration::from_secs(2)
-            && let Some(popup) = windows.iter().find(|window| {
+        let popup = self.last_click.get().and_then(|(id, click)| {
+            if click.elapsed() >= Duration::from_secs(2) {
+                return None;
+            }
+            let popup = windows.iter().find(|window| {
                 window.parent_window_id == Some(id)
+                    && window.kind() == Kind::Popup
                     && !layout
                         .windows
                         .iter()
-                        .any(|previous| previous.window_id == window.window_id)
-            })
-        {
+                        .any(|w| w.window_id == window.window_id)
+            })?;
+            let previous = layout
+                .regions
+                .get(&id)
+                .map(|r| (r.origin, r.size, r.pixels));
+            Some((id, click, popup.window_id, previous))
+        });
+        let change = layout.refresh(windows, stage);
+        if let Some((window_id, injected_at, popup_id, previous)) = popup {
+            let current = layout
+                .regions
+                .get(&window_id)
+                .map(|r| (r.origin, r.size, r.pixels));
             tracing::info!(
-                window_id = id,
-                popup_id = popup.window_id,
-                elapsed_ms = click.elapsed().as_secs_f64() * 1000.0,
-                "app view popup discovered after input"
+                window_id,
+                popup_id,
+                injected_us = popup_trace::uptime_us(injected_at),
+                layout_us = popup_trace::uptime_us(Instant::now()),
+                crop_changed = previous != current,
+                "app view popup layout refreshed"
             );
             self.last_click.set(None);
         }
-        let changed = layout.refresh(windows, stage);
-        if changed {
+        if change == LayoutChange::Capture {
             self.hidden.borrow_mut().retain(|id| {
                 layout
                     .windows
@@ -194,7 +248,7 @@ impl SeamlessHost {
                     .any(|window| window.window_id == *id && window.parent_window_id.is_none())
             });
         }
-        changed
+        change
     }
 
     pub(super) fn pause(&self) {
@@ -548,18 +602,20 @@ impl HostSession {
             return Ok(());
         }
         let previous = self.app_window_selections();
-        let mut changed = false;
+        let mut change = LayoutChange::Unchanged;
         for app in self.owned_window_apps().filter(|app| !app.paused.get()) {
             let seamless = app.seamless.as_ref().expect("window mode");
             let stage = app
                 .live_info(&*self.resources.capturer)
                 .unwrap_or_else(|_| app.snapshot.clone());
-            changed |= seamless.refresh(&stage);
+            change = change.max(seamless.refresh(&stage));
         }
         self.observe_window_drag(false);
         self.send_window_drags().await?;
-        if !changed {
-            return Ok(());
+        match change {
+            LayoutChange::Unchanged => return Ok(()),
+            LayoutChange::PopupMetadata => return self.publish_app_windows(None).await,
+            LayoutChange::Capture => {}
         }
         self.apply_window_budgets();
         let prior_selection = video.selection();
@@ -698,7 +754,7 @@ impl HostSession {
     pub(super) fn app_window_point(
         &self,
         mouse: &wire::MouseMove,
-    ) -> Option<(LogicalPoint, Point)> {
+    ) -> Option<(LogicalPoint, Point, DisplayInfo)> {
         let (app, id) = self.window_for_stream(mouse.display_id)?;
         let stage = app.live_info(&*self.resources.capturer).ok()?;
         let seamless = app.seamless.as_ref()?;
@@ -750,7 +806,7 @@ impl HostSession {
                 return None;
             }
         }
-        Some((point, local))
+        Some((point, local, stage))
     }
 
     pub(super) fn window_accepts_hit(
@@ -825,14 +881,22 @@ impl HostSession {
             }));
     }
 
-    pub(super) fn record_window_click(&self, stream_id: u64) {
-        if let Some((app, id)) = self.window_for_stream(stream_id) {
-            app.seamless
-                .as_ref()
-                .expect("window mode")
-                .last_click
-                .set(Some((id, Instant::now())));
+    pub(super) fn record_window_click(
+        &self,
+        stream_id: u64,
+        stage: &DisplayInfo,
+        injected_at: Instant,
+    ) -> Option<u64> {
+        let (app, id) = self.window_for_stream(stream_id)?;
+        app.seamless
+            .as_ref()
+            .expect("window mode")
+            .last_click
+            .set(Some((id, injected_at)));
+        if let Some(owned) = self.app_views.get(&app.id) {
+            owned.lease.window_clicked(id, stage, injected_at);
         }
+        Some(id)
     }
 
     pub(super) fn schedule_window_drag_end(&self) {
@@ -952,6 +1016,54 @@ mod tests {
     use kd_testkit::pattern::PatternCapturer;
 
     #[test]
+    fn a_popup_inside_the_root_crop_only_changes_window_metadata() {
+        let stage = PatternCapturer::default().displays().unwrap().remove(0);
+        let mut layout = Layout::default();
+        let mut root = Window {
+            window_id: 51,
+            x_points: 20.0,
+            y_points: 20.0,
+            width_points: 120.0,
+            height_points: 90.0,
+            ..Default::default()
+        };
+        let mut popup = Window {
+            window_id: 52,
+            kind: Kind::Popup as i32,
+            parent_window_id: Some(root.window_id),
+            x_points: 50.0,
+            y_points: 40.0,
+            width_points: 60.0,
+            height_points: 40.0,
+            ..Default::default()
+        };
+        layout.refresh(vec![root.clone()], &stage);
+        let initial = layout.regions[&root.window_id].clone();
+        root.z_order = 1;
+        assert_eq!(
+            layout.refresh(vec![root.clone(), popup.clone()], &stage),
+            LayoutChange::PopupMetadata
+        );
+        assert_eq!(layout.regions[&root.window_id], initial);
+        assert_eq!(layout.windows[1].parent_window_id, Some(root.window_id));
+
+        popup.x_points = 100.0;
+        assert_eq!(
+            layout.refresh(vec![root, popup], &stage),
+            LayoutChange::Capture
+        );
+        assert_eq!(layout.regions[&51].pixels, (140, 90));
+        assert_eq!(
+            layout.regions[&51]
+                .windows
+                .iter()
+                .map(|w| w.id)
+                .collect::<Vec<_>>(),
+            [51, 52]
+        );
+    }
+
+    #[test]
     fn confirmed_root_keeps_its_capture_when_the_stage_geometry_cannot_crop_it() {
         let mut stage = PatternCapturer::default().displays().unwrap().remove(0);
         let root = Window {
@@ -962,14 +1074,17 @@ mod tests {
             ..Default::default()
         };
         let mut layout = Layout::default();
-        assert!(layout.refresh(vec![root.clone()], &stage));
+        assert_eq!(
+            layout.refresh(vec![root.clone()], &stage),
+            LayoutChange::Capture
+        );
         let region = layout.regions[&root.window_id].clone();
 
         stage.width = 80;
-        assert!(!layout.refresh(vec![root], &stage));
+        assert_eq!(layout.refresh(vec![root], &stage), LayoutChange::Unchanged);
         assert_eq!(layout.regions[&51], region);
 
-        assert!(layout.refresh(Vec::new(), &stage));
+        assert_eq!(layout.refresh(Vec::new(), &stage), LayoutChange::Capture);
         assert!(layout.regions.is_empty());
     }
 }
