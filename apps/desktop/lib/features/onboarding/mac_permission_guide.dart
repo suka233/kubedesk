@@ -28,7 +28,15 @@ enum PermissionGuidePhase {
   bool get showsDragSource => this == dragIntoList || this == enableToggle;
 }
 
-enum PermissionGuideLocation { applications, other, mountedVolume, translocated }
+enum PermissionGuideLocation {
+  applications,
+  other,
+  mountedVolume,
+  translocated;
+
+  /// Whether the app has to be moved to Applications before a permission can stick.
+  bool get needsInstall => this == mountedVolume || this == translocated;
+}
 
 class PermissionGuideResume {
   const PermissionGuideResume(this.page, this.permission);
@@ -69,6 +77,8 @@ class NativePermissionGuideStatus {
     SystemPermission.screenRecording => _screenRecordingNeedsRestart,
     SystemPermission.accessibility => _accessibilityNeedsRestart,
   };
+
+  bool get anyNeedsRestart => _screenRecordingNeedsRestart || _accessibilityNeedsRestart;
 }
 
 /// A phase update can carry the native panel's Flutter view ID.
@@ -108,7 +118,12 @@ class MacPermissionGuide {
 
   static final instance = MacPermissionGuide();
 
-  static bool get available => Platform.isMacOS && KubeDeskClient.instance is NativeKubeDeskClient;
+  /// Lets a test stand in for the native client.
+  @visibleForTesting
+  static bool? debugAvailable;
+
+  static bool get available =>
+      debugAvailable ?? (Platform.isMacOS && KubeDeskClient.instance is NativeKubeDeskClient);
 
   final MethodChannel _channel;
   final DesktopMaintenance? Function() _maintenance;

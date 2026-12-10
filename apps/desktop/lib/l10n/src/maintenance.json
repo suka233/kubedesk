@@ -108,15 +108,15 @@
     "zh": "安装并重启"
   },
   "permissionGuideHelperHint": {
-    "en": "Grant permissions to {product} Agent. Without Accessibility, it shares the screen in view-only mode and ignores remote input.",
-    "zh": "请将权限授予 {product} Agent。缺少辅助功能权限时仍可共享画面，但只允许查看，远程输入会被丢弃。",
+    "en": "Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.",
+    "zh": "为 {product} Agent 打开这两项，它在应用关闭后也会继续工作。缺少辅助功能时，对方只能查看。",
     "placeholders": {
       "product": "String"
     }
   },
   "permissionGuideDesktopHint": {
-    "en": "Grant permissions to {product} for sharing while this window is open. The background process is authorised separately.",
-    "zh": "请将权限授予 {product}，用于窗口打开时的共享。后台程序需要单独授权。",
+    "en": "Turn on both for {product} so others can see and control this Mac. The background agent is authorised separately.",
+    "zh": "为 {product} 打开这两项，对方才能看到并控制这台 Mac。后台代理需单独授权。",
     "placeholders": {
       "product": "String"
     }

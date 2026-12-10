@@ -4276,12 +4276,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String permissionGuideHelperHint(String product) {
-    return 'Grant permissions to $product Agent. Without Accessibility, it shares the screen in view-only mode and ignores remote input.';
+    return 'Turn on both for $product Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.';
   }
 
   @override
   String permissionGuideDesktopHint(String product) {
-    return 'Grant permissions to $product for sharing while this window is open. The background process is authorised separately.';
+    return 'Turn on both for $product so others can see and control this Mac. The background agent is authorised separately.';
   }
 
   @override
@@ -4455,6 +4455,118 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get permissionGuideDialogTitle => 'System permissions';
+
+  @override
+  String get permissionGuideAgentDialogTitle => 'Background agent permissions';
+
+  @override
+  String get permissionGuideHowItWorks =>
+      'Choose Open System Settings and a small guide appears beside the window.';
+
+  @override
+  String get permissionGuideReopen => 'Reopen app';
+
+  @override
+  String get permissionGuideNeedsRestart => 'Reopen to apply';
+
+  @override
+  String get permissionGuideReopenHint => 'Reopen the app to apply this permission.';
+
+  @override
+  String get permissionGuideInProgress => 'Waiting to turn on';
+
+  @override
+  String get permissionGuideInProgressHint => 'Follow the guide beside System Settings.';
+
+  @override
+  String get permissionGuideOpenAgain => 'Open again';
+
+  @override
+  String get permissionGuideSettingsClosedHint =>
+      'System Settings was closed. Open it again when you are ready.';
+
+  @override
+  String permissionGuideInstallTitle(String product) {
+    return 'Move $product to Applications first';
+  }
+
+  @override
+  String get permissionGuideInstallBody =>
+      'Permissions follow the app\'s location. We will copy it to Applications and reopen it from there.';
+
+  @override
+  String permissionGuideInstallFinderBody(String product) {
+    return 'In Finder, drag $product from the disk image into Applications, then open it from there.';
+  }
+
+  @override
+  String permissionGuideInstallTranslocatedBody(String product) {
+    return 'Quit $product. In Finder, drag the original app into Applications, then open it from there.';
+  }
+
+  @override
+  String get permissionGuideInstallAction => 'Copy to Applications & Open';
+
+  @override
+  String get permissionGuideBusySessions => 'End the active sessions and try again.';
+
+  @override
+  String get permissionGuideErrorBusy => 'System Settings is still opening. Try again in a moment.';
+
+  @override
+  String get permissionGuideErrorFailed => 'Could not open System Settings. Try again.';
+
+  @override
+  String get permissionGuideErrorNoRestart => 'Nothing needs a reopen right now.';
+
+  @override
+  String get permissionGuidePanelWaiting => 'Opening System Settings…';
+
+  @override
+  String permissionGuidePanelDragTitle(String product) {
+    return 'Drag $product into the list';
+  }
+
+  @override
+  String get permissionGuidePanelDragHint => 'Already listed? Just turn it on.';
+
+  @override
+  String permissionGuidePanelToggleTitle(String product) {
+    return 'Turn on $product';
+  }
+
+  @override
+  String get permissionGuidePanelToggleHint => 'Not in the list? Drag this icon in.';
+
+  @override
+  String permissionGuidePanelGrantedTitle(String permission) {
+    return '$permission is on';
+  }
+
+  @override
+  String permissionGuidePanelGrantedRestart(String product) {
+    return 'Reopen $product to apply it.';
+  }
+
+  @override
+  String get permissionGuidePanelRestartTitle => 'Reopen to finish';
+
+  @override
+  String permissionGuidePanelRestartBody(String product) {
+    return 'Switch back to $product and choose Reopen app.';
+  }
+
+  @override
+  String get permissionGuidePanelInstallTitle => 'Move to Applications first';
+
+  @override
+  String permissionGuidePanelInstallBody(String product) {
+    return 'Copy $product to Applications and open it from there.';
+  }
+
+  @override
+  String get permissionGuidePanelInstallFinderBody =>
+      'In Finder, drag the original app into Applications.';
 
   @override
   String get serverSetupPrivacy =>

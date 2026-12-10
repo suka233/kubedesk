@@ -43,6 +43,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
   /// Whether a permission step will follow; decided from the system state.
   late bool _permissionsNeeded = widget.startAtPermissions;
   bool _permissionsMissing = true;
+
+  /// A permission is on but only takes effect after the app reopens.
+  bool _restartPending = false;
   StreamSubscription<SystemPermissionStatus>? _sub;
 
   KubeDeskClient get _client => KubeDeskClient.instance;
@@ -167,7 +170,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
                           ),
                           _Step.permissions => _PermissionsStep(
                             key: const ValueKey('permissions'),
-                            missing: _permissionsMissing,
+                            unfinished: _permissionsMissing || _restartPending,
+                            onRestartPendingChanged: (pending) =>
+                                setState(() => _restartPending = pending),
                             onFinish: widget.onFinished,
                           ),
                         },
@@ -195,9 +200,16 @@ class _OnboardingPageState extends State<OnboardingPage> {
 }
 
 class _PermissionsStep extends StatelessWidget {
-  const _PermissionsStep({super.key, required this.missing, required this.onFinish});
+  const _PermissionsStep({
+    super.key,
+    required this.unfinished,
+    required this.onRestartPendingChanged,
+    required this.onFinish,
+  });
 
-  final bool missing;
+  /// Whether a permission is still off, or on but waiting for the app to reopen.
+  final bool unfinished;
+  final ValueChanged<bool> onRestartPendingChanged;
   final VoidCallback onFinish;
 
   @override
@@ -216,11 +228,11 @@ class _PermissionsStep extends StatelessWidget {
           style: text.bodyMedium!.copyWith(color: t.textSecondary),
         ),
         const SizedBox(height: KdTokens.s16),
-        const PermissionGuide(inOnboarding: true),
+        PermissionGuide(inOnboarding: true, onRestartPendingChanged: onRestartPendingChanged),
         const SizedBox(height: KdTokens.s16),
         Align(
           alignment: Alignment.centerRight,
-          child: missing
+          child: unfinished
               ? OutlinedButton(onPressed: onFinish, child: Text(l.onboardingSkipForNow))
               : FilledButton(onPressed: onFinish, child: Text(l.onboardingFinish)),
         ),

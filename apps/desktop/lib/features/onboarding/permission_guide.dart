@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
@@ -8,17 +9,26 @@ import '../../brand.dart';
 import '../../l10n/l10n.dart';
 import '../../windowing/workspace.dart';
 import 'mac_permission_guide.dart';
-import 'permission_guide_panel.dart';
+import 'permission_install_card.dart';
 
 /// Explains the system permissions the host side needs (macOS) and shows live
 /// whether each one is granted. On systems without manual permissions it
 /// shows a neutral note instead.
 class PermissionGuide extends StatefulWidget {
-  const PermissionGuide({super.key, this.forService = false, this.inOnboarding = false});
+  const PermissionGuide({
+    super.key,
+    this.forService = false,
+    this.inOnboarding = false,
+    this.onRestartPendingChanged,
+  });
 
   /// Queries the independently identified unattended helper when true.
   final bool forService;
   final bool inOnboarding;
+
+  /// Called when a permission that is already on starts or stops waiting for
+  /// the app to be reopened.
+  final ValueChanged<bool>? onRestartPendingChanged;
 
   @override
   State<PermissionGuide> createState() => _PermissionGuideState();
@@ -37,6 +47,7 @@ class _PermissionGuideState extends State<PermissionGuide> {
   int? _guideId;
   PermissionGuideUpdate? _update;
   NativePermissionGuideStatus? _nativeStatus;
+  bool _restartReported = false;
 
   KubeDeskClient get _client => KubeDeskClient.instance;
   PermissionGuidePage get _page => widget.forService
@@ -97,9 +108,10 @@ class _PermissionGuideState extends State<PermissionGuide> {
           _status = s;
           _nativeStatus = native;
         });
+        _reportRestartPending();
       }
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) setState(() => _error = _describe(error));
     } finally {
       if (mounted) setState(() => _checking = false);
     }
@@ -115,77 +127,141 @@ class _PermissionGuideState extends State<PermissionGuide> {
         _status = status.permissions;
       }
     });
+    _reportRestartPending();
+  }
+
+  void _reportRestartPending() {
+    final pending = _nativeStatus?.anyNeedsRestart ?? false;
+    if (pending == _restartReported) return;
+    _restartReported = pending;
+    widget.onRestartPendingChanged?.call(pending);
+  }
+
+  /// Says in words what went wrong, in the language of the app.
+  String _describe(Object error) {
+    if (error is PlatformException) {
+      final l = context.l10n;
+      return switch (error.code) {
+        'guideBusy' => l.permissionGuideErrorBusy,
+        'restartUnavailable' => l.permissionGuideErrorNoRestart,
+        _ => error.message ?? error.code,
+      };
+    }
+    return '$error';
   }
 
   bool _needsRestart(SystemPermission permission) =>
       _nativeStatus?.needsRestart(permission) ?? false;
 
-  bool _canInstall(SystemPermission permission) =>
-      _update?.phase == PermissionGuidePhase.installRequired &&
-      _update?.resume.permission == permission &&
-      (_nativeStatus?.canInstall ?? _update!.canInstall);
+  /// The app runs from a disk image or a quarantined copy and has to be moved first.
+  bool get _installRequired =>
+      _update?.phase == PermissionGuidePhase.installRequired ||
+      (_nativeStatus?.location.needsInstall ?? false);
 
-  String? _actionLabel(BuildContext context, SystemPermission permission) {
-    final zh = Localizations.localeOf(context).languageCode == 'zh';
-    if (_needsRestart(permission)) return zh ? '重新打开应用' : 'Quit & Reopen';
-    if (_canInstall(permission)) return zh ? '拷贝到应用程序并打开' : 'Copy to Applications & Open';
-    return null;
+  /// Where the app runs. The event that asked for the move is the newest word on it.
+  PermissionGuideLocation get _location => _update?.phase == PermissionGuidePhase.installRequired
+      ? _update!.location
+      : _nativeStatus?.location ?? _update?.location ?? PermissionGuideLocation.other;
+
+  bool get _canCopyIn =>
+      _location == PermissionGuideLocation.mountedVolume &&
+      (_update?.phase == PermissionGuidePhase.installRequired
+          ? _update!.canInstall
+          : _nativeStatus?.canInstall ?? _update?.canInstall ?? false);
+
+  /// Whether the guide beside System Settings is open for [permission] right now.
+  bool _guiding(SystemPermission permission) {
+    final update = _update;
+    return update != null &&
+        update.resume.permission == permission &&
+        switch (update.phase) {
+          PermissionGuidePhase.waitingForSettings ||
+          PermissionGuidePhase.dragIntoList ||
+          PermissionGuidePhase.enableToggle => true,
+          _ => false,
+        };
   }
 
-  Future<void> _open(SystemPermission p) async {
+  _RowState _rowState(SystemPermission permission, bool granted) {
+    if (_needsRestart(permission)) return _RowState.needsRestart;
+    if (granted) return _RowState.granted;
+    if (_installRequired) return _RowState.blocked;
+    return _guiding(permission) ? _RowState.waiting : _RowState.missing;
+  }
+
+  /// Runs one user action, one at a time, and shows what goes wrong.
+  Future<void> _guard(Future<void> Function() action) async {
     if (_acting) return;
     setState(() {
-      _opened.add(p);
       _acting = true;
       _actionError = null;
     });
     try {
-      final native = _native;
-      if (native != null) {
-        final resume = PermissionGuideResume(_page, p);
-        final restart = _needsRestart(p);
-        final install = _canInstall(p);
-        if (restart || install) {
-          final workspace = Workspace.instance;
-          final main = workspace.mainWindow;
-          if (workspace.sessionsAffectedByClosing(main) +
-                  workspace.hostSessionsAffectedByClosing(main) >
-              0) {
-            final zh = Localizations.localeOf(context).languageCode == 'zh';
-            setState(
-              () => _actionError = zh ? '请结束当前会话后重试。' : 'End the active sessions and try again.',
-            );
-            return;
-          }
-          if (restart) {
-            await native.restartAndResume(resume);
-          } else {
-            await native.installAndRelaunch(resume);
-          }
-        } else {
-          final id = await native.start(resume);
-          if (!mounted) {
-            await native.end(id);
-            return;
-          }
-          _guideId = id;
-          _onGuideUpdate();
-        }
-      } else if (widget.forService) {
-        await _client.desktopMaintenance!.openHelperSettings(p);
-      } else {
-        await _client.openSystemSettings(p);
-      }
+      await action();
     } catch (error) {
-      if (mounted) setState(() => _actionError = '$error');
+      if (!mounted) return;
+      setState(() => _actionError = _describe(error));
+      if (error is PlatformException && error.code == 'restartUnavailable') {
+        unawaited(_recheck());
+      }
     } finally {
       if (mounted) setState(() => _acting = false);
     }
   }
 
+  /// Whether sessions stand in the way of quitting the app; says so if they do.
+  bool _sessionsBlockQuit() {
+    final workspace = Workspace.instance;
+    final main = workspace.mainWindow;
+    if (workspace.sessionsAffectedByClosing(main) + workspace.hostSessionsAffectedByClosing(main) ==
+        0) {
+      return false;
+    }
+    setState(() => _actionError = context.l10n.permissionGuideBusySessions);
+    return true;
+  }
+
+  Future<void> _open(SystemPermission p) {
+    _opened.add(p);
+    return _guard(() async {
+      final native = _native;
+      if (native == null) {
+        if (widget.forService) {
+          await _client.desktopMaintenance!.openHelperSettings(p);
+        } else {
+          await _client.openSystemSettings(p);
+        }
+        return;
+      }
+      final resume = PermissionGuideResume(_page, p);
+      if (_needsRestart(p)) {
+        if (!_sessionsBlockQuit()) await native.restartAndResume(resume);
+        return;
+      }
+      final id = await native.start(resume);
+      if (!mounted) {
+        await native.end(id);
+        return;
+      }
+      _guideId = id;
+      _onGuideUpdate();
+    });
+  }
+
+  Future<void> _copyIn() => _guard(() async {
+    if (_sessionsBlockQuit()) return;
+    final permission =
+        _update?.resume.permission ??
+        (_status!.screenRecording
+            ? SystemPermission.accessibility
+            : SystemPermission.screenRecording);
+    await _native!.installAndRelaunch(PermissionGuideResume(_page, permission));
+  });
+
   @override
   Widget build(BuildContext context) {
     final status = _status;
+    final l = context.l10n;
     if (status == null && _error != null) {
       return Column(
         mainAxisSize: MainAxisSize.min,
@@ -193,7 +269,7 @@ class _PermissionGuideState extends State<PermissionGuide> {
           Text(_error!, style: TextStyle(color: context.kd.danger)),
           TextButton(
             onPressed: _checking ? null : () => unawaited(_recheck()),
-            child: Text(context.l10n.permissionGuideRecheck),
+            child: Text(l.permissionGuideRecheck),
           ),
         ],
       );
@@ -206,9 +282,9 @@ class _PermissionGuideState extends State<PermissionGuide> {
         ),
       );
     }
-    final l = context.l10n;
     final update = _update;
-    final issue = _actionError ?? update?.message ?? _error;
+    final text = Theme.of(context).textTheme;
+    final t = context.kd;
     if (!status.applicable) {
       return KdEmptyState(
         icon: Icons.verified_user_outlined,
@@ -216,68 +292,92 @@ class _PermissionGuideState extends State<PermissionGuide> {
         message: l.permissionGuideNotNeededBody,
       );
     }
+    final product = widget.forService ? '${Brand.productName} Agent' : Brand.productName;
+    final String? issueTitle;
+    final String? issueDetail;
+    if (_actionError ?? _error case final message?) {
+      issueTitle = message;
+      issueDetail = null;
+    } else if (update?.phase == PermissionGuidePhase.failed) {
+      issueTitle = l.permissionGuideErrorFailed;
+      issueDetail = update!.message;
+    } else {
+      issueTitle = null;
+      issueDetail = null;
+    }
+    // The permission to do next leads; once none is missing, the reopen leads.
+    final next = [
+      SystemPermission.screenRecording,
+      SystemPermission.accessibility,
+    ].where((p) => !_granted(status, p)).firstOrNull;
+    final showIntro = !widget.inOnboarding && !_installRequired;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (issue != null)
+        if (issueTitle != null)
           Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(issue, style: TextStyle(color: context.kd.danger)),
+            padding: const EdgeInsets.only(bottom: KdTokens.s12),
+            child: KdBanner(tone: KdTone.danger, title: issueTitle, message: issueDetail),
           ),
-        if (update?.phase == PermissionGuidePhase.installRequired)
+        if (_installRequired)
           Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(permissionGuideInstallHint(context, update!.location)),
+            padding: const EdgeInsets.only(bottom: KdTokens.s16),
+            child: PermissionInstallCard(
+              location: _location,
+              canCopy: _canCopyIn,
+              busy: _acting,
+              onCopy: () => unawaited(_copyIn()),
+            ),
           ),
-        Text(
-          widget.forService
-              ? l.permissionGuideHelperHint(Brand.productName)
-              : l.permissionGuideDesktopHint(Brand.productName),
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
+        if (showIntro)
+          Text(
+            widget.forService
+                ? l.permissionGuideHelperHint(Brand.productName)
+                : l.permissionGuideDesktopHint(Brand.productName),
+            style: text.bodyMedium,
+          ),
+        if (_native != null && !_installRequired) ...[
+          if (showIntro) const SizedBox(height: 4),
+          Text(
+            l.permissionGuideHowItWorks,
+            style: text.bodyMedium!.copyWith(color: t.textSecondary),
+          ),
+        ],
         const SizedBox(height: KdTokens.s12),
         _PermissionRow(
           icon: Icons.desktop_windows_outlined,
           title: l.permissionGuideScreenTitle,
-          body: l.permissionGuideScreenBody(
-            widget.forService ? '${Brand.productName} Agent' : Brand.productName,
-          ),
-          granted: status.screenRecording,
-          restartHint: _restartHint(
-            context,
-            SystemPermission.screenRecording,
-            status.screenRecording,
-          ),
-          actionLabel: _actionLabel(context, SystemPermission.screenRecording),
-          onOpen: _acting ? null : () => unawaited(_open(SystemPermission.screenRecording)),
+          body: l.permissionGuideScreenBody(product),
+          state: _rowState(SystemPermission.screenRecording, status.screenRecording),
+          hint: _hint(context, SystemPermission.screenRecording, status.screenRecording),
+          primary: next == null || next == SystemPermission.screenRecording,
+          onAction: _acting ? null : () => unawaited(_open(SystemPermission.screenRecording)),
         ),
         const SizedBox(height: KdTokens.s12),
         _PermissionRow(
           icon: Icons.accessibility_new_rounded,
           title: l.permissionGuideAccessibilityTitle,
-          body: l.permissionGuideAccessibilityBody(
-            widget.forService ? '${Brand.productName} Agent' : Brand.productName,
-          ),
-          granted: status.accessibility,
-          restartHint: _restartHint(context, SystemPermission.accessibility, status.accessibility),
-          actionLabel: _actionLabel(context, SystemPermission.accessibility),
-          onOpen: _acting ? null : () => unawaited(_open(SystemPermission.accessibility)),
+          body: l.permissionGuideAccessibilityBody(product),
+          state: _rowState(SystemPermission.accessibility, status.accessibility),
+          hint: _hint(context, SystemPermission.accessibility, status.accessibility),
+          primary: next == null || next == SystemPermission.accessibility,
+          onAction: _acting ? null : () => unawaited(_open(SystemPermission.accessibility)),
         ),
         const SizedBox(height: KdTokens.s8),
         Row(
           children: [
-            if (status.allGranted)
+            if (status.allGranted && !(_nativeStatus?.anyNeedsRestart ?? false))
               Expanded(
                 child: Row(
                   children: [
-                    Icon(Icons.check_circle_rounded, size: 16, color: context.kd.success),
+                    Icon(Icons.check_circle_rounded, size: 16, color: t.success),
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
                         l.permissionGuideAllGranted,
-                        style: Theme.of(context).textTheme.bodySmall!.copyWith(
-                          color: context.kd.success,
+                        style: text.bodySmall!.copyWith(
+                          color: t.success,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -298,17 +398,49 @@ class _PermissionGuideState extends State<PermissionGuide> {
     );
   }
 
-  String? _restartHint(BuildContext context, SystemPermission permission, bool granted) {
+  static bool _granted(SystemPermissionStatus status, SystemPermission permission) =>
+      switch (permission) {
+        SystemPermission.screenRecording => status.screenRecording,
+        SystemPermission.accessibility => status.accessibility,
+      };
+
+  /// The line under a permission, if the state of that permission has something to add.
+  String? _hint(BuildContext context, SystemPermission permission, bool granted) {
+    final l = context.l10n;
     if (_native == null) {
       if (granted || !_opened.contains(permission)) return null;
-      return context.l10n.permissionGuideRestartHint(
+      return l.permissionGuideRestartHint(
         widget.forService ? '${Brand.productName} Agent' : Brand.productName,
       );
     }
-    if (!_needsRestart(permission)) return null;
-    final zh = Localizations.localeOf(context).languageCode == 'zh';
-    return zh ? '重新打开应用后，此权限才会生效。' : 'Reopen the app to apply this permission.';
+    return switch (_rowState(permission, granted)) {
+      _RowState.needsRestart => l.permissionGuideReopenHint,
+      _RowState.waiting => l.permissionGuideInProgressHint,
+      _RowState.missing =>
+        _update?.phase == PermissionGuidePhase.settingsClosed &&
+                _update?.resume.permission == permission
+            ? l.permissionGuideSettingsClosedHint
+            : null,
+      _ => null,
+    };
   }
+}
+
+enum _RowState {
+  /// On, and in effect.
+  granted,
+
+  /// On, but only takes effect after the app reopens.
+  needsRestart,
+
+  /// Off, and the guide beside System Settings is open for it.
+  waiting,
+
+  /// Off.
+  missing,
+
+  /// Off, and nothing can be done before the app is moved to Applications.
+  blocked,
 }
 
 class _PermissionRow extends StatelessWidget {
@@ -316,19 +448,21 @@ class _PermissionRow extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.body,
-    required this.granted,
-    required this.restartHint,
-    required this.actionLabel,
-    required this.onOpen,
+    required this.state,
+    required this.hint,
+    required this.primary,
+    required this.onAction,
   });
 
   final IconData icon;
   final String title;
   final String body;
-  final bool granted;
-  final String? restartHint;
-  final String? actionLabel;
-  final VoidCallback? onOpen;
+  final _RowState state;
+  final String? hint;
+
+  /// Whether this is the permission to do next, so that its button leads.
+  final bool primary;
+  final VoidCallback? onAction;
 
   /// Below this width the button moves under the text.
   static const double _wideBreakpoint = 440;
@@ -338,12 +472,48 @@ class _PermissionRow extends StatelessWidget {
     final l = context.l10n;
     final t = context.kd;
     final text = Theme.of(context).textTheme;
-    final showAction = !granted || actionLabel != null;
-    final openButton = OutlinedButton.icon(
-      onPressed: onOpen,
-      icon: const Icon(Icons.open_in_new_rounded, size: 16),
-      label: Text(actionLabel ?? l.permissionGuideOpenSettings),
+    final tone = switch (state) {
+      _RowState.granted => KdTone.success,
+      _RowState.needsRestart => KdTone.warning,
+      _RowState.waiting => KdTone.accent,
+      _RowState.missing => KdTone.warning,
+      _RowState.blocked => KdTone.neutral,
+    };
+    final pill = KdStatusPill(
+      label: switch (state) {
+        _RowState.granted => l.permissionGuideGranted,
+        _RowState.needsRestart => l.permissionGuideNeedsRestart,
+        _RowState.waiting => l.permissionGuideInProgress,
+        _ => l.permissionGuideMissing,
+      },
+      tone: tone,
+      pulse: state == _RowState.waiting,
     );
+    final button = switch (state) {
+      _RowState.granted => null,
+      _RowState.needsRestart when primary => FilledButton.icon(
+        onPressed: onAction,
+        icon: const Icon(Icons.restart_alt_rounded, size: 16),
+        label: Text(l.permissionGuideReopen),
+      ),
+      _RowState.needsRestart => OutlinedButton.icon(
+        onPressed: onAction,
+        icon: const Icon(Icons.restart_alt_rounded, size: 16),
+        label: Text(l.permissionGuideReopen),
+      ),
+      _RowState.missing when primary => FilledButton.icon(
+        onPressed: onAction,
+        icon: const Icon(Icons.open_in_new_rounded, size: 16),
+        label: Text(l.permissionGuideOpenSettings),
+      ),
+      _ => OutlinedButton.icon(
+        onPressed: state == _RowState.blocked ? null : onAction,
+        icon: const Icon(Icons.open_in_new_rounded, size: 16),
+        label: Text(
+          state == _RowState.waiting ? l.permissionGuideOpenAgain : l.permissionGuideOpenSettings,
+        ),
+      ),
+    };
     final details = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -353,58 +523,61 @@ class _PermissionRow extends StatelessWidget {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(title, style: text.titleMedium),
-            KdStatusPill(
-              label: granted ? l.permissionGuideGranted : l.permissionGuideMissing,
-              tone: granted ? KdTone.success : KdTone.warning,
-            ),
+            pill,
           ],
         ),
         const SizedBox(height: 4),
         Text(body, style: text.bodyMedium!.copyWith(color: t.textSecondary)),
-        if (restartHint case final hint?) ...[
+        if (hint case final hint?) ...[
           const SizedBox(height: 6),
           Text(
             hint,
-            style: text.bodySmall!.copyWith(color: t.textTertiary),
+            style: text.bodySmall!.copyWith(
+              color: state == _RowState.needsRestart ? t.warning : t.textTertiary,
+            ),
           ),
         ],
       ],
     );
-    return KdCard(
-      padding: const EdgeInsets.all(KdTokens.s16),
-      child: LayoutBuilder(
-        builder: (context, c) {
-          final wide = c.maxWidth >= _wideBreakpoint;
-          final leading = Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: granted ? t.successSoft : t.accentSoft,
-              borderRadius: BorderRadius.circular(KdTokens.rControl),
-            ),
-            child: Icon(icon, size: 19, color: granted ? t.success : t.accent),
-          );
-          return Row(
-            crossAxisAlignment: wide ? CrossAxisAlignment.center : CrossAxisAlignment.start,
-            children: [
-              leading,
-              const SizedBox(width: KdTokens.s12),
-              Expanded(
-                child: wide || !showAction
-                    ? details
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          details,
-                          const SizedBox(height: KdTokens.s12),
-                          openButton,
-                        ],
-                      ),
+    return Opacity(
+      opacity: state == _RowState.blocked ? 0.6 : 1,
+      child: KdCard(
+        padding: const EdgeInsets.all(KdTokens.s16),
+        selected: state == _RowState.waiting,
+        child: LayoutBuilder(
+          builder: (context, c) {
+            final wide = c.maxWidth >= _wideBreakpoint;
+            final leading = Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: tone.background(t),
+                borderRadius: BorderRadius.circular(KdTokens.rControl),
               ),
-              if (wide && showAction) ...[const SizedBox(width: KdTokens.s12), openButton],
-            ],
-          );
-        },
+              child: Icon(icon, size: 19, color: tone.foreground(t)),
+            );
+            return Row(
+              crossAxisAlignment: wide ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+              children: [
+                leading,
+                const SizedBox(width: KdTokens.s12),
+                Expanded(
+                  child: wide || button == null
+                      ? details
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            details,
+                            const SizedBox(height: KdTokens.s12),
+                            button,
+                          ],
+                        ),
+                ),
+                if (wide && button != null) ...[const SizedBox(width: KdTokens.s12), button],
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -415,7 +588,9 @@ Future<void> showPermissionGuideDialog(BuildContext context, {bool forService = 
     showDialog<void>(
       context: context,
       builder: (context) => KdDialog(
-        title: context.l10n.permissionGuideDialogTitle,
+        title: forService
+            ? context.l10n.permissionGuideAgentDialogTitle
+            : context.l10n.permissionGuideDialogTitle,
         icon: Icons.admin_panel_settings_outlined,
         maxWidth: 560,
         actions: [
