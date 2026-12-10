@@ -42,7 +42,7 @@ with (helper / 'Contents/Info.plist').open('wb') as file:
         'CFBundlePackageType': 'APPL',
         'CFBundleShortVersionString': version,
         'CFBundleVersion': os.environ.get('FLUTTER_BUILD_NUMBER', '2'),
-        'LSMinimumSystemVersion': '13.0',
+        'LSMinimumSystemVersion': os.environ.get('MACOSX_DEPLOYMENT_TARGET', '13.0'),
         'LSUIElement': True,
         'NSMicrophoneUsageDescription': 'The microphone is used during voice calls you start or answer.',
         'NSCameraUsageDescription': 'Your camera is shared when you allow a remote camera view.',
@@ -51,7 +51,8 @@ with (helper / 'Contents/Info.plist').open('wb') as file:
     }, file)
 licenses = contents / 'Resources/licenses'
 licenses.mkdir(parents=True, exist_ok=True)
-for name, path in [('dav1d', os.environ.get('KD_DAV1D_LICENSE')), ('libvpx', str(pathlib.Path(os.environ['KD_VPX_LIB_DIR']).parent / 'LICENSE'))]:
+for name, codec in [('dav1d', 'DAV1D'), ('libvpx', 'VPX'), ('opus', 'OPUS')]:
+    path = os.environ.get(f'KD_{codec}_LICENSE')
     if path and pathlib.Path(path).is_file():
         shutil.copy2(path, licenses / (name + '.txt'))
 for pattern in ['libvpx*.dylib', 'libdav1d*.dylib']:

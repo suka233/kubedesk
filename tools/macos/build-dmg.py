@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Build a branded, signed macOS app and an Applications-link DMG."""
 import os
-import json
 import pathlib
 import plistlib
-import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 
 root = pathlib.Path(__file__).resolve().parents[2]
+architectures = os.environ.get('ARCHS', 'arm64 x86_64').split()
+if not architectures or len(set(architectures)) != len(architectures) or set(architectures) - {'arm64', 'x86_64'}:
+    raise SystemExit('Set ARCHS to arm64, x86_64, or "arm64 x86_64"')
 brand_path = pathlib.Path(os.environ.get('KD_BRAND_FILE', root / 'config/brand.example.toml')).resolve()
 brand = tomllib.loads(brand_path.read_text())
 version = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['package']['version']
@@ -19,11 +21,12 @@ if not product or any(c in product for c in '\n\r/\\:$#"') or not all(c.isascii(
 for name in ['KD_DEVSIGN_CERT', 'KD_DEVSIGN_KEY']:
     if not os.environ.get(name):
         raise SystemExit(f'Set {name} to the stable development signing material')
-environment = dict(os.environ, KD_BRAND_FILE=str(brand_path), KD_VPX_STATIC='1', KD_DAV1D_STATIC='1')
-environment.update(json.loads(subprocess.check_output(['python3', str(root / 'tools/macos/static-codecs.py')], env=environment, text=True)))
+target = root / os.environ.get('CARGO_TARGET_DIR', 'target')
+environment = dict(os.environ, KD_BRAND_FILE=str(brand_path), CARGO_TARGET_DIR=str(target),
+                   FLUTTER_XCODE_ARCHS=' '.join(architectures), FLUTTER_XCODE_ONLY_ACTIVE_ARCH='NO')
 generated = root / 'apps/desktop/macos/Runner/Configs/Brand.generated.xcconfig'
 try:
-    generated.write_text(f'PRODUCT_NAME = {product}\nPRODUCT_BUNDLE_IDENTIFIER = {identifier}\nMACOSX_DEPLOYMENT_TARGET = 13.0\n')
+    generated.write_text(f'PRODUCT_NAME = {product}\nPRODUCT_BUNDLE_IDENTIFIER = {identifier}\n')
     subprocess.run(['flutter', 'build', 'macos', '--release', '--build-name', version,
                     '--dart-define', f'KD_PRODUCT_NAME={product}', '--dart-define', f'KD_APPLICATION_ID={identifier}',
                     '--dart-define', f'KD_VERSION={version}'], cwd=root / 'apps/desktop', env=environment, check=True)
@@ -34,14 +37,21 @@ with (app / 'Contents/Info.plist').open('rb') as file:
     actual = plistlib.load(file)
 if actual['CFBundleIdentifier'] != identifier or actual['CFBundleShortVersionString'] != version:
     raise SystemExit('Built bundle identity does not match the brand/version')
+engine = app / 'Contents/Frameworks/FlutterMacOS.framework/Versions/A/FlutterMacOS'
+engine_load_commands = subprocess.check_output(['otool', '-arch', 'all', '-l', str(engine)], text=True)
+host_rpath = '/usr/local/lib/.'
+if any(line.strip().startswith(f'path {host_rpath} (offset ') for line in engine_load_commands.splitlines()):
+    subprocess.run(['install_name_tool', '-delete_rpath', host_rpath, str(engine)], check=True)
+subprocess.run([sys.executable, str(root / 'tools/macos/audit-bundle.py'), str(app), '--archs', *architectures], check=True)
 subprocess.run([str(root / 'tools/macos/sign-dev.sh'), str(app)], env=environment, check=True)
-output = root / 'target/macos'
+output = target / 'macos'
 output.mkdir(parents=True, exist_ok=True)
-image = output / f'{product}-{version}.dmg'
-with tempfile.TemporaryDirectory(prefix='app-dmg-') as staging:
+suffix = f'-{architectures[0]}' if len(architectures) == 1 else ''
+image = output / f'{product}-{version}{suffix}.dmg'
+with tempfile.TemporaryDirectory(prefix='app-dmg-', dir=output) as staging:
     staging = pathlib.Path(staging)
     subprocess.run(['ditto', str(app), str(staging / app.name)], check=True)
     (staging / 'Applications').symlink_to('/Applications')
     subprocess.run(['hdiutil', 'create', '-ov', '-format', 'UDZO', '-volname', product,
                     '-srcfolder', str(staging), str(image)], check=True)
-print(image.relative_to(root))
+print(image.relative_to(root) if image.is_relative_to(root) else image)
