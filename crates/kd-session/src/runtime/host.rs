@@ -1939,6 +1939,9 @@ impl HostSession {
                             retry_display = None;
                             self.record_match_selection(&[select.display_id]);
                             if multi_display && !portable {
+                                if self.keep_app_video_on_match_selection(&[select.display_id], &grants, &match_video!()).await? {
+                                    continue;
+                                }
                                 #[cfg(feature = "workspace")]
                                 if self.workspace.is_some() {
                                     self.leave_workspace(&mut capture, None).await?;
@@ -1989,13 +1992,16 @@ impl HostSession {
                                 }
                                 continue;
                             }
+                            retry_display = None;
+                            if self.keep_app_video_on_match_selection(&request.display_ids, &grants, &match_video!()).await? {
+                                continue;
+                            }
                             self.record_match_selection(&request.display_ids);
                             #[cfg(feature = "workspace")]
                             if self.workspace.is_some() {
                                 self.leave_workspace(&mut capture, None).await?;
                             }
                             if capture.take().is_some() { self.resources.capturer.stop()?; }
-                            retry_display = None;
                             self.subscribe_displays(&request.display_ids, &mut concurrent, &mut outputs, &congestion).await?;
                         }
                         Some(Payload::AddVirtualDisplay(request)) if self.virtual_display_negotiated() => {

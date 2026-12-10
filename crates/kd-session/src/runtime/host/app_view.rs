@@ -1410,16 +1410,62 @@ impl HostSession {
         self.prune_app_window_streams(video);
         self.app_view_ready(old, id, &published);
         self.select_app_view_video(&selection, video).await?;
-        if selection.contains(&id) && !video.selection().contains(&id) {
+        let subscribed = video.selection();
+        if selection.contains(&id) && !subscribed.contains(&id) {
             return Err(Error::AppView(Status::CaptureFailed));
         }
         tracing::info!(
             display_id = id,
             width = published.snapshot.width,
             height = published.snapshot.height,
+            seamless = published.seamless.is_some(),
+            ?subscribed,
             "app view display ready"
         );
         Ok(())
+    }
+
+    pub(super) async fn keep_app_video_on_match_selection(
+        &self,
+        requested: &[u64],
+        grants: &[Permission],
+        video: &MatchWindowVideo<'_>,
+    ) -> Result<bool> {
+        let Some(matched) = &self.matched_display else {
+            return Ok(false);
+        };
+        if !requested.contains(&matched.display.display_id) {
+            return Ok(false);
+        }
+        let Some(app) = self.app_views.values().find(|app| app.display.is_some()) else {
+            return Ok(false);
+        };
+        let selected = video.selection();
+        if selected.len() == requested.len()
+            || !selected
+                .iter()
+                .filter(|&&id| !self.displays.is_app_view(id))
+                .eq(requested)
+        {
+            return Ok(false);
+        }
+        // The desktop view can repeat its selection before it sees the new app streams.
+        // Keep the captures and send the effective subscription back to the controller.
+        tracing::debug!(
+            ?requested,
+            ?selected,
+            "retained app view capture on match selection"
+        );
+        self.send_app_view_result(
+            0,
+            Some(app.id),
+            AppViewEnd::new(Reason::Unspecified),
+            Some(selected),
+            Vec::new(),
+            grants,
+        )
+        .await?;
+        Ok(true)
     }
 
     async fn select_app_view_video(

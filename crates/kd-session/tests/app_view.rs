@@ -18,7 +18,8 @@ use async_trait::async_trait;
 use clipboard::FakeClipboard;
 use kd_capture::{
     AppWindowCapture, CaptureError, CaptureOptions, Capturer, DesktopApplication, DesktopWindow,
-    DisplayInfo, FrameReceiver, FrameSender, LogicalPoint, frame_channel, popup_trace,
+    DisplayCaptureFactory, DisplayInfo, FrameReceiver, FrameSender, LogicalPoint, frame_channel,
+    popup_trace,
 };
 use kd_codec::{CodecKind, EncodedPacket, EncoderConfig, RawFrame, VideoEncoder};
 use kd_proto::v1::{
@@ -31,11 +32,12 @@ use kd_session::{
         AppViewDisplay, AppViewEndReason as End, AppViewLease, AppViewNotice, AppViewNoticeKind,
         AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewStatus as Status,
         AppViewTarget, CollaborationHost, EncoderFactory, FeatureHandle, FeatureOptions,
-        HostCollaborationHandle, HostControl, HostHandle, MatchWindowSize, MessageSender,
-        SessionEvent, ViewerHandle, advertise_app_view, advertise_app_view_input_details,
+        HostCollaborationHandle, HostControl, HostHandle, MatchWindowBackend, MatchWindowLease,
+        MatchWindowReservation, MatchWindowSize, MatchedDisplay, MessageSender, SessionEvent,
+        ViewerHandle, advertise_app_view, advertise_app_view_input_details,
         advertise_app_view_multi, advertise_app_view_notifications,
-        advertise_app_view_window_visibility, advertise_app_view_windows, advertise_multi_display,
-        host_hello, viewer_hello,
+        advertise_app_view_window_visibility, advertise_app_view_windows, advertise_match_window,
+        advertise_multi_display, host_hello, viewer_hello,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
@@ -55,6 +57,11 @@ const MODE: MatchWindowSize = MatchWindowSize {
     max_width: 640,
     max_height: 480,
     hi_dpi: false,
+};
+const MATCH_MODE: MatchWindowSize = MatchWindowSize {
+    width: 384,
+    height: 256,
+    ..MODE
 };
 
 #[derive(Debug, PartialEq)]
@@ -76,6 +83,8 @@ enum Step {
 #[derive(Default)]
 struct Desktop {
     views: HashMap<u32, TestView>,
+    matched: Option<DisplayInfo>,
+    match_captures: usize,
     stage_origin: Option<LogicalPoint>,
     next_id: u32,
     steps: Vec<Step>,
@@ -227,6 +236,65 @@ impl Desktop {
 }
 
 struct Backend(State, Cell<bool>, Arc<Mutex<Vec<Action>>>);
+
+struct Matching(State);
+
+#[async_trait(?Send)]
+impl MatchWindowBackend for Matching {
+    fn availability(&self) -> wire::VirtualDisplayStatus {
+        wire::VirtualDisplayStatus::Success
+    }
+
+    async fn start(
+        &self,
+        source: &DisplayInfo,
+        size: MatchWindowSize,
+        reservation: MatchWindowReservation,
+    ) -> Result<Box<dyn MatchWindowLease>, wire::VirtualDisplayStatus> {
+        let mut matched = source.clone();
+        matched.id = "matched-display".into();
+        (matched.width, matched.height) = (size.width, size.height);
+        matched.is_virtual = true;
+        self.0.lock().unwrap().matched = Some(matched);
+        Ok(Box::new(MatchLease {
+            state: self.0.clone(),
+            _reservation: reservation,
+        }))
+    }
+
+    fn changed(&self, _display: Option<MatchedDisplay>) {}
+}
+
+struct MatchLease {
+    state: State,
+    _reservation: MatchWindowReservation,
+}
+
+impl MatchWindowLease for MatchLease {
+    fn display(&self) -> Result<DisplayInfo, wire::VirtualDisplayStatus> {
+        self.state
+            .lock()
+            .unwrap()
+            .matched
+            .clone()
+            .ok_or(wire::VirtualDisplayStatus::NotFound)
+    }
+
+    fn resize(&mut self, _size: MatchWindowSize) -> Result<(), wire::VirtualDisplayStatus> {
+        Err(wire::VirtualDisplayStatus::Unsupported)
+    }
+
+    fn restore(&mut self) -> Result<(), wire::VirtualDisplayStatus> {
+        self.state.lock().unwrap().matched = None;
+        Ok(())
+    }
+}
+
+impl Drop for MatchLease {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
 
 #[async_trait(?Send)]
 impl AppViewBackend for Backend {
@@ -591,13 +659,18 @@ impl Drop for Displays {
 impl Capturer for Displays {
     fn displays(&self) -> kd_capture::Result<Vec<DisplayInfo>> {
         let mut displays = PatternCapturer::new(320, 180)?.displays()?;
-        if self.state.lock().unwrap().second_screen {
+        let desktop = self.state.lock().unwrap();
+        if desktop.second_screen {
             let mut other = displays[0].clone();
             other.id = "second-display".into();
             other.is_primary = false;
             other.position_points.x = 320.0;
             other.position_pixels.x = 320;
             displays.push(other);
+        }
+        if let Some(matched) = &desktop.matched {
+            displays[0].is_primary = false;
+            displays.push(matched.clone());
         }
         Ok(displays)
     }
@@ -616,7 +689,12 @@ impl Capturer for Displays {
         Some(Box::new(Self::new(self.state.clone())))
     }
 
-    fn app_view_capture_factory(&self) -> Option<kd_capture::DisplayCaptureFactory> {
+    fn display_capture_factory(&self) -> Option<DisplayCaptureFactory> {
+        self.state.lock().unwrap().matched.as_ref()?;
+        self.app_view_capture_factory()
+    }
+
+    fn app_view_capture_factory(&self) -> Option<DisplayCaptureFactory> {
         let state = self.state.clone();
         Some(Box::new(move || Box::new(Self::new(state))))
     }
@@ -630,9 +708,19 @@ impl Capturer for Displays {
             !display.starts_with("app-"),
             "unfiltered capture for application display"
         );
+        let mut desktop = self.state.lock().unwrap();
+        if let Some(matched) = desktop
+            .matched
+            .as_ref()
+            .filter(|matched| matched.id == display)
+        {
+            self.pattern = PatternCapturer::new(matched.width, matched.height)?;
+            desktop.match_captures += 1;
+            return self.pattern.start("pattern-display", options);
+        }
         let frames = self.pattern.start(display, options)?;
         self.physical_capture = true;
-        self.state.lock().unwrap().physical_captures += 1;
+        desktop.physical_captures += 1;
         Ok(frames)
     }
 
@@ -795,6 +883,7 @@ struct Peer {
 struct AppCapabilities {
     windows: (bool, bool),
     multiple: (bool, bool),
+    matching: bool,
 }
 
 impl Lab {
@@ -878,6 +967,9 @@ impl Lab {
         if multi {
             advertise_multi_display(&mut host);
         }
+        if capabilities.matching {
+            advertise_match_window(&mut host);
+        }
         advertise_app_view(&mut host);
         advertise_app_view_notifications(&mut host);
         if self.input_details.0 {
@@ -911,6 +1003,9 @@ impl Lab {
         policy.lock().unwrap().permissions = grants.clone();
         let mut viewer = viewer_hello(&grants);
         viewer.platform = platform as i32;
+        if capabilities.matching {
+            advertise_match_window(&mut viewer);
+        }
         viewer.app_view = supported;
         viewer.app_view_input_details = supported && self.input_details.1;
         viewer.app_view_windows &= capabilities.windows.1;
@@ -936,6 +1031,11 @@ impl Lab {
                 Cell::default(),
                 actions.clone(),
             )));
+        let host = if capabilities.matching {
+            host.with_match_window(Box::new(Matching(self.state.clone())))
+        } else {
+            host
+        };
         let (viewer, handle, _) = ViewerSession::new(links.viewer).unwrap();
         let mut host_options = FeatureOptions::default();
         let mut viewer_options = FeatureOptions::default();
@@ -2892,6 +2992,111 @@ async fn open_seamless(peer: &Peer) -> AppViewDisplay {
         .unwrap()
 }
 
+async fn verify_app_view_during_match(seamless: bool) {
+    app_lab(async {
+        let lab = Lab::new();
+        lab.state.lock().unwrap().windows = vec![
+            window_at(41, 40.0, 30.0, 200.0, 120.0),
+            window_at(42, 70.0, 40.0, 220.0, 132.0),
+        ];
+        let peer = lab
+            .join_with_app_features(
+                "owner",
+                true,
+                true,
+                true,
+                Platform::Windows,
+                AppCapabilities {
+                    windows: (true, true),
+                    multiple: (true, true),
+                    matching: true,
+                },
+            )
+            .await;
+        let viewer = &peer.viewer;
+        let desktop = viewer.wait_displays().await.unwrap().displays[0].id;
+        viewer.subscribe_displays(vec![desktop]).await.unwrap();
+        let matched = viewer.start_match_window(MATCH_MODE).await.unwrap();
+        let mut match_frames = viewer.frames_for_display(matched.id);
+        let first_match = match_frames.recv().await.unwrap();
+        assert_eq!(
+            (first_match.pixels.width, first_match.pixels.height),
+            (MATCH_MODE.width, MATCH_MODE.height)
+        );
+
+        // Hold back the first app frame while the desktop view refreshes its subscription.
+        let enumeration = TestEnumeration::new(
+            Duration::from_millis(200),
+            Err(CaptureError::Timeout("enumerating capture content")),
+        );
+        lab.state.lock().unwrap().app_enumeration = Some(enumeration);
+        let app = if seamless {
+            open_seamless(&peer).await
+        } else {
+            peer.start().await
+        };
+        assert_eq!(app.seamless, seamless);
+        let app_streams: Vec<_> = if seamless {
+            let mut windows = viewer.app_view_windows_changes();
+            let snapshot = windows.wait_for(Option::is_some).await.unwrap();
+            let windows = &snapshot.as_ref().unwrap().windows;
+            assert_eq!(windows.len(), 2);
+            windows
+                .iter()
+                .map(|w| (w.stream_id.unwrap(), w.width_px, w.height_px))
+                .collect()
+        } else {
+            vec![(app.id, app.width, app.height)]
+        };
+        let expected: Vec<_> = std::iter::once(matched.id)
+            .chain(app_streams.iter().map(|&(id, _, _)| id))
+            .collect();
+        assert_eq!(viewer.subscribed_displays(), expected);
+
+        if seamless {
+            viewer.subscribe_displays(vec![matched.id]).await.unwrap();
+        } else {
+            viewer.select_display(matched.id).await.unwrap();
+        }
+        // A round trip on Control ensures the host has handled the earlier display request.
+        viewer.list_app_view_apps().await.unwrap();
+        assert_eq!(viewer.subscribed_displays(), expected);
+        let waiting_for_app = match_frames.recv().await.unwrap();
+        assert!(waiting_for_app.pixels.pts > first_match.pixels.pts);
+
+        lab.state.lock().unwrap().app_enumeration = None;
+        for (id, width, height) in app_streams {
+            let frame = viewer.frames_for_display(id).recv().await.unwrap();
+            assert_eq!((frame.pixels.width, frame.pixels.height), (width, height));
+        }
+        let during_app = match_frames.recv().await.unwrap();
+        assert!(during_app.pixels.pts > waiting_for_app.pixels.pts);
+
+        viewer.end_app_view_for(app.app_view_id).await.unwrap();
+        assert_eq!(viewer.subscribed_displays(), [matched.id]);
+        assert_eq!(
+            viewer.match_window_changes().borrow().display,
+            Some(matched)
+        );
+        let after_close = match_frames.recv().await.unwrap();
+        let next = match_frames.recv().await.unwrap();
+        assert!(next.pixels.pts > after_close.pixels.pts);
+        assert_eq!(lab.state.lock().unwrap().match_captures, 1);
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn seamless_app_delivers_first_frames_during_window_matching() {
+    verify_app_view_during_match(true).await;
+}
+
+#[tokio::test]
+async fn whole_app_delivers_first_frame_during_window_matching() {
+    verify_app_view_during_match(false).await;
+}
+
 fn window_at(id: u64, x: f64, y: f64, width: f64, height: f64) -> DesktopWindow {
     let mut window = visible_window(id, PID, 0, x);
     window.origin.y = y;
@@ -3731,6 +3936,7 @@ async fn multi_app_peer(lab: &Lab, name: &str, multiple: (bool, bool)) -> Peer {
         AppCapabilities {
             windows: (true, true),
             multiple,
+            ..Default::default()
         },
     )
     .await
