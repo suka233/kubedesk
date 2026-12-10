@@ -1676,6 +1676,7 @@
   "sessionMatchTitle": "画面匹配窗口",
   "sessionMatchHint": "对方的屏幕跟随这个窗口的大小，没有黑边",
   "sessionMatchStarting": "正在开启…",
+  "sessionMatchOpening": "正在匹配窗口…",
   "sessionMatchSize": "{width}×{height}",
   "sessionMatchSizeHiDpi": "{width}×{height} · HiDPI",
   "sessionMatchPausedTiled": "平铺时已暂停跟随（{width}×{height}）",

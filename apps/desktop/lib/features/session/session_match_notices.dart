@@ -102,3 +102,65 @@ Future<void> _takeOverFromToast(
   // A failure has put its own toast in place of this one.
   if (match.active) messenger.hideCurrentSnackBar();
 }
+
+/// Says over the picture that the screen is being matched to the window, for as
+/// long as the picture shown is the one from before. It is small and sits at the
+/// edge; pointer events pass through it.
+class MatchOpeningPill extends StatelessWidget {
+  const MatchOpeningPill({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final text = l.sessionMatchOpening;
+    return IgnorePointer(
+      child: Semantics(
+        container: true,
+        liveRegion: true,
+        label: text,
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 420),
+          margin: const EdgeInsets.symmetric(horizontal: KdTokens.s16),
+          padding: const EdgeInsetsDirectional.fromSTEB(14, 8, 16, 8),
+          decoration: BoxDecoration(
+            color: t.surfaceRaised.withValues(alpha: 0.97),
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: t.outlineStrong),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: t.isDark ? 0.5 : 0.16),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ExcludeSemantics(
+                child: SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: t.accent),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: ExcludeSemantics(
+                  child: Text(
+                    text,
+                    key: const ValueKey('match-opening-text'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

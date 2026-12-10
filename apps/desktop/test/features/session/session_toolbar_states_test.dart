@@ -279,6 +279,9 @@ void main() {
       expect(SessionMatchWindow.of(s)!.starting, isTrue);
       _expectBuilt(tester, why: 'starting');
       await _end(tester);
+      // The request is never answered; ending the session ends the wait for it.
+      await s.close();
+      await tester.pump();
     });
 
     testWidgets('has failed to start, and the notice is up', (tester) async {

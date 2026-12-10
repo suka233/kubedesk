@@ -1449,8 +1449,17 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       _collab?.hint != null,
       _clipboard?.notice != null,
       _annotation?.active ?? false,
+      _matchOpening,
     ].where((shown) => shown).length;
     return 20 + 56.0 * up;
+  }
+
+  /// The notice that the screen is being matched to the window is up at the
+  /// bottom, where the other notices are: they make room for it. Taking the
+  /// matching over has its own progress in the menu and the toast.
+  bool get _matchOpening {
+    final match = _match;
+    return match != null && match.opening && !match.takingOver;
   }
 
   Widget _videoArea(BuildContext context) {
@@ -1489,8 +1498,18 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
               : RemoteVideoView(
                   session: widget.session,
                   live: _live,
-                  // The screen that matches the window has the window's shape.
-                  scaleMode: (_match?.following ?? false) ? VideoScaleMode.fit : _view.scaleMode,
+                  // The screen that matches the window has the window's shape. While
+                  // the other computer catches up with a new one, what the picture
+                  // has is stretched over the window, which is better than bars; and
+                  // while the screen has no picture yet, the picture from before is
+                  // kept in the shape it had.
+                  scaleMode: (_match?.stretching ?? false)
+                      ? VideoScaleMode.stretch
+                      : (_match?.following ?? false)
+                      ? VideoScaleMode.fit
+                      : _view.scaleMode,
+                  holdSize: _match?.holdSize,
+                  heldPicture: _match?.holdSize != null,
                   showRemoteCursor: _view.showRemoteCursor,
                   swapMouseButtons: _view.swapMouseButtons,
                   inputMethodMode: _view.inputMethodMode,
@@ -1550,11 +1569,37 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
             voiceInToolbar: visible && (_collab?.multi ?? false),
           ),
         ),
-        // Why a click or key did not reach the other computer.
+        // The screen is being made to match the window; what shows is the picture
+        // from before.
         Positioned(
           left: 0,
           right: 0,
           bottom: 20,
+          child: Center(
+            child: AnimatedSwitcher(
+              duration: KdTokens.medium,
+              switchInCurve: KdTokens.curve,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.25),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: _matchOpening
+                  ? const MatchOpeningPill(key: ValueKey('match-opening'))
+                  : const SizedBox.shrink(key: ValueKey('no-match-opening')),
+            ),
+          ),
+        ),
+        // Why a click or key did not reach the other computer.
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: _matchOpening ? 76 : 20,
           child: Center(
             child: AnimatedSwitcher(
               duration: KdTokens.medium,
@@ -1585,7 +1630,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
           Positioned(
             left: 0,
             right: 0,
-            bottom: _hint != null ? 76 : 20,
+            bottom: (_matchOpening ? 76 : 20) + (_hint != null ? 56 : 0),
             child: Center(
               child: AnimatedSwitcher(
                 duration: KdTokens.medium,

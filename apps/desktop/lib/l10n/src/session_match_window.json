@@ -12,6 +12,11 @@
     "en": "Turning on…",
     "zh": "正在开启…"
   },
+  "sessionMatchOpening": {
+    "en": "Matching the window…",
+    "zh": "正在匹配窗口…",
+    "desc": "Small notice over the picture while the other computer makes the screen that has the size of this window; the picture shown meanwhile is the one from before"
+  },
   "sessionMatchSize": {
     "en": "{width}×{height}",
     "zh": "{width}×{height}",

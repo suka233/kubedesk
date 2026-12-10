@@ -10149,6 +10149,12 @@ abstract class AppLocalizations {
   /// **'Turning on…'**
   String get sessionMatchStarting;
 
+  /// Small notice over the picture while the other computer makes the screen that has the size of this window; the picture shown meanwhile is the one from before
+  ///
+  /// In en, this message translates to:
+  /// **'Matching the window…'**
+  String get sessionMatchOpening;
+
   /// Size of the screen that matches the window, in pixels
   ///
   /// In en, this message translates to:
