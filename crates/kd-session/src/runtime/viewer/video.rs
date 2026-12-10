@@ -20,6 +20,7 @@ use crate::{
         media::decoder_rejection,
     },
 };
+use kd_capture::popup_trace;
 
 const MAX_DECODE_LAG: Duration = Duration::from_millis(150);
 const OUTPUT_POLL: Duration = Duration::from_millis(5);
@@ -237,6 +238,7 @@ struct Submitted {
     dimensions: (u32, u32),
     bytes: usize,
     at: Instant,
+    received_at: WallClock,
 }
 
 struct Output {
@@ -244,6 +246,7 @@ struct Output {
     bytes: usize,
     decode_time: Duration,
     decoded_at: WallClock,
+    received_at: WallClock,
 }
 
 #[derive(Default)]
@@ -399,13 +402,18 @@ impl StreamDecoder {
         result
     }
 
-    async fn submit(&mut self, frame: wire::VideoFrame) -> Result<Option<Output>> {
+    async fn submit(
+        &mut self,
+        frame: wire::VideoFrame,
+        received_at: WallClock,
+    ) -> Result<Option<Output>> {
         let start = WallClock::now();
         let input = Submitted {
             pts: frame.pts_us as i64,
             dimensions: (frame.width, frame.height),
             bytes: frame.data.len(),
             at: Instant::now(),
+            received_at,
         };
         let packet = EncodedPacket {
             data: frame.data,
@@ -439,6 +447,7 @@ impl StreamDecoder {
             bytes: input.bytes,
             decode_time,
             decoded_at,
+            received_at,
         }))
     }
 
@@ -488,6 +497,7 @@ fn buffered_output(
         bytes: input.bytes,
         decode_time: decoded_at.duration_since(started),
         decoded_at,
+        received_at: input.received_at,
     }))
 }
 
@@ -511,6 +521,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
     let mut dimensions = None;
     let mut workspace_input_id = 0;
     let mut can_retry = false;
+    let mut traced_popup = false;
     loop {
         let waiting = decoder.as_ref().is_some_and(StreamDecoder::waiting);
         let decoded = tokio::select! {
@@ -524,6 +535,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
             }
 
             envelope = receiver.recv() => {
+                let received_at = WallClock::now();
                 let Some(payload) = envelope?.payload else { continue; };
                 let Payload::VideoFrame(frame) = payload else {
                     return Err(Error::Protocol("unexpected video payload"));
@@ -565,13 +577,13 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 }
                 let _decode = session.timings().decode.start();
                 if let Some(active) = &mut decoder {
-                    active.submit(frame).await
+                    active.submit(frame, received_at).await
                 } else {
                     match create_decoder(codec, codecs.software_only(frame.display_id)).await {
                         Ok(created) => {
                             tracing::debug!(display_id = frame.display_id, ?codec,
                                 hardware = created.hardware, "video decoder started");
-                            decoder.insert(created).submit(frame).await
+                            decoder.insert(created).submit(frame, received_at).await
                         }
                         Err(error) => Err(error),
                     }
@@ -601,9 +613,29 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                     bytes,
                     decode_time,
                     decoded_at,
+                    received_at,
                 }) = output
                 {
                     can_retry = true;
+                    if !traced_popup
+                        && popup_trace::enabled()
+                        && popup_trace::in_i420(
+                            pixels.width.div_ceil(2) as usize,
+                            &pixels.planes[1],
+                            &pixels.planes[2],
+                            pixels.strides[1],
+                            pixels.strides[2],
+                        )
+                    {
+                        traced_popup = true;
+                        tracing::info!(
+                            stream_id = display_id,
+                            pts_us = pixels.pts,
+                            video_received_us = popup_trace::uptime_us(received_at),
+                            decoded_us = popup_trace::uptime_us(decoded_at),
+                            "app view popup video decoded"
+                        );
+                    }
                     incoming
                         .send(Inbound::Frame {
                             channel,
@@ -815,7 +847,7 @@ mod tests {
                     .unwrap();
                     assert!(
                         decoder
-                            .submit(frame(1, Codec::H264, true))
+                            .submit(frame(1, Codec::H264, true), WallClock::now())
                             .await
                             .unwrap()
                             .is_some()
@@ -1052,7 +1084,7 @@ mod tests {
         let (mut decoder, _) = fake(2, true);
         for pts in 1..=4 {
             let output = decoder
-                .submit(frame(pts, Codec::H264, pts == 1))
+                .submit(frame(pts, Codec::H264, pts == 1), WallClock::now())
                 .await
                 .unwrap();
             if pts < 3 {
@@ -1078,7 +1110,7 @@ mod tests {
         for pts in 1..=4 {
             assert!(
                 decoder
-                    .submit(frame(pts, Codec::H264, pts == 1))
+                    .submit(frame(pts, Codec::H264, pts == 1), WallClock::now())
                     .await
                     .unwrap()
                     .is_none()
@@ -1175,7 +1207,7 @@ mod tests {
         let (mut decoder, _) = fake(0, true);
         for pts in 1..=3 {
             let output = decoder
-                .submit(frame(pts, Codec::H264, pts == 1))
+                .submit(frame(pts, Codec::H264, pts == 1), WallClock::now())
                 .await
                 .unwrap()
                 .unwrap();
@@ -1194,7 +1226,7 @@ mod tests {
             let (mut decoder, _) = fake(4, can_poll);
             for pts in 1..=8 {
                 decoder
-                    .submit(frame(pts, Codec::H264, pts == 1))
+                    .submit(frame(pts, Codec::H264, pts == 1), WallClock::now())
                     .await
                     .unwrap();
                 pending.record(decoder.pending_frames());
@@ -1203,7 +1235,10 @@ mod tests {
             assert_eq!(metrics.take_max(), 4, "idle decoder still has four frames");
 
             (decoder, _) = fake(0, can_poll);
-            decoder.submit(frame(9, Codec::H264, true)).await.unwrap();
+            decoder
+                .submit(frame(9, Codec::H264, true), WallClock::now())
+                .await
+                .unwrap();
             pending.record(decoder.pending_frames());
             assert_eq!(metrics.take_max(), 4, "retain the peak before rebuild");
             assert_eq!(
@@ -1220,7 +1255,7 @@ mod tests {
         for pts in 1..=2 {
             assert!(
                 decoder
-                    .submit(frame(pts, Codec::H264, pts == 1))
+                    .submit(frame(pts, Codec::H264, pts == 1), WallClock::now())
                     .await
                     .unwrap()
                     .is_none()

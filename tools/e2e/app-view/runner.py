@@ -414,6 +414,8 @@ def run_controller(host, status, fixture, output, guard, scenario, events, secon
         process_environment(), KD_DATA_DIR=str(output / "controller-data"),
         RUST_LOG=os.environ.get("KD_E2E_CONTROLLER_LOG") or "info",
     )
+    if scenario == "seamless":
+        environment["KD_APP_VIEW_POPUP_TRACE"] = "1"
     with (output / "controller.log").open("xb") as log, subprocess.Popen(
         command, env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
     ) as controller:
@@ -518,23 +520,114 @@ def check_drag(controller_log, events, window):
     }
 
 
-def popup_timings(host_log, controller_log, window_id):
+def popup_records(log, event):
+    for line in log.splitlines():
+        if event in line:
+            line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+            yield dict(re.findall(r"\b([a-z_]+)=(\d+|true|false)(?=\s|$)", line))
+
+
+def popup_timings(host_log, controller_log, window_id, events=()):
     timings = {"discovery_ms": None, "first_frame_ms": None}
-    for line in host_log.splitlines():
-        if not re.search(rf"\bwindow_id={window_id}\b", line):
-            continue
-        if "app view popup discovered after input" not in line:
-            continue
-        if match := re.search(r"\belapsed_ms=([^\s]+)", line):
-            value = float(match[1])
-            if math.isfinite(value) and value >= 0:
-                timings["discovery_ms"] = value
-                break
-    for record in controller_records(controller_log, "App view popup decoded "):
-        value = record.get("first_frame_ms")
-        if record.get("window_id") == window_id and isinstance(value, (float, int)) and math.isfinite(value) and value >= 0:
+    def controller_record(prefix):
+        return next((r for r in controller_records(controller_log, prefix)
+                     if r.get("window_id") == window_id), {})
+
+    click = controller_record("App view popup click ")
+    decoded = controller_record("App view popup decoded ")
+    if decoded:
+        value = decoded.get("first_frame_ms")
+        if isinstance(value, (float, int)) and math.isfinite(value) and value >= 0:
             timings["first_frame_ms"] = value
-            break
+
+    if not click:
+        # Older artifacts only have a duration measured at layout refresh.
+        for line in host_log.splitlines():
+            if ("app view popup discovered after input" in line
+                and re.search(rf"\bwindow_id={window_id}\b", line)
+                and (match := re.search(r"\belapsed_ms=([\d.]+)", line))):
+                timings["discovery_ms"] = float(match[1])
+                break
+        return timings
+
+    stamps = {"click_us": click["click_us"]}
+    timings["timestamps_us"] = stamps
+    if "decoded_us" in decoded:
+        stamps["decoded_us"] = decoded["decoded_us"]
+    stream = str(click["stream_id"])
+    root = str(window_id)
+    press = next((r for r in popup_records(host_log, "app view popup input")
+                  if r.get("window_id") == root and r.get("stream_id") == stream
+                  and int(r["received_us"]) >= click["click_us"]), {})
+    if press:
+        for key in ("received_us", "injected_us", "posted_us"):
+            stamps[key] = int(press[key])
+        for record in events:
+            if (record.get("event") in ("popup_mouse_down", "popup_tracking_started")
+                and record.get("window_id") == window_id
+                and record.get("uptime_us", 0) >= stamps["injected_us"]):
+                stamps.setdefault(record["event"] + "_us", record["uptime_us"])
+        for record in popup_records(host_log, "app view popup discovered after input"):
+            if record.get("window_id") == root and record.get("injected_us") == press["injected_us"]:
+                stamps["quartz_us"] = int(record["quartz_us"])
+                if "quartz_started_us" in record:
+                    stamps["quartz_started_us"] = int(record["quartz_started_us"])
+                stamps["inventory_us"] = int(record["inventory_us"])
+                timings["discovery_ms"] = (stamps["quartz_us"] - stamps["injected_us"]) / 1_000
+                timings["popup_id"] = int(record["popup_id"])
+                timings["fast_probe"] = record.get("fast") == "true"
+                break
+        for record in popup_records(host_log, "app view popup layout refreshed"):
+            if (record.get("window_id") == root and record.get("injected_us") == press["injected_us"]
+                and record.get("popup_id") == str(timings.get("popup_id"))):
+                stamps["layout_us"] = int(record["layout_us"])
+                timings["crop_changed"] = record.get("crop_changed") == "true"
+                break
+        for record in popup_records(host_log, "app view popup capture sample"):
+            if record.get("window_id") == root and int(record["sample_us"]) >= stamps["injected_us"]:
+                stamps["sample_us"] = int(record["sample_us"])
+                break
+
+    sent = next((r for r in popup_records(host_log, "app view popup video sent")
+                 if r.get("stream_id") == stream and int(r["sample_us"]) >= click["click_us"]), {})
+    if sent:
+        timings["first_sent_pts_us"] = int(sent["pts_us"])
+        stamps["sent_frame_sample_us"] = int(sent["sample_us"])
+        for key in ("encode_queued_us", "encode_started_us", "encoded_us", "video_queued_us",
+                    "write_started_us", "sent_us"):
+            stamps[key] = int(sent[key])
+    if "pts_us" in decoded:
+        timings["first_decoded_pts_us"] = decoded["pts_us"]
+        for record in popup_records(controller_log, "app view popup video decoded"):
+            if record.get("stream_id") == stream and record.get("pts_us") == str(decoded["pts_us"]):
+                stamps["video_received_us"] = int(record["video_received_us"])
+                break
+
+    segments = {
+        "click_to_host_receive": ("click_us", "received_us"),
+        "host_receive_to_injection": ("received_us", "injected_us"),
+        "post_input": ("injected_us", "posted_us"),
+        "injection_to_app_mouse_down": ("injected_us", "popup_mouse_down_us"),
+        "app_mouse_down_to_tracking": ("popup_mouse_down_us", "popup_tracking_started_us"),
+        "tracking_to_quartz": ("popup_tracking_started_us", "quartz_us"),
+        "quartz_query": ("quartz_started_us", "quartz_us"),
+        "quartz_to_inventory": ("quartz_us", "inventory_us"),
+        "inventory_to_layout": ("inventory_us", "layout_us"),
+        "tracking_to_capture": ("popup_tracking_started_us", "sample_us"),
+        "capture_to_encode_queue": ("sent_frame_sample_us", "encode_queued_us"),
+        "encoder_queue": ("encode_queued_us", "encode_started_us"),
+        "encode": ("encode_started_us", "encoded_us"),
+        "encode_to_send_queue": ("encoded_us", "video_queued_us"),
+        "send_queue": ("video_queued_us", "write_started_us"),
+        "write": ("write_started_us", "sent_us"),
+        "receive_to_decode": ("video_received_us", "decoded_us"),
+    }
+    if sent and sent["pts_us"] == str(decoded.get("pts_us")):
+        segments["send_to_receive"] = ("sent_us", "video_received_us")
+    timings["segments_ms"] = {
+        name: (stamps[end] - stamps[start]) / 1_000
+        for name, (start, end) in segments.items() if start in stamps and end in stamps
+    }
     return timings
 
 
@@ -581,8 +674,12 @@ def check_seamless(output, events, checks, errors):
             errors.append("Custom title bar window did not return to its pre-drag origin after release.")
     if main is not None:
         popup = checks["popup"] = popup_timings(
-            read_if_present(output / "host/host.log"), controller_log, main["window_id"]
+            read_if_present(output / "host/host.log"), controller_log, main["window_id"], event_records(events)
         )
+        if popup["discovery_ms"] is None:
+            errors.append("The host did not report discovering the main window's menu.")
+        elif popup["discovery_ms"] >= 50:
+            errors.append(f"The host found the main window's menu after {popup['discovery_ms']:.1f} ms, expected under 50 ms.")
         if popup["first_frame_ms"] is None:
             errors.append("No decoded frame showed the main window's menu marker.")
         elif popup["first_frame_ms"] >= 100:
@@ -675,6 +772,8 @@ def scenario(args, latency_mode=None):
                         "KD_APP_VIEW_LATENCY_BASELINE": "1" if args.latency_policy == "baseline" else "0",
                     }
                     fixture_args.extend(["--latency", latency_mode, output / "start"])
+                elif args.scenario == "seamless":
+                    environment = {"KD_APP_VIEW_POPUP_TRACE": "1"}
                 status = host.start(LOOPBACK, guard, environment=environment)
                 if not (status["accessibility"] and status["screen_recording"]):
                     raise RuntimeError("Test host lacks accessibility or screen recording permission. See host/host.log.")

@@ -8,6 +8,9 @@ use kd_a11y::workspace::AppWindow;
 use kd_capture::DisplayInfo;
 use wire::{AppViewWindow as WindowInfo, AppViewWindowKind as Kind};
 
+mod popup;
+pub(super) use popup::WindowUpdates;
+
 const MIN_WINDOW_WIDTH: f64 = 120.0;
 const MIN_WINDOW_HEIGHT: f64 = 60.0;
 
@@ -34,7 +37,7 @@ struct ConfirmedRoot {
 impl WindowClassification {
     pub(super) fn live_windows(
         &mut self,
-        published: &[WindowInfo],
+        updates: Option<&WindowUpdates>,
         visible: &[DesktopWindow],
         pid: u32,
         recheck_offscreen: bool,
@@ -42,11 +45,16 @@ impl WindowClassification {
     ) -> Outcome<HashSet<u64>> {
         let mut live = window_ids(visible, pid);
         self.offscreen.retain(|id| !live.contains(id));
-        let must_verify = published
-            .iter()
-            .map(|window| window.window_id)
-            .chain(self.small_auxiliary.iter().copied())
-            .any(|id| !live.contains(&id) && (recheck_offscreen || !self.offscreen.contains(&id)));
+        let missing =
+            |id| !live.contains(&id) && (recheck_offscreen || !self.offscreen.contains(&id));
+        // Release the inventory read lock before making a WindowServer call.
+        let must_verify = updates.is_some_and(|updates| {
+            updates
+                .windows
+                .borrow()
+                .iter()
+                .any(|window| missing(window.window_id))
+        }) || self.small_auxiliary.iter().copied().any(missing);
         if must_verify {
             // A window can be minimized or on another Space when it leaves the visible list.
             self.offscreen = window_ids(&all_windows()?, pid)
@@ -61,9 +69,10 @@ impl WindowClassification {
 
     pub(super) fn publish(
         &mut self,
-        updates: &watch::Sender<Vec<WindowInfo>>,
+        updates: &WindowUpdates,
         live: &HashSet<u64>,
         pid: u32,
+        (started, observed_at): (Instant, Instant),
         observe: impl FnOnce(&mut Self) -> Outcome<Vec<WindowInfo>>,
     ) -> Outcome<()> {
         self.confirmed_roots.retain(|id, _| {
@@ -79,7 +88,7 @@ impl WindowClassification {
             observe(self).map(Some)
         };
         if let Ok(Some(mut next)) = observed {
-            updates.send_if_modified(|current| {
+            updates.update(started, observed_at, None, |current| {
                 // A confirmed root stays addressable while its owner and window still exist.
                 for root in current.iter().filter(|w| w.parent_window_id.is_none()) {
                     if live.contains(&root.window_id)
@@ -97,7 +106,7 @@ impl WindowClassification {
             return Ok(());
         }
         // Keep the last confirmed geometry through placement or enumeration failures.
-        updates.send_if_modified(|current| {
+        updates.update(started, observed_at, None, |current| {
             let before = current.len();
             current.retain(|window| {
                 live.contains(&window.window_id)
@@ -158,7 +167,7 @@ pub(super) fn top_level(
     classification: &mut WindowClassification,
 ) -> Outcome<Vec<AppWindow>> {
     let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
-    classification.live_windows(&[], &quartz, owner.pid, true, all_windows)?;
+    classification.live_windows(None, &quartz, owner.pid, true, all_windows)?;
     classification.top_level(owner, seamless, &quartz)
 }
 
@@ -277,33 +286,6 @@ pub(super) fn inventory(
         .filter(|window| visible(window))
         .enumerate()
         .filter(|(_, window)| window.owner.pid == pid);
-    let metadata = |(z, window): (usize, &DesktopWindow),
-                    kind: Kind,
-                    parent,
-                    title: &str,
-                    active,
-                    stage: LogicalRect| {
-        let mut title_end = title.len().min(1024);
-        while !title.is_char_boundary(title_end) {
-            title_end -= 1;
-        }
-        WindowInfo {
-            window_id: window.id,
-            kind: kind as i32,
-            parent_window_id: parent,
-            title: title[..title_end].into(),
-            width_px: (window.size.0 * scale).round() as u32,
-            height_px: (window.size.1 * scale).round() as u32,
-            width_points: window.size.0,
-            height_points: window.size.1,
-            x_points: window.origin.x - stage.x,
-            y_points: window.origin.y - stage.y,
-            z_order: z as u32,
-            active,
-            corner_radius_points: 0.0,
-            ..Default::default()
-        }
-    };
     let ax_has_focus = ax.iter().any(|item| item.focused);
     let mut roots = Vec::new();
     for (z, window) in surfaces.clone() {
@@ -354,13 +336,14 @@ pub(super) fn inventory(
             continue;
         };
         root.stage = window_stage;
-        let mut info = metadata(
+        let mut info = window_info(
             (z, window),
             root.kind,
             None,
             &root.title,
             foreground && root.focused,
             window_stage,
+            scale,
         );
         info.title_bar = root.title_bar.map(window_rect);
         info.window_buttons = root.window_buttons.map(window_rect);
@@ -397,13 +380,14 @@ pub(super) fn inventory(
             } else {
                 Kind::Popup
             };
-            popups.push(metadata(
+            popups.push(window_info(
                 (z, window),
                 kind,
                 Some(parent.window_id),
                 &window.title,
                 false,
                 *stage,
+                scale,
             ));
         } else {
             auxiliary.push(window);
@@ -415,6 +399,37 @@ pub(super) fn inventory(
         .map(|(_, item, _)| item)
         .chain(popups)
         .collect()
+}
+
+fn window_info(
+    (z, window): (usize, &DesktopWindow),
+    kind: Kind,
+    parent: Option<u64>,
+    title: &str,
+    active: bool,
+    stage: LogicalRect,
+    scale: f64,
+) -> WindowInfo {
+    let mut title_end = title.len().min(1024);
+    while !title.is_char_boundary(title_end) {
+        title_end -= 1;
+    }
+    WindowInfo {
+        window_id: window.id,
+        kind: kind as i32,
+        parent_window_id: parent,
+        title: title[..title_end].into(),
+        width_px: (window.size.0 * scale).round() as u32,
+        height_px: (window.size.1 * scale).round() as u32,
+        width_points: window.size.0,
+        height_points: window.size.1,
+        x_points: window.origin.x - stage.x,
+        y_points: window.origin.y - stage.y,
+        z_order: z as u32,
+        active,
+        corner_radius_points: 0.0,
+        ..Default::default()
+    }
 }
 
 fn window_rect(rect: LogicalRect) -> wire::AppViewWindowRect {
@@ -569,13 +584,15 @@ mod tests {
             surface(4, OWNER.pid, 8, 1300.0),
         ];
         let mut classification = WindowClassification::default();
-        let (updates, observed) = watch::channel(Vec::new());
+        let updates = WindowUpdates::default();
+        let observed = updates.windows.subscribe();
         let mut scan = |quartz: &[DesktopWindow], stage: &DisplayInfo| {
             classification
                 .publish(
                     &updates,
                     &window_ids(quartz, OWNER.pid),
                     OWNER.pid,
+                    (Instant::now(), Instant::now()),
                     |classification| {
                         Ok(inventory(
                             &ax,
@@ -623,7 +640,8 @@ mod tests {
             surface(4, OWNER.pid, 0, 960.0),
         ];
         let mut classification = WindowClassification::default();
-        let (updates, observed) = watch::channel(Vec::new());
+        let updates = WindowUpdates::default();
+        let observed = updates.windows.subscribe();
         let mut scan =
             |quartz: &[DesktopWindow], stage: &DisplayInfo, placement: Option<Outcome<()>>| {
                 if let Some(result) = placement {
@@ -634,6 +652,7 @@ mod tests {
                         &updates,
                         &window_ids(quartz, OWNER.pid),
                         OWNER.pid,
+                        (Instant::now(), Instant::now()),
                         |classification| {
                             Ok(inventory(
                                 &ax,
@@ -719,13 +738,15 @@ mod tests {
         let mut hidden = surface(1, OWNER.pid, 0, 810.0);
         hidden.visible = false;
         let mut classification = WindowClassification::default();
-        let (updates, observed) = watch::channel(Vec::new());
+        let updates = WindowUpdates::default();
+        let observed = updates.windows.subscribe();
         let mut scan = |ax: &[AppWindow], quartz: &[DesktopWindow]| {
             classification
                 .publish(
                     &updates,
                     &window_ids(quartz, OWNER.pid),
                     OWNER.pid,
+                    (Instant::now(), Instant::now()),
                     |classification| {
                         Ok(inventory(
                             ax,
@@ -762,35 +783,37 @@ mod tests {
         let mut hidden = root.clone();
         hidden[0].visible = false;
         let mut classification = WindowClassification::default();
-        let (updates, observed) = watch::channel(Vec::new());
+        let updates = WindowUpdates::default();
+        let observed = updates.windows.subscribe();
         let mut full_reads = 0;
         let mut scan = |ax: &[AppWindow],
                         visible: &[DesktopWindow],
                         full: Outcome<Vec<DesktopWindow>>,
                         recheck| {
             let before = full_reads;
-            let live = classification.live_windows(
-                &observed.borrow(),
-                visible,
-                OWNER.pid,
-                recheck,
-                || {
+            let live =
+                classification.live_windows(Some(&updates), visible, OWNER.pid, recheck, || {
                     full_reads += 1;
                     full
-                },
-            );
+                });
             let result = live.and_then(|live| {
-                classification.publish(&updates, &live, OWNER.pid, |classification| {
-                    Ok(inventory(
-                        ax,
-                        visible,
-                        &stage,
-                        OWNER.pid,
-                        true,
-                        |_| true,
-                        classification,
-                    ))
-                })
+                classification.publish(
+                    &updates,
+                    &live,
+                    OWNER.pid,
+                    (Instant::now(), Instant::now()),
+                    |classification| {
+                        Ok(inventory(
+                            ax,
+                            visible,
+                            &stage,
+                            OWNER.pid,
+                            true,
+                            |_| true,
+                            classification,
+                        ))
+                    },
+                )
             });
             (full_reads - before, result, observed.borrow().clone())
         };
@@ -859,7 +882,7 @@ mod tests {
                 .cloned()
                 .collect();
             classification
-                .live_windows(&[], &visible, OWNER.pid, true, || Ok(quartz.to_vec()))
+                .live_windows(None, &visible, OWNER.pid, true, || Ok(quartz.to_vec()))
                 .unwrap();
             let mut window = ax_window(1, false, false, Vec::new());
             window.has_close_button = has_close_button;

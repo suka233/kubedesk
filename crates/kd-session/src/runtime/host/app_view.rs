@@ -136,6 +136,8 @@ pub trait AppViewLease: Send {
     fn window_changes(&self) -> Option<watch::Receiver<Vec<wire::AppViewWindow>>> {
         None
     }
+    /// Arms the desktop observer immediately before posting a validated button press.
+    fn window_clicked(&self, _window_id: u64, _stage: &DisplayInfo, _injected_at: Instant) {}
     /// The selected application's icon in PNG format.
     fn icon_png(&self) -> Vec<u8> {
         Vec::new()
@@ -577,7 +579,7 @@ impl HostSession {
     pub(super) fn app_view_pointer(
         &self,
         mouse: &wire::MouseMove,
-    ) -> Option<(LogicalPoint, kd_capture::Point)> {
+    ) -> Option<(LogicalPoint, kd_capture::Point, DisplayInfo)> {
         if self.displays.is_app_view_window(mouse.display_id) {
             return self.app_window_point(mouse);
         }
@@ -590,7 +592,7 @@ impl HostSession {
             x: mouse.x.clamp(0, display.width.saturating_sub(1) as i32),
             y: mouse.y.clamp(0, display.height.saturating_sub(1) as i32),
         };
-        Some((display.local_pixel_to_point(local), local))
+        Some((display.local_pixel_to_point(local), local, display))
     }
 
     pub(super) async fn app_view_request(

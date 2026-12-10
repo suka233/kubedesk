@@ -34,7 +34,7 @@ struct WindowScan {
     owner: Process,
     window: u64,
     classification: WindowClassification,
-    updates: watch::Sender<Vec<WindowInfo>>,
+    updates: WindowUpdates,
 }
 
 impl WindowScan {
@@ -43,7 +43,7 @@ impl WindowScan {
             owner,
             window,
             classification: WindowClassification::default(),
-            updates: watch::channel(Vec::new()).0,
+            updates: WindowUpdates::default(),
         }
     }
 
@@ -57,25 +57,29 @@ impl WindowScan {
         ax.window.owner = self.owner;
         self.classification.placement_failed = placement.is_err();
         let live = self.classification.live_windows(
-            &self.updates.borrow(),
+            Some(&self.updates),
             quartz,
             self.owner.pid,
             false,
             || Ok(quartz.to_vec()),
         )?;
-        let publication =
-            self.classification
-                .publish(&self.updates, &live, self.owner.pid, |classification| {
-                    Ok(inventory(
-                        &[ax],
-                        quartz,
-                        stage,
-                        self.owner.pid,
-                        true,
-                        |_| placement.is_ok(),
-                        classification,
-                    ))
-                });
+        let publication = self.classification.publish(
+            &self.updates,
+            &live,
+            self.owner.pid,
+            (Instant::now(), Instant::now()),
+            |classification| {
+                Ok(inventory(
+                    &[ax],
+                    quartz,
+                    stage,
+                    self.owner.pid,
+                    true,
+                    |_| placement.is_ok(),
+                    classification,
+                ))
+            },
+        );
         placement.and(publication)
     }
 }
@@ -267,7 +271,7 @@ async fn surviving_stream_accepts_focus_and_text_during_a_failed_move() {
             let backend = TestBackend {
                 apps: [&first_app, &second_app].map(|app| TestApp {
                     owner: app.owner,
-                    updates: app.updates.subscribe(),
+                    updates: app.updates.windows.subscribe(),
                 }),
                 focus: focus.clone(),
             };

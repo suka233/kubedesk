@@ -1195,12 +1195,17 @@ impl HostSession {
         if let Some(references) = &mut active.latency_references {
             references.capture(active.id, &frame, pts, force);
         }
+        let popup = active
+            .window_video
+            .as_ref()
+            .and_then(|window| window.popup_sample(&frame));
         active.encoder.encode(
             frame,
             pts,
             force,
             generation,
             force && active.window_video.is_some(),
+            popup,
         );
         Ok(())
     }
@@ -1512,7 +1517,7 @@ impl HostSession {
                 .send(message(Payload::DisplayList(self.display_list(&grants))))
                 .await?;
         }
-        let (input_tx, mut input_rx) = mpsc::channel::<(u64, Result<wire::SessionMessage>)>(16);
+        let (input_tx, mut input_rx) = mpsc::channel(16);
         let mut next_input = 0u64;
         let mut active_input = None;
         let mut queued_input = None;
@@ -2086,16 +2091,17 @@ impl HostSession {
                         let _keepalive = _sender;
                         loop {
                             let message = receiver.recv().await;
+                            let received_at = Instant::now();
                             if matches!(message,Err(Error::EmptyChannel)) { let _ = _keepalive.finish().await; return; }
                             let failed = message.is_err();
-                            if incoming.send((channel,message)).await.is_err() || failed { return; }
+                            if incoming.send((channel, received_at, message)).await.is_err() || failed { return; }
                         }
                     });
                 }
                 Some((command, reply)) = presence_rx.recv(), if presence => {
                     let _ = reply.send(self.collaboration().command(command));
                 }
-                Some((channel,input)) = async {
+                Some((channel,received_at,input)) = async {
                     if queued_input.is_some() {
                         if let Some(mut running) = agent_running { let _ = running.changed().await; }
                         queued_input.take()
@@ -2132,12 +2138,12 @@ impl HostSession {
                                     continue;
                                 }
                                 if self.collaboration().agent_wait().is_some() {
-                                    queued_input = Some((channel, Ok(input)));
+                                    queued_input = Some((channel, received_at, Ok(input)));
                                     continue;
                                 }
                             }
                             let text = matches!(&input.payload, Some(Payload::TextInput(_)));
-                            let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut(), grants.contains(&Permission::View)) else { continue; };
+                            let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut(), grants.contains(&Permission::View), received_at) else { continue; };
                             if app_view_input_details && text && result.is_ok() {
                                 caret.text_injected();
                             }
@@ -2451,10 +2457,14 @@ impl HostSession {
                             workspace_input_id: active.workspace_input_id };
                         #[cfg(feature = "recording")]
                         if record { self.recording.video(&video, encoded.timestamp)?; }
-                        match output.sender.try_send(message(Payload::VideoFrame(video))) {
+                        let popup = encoded.popup.filter(|_| pts == encoded.pts);
+                        match output.sender.try_send_with_popup_trace(message(Payload::VideoFrame(video)), popup) {
                             Ok(()) => {
                                 output.last_pts = pts;
                                 if keyframe { active.need_keyframe = false; }
+                                if popup.is_some() && let Some(window) = &mut active.window_video {
+                                    window.traced_popup = true;
+                                }
                             }
                             Err(Error::QueueFull) => { active.record_drop(&mut congestion); active.need_keyframe = true; }
                             Err(Error::Closed) if migration.as_ref().is_some_and(|status| status.borrow().generation != video_generation) => {},
@@ -2793,6 +2803,7 @@ impl HostSession {
         input: wire::SessionMessage,
         mut cursor: Option<&mut CursorFeedback>,
         can_view: bool,
+        received_at: Instant,
     ) -> Option<Result<()>> {
         #[cfg(feature = "workspace")]
         let input = {
@@ -2852,9 +2863,10 @@ impl HostSession {
                         message(Payload::MouseMove(mouse)),
                         cursor.as_deref_mut(),
                         can_view,
+                        received_at,
                     )?;
                 }
-                self.inject_input(&mut **injector, input, cursor, can_view)
+                self.inject_input(&mut **injector, input, cursor, can_view, received_at)
             })()),
             Err(error) => Some(Err(error)),
         }
@@ -2866,9 +2878,10 @@ impl HostSession {
         input: wire::SessionMessage,
         mut cursor: Option<&mut CursorFeedback>,
         can_view: bool,
+        received_at: Instant,
     ) -> Result<()> {
         if let Some(Payload::AppViewPointer(pointer)) = input.payload {
-            return self.inject_window_pointer(pointer, injector, cursor, can_view);
+            return self.inject_window_pointer(pointer, injector, cursor, can_view, received_at);
         }
         if let Some(Payload::MouseMove(mouse)) = &input.payload
             && self.app_view_motion(mouse, injector, cursor.as_deref_mut(), can_view)?
@@ -2886,7 +2899,7 @@ impl HostSession {
             return Ok(());
         }
         if let Some(payload) = &input.payload
-            && self.filter_app_view_input(payload, injector, can_view)?
+            && self.filter_app_view_input(payload, injector, can_view, received_at)?
         {
             return Ok(());
         }

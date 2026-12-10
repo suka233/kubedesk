@@ -4,7 +4,9 @@ use futures::future::BoxFuture;
 use kd_capture::Frame;
 use kd_codec::{EncodedPacket, VideoEncoder};
 
-use super::super::{capture_frame, codec_worker::SessionCodec, diagnostics::Timing};
+use super::super::{
+    capture_frame, codec_worker::SessionCodec, diagnostics::Timing, secure::PopupVideoTiming,
+};
 use super::CONGESTION_INTERVAL;
 use crate::{Error, Result};
 
@@ -30,6 +32,7 @@ pub(super) struct EncodedFrame {
     #[cfg(feature = "recording")]
     pub(super) timestamp: Instant,
     pub(super) packets: Vec<EncodedPacket>,
+    pub(super) popup: Option<PopupVideoTiming>,
 }
 
 pub(super) struct CaptureEncoder {
@@ -63,9 +66,10 @@ impl CaptureEncoder {
         force: bool,
         generation: u64,
         boost: bool,
+        popup_sample: Option<Instant>,
     ) {
         debug_assert!(self.pending.is_none());
-        let started = Instant::now();
+        let queued = Instant::now();
         let bitrate = self.rate.0;
         let reply = self.codec.submit("encode video", move |encoder| {
             let started = Instant::now();
@@ -88,11 +92,20 @@ impl CaptureEncoder {
                     #[cfg(feature = "recording")]
                     timestamp: frame.timestamp,
                     packets: packets?,
+                    popup: popup_sample.map(|sample| PopupVideoTiming {
+                        sample,
+                        encode_queued: queued,
+                        encode_started: started,
+                        encoded: Instant::now(),
+                    }),
                 })
             })();
             (started.elapsed(), encoded)
         });
-        self.pending = Some(EncoderWork::Frame { started, reply });
+        self.pending = Some(EncoderWork::Frame {
+            started: queued,
+            reply,
+        });
     }
 
     pub(super) async fn next_work(&mut self, timing: &Timing) -> Option<VideoEvent> {

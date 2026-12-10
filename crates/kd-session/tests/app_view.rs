@@ -7,7 +7,7 @@ mod support;
 use std::{
     cell::Cell,
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use clipboard::FakeClipboard;
 use kd_capture::{
     AppWindowCapture, CaptureError, CaptureOptions, Capturer, DesktopApplication, DesktopWindow,
-    DisplayInfo, FrameReceiver, FrameSender, LogicalPoint, frame_channel,
+    DisplayInfo, FrameReceiver, FrameSender, LogicalPoint, frame_channel, popup_trace,
 };
 use kd_codec::{CodecKind, EncodedPacket, EncoderConfig, RawFrame, VideoEncoder};
 use kd_proto::v1::{
@@ -94,6 +94,7 @@ struct Desktop {
     activation_stalled: bool,
     second_screen: bool,
     parents: HashMap<u64, (u64, wire::AppViewWindowKind)>,
+    window_frames: HashMap<u64, Weak<FrameSender>>,
     current_window: Option<u64>,
     native_titlebar: bool,
     activity: HashMap<u32, TestActivity>,
@@ -537,7 +538,7 @@ struct Displays {
     pattern: PatternCapturer,
     app_capture: Option<u32>,
     physical_capture: bool,
-    window_frames: Option<FrameSender>,
+    window_frames: Option<Arc<FrameSender>>,
 }
 
 impl Displays {
@@ -652,6 +653,10 @@ impl Capturer for Displays {
         }
         let (sender, receiver) = frame_channel();
         sender.send(PatternCapturer::new(region.pixels.0, region.pixels.1)?.frame_at(0));
+        let sender = Arc::new(sender);
+        desktop
+            .window_frames
+            .insert(region.windows[0].id, Arc::downgrade(&sender));
         self.window_frames = Some(sender);
         desktop.steps.push(Step::WindowCapture(region.clone()));
         Ok(receiver)
@@ -2870,6 +2875,99 @@ async fn seamless_capture_starts_at_the_observed_frame_and_follows_moves() {
             regions,
             [(true, placed, (200, 120)), (false, moved, (200, 120))]
         );
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn popup_pixels_can_decode_before_the_window_inventory_changes() {
+    app_lab(async {
+        let lab = Lab::new();
+        lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 25.0, 200.0, 120.0)];
+        let peer = seamless_peer(&lab).await;
+        let mut frames = peer.viewer.decoded_video_frames();
+        assert!(open_seamless(&peer).await.seamless);
+        let mut windows = peer.viewer.app_view_windows_changes();
+        let stream = windows
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .windows[0]
+            .stream_id
+            .unwrap();
+        while frames.recv().await.unwrap().display_id != stream {}
+
+        let mut frame = PatternCapturer::new(200, 120).unwrap().frame_at(1);
+        let mut data = frame.data.to_vec();
+        for row in data.chunks_exact_mut(frame.stride).skip(30).take(24) {
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate().skip(40).take(120) {
+                let color = if x < 100 {
+                    [255, 0, 255, 255]
+                } else {
+                    [0, 255, 0, 255]
+                };
+                pixel.copy_from_slice(&color);
+            }
+        }
+        frame.data = data.into();
+        frame.dirty_rects = None;
+        assert!(
+            lab.state.lock().unwrap().window_frames[&41]
+                .upgrade()
+                .unwrap()
+                .send(frame)
+        );
+        loop {
+            let frame = frames.recv().await.unwrap();
+            let pixels = &frame.pixels;
+            if frame.display_id == stream
+                && popup_trace::in_i420(
+                    pixels.width.div_ceil(2) as usize,
+                    &pixels.planes[1],
+                    &pixels.planes[2],
+                    pixels.strides[1],
+                    pixels.strides[2],
+                )
+            {
+                break;
+            }
+        }
+        assert_eq!(windows.borrow().as_ref().unwrap().windows.len(), 1);
+
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            let mut popup = window_at(42, 80.0, 55.0, 120.0, 24.0);
+            popup.layer = 10;
+            desktop.windows.insert(0, popup);
+            desktop
+                .parents
+                .insert(42, (41, wire::AppViewWindowKind::Popup));
+            desktop.publish_windows();
+        }
+        let updated = windows
+            .wait_for(|list| list.as_ref().is_some_and(|list| list.windows.len() == 2))
+            .await
+            .unwrap();
+        assert!(
+            updated
+                .as_ref()
+                .unwrap()
+                .windows
+                .iter()
+                .all(|w| w.stream_id == Some(stream))
+        );
+        assert!(
+            !lab.state
+                .lock()
+                .unwrap()
+                .steps
+                .iter()
+                .any(|s| matches!(s, Step::WindowFilter(_)))
+        );
+        drop(updated);
         peer.close().await;
     })
     .await;

@@ -20,7 +20,9 @@ final class EventLog {
     func write(_ event: String, _ fields: [String: Any] = [:]) {
         var record = fields
         record["event"] = event
-        record["uptime_ms"] = Int(ProcessInfo.processInfo.systemUptime * 1_000)
+        let uptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        record["uptime_ms"] = uptime / 1_000_000
+        record["uptime_us"] = uptime / 1_000
         do {
             var line = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
             line.append(0x0A)
@@ -382,6 +384,22 @@ final class LatencyView: NSView {
     }
 }
 
+final class TrackedPopupButton: NSPopUpButton {
+    private let events: EventLog
+
+    init(events: EventLog) {
+        self.events = events
+        super.init(frame: .zero, pullsDown: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("TrackedPopupButton is created in code") }
+
+    override func mouseDown(with event: NSEvent) {
+        events.write("popup_mouse_down", ["window_id": window?.windowNumber ?? 0])
+        super.mouseDown(with: event)
+    }
+}
+
 final class MenuMarker: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let width = bounds.width / 2
@@ -560,11 +578,15 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         files.distribution = .fillEqually
         files.spacing = 8
         let animation = ClockView()
-        let choices = NSPopUpButton()
+        let choices = TrackedPopupButton(events: events)
         choices.addItems(withTitles: ["First choice", "Second choice", "Third choice"])
         let marker = NSMenuItem(title: "Capture marker", action: nil, keyEquivalent: "")
         marker.view = MenuMarker(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
         choices.menu?.addItem(marker)
+        if let menu = choices.menu {
+            NotificationCenter.default.addObserver(self, selector: #selector(popupTrackingStarted),
+                                                   name: NSMenu.didBeginTrackingNotification, object: menu)
+        }
         choices.target = self
         choices.action = #selector(selectChoice(_:))
         let second = NSButton(title: "Second window", target: self, action: #selector(showSecond))
@@ -677,6 +699,10 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     @objc private func recordMenu() { events.write("context_menu_selected") }
+
+    @objc private func popupTrackingStarted(_ notification: Notification) {
+        events.write("popup_tracking_started", ["window_id": mainWindow.windowNumber])
+    }
 
     @objc private func selectChoice(_ sender: NSPopUpButton) {
         events.write("choice", ["index": sender.indexOfSelectedItem])

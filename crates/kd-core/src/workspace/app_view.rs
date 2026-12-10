@@ -199,7 +199,7 @@ impl AppViewBackend for Backend {
                     display: None,
                     replacement: None,
                     windows: HashMap::new(),
-                    window_updates: seamless.then(|| watch::channel(Vec::new()).0),
+                    window_updates: seamless.then(Arc::default),
                     ax_windows: Vec::new(),
                     window_classification,
                 };
@@ -403,7 +403,8 @@ struct Lease {
     map_keys: bool,
     stop: Option<mpsc::Sender<()>>,
     exited: watch::Receiver<bool>,
-    windows: Option<watch::Receiver<Vec<wire::AppViewWindow>>>,
+    windows: Option<Arc<windows::WindowUpdates>>,
+    popup_wake: Option<mpsc::SyncSender<()>>,
     icon: Vec<u8>,
     caret_dirty: Arc<AtomicBool>,
 }
@@ -413,10 +414,7 @@ impl Lease {
         let target = desktop.target();
         let app_name = target.app_name.clone();
         let process = desktop.process;
-        let windows = desktop
-            .window_updates
-            .as_ref()
-            .map(watch::Sender::subscribe);
+        let windows = desktop.window_updates.clone();
         let seamless = windows.is_some();
         let desktop = Recovery::start(
             desktop,
@@ -427,6 +425,14 @@ impl Lease {
             RESTORE_TIMEOUT,
             Arc::new(exit_for_recovery),
         );
+        let popup_wake = windows
+            .as_ref()
+            .map(|updates| updates.start_probe(process.pid))
+            .transpose()
+            .map_err(|error| {
+                let _ = desktop.restore();
+                worker_error(error)
+            })?;
         let observed = Arc::downgrade(&desktop);
         let (stop, stopped) = mpsc::channel::<()>();
         let caret_dirty = Arc::new(AtomicBool::new(true));
@@ -524,6 +530,7 @@ impl Lease {
             stop: Some(stop),
             exited: app_exited,
             windows,
+            popup_wake,
             icon,
             caret_dirty,
         })
@@ -588,7 +595,21 @@ impl AppViewLease for Lease {
     }
 
     fn window_changes(&self) -> Option<watch::Receiver<Vec<wire::AppViewWindow>>> {
-        self.windows.clone()
+        Some(self.windows.as_ref()?.windows.subscribe())
+    }
+
+    fn window_clicked(
+        &self,
+        window_id: u64,
+        stage: &kd_capture::DisplayInfo,
+        injected_at: Instant,
+    ) {
+        if let Some(updates) = &self.windows
+            && let Some(wake) = &self.popup_wake
+        {
+            updates.clicked(window_id, stage, injected_at);
+            let _ = wake.try_send(());
+        }
     }
 
     fn icon_png(&self) -> Vec<u8> {
@@ -603,6 +624,7 @@ impl AppViewLease for Lease {
 
     fn restore(&mut self) -> Outcome<()> {
         self.stop.take();
+        self.popup_wake.take();
         self.desktop.restore()
     }
 }
@@ -622,7 +644,7 @@ struct DesktopApp {
     display: Option<VirtualDisplay>,
     replacement: Option<VirtualDisplay>,
     windows: HashMap<Window, SavedWindow>,
-    window_updates: Option<watch::Sender<Vec<wire::AppViewWindow>>>,
+    window_updates: Option<Arc<windows::WindowUpdates>>,
     ax_windows: Vec<native::AppWindow>,
     window_classification: windows::WindowClassification,
 }
@@ -844,27 +866,33 @@ impl DesktopApp {
         if self.window_updates.is_none() {
             return Ok(());
         }
+        let started = Instant::now();
         let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
-        self.publish_window_frames(&quartz, recheck_offscreen)
+        self.publish_window_frames(&quartz, recheck_offscreen, (started, Instant::now()))
     }
 
     fn publish_window_frames(
         &mut self,
         quartz: &[DesktopWindow],
         recheck_offscreen: bool,
+        observed: (Instant, Instant),
     ) -> Outcome<()> {
         let Some(updates) = &self.window_updates else {
             return Ok(());
         };
         let live = self.window_classification.live_windows(
-            &updates.borrow(),
+            Some(updates),
             quartz,
             self.process.pid,
             recheck_offscreen,
             windows::all_windows,
         )?;
-        self.window_classification
-            .publish(updates, &live, self.process.pid, |classification| {
+        self.window_classification.publish(
+            updates,
+            &live,
+            self.process.pid,
+            observed,
+            |classification| {
                 let stage = self
                     .display
                     .as_ref()
@@ -882,7 +910,8 @@ impl DesktopApp {
                     |window| self.windows.get(&window).is_some_and(|saved| saved.placed),
                     classification,
                 ))
-            })
+            },
+        )
     }
 
     fn grow_stage(&mut self, content: (f64, f64)) -> Outcome<PlacementArea> {
@@ -972,7 +1001,9 @@ impl DesktopApp {
             }
             _ => return Err(Code::InvalidRequest),
         };
+        let started = Instant::now();
         let mut quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+        let observed = Instant::now();
         if let Some((id, frame)) = resized
             && let Some(window) = quartz
                 .iter_mut()
@@ -987,7 +1018,7 @@ impl DesktopApp {
         self.ax_windows = self
             .window_classification
             .top_level(self.process, true, &quartz)?;
-        self.publish_window_frames(&quartz, true)
+        self.publish_window_frames(&quartz, true, (started, observed))
     }
 
     fn move_windows(&mut self, retile: bool) -> Outcome<()> {

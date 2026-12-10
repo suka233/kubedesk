@@ -8,6 +8,7 @@ use std::{
 };
 
 use futures::FutureExt;
+use kd_capture::popup_trace::uptime_us;
 use kd_crypto::{
     DatagramOpener, DatagramSealer, DeviceIdentity, EstablishedSession, KnownPeers, PublicIdentity,
     SessionHandshake, TofuResult,
@@ -413,6 +414,15 @@ struct Outgoing {
     message: Option<SessionMessage>,
     raw: Option<Vec<u8>>,
     acknowledged: Option<oneshot::Sender<()>>,
+    popup: Option<Box<(Instant, PopupVideoTiming)>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PopupVideoTiming {
+    pub(super) sample: Instant,
+    pub(super) encode_queued: Instant,
+    pub(super) encode_started: Instant,
+    pub(super) encoded: Instant,
 }
 
 #[derive(Default)]
@@ -453,6 +463,7 @@ impl MessageSender {
                 message: Some(message),
                 raw: None,
                 acknowledged: None,
+                popup: None,
             })
             .await
             .map_err(|_| Error::Closed)
@@ -471,6 +482,7 @@ impl MessageSender {
             message: Some(message),
             raw: None,
             acknowledged: None,
+            popup: None,
         });
         Ok(true)
     }
@@ -483,6 +495,7 @@ impl MessageSender {
                 message: Some(message),
                 raw: None,
                 acknowledged: Some(acknowledged),
+                popup: None,
             })
             .await
             .map_err(|_| Error::Closed)?;
@@ -490,12 +503,21 @@ impl MessageSender {
     }
     /// Enqueues without waiting; use queue pressure to discard disposable video frames.
     pub fn try_send(&self, message: SessionMessage) -> Result<()> {
+        self.try_send_with_popup_trace(message, None)
+    }
+
+    pub(super) fn try_send_with_popup_trace(
+        &self,
+        message: SessionMessage,
+        popup: Option<PopupVideoTiming>,
+    ) -> Result<()> {
         self.validate(&message)?;
         self.sender
             .try_send(Outgoing {
                 message: Some(message),
                 raw: None,
                 acknowledged: None,
+                popup: popup.map(|timing| Box::new((Instant::now(), timing))),
             })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => Error::QueueFull,
@@ -512,6 +534,7 @@ impl MessageSender {
                 message: None,
                 raw: Some(bytes),
                 acknowledged: None,
+                popup: None,
             })
             .await
             .map_err(|_| Error::Closed)
@@ -524,6 +547,7 @@ impl MessageSender {
                 message: None,
                 raw: None,
                 acknowledged: Some(ack),
+                popup: None,
             })
             .await
             .map_err(|_| Error::Closed)?;
@@ -840,6 +864,7 @@ fn make_channel(
                 }
             };
             writing.active.store(true, Ordering::Relaxed);
+            let write_start = outgoing.popup.as_ref().map(|_| Instant::now());
             let write = async {
                 let records = match (&outgoing.message, &outgoing.raw) {
                     (Some(message), _) => encoder.encode(message)?,
@@ -870,6 +895,23 @@ fn make_channel(
                 let replaced = video_generation.is_some_and(|generation| lifetime.migration.as_ref().is_some_and(|migration| migration.status().borrow().generation != generation));
                 if !replaced && connection_critical(kind) && (kind == ChannelKind::Control || !lifetime.close_sent.load(Ordering::SeqCst)) { lifetime.fail(error); }
                 return;
+            }
+            if let (Some(popup), Some(write_start), Some(Payload::VideoFrame(frame))) = (
+                outgoing.popup.as_deref(), write_start,
+                outgoing.message.as_ref().and_then(|message| message.payload.as_ref()),
+            ) {
+                let sent = Instant::now();
+                tracing::info!(
+                    stream_id = frame.display_id, pts_us = frame.pts_us,
+                    sample_us = uptime_us(popup.1.sample),
+                    encode_queued_us = uptime_us(popup.1.encode_queued),
+                    encode_started_us = uptime_us(popup.1.encode_started),
+                    encoded_us = uptime_us(popup.1.encoded),
+                    video_queued_us = uptime_us(popup.0),
+                    write_started_us = uptime_us(write_start),
+                    sent_us = uptime_us(sent),
+                    "app view popup video sent"
+                );
             }
             if let Some(message) = &outgoing.message { lifetime.activity(message, true); }
             if outgoing.raw.as_ref().is_some_and(|bytes| !bytes.is_empty()) && lifetime.grants.borrow().contains(&Permission::Tunnel) { lifetime.mark_active(); }

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use futures::FutureExt;
-use kd_capture::{Frame, FrameReceiver};
+use kd_capture::{Frame, FrameReceiver, popup_trace};
 use tokio::time::{Instant, sleep_until};
 
 use super::MessageSender;
@@ -17,6 +17,7 @@ pub(super) struct WindowVideo {
     submitted: Option<Instant>,
     visible: bool,
     fps: u32,
+    pub(super) traced_popup: bool,
 }
 
 impl WindowVideo {
@@ -28,6 +29,7 @@ impl WindowVideo {
             submitted: None,
             visible,
             fps: 60,
+            traced_popup: false,
         }
     }
 
@@ -62,6 +64,13 @@ impl WindowVideo {
         if self.visible {
             self.submitted = None;
         }
+    }
+
+    pub(super) fn popup_sample(&self, frame: &Frame) -> Option<std::time::Instant> {
+        if !self.traced_popup && popup_trace::enabled() && popup_trace::in_capture(frame) {
+            return self.latest.as_ref().map(|sample| sample.timestamp);
+        }
+        None
     }
 
     fn observe(&mut self, frame: Frame, now: Instant) {
