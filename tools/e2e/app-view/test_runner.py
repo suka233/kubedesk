@@ -309,7 +309,9 @@ class RunnerTests(unittest.TestCase):
         app = self.output / "TestHost.app"
         with patch("runner.application_details", return_value=(app, "com.example.test")):
             host = Host(app, self.output / "host")
-        host.prepare()
+        with patch("runner.STABLE_HOST_DATA", self.output / "stable-data"):
+            host.prepare()
+        self.assertEqual(host.data.resolve(), (self.output / "stable-data").resolve())
         self.assertEqual(host.password.stat().st_mode & 0o777, 0o600)
         password = host.password.read_text().strip()
         self.assertTrue(password)

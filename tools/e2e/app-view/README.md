@@ -76,7 +76,11 @@ log filter for the test host. It defaults to `info`. Include INFO output for
 host startup and popup timings when adding more detailed filters.
 
 The background host listens on an ephemeral loopback UDP port. Its device
-key and settings live under the run's `host/data/` directory. The generated
+key and settings live under the run's `host/data/` directory, which links to
+`~/Library/Caches/kubedesk-e2e/host-data`. That directory is emptied at the
+start of every run. Reusing one path keeps the host's virtual display
+identities stable, so repeated runs do not add new displays to the system
+settings. Run one host at a time. The generated
 password is in `host/data/password` with mode `0600`. The controller has its
 own data directory, and both sides run with discovery-server access disabled.
 The background bundle has no Dock icon or URL handler.

@@ -14,6 +14,7 @@ from pathlib import Path
 import plistlib
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import time
@@ -282,6 +283,11 @@ def endpoint(value):
     return f"{ip}:{int(port)}"
 
 
+# The host derives its virtual display identities from the canonical data directory, so every run
+# reuses one directory instead of leaving a new set of displays behind in the system settings.
+STABLE_HOST_DATA = Path.home() / "Library" / "Caches" / "kubedesk-e2e" / "host-data"
+
+
 class Host:
     def __init__(self, app, output, *, resume=False):
         self.output = output
@@ -293,7 +299,9 @@ class Host:
 
     def prepare(self):
         self.output.mkdir(mode=0o700, parents=True)
-        self.data.mkdir(mode=0o700)
+        shutil.rmtree(STABLE_HOST_DATA, ignore_errors=True)
+        STABLE_HOST_DATA.mkdir(mode=0o700, parents=True)
+        self.data.symlink_to(STABLE_HOST_DATA, target_is_directory=True)
         test_id = f"app-view-{secrets.token_hex(8)}"
         with os.fdopen(os.open(self.password, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
             file.write(secrets.token_urlsafe(24) + "\n")
