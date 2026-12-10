@@ -1,11 +1,14 @@
 # macOS packaging
 
-Requires macOS 13+, Xcode, Flutter 3.44+, Rust, a libvpx static archive,
-pkg-config, Python 3.12+, and rcodesign. When the installed dav1d has no static
-archive, Meson/Ninja build a pinned BSD-licensed upstream release locally.
-Set `MESON` to its executable if it is outside PATH. The source SHA-256 is
-verified before extraction. Alternatively set `KD_DAV1D_LIB_DIR` and
-`KD_DAV1D_INCLUDE_DIR` to an existing static build.
+Requires macOS 13+, Xcode, a Flutter SDK with macOS Intel support (tested with
+3.44.6), Rust, NASM, CMake, Meson, Ninja, Python 3.12+, and rcodesign. Install the Rust
+targets you want to package: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`.
+The build verifies the SHA-256 of pinned libvpx, dav1d, and Opus sources before extraction
+and keeps the static archives separate by architecture under `macos-deps/` in
+the Cargo target directory. Set `MESON` if it is outside `PATH`. To supply your
+own archives, set both `KD_VPX_LIB_DIR` and `KD_VPX_INCLUDE_DIR` (or the matching
+`KD_DAV1D_*` pair). For Opus set `KD_OPUS_LIB_DIR`. These static builds must
+support all requested architectures and target macOS 13.0 or earlier.
 Set `KD_BRAND_FILE` to the channel's brand TOML when packaging for distribution.
 Without it, the build uses the development identity from `config/brand.example.toml`
 (`KubeDesk Dev`, `com.usekube.kubedesk.dev`). Set `KD_DEVSIGN_CERT` and `KD_DEVSIGN_KEY`
@@ -15,11 +18,17 @@ to the fixed certificate and private key PEM paths, outside the checkout.
 KD_BRAND_FILE=/path/to/channel.toml just macos-dmg
 ```
 
+By default the disk image includes an app for both Apple silicon (`arm64`) and
+Intel (`x86_64`). Both require macOS 13.0 or later. Use `ARCHS=arm64 just macos-dmg`
+or `ARCHS=x86_64 just macos-dmg` for a single-architecture image; its filename
+includes `-arm64` or `-x86_64` before `.dmg`.
+
 The command builds the desktop app, embeds the CLI in `Contents/Helpers/` and the independent
-`<product> Agent.app` helper in `Contents/Library/LoginItems/`, signs all code
-with hardened runtime, audits native dependencies, and writes
-`target/macos/<product>-<version>.dmg` with an Applications shortcut.
-Both codec libraries are statically linked; no external package-manager
+`<product> Agent.app` helper in `Contents/Library/LoginItems/`, checks the architectures
+and native dependencies of all bundled Mach-O files, signs all code with hardened
+runtime, and writes `<product>-<version>.dmg` with an Applications shortcut to
+`$CARGO_TARGET_DIR/macos/` (defaults to `target/macos/`).
+The codec libraries are statically linked; no external package-manager
 dynamic library is embedded or referenced. The generated Xcode brand overrides
 are removed when `flutter build macos` exits, before signing and disk image
 creation. Use the same brand file for each rebuild of a channel.
