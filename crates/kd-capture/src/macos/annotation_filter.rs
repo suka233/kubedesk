@@ -6,11 +6,18 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     streams: BTreeMap::new(),
     next_stream: 0,
 });
+static FILTER_UPDATES: Mutex<()> = Mutex::new(());
 
 pub(super) struct Registry {
     windows: BTreeMap<u32, ExcludedWindow>,
-    streams: BTreeMap<u64, (Shared<SCDisplay>, Shared<SCStream>)>,
+    streams: BTreeMap<u64, RegisteredStream>,
     next_stream: u64,
+}
+
+struct RegisteredStream {
+    display: Shared<SCDisplay>,
+    stream: Shared<SCStream>,
+    starting: Arc<Mutex<()>>,
 }
 
 struct ExcludedWindow {
@@ -28,8 +35,8 @@ impl ExcludedWindow {
 
 // SAFETY: SCWindow and SCDisplay are immutable capture metadata. SCStream's
 // asynchronous filter updates may be submitted from a different queue than
-// its sample handler. Registry access serializes updates and unregisters a
-// stream before it is stopped. No AppKit object is transferred here.
+// its sample handler. Exclusion workers serialize filter updates. The registry
+// unregisters a stream before it is stopped. No AppKit object is transferred here.
 struct Shared<T: objc2::Message>(Retained<T>);
 unsafe impl Send for Shared<SCWindow> {}
 unsafe impl Send for Shared<SCDisplay> {}
@@ -101,10 +108,17 @@ impl Registry {
         &mut self,
         display: Retained<SCDisplay>,
         stream: Retained<SCStream>,
+        starting: Arc<Mutex<()>>,
     ) -> DisplayStream {
         self.next_stream += 1;
-        self.streams
-            .insert(self.next_stream, (Shared(display), Shared(stream)));
+        self.streams.insert(
+            self.next_stream,
+            RegisteredStream {
+                display: Shared(display),
+                stream: Shared(stream),
+                starting,
+            },
+        );
         DisplayStream(self.next_stream)
     }
 }
@@ -189,22 +203,40 @@ impl AnnotationWindow {
         let window = window.ok_or_else(|| {
             CaptureError::Platform("overlay window absent from capture inventory".into())
         })?;
-        let mut registry = registry();
-        let reserved = &registry.windows[&self.0];
-        for (display, stream) in registry.streams.values() {
-            if reserved.applies_to(&display.0) {
-                let filter = display_filter(
-                    &display.0,
-                    registry.exclusions(&display.0).chain(Some(&window)),
-                );
-                update_filter(&stream.0, &filter)?;
+        let _updates = FILTER_UPDATES.lock().expect("capture filter updates");
+        let streams = {
+            let mut registry = registry();
+            // A stream that starts during the updates already gets the new exclusion.
+            let reserved = registry.windows.get_mut(&self.0).expect("reserved window");
+            reserved.window = Some(Shared(window));
+            let reserved = &registry.windows[&self.0];
+            registry
+                .streams
+                .iter()
+                .filter(|(_, stream)| reserved.applies_to(&stream.display.0))
+                .map(|(&id, stream)| {
+                    (
+                        id,
+                        stream.stream.0.clone(),
+                        registry.filter(&stream.display.0),
+                        stream.starting.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        for (id, stream, filter, starting) in streams {
+            // Starting streams join the registry before waiting for the native callback.
+            // Wait to update them here, on the exclusion worker and outside the registry.
+            let _started = starting.lock().expect("display capture startup");
+            if !registry().streams.contains_key(&id) {
+                continue;
+            }
+            if let Err(error) = update_filter(&stream, &filter)
+                && registry().streams.contains_key(&id)
+            {
+                return Err(error);
             }
         }
-        registry
-            .windows
-            .get_mut(&self.0)
-            .expect("reserved window")
-            .window = Some(Shared(window));
         Ok(())
     }
 }

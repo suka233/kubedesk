@@ -226,6 +226,14 @@ pub trait Capturer {
     }
     /// Starts capture, replacing an existing stream. Startup may block on the OS.
     fn start(&mut self, display_id: &str, options: CaptureOptions) -> Result<FrameReceiver>;
+    /// Updates the running display stream and signals the first frame at the new pixel size.
+    fn update_display_size(
+        &mut self,
+        _size: (u32, u32),
+        _options: CaptureOptions,
+    ) -> Result<tokio::sync::oneshot::Receiver<Frame>> {
+        Err(CaptureError::Unsupported)
+    }
     /// Captures a single window supplied by the host desktop backend.
     fn start_window(
         &mut self,

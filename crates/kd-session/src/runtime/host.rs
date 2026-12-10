@@ -672,12 +672,29 @@ impl Capture {
                     .next(&mut self.frames, output, self.need_keyframe)
                     .await;
             }
+            let matches_size = |frame: &kd_capture::Frame| {
+                !self
+                    .shared
+                    .as_ref()
+                    .is_some_and(|stream| stream.window_match())
+                    || (frame.width, frame.height) == self.dimensions
+            };
             let frame = if self.first.is_some() {
                 output.wait_for_video_queue(1).await;
                 let cached = self.first.take();
-                self.frames.recv().now_or_never().flatten().or(cached)
+                self.frames
+                    .recv()
+                    .now_or_never()
+                    .flatten()
+                    .filter(matches_size)
+                    .or(cached)
             } else {
-                self.frames.recv().await
+                loop {
+                    let frame = self.frames.recv().await?;
+                    if matches_size(&frame) {
+                        break Some(frame);
+                    }
+                }
             };
             frame.map(|frame| (frame, false))
         };
@@ -1042,6 +1059,20 @@ impl HostSession {
         outputs: &mut HashMap<u64, VideoOutput>,
         congestion: &CongestionController,
     ) -> Result<Capture> {
+        self.select_display_with_capture(id, outputs, congestion, None)
+            .await
+    }
+
+    async fn select_display_with_capture(
+        &mut self,
+        id: u64,
+        outputs: &mut HashMap<u64, VideoOutput>,
+        congestion: &CongestionController,
+        prepared: Option<(
+            kd_capture::FrameReceiver,
+            Rc<collaboration::capture::DisplayCapture>,
+        )>,
+    ) -> Result<Capture> {
         let display = self
             .displays
             .get(id)
@@ -1052,7 +1083,9 @@ impl HostSession {
         let (codec, encoder) = self
             .create_display_encoder(id, dimensions, &congestion.sample())
             .await?;
-        let (frames, shared, app_view) = if self.displays.is_app_view(id) {
+        let (frames, shared, app_view) = if let Some((frames, shared)) = prepared {
+            (frames, Some(shared), None)
+        } else if self.displays.is_app_view(id) {
             let stream = self.app_view_stream(id)?;
             (stream.frames.subscribe(), None, Some(stream))
         } else if let Some((frames, shared)) = self.shared_capture(&display) {
@@ -1105,8 +1138,12 @@ impl HostSession {
         kd_capture::FrameReceiver,
         Rc<collaboration::capture::DisplayCapture>,
     )> {
+        let window_match = self
+            .displays
+            .id(&display.id)
+            .is_some_and(|id| self.displays.is_window_match(id));
         self.collaboration()
-            .capture(display, &*self.resources.capturer)
+            .capture(display, &*self.resources.capturer, window_match)
     }
 
     async fn create_display_encoder(
@@ -1893,6 +1930,7 @@ impl HostSession {
                                 continue;
                             }
                             retry_display = None;
+                            self.record_match_selection(&[select.display_id]);
                             if multi_display && !portable {
                                 #[cfg(feature = "workspace")]
                                 if self.workspace.is_some() {
@@ -1944,6 +1982,7 @@ impl HostSession {
                                 }
                                 continue;
                             }
+                            self.record_match_selection(&request.display_ids);
                             #[cfg(feature = "workspace")]
                             if self.workspace.is_some() {
                                 self.leave_workspace(&mut capture, None).await?;

@@ -627,12 +627,21 @@ impl Membership {
         &self,
         display: &kd_capture::DisplayInfo,
         source: &dyn kd_capture::Capturer,
+        window_match: bool,
     ) -> Option<(kd_capture::FrameReceiver, Rc<capture::DisplayCapture>)> {
         self.host
             .0
             .borrow_mut()
             .captures
-            .subscribe(self.desktop?, display, source)
+            .subscribe(self.desktop?, display, source, window_match)
+    }
+
+    pub(super) fn existing_capture(&self, native_id: &str) -> Option<Rc<capture::DisplayCapture>> {
+        self.host
+            .0
+            .borrow()
+            .captures
+            .existing(self.desktop?, native_id)
     }
 
     pub(super) fn peer(&self) -> Peer {

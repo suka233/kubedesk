@@ -580,6 +580,17 @@ impl VirtualDisplay {
         })
     }
 
+    /// Replaces a matched display whose capture did not follow its mode change.
+    pub fn rebuild_matched(
+        &self,
+        size: (u32, u32),
+        limit: (u32, u32),
+        hi_dpi: bool,
+    ) -> Result<Self> {
+        let requested = Mode::requested(size, limit, hi_dpi)?;
+        Self::spawn(self.scope, Kind::Matched, requested, limit, false)
+    }
+
     fn resize_matched_with<T>(
         &mut self,
         requested: Mode,
@@ -590,11 +601,13 @@ impl VirtualDisplay {
             return replace(requested, limit, true).map(Some);
         }
 
-        if !self.resize_in_place(requested)? {
-            log_rebuild(requested);
-            return replace(requested, limit, false).map(Some);
+        match self.resize_in_place(requested) {
+            Ok(true) => return Ok(None),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "could not apply matched display mode in place"),
         }
-        Ok(None)
+        log_rebuild(requested);
+        replace(requested, limit, false).map(Some)
     }
 
     /// Changes the pixel dimensions of an application display without replacing its native ID.
@@ -703,9 +716,14 @@ impl VirtualDisplay {
         Ok(())
     }
 
+    /// Asks the owning thread to release the display while the caller continues.
+    pub fn schedule_release(&self) {
+        let _ = self.commands.send(Command::Release);
+    }
+
     fn request_release(&mut self, timeout: Duration) -> Result<()> {
         if let Some(removed) = self.removed.take() {
-            let _ = self.commands.send(Command::Release);
+            self.schedule_release();
             removed.recv_timeout(timeout).map_err(|error| match error {
                 mpsc::RecvTimeoutError::Timeout => {
                     CaptureError::Timeout("releasing a virtual display")

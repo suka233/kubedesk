@@ -419,7 +419,7 @@ impl Panel {
         thread::Builder::new()
             .name("recovery-capture-filter".into())
             .spawn(move || {
-                let result = exclusion.exclude();
+                let result = autoreleasepool(|_| exclusion.exclude());
                 DispatchQueue::main()
                     .exec_async(move || autoreleasepool(|_| finish_exclusion(id, result)));
             })

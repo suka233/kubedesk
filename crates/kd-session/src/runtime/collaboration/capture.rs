@@ -4,8 +4,10 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use kd_capture::{CaptureOptions, Capturer, DisplayInfo, FrameReceiver, frame_channel};
-use tokio::sync::{oneshot, watch};
+use kd_capture::{
+    CaptureError, CaptureOptions, Capturer, DisplayInfo, Frame, FrameReceiver, frame_channel,
+};
+use tokio::sync::{mpsc, oneshot, watch};
 
 #[derive(Default)]
 pub(super) struct SharedCaptures {
@@ -19,16 +21,59 @@ struct Entry {
 
 pub(in crate::runtime) struct DisplayCapture {
     layout: DisplayInfo,
+    window_match: bool,
     frames: FrameReceiver,
+    started: watch::Receiver<bool>,
+    resize: mpsc::Sender<Resize>,
     cancel: RefCell<Option<oneshot::Sender<()>>>,
     retired: Cell<bool>,
 }
 
+struct Resize {
+    size: (u32, u32),
+    reply: oneshot::Sender<kd_capture::Result<oneshot::Receiver<Frame>>>,
+}
+
 impl DisplayCapture {
     pub(in crate::runtime) fn matches(&self, display: &DisplayInfo) -> bool {
-        self.layout.width == display.width
-            && self.layout.height == display.height
-            && self.layout.position_pixels == display.position_pixels
+        self.layout.id == display.id
+            && (self.window_match
+                || (self.layout.width, self.layout.height) == (display.width, display.height)
+                    && (cfg!(target_os = "macos")
+                        || self.layout.position_pixels == display.position_pixels))
+    }
+
+    pub(in crate::runtime) fn window_match(&self) -> bool {
+        self.window_match
+    }
+
+    pub(in crate::runtime) fn subscribe(&self) -> FrameReceiver {
+        self.frames.subscribe()
+    }
+
+    pub(in crate::runtime) async fn started(&self) -> bool {
+        self.started
+            .clone()
+            .wait_for(|&started| started)
+            .await
+            .is_ok()
+    }
+
+    pub(in crate::runtime) async fn update_size(
+        &self,
+        size: (u32, u32),
+    ) -> kd_capture::Result<Frame> {
+        let (reply, result) = oneshot::channel();
+        let closed = || CaptureError::Platform("display capture ended while changing size".into());
+        self.resize
+            .send(Resize { size, reply })
+            .await
+            .map_err(|_| closed())?;
+        result
+            .await
+            .map_err(|_| closed())??
+            .await
+            .map_err(|_| closed())
     }
 
     pub(in crate::runtime) fn retired(&self) -> bool {
@@ -42,11 +87,19 @@ impl DisplayCapture {
 }
 
 impl SharedCaptures {
+    pub(super) fn existing(&self, desktop: u64, display: &str) -> Option<Rc<DisplayCapture>> {
+        self.streams
+            .get(&(desktop, display.to_owned()))?
+            .stream
+            .upgrade()
+    }
+
     pub(super) fn subscribe(
         &mut self,
         desktop: u64,
         display: &DisplayInfo,
         source: &dyn Capturer,
+        window_match: bool,
     ) -> Option<(FrameReceiver, Rc<DisplayCapture>)> {
         let factory = source.display_capture_factory()?;
         self.streams.retain(|_, entry| {
@@ -63,7 +116,9 @@ impl SharedCaptures {
 
         let mut previous = previous.map(|entry| entry.stopped.clone());
         let (done, stopped) = watch::channel(());
+        let (ready, started) = watch::channel(false);
         let (cancel, mut cancelled) = oneshot::channel();
+        let (resize, mut resizes) = mpsc::channel::<Resize>(1);
         let (send, frames) = frame_channel();
         let runtime = tokio::runtime::Handle::current();
         let native_id = display.id.clone();
@@ -77,44 +132,56 @@ impl SharedCaptures {
                 .try_recv()
                 .is_err_and(|error| error == oneshot::error::TryRecvError::Empty)
             {
-                kd_capture::with_platform_context(|| {
-                    let mut source = factory();
-                    let options = CaptureOptions {
-                        target_fps: 60,
-                        ..Default::default()
-                    };
-                    match source.start(&native_id, options) {
-                        Ok(mut incoming) => {
-                            tracing::info!(desktop, display = %native_id, "shared display capture started");
-                            runtime.block_on(async {
-                                loop {
-                                    tokio::select! {
-                                        biased;
-                                        _ = &mut cancelled => break,
-                                        frame = incoming.recv() => match frame {
-                                            Some(frame) => { send.send(frame); }
-                                            None => break,
+                let mut source = kd_capture::with_platform_context(factory);
+                let options = CaptureOptions {
+                    target_fps: 60,
+                    ..Default::default()
+                };
+                match kd_capture::with_platform_context(|| source.start(&native_id, options)) {
+                    Ok(mut incoming) => {
+                        ready.send_replace(true);
+                        tracing::info!(desktop, display = %native_id, "shared display capture started");
+                        runtime.block_on(async {
+                            loop {
+                                tokio::select! {
+                                    biased;
+                                    _ = &mut cancelled => break,
+                                    Some(Resize { size, reply }) = resizes.recv() => {
+                                        if !reply.is_closed() {
+                                            let result = kd_capture::with_platform_context(|| {
+                                                source.update_display_size(size, options)
+                                            });
+                                            let _ = reply.send(result);
                                         }
                                     }
+                                    frame = incoming.recv() => match frame {
+                                        Some(frame) => { send.send(frame); }
+                                        None => break,
+                                    }
                                 }
-                            });
-                            if let Err(error) = source.stop() {
-                                tracing::warn!(%error, "could not stop shared display capture");
                             }
-                            tracing::info!(desktop, display = %native_id, "shared display capture stopped");
+                        });
+                        // Tell subscribers about capture end even if native shutdown is slow.
+                        drop(send);
+                        drop(resizes);
+                        if let Err(error) = kd_capture::with_platform_context(|| source.stop()) {
+                            tracing::warn!(%error, "could not stop shared display capture");
                         }
-                        Err(error) => {
-                            tracing::warn!(desktop, display = %native_id, %error, "could not start shared display capture")
-                        }
+                        tracing::info!(desktop, display = %native_id, "shared display capture stopped");
                     }
-                });
+                    Err(error) => {
+                        tracing::warn!(desktop, display = %native_id, %error, "could not start shared display capture");
+                    }
+                }
             }
-            drop(send);
             drop(done);
         });
         let stream = Rc::new(DisplayCapture {
             layout: display.clone(),
+            window_match,
             frames,
+            started,
+            resize,
             cancel: RefCell::new(Some(cancel)),
             retired: Cell::new(false),
         });
@@ -221,8 +288,8 @@ mod tests {
         let probe = Arc::new(Probe::default());
         let source = Source(probe.clone());
         let mut registry = SharedCaptures::default();
-        let (mut fast, lease) = registry.subscribe(0, &display(), &source).unwrap();
-        let (mut slow, other) = registry.subscribe(0, &display(), &source).unwrap();
+        let (mut fast, lease) = registry.subscribe(0, &display(), &source, false).unwrap();
+        let (mut slow, other) = registry.subscribe(0, &display(), &source, false).unwrap();
         assert!(Rc::ptr_eq(&lease, &other));
         count(&probe.starts, 1).await;
         for value in 1..=20 {
@@ -245,7 +312,7 @@ mod tests {
         drop(other);
         assert_eq!(probe.stops.load(Ordering::Acquire), 0);
         drop(lease);
-        let (_, replacement) = registry.subscribe(0, &display(), &source).unwrap();
+        let (_, replacement) = registry.subscribe(0, &display(), &source, false).unwrap();
         count(&probe.starts, 2).await;
         assert_eq!(probe.stops.load(Ordering::Acquire), 1);
         drop(replacement);

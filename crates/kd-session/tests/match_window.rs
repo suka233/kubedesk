@@ -4,12 +4,13 @@ mod support;
 
 use std::{
     sync::{Arc, Mutex, mpsc as blocking},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use kd_capture::{
-    CaptureOptions, Capturer, DisplayInfo, FrameReceiver, VirtualDisplayKind, frame_channel,
+    CaptureError, CaptureOptions, Capturer, DisplayInfo, Frame, FrameReceiver, VirtualDisplayKind,
+    frame_channel,
 };
 use kd_input::HidUsage;
 use kd_proto::v1::{
@@ -30,7 +31,7 @@ use kd_session::{
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
 use support::{Action, HostUi, ViewerUi, pair, policy, resources, wait_for};
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     task::{JoinHandle, LocalSet},
 };
 
@@ -55,6 +56,16 @@ enum Step {
     Destroy,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureStep {
+    Start(String),
+    Resize(String, (u32, u32)),
+    Stop(String),
+}
+
+type CaptureGate = (oneshot::Sender<()>, blocking::Receiver<()>);
+type FirstFrameGate = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
 #[derive(Default)]
 struct Desktop {
     active: Option<DisplayInfo>,
@@ -64,11 +75,17 @@ struct Desktop {
     failure: Option<Status>,
     fail_move: bool,
     fail_capture: bool,
-    start_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
-    restore_gate: Option<(oneshot::Sender<()>, blocking::Receiver<()>)>,
+    start_gate: Option<FirstFrameGate>,
+    restore_gate: Option<CaptureGate>,
+    capture_gate: Option<CaptureGate>,
+    first_frame_gate: Option<FirstFrameGate>,
+    keep_capture_size: bool,
+    applied_at: Option<Instant>,
+    rebuilt_at: Option<Instant>,
     platform_restore: Option<watch::Sender<bool>>,
     next_id: u32,
     steps: Vec<Step>,
+    capture_steps: Vec<CaptureStep>,
     panel: Vec<Option<MatchedDisplay>>,
 }
 
@@ -113,23 +130,15 @@ impl MatchWindowLease for Lease {
     }
 
     fn resize(&mut self, mode: MatchWindowSize) -> Result<(), Status> {
-        let mut state = self.state.lock().unwrap();
-        let actual = state.effective_mode.take().unwrap_or(mode);
-        if mode.width > self.mode.max_width
+        let rebuild = mode.width > self.mode.max_width
             || mode.height > self.mode.max_height
-            || mode.hi_dpi != self.mode.hi_dpi
-        {
-            state.steps.push(Step::Replace);
-            state.active = Some(new_display(&mut state, actual));
-            self.mode = MatchWindowSize {
-                hi_dpi: actual.hi_dpi,
-                ..mode
-            };
-        } else {
-            state.steps.push(Step::Apply);
-            let display = state.active.as_mut().unwrap();
-            (display.width, display.height) = (actual.width, actual.height);
-        }
+            || mode.hi_dpi != self.mode.hi_dpi;
+        self.change_size(mode, rebuild);
+        Ok(())
+    }
+
+    fn rebuild(&mut self, mode: MatchWindowSize) -> Result<(), Status> {
+        self.change_size(mode, true);
         Ok(())
     }
 
@@ -150,6 +159,27 @@ impl MatchWindowLease for Lease {
             .platform_restore
             .as_ref()
             .map(watch::Sender::subscribe)
+    }
+}
+
+impl Lease {
+    fn change_size(&mut self, mode: MatchWindowSize, rebuild: bool) {
+        let mut state = self.state.lock().unwrap();
+        let actual = state.effective_mode.take().unwrap_or(mode);
+        if rebuild {
+            state.steps.push(Step::Replace);
+            state.rebuilt_at = Some(Instant::now());
+            state.active = Some(new_display(&mut state, actual));
+            self.mode = MatchWindowSize {
+                hi_dpi: actual.hi_dpi,
+                ..mode
+            };
+        } else {
+            state.steps.push(Step::Apply);
+            state.applied_at = Some(Instant::now());
+            let display = state.active.as_mut().unwrap();
+            (display.width, display.height) = (actual.width, actual.height);
+        }
     }
 }
 
@@ -270,7 +300,15 @@ impl VirtualDisplayBackend for RemoteBackend {
 struct Displays {
     state: State,
     physical: PatternCapturer,
-    matched: Option<PatternCapturer>,
+    remote: Option<PatternCapturer>,
+    matched: Option<mpsc::UnboundedSender<CaptureResize>>,
+    running: Option<String>,
+}
+
+struct CaptureResize {
+    size: (u32, u32),
+    pattern: Option<PatternCapturer>,
+    first: oneshot::Sender<Frame>,
 }
 
 impl Displays {
@@ -278,8 +316,57 @@ impl Displays {
         Self {
             state,
             physical: PatternCapturer::default().with_second_display(),
+            remote: None,
             matched: None,
+            running: None,
         }
+    }
+
+    fn start_matched(
+        &mut self,
+        display: DisplayInfo,
+        options: CaptureOptions,
+        first_frame: Option<FirstFrameGate>,
+    ) -> kd_capture::Result<FrameReceiver> {
+        let mut pattern = PatternCapturer::new(display.width, display.height)?;
+        let (output, received) = frame_channel();
+        let (resize, mut resizes) = mpsc::unbounded_channel::<CaptureResize>();
+        self.matched = Some(resize);
+        tokio::spawn(async move {
+            if let Some((entered, release)) = first_frame {
+                let _ = entered.send(());
+                tokio::select! {
+                    _ = release => {}
+                    _ = resizes.recv() => return,
+                }
+            }
+            let mut tick =
+                tokio::time::interval(Duration::from_secs_f64(1.0 / f64::from(options.target_fps)));
+            let mut index = 0;
+            let mut pending = None;
+            loop {
+                tokio::select! {
+                    next = resizes.recv() => {
+                        let Some(CaptureResize { size, pattern: next, first }) = next else { return };
+                        if let Some(next) = next {
+                            pattern = next;
+                        }
+                        pending = Some((size, first));
+                    }
+                    _ = tick.tick() => {
+                        let frame = pattern.frame_at(index);
+                        index += 1;
+                        if let Some((_, first)) = pending.take_if(|(size, _)| *size == (frame.width, frame.height)) {
+                            let _ = first.send(frame.clone());
+                        }
+                        if !output.send(frame) {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(received)
     }
 }
 
@@ -316,42 +403,102 @@ impl Capturer for Displays {
         Some(Box::new(Self::new(self.state.clone())))
     }
 
+    fn display_capture_factory(&self) -> Option<kd_capture::DisplayCaptureFactory> {
+        let state = self.state.clone();
+        Some(Box::new(move || Box::new(Self::new(state))))
+    }
+
     fn start(&mut self, id: &str, options: CaptureOptions) -> kd_capture::Result<FrameReceiver> {
         self.stop()?;
-        let state = self.state.lock().unwrap();
-        if let Some(display) = state.active.as_ref().filter(|display| display.id == id) {
-            if state.fail_capture {
-                return Err(kd_capture::CaptureError::PermissionDenied);
+        let (matched, remote) = {
+            let mut state = self.state.lock().unwrap();
+            let matched = state
+                .active
+                .clone()
+                .filter(|display| display.id == id)
+                .map(|display| {
+                    (
+                        display,
+                        state.fail_capture,
+                        state.capture_gate.take(),
+                        state.first_frame_gate.take(),
+                    )
+                });
+            let remote = state
+                .remote
+                .iter()
+                .find(|display| display.id == id)
+                .cloned();
+            (matched, remote)
+        };
+        let frames = if let Some((display, fail, gate, first)) = matched {
+            if fail {
+                return Err(CaptureError::PermissionDenied);
             }
-            let mut capture = PatternCapturer::new(display.width, display.height)?;
-            let mut frames = capture.start(&capture.displays()?[0].id, options)?;
-            let (output, received) = frame_channel();
-            let desktop = self.state.clone();
-            let display = display.clone();
-            // Model the native stream ending before the session polls the new layout.
-            tokio::spawn(async move {
-                while let Some(frame) = frames.recv().await {
-                    if desktop.lock().unwrap().active.as_ref() != Some(&display)
-                        || !output.send(frame)
-                    {
-                        break;
-                    }
-                }
-            });
-            self.matched = Some(capture);
-            return Ok(received);
-        }
-        if let Some(display) = state.remote.iter().find(|display| display.id == id) {
+            if let Some((entered, release)) = gate {
+                let _ = entered.send(());
+                release
+                    .recv_timeout(TIMEOUT)
+                    .map_err(|_| CaptureError::Timeout("enumerating capture content"))?;
+            }
+            self.start_matched(display, options, first)?
+        } else if let Some(display) = remote {
             let mut capture = PatternCapturer::new(display.width, display.height)?;
             let frames = capture.start(&capture.displays()?[0].id, options)?;
-            self.matched = Some(capture);
-            return Ok(frames);
-        }
-        self.physical.start(id, options)
+            self.remote = Some(capture);
+            frames
+        } else {
+            self.physical.start(id, options)?
+        };
+        self.running = Some(id.into());
+        self.state
+            .lock()
+            .unwrap()
+            .capture_steps
+            .push(CaptureStep::Start(id.into()));
+        Ok(frames)
+    }
+
+    fn update_display_size(
+        &mut self,
+        size: (u32, u32),
+        _: CaptureOptions,
+    ) -> kd_capture::Result<oneshot::Receiver<Frame>> {
+        let keep_size = {
+            let mut state = self.state.lock().unwrap();
+            state
+                .capture_steps
+                .push(CaptureStep::Resize(self.running.clone().unwrap(), size));
+            state.keep_capture_size
+        };
+        let (first, ready) = oneshot::channel();
+        let pattern = if keep_size {
+            None
+        } else {
+            Some(PatternCapturer::new(size.0, size.1)?)
+        };
+        self.matched
+            .as_ref()
+            .unwrap()
+            .send(CaptureResize {
+                size,
+                pattern,
+                first,
+            })
+            .map_err(|_| CaptureError::Platform("synthetic capture stopped".into()))?;
+        Ok(ready)
     }
 
     fn stop(&mut self) -> kd_capture::Result<()> {
         self.matched.take();
+        self.remote.take();
+        if let Some(id) = self.running.take() {
+            self.state
+                .lock()
+                .unwrap()
+                .capture_steps
+                .push(CaptureStep::Stop(id));
+        }
         self.physical.stop()
     }
 }
@@ -1081,6 +1228,25 @@ async fn the_matched_display_resizes_and_preserves_other_subscriptions() {
             .unwrap();
         assert_eq!(first.id, resized.id);
         verify_frame(&handle, resized).await;
+        {
+            let state = state.lock().unwrap();
+            let native = &state.active.as_ref().unwrap().id;
+            assert_eq!(
+                state
+                    .capture_steps
+                    .iter()
+                    .filter(|step| match step {
+                        CaptureStep::Start(id)
+                        | CaptureStep::Resize(id, _)
+                        | CaptureStep::Stop(id) => id == native,
+                    })
+                    .collect::<Vec<_>>(),
+                [
+                    &CaptureStep::Start(native.clone()),
+                    &CaptureStep::Resize(native.clone(), (480, 300))
+                ]
+            );
+        }
         assert_eq!(handle.subscribed_displays(), [resized.id, previous[1]]);
         failed(
             handle
@@ -1149,6 +1315,159 @@ async fn the_matched_display_resizes_and_preserves_other_subscriptions() {
         ]
     );
     assert_eq!(state.panel.last(), Some(&None));
+}
+
+#[tokio::test]
+async fn a_match_keeps_physical_video_through_slow_enumeration_and_until_the_first_frame() {
+    let (enumerating, enumeration_started) = oneshot::channel();
+    let (finish_enumerating, wait_for_enumeration) = blocking::channel();
+    let (capturing, capture_started) = oneshot::channel();
+    let (send_first_frame, wait_for_first_frame) = oneshot::channel();
+    let (restoring, restoration_started) = oneshot::channel();
+    let (finish_restoring, wait_for_restoration) = blocking::channel();
+    let state = Arc::new(Mutex::new(Desktop {
+        capture_gate: Some((enumerating, wait_for_enumeration)),
+        first_frame_gate: Some((capturing, wait_for_first_frame)),
+        restore_gate: Some((restoring, wait_for_restoration)),
+        ..Default::default()
+    }));
+    let (host, panel, viewer, handle) = connect(state.clone(), "one", (true, true), true).await;
+    let exercise = async {
+        let inventory = handle.wait_displays().await.unwrap();
+        let physical = &inventory.displays[0];
+        let native = PatternCapturer::default().displays().unwrap().remove(0).id;
+        handle.subscribe_displays(vec![physical.id]).await.unwrap();
+        let mut old_frames = handle.frames_for_display(physical.id);
+        let mut pts = old_frames.recv().await.unwrap().pixels.pts;
+
+        let start = handle.start_match_window(SIZE);
+        tokio::pin!(start);
+        tokio::select! {
+            entered = enumeration_started => entered.unwrap(),
+            result = &mut start => panic!("match completed during enumeration: {result:?}"),
+        }
+        handle
+            .request_quality(QualityRequest {
+                target_fps: 17,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(|| panel.stats().fps == 17).await;
+        let during_enumeration = old_frames.recv().await.unwrap().pixels.pts;
+        assert!(during_enumeration > pts);
+        pts = during_enumeration;
+        finish_enumerating.send(()).unwrap();
+
+        tokio::select! {
+            entered = capture_started => entered.unwrap(),
+            result = &mut start => panic!("match completed without its first frame: {result:?}"),
+        }
+        assert!(old_frames.recv().await.unwrap().pixels.pts > pts);
+        assert!(
+            !state
+                .lock()
+                .unwrap()
+                .capture_steps
+                .contains(&CaptureStep::Stop(native.clone()))
+        );
+        assert_eq!(handle.subscribed_displays(), [physical.id]);
+        send_first_frame.send(()).unwrap();
+        let matched = start.await.unwrap();
+        verify_frame(&handle, matched).await;
+        wait_for(|| {
+            state
+                .lock()
+                .unwrap()
+                .capture_steps
+                .contains(&CaptureStep::Stop(native.clone()))
+        })
+        .await;
+
+        let end = handle.end_match_window();
+        tokio::pin!(end);
+        tokio::select! {
+            entered = restoration_started => entered.unwrap(),
+            result = &mut end => panic!("match ended before desktop restoration: {result:?}"),
+        }
+        wait_for(|| {
+            state
+                .lock()
+                .unwrap()
+                .capture_steps
+                .iter()
+                .filter(|step| **step == CaptureStep::Start(native.clone()))
+                .count()
+                == 2
+        })
+        .await;
+        finish_restoring.send(()).unwrap();
+        end.await.unwrap();
+        assert_eq!(handle.subscribed_displays(), [physical.id]);
+        wait_for_frame(&handle, physical.id, (physical.width, physical.height)).await;
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    host.unwrap();
+    viewer.unwrap();
+}
+
+#[tokio::test]
+async fn a_resize_without_new_size_frames_rebuilds_after_three_seconds() {
+    let state = Arc::new(Mutex::new(Desktop {
+        keep_capture_size: true,
+        ..Default::default()
+    }));
+    let (host, _, viewer, handle) = connect(state.clone(), "one", (true, true), true).await;
+    let exercise = async {
+        subscribe(&handle).await;
+        let matched = handle.start_match_window(SIZE).await.unwrap();
+        verify_frame(&handle, matched).await;
+        let native = state.lock().unwrap().active.as_ref().unwrap().id.clone();
+        let resize = handle.resize_match_window(MatchWindowSize { width: 400, ..SIZE });
+        let mut old_frames = handle.frames_for_display(matched.id);
+        let pts = old_frames.recv().await.unwrap().pixels.pts;
+        tokio::pin!(resize);
+        tokio::select! {
+            () = wait_for(|| state.lock().unwrap().capture_steps.contains(&CaptureStep::Resize(native.clone(), (400, SIZE.height)))) => {},
+            result = &mut resize => panic!("match resized before updating capture: {result:?}"),
+        }
+        assert!(old_frames.recv().await.unwrap().pixels.pts > pts);
+        let rebuilt = resize.await.unwrap();
+        assert_ne!(matched.id, rebuilt.id);
+        verify_frame(&handle, rebuilt).await;
+        {
+            let state = state.lock().unwrap();
+            assert_eq!(&state.steps[3..], [Step::Apply, Step::Replace]);
+            assert!(
+                state
+                    .rebuilt_at
+                    .unwrap()
+                    .duration_since(state.applied_at.unwrap())
+                    >= Duration::from_secs(3)
+            );
+            assert_eq!(
+                state
+                    .capture_steps
+                    .iter()
+                    .filter(|step| **step == CaptureStep::Start(native.clone()))
+                    .count(),
+                1
+            );
+        }
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    host.unwrap();
+    viewer.unwrap();
 }
 
 #[tokio::test]

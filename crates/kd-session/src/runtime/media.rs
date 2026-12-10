@@ -738,6 +738,9 @@ impl DisplayMap {
     pub(super) fn is_app_view_window(&self, id: u64) -> bool {
         self.virtual_kinds.get(&id) == Some(&VirtualDisplayKind::AppViewWindow)
     }
+    pub(super) fn is_window_match(&self, id: u64) -> bool {
+        self.virtual_kinds.get(&id) == Some(&VirtualDisplayKind::WindowMatch)
+    }
     /// Complete display inventory for the viewer.
     pub fn display_list(&self) -> DisplayList {
         DisplayList {

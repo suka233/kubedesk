@@ -169,6 +169,7 @@ struct DesktopMatch {
     source_display: u32,
     layout_changed: bool,
     display: Option<VirtualDisplay>,
+    // Holds the new display during migration, then the old one until it can be released.
     replacement: Option<VirtualDisplay>,
 }
 
@@ -269,7 +270,7 @@ impl DesktopMatch {
         if let Err(error) = DisplayArrangement::position_app_views() {
             tracing::debug!(%error, "application display placement will retry");
         }
-        tracing::info!(
+        tracing::debug!(
             source_display = self.source_display,
             windows_moved = moved,
             windows_skipped = save_skipped + move_skipped,
@@ -278,7 +279,9 @@ impl DesktopMatch {
         Ok(())
     }
 
-    fn change_size(&mut self, size: MatchWindowSize) -> Outcome<()> {
+    fn change_size(&mut self, size: MatchWindowSize, rebuild: bool) -> Outcome<()> {
+        // A previous handoff may still be releasing its display on the native worker.
+        drop(self.replacement.take());
         let registry = self.windows.registry.clone();
         let _changes = registry
             .window_moves
@@ -286,16 +289,16 @@ impl DesktopMatch {
             .expect("window placement changes");
         let before = DisplayArrangement::capture().map_err(display_error)?;
         let display = self.display.as_mut().expect("active display");
-        let Some(replacement) = display
-            .resize_matched(
-                (size.width, size.height),
-                (size.max_width, size.max_height),
-                size.hi_dpi,
-            )
-            .map_err(display_error)?
-        else {
-            let display_id = display.id();
-            tracing::info!(display_id, "resized matched display in place");
+        let pixels = (size.width, size.height);
+        let limit = (size.max_width, size.max_height);
+        let replacement = if rebuild {
+            display
+                .rebuild_matched(pixels, limit, size.hi_dpi)
+                .map(Some)
+        } else {
+            display.resize_matched(pixels, limit, size.hi_dpi)
+        };
+        let Some(replacement) = replacement.map_err(display_error)? else {
             return Ok(());
         };
 
@@ -340,12 +343,13 @@ impl DesktopMatch {
         let target = as_logical(replacement.bounds().map_err(display_error)?);
         let (moved, move_skipped) = move_windows(moving, source, target, move_native)?;
         let display_id = replacement.id();
-        self.display = self.replacement.take();
+        // Keep the previous screen online until its replacement has supplied a frame.
+        std::mem::swap(&mut self.display, &mut self.replacement);
         self.windows.owner.set_display(display_id);
         if let Err(error) = DisplayArrangement::position_app_views() {
             tracing::debug!(%error, "application display placement will retry");
         }
-        tracing::info!(
+        tracing::debug!(
             display_id,
             windows_moved = moved,
             windows_skipped = lookup_skipped + move_skipped,
@@ -399,7 +403,7 @@ impl DesktopMatch {
                     .is_ok();
             }
         }
-        tracing::info!(
+        tracing::debug!(
             layout_ms,
             windows_ms,
             displays_ms = started.elapsed().as_millis() as u64,
@@ -442,8 +446,24 @@ impl MatchWindowLease for Lease {
     }
 
     fn resize(&mut self, size: MatchWindowSize) -> Outcome<()> {
-        self.0
-            .with_desktop(|desktop| kd_capture::with_platform_context(|| desktop.change_size(size)))
+        self.0.with_desktop(|desktop| {
+            kd_capture::with_platform_context(|| desktop.change_size(size, false))
+        })
+    }
+
+    fn rebuild(&mut self, size: MatchWindowSize) -> Outcome<()> {
+        self.0.with_desktop(|desktop| {
+            kd_capture::with_platform_context(|| desktop.change_size(size, true))
+        })
+    }
+
+    fn capture_ready(&mut self) {
+        let _ = self.0.with_desktop(|desktop| {
+            if let Some(previous) = &desktop.replacement {
+                previous.schedule_release();
+            }
+            Ok(())
+        });
     }
 
     fn restore(&mut self) -> Outcome<()> {

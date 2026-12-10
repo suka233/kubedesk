@@ -489,7 +489,7 @@ fn shareable_content() -> Result<Retained<SCShareableContent>> {
     shareable_content::fresh(CALLBACK_TIMEOUT)
 }
 
-fn complete(stream: &SCStream, start: bool) -> Result<()> {
+fn change_stream_state(stream: &SCStream, start: bool) -> mpsc::Receiver<Result<()>> {
     let (sender, receiver) = mpsc::sync_channel(1);
     let callback = RcBlock::new(move |error: *mut NSError| {
         // SAFETY: NSError, when nonnull, is live during the callback.
@@ -506,15 +506,30 @@ fn complete(stream: &SCStream, start: bool) -> Result<()> {
         }
     }
     receiver
+}
+
+fn wait_for_stream_state(receiver: mpsc::Receiver<Result<()>>) -> Result<()> {
+    receiver
         .recv_timeout(CALLBACK_TIMEOUT)
         .map_err(|_| CaptureError::Timeout("changing stream state"))?
 }
 
 struct OutputState {
-    sender: Mutex<Option<FrameSender>>,
+    frames: Mutex<OutputFrames>,
     format: PixelFormat,
     match_diagnostics: Option<match_capture::Diagnostics>,
     app_window: Option<Arc<Mutex<app_window::Regions>>>,
+}
+
+struct OutputFrames {
+    sender: Option<FrameSender>,
+    resize: Option<DisplayResize>,
+}
+
+struct DisplayResize {
+    size: (u32, u32),
+    requested: Instant,
+    first: tokio::sync::oneshot::Sender<Frame>,
 }
 
 define_class!(
@@ -576,7 +591,10 @@ impl Output {
         app_window: Option<Arc<Mutex<app_window::Regions>>>,
     ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(OutputState {
-            sender: Mutex::new(Some(sender)),
+            frames: Mutex::new(OutputFrames {
+                sender: Some(sender),
+                resize: None,
+            }),
             format,
             match_diagnostics,
             app_window,
@@ -586,28 +604,34 @@ impl Output {
     }
 
     fn publish(&self, frame: Frame) {
-        if let Ok(sender) = self.ivars().sender.lock()
-            && let Some(sender) = sender.as_ref()
-        {
-            sender.send(frame);
+        if let Ok(mut frames) = self.ivars().frames.lock() {
+            if frames.resize.as_ref().is_some_and(|resize| {
+                resize.size == (frame.width, frame.height) && frame.timestamp >= resize.requested
+            }) && let Some(resize) = frames.resize.take()
+            {
+                let _ = resize.first.send(frame.clone());
+            }
+            if let Some(sender) = &frames.sender {
+                sender.send(frame);
+            }
         }
     }
 
     fn is_open(&self) -> bool {
         self.ivars()
-            .sender
+            .frames
             .lock()
-            .is_ok_and(|sender| sender.is_some())
+            .is_ok_and(|frames| frames.sender.is_some())
     }
 
     fn close(&self) -> bool {
         if let Some(diagnostics) = &self.ivars().match_diagnostics {
             diagnostics.finish();
         }
-        self.ivars()
-            .sender
-            .lock()
-            .is_ok_and(|mut sender| sender.take().is_some())
+        self.ivars().frames.lock().is_ok_and(|mut frames| {
+            frames.resize.take();
+            frames.sender.take().is_some()
+        })
     }
 }
 
@@ -724,27 +748,72 @@ impl Capturer for MacCapturer {
         // SAFETY: display is a live SCDisplay from the current snapshot.
         let cg_id = unsafe { display.displayID() };
         let info = display_info(cg_id)?;
-        let mut registry = annotation_filter::registry();
-        let filter = registry.filter(&display);
+        let config = stream_configuration(info.width as usize, info.height as usize, options);
         let match_diagnostics = virtual_display::take_match_capture_diagnostics(cg_id).then(|| {
-            match_capture::Diagnostics::new(
-                cg_id,
-                &display,
-                &info,
-                registry.exclusions(&display).count(),
-            )
+            let excluded = annotation_filter::registry().exclusions(&display).count();
+            match_capture::Diagnostics::new(cg_id, &display, &info, excluded)
         });
-        let frames = self.start_filter(
-            &filter,
-            info.width as usize,
-            info.height as usize,
-            options,
-            false,
-            match_diagnostics,
-        )?;
-        let session = self.session.as_mut().expect("capture just started");
-        session.display_stream = Some(registry.add(display, session.stream.clone()));
+        let (sender, frames) = frame_channel();
+        let output = Output::new(sender, options.preferred_format, match_diagnostics, None);
+        let starting = Arc::new(Mutex::new(()));
+        let _starting = starting.lock().expect("display capture startup");
+        let (session, started) = {
+            let mut registry = annotation_filter::registry();
+            let filter = registry.filter(&display);
+            let mut session = Session::new(&filter, &config, output)?;
+            session.display_stream =
+                Some(registry.add(display, session.stream.clone(), starting.clone()));
+            // Submit start before an exclusion worker can update the newly registered stream.
+            let started = change_stream_state(&session.stream, true);
+            (session, started)
+        };
+        wait_for_stream_state(started)?;
+        self.session = Some(session);
         Ok(frames)
+    }
+
+    fn update_display_size(
+        &mut self,
+        size: (u32, u32),
+        options: CaptureOptions,
+    ) -> Result<tokio::sync::oneshot::Receiver<Frame>> {
+        let session = self
+            .session
+            .as_ref()
+            .filter(|session| session.display_stream.is_some())
+            .ok_or(CaptureError::Unsupported)?;
+        let (first, ready) = tokio::sync::oneshot::channel();
+        {
+            let mut frames = session
+                .output
+                .ivars()
+                .frames
+                .lock()
+                .expect("capture output");
+            if frames.sender.is_none() {
+                return Err(CaptureError::Platform("display stream ended".into()));
+            }
+            frames.resize = Some(DisplayResize {
+                size,
+                requested: Instant::now(),
+                first,
+            });
+        }
+        // The unset source rectangle captures the entire display in its new logical bounds.
+        let config = stream_configuration(size.0 as usize, size.1 as usize, options);
+        let callback = RcBlock::new(|error: *mut NSError| {
+            // SAFETY: The framework owns the error during the callback, or passes null.
+            if let Some(error) = unsafe { error.as_ref() } {
+                tracing::debug!(%error, "could not update display stream configuration");
+            }
+        });
+        // SAFETY: ScreenCaptureKit retains the configuration and copies the block.
+        unsafe {
+            session
+                .stream
+                .updateConfiguration_completionHandler(&config, Some(&callback));
+        }
+        Ok(ready)
     }
 
     fn start_virtual_workspace(
@@ -794,7 +863,6 @@ impl Capturer for MacCapturer {
             info.height as usize,
             options,
             false,
-            None,
         )
     }
 
@@ -837,7 +905,6 @@ impl Capturer for MacCapturer {
             info.height as usize,
             options,
             false,
-            None,
         )
     }
 
@@ -926,7 +993,7 @@ impl Capturer for MacCapturer {
                 "window capture dimensions".into(),
             ));
         }
-        self.start_filter(&filter, width, height, options, true, None)
+        self.start_filter(&filter, width, height, options, true)
     }
 
     fn stop(&mut self) -> Result<()> {
@@ -936,7 +1003,7 @@ impl Capturer for MacCapturer {
         if let Some(mut session) = self.session.take() {
             session.display_stream.take();
             if session.output.close() {
-                complete(&session.stream, false)?;
+                wait_for_stream_state(change_stream_state(&session.stream, false))?;
             }
         }
         Ok(())
@@ -951,7 +1018,6 @@ impl MacCapturer {
         height: usize,
         options: CaptureOptions,
         window: bool,
-        match_diagnostics: Option<match_capture::Diagnostics>,
     ) -> Result<FrameReceiver> {
         let config = stream_configuration(width, height, options);
         if window && objc2::available!(macos = 14.0) {
@@ -962,21 +1028,11 @@ impl MacCapturer {
                 config.setCaptureResolution(SCCaptureResolutionType::Best);
             }
         }
-        self.start_configured_filter(filter, &config, options.preferred_format, match_diagnostics)
-    }
-
-    fn start_configured_filter(
-        &mut self,
-        filter: &SCContentFilter,
-        config: &SCStreamConfiguration,
-        format: PixelFormat,
-        match_diagnostics: Option<match_capture::Diagnostics>,
-    ) -> Result<FrameReceiver> {
         let (sender, receiver) = frame_channel();
         self.start_stream(
             filter,
-            config,
-            Output::new(sender, format, match_diagnostics, None),
+            &config,
+            Output::new(sender, options.preferred_format, None, None),
         )?;
         Ok(receiver)
     }
@@ -988,6 +1044,19 @@ impl MacCapturer {
         output: Retained<Output>,
     ) -> Result<()> {
         self.stop()?;
+        let session = Session::new(filter, config, output)?;
+        wait_for_stream_state(change_stream_state(&session.stream, true))?;
+        self.session = Some(session);
+        Ok(())
+    }
+}
+
+impl Session {
+    fn new(
+        filter: &SCContentFilter,
+        config: &SCStreamConfiguration,
+        output: Retained<Output>,
+    ) -> Result<Self> {
         let queue = DispatchQueue::new("capture.frames", None);
         // SAFETY: All Objective-C arguments have the documented types and outlive setup.
         let stream = unsafe {
@@ -1006,16 +1075,13 @@ impl MacCapturer {
                 .map_err(|error| CaptureError::Platform(error.to_string()))?;
             stream
         };
-        let session = Session {
+        Ok(Self {
             display_stream: None,
             stream,
             output,
             app_window: None,
             _queue: queue,
-        };
-        complete(&session.stream, true)?;
-        self.session = Some(session);
-        Ok(())
+        })
     }
 }
 
@@ -1312,6 +1378,38 @@ mod tests {
         field::Field,
         span::{Attributes, Id, Record},
     };
+
+    #[test]
+    fn display_resize_probe_ignores_old_samples_and_wrong_sizes() {
+        with_platform_context(|| {
+            let (sender, _frames) = frame_channel();
+            let output = Output::new(sender, PixelFormat::Bgra, None, None);
+            let (first, mut received) = tokio::sync::oneshot::channel();
+            let requested = Instant::now();
+            output.ivars().frames.lock().unwrap().resize = Some(DisplayResize {
+                size: (4, 2),
+                requested,
+                first,
+            });
+            let frame = |width: u32, timestamp| Frame {
+                width,
+                height: 2,
+                stride: width as usize * 4,
+                format: PixelFormat::Bgra,
+                data: vec![0; width as usize * 8].into(),
+                timestamp,
+                dirty_rects: None,
+            };
+            output.publish(frame(4, requested - Duration::from_millis(1)));
+            output.publish(frame(2, requested));
+            assert!(matches!(
+                received.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            output.publish(frame(4, requested));
+            assert_eq!(received.try_recv().unwrap().width, 4);
+        });
+    }
 
     fn test_display(id: u32, is_primary: bool, is_virtual: bool) -> DisplayInfo {
         DisplayInfo {
