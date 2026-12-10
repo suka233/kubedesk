@@ -16,7 +16,12 @@ enum _Step { server, permissions }
 /// First-run wizard: server address and fingerprint, then (where the system
 /// needs it) the permission guide.
 class OnboardingPage extends StatefulWidget {
-  const OnboardingPage({super.key, required this.onFinished, this.onSkip});
+  const OnboardingPage({
+    super.key,
+    required this.onFinished,
+    this.onSkip,
+    this.startAtPermissions = false,
+  });
 
   /// Called after the server was trusted and the permission step is done.
   final VoidCallback onFinished;
@@ -24,17 +29,23 @@ class OnboardingPage extends StatefulWidget {
   /// Called when the user chooses to set up later.
   final VoidCallback? onSkip;
 
+  /// Restores the permission step after this app restarts.
+  final bool startAtPermissions;
+
   @override
   State<OnboardingPage> createState() => _OnboardingPageState();
 }
 
 class _OnboardingPageState extends State<OnboardingPage> {
-  _Step _step = _Step.server;
+  late _Step _step = widget.startAtPermissions ? _Step.permissions : _Step.server;
   ServerSetupPhase _phase = ServerSetupPhase.address;
 
   /// Whether a permission step will follow; decided from the system state.
-  bool _permissionsNeeded = false;
+  late bool _permissionsNeeded = widget.startAtPermissions;
   bool _permissionsMissing = true;
+
+  /// A permission is on but only takes effect after the app reopens.
+  bool _restartPending = false;
   StreamSubscription<SystemPermissionStatus>? _sub;
 
   KubeDeskClient get _client => KubeDeskClient.instance;
@@ -159,7 +170,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
                           ),
                           _Step.permissions => _PermissionsStep(
                             key: const ValueKey('permissions'),
-                            missing: _permissionsMissing,
+                            unfinished: _permissionsMissing || _restartPending,
+                            onRestartPendingChanged: (pending) =>
+                                setState(() => _restartPending = pending),
                             onFinish: widget.onFinished,
                           ),
                         },
@@ -187,9 +200,16 @@ class _OnboardingPageState extends State<OnboardingPage> {
 }
 
 class _PermissionsStep extends StatelessWidget {
-  const _PermissionsStep({super.key, required this.missing, required this.onFinish});
+  const _PermissionsStep({
+    super.key,
+    required this.unfinished,
+    required this.onRestartPendingChanged,
+    required this.onFinish,
+  });
 
-  final bool missing;
+  /// Whether a permission is still off, or on but waiting for the app to reopen.
+  final bool unfinished;
+  final ValueChanged<bool> onRestartPendingChanged;
   final VoidCallback onFinish;
 
   @override
@@ -208,11 +228,11 @@ class _PermissionsStep extends StatelessWidget {
           style: text.bodyMedium!.copyWith(color: t.textSecondary),
         ),
         const SizedBox(height: KdTokens.s16),
-        const PermissionGuide(),
+        PermissionGuide(inOnboarding: true, onRestartPendingChanged: onRestartPendingChanged),
         const SizedBox(height: KdTokens.s16),
         Align(
           alignment: Alignment.centerRight,
-          child: missing
+          child: unfinished
               ? OutlinedButton(onPressed: onFinish, child: Text(l.onboardingSkipForNow))
               : FilledButton(onPressed: onFinish, child: Text(l.onboardingFinish)),
         ),

@@ -7,6 +7,9 @@ import 'package:kd_bridge/kd_bridge.dart';
 import '../features/camera/camera_page.dart';
 import '../features/connect/guest_link_route.dart';
 import '../features/home/home_page.dart';
+import '../features/onboarding/mac_permission_guide.dart';
+import '../features/onboarding/permission_guide_panel.dart';
+import '../features/onboarding/permission_guide_resume.dart';
 import '../features/session/app_windows/app_window_registry.dart';
 import '../features/session/session_page.dart';
 import '../shell/kd_app.dart';
@@ -110,10 +113,12 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
   Widget build(BuildContext context) {
     final ws = widget.workspace;
     final appViews = RemoteAppViewRegistry.instance;
+    final permissionGuide = MacPermissionGuide.instance.updates;
     return ListenableBuilder(
-      listenable: Listenable.merge([ws, appViews]),
+      listenable: Listenable.merge([ws, appViews, permissionGuide]),
       builder: (context, _) {
         final views = <Widget>[];
+        final tip = permissionGuide.value;
         for (final FlutterView view in WidgetsBinding.instance.platformDispatcher.views) {
           final window = ws.windowByView(view.viewId);
           final content = ws.auxWindows[view.viewId]?.builder ?? appViews.builderFor(view.viewId);
@@ -134,6 +139,14 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
                     ),
                   ),
                 ),
+              ),
+            );
+          } else if (tip != null && tip.viewId == view.viewId) {
+            views.add(
+              View(
+                key: ValueKey('view-${view.viewId}'),
+                view: view,
+                child: KdApp(home: PermissionGuidePanel(update: tip)),
               ),
             );
           } else if (content != null) {
@@ -181,6 +194,10 @@ class _TabbedWindow extends StatelessWidget {
       ),
     );
     final arguments = launchArguments;
-    return arguments == null ? shell : GuestLinkRoute(arguments: arguments, child: shell);
+    return arguments == null
+        ? shell
+        : PermissionGuideResumeRoute(
+            child: GuestLinkRoute(arguments: arguments, child: shell),
+          );
   }
 }

@@ -219,6 +219,162 @@
     "en": "System permissions",
     "zh": "系统权限"
   },
+  "permissionGuideAgentDialogTitle": {
+    "en": "Background agent permissions",
+    "zh": "后台代理权限"
+  },
+  "permissionGuideHowItWorks": {
+    "en": "Choose Open System Settings and a small guide appears beside the window.",
+    "zh": "点「打开系统设置」，窗口旁会出现一个小引导，照着做就行。",
+    "desc": "Second line of the permission intro on macOS: what happens after the button is pressed."
+  },
+  "permissionGuideReopen": {
+    "en": "Reopen app",
+    "zh": "重新打开应用",
+    "desc": "Button that quits the app and starts it again so a new permission takes effect."
+  },
+  "permissionGuideNeedsRestart": {
+    "en": "Reopen to apply",
+    "zh": "重开后生效",
+    "desc": "Status pill: the permission is on but only takes effect after the app reopens."
+  },
+  "permissionGuideReopenHint": {
+    "en": "Reopen the app to apply this permission.",
+    "zh": "重新打开应用后，此权限才会生效。"
+  },
+  "permissionGuideInProgress": {
+    "en": "Waiting to turn on",
+    "zh": "等待开启",
+    "desc": "Status pill while the guide next to System Settings is open for this permission."
+  },
+  "permissionGuideInProgressHint": {
+    "en": "Follow the guide beside System Settings.",
+    "zh": "照着系统设置旁的小引导操作。"
+  },
+  "permissionGuideOpenAgain": {
+    "en": "Open again",
+    "zh": "再次打开设置"
+  },
+  "permissionGuideSettingsClosedHint": {
+    "en": "System Settings was closed. Open it again when you are ready.",
+    "zh": "系统设置已关闭，准备好后可以再次打开。"
+  },
+  "permissionGuideInstallTitle": {
+    "en": "Move {product} to Applications first",
+    "zh": "先把 {product} 放进「应用程序」",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuideInstallBody": {
+    "en": "Permissions follow the app's location. We will copy it to Applications and reopen it from there.",
+    "zh": "系统按 App 所在位置记录权限。我们会把它拷进「应用程序」，并从那里重新打开。"
+  },
+  "permissionGuideInstallFinderBody": {
+    "en": "In Finder, drag {product} from the disk image into Applications, then open it from there.",
+    "zh": "在访达中把 {product} 从磁盘映像拖进「应用程序」，再从那里打开。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuideInstallTranslocatedBody": {
+    "en": "Quit {product}. In Finder, drag the original app into Applications, then open it from there.",
+    "zh": "先退出 {product}。在访达中把原始 App 拖进「应用程序」，再从那里打开。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuideInstallAction": {
+    "en": "Copy to Applications & Open",
+    "zh": "拷贝到应用程序并打开"
+  },
+  "permissionGuideBusySessions": {
+    "en": "End the active sessions and try again.",
+    "zh": "请结束当前会话后重试。"
+  },
+  "permissionGuideErrorBusy": {
+    "en": "System Settings is still opening. Try again in a moment.",
+    "zh": "系统设置还在打开，请稍后再试。"
+  },
+  "permissionGuideErrorFailed": {
+    "en": "Could not open System Settings. Try again.",
+    "zh": "没能打开系统设置，请重试。"
+  },
+  "permissionGuideErrorNoRestart": {
+    "en": "Nothing needs a reopen right now.",
+    "zh": "现在不需要重新打开应用。"
+  },
+  "permissionGuidePanelWaiting": {
+    "en": "Opening System Settings…",
+    "zh": "正在打开系统设置…",
+    "desc": "Floating guide beside System Settings, before the window has appeared."
+  },
+  "permissionGuidePanelDragTitle": {
+    "en": "Drag {product} into the list",
+    "zh": "把 {product} 拖进列表",
+    "desc": "Floating guide title. The app icon shown below it is the thing to drag.",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuidePanelDragHint": {
+    "en": "Already listed? Just turn it on.",
+    "zh": "已在列表里？直接打开开关。"
+  },
+  "permissionGuidePanelToggleTitle": {
+    "en": "Turn on {product}",
+    "zh": "打开 {product} 的开关",
+    "desc": "Floating guide title above a picture of the list row with its switch.",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuidePanelToggleHint": {
+    "en": "Not in the list? Drag this icon in.",
+    "zh": "列表里没有？把图标拖进去。",
+    "desc": "Shown next to a small app icon that can be dragged into the System Settings list."
+  },
+  "permissionGuidePanelGrantedTitle": {
+    "en": "{permission} is on",
+    "zh": "{permission}已开启",
+    "desc": "Floating guide success title; {permission} is a permission name such as Screen recording.",
+    "placeholders": {
+      "permission": "String"
+    }
+  },
+  "permissionGuidePanelGrantedRestart": {
+    "en": "Reopen {product} to apply it.",
+    "zh": "重新打开 {product} 后生效。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuidePanelRestartTitle": {
+    "en": "Reopen to finish",
+    "zh": "重新打开后生效"
+  },
+  "permissionGuidePanelRestartBody": {
+    "en": "Switch back to {product} and choose Reopen app.",
+    "zh": "回到 {product}，点「重新打开应用」。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuidePanelInstallTitle": {
+    "en": "Move to Applications first",
+    "zh": "先放进「应用程序」"
+  },
+  "permissionGuidePanelInstallBody": {
+    "en": "Copy {product} to Applications and open it from there.",
+    "zh": "把 {product} 拷进「应用程序」，从那里打开。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuidePanelInstallFinderBody": {
+    "en": "In Finder, drag the original app into Applications.",
+    "zh": "在访达中把原始 App 拖进「应用程序」。"
+  },
   "serverSetupPrivacy": {
     "en": "With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. You can enter your own server instead. Automatic update checks can be turned off in Settings.",
     "zh": "使用默认服务器时，连接所需的元数据（设备 ID、IP 地址等）会经过项目运营的公共服务器，你也可以填写自己的服务器。自动检查更新可以在设置中关闭。",

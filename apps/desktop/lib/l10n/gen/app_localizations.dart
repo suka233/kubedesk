@@ -7170,13 +7170,13 @@ abstract class AppLocalizations {
   /// No description provided for @permissionGuideHelperHint.
   ///
   /// In en, this message translates to:
-  /// **'Grant permissions to {product} Agent. Without Accessibility, it shares the screen in view-only mode and ignores remote input.'**
+  /// **'Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.'**
   String permissionGuideHelperHint(String product);
 
   /// No description provided for @permissionGuideDesktopHint.
   ///
   /// In en, this message translates to:
-  /// **'Grant permissions to {product} for sharing while this window is open. The background process is authorised separately.'**
+  /// **'Turn on both for {product} so others can see and control this Mac. The background agent is authorised separately.'**
   String permissionGuideDesktopHint(String product);
 
   /// No description provided for @serverSetupAddressLabel.
@@ -7478,6 +7478,186 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'System permissions'**
   String get permissionGuideDialogTitle;
+
+  /// No description provided for @permissionGuideAgentDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Background agent permissions'**
+  String get permissionGuideAgentDialogTitle;
+
+  /// Second line of the permission intro on macOS: what happens after the button is pressed.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose Open System Settings and a small guide appears beside the window.'**
+  String get permissionGuideHowItWorks;
+
+  /// Button that quits the app and starts it again so a new permission takes effect.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen app'**
+  String get permissionGuideReopen;
+
+  /// Status pill: the permission is on but only takes effect after the app reopens.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen to apply'**
+  String get permissionGuideNeedsRestart;
+
+  /// No description provided for @permissionGuideReopenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen the app to apply this permission.'**
+  String get permissionGuideReopenHint;
+
+  /// Status pill while the guide next to System Settings is open for this permission.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting to turn on'**
+  String get permissionGuideInProgress;
+
+  /// No description provided for @permissionGuideInProgressHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow the guide beside System Settings.'**
+  String get permissionGuideInProgressHint;
+
+  /// No description provided for @permissionGuideOpenAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Open again'**
+  String get permissionGuideOpenAgain;
+
+  /// No description provided for @permissionGuideSettingsClosedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'System Settings was closed. Open it again when you are ready.'**
+  String get permissionGuideSettingsClosedHint;
+
+  /// No description provided for @permissionGuideInstallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Move {product} to Applications first'**
+  String permissionGuideInstallTitle(String product);
+
+  /// No description provided for @permissionGuideInstallBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Permissions follow the app\'s location. We will copy it to Applications and reopen it from there.'**
+  String get permissionGuideInstallBody;
+
+  /// No description provided for @permissionGuideInstallFinderBody.
+  ///
+  /// In en, this message translates to:
+  /// **'In Finder, drag {product} from the disk image into Applications, then open it from there.'**
+  String permissionGuideInstallFinderBody(String product);
+
+  /// No description provided for @permissionGuideInstallTranslocatedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Quit {product}. In Finder, drag the original app into Applications, then open it from there.'**
+  String permissionGuideInstallTranslocatedBody(String product);
+
+  /// No description provided for @permissionGuideInstallAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy to Applications & Open'**
+  String get permissionGuideInstallAction;
+
+  /// No description provided for @permissionGuideBusySessions.
+  ///
+  /// In en, this message translates to:
+  /// **'End the active sessions and try again.'**
+  String get permissionGuideBusySessions;
+
+  /// No description provided for @permissionGuideErrorBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'System Settings is still opening. Try again in a moment.'**
+  String get permissionGuideErrorBusy;
+
+  /// No description provided for @permissionGuideErrorFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open System Settings. Try again.'**
+  String get permissionGuideErrorFailed;
+
+  /// No description provided for @permissionGuideErrorNoRestart.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing needs a reopen right now.'**
+  String get permissionGuideErrorNoRestart;
+
+  /// Floating guide beside System Settings, before the window has appeared.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening System Settings…'**
+  String get permissionGuidePanelWaiting;
+
+  /// Floating guide title. The app icon shown below it is the thing to drag.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag {product} into the list'**
+  String permissionGuidePanelDragTitle(String product);
+
+  /// No description provided for @permissionGuidePanelDragHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Already listed? Just turn it on.'**
+  String get permissionGuidePanelDragHint;
+
+  /// Floating guide title above a picture of the list row with its switch.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on {product}'**
+  String permissionGuidePanelToggleTitle(String product);
+
+  /// Shown next to a small app icon that can be dragged into the System Settings list.
+  ///
+  /// In en, this message translates to:
+  /// **'Not in the list? Drag this icon in.'**
+  String get permissionGuidePanelToggleHint;
+
+  /// Floating guide success title; {permission} is a permission name such as Screen recording.
+  ///
+  /// In en, this message translates to:
+  /// **'{permission} is on'**
+  String permissionGuidePanelGrantedTitle(String permission);
+
+  /// No description provided for @permissionGuidePanelGrantedRestart.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen {product} to apply it.'**
+  String permissionGuidePanelGrantedRestart(String product);
+
+  /// No description provided for @permissionGuidePanelRestartTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen to finish'**
+  String get permissionGuidePanelRestartTitle;
+
+  /// No description provided for @permissionGuidePanelRestartBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch back to {product} and choose Reopen app.'**
+  String permissionGuidePanelRestartBody(String product);
+
+  /// No description provided for @permissionGuidePanelInstallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Move to Applications first'**
+  String get permissionGuidePanelInstallTitle;
+
+  /// No description provided for @permissionGuidePanelInstallBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy {product} to Applications and open it from there.'**
+  String permissionGuidePanelInstallBody(String product);
+
+  /// No description provided for @permissionGuidePanelInstallFinderBody.
+  ///
+  /// In en, this message translates to:
+  /// **'In Finder, drag the original app into Applications.'**
+  String get permissionGuidePanelInstallFinderBody;
 
   /// Privacy line under the server address field, before the link to the privacy page.
   ///

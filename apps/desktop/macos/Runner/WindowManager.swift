@@ -59,6 +59,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
   private var guestLinkChannel: FlutterMethodChannel?
   private var guestLinks: [String] = []
   private var maintenance: DesktopMaintenancePlugin?
+  private var permissionGuide: PermissionGuide?
   private var entries: [Int64: Entry] = [:]
   private var mainViewId: Int64 = 0
   private var forceQuit = false
@@ -110,6 +111,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
       return entry.window as? AppFileWindow
     }
     self.maintenance = DesktopMaintenancePlugin(messenger: engine.binaryMessenger)
+    self.permissionGuide = PermissionGuide(engine: engine, hasMultiView: multiView) { [weak self] in
+      self?.terminate()
+    }
     DesktopShell.shared.attach(engine.binaryMessenger)
     receiveGuestLinks(CommandLine.arguments.dropFirst().compactMap { URL(string: $0) })
     let guestLinkChannel = FlutterMethodChannel(
@@ -370,8 +374,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
       }
       result(nil)
     case "quit":
-      forceQuit = true
-      NSApp.terminate(nil)
+      terminate()
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
@@ -1034,6 +1037,11 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 
   // MARK: Quit
+
+  private func terminate() {
+    forceQuit = true
+    NSApp.terminate(nil)
+  }
 
   /// Called from the application delegate. Returns whether termination may go ahead.
   func shouldTerminate() -> NSApplication.TerminateReply {

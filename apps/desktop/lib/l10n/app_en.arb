@@ -2907,7 +2907,7 @@
     }
   },
   "updateInstall": "Install and restart",
-  "permissionGuideHelperHint": "Grant permissions to {product} Agent. Without Accessibility, it shares the screen in view-only mode and ignores remote input.",
+  "permissionGuideHelperHint": "Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.",
   "@permissionGuideHelperHint": {
     "placeholders": {
       "product": {
@@ -2915,7 +2915,7 @@
       }
     }
   },
-  "permissionGuideDesktopHint": "Grant permissions to {product} for sharing while this window is open. The background process is authorised separately.",
+  "permissionGuideDesktopHint": "Turn on both for {product} so others can see and control this Mac. The background agent is authorised separately.",
   "@permissionGuideDesktopHint": {
     "placeholders": {
       "product": {
@@ -3021,6 +3021,120 @@
   "permissionGuideNotNeededTitle": "No extra permissions are needed",
   "permissionGuideNotNeededBody": "This system does not require any manual permission setup.",
   "permissionGuideDialogTitle": "System permissions",
+  "permissionGuideAgentDialogTitle": "Background agent permissions",
+  "permissionGuideHowItWorks": "Choose Open System Settings and a small guide appears beside the window.",
+  "@permissionGuideHowItWorks": {
+    "description": "Second line of the permission intro on macOS: what happens after the button is pressed."
+  },
+  "permissionGuideReopen": "Reopen app",
+  "@permissionGuideReopen": {
+    "description": "Button that quits the app and starts it again so a new permission takes effect."
+  },
+  "permissionGuideNeedsRestart": "Reopen to apply",
+  "@permissionGuideNeedsRestart": {
+    "description": "Status pill: the permission is on but only takes effect after the app reopens."
+  },
+  "permissionGuideReopenHint": "Reopen the app to apply this permission.",
+  "permissionGuideInProgress": "Waiting to turn on",
+  "@permissionGuideInProgress": {
+    "description": "Status pill while the guide next to System Settings is open for this permission."
+  },
+  "permissionGuideInProgressHint": "Follow the guide beside System Settings.",
+  "permissionGuideOpenAgain": "Open again",
+  "permissionGuideSettingsClosedHint": "System Settings was closed. Open it again when you are ready.",
+  "permissionGuideInstallTitle": "Move {product} to Applications first",
+  "@permissionGuideInstallTitle": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuideInstallBody": "Permissions follow the app's location. We will copy it to Applications and reopen it from there.",
+  "permissionGuideInstallFinderBody": "In Finder, drag {product} from the disk image into Applications, then open it from there.",
+  "@permissionGuideInstallFinderBody": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuideInstallTranslocatedBody": "Quit {product}. In Finder, drag the original app into Applications, then open it from there.",
+  "@permissionGuideInstallTranslocatedBody": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuideInstallAction": "Copy to Applications & Open",
+  "permissionGuideBusySessions": "End the active sessions and try again.",
+  "permissionGuideErrorBusy": "System Settings is still opening. Try again in a moment.",
+  "permissionGuideErrorFailed": "Could not open System Settings. Try again.",
+  "permissionGuideErrorNoRestart": "Nothing needs a reopen right now.",
+  "permissionGuidePanelWaiting": "Opening System Settings…",
+  "@permissionGuidePanelWaiting": {
+    "description": "Floating guide beside System Settings, before the window has appeared."
+  },
+  "permissionGuidePanelDragTitle": "Drag {product} into the list",
+  "@permissionGuidePanelDragTitle": {
+    "description": "Floating guide title. The app icon shown below it is the thing to drag.",
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuidePanelDragHint": "Already listed? Just turn it on.",
+  "permissionGuidePanelToggleTitle": "Turn on {product}",
+  "@permissionGuidePanelToggleTitle": {
+    "description": "Floating guide title above a picture of the list row with its switch.",
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuidePanelToggleHint": "Not in the list? Drag this icon in.",
+  "@permissionGuidePanelToggleHint": {
+    "description": "Shown next to a small app icon that can be dragged into the System Settings list."
+  },
+  "permissionGuidePanelGrantedTitle": "{permission} is on",
+  "@permissionGuidePanelGrantedTitle": {
+    "description": "Floating guide success title; {permission} is a permission name such as Screen recording.",
+    "placeholders": {
+      "permission": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuidePanelGrantedRestart": "Reopen {product} to apply it.",
+  "@permissionGuidePanelGrantedRestart": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuidePanelRestartTitle": "Reopen to finish",
+  "permissionGuidePanelRestartBody": "Switch back to {product} and choose Reopen app.",
+  "@permissionGuidePanelRestartBody": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuidePanelInstallTitle": "Move to Applications first",
+  "permissionGuidePanelInstallBody": "Copy {product} to Applications and open it from there.",
+  "@permissionGuidePanelInstallBody": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuidePanelInstallFinderBody": "In Finder, drag the original app into Applications.",
   "serverSetupPrivacy": "With the default server, the metadata a connection needs (device ID, IP address and so on) passes through the public server run by the project. You can enter your own server instead. Automatic update checks can be turned off in Settings.",
   "@serverSetupPrivacy": {
     "description": "Privacy line under the server address field, before the link to the privacy page."

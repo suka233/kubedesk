@@ -11,6 +11,7 @@ import 'brand.dart';
 import 'features/host/host_banner.dart';
 import 'features/host/host_coordinator.dart';
 import 'features/install/installer_offer_host.dart';
+import 'features/onboarding/mac_permission_guide.dart';
 import 'features/session/app_shell/app_link_banner.dart';
 import 'features/session/app_shell/remote_app_desktop.dart';
 import 'features/session/app_windows/app_window_registry.dart';
@@ -75,6 +76,7 @@ Future<void> launchDesktop({
     final settings = SettingsController.instance = SettingsController(client);
     final workspace = Workspace.instance = Workspace();
     try {
+      if (!useMock && Platform.isMacOS) await MacPermissionGuide.instance.restoreLaunch();
       final dataDir =
           Platform.environment['KD_DATA_DIR'] ??
           (useMock

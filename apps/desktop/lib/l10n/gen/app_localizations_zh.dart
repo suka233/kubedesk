@@ -3967,12 +3967,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String permissionGuideHelperHint(String product) {
-    return '请将权限授予 $product Agent。缺少辅助功能权限时仍可共享画面，但只允许查看，远程输入会被丢弃。';
+    return '为 $product Agent 打开这两项，它在应用关闭后也会继续工作。缺少辅助功能时，对方只能查看。';
   }
 
   @override
   String permissionGuideDesktopHint(String product) {
-    return '请将权限授予 $product，用于窗口打开时的共享。后台程序需要单独授权。';
+    return '为 $product 打开这两项，对方才能看到并控制这台 Mac。后台代理需单独授权。';
   }
 
   @override
@@ -4138,6 +4138,114 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get permissionGuideDialogTitle => '系统权限';
+
+  @override
+  String get permissionGuideAgentDialogTitle => '后台代理权限';
+
+  @override
+  String get permissionGuideHowItWorks => '点「打开系统设置」，窗口旁会出现一个小引导，照着做就行。';
+
+  @override
+  String get permissionGuideReopen => '重新打开应用';
+
+  @override
+  String get permissionGuideNeedsRestart => '重开后生效';
+
+  @override
+  String get permissionGuideReopenHint => '重新打开应用后，此权限才会生效。';
+
+  @override
+  String get permissionGuideInProgress => '等待开启';
+
+  @override
+  String get permissionGuideInProgressHint => '照着系统设置旁的小引导操作。';
+
+  @override
+  String get permissionGuideOpenAgain => '再次打开设置';
+
+  @override
+  String get permissionGuideSettingsClosedHint => '系统设置已关闭，准备好后可以再次打开。';
+
+  @override
+  String permissionGuideInstallTitle(String product) {
+    return '先把 $product 放进「应用程序」';
+  }
+
+  @override
+  String get permissionGuideInstallBody => '系统按 App 所在位置记录权限。我们会把它拷进「应用程序」，并从那里重新打开。';
+
+  @override
+  String permissionGuideInstallFinderBody(String product) {
+    return '在访达中把 $product 从磁盘映像拖进「应用程序」，再从那里打开。';
+  }
+
+  @override
+  String permissionGuideInstallTranslocatedBody(String product) {
+    return '先退出 $product。在访达中把原始 App 拖进「应用程序」，再从那里打开。';
+  }
+
+  @override
+  String get permissionGuideInstallAction => '拷贝到应用程序并打开';
+
+  @override
+  String get permissionGuideBusySessions => '请结束当前会话后重试。';
+
+  @override
+  String get permissionGuideErrorBusy => '系统设置还在打开，请稍后再试。';
+
+  @override
+  String get permissionGuideErrorFailed => '没能打开系统设置，请重试。';
+
+  @override
+  String get permissionGuideErrorNoRestart => '现在不需要重新打开应用。';
+
+  @override
+  String get permissionGuidePanelWaiting => '正在打开系统设置…';
+
+  @override
+  String permissionGuidePanelDragTitle(String product) {
+    return '把 $product 拖进列表';
+  }
+
+  @override
+  String get permissionGuidePanelDragHint => '已在列表里？直接打开开关。';
+
+  @override
+  String permissionGuidePanelToggleTitle(String product) {
+    return '打开 $product 的开关';
+  }
+
+  @override
+  String get permissionGuidePanelToggleHint => '列表里没有？把图标拖进去。';
+
+  @override
+  String permissionGuidePanelGrantedTitle(String permission) {
+    return '$permission已开启';
+  }
+
+  @override
+  String permissionGuidePanelGrantedRestart(String product) {
+    return '重新打开 $product 后生效。';
+  }
+
+  @override
+  String get permissionGuidePanelRestartTitle => '重新打开后生效';
+
+  @override
+  String permissionGuidePanelRestartBody(String product) {
+    return '回到 $product，点「重新打开应用」。';
+  }
+
+  @override
+  String get permissionGuidePanelInstallTitle => '先放进「应用程序」';
+
+  @override
+  String permissionGuidePanelInstallBody(String product) {
+    return '把 $product 拷进「应用程序」，从那里打开。';
+  }
+
+  @override
+  String get permissionGuidePanelInstallFinderBody => '在访达中把原始 App 拖进「应用程序」。';
 
   @override
   String get serverSetupPrivacy =>
