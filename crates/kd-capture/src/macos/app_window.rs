@@ -100,7 +100,13 @@ impl Worker {
                     generation: 0,
                 };
                 let started = with_platform_context(|| {
-                    capturer.start_window_region(&initial, options, sender, shared.clone())
+                    capturer.start_window_region(
+                        &initial,
+                        options,
+                        sender,
+                        shared.clone(),
+                        &stopped,
+                    )
                 });
                 if let Err(error) = started {
                     let window_id = initial.region.windows.first().map(|window| window.id);
@@ -471,6 +477,7 @@ impl MacCapturer {
         options: CaptureOptions,
         sender: FrameSender,
         regions: Arc<Mutex<Regions>>,
+        stopping: &AtomicBool,
     ) -> Result<()> {
         let region = &initial.region;
         options.validate()?;
@@ -480,7 +487,27 @@ impl MacCapturer {
         if region.windows.is_empty() || !virtual_display::is_app_view_display(region.display) {
             return Err(CaptureError::WindowNotFound);
         }
-        let filter = filter(region, START_CONTENT_WAIT)?;
+        // A busy WindowServer can take far longer than one wait to list the windows. Giving up
+        // would leave the remote window blank for good, so keep waiting until the app ends.
+        let started = Instant::now();
+        let filter = loop {
+            match filter(region, START_CONTENT_WAIT) {
+                Err(CaptureError::Timeout(_)) if !stopping.load(Ordering::Acquire) => {
+                    tracing::debug!(
+                        waited_ms = started.elapsed().as_millis() as u64,
+                        "still waiting for app view window capture content"
+                    );
+                }
+                result => break result?,
+            }
+        };
+        let waited = started.elapsed();
+        if waited > START_CONTENT_WAIT {
+            tracing::info!(
+                waited_ms = waited.as_millis() as u64,
+                "app view window capture content arrived late"
+            );
+        }
         let config = configuration(region, options);
         // No frames can use an older configuration on this new stream.
         regions
