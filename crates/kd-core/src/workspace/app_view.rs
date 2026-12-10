@@ -23,7 +23,7 @@ use tokio::sync::watch;
 
 use super::{
     journal::AppViewPlacement,
-    recovery::{RESTORE_TIMEOUT, Recovery, exit_for_recovery},
+    recovery::{EXIT_TIMEOUT, Recovery, exit_for_recovery},
     *,
 };
 use crate::HostSecuritySettings;
@@ -422,7 +422,7 @@ impl Lease {
             move |primary, action| MatchRecoveryControls::show_app_view(primary, app_name, action),
             |mut desktop| kd_capture::with_platform_context(|| desktop.finish()),
             Code::NotActive,
-            RESTORE_TIMEOUT,
+            EXIT_TIMEOUT,
             Arc::new(exit_for_recovery),
         );
         let popup_wake = windows

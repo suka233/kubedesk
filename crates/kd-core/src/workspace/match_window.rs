@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use super::*;
 use crate::HostSecuritySettings;
 
-use super::recovery::{RESTORE_TIMEOUT, Recovery, exit_for_recovery};
+use super::recovery::{EXIT_TIMEOUT, RESTORE_TIMEOUT, Recovery, exit_for_recovery};
 
 type Outcome<T> = Result<T, MatchStatus>;
 
@@ -138,7 +138,7 @@ impl MatchWindowBackend for Backend {
                     MatchRecoveryControls::show,
                     DesktopMatch::finish,
                     MatchStatus::NotFound,
-                    RESTORE_TIMEOUT,
+                    EXIT_TIMEOUT,
                     Arc::new(exit_for_recovery),
                 ));
                 lease
@@ -355,6 +355,7 @@ impl DesktopMatch {
     }
 
     fn restore_desktop(&mut self, confirm_removal: bool) -> Outcome<()> {
+        let started = std::time::Instant::now();
         let registry = self.windows.registry.clone();
         let _changes = registry
             .window_moves
@@ -373,6 +374,7 @@ impl DesktopMatch {
                 .restore(&temporary)
                 .map_err(display_error)
                 .is_ok();
+        let layout_ms = started.elapsed().as_millis() as u64;
         let windows_restored =
             self.windows
                 .restore_windows(layout_restored, |record, placement| {
@@ -382,6 +384,7 @@ impl DesktopMatch {
                         Ok(())
                     }
                 });
+        let windows_ms = started.elapsed().as_millis() as u64;
         let mut displays_removed = true;
         for display in self
             .replacement
@@ -396,6 +399,14 @@ impl DesktopMatch {
                     .is_ok();
             }
         }
+        tracing::info!(
+            layout_ms,
+            windows_ms,
+            displays_ms = started.elapsed().as_millis() as u64,
+            layout_restored,
+            displays_removed,
+            "window match desktop restored"
+        );
         self.layout_changed = false;
         if let Err(error) = DisplayArrangement::position_app_views() {
             tracing::debug!(%error, "application display placement will retry");

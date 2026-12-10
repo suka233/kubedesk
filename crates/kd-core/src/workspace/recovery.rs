@@ -148,8 +148,13 @@ impl<D: Send + 'static, C: Send + 'static, S: Copy + Send + Sync + 'static> Reco
     }
 }
 
-/// Bounds the time a desktop worker can leave the local screens unavailable.
+/// Bounds a single wait during restoration, such as a temporary display's removal.
 pub(super) const RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bounds the time a desktop worker can leave the local screens unavailable. Exiting ends
+/// every session, so this only catches a restoration that is stuck: a busy WindowServer can
+/// take longer than [`RESTORE_TIMEOUT`] for one display removal while still making progress.
+pub(super) const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn exit_for_recovery() {
     unsafe extern "C" {
