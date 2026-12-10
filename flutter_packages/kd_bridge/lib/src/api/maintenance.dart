@@ -24,6 +24,7 @@ class HostServiceStatus {
     this.deviceId = '',
     this.sessions = 0,
     this.error = '',
+    this.readOnly = false,
   });
   final String registration;
   final bool enabled;
@@ -31,6 +32,10 @@ class HostServiceStatus {
   final String deviceId;
   final int sessions;
   final String error;
+
+  /// Whether this sign-in may only look at the service: its settings can be
+  /// changed by an administrator only (Linux).
+  final bool readOnly;
 }
 
 /// Optional desktop-only API, independent of viewer and file-channel contracts.
@@ -73,6 +78,27 @@ extension DesktopMaintenanceSettings on DesktopMaintenance {
   AutomaticUpdateSettings? get automaticUpdateSettings {
     final maintenance = this;
     return maintenance is AutomaticUpdateSettings ? maintenance as AutomaticUpdateSettings : null;
+  }
+}
+
+/// Desktop builds that announce updates but cannot install them in place
+/// (Linux packages). For these, [UpdatePhase.available] is the last phase:
+/// [DesktopMaintenance.downloadUpdate] and [DesktopMaintenance.installUpdate]
+/// do nothing, and the user downloads the new package in the browser.
+abstract interface class ManualUpdateDownload {
+  /// Address of the package for [UpdateStatus.version], taken from the
+  /// verified channel. Empty unless the phase is [UpdatePhase.available].
+  String get updateDownloadUrl;
+
+  /// Opens [updateDownloadUrl] in the default browser.
+  Future<void> openUpdateDownload();
+}
+
+/// Exposes manual update downloads on maintenance implementations that use them.
+extension DesktopMaintenanceManualDownload on DesktopMaintenance {
+  ManualUpdateDownload? get manualUpdateDownload {
+    final maintenance = this;
+    return maintenance is ManualUpdateDownload ? maintenance as ManualUpdateDownload : null;
   }
 }
 

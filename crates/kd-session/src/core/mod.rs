@@ -4,6 +4,8 @@ mod auth;
 mod channel;
 mod hello;
 
+#[cfg(feature = "runtime")]
+pub(crate) use auth::auth_rejection;
 pub use auth::{
     ApprovalDecision, AuthContext, AuthPolicy, HostAuth, Password, SharedAuthPolicy, ViewerAuth,
 };

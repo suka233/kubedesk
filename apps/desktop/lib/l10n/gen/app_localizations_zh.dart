@@ -24,6 +24,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get signInServerNote => '这是设置里的服务器。如果不是你的服务器，请到设置里更换。';
 
   @override
+  String get signInNoAccountNote => '没有账号？KubeDesk 服务器不提供自助注册，账号由服务器管理员创建。不登录也能用 ID 和密码连接。';
+
+  @override
   String get signInNoServerTitle => '请先设置服务器';
 
   @override
@@ -112,7 +115,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountSignedOutTitle => '未登录';
 
   @override
-  String get accountSignedOutHint => '登录后可以在主页看到你的设备和地址簿，也可以创建访客链接。';
+  String get accountSignedOutHint => '账号由服务器管理员创建。登录后可以在主页看到你的设备和地址簿，也可以创建访客链接。';
 
   @override
   String get accountAdminPill => '管理员';
@@ -431,13 +434,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get addressBookTab => '地址簿';
 
   @override
-  String get myDevicesSignedOutTitle => '登录后使用你的设备';
+  String get myDevicesSignedOutLead => '不登录也能用 ID 连接。';
 
   @override
-  String get myDevicesSignedOutBody => '登录后，你的设备和地址簿会显示在这里。';
-
-  @override
-  String get myDevicesSignIn => '登录';
+  String get myDevicesSignedOutNote => '账号由服务器管理员创建，登录后同步设备列表。';
 
   @override
   String get myDevicesRefreshing => '正在刷新…';
@@ -1674,6 +1674,51 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get forgetPasswordFailed => '没能忘记密码，请重试';
+
+  @override
+  String get connectLinuxWaylandSignInTitle => '无法远控对方的登录界面';
+
+  @override
+  String get connectLinuxWaylandSignInBody => '对方停在 Wayland 登录界面，现在无法远控。';
+
+  @override
+  String get connectLinuxWaylandSignInHint => '请在对方电脑上登录后重试；或请对方管理员在 KubeDesk 设置里开启「登录界面和锁屏的屏幕采集」。';
+
+  @override
+  String get connectLinuxTextConsoleTitle => '对方停在文本控制台';
+
+  @override
+  String get connectLinuxTextConsoleBody => '对方电脑处于文本控制台（TTY），不是图形桌面。';
+
+  @override
+  String get connectLinuxTextConsoleHint => '请切换回图形桌面后重试。';
+
+  @override
+  String get connectLinuxNoGraphicalSessionTitle => '对方没有可用的桌面';
+
+  @override
+  String get connectLinuxNoGraphicalSessionBody => '对方电脑没有可用的图形桌面。';
+
+  @override
+  String get connectLinuxNoGraphicalSessionHint => '请在对方电脑上登录桌面后重试。';
+
+  @override
+  String get connectLinuxDesktopHelperPendingTitle => '对方桌面正在准备';
+
+  @override
+  String get connectLinuxDesktopHelperPendingBody => '对方桌面正在准备，暂时还不能远控。';
+
+  @override
+  String get connectLinuxDesktopHelperPendingHint => '请稍等片刻后重试。';
+
+  @override
+  String get connectLinuxConfirmationUnavailableTitle => '没有人能确认这次连接';
+
+  @override
+  String get connectLinuxConfirmationUnavailableBody => '对方电脑锁屏或停在登录界面，没有人能确认这次连接。';
+
+  @override
+  String get connectLinuxConfirmationUnavailableHint => '请用固定密码连接，或请对方解锁后重试。';
 
   @override
   String get connectBoxListLabel => '匹配的设备';
@@ -3311,6 +3356,52 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostServiceInfoSession => '别人连进来并通过验证后，可以选择进入哪个已登录的会话：电脑前的桌面，或者某个远程桌面会话。';
 
   @override
+  String get hostSupportExperimentalTag => '实验性';
+
+  @override
+  String get hostSupportExperimentalBody => '只有 App 开着时才能被连接。不支持无人值守，也不能操作锁屏和登录界面。';
+
+  @override
+  String get hostSupportServiceBody => '后台服务随系统启动，App 关着也能被连接。无人值守在设置里开启。';
+
+  @override
+  String get hostSupportServiceStoppedBody => '后台服务已安装，但没有运行。现在只有 App 开着时才能被连接。';
+
+  @override
+  String get hostSupportConsentOnce => '第一次被连接时，系统会弹窗让你选择共享的屏幕并允许控制，之后不再询问。';
+
+  @override
+  String get hostSupportConsentEachTime => '每次有新的连接，系统都会弹窗请你确认共享，需要有人在电脑前点允许。';
+
+  @override
+  String get hostSupportViewOnly => '这台电脑的桌面门户只能共享画面，对方只能看，不能操作。';
+
+  @override
+  String get hostSupportUnavailableTitle => '这台电脑暂时不能被远程控制';
+
+  @override
+  String get hostSupportWaylandBody => '当前是 Wayland 会话，共享屏幕需要桌面门户，目前还不支持。仍然可以控制其他设备。';
+
+  @override
+  String get hostSupportWaylandHow => '想被控制：注销后，在登录界面选择 X11（Xorg）会话。';
+
+  @override
+  String get hostSupportNoDisplayBody => '没有找到显示器。仍然可以控制其他设备。';
+
+  @override
+  String get hostSupportPortalBody => '当前是 Wayland 会话，缺少共享屏幕所需的桌面门户。仍然可以控制其他设备。';
+
+  @override
+  String get hostSupportPortalInstall =>
+      '想被控制：安装 xdg-desktop-portal-gnome（GNOME）或 xdg-desktop-portal-kde（KDE），然后重启本 App。';
+
+  @override
+  String get hostSupportPortalOrX11 => '也可以注销后，在登录界面选择 X11（Xorg）会话。';
+
+  @override
+  String get hostSupportSettingsNote => '密码、确认方式等被控制相关的设置，等这台电脑可以被控制后再显示在这里。';
+
+  @override
   String get settingsHostSecRemoteVirtualTitle => '允许控制端使用虚拟显示器（实验性）';
 
   @override
@@ -3673,6 +3764,128 @@ class AppLocalizationsZh extends AppLocalizations {
   String get installReasonUnknown => '安装程序因为未说明的原因停止了。';
 
   @override
+  String installerOfferNewerTitle(String product, String version) {
+    return '安装 $product $version？';
+  }
+
+  @override
+  String get installerOfferInstalledLabel => '已安装';
+
+  @override
+  String get installerOfferNewLabel => '新版本';
+
+  @override
+  String get installerOfferThisInstallerLabel => '这个安装包';
+
+  @override
+  String installerOfferVersionsNewer(String installed, String version) {
+    return '已安装 $installed，新版本 $version';
+  }
+
+  @override
+  String installerOfferVersionsOlder(String installed, String version) {
+    return '已安装 $installed，这个安装包 $version';
+  }
+
+  @override
+  String get installerOfferStepAdmin => '需要管理员授权，Windows 会弹出确认窗口';
+
+  @override
+  String installerOfferStepClose(String product) {
+    return '会关闭这台电脑上所有用户正在运行的 $product，后台服务也会短暂重启';
+  }
+
+  @override
+  String get installerOfferStepReopen => '装好后自动重新打开';
+
+  @override
+  String installerOfferFile(String name) {
+    return '安装包文件：$name';
+  }
+
+  @override
+  String get installerOfferLater => '稍后';
+
+  @override
+  String get installerOfferInstall => '安装';
+
+  @override
+  String get installerOfferRetry => '重试';
+
+  @override
+  String get installerOfferPreparing => '正在准备安装…';
+
+  @override
+  String get installerOfferBusyTitle => '先结束正在进行的远程会话';
+
+  @override
+  String installerOfferBusyBody(String product) {
+    return '安装会关闭 $product，连着的会话会中断。结束它们之后，再点“安装”。';
+  }
+
+  @override
+  String get installerOfferFailedTitle => '没能开始安装';
+
+  @override
+  String get installerOfferFailedBody => '再试一次。如果还是不行，过一会儿重新打开安装包。';
+
+  @override
+  String installerOfferFailedWith(String error) {
+    return '没能开始安装：$error';
+  }
+
+  @override
+  String get installerOfferOlderTitle => '要退回旧版本吗？';
+
+  @override
+  String installerOfferOlderLead(String version, String installed) {
+    return '这个安装包（$version）比已安装的版本（$installed）旧。';
+  }
+
+  @override
+  String get installerOfferOlderNote => '旧版本可能读不了新版本保存的设置。装完后，自动更新还会提示有新版本。';
+
+  @override
+  String get installerOfferKeep => '保留当前版本';
+
+  @override
+  String get installerOfferInstallOlder => '安装旧版本';
+
+  @override
+  String installerOfferSame(String version) {
+    return '已安装这个版本（$version）';
+  }
+
+  @override
+  String get installerOfferReinstall => '重新安装';
+
+  @override
+  String get installerOfferReinstallBusy => '先结束正在进行的远程会话，再重新安装。';
+
+  @override
+  String get installerOfferUnrecognized => '无法识别这个安装包';
+
+  @override
+  String installerOutcomeSucceeded(String product, String version) {
+    return '已更新到 $product $version';
+  }
+
+  @override
+  String installerOutcomeCancelled(String version) {
+    return '没有安装 $version：已取消管理员授权。想安装时再打开一次安装包即可。';
+  }
+
+  @override
+  String installerOutcomeFailed(String version) {
+    return '没有安装 $version';
+  }
+
+  @override
+  String installerOutcomeFailedWith(String version, String error) {
+    return '没有安装 $version：$error';
+  }
+
+  @override
   String get hostServiceTitle => '后台运行：状态与权限';
 
   @override
@@ -3720,6 +3933,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String updateManualAvailable(String version) {
+    return '有新版本 $version。Linux 版需要下载后手动安装。';
+  }
+
+  @override
   String get updateDownloading => '正在下载并校验安装包…';
 
   @override
@@ -3735,6 +3953,14 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get updateDownload => '下载更新';
+
+  @override
+  String get updateDownloadNew => '下载新版本';
+
+  @override
+  String updateDownloadOpenFailed(String url) {
+    return '没能打开浏览器。请手动打开下载地址：$url';
+  }
 
   @override
   String get updateInstall => '安装并重启';
@@ -5920,6 +6146,43 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsDiagHint => '这台电脑由后台服务托管，别人连接请用上面的 ID。App 自己的身份只在这里显示，供排查问题，不用于连接。';
+
+  @override
+  String get settingsBackgroundLinuxHint =>
+      '后台服务由 systemd 运行，随系统启动，关闭本窗口后仍能被连接。要停止或卸载，请用 systemd 或软件包管理器。';
+
+  @override
+  String get settingsBackgroundLinuxStoppedHint => '后台服务已安装，但没有运行。请用 systemd 启动它；要卸载，请用软件包管理器。';
+
+  @override
+  String get settingsUnattendedBackgroundStoppedLinux =>
+      '服务已安装，但没有运行。请用 systemd 启动：sudo systemctl start kubedesk-agent。';
+
+  @override
+  String get settingsUnattendedSleepBodyLinux =>
+      '有人连接期间，KubeDesk 会自动阻止电脑休眠，连接全部断开后恢复。没有人连接时，电脑一旦睡着就连不上，请在系统设置里把自动睡眠调长或关闭。';
+
+  @override
+  String get settingsUnattendedFixedAdminOnly => '还没有设置。只有这台电脑的管理员可以设置。';
+
+  @override
+  String get settingsUnattendedApprovalAdminOnly => '现在是「每次都需要我确认」。只有这台电脑的管理员可以修改。';
+
+  @override
+  String get settingsServiceReadOnlyNote => '你不是这台电脑的管理员，这些设置只能查看。sudo、admin 或 wheel 组的成员可以修改。';
+
+  @override
+  String get settingsErrAdminOnly => '这个账号不能修改这一项，请联系这台电脑的管理员。';
+
+  @override
+  String get homeAdminOnly => '只有管理员可以修改。';
+
+  @override
+  String get settingsDrmTitle => '登录界面和锁屏的屏幕采集（DRM）';
+
+  @override
+  String get settingsDrmHint =>
+      '开启后，Wayland 的登录界面、锁屏，以及没有桌面门户授权时，服务会直接从显卡读取画面，并用虚拟键盘鼠标输入，这样就能远程登录和解锁。';
 
   @override
   String get settingsProxyTitle => '网络代理';

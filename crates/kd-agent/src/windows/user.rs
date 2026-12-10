@@ -371,14 +371,7 @@ impl FeatureAvailability for Resources {
             voice: Some(bound.clone()),
             camera: Some(bound.clone()),
             terminal: bound,
-            clipboard: Arc::new(move || {
-                let id = user_rpc::decode(&peer.blocking(Operation::ClipboardOpen, Vec::new())?)?;
-                Ok(Arc::new(RemoteClipboard {
-                    peer: peer.clone(),
-                    server: server.clone(),
-                    id,
-                }))
-            }),
+            clipboard: Arc::new(move || RemoteClipboard::open(peer.clone(), server.clone())),
         })
     }
 }

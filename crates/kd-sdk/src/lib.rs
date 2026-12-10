@@ -159,6 +159,14 @@ pub enum Error {
     /// The local or remote authorization policy refused access.
     #[error("connection rejected")]
     Rejected,
+    /// The remote desktop service cannot share its current desktop.
+    #[error("{code}: {message}")]
+    DesktopUnavailable {
+        /// Stable reason code.
+        code: &'static str,
+        /// Diagnostic describing the remote desktop state.
+        message: String,
+    },
     /// The target device's registration is awaiting administrator approval.
     #[error("This device is pending approval. Ask your server administrator to approve it.")]
     PendingApproval,
@@ -285,6 +293,10 @@ impl From<FeatureError> for Error {
             FeatureError::Authentication(kd_core::internal::kd_proto::v1::AuthStatus::Denied) => {
                 Self::Rejected
             }
+            FeatureError::DesktopUnavailable(reason) => Self::DesktopUnavailable {
+                code: reason.code(),
+                message: reason.to_string(),
+            },
             FeatureError::Authentication(
                 kd_core::internal::kd_proto::v1::AuthStatus::RateLimited,
             )
@@ -754,17 +766,19 @@ impl KubeDesk {
                     return Ok(session);
                 }
                 Err(error @ Error::PeerKeyChanged { .. }) => last = error,
-                Err(error @ (Error::WrongPassword | Error::Rejected | Error::PermissionDenied))
-                    if !matches!(last, Error::PeerKeyChanged { .. }) =>
-                {
-                    last = error
-                }
+                Err(
+                    error @ (Error::WrongPassword
+                    | Error::Rejected
+                    | Error::PermissionDenied
+                    | Error::DesktopUnavailable { .. }),
+                ) if !matches!(last, Error::PeerKeyChanged { .. }) => last = error,
                 Err(error)
                     if !matches!(
                         last,
                         Error::PeerKeyChanged { .. }
                             | Error::WrongPassword
                             | Error::Rejected
+                            | Error::DesktopUnavailable { .. }
                             | Error::PermissionDenied
                     ) =>
                 {

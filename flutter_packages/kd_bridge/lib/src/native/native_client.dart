@@ -51,6 +51,7 @@ class NativeKubeDeskClient
         VoiceClient,
         CameraClient,
         ConnectTargets,
+        HostPlatformSupportAccess,
         ControlSwitchAccess {
   /// Enable [cursorFollow] when the desktop session view presents a local pointer.
   factory NativeKubeDeskClient({
@@ -92,6 +93,10 @@ class NativeKubeDeskClient
 
   final bool _cursorFollow;
 
+  @override
+  HostPlatformSupport get hostPlatformSupport => _hostPlatformSupport;
+  HostPlatformSupport _hostPlatformSupport = const HostPlatformSupport.supported();
+
   late final NativeQr _qr;
 
   /// Optional deployment overrides. A configured server always requires a pin.
@@ -106,6 +111,7 @@ class NativeKubeDeskClient
   );
   late final NativeAccount _account = NativeAccount(
     call: (payload) => rust.accountCall(payload: payload),
+    canClaimDevice: () => hostPlatformSupport.canHost,
     server: () => _store.settings.serverAddress.isEmpty
         ? ''
         : _normalize(_store.settings.serverAddress).toString(),
@@ -454,6 +460,11 @@ class NativeKubeDeskClient
       },
     );
     await ready.future.timeout(const Duration(seconds: 5));
+    if (Platform.isLinux) {
+      final support =
+          jsonDecode(await _hostSetting('host_platform_support')) as Map<String, dynamic>;
+      _hostPlatformSupport = HostPlatformSupport.fromJson(support);
+    }
     if (Platform.isAndroid) _androidHostApprovals = AndroidHostApprovals(incomingRequests);
     try {
       await _configure(_store.settings);
@@ -479,8 +490,11 @@ class NativeKubeDeskClient
       }
     }
     unawaited(_accountRestore = _restoreAccount());
-    if (Platform.isMacOS || Platform.isWindows) {
-      _maintenance = NativeDesktopMaintenance(
+    if (Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
+      final createMaintenance = Platform.isLinux
+          ? NativeLinuxDesktopMaintenance.new
+          : NativeDesktopMaintenance.new;
+      _maintenance = createMaintenance(
         dataDir: dataDir,
         store: _store,
         activeSessions: () => _sessions.length + _activeHosts.length + _stages.length,
@@ -503,6 +517,7 @@ class NativeKubeDeskClient
         prepareToExit: () async {
           await nativeCall(rust.stop);
         },
+        hostSetting: _hostSetting,
       );
       await _maintenance!.start();
     }
@@ -1082,16 +1097,27 @@ class NativeKubeDeskClient
     var available = Platform.isMacOS;
     var enabled = _serviceMode;
     var granted = true;
-    if (Platform.isWindows) {
-      final state = jsonDecode(await _hostSetting('background_status')) as Map<String, dynamic>;
+    bool? drmCapture;
+    var readOnly = false;
+    if (Platform.isWindows || Platform.isLinux) {
+      final state =
+          jsonDecode(await _hostSetting('background_status'))
+              as Map<String, dynamic>;
       available = state['available'] as bool;
       enabled = state['enabled'] as bool;
+      granted =
+          state['permissionsGranted'] as bool? ??
+          (!Platform.isLinux || !enabled);
+      drmCapture = state['drmCapture'] as bool?;
+      readOnly = state['readOnly'] as bool? ?? false;
     }
     if (Platform.isMacOS) {
       try {
         final maintenance = _maintenance;
         enabled =
-            _serviceMode && maintenance != null && (await maintenance.hostServiceStatus()).enabled;
+            _serviceMode &&
+            maintenance != null &&
+            (await maintenance.hostServiceStatus()).enabled;
         final permissions = enabled
             ? await maintenance.helperPermissions()
             : await _readSystemPermissions();
@@ -1107,7 +1133,20 @@ class NativeKubeDeskClient
       backgroundEnabled: enabled,
       permissionsGranted: granted,
       approvalMode: _hostApprovalMode ?? _store.settings.approvalMode,
+      drmCapture: drmCapture,
+      readOnly: readOnly,
     );
+  }
+
+  @override
+  Future<void> setDrmCapture(bool enabled) async {
+    if (!Platform.isLinux) {
+      throw const KdError(
+        'unsupported',
+        'DRM capture requires the Linux system service',
+      );
+    }
+    await _hostSetting('set_drm_capture', enabled.toString());
   }
 
   @override
@@ -1646,7 +1685,11 @@ class NativeKubeDeskClient
     }
     _store.settings = settings;
     await _store.save();
-    if (proxyChanged && old.launchAtLogin && settings.launchAtLogin && _maintenance != null) {
+    if (Platform.isMacOS &&
+        proxyChanged &&
+        old.launchAtLogin &&
+        settings.launchAtLogin &&
+        _maintenance != null) {
       try {
         await _maintenance!.setHostServiceProxy(proxy);
       } on KdError catch (error) {

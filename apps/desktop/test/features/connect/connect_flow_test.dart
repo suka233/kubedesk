@@ -40,6 +40,15 @@ const _cases = [
   _Case(KdErrorCode.blocked, 'Disabled by the server', '已被服务器停用', retry: false),
   _Case(KdErrorCode.network, 'Network problem', '网络出现问题'),
   _Case(KdErrorCode.serverUnavailable, "Can't reach the server", '连不上服务器'),
+  _Case(KdErrorCode.linuxWaylandSignIn, 'The sign-in screen can’t be controlled', '无法远控对方的登录界面'),
+  _Case(KdErrorCode.linuxTextConsole, 'The computer is at a text console', '对方停在文本控制台'),
+  _Case(KdErrorCode.linuxNoGraphicalSession, 'There is no desktop to control', '对方没有可用的桌面'),
+  _Case(KdErrorCode.linuxDesktopHelperPending, 'The desktop is getting ready', '对方桌面正在准备'),
+  _Case(
+    KdErrorCode.linuxDesktopConfirmationUnavailable,
+    'No one can confirm this connection',
+    '没有人能确认这次连接',
+  ),
   _Case('weird_code', 'Could not connect', '无法连接'),
 ];
 
@@ -62,6 +71,11 @@ void main() {
           KdErrorCode.pendingApproval,
           KdErrorCode.serverUnavailable,
           KdErrorCode.blocked,
+          KdErrorCode.linuxWaylandSignIn,
+          KdErrorCode.linuxTextConsole,
+          KdErrorCode.linuxNoGraphicalSession,
+          KdErrorCode.linuxDesktopHelperPending,
+          KdErrorCode.linuxDesktopConfirmationUnavailable,
           'something_else',
         ];
         for (final code in codes) {

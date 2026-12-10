@@ -1,0 +1,153 @@
+{
+  "installerOfferNewerTitle": {
+    "en": "Install {product} {version}?",
+    "zh": "安装 {product} {version}？",
+    "desc": "Title of the dialog shown when an installer of a newer version is opened while the app is installed.",
+    "placeholders": {"product": "String", "version": "String"}
+  },
+  "installerOfferInstalledLabel": {
+    "en": "Installed",
+    "zh": "已安装",
+    "desc": "Small label above the installed version number in the installer dialog."
+  },
+  "installerOfferNewLabel": {
+    "en": "New version",
+    "zh": "新版本",
+    "desc": "Small label above the version number of the newer installer."
+  },
+  "installerOfferThisInstallerLabel": {
+    "en": "This installer",
+    "zh": "这个安装包",
+    "desc": "Small label above the version number of an installer that is older than the installed version."
+  },
+  "installerOfferVersionsNewer": {
+    "en": "Installed {installed}, new version {version}",
+    "zh": "已安装 {installed}，新版本 {version}",
+    "desc": "Screen reader text of the installed to new version picture.",
+    "placeholders": {"installed": "String", "version": "String"}
+  },
+  "installerOfferVersionsOlder": {
+    "en": "Installed {installed}, this installer {version}",
+    "zh": "已安装 {installed}，这个安装包 {version}",
+    "desc": "Screen reader text of the installed to older version picture.",
+    "placeholders": {"installed": "String", "version": "String"}
+  },
+  "installerOfferStepAdmin": {
+    "en": "Needs administrator approval. Windows will ask you to confirm.",
+    "zh": "需要管理员授权，Windows 会弹出确认窗口"
+  },
+  "installerOfferStepClose": {
+    "en": "Closes {product} for everyone using this computer, and restarts the background service briefly.",
+    "zh": "会关闭这台电脑上所有用户正在运行的 {product}，后台服务也会短暂重启",
+    "placeholders": {"product": "String"}
+  },
+  "installerOfferStepReopen": {
+    "en": "Opens again by itself when it’s done.",
+    "zh": "装好后自动重新打开"
+  },
+  "installerOfferFile": {
+    "en": "Installer file: {name}",
+    "zh": "安装包文件：{name}",
+    "placeholders": {"name": "String"}
+  },
+  "installerOfferLater": {
+    "en": "Later",
+    "zh": "稍后"
+  },
+  "installerOfferInstall": {
+    "en": "Install",
+    "zh": "安装"
+  },
+  "installerOfferRetry": {
+    "en": "Try again",
+    "zh": "重试"
+  },
+  "installerOfferPreparing": {
+    "en": "Getting ready to install…",
+    "zh": "正在准备安装…"
+  },
+  "installerOfferBusyTitle": {
+    "en": "End your remote sessions first",
+    "zh": "先结束正在进行的远程会话"
+  },
+  "installerOfferBusyBody": {
+    "en": "Installing closes {product} and cuts any session that’s running. End them, then choose Install.",
+    "zh": "安装会关闭 {product}，连着的会话会中断。结束它们之后，再点“安装”。",
+    "placeholders": {"product": "String"}
+  },
+  "installerOfferFailedTitle": {
+    "en": "Couldn’t start the install",
+    "zh": "没能开始安装"
+  },
+  "installerOfferFailedBody": {
+    "en": "Try again. If it keeps failing, open the installer again later.",
+    "zh": "再试一次。如果还是不行，过一会儿重新打开安装包。"
+  },
+  "installerOfferFailedWith": {
+    "en": "Couldn’t start the install: {error}",
+    "zh": "没能开始安装：{error}",
+    "placeholders": {"error": "String"}
+  },
+  "installerOfferOlderTitle": {
+    "en": "Go back to an older version?",
+    "zh": "要退回旧版本吗？"
+  },
+  "installerOfferOlderLead": {
+    "en": "This installer ({version}) is older than the installed version ({installed}).",
+    "zh": "这个安装包（{version}）比已安装的版本（{installed}）旧。",
+    "placeholders": {"version": "String", "installed": "String"}
+  },
+  "installerOfferOlderNote": {
+    "en": "An older version may not be able to read settings saved by a newer one. Automatic updates will also offer the newer version again.",
+    "zh": "旧版本可能读不了新版本保存的设置。装完后，自动更新还会提示有新版本。"
+  },
+  "installerOfferKeep": {
+    "en": "Keep current version",
+    "zh": "保留当前版本"
+  },
+  "installerOfferInstallOlder": {
+    "en": "Install older version",
+    "zh": "安装旧版本"
+  },
+  "installerOfferSame": {
+    "en": "This version ({version}) is already installed",
+    "zh": "已安装这个版本（{version}）",
+    "desc": "Quiet notice when the opened installer is the version that is already installed.",
+    "placeholders": {"version": "String"}
+  },
+  "installerOfferReinstall": {
+    "en": "Reinstall",
+    "zh": "重新安装",
+    "desc": "Action on that notice; repairs a damaged installation."
+  },
+  "installerOfferReinstallBusy": {
+    "en": "End your remote sessions first, then reinstall.",
+    "zh": "先结束正在进行的远程会话，再重新安装。"
+  },
+  "installerOfferUnrecognized": {
+    "en": "Couldn’t recognize this installer",
+    "zh": "无法识别这个安装包",
+    "desc": "Quiet notice when the opened file is not a readable installer of this product."
+  },
+  "installerOutcomeSucceeded": {
+    "en": "Updated to {product} {version}",
+    "zh": "已更新到 {product} {version}",
+    "desc": "Quiet notice after the app opened again once the installer finished.",
+    "placeholders": {"product": "String", "version": "String"}
+  },
+  "installerOutcomeCancelled": {
+    "en": "{version} wasn’t installed: administrator approval was cancelled. Open the installer again whenever you want to install it.",
+    "zh": "没有安装 {version}：已取消管理员授权。想安装时再打开一次安装包即可。",
+    "placeholders": {"version": "String"}
+  },
+  "installerOutcomeFailed": {
+    "en": "{version} wasn’t installed",
+    "zh": "没有安装 {version}",
+    "placeholders": {"version": "String"}
+  },
+  "installerOutcomeFailedWith": {
+    "en": "{version} wasn’t installed: {error}",
+    "zh": "没有安装 {version}：{error}",
+    "placeholders": {"version": "String", "error": "String"}
+  }
+}

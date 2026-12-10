@@ -14,8 +14,9 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::future::LocalBoxFuture;
 use kd_crypto::{PasswordVerifier, PublicIdentity};
-use kd_proto::v1::{AuthStatus, PasswordKind};
+use kd_proto::v1::{AuthStatus, DesktopUnavailable, PasswordKind};
 use kd_rendezvous::{ControlConnection, ControlStatus, Event, ReconnectBackoff};
 use kd_session::{
     HostSession, Role,
@@ -93,6 +94,39 @@ pub struct HostConfig {
     /// Optional service/session-specific agent backend.
     #[cfg(feature = "agent")]
     pub agent_backend: Option<crate::AgentBackendFactory>,
+}
+
+/// The console state used by a privileged desktop service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceDesktopAccess {
+    /// The console user can approve new requests.
+    Interactive,
+    /// Only connections automatically authorized by fixed password can enter.
+    Locked,
+    /// Capture and input are unavailable in the current console state.
+    Unavailable(DesktopUnavailable),
+}
+
+/// A service-owned desktop attachment. The epoch changes when its helper is replaced.
+pub struct ServiceDesktop {
+    /// Reports the current helper epoch and access policy.
+    pub state: Rc<dyn Fn() -> (u64, ServiceDesktopAccess)>,
+    /// Opens this epoch's resources after authentication and local approval.
+    pub open: Rc<dyn Fn(u64) -> LocalBoxFuture<'static, Result<ServiceDesktopResources>>>,
+}
+
+/// Resources pinned to the helper that opened an approved service session.
+pub struct ServiceDesktopResources {
+    /// Capture, input and encoders for this session.
+    pub desktop: kd_session::runtime::HostResources,
+    /// Opens the clipboard on the helper's graphical desktop.
+    pub clipboard: Option<kd_session::runtime::ClipboardFactory>,
+    /// Routes audio exclusively to this service's helper.
+    #[cfg(feature = "audio")]
+    pub audio: Arc<dyn kd_session::runtime::AudioBackend>,
+    /// Whether the helper belongs to a user session that can capture audio.
+    #[cfg(feature = "audio")]
+    pub audio_available: bool,
 }
 
 impl Default for HostConfig {
@@ -936,7 +970,7 @@ impl Node {
         use_server: bool,
         otp_length: usize,
     ) -> Result<(HostHandle, Option<String>)> {
-        self.start_host_using(config, use_server, false, otp_length)
+        self.start_host_using(config, use_server, false, otp_length, None)
             .await
     }
 
@@ -946,7 +980,21 @@ impl Node {
         config: HostConfig,
         otp_length: usize,
     ) -> Result<(HostHandle, Option<String>)> {
-        self.start_host_using(config, true, true, otp_length).await
+        self.start_host_using(config, true, true, otp_length, None)
+            .await
+    }
+
+    /// Hosts an installed service while its console helper comes and goes.
+    pub async fn start_service_host(
+        self: &Arc<Self>,
+        config: HostConfig,
+        desktop: ServiceDesktop,
+        otp_length: usize,
+    ) -> Result<HostHandle> {
+        Ok(self
+            .start_host_using(config, true, true, otp_length, Some(desktop))
+            .await?
+            .0)
     }
 
     async fn start_host_using(
@@ -955,6 +1003,7 @@ impl Node {
         use_server: bool,
         retry_server: bool,
         otp_length: usize,
+        desktop: Option<ServiceDesktop>,
     ) -> Result<(HostHandle, Option<String>)> {
         let started = std::time::Instant::now();
         if config.policy.idle_disconnect_minutes > 1440 {
@@ -965,6 +1014,7 @@ impl Node {
         }
         #[cfg(feature = "screen")]
         if !config.pattern
+            && desktop.is_none()
             && config.resources.is_none()
             && config.assistance.availability.is_none()
             && config.assistance.camera.is_none()
@@ -1023,7 +1073,7 @@ impl Node {
                     registration = Some(connected);
                 }
                 Err(error) if retry_server => {
-                    tracing::info!(%error, "server registration unavailable, serving locally");
+                    tracing::debug!(%error, "server registration unavailable, serving locally");
                     retry = Some((config.id.clone(), error));
                 }
                 Err(error) => return Err(error),
@@ -1147,7 +1197,8 @@ impl Node {
             #[cfg(any(feature = "audio", feature = "assist", feature = "screen"))]
             assistance: config.assistance,
             collaboration,
-            default_resources: config.resources.is_none(),
+            default_resources: desktop.is_none() && config.resources.is_none(),
+            service_desktop: desktop,
             windows_sessions: config.windows_sessions,
             #[cfg(all(feature = "workspace", any(target_os = "macos", target_os = "windows")))]
             workspace,
@@ -1169,6 +1220,11 @@ impl Node {
             if config.pattern {
                 Rc::new(pattern_resources)
             } else {
+                #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+                if crate::resources::uses_portal() {
+                    let data_dir = self.data_dir();
+                    return Rc::new(move || crate::resources::native_wayland_resources(&data_dir));
+                }
                 Rc::new(native_resources)
             }
         });
@@ -1268,6 +1324,7 @@ struct Callbacks {
     local: crate::HostPolicy,
     clipboard: Option<Arc<dyn kd_clipboard::Clipboard>>,
     default_resources: bool,
+    service_desktop: Option<ServiceDesktop>,
     windows_sessions: Option<Rc<dyn WindowsSessionProvider>>,
     #[cfg(all(feature = "workspace", any(target_os = "macos", target_os = "windows")))]
     workspace: Option<Arc<crate::workspace::Registry>>,
@@ -1330,6 +1387,8 @@ impl Callbacks {
 }
 
 struct Delegate {
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    portal_view_only: bool,
     #[cfg(feature = "agent")]
     agent_generation: u64,
     #[cfg(feature = "agent")]
@@ -1344,6 +1403,7 @@ struct Delegate {
     controller_platform: Cell<crate::Platform>,
     approval: Cell<crate::SessionApproval>,
     windows: Option<Rc<WindowsConnection>>,
+    service_desktop: Option<(u64, ServiceDesktopAccess)>,
     switch_claim: Cell<Option<[u8; 32]>>,
     switch_abort: watch::Sender<bool>,
     session_end: watch::Receiver<SessionEnd>,
@@ -1500,6 +1560,13 @@ fn approval_decision(
 }
 
 impl Delegate {
+    fn service_desktop_changed(&self) -> bool {
+        self.shared
+            .service_desktop
+            .as_ref()
+            .is_some_and(|desktop| Some((desktop.state)()) != self.service_desktop)
+    }
+
     #[cfg(feature = "assist")]
     fn elevation_resume(&self) -> Option<&kd_session::runtime::ElevationResume> {
         if self.agent_verified
@@ -1522,6 +1589,24 @@ impl Delegate {
             self.scope_permissions.is_some() && !self.agent_verified,
         )
     }
+
+    fn desktop_refusal(
+        &self,
+        approval: Approval,
+        password: Option<PasswordKind>,
+    ) -> Option<DesktopUnavailable> {
+        let state = (self.shared.service_desktop.as_ref()?.state)();
+        match state.1 {
+            ServiceDesktopAccess::Unavailable(reason) => Some(reason),
+            ServiceDesktopAccess::Locked
+                if !matches!(approval, Approval::Auto) || password != Some(PasswordKind::Fixed) =>
+            {
+                Some(DesktopUnavailable::ConfirmationUnavailable)
+            }
+            _ if Some(state) != self.service_desktop => Some(DesktopUnavailable::HelperPending),
+            _ => None,
+        }
+    }
 }
 
 #[async_trait(?Send)]
@@ -1535,7 +1620,11 @@ impl HostDelegate for Delegate {
         {
             return false;
         }
-        matches!(self.approval_for(request).0, Approval::Prompt)
+        let approval = self.approval_for(request).0;
+        matches!(approval, Approval::Prompt)
+            && self
+                .desktop_refusal(approval, request.password_kind)
+                .is_none()
     }
 
     async fn approve(&self, request: kd_session::runtime::ApprovalRequest) -> ApprovalDecision {
@@ -1557,6 +1646,12 @@ impl HostDelegate for Delegate {
             return ApprovalDecision::Deny;
         }
         let (mode, first_contact) = self.approval_for(&request);
+        let password = request.password_kind;
+        if !matches!(mode, Approval::Deny)
+            && let Some(reason) = self.desktop_refusal(mode, password)
+        {
+            return ApprovalDecision::DesktopUnavailable(reason);
+        }
         if let Some(windows) = &self.windows {
             windows
                 .password
@@ -1573,6 +1668,10 @@ impl HostDelegate for Delegate {
                     .contains(permission)
             })
             .filter(|p| {
+                #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+                if self.portal_view_only && *p == Permission::Input {
+                    return false;
+                }
                 #[cfg(feature = "agent")]
                 if self.agent_verified {
                     return matches!(
@@ -1677,6 +1776,11 @@ impl HostDelegate for Delegate {
                     .flatten()
             }
         };
+        if !matches!(mode, Approval::Deny)
+            && let Some(reason) = self.desktop_refusal(mode, password)
+        {
+            return ApprovalDecision::DesktopUnavailable(reason);
+        }
         #[cfg(feature = "agent")]
         if self.agent_verified
             && (!self.shared.agent.enabled.load(Ordering::Acquire)
@@ -1905,9 +2009,16 @@ impl HostRegistration {
         fresh_discovery: bool,
     ) -> Result<Self> {
         let (control, invitations, id) = node.register_control(id, fresh_discovery).await?;
-        let policy = policy
-            .apply_server(&control.policy().await?.policy_json)
-            .map_err(|_| kd_rendezvous::Error::Protocol("invalid server host policy"))?;
+        let policy = control
+            .policy()
+            .await
+            .and_then(|update| {
+                policy
+                    .apply_server(&update.policy_json)
+                    .map_err(|_| kd_rendezvous::Error::Protocol("invalid server host policy"))
+            })
+            .inspect_err(|error| node.connection_failures.report("registration", error))?;
+        node.connection_failures.clear();
         Ok(Self {
             id,
             control,
@@ -1958,25 +2069,26 @@ pub(crate) async fn retry_registration<T>(
             Error::Rendezvous(error) => error.registration_retry_reason(),
             _ => None,
         };
-        let retry_at = code.is_none().then(|| {
-            backoff.next_attempt(matches!(
-                error,
-                Error::Rendezvous(ref cause) if cause.wait_for_policy()
-            ))
-        });
+        let waiting_for_policy =
+            matches!(error, Error::Rendezvous(ref cause) if cause.wait_for_policy());
         node.reconnect
-            .wait(retry_at, || {
-                let update = if let Some(code) = code {
-                    tracing::info!(code, %error, "automatic server registration stopped");
-                    HostServerStatus::Error {
-                        code,
-                        message: error.to_string(),
-                    }
-                } else {
-                    HostServerStatus::Connecting { retry_at }
-                };
-                node.publish_registration_status(status, update, reason);
-            })
+            .wait(
+                &mut backoff,
+                code.is_none(),
+                waiting_for_policy,
+                |retry_at| {
+                    let update = if let Some(code) = code {
+                        tracing::info!(code, %error, "automatic server registration stopped");
+                        HostServerStatus::Error {
+                            code,
+                            message: error.to_string(),
+                        }
+                    } else {
+                        HostServerStatus::Connecting { retry_at }
+                    };
+                    node.publish_registration_status(status, update, reason);
+                },
+            )
             .await;
         node.publish_registration_status(
             status,
@@ -2334,7 +2446,14 @@ async fn run_host(
         })
     });
     let (switch_abort, mut switch_cancelled) = watch::channel(false);
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let portal_host = callbacks.default_resources && !callbacks.pattern && windows.is_none() && crate::resources::uses_portal();
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let portal_support = portal_host.then(kd_capture::portal::capabilities).flatten();
+    let service_desktop = callbacks.service_desktop.as_ref().map(|desktop| (desktop.state)());
     let delegate = Delegate {
+        #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+        portal_view_only: portal_support.is_some_and(|support| support.remote_desktop_version.is_none()),
         #[cfg(feature = "agent")]
         agent_generation,
         #[cfg(feature = "agent")]
@@ -2349,11 +2468,12 @@ async fn run_host(
         controller_platform: Cell::new(crate::Platform::Unspecified),
         approval: Cell::new(crate::SessionApproval::Automatic),
         windows: windows.clone(),
+        service_desktop,
         switch_claim: Cell::new(None),
         switch_abort,
         session_end: candidate.session.ended(),
     };
-    let prepared = if callbacks.default_resources || agent_verified || windows.is_some() {
+    let prepared = if service_desktop.is_some() || callbacks.default_resources || agent_verified || windows.is_some() {
         None
     } else {
         Some(resource_factory()?)
@@ -2409,6 +2529,11 @@ async fn run_host(
     if annotation.is_some() {
         kd_session::runtime::advertise_annotation(&mut hello);
     }
+    #[cfg(all(target_os = "linux", feature = "screen", feature = "input"))]
+    if callbacks.default_resources && !callbacks.pattern && !agent_verified
+        && (!portal_host || portal_support.is_some_and(|support| support.cursor_metadata)) {
+        kd_session::runtime::advertise_cursor_follow(&mut hello);
+    }
     #[cfg(feature = "assist")]
     let elevation = callbacks.assistance.elevation.clone();
     #[cfg(feature = "assist")]
@@ -2444,8 +2569,10 @@ async fn run_host(
     let multi_capture = match (&windows, &prepared) {
         (Some(windows), _) => windows.provider.supports_multiple_displays(),
         (_, Some(resources)) => resources.capturer.independent_display_capturer().is_some(),
-        _ => callbacks.pattern || kd_capture::native_multi_display_supported(),
+        _ => service_desktop.is_some() || callbacks.pattern || kd_capture::native_multi_display_supported(),
     };
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let multi_capture = multi_capture || portal_support.is_some();
     if multi_capture && !agent_verified && !recording_required {
         kd_session::runtime::advertise_multi_display(&mut hello);
     }
@@ -2476,7 +2603,7 @@ async fn run_host(
         use kd_session::Error::{Authentication, PeerKeyChanged, PermissionDenied};
         let reason = match error {
             kd_session::Error::Closed | kd_session::Error::Disconnected => return Ok(()),
-            Authentication(AuthStatus::Denied) | PermissionDenied => HostRejectionReason::PermissionDenied,
+            Authentication(AuthStatus::Denied) | kd_session::Error::DesktopUnavailable(_) | PermissionDenied => HostRejectionReason::PermissionDenied,
             Authentication(AuthStatus::TimedOut) => HostRejectionReason::ApprovalTimeout,
             Authentication(_) | PeerKeyChanged { .. } => HostRejectionReason::AuthenticationFailed,
             other => return Err(race::key_error(other)),
@@ -2496,7 +2623,8 @@ async fn run_host(
         candidate.session.shutdown().await;
         return Err(error);
     }
-    let ceiling = candidate
+    #[allow(unused_mut)]
+    let mut ceiling = candidate
         .session
         .ready()
         .expect("authenticated")
@@ -2506,32 +2634,117 @@ async fn run_host(
     directive_sender.send_modify(|directive| directive.ceiling = Some(ceiling.clone()));
     let mut desired = ceiling.clone();
     let mut local_permissions = directive_sender.subscribe();
-    let deferred = (windows.is_none() && prepared.is_none() && !ceiling.iter().any(|p| matches!(p, Permission::View | Permission::Input | Permission::Annotation)) && requested.iter().any(|p| matches!(p, Permission::View | Permission::Input | Permission::Annotation)) && !agent_verified).then(|| resource_factory.clone());
+    let deferred = (service_desktop.is_none() && windows.is_none() && prepared.is_none() && !ceiling.iter().any(|p| matches!(p, Permission::View | Permission::Input | Permission::Annotation)) && requested.iter().any(|p| matches!(p, Permission::View | Permission::Input | Permission::Annotation)) && !agent_verified).then(|| resource_factory.clone());
     if agent_verified && !ceiling.contains(&Permission::Agent) {
         callbacks.reject(HostRejectionReason::PermissionDenied, source_ip);
         let _ = candidate.session.close(kd_proto::v1::CloseReason::PermissionDenied).await;
         candidate.session.shutdown().await;
         return Err(kd_session::Error::PermissionDenied.into());
     }
+    // The viewer starts its control driver after authentication. Answer its
+    // keepalives and accept replacement paths while desktop resources open.
+    candidate.session.start_keepalive().await;
+    let _paths = crate::paths::start(node, &candidate.session, std::mem::take(&mut candidate.probes), candidate.mode, &session_id, hosted.server_id.clone()).await?;
     #[cfg(target_os = "macos")]
     let _activity = activity::HostActivity::acquire();
     #[cfg(windows)]
     let _timer_resolution = crate::windows_timer::Resolution::request();
-    let resources = match prepared {
-        Some(resources) => resources,
-        None if windows.is_some() => pattern_resources()?,
-        // Agent operations own their native resources lazily through the backend.
-        // The ordinary video/input driver must not open a second native desktop.
-        None if ceiling.contains(&Permission::Agent) => pattern_resources()?,
-        None if ceiling
-            .iter()
-            .any(|permission| matches!(permission, Permission::View | Permission::Input | Permission::Annotation)) =>
-        {
-            resource_factory()?
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let mut portal_closed = None;
+    #[allow(unused_mut)]
+    let mut grants_changed = false;
+    let mut service_clipboard = None;
+    #[cfg(feature = "audio")]
+    let mut service_audio = None;
+    let resources = if let (Some((epoch, _)), Some(desktop)) = (service_desktop, &callbacks.service_desktop) {
+            use kd_proto::v1::CloseReason;
+            let open = (desktop.open)(epoch).await;
+            if delegate.service_desktop_changed() || open.is_err() {
+                let reason = if delegate.service_desktop_changed() {
+                    CloseReason::HostShutdown
+                } else {
+                    CloseReason::InternalError
+                };
+                let _ = candidate.session.close(reason).await;
+                candidate.session.shutdown().await;
+                return open.and(Err(Error::Closed));
+            }
+            let open = open?;
+            service_clipboard = open.clipboard;
+            #[cfg(feature = "audio")]
+            { service_audio = Some(open.audio); }
+            let previous_len = ceiling.len();
+            ceiling.retain(|permission| match permission {
+                Permission::ClipboardRead | Permission::ClipboardWrite => service_clipboard.is_some(),
+                #[cfg(feature = "audio")]
+                Permission::Audio => open.audio_available,
+                _ => true,
+            });
+            grants_changed = ceiling.len() != previous_len;
+            open.desktop
+    } else {
+        match prepared {
+            Some(resources) => resources,
+            None if windows.is_some() => pattern_resources()?,
+            // Agent operations own their native resources lazily through the backend.
+            // The ordinary video/input driver must not open a second native desktop.
+            None if ceiling.contains(&Permission::Agent) => pattern_resources()?,
+            #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+            None if portal_host && ceiling.iter().any(|permission| matches!(permission, Permission::View | Permission::Input | Permission::Annotation)) => {
+                use kd_capture::portal::{PortalError, PortalSession};
+                use kd_proto::v1::CloseReason;
+                let mut ended = candidate.session.ended();
+                let acquired = tokio::select! {
+                    result = PortalSession::acquire(node.data_dir()) => result,
+                    _ = ended.wait_for(|end| *end != SessionEnd::Open) => return Ok(()),
+                    _ = stopped.wait_for(|stop| *stop) => {
+                        candidate.session.close(CloseReason::HostShutdown).await?;
+                        return Ok(());
+                    }
+                    reason = terminated(directive.clone()) => {
+                        candidate.session.close(reason).await?;
+                        return Ok(());
+                    }
+                };
+                let session = match acquired {
+                    Ok(session) => session,
+                    Err(error) => {
+                        let reason = match error {
+                            PortalError::Denied | PortalError::RestoreRejected | PortalError::Closed => CloseReason::PermissionDenied,
+                            _ => CloseReason::InternalError,
+                        };
+                        let _ = candidate.session.close(reason).await;
+                        return Err(crate::resources::portal_error(error));
+                    }
+                };
+                portal_closed = Some(session.closed());
+                if !session.has_input() && ceiling.contains(&Permission::Input) {
+                    grants_changed = true;
+                    ceiling.retain(|p| *p != Permission::Input);
+                }
+                let capture_session = session.clone();
+                let capture = tokio::task::spawn_blocking(move || kd_capture::PortalCapturer::new(capture_session))
+                    .await.map_err(|_| kd_session::Error::Closed)?;
+                match capture {
+                    Ok(capture) => crate::resources::portal_resources(session, capture)?,
+                    Err(error) => {
+                        let reason = if session.is_closed() { CloseReason::PermissionDenied } else { CloseReason::InternalError };
+                        let _ = candidate.session.close(reason).await;
+                        return Err(kd_session::Error::from(error).into());
+                    }
+                }
+            }
+            None if ceiling
+                .iter()
+                .any(|permission| matches!(permission, Permission::View | Permission::Input | Permission::Annotation)) =>
+            {
+                resource_factory()?
+            }
+            None => pattern_resources()?,
         }
-        None => pattern_resources()?,
     };
-    let _paths = crate::paths::start(node, &candidate.session, std::mem::take(&mut candidate.probes), candidate.mode, &session_id, hosted.server_id.clone()).await?;
+    #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+    let _sleep_inhibitor = kd_capture::portal::SleepInhibitor::acquire().await;
     let initial_path = candidate.path;
     let mut path_status = candidate.session.recovery_handle().and_then(|recovery| recovery.subscribe());
     #[cfg(feature = "agent")]
@@ -2546,6 +2759,11 @@ async fn run_host(
     let unattended = delegate.approval.get() == crate::SessionApproval::Automatic;
     let selected_console = windows.as_ref().map(|windows| windows.selected_console.subscribe());
     let (driver, handle) = HostSession::new(candidate.session, resources, Box::new(delegate))?;
+    if grants_changed {
+        desired.clone_from(&ceiling);
+        directive_sender.send_modify(|directive| directive.ceiling = Some(ceiling.clone()));
+        handle.set_permissions(ceiling.clone()).await?;
+    }
     let mut driver = driver.with_collaboration(callbacks.collaboration.clone(), session_id.clone());
     #[cfg(all(target_os = "macos", feature = "screen", feature = "input"))]
     if remote_virtual_displays {
@@ -2646,7 +2864,8 @@ async fn run_host(
         #[cfg(feature = "agent")]
         agent: Some(agent_tx),
         clipboard: callbacks.clipboard.clone(),
-        native_clipboard: true,
+        clipboard_factory: service_clipboard,
+        native_clipboard: service_desktop.is_none(),
         app_clipboard: false,
         #[cfg(feature = "workspace")]
         workspace_zoom: None,
@@ -2658,7 +2877,7 @@ async fn run_host(
         tunnel_localhost_only: callbacks.local.tunnel_localhost_only,
         echo_chat: callbacks.local.echo_chat,
         #[cfg(feature = "audio")]
-        audio: callbacks.assistance.audio.clone(),
+        audio: service_audio.unwrap_or_else(|| callbacks.assistance.audio.clone()),
         #[cfg(feature = "audio")]
         voice: callbacks.assistance.voice.clone(),
         #[cfg(feature = "screen")]
@@ -2729,6 +2948,15 @@ async fn run_host(
     });
     let driver = driver.run();
     tokio::pin!(driver);
+    let portal_revoked = async {
+        #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
+        if let Some(mut closed) = portal_closed {
+            let _ = closed.wait_for(|closed| *closed).await;
+            return;
+        }
+        std::future::pending::<()>().await;
+    };
+    tokio::pin!(portal_revoked);
     let local_terminated = terminated(directive_sender.subscribe());
     tokio::pin!(local_terminated);
     let terminated = terminated(directive);
@@ -2789,7 +3017,19 @@ async fn run_host(
                 }
                 std::future::pending::<()>().await
             } => {}
-            result = &mut driver => break result.map(|_| ()).map_err(Error::from),
+            result = async {
+                tokio::select! {
+                    biased;
+                    _ = &mut portal_revoked => None,
+                    result = &mut driver => Some(result),
+                }
+            } => {
+                if let Some(result) = result { break result.map(|_| ()).map_err(Error::from); }
+                tracing::info!(%session_id, "Wayland desktop portal ended screen sharing");
+                let _ = callbacks.events.send(HostEvent::Error("The Wayland desktop portal ended screen sharing".into()));
+                handle.close(kd_proto::v1::CloseReason::PermissionDenied).await?;
+                break driver.await.map(|_| ()).map_err(Error::from);
+            }
             _ = stopped.changed() => { handle.close(kd_proto::v1::CloseReason::HostShutdown).await?; break driver.await.map(|_| ()).map_err(Error::from); }
             Ok(_) = switch_cancelled.wait_for(|cancelled| *cancelled) => { handle.close(kd_proto::v1::CloseReason::Normal).await?; break driver.await.map(|_| ()).map_err(Error::from); }
             reason = &mut local_terminated => { handle.close(reason).await?; break driver.await.map(|_| ()).map_err(Error::from); }
@@ -3110,6 +3350,98 @@ mod tests {
                 host.stop().await.unwrap();
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn keeps_the_original_link_alive_during_desktop_setup() {
+        tokio::time::timeout(
+            Duration::from_secs(40),
+            tokio::task::LocalSet::new().run_until(async {
+                let root = tempfile::tempdir().unwrap();
+                let node = |directory| {
+                    Node::new(NodeConfig {
+                        data_dir: Some(root.path().join(directory)),
+                        server: Some(String::new()),
+                        listen: "127.0.0.1:0".parse().unwrap(),
+                        ..Default::default()
+                    })
+                    .unwrap()
+                };
+                let device = node("host");
+                let viewer = node("viewer");
+                let (release, ready) = watch::channel(false);
+                let desktop = ServiceDesktop {
+                    state: Rc::new(|| (1, ServiceDesktopAccess::Interactive)),
+                    open: Rc::new(move |epoch| {
+                        assert_eq!(epoch, 1);
+                        let mut ready = ready.clone();
+                        Box::pin(async move {
+                            ready.wait_for(|ready| *ready).await.unwrap();
+                            Ok(ServiceDesktopResources {
+                                desktop: pattern_resources()?,
+                                clipboard: None,
+                                #[cfg(feature = "audio")]
+                                audio: kd_session::runtime::FeatureOptions::default().audio,
+                                #[cfg(feature = "audio")]
+                                audio_available: false,
+                            })
+                        })
+                    }),
+                };
+                let mut host = device
+                    .start_service_host(
+                        HostConfig {
+                            approval: Approval::Prompt,
+                            pattern: true,
+                            ..Default::default()
+                        },
+                        desktop,
+                        12,
+                    )
+                    .await
+                    .unwrap();
+                let address = device.local_addr().unwrap();
+                let key = device.public_key();
+                let connecting = tokio::task::spawn_local(async move {
+                    viewer
+                        .connect_direct(
+                            address,
+                            Some(key),
+                            ConnectConfig {
+                                permissions: vec![Permission::Chat],
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                });
+                loop {
+                    if let HostEvent::ConnectionRequest(request) = host.next_event().await.unwrap()
+                    {
+                        assert!(host.approve(request.request_id, true));
+                        break;
+                    }
+                }
+                let mut remote = connecting.await.unwrap().unwrap();
+                let generation = remote.take_diagnostics().unwrap().path_generation;
+                let received = remote.statistics().bytes_received;
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    assert_eq!(remote.link_status().health, crate::LinkHealth::Good);
+                }
+                assert!(remote.statistics().bytes_received > received);
+                assert_eq!(
+                    remote.take_diagnostics().unwrap().path_generation,
+                    generation
+                );
+                release.send_replace(true);
+                remote.send_chat("desktop ready").await.unwrap();
+                assert_eq!(remote.recv_chat().await.unwrap(), "desktop ready");
+                remote.close().await.unwrap();
+                host.stop().await.unwrap();
+            }),
+        )
+        .await
+        .expect("desktop setup or link test timed out");
     }
 
     #[tokio::test]

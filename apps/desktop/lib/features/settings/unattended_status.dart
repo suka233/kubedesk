@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
 import '../../shell/settings_controller.dart';
+import '../home/host_support.dart';
 
 /// The conditions for reaching this computer when nobody is sitting at it.
 enum UnattendedKind { fixedPassword, background, permissions, approval }
@@ -16,11 +17,16 @@ enum UnattendedBlock {
   /// Windows without the installed service (portable mode).
   afterInstall,
 
-  /// The Windows service is installed but not running; it is managed by the system.
+  /// The Windows or Linux service is installed but not running; the system's
+  /// service manager starts it.
   serviceStopped,
 
   /// An administrator fixed the accept mode.
   managed,
+
+  /// The service lets only an administrator of the computer change it (Linux),
+  /// and this sign-in is not one.
+  administrator,
 }
 
 class UnattendedItem {
@@ -37,21 +43,41 @@ class UnattendedItem {
 /// [UnattendedStatus] turned into the list of conditions this platform has.
 ///
 /// Unattended access needs a fixed password (or a mode that accepts passwords
-/// directly), something that keeps running with the window closed, on macOS the
-/// screen and input permissions, and an accept mode that does not wait for a
-/// click: everything except "always ask me".
+/// directly), something that keeps running with the window closed (on Linux the
+/// background service of the deb package), on macOS the screen and input
+/// permissions, and an accept mode that does not wait for a click: everything
+/// except "always ask me".
 class UnattendedReadiness {
-  UnattendedReadiness(this.items, {required this.backgroundEnabled, required this.platform});
+  UnattendedReadiness(
+    this.items, {
+    required this.backgroundEnabled,
+    required this.platform,
+    this.readOnly = false,
+    this.drmCapture,
+  });
 
   factory UnattendedReadiness.from(
     UnattendedStatus status, {
     required DevicePlatform platform,
     required bool approvalManaged,
+    bool readOnly = false,
   }) {
     final items = <UnattendedItem>[
-      UnattendedItem(UnattendedKind.fixedPassword, met: status.hasFixedPassword),
+      UnattendedItem(
+        UnattendedKind.fixedPassword,
+        met: status.hasFixedPassword,
+        block: readOnly ? UnattendedBlock.administrator : UnattendedBlock.none,
+      ),
       if (platform == DevicePlatform.macos)
         UnattendedItem(UnattendedKind.background, met: status.backgroundEnabled)
+      else if (platform == DevicePlatform.linux)
+        // Only a computer with the service gets here, so the service exists; it
+        // runs or it is stopped, and systemd starts it.
+        UnattendedItem(
+          UnattendedKind.background,
+          met: status.backgroundAvailable && status.backgroundEnabled,
+          block: status.backgroundEnabled ? UnattendedBlock.none : UnattendedBlock.serviceStopped,
+        )
       else if (platform == DevicePlatform.windows)
         UnattendedItem(
           UnattendedKind.background,
@@ -69,6 +95,8 @@ class UnattendedReadiness {
         met: status.approvalMode != ApprovalMode.alwaysConfirm,
         block: approvalManaged && status.approvalMode == ApprovalMode.alwaysConfirm
             ? UnattendedBlock.managed
+            : readOnly
+            ? UnattendedBlock.administrator
             : UnattendedBlock.none,
       ),
     ];
@@ -76,14 +104,32 @@ class UnattendedReadiness {
       items,
       backgroundEnabled: status.backgroundEnabled,
       platform: platform,
+      readOnly: readOnly,
+      drmCapture: status.drmCapture,
     );
   }
+
+  /// Whether [platform] has unattended access at all. A Linux desktop has it
+  /// only with the background service of the deb package; see [availableTo].
+  static bool appliesTo(DevicePlatform platform) => platform != DevicePlatform.linux;
+
+  /// Whether this computer has unattended access to set up: every desktop but
+  /// Linux, and a Linux desktop that has the background service installed.
+  static bool availableTo(KubeDeskClient client) =>
+      appliesTo(client.localDevice.platform) || linuxServiceOf(client) != LinuxService.absent;
 
   final List<UnattendedItem> items;
 
   /// Whether the background process runs now (selects whose permissions to show).
   final bool backgroundEnabled;
   final DevicePlatform platform;
+
+  /// Whether the service lets this sign-in only look (Linux, not an administrator).
+  final bool readOnly;
+
+  /// Whether the Linux service captures the sign-in and lock screens straight from the graphics
+  /// card (an experimental setting). Null when this service does not offer it.
+  final bool? drmCapture;
 
   int get missing => items.where((i) => !i.met).length;
   bool get ready => missing == 0;
@@ -96,10 +142,18 @@ Future<UnattendedReadiness?> loadUnattendedReadiness() async {
     final status = await client.connectTargets.unattendedStatus();
     final managed =
         client.hostSecurityAccess?.hostSecurity.managed.contains('approvalMode') ?? false;
+    final platform = client.localDevice.platform;
+    // Whether the service lets this sign-in change anything is on the Linux service only, and
+    // either of its two reports says it.
+    final readOnly =
+        platform == DevicePlatform.linux &&
+        (status.readOnly ||
+            ((await client.desktopMaintenance?.hostServiceStatus())?.readOnly ?? false));
     return UnattendedReadiness.from(
       status,
-      platform: client.localDevice.platform,
+      platform: platform,
       approvalManaged: managed,
+      readOnly: readOnly,
     );
   } on Exception {
     return null;

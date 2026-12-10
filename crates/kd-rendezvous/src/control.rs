@@ -25,10 +25,11 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
-use crate::{Error, Result, ServerInfo, local_candidates, wire::Channel};
+use crate::{ConnectionFailures, Error, Result, ServerInfo, local_candidates, wire::Channel};
 
 const QUIC_LEAD: Duration = Duration::from_millis(300);
 const WEBSOCKET_PREFERENCE_TTL: Duration = Duration::from_secs(10 * 60);
+const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 type QuicDestination = (String, [u8; 32]);
 
@@ -37,7 +38,7 @@ pub struct ReconnectBackoff(Duration);
 
 impl Default for ReconnectBackoff {
     fn default() -> Self {
-        Self(Duration::from_secs(1))
+        Self(INITIAL_RECONNECT_DELAY)
     }
 }
 
@@ -52,7 +53,9 @@ impl ReconnectBackoff {
         self.0 = (base * 2).min(MAX_RECONNECT_DELAY);
         // Use process-randomized hash seeds for scheduling jitter.
         let sample = RandomState::new().build_hasher().finish() as f64 / u64::MAX as f64;
-        Instant::now() + base.mul_f64(0.8 + 0.4 * sample)
+        let minimum = base.mul_f64(0.8);
+        let maximum = base.mul_f64(1.2).min(MAX_RECONNECT_DELAY);
+        Instant::now() + minimum + (maximum - minimum).mul_f64(sample)
     }
 }
 
@@ -69,21 +72,31 @@ impl ReconnectTrigger {
         self.manual.notify_waiters();
     }
 
-    /// Shortens an automatic retry's wait after a change of local addresses.
+    /// Shortens the first retry's wait after a change of local addresses.
     pub fn network_changed(&self) {
         self.network.notify_waiters();
     }
 
-    /// Arms the wakeups before publishing the wait state.
-    pub async fn wait(&self, retry_at: Option<Instant>, publish: impl FnOnce()) {
+    /// Arms the wakeups before publishing the deadline, or waits for an explicit retry.
+    pub async fn wait(
+        &self,
+        backoff: &mut ReconnectBackoff,
+        retry: bool,
+        waiting_for_policy: bool,
+        publish: impl FnOnce(Option<Instant>),
+    ) {
+        // A change of route can help immediately. Once a retry has failed, the
+        // remaining waits must elapse even if interface addresses keep changing.
+        let first_retry = backoff.0 == INITIAL_RECONNECT_DELAY;
+        let retry_at = retry.then(|| backoff.next_attempt(waiting_for_policy));
         let manual = self.manual.notified();
         let network = self.network.notified();
-        publish();
+        publish(retry_at);
         if let Some(retry_at) = retry_at {
             tokio::select! {
                 _ = tokio::time::sleep_until(retry_at) => {},
-                _ = manual => {},
-                _ = network => {},
+                _ = manual => tracing::debug!("server retry requested"),
+                _ = network, if first_retry => tracing::debug!("server retry accelerated by an address change"),
             }
         } else {
             manual.await;
@@ -222,7 +235,7 @@ impl ControlConnection {
         identity: Arc<DeviceIdentity>,
         transports: Transports,
     ) -> Result<Self> {
-        Self::connect_using(info, identity, transports, None).await
+        Self::connect_using(info, identity, transports, None, Arc::default()).await
     }
 
     /// Connects and reconnects exclusively over WebSocket through the configured proxy.
@@ -231,16 +244,33 @@ impl ControlConnection {
         identity: Arc<DeviceIdentity>,
         proxy: ProxyConfig,
     ) -> Result<Self> {
-        Self::connect_using(info, identity, Transports::websocket_only(), Some(proxy)).await
+        Self::connect_using(
+            info,
+            identity,
+            Transports::websocket_only(),
+            Some(proxy),
+            Arc::default(),
+        )
+        .await
     }
 
-    async fn connect_using(
+    /// Connects with shared failure logging across discovery, transport and registration.
+    pub async fn connect_using(
         info: ServerInfo,
         identity: Arc<DeviceIdentity>,
         transports: Transports,
         proxy: Option<ProxyConfig>,
+        failures: Arc<ConnectionFailures>,
     ) -> Result<Self> {
-        let channel = establish(&info, &identity, &transports, proxy.as_ref(), false).await?;
+        let channel = establish(
+            &info,
+            &identity,
+            &transports,
+            proxy.as_ref(),
+            false,
+            Some(&failures),
+        )
+        .await?;
         let (commands, receiver) = mpsc::channel(32);
         let (events, mut observed) = broadcast::channel(64);
         let policy = watch::channel(None).0;
@@ -282,6 +312,7 @@ impl ControlConnection {
             publish_status,
             reconnect.clone(),
             active_session_ids.clone(),
+            failures,
         ));
         Ok(Self {
             policy,
@@ -351,7 +382,7 @@ impl ControlConnection {
         self.reconnect.reconnect_now();
     }
 
-    /// Wakes an automatic retry after a local network change.
+    /// Wakes the first retry after a local network change.
     pub fn network_changed(&self) {
         self.reconnect.network_changed();
     }
@@ -549,6 +580,7 @@ async fn establish(
     transports: &Transports,
     proxy: Option<&ProxyConfig>,
     relay: bool,
+    failures: Option<&ConnectionFailures>,
 ) -> Result<Channel> {
     let started = Instant::now();
     let pin = info.pinned_key()?;
@@ -574,7 +606,12 @@ async fn establish(
                     Err(Error::Timeout)
                 }
             });
-        tracing::info!(
+        if let Err(error) = &result
+            && let Some(failures) = failures
+        {
+            failures.report("websocket", error);
+        }
+        tracing::debug!(
             stage = "server_transport",
             transport = "WebSocket",
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -609,7 +646,12 @@ async fn establish(
                 let result = tokio::time::timeout(transports.quic_timeout, attempt)
                     .await
                     .unwrap_or(Err(Error::Timeout));
-                tracing::info!(
+                if let Err(error) = &result
+                    && let Some(failures) = failures
+                {
+                    failures.report("quic", error);
+                }
+                tracing::debug!(
                     stage = "server_transport",
                     transport = "QUIC",
                     elapsed_ms = started.elapsed().as_millis() as u64,
@@ -629,12 +671,14 @@ async fn establish(
         None => return Err(Error::Protocol("no transport enabled")),
     };
     if !relay {
+        let metrics = channel.link.metrics();
         tracing::debug!(
             stage = "server_connected",
-            transport = match channel.link.metrics().kind {
+            transport = match metrics.kind {
                 TransportKind::Quic => "QUIC",
                 _ => "WebSocket",
             },
+            peer_addr = ?metrics.peer_addr,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "server control connected"
         );
@@ -725,7 +769,7 @@ async fn relay_bind_using(
     if token.len() != 16 || !matches!(role, PeerRole::Controller | PeerRole::Device) {
         return Err(Error::Protocol("invalid relay binding"));
     }
-    let mut channel = establish(info, identity, transports, proxy, true).await?;
+    let mut channel = establish(info, identity, transports, proxy, true, None).await?;
     let result = tokio::time::timeout(Duration::from_secs(35), async {
         channel
             .send(Payload::RelayBind(RelayBind {
@@ -802,6 +846,7 @@ async fn actor(
     publish_status: impl Fn(ControlStatus, Option<&'static str>),
     reconnect: Arc<ReconnectTrigger>,
     active_session_ids: Arc<ActiveSessionIds>,
+    failures: Arc<ConnectionFailures>,
 ) {
     let mut saved = None;
     loop {
@@ -829,24 +874,35 @@ async fn actor(
         let retry = async {
             loop {
                 let reason = error.registration_retry_reason();
-                let retry_at = error
-                    .can_retry()
-                    .then(|| backoff.next_attempt(error.wait_for_policy()));
                 reconnect
-                    .wait(retry_at, || {
-                        let status = if retry_at.is_some() {
-                            ControlStatus::Connecting { retry_at }
-                        } else {
-                            tracing::info!(%error, "automatic server reconnect stopped");
-                            ControlStatus::Error(Arc::new(error))
-                        };
-                        publish_status(status, reason);
-                    })
+                    .wait(
+                        &mut backoff,
+                        error.can_retry(),
+                        error.wait_for_policy(),
+                        |retry_at| {
+                            let status = if retry_at.is_some() {
+                                ControlStatus::Connecting { retry_at }
+                            } else {
+                                tracing::info!(%error, "automatic server reconnect stopped");
+                                ControlStatus::Error(Arc::new(error))
+                            };
+                            publish_status(status, reason);
+                        },
+                    )
                     .await;
                 publish_status(ControlStatus::Connecting { retry_at: None }, reason);
                 tracing::debug!("retrying server control connection");
                 let current = info.borrow().clone();
-                match establish(&current, &identity, &transports, proxy.as_ref(), false).await {
+                match establish(
+                    &current,
+                    &identity,
+                    &transports,
+                    proxy.as_ref(),
+                    false,
+                    Some(&failures),
+                )
+                .await
+                {
                     Ok(mut next) => {
                         match restore(
                             &mut next,
@@ -859,6 +915,7 @@ async fn actor(
                         {
                             Ok(()) => break next,
                             Err(cause) => {
+                                failures.report("registration", &cause);
                                 next.link.close("registration restore failed");
                                 error = cause;
                             }
@@ -871,8 +928,13 @@ async fn actor(
                                 Ok(Some(next)) => {
                                     info.send_replace(next);
                                 }
-                                Err(cause) if !cause.can_retry() => error = cause,
-                                _ => {}
+                                Err(cause) => {
+                                    failures.discovery(&cause);
+                                    if !cause.can_retry() {
+                                        error = cause;
+                                    }
+                                }
+                                Ok(None) => {}
                             }
                         }
                     }
@@ -884,6 +946,7 @@ async fn actor(
             channel = retry => channel,
             () = reject_disconnected(&mut commands) => return,
         };
+        failures.clear();
         let kind = channel.link.metrics().kind;
         publish_status(ControlStatus::Connected(kind), None);
         tracing::info!(transport = ?kind, "server control reconnected");
@@ -1271,10 +1334,11 @@ mod tests {
             for seconds in [1, 2, 4, 8, 16, 30, 30, 30] {
                 let base = Duration::from_secs(seconds);
                 let delay = backoff.next_attempt(false) - Instant::now();
-                assert!((base.mul_f64(0.8)..=base.mul_f64(1.2)).contains(&delay));
+                let maximum = base.mul_f64(1.2).min(MAX_RECONNECT_DELAY);
+                assert!((base.mul_f64(0.8)..=maximum).contains(&delay));
             }
             let delay = ReconnectBackoff::default().next_attempt(true) - Instant::now();
-            assert!((Duration::from_secs(24)..=Duration::from_secs(36)).contains(&delay));
+            assert!((Duration::from_secs(24)..=MAX_RECONNECT_DELAY).contains(&delay));
         }
     }
 
@@ -1282,27 +1346,62 @@ mod tests {
     async fn reconnect_wakeups_only_apply_to_the_current_wait() {
         let trigger = ReconnectTrigger::default();
         let start = Instant::now();
-        let deadline = start + Duration::from_secs(30);
+        let mut backoff = ReconnectBackoff::default();
         trigger.reconnect_now();
-        let wait = trigger.wait(Some(deadline), || ());
+        let wait = trigger.wait(&mut backoff, true, false, |_| ());
         tokio::pin!(wait);
         assert!(futures::poll!(wait.as_mut()).is_pending());
         trigger.reconnect_now();
         wait.await;
         assert_eq!(Instant::now(), start);
 
+        let mut backoff = ReconnectBackoff::default();
         trigger
-            .wait(Some(deadline), || trigger.network_changed())
+            .wait(&mut backoff, true, false, |_| trigger.network_changed())
             .await;
         assert_eq!(Instant::now(), start);
 
-        let stopped = trigger.wait(None, || ());
+        let stopped = trigger.wait(&mut backoff, false, false, |_| ());
         tokio::pin!(stopped);
         assert!(futures::poll!(stopped.as_mut()).is_pending());
         trigger.network_changed();
         assert!(futures::poll!(stopped.as_mut()).is_pending());
         trigger.reconnect_now();
         stopped.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flapping_addresses_only_accelerate_the_first_retry() {
+        let trigger = ReconnectTrigger::default();
+        let mut backoff = ReconnectBackoff::default();
+        let start = Instant::now();
+        trigger
+            .wait(&mut backoff, true, false, |_| trigger.network_changed())
+            .await;
+        assert_eq!(Instant::now(), start);
+
+        let attempts = async {
+            for _ in 0..8 {
+                let mut deadline = None;
+                trigger
+                    .wait(&mut backoff, true, false, |retry_at| deadline = retry_at)
+                    .await;
+                assert!(
+                    Instant::now() >= deadline.unwrap(),
+                    "a change skipped the retry wait"
+                );
+            }
+        };
+        let address_changes = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                trigger.network_changed();
+            }
+        };
+        tokio::select! {
+            () = attempts => {},
+            () = address_changes => unreachable!("address changes run until the test finishes"),
+        }
     }
 
     #[tokio::test(start_paused = true)]

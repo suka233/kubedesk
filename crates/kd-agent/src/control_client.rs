@@ -55,6 +55,20 @@ pub fn macos_helper_enabled(app_data_dir: &Path) -> bool {
         .is_some_and(|settings| settings["enabled"].as_bool() == Some(true))
 }
 
+/// Whether the Linux package installed the system service.
+#[cfg(target_os = "linux")]
+pub fn linux_service_installed() -> bool {
+    std::env::var_os("APPIMAGE").is_none() && Path::new(crate::linux::UNIT).is_file()
+}
+
+/// Checks the root-owned Linux listener without requiring access to its panel.
+#[cfg(target_os = "linux")]
+pub async fn linux_service_running() -> bool {
+    tokio::time::timeout(Duration::from_millis(200), linux_stream())
+        .await
+        .is_ok_and(|result| result.is_ok())
+}
+
 /// A connection to the local service, created and driven on the caller's LocalSet.
 #[derive(Clone)]
 pub struct Client {
@@ -94,7 +108,12 @@ impl Client {
             }
             Self::from_stream(stream).await
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        {
+            let _ = app_data_dir;
+            Self::from_stream(linux_stream().await?).await
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = app_data_dir;
             Err(io::Error::new(
@@ -220,6 +239,36 @@ impl Client {
             .map_err(|_| Failure::new("timeout", "Service operation timed out"))?
             .map_err(|_| Failure::new("offline", "Service disconnected"))?
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn linux_stream() -> io::Result<tokio::net::UnixStream> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    if std::env::var_os("APPIMAGE").is_some() {
+        return Err(io::Error::from(io::ErrorKind::NotFound));
+    }
+    let path = Path::new(crate::linux::PANEL_SOCKET);
+    let directory = std::fs::symlink_metadata(path.parent().expect("panel socket directory"))?;
+    let socket = std::fs::symlink_metadata(path)?;
+    if !directory.is_dir()
+        || directory.uid() != 0
+        || directory.mode() & 0o022 != 0
+        || !socket.file_type().is_socket()
+        || socket.uid() != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unsafe service socket",
+        ));
+    }
+    let stream = tokio::net::UnixStream::connect(path).await?;
+    if stream.peer_cred()?.uid() != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "service peer must be root",
+        ));
+    }
+    Ok(stream)
 }
 
 #[cfg(test)]

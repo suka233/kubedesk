@@ -315,6 +315,18 @@ void main() {
       expect(find.byKey(const ValueKey('match-window-switch')), findsOneWidget);
     });
 
+    testWidgets(
+      'is hidden on Linux even when the Mac offers it',
+      (tester) async {
+        final (session, _) = await _pumpMain(tester);
+        expect(session.appViewState.supported, isTrue);
+        await _openDisplayMenu(tester);
+        expect(find.byKey(_entry), findsNothing);
+        expect(find.byKey(const ValueKey('match-window-switch')), findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+
     appTest('is greyed out where the other computer has not allowed it, with the reason', (
       tester,
     ) async {

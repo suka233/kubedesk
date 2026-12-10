@@ -18,6 +18,7 @@ import 'package:kubedesk_desktop/windowing/remote_app_windows.dart';
 import 'package:kubedesk_desktop/windowing/workspace.dart';
 
 import '../../../windowing/fake_window_host.dart';
+import '../../install/_fake_installer_offers.dart';
 import '../app_windows/_seamless_harness.dart';
 import '_shell_harness.dart';
 
@@ -605,6 +606,30 @@ void main() {
   });
 
   group('the questions of the connection', () {
+    seamlessTest('cancelling a cold app launch leaves an installer offer open', (tester) async {
+      final offers = FakeInstallerOffers();
+      addTearDown(offers.dispose);
+      final connection = Completer<RemoteSession?>();
+      final r = await LauncherRig.create(
+        client: MockKubeDeskClient(options: const MockOptions.test(), maintenance: offers),
+        connect: (_, _, _) => connection.future,
+      );
+      final launch = r.launcher.open(_chrome, quitOnCancel: true);
+      await settle(tester);
+      expect(r.presenter.shown, 1);
+      const offer = InstallerOffer(
+        kind: InstallerOfferKind.newer,
+        version: '0.1.5',
+        installedVersion: '0.1.4',
+        fileName: 'setup.exe',
+      );
+      offers.open(offer);
+      connection.complete(null);
+      expect(await launch, AppLinkResult.cancelled);
+      expect(r.shell.host.calls, isNot(contains('quit')));
+      expect(offers.currentInstallerOffer, same(offer));
+    });
+
     testWidgets('are asked in the main window, and the card steps aside while they are', (
       tester,
     ) async {

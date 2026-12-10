@@ -93,10 +93,11 @@ class _SignInButton extends StatelessWidget {
         onPressed: onPressed,
       );
     }
-    return OutlinedButton.icon(
-      style: OutlinedButton.styleFrom(
+    // A text button: signing in is optional, so it does not need a frame to be found.
+    return TextButton.icon(
+      style: TextButton.styleFrom(
         minimumSize: const Size(0, 36),
-        padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16),
+        padding: const EdgeInsets.symmetric(horizontal: KdTokens.s12),
       ),
       onPressed: onPressed,
       icon: const Icon(Icons.person_outline_rounded, size: 18),

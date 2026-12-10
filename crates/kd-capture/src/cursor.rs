@@ -1,5 +1,15 @@
-use crate::{CursorShape, Point};
+use crate::CursorShape;
+#[cfg(any(target_os = "windows", test))]
+use crate::Point;
 
+pub(crate) fn unpremultiply(channel: u8, alpha: u8) -> u8 {
+    if alpha == 0 {
+        return 0;
+    }
+    ((u32::from(channel) * 255 + u32::from(alpha) / 2) / u32::from(alpha)).min(255) as u8
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn masked_shape(
     width: u32,
     height: u32,
@@ -26,12 +36,7 @@ pub(crate) fn masked_shape(
             if alpha {
                 let a = color.expect("alpha cursor has a color plane")[offset + 3];
                 for channel in 0..3 {
-                    rgba[offset + channel] = if a == 0 {
-                        0
-                    } else {
-                        ((u32::from(rgb[channel]) * 255 + u32::from(a) / 2) / u32::from(a)).min(255)
-                            as u8
-                    };
+                    rgba[offset + channel] = unpremultiply(rgb[channel], a);
                 }
                 rgba[offset + 3] = a;
             } else {

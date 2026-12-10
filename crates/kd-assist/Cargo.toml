@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 default = ["audio", "assist"]
-audio = ["dep:opus", "dep:cpal", "dep:pkg-config", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-media", "dep:objc2-core-audio-types", "dep:objc2-screen-capture-kit", "dep:block2", "dep:dispatch2", "dep:async-trait", "dep:cc", "dep:windows"]
+audio = ["dep:opus", "dep:cpal", "dep:pkg-config", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-media", "dep:objc2-core-audio-types", "dep:objc2-screen-capture-kit", "dep:block2", "dep:dispatch2", "dep:async-trait", "dep:cc", "dep:windows", "dep:kd-capture", "kd-capture/pipewire"]
 assist = [
     "dep:mdns-sd", "dep:mac_address", "dep:kd-input", "dep:windows-sys",
     "dep:kd-capture", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics",
@@ -46,6 +46,9 @@ cc = { version = "1", optional = true }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 mac_address = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+kd-capture = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 kd-capture = { workspace = true, optional = true, features = ["native"] }

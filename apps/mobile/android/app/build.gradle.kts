@@ -81,6 +81,7 @@ android {
     buildTypes {
         release {
             signingConfig = releaseSigningConfig
+            proguardFiles("proguard-rules.pro")
         }
     }
 }

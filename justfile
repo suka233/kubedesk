@@ -100,6 +100,18 @@ wasm:
 linux-test:
     sh tools/linux-test/run.sh
 
+# Build and exercise the Linux release bundle, saving evidence in the given directory.
+linux-desktop-test artifacts:
+    bash tools/linux-desktop/run.sh {{ quote(artifacts) }}
+
+# Build the Linux deb and AppImage in the Ubuntu 22.04 builder.
+linux-desktop-package output arch="amd64":
+    bash tools/linux-desktop/run.sh {{ quote(output) }} --package {{ quote(arch) }}
+
+# Exercise the control flow using an installed x86_64 deb.
+linux-desktop-test-deb artifacts deb:
+    bash tools/linux-desktop/run.sh {{ quote(artifacts) }} --deb {{ quote(deb) }}
+
 # Run isolated local NAT and network impairment scenarios.
 netsim scenario="all":
     sh tools/netsim/run.sh {{ quote(scenario) }}

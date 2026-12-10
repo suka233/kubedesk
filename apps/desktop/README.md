@@ -1,6 +1,6 @@
 # KubeDesk desktop
 
-Flutter desktop application for macOS and Windows. It is the controller and
+Flutter desktop application for Linux, macOS, and Windows. It is the controller and
 host user interface: home page, first-run setup, connection flow, remote
 session windows with tabs, file transfer, chat and settings.
 
@@ -27,7 +27,7 @@ can be used without a server.
 | `lib/features/settings/` | Settings page and fixed-password dialog |
 | `lib/features/debug/` | Debug menu, only shown with the mock client |
 | `lib/l10n/` | Messages (`src/*.json`), generated ARB files and localisation code |
-| `macos/`, `windows/` | Platform projects, including the native window manager |
+| `linux/`, `macos/`, `windows/` | Platform projects, including the native window manager |
 
 ## Run
 
@@ -35,6 +35,9 @@ can be used without a server.
 cd apps/desktop
 flutter run -d macos        # or: flutter run -d windows
 ```
+
+Build and package for Linux with Docker from the repository root. See the
+[Linux desktop build instructions](../../tools/linux-desktop/README.md).
 
 Checks for the whole Flutter workspace run from the repository root with
 `just flutter` (analysis, localisation check and all tests).

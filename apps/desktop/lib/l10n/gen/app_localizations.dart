@@ -123,6 +123,12 @@ abstract class AppLocalizations {
   /// **'This is the server from Settings. Change it there if it is not yours.'**
   String get signInServerNote;
 
+  /// Note under the sign-in form: signing in is optional and there is no self-service sign-up.
+  ///
+  /// In en, this message translates to:
+  /// **'Don\'t have an account? KubeDesk servers don\'t offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.'**
+  String get signInNoAccountNote;
+
   /// No description provided for @signInNoServerTitle.
   ///
   /// In en, this message translates to:
@@ -294,7 +300,7 @@ abstract class AppLocalizations {
   /// No description provided for @accountSignedOutHint.
   ///
   /// In en, this message translates to:
-  /// **'Sign in to see your devices and address books on the home page, and to create guest links.'**
+  /// **'Accounts are created by the server administrator. Sign in to see your devices and address books on the home page, and to create guest links.'**
   String get accountSignedOutHint;
 
   /// No description provided for @accountAdminPill.
@@ -903,23 +909,17 @@ abstract class AppLocalizations {
   /// **'Address books'**
   String get addressBookTab;
 
-  /// No description provided for @myDevicesSignedOutTitle.
+  /// First line of the quiet note on the home page while signed out: signing in is optional.
   ///
   /// In en, this message translates to:
-  /// **'Sign in to use your devices'**
-  String get myDevicesSignedOutTitle;
+  /// **'You can connect by ID without signing in.'**
+  String get myDevicesSignedOutLead;
 
-  /// No description provided for @myDevicesSignedOutBody.
+  /// Second line of the quiet note on the home page while signed out, next to the Sign in text button.
   ///
   /// In en, this message translates to:
-  /// **'Your devices and address books appear here once you sign in.'**
-  String get myDevicesSignedOutBody;
-
-  /// No description provided for @myDevicesSignIn.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign in'**
-  String get myDevicesSignIn;
+  /// **'Accounts are created by the server administrator. Sign in to sync your device list.'**
+  String get myDevicesSignedOutNote;
 
   /// No description provided for @myDevicesRefreshing.
   ///
@@ -3104,6 +3104,96 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not forget the password. Try again.'**
   String get forgetPasswordFailed;
+
+  /// Connection error title: the Linux computer is at the Wayland sign-in screen, which the service cannot capture unless DRM capture is on.
+  ///
+  /// In en, this message translates to:
+  /// **'The sign-in screen can’t be controlled'**
+  String get connectLinuxWaylandSignInTitle;
+
+  /// No description provided for @connectLinuxWaylandSignInBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.'**
+  String get connectLinuxWaylandSignInBody;
+
+  /// Hint for the Wayland sign-in screen error. The quoted name is the title of the DRM switch in the settings of that computer.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.'**
+  String get connectLinuxWaylandSignInHint;
+
+  /// Connection error title: the Linux computer shows a text console (TTY).
+  ///
+  /// In en, this message translates to:
+  /// **'The computer is at a text console'**
+  String get connectLinuxTextConsoleTitle;
+
+  /// No description provided for @connectLinuxTextConsoleBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is on a text console (TTY), not a graphical desktop.'**
+  String get connectLinuxTextConsoleBody;
+
+  /// No description provided for @connectLinuxTextConsoleHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch it back to the graphical desktop, then try again.'**
+  String get connectLinuxTextConsoleHint;
+
+  /// Connection error title: the Linux computer has no graphical session.
+  ///
+  /// In en, this message translates to:
+  /// **'There is no desktop to control'**
+  String get connectLinuxNoGraphicalSessionTitle;
+
+  /// No description provided for @connectLinuxNoGraphicalSessionBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer has no graphical desktop available.'**
+  String get connectLinuxNoGraphicalSessionBody;
+
+  /// No description provided for @connectLinuxNoGraphicalSessionHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to a desktop on that computer, then try again.'**
+  String get connectLinuxNoGraphicalSessionHint;
+
+  /// Connection error title: the Linux service is still starting the desktop helper.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop is getting ready'**
+  String get connectLinuxDesktopHelperPendingTitle;
+
+  /// No description provided for @connectLinuxDesktopHelperPendingBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop of the other computer is still getting ready and can’t be controlled yet.'**
+  String get connectLinuxDesktopHelperPendingBody;
+
+  /// No description provided for @connectLinuxDesktopHelperPendingHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait a moment, then try again.'**
+  String get connectLinuxDesktopHelperPendingHint;
+
+  /// Connection error title: the Linux computer is locked or at the sign-in screen, so a connection that needs local approval cannot be confirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'No one can confirm this connection'**
+  String get connectLinuxConfirmationUnavailableTitle;
+
+  /// No description provided for @connectLinuxConfirmationUnavailableBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.'**
+  String get connectLinuxConfirmationUnavailableBody;
+
+  /// No description provided for @connectLinuxConfirmationUnavailableHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect with its fixed password instead, or ask them to unlock the computer, then try again.'**
+  String get connectLinuxConfirmationUnavailableHint;
 
   /// No description provided for @connectBoxListLabel.
   ///
@@ -6003,6 +6093,96 @@ abstract class AppLocalizations {
   /// **'After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.'**
   String get hostServiceInfoSession;
 
+  /// Small tag on the home card of a Linux desktop, where this computer can be controlled with limits (X11, or Wayland through the desktop portal).
+  ///
+  /// In en, this message translates to:
+  /// **'Experimental'**
+  String get hostSupportExperimentalTag;
+
+  /// Note under the tag when no background service hosts this Linux computer (the AppImage, or the service is not installed).
+  ///
+  /// In en, this message translates to:
+  /// **'Others can connect only while this app is open. Unattended access, the lock screen and the login screen are not supported.'**
+  String get hostSupportExperimentalBody;
+
+  /// Note under the tag when the Linux background service (a systemd service from the deb package) hosts this computer.
+  ///
+  /// In en, this message translates to:
+  /// **'The background service starts with this computer, so others can connect even when this app is closed. Turn on unattended access in Settings.'**
+  String get hostSupportServiceBody;
+
+  /// Note under the tag when the Linux background service is installed but stopped, so the app hosts the computer itself.
+  ///
+  /// In en, this message translates to:
+  /// **'The background service is installed but not running. For now, others can connect only while this app is open.'**
+  String get hostSupportServiceStoppedBody;
+
+  /// Line under the note on a Wayland desktop whose portal remembers the permission.
+  ///
+  /// In en, this message translates to:
+  /// **'The first time someone connects, the system asks you to choose the screen to share and to allow control. It won’t ask again.'**
+  String get hostSupportConsentOnce;
+
+  /// Line under the note on a Wayland desktop whose portal asks again for every new sharing session (for example Ubuntu 22.04).
+  ///
+  /// In en, this message translates to:
+  /// **'Every new connection makes the system ask you to confirm sharing, so someone has to be at this computer to allow it.'**
+  String get hostSupportConsentEachTime;
+
+  /// Line under the note on a Wayland desktop whose portal offers no remote input.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer’s desktop portal can only share the screen. Others can see it but can’t control it.'**
+  String get hostSupportViewOnly;
+
+  /// No description provided for @hostSupportUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer can’t be controlled for now'**
+  String get hostSupportUnavailableTitle;
+
+  /// No description provided for @hostSupportWaylandBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This is a Wayland session. Sharing its screen needs the desktop portal, which isn’t supported yet. You can still control other devices.'**
+  String get hostSupportWaylandBody;
+
+  /// No description provided for @hostSupportWaylandHow.
+  ///
+  /// In en, this message translates to:
+  /// **'To be controlled: sign out, then choose the X11 (Xorg) session on the login screen.'**
+  String get hostSupportWaylandHow;
+
+  /// No description provided for @hostSupportNoDisplayBody.
+  ///
+  /// In en, this message translates to:
+  /// **'No display was found. You can still control other devices.'**
+  String get hostSupportNoDisplayBody;
+
+  /// Reason shown when a Wayland session has no desktop portal with screen sharing.
+  ///
+  /// In en, this message translates to:
+  /// **'This is a Wayland session, and the desktop portal that shares the screen is missing. You can still control other devices.'**
+  String get hostSupportPortalBody;
+
+  /// First way out when the desktop portal is missing; the package names stay as they are.
+  ///
+  /// In en, this message translates to:
+  /// **'To be controlled: install xdg-desktop-portal-gnome (GNOME) or xdg-desktop-portal-kde (KDE), then restart this app.'**
+  String get hostSupportPortalInstall;
+
+  /// Second way out when the desktop portal is missing.
+  ///
+  /// In en, this message translates to:
+  /// **'Or sign out and choose the X11 (Xorg) session on the login screen.'**
+  String get hostSupportPortalOrX11;
+
+  /// No description provided for @hostSupportSettingsNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings for being controlled, such as passwords and approval, appear here once this computer can be controlled.'**
+  String get hostSupportSettingsNote;
+
   /// macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window
   ///
   /// In en, this message translates to:
@@ -6651,6 +6831,198 @@ abstract class AppLocalizations {
   /// **'The setup program stopped for a reason it didn’t name.'**
   String get installReasonUnknown;
 
+  /// Title of the dialog shown when an installer of a newer version is opened while the app is installed.
+  ///
+  /// In en, this message translates to:
+  /// **'Install {product} {version}?'**
+  String installerOfferNewerTitle(String product, String version);
+
+  /// Small label above the installed version number in the installer dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed'**
+  String get installerOfferInstalledLabel;
+
+  /// Small label above the version number of the newer installer.
+  ///
+  /// In en, this message translates to:
+  /// **'New version'**
+  String get installerOfferNewLabel;
+
+  /// Small label above the version number of an installer that is older than the installed version.
+  ///
+  /// In en, this message translates to:
+  /// **'This installer'**
+  String get installerOfferThisInstallerLabel;
+
+  /// Screen reader text of the installed to new version picture.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed {installed}, new version {version}'**
+  String installerOfferVersionsNewer(String installed, String version);
+
+  /// Screen reader text of the installed to older version picture.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed {installed}, this installer {version}'**
+  String installerOfferVersionsOlder(String installed, String version);
+
+  /// No description provided for @installerOfferStepAdmin.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs administrator approval. Windows will ask you to confirm.'**
+  String get installerOfferStepAdmin;
+
+  /// No description provided for @installerOfferStepClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Closes {product} for everyone using this computer, and restarts the background service briefly.'**
+  String installerOfferStepClose(String product);
+
+  /// No description provided for @installerOfferStepReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Opens again by itself when it’s done.'**
+  String get installerOfferStepReopen;
+
+  /// No description provided for @installerOfferFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Installer file: {name}'**
+  String installerOfferFile(String name);
+
+  /// No description provided for @installerOfferLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Later'**
+  String get installerOfferLater;
+
+  /// No description provided for @installerOfferInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get installerOfferInstall;
+
+  /// No description provided for @installerOfferRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get installerOfferRetry;
+
+  /// No description provided for @installerOfferPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Getting ready to install…'**
+  String get installerOfferPreparing;
+
+  /// No description provided for @installerOfferBusyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'End your remote sessions first'**
+  String get installerOfferBusyTitle;
+
+  /// No description provided for @installerOfferBusyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing closes {product} and cuts any session that’s running. End them, then choose Install.'**
+  String installerOfferBusyBody(String product);
+
+  /// No description provided for @installerOfferFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t start the install'**
+  String get installerOfferFailedTitle;
+
+  /// No description provided for @installerOfferFailedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again. If it keeps failing, open the installer again later.'**
+  String get installerOfferFailedBody;
+
+  /// No description provided for @installerOfferFailedWith.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t start the install: {error}'**
+  String installerOfferFailedWith(String error);
+
+  /// No description provided for @installerOfferOlderTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Go back to an older version?'**
+  String get installerOfferOlderTitle;
+
+  /// No description provided for @installerOfferOlderLead.
+  ///
+  /// In en, this message translates to:
+  /// **'This installer ({version}) is older than the installed version ({installed}).'**
+  String installerOfferOlderLead(String version, String installed);
+
+  /// No description provided for @installerOfferOlderNote.
+  ///
+  /// In en, this message translates to:
+  /// **'An older version may not be able to read settings saved by a newer one. Automatic updates will also offer the newer version again.'**
+  String get installerOfferOlderNote;
+
+  /// No description provided for @installerOfferKeep.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep current version'**
+  String get installerOfferKeep;
+
+  /// No description provided for @installerOfferInstallOlder.
+  ///
+  /// In en, this message translates to:
+  /// **'Install older version'**
+  String get installerOfferInstallOlder;
+
+  /// Quiet notice when the opened installer is the version that is already installed.
+  ///
+  /// In en, this message translates to:
+  /// **'This version ({version}) is already installed'**
+  String installerOfferSame(String version);
+
+  /// Action on that notice; repairs a damaged installation.
+  ///
+  /// In en, this message translates to:
+  /// **'Reinstall'**
+  String get installerOfferReinstall;
+
+  /// No description provided for @installerOfferReinstallBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'End your remote sessions first, then reinstall.'**
+  String get installerOfferReinstallBusy;
+
+  /// Quiet notice when the opened file is not a readable installer of this product.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t recognize this installer'**
+  String get installerOfferUnrecognized;
+
+  /// Quiet notice after the app opened again once the installer finished.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated to {product} {version}'**
+  String installerOutcomeSucceeded(String product, String version);
+
+  /// No description provided for @installerOutcomeCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'{version} wasn’t installed: administrator approval was cancelled. Open the installer again whenever you want to install it.'**
+  String installerOutcomeCancelled(String version);
+
+  /// No description provided for @installerOutcomeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'{version} wasn’t installed'**
+  String installerOutcomeFailed(String version);
+
+  /// No description provided for @installerOutcomeFailedWith.
+  ///
+  /// In en, this message translates to:
+  /// **'{version} wasn’t installed: {error}'**
+  String installerOutcomeFailedWith(String version, String error);
+
   /// No description provided for @hostServiceTitle.
   ///
   /// In en, this message translates to:
@@ -6741,6 +7113,12 @@ abstract class AppLocalizations {
   /// **'Version {version} is available'**
   String updateAvailable(String version);
 
+  /// No description provided for @updateManualAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version} is available. The Linux app needs the new package downloaded and installed by hand.'**
+  String updateManualAvailable(String version);
+
   /// No description provided for @updateDownloading.
   ///
   /// In en, this message translates to:
@@ -6770,6 +7148,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Download update'**
   String get updateDownload;
+
+  /// No description provided for @updateDownloadNew.
+  ///
+  /// In en, this message translates to:
+  /// **'Download new version'**
+  String get updateDownloadNew;
+
+  /// No description provided for @updateDownloadOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t open the browser. Download it from {url}'**
+  String updateDownloadOpenFailed(String url);
 
   /// No description provided for @updateInstall.
   ///
@@ -10724,6 +11114,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The background service hosts this computer, so the ID above is the one to give out. The app has an identity of its own that is shown here only for troubleshooting. Do not use it to connect.'**
   String get settingsDiagHint;
+
+  /// Hint of the background row in the settings of a Linux desktop whose background service runs.
+  ///
+  /// In en, this message translates to:
+  /// **'The background service runs under systemd and starts with the computer, so it can be reached with this window closed. To stop or remove it, use systemd or your package manager.'**
+  String get settingsBackgroundLinuxHint;
+
+  /// Hint of the background row in the settings of a Linux desktop whose background service is installed but stopped.
+  ///
+  /// In en, this message translates to:
+  /// **'The background service is installed but not running. Start it with systemd. To remove it, use your package manager.'**
+  String get settingsBackgroundLinuxStoppedHint;
+
+  /// Setup guide, Linux: why the background item is not met. The command and the unit name stay as they are.
+  ///
+  /// In en, this message translates to:
+  /// **'The service is installed but not running. Start it with systemd: sudo systemctl start kubedesk-agent.'**
+  String get settingsUnattendedBackgroundStoppedLinux;
+
+  /// Setup guide, Linux: the reminder about sleep. The service blocks sleep while a connection is open and releases it after the last one ends; with no connection a sleeping computer is unreachable. There is no switch for this on Linux.
+  ///
+  /// In en, this message translates to:
+  /// **'While someone is connected, KubeDesk keeps this computer from going to sleep, and lets it sleep again once everyone has disconnected. With nobody connected, a sleeping computer can’t be reached, so in your system settings turn automatic sleep off or set it much longer.'**
+  String get settingsUnattendedSleepBodyLinux;
+
+  /// Setup guide, Linux: the fixed password is missing, and this sign-in is not an administrator.
+  ///
+  /// In en, this message translates to:
+  /// **'Not set yet. Only an administrator of this computer can set it.'**
+  String get settingsUnattendedFixedAdminOnly;
+
+  /// Setup guide, Linux: the accept mode waits for a click, and this sign-in is not an administrator.
+  ///
+  /// In en, this message translates to:
+  /// **'It is set to “Always ask me to confirm”. Only an administrator of this computer can change that.'**
+  String get settingsUnattendedApprovalAdminOnly;
+
+  /// Note at the top of the security settings of a Linux desktop whose background service lets only administrators change settings.
+  ///
+  /// In en, this message translates to:
+  /// **'You’re not an administrator of this computer, so you can only view these settings. A member of the sudo, admin or wheel group can change them.'**
+  String get settingsServiceReadOnlyNote;
+
+  /// Shown when the background service refuses a change because this sign-in is not allowed to make it (on Linux: not an administrator).
+  ///
+  /// In en, this message translates to:
+  /// **'This sign-in can’t change this. Ask an administrator of this computer.'**
+  String get settingsErrAdminOnly;
+
+  /// Short line on the home card, after the state of a setting, where the background service of a Linux desktop lets only administrators change it and this sign-in is not one.
+  ///
+  /// In en, this message translates to:
+  /// **'Only an administrator can change this.'**
+  String get homeAdminOnly;
+
+  /// Title of the switch in the security settings of a Linux desktop with the background service. DRM is the Linux graphics interface the service reads the screen from.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen capture at sign-in and lock screens (DRM)'**
+  String get settingsDrmTitle;
+
+  /// Hint under the DRM capture switch. Says what the switch changes.
+  ///
+  /// In en, this message translates to:
+  /// **'When on, the service reads the screen straight from the graphics card on the Wayland sign-in screen, on the lock screen, and whenever the desktop portal has not given permission, and it types with a virtual keyboard and mouse. This lets you sign in and unlock this computer remotely.'**
+  String get settingsDrmHint;
 
   /// No description provided for @settingsProxyTitle.
   ///

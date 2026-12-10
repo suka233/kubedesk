@@ -25,6 +25,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'This is the server from Settings. Change it there if it is not yours.';
 
   @override
+  String get signInNoAccountNote =>
+      'Don\'t have an account? KubeDesk servers don\'t offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.';
+
+  @override
   String get signInNoServerTitle => 'Set up a server first';
 
   @override
@@ -116,7 +120,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get accountSignedOutHint =>
-      'Sign in to see your devices and address books on the home page, and to create guest links.';
+      'Accounts are created by the server administrator. Sign in to see your devices and address books on the home page, and to create guest links.';
 
   @override
   String get accountAdminPill => 'Administrator';
@@ -455,14 +459,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addressBookTab => 'Address books';
 
   @override
-  String get myDevicesSignedOutTitle => 'Sign in to use your devices';
+  String get myDevicesSignedOutLead => 'You can connect by ID without signing in.';
 
   @override
-  String get myDevicesSignedOutBody =>
-      'Your devices and address books appear here once you sign in.';
-
-  @override
-  String get myDevicesSignIn => 'Sign in';
+  String get myDevicesSignedOutNote =>
+      'Accounts are created by the server administrator. Sign in to sync your device list.';
 
   @override
   String get myDevicesRefreshing => 'Refreshing…';
@@ -1789,6 +1790,60 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get forgetPasswordFailed => 'Could not forget the password. Try again.';
+
+  @override
+  String get connectLinuxWaylandSignInTitle => 'The sign-in screen can’t be controlled';
+
+  @override
+  String get connectLinuxWaylandSignInBody =>
+      'The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.';
+
+  @override
+  String get connectLinuxWaylandSignInHint =>
+      'Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.';
+
+  @override
+  String get connectLinuxTextConsoleTitle => 'The computer is at a text console';
+
+  @override
+  String get connectLinuxTextConsoleBody =>
+      'The other computer is on a text console (TTY), not a graphical desktop.';
+
+  @override
+  String get connectLinuxTextConsoleHint =>
+      'Switch it back to the graphical desktop, then try again.';
+
+  @override
+  String get connectLinuxNoGraphicalSessionTitle => 'There is no desktop to control';
+
+  @override
+  String get connectLinuxNoGraphicalSessionBody =>
+      'The other computer has no graphical desktop available.';
+
+  @override
+  String get connectLinuxNoGraphicalSessionHint =>
+      'Sign in to a desktop on that computer, then try again.';
+
+  @override
+  String get connectLinuxDesktopHelperPendingTitle => 'The desktop is getting ready';
+
+  @override
+  String get connectLinuxDesktopHelperPendingBody =>
+      'The desktop of the other computer is still getting ready and can’t be controlled yet.';
+
+  @override
+  String get connectLinuxDesktopHelperPendingHint => 'Wait a moment, then try again.';
+
+  @override
+  String get connectLinuxConfirmationUnavailableTitle => 'No one can confirm this connection';
+
+  @override
+  String get connectLinuxConfirmationUnavailableBody =>
+      'The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.';
+
+  @override
+  String get connectLinuxConfirmationUnavailableHint =>
+      'Connect with its fixed password instead, or ask them to unlock the computer, then try again.';
 
   @override
   String get connectBoxListLabel => 'Matching devices';
@@ -3555,6 +3610,64 @@ class AppLocalizationsEn extends AppLocalizations {
       'After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.';
 
   @override
+  String get hostSupportExperimentalTag => 'Experimental';
+
+  @override
+  String get hostSupportExperimentalBody =>
+      'Others can connect only while this app is open. Unattended access, the lock screen and the login screen are not supported.';
+
+  @override
+  String get hostSupportServiceBody =>
+      'The background service starts with this computer, so others can connect even when this app is closed. Turn on unattended access in Settings.';
+
+  @override
+  String get hostSupportServiceStoppedBody =>
+      'The background service is installed but not running. For now, others can connect only while this app is open.';
+
+  @override
+  String get hostSupportConsentOnce =>
+      'The first time someone connects, the system asks you to choose the screen to share and to allow control. It won’t ask again.';
+
+  @override
+  String get hostSupportConsentEachTime =>
+      'Every new connection makes the system ask you to confirm sharing, so someone has to be at this computer to allow it.';
+
+  @override
+  String get hostSupportViewOnly =>
+      'This computer’s desktop portal can only share the screen. Others can see it but can’t control it.';
+
+  @override
+  String get hostSupportUnavailableTitle => 'This computer can’t be controlled for now';
+
+  @override
+  String get hostSupportWaylandBody =>
+      'This is a Wayland session. Sharing its screen needs the desktop portal, which isn’t supported yet. You can still control other devices.';
+
+  @override
+  String get hostSupportWaylandHow =>
+      'To be controlled: sign out, then choose the X11 (Xorg) session on the login screen.';
+
+  @override
+  String get hostSupportNoDisplayBody =>
+      'No display was found. You can still control other devices.';
+
+  @override
+  String get hostSupportPortalBody =>
+      'This is a Wayland session, and the desktop portal that shares the screen is missing. You can still control other devices.';
+
+  @override
+  String get hostSupportPortalInstall =>
+      'To be controlled: install xdg-desktop-portal-gnome (GNOME) or xdg-desktop-portal-kde (KDE), then restart this app.';
+
+  @override
+  String get hostSupportPortalOrX11 =>
+      'Or sign out and choose the X11 (Xorg) session on the login screen.';
+
+  @override
+  String get hostSupportSettingsNote =>
+      'Settings for being controlled, such as passwords and approval, appear here once this computer can be controlled.';
+
+  @override
   String get settingsHostSecRemoteVirtualTitle =>
       'Allow controllers to use virtual displays (experimental)';
 
@@ -3953,6 +4066,131 @@ class AppLocalizationsEn extends AppLocalizations {
   String get installReasonUnknown => 'The setup program stopped for a reason it didn’t name.';
 
   @override
+  String installerOfferNewerTitle(String product, String version) {
+    return 'Install $product $version?';
+  }
+
+  @override
+  String get installerOfferInstalledLabel => 'Installed';
+
+  @override
+  String get installerOfferNewLabel => 'New version';
+
+  @override
+  String get installerOfferThisInstallerLabel => 'This installer';
+
+  @override
+  String installerOfferVersionsNewer(String installed, String version) {
+    return 'Installed $installed, new version $version';
+  }
+
+  @override
+  String installerOfferVersionsOlder(String installed, String version) {
+    return 'Installed $installed, this installer $version';
+  }
+
+  @override
+  String get installerOfferStepAdmin =>
+      'Needs administrator approval. Windows will ask you to confirm.';
+
+  @override
+  String installerOfferStepClose(String product) {
+    return 'Closes $product for everyone using this computer, and restarts the background service briefly.';
+  }
+
+  @override
+  String get installerOfferStepReopen => 'Opens again by itself when it’s done.';
+
+  @override
+  String installerOfferFile(String name) {
+    return 'Installer file: $name';
+  }
+
+  @override
+  String get installerOfferLater => 'Later';
+
+  @override
+  String get installerOfferInstall => 'Install';
+
+  @override
+  String get installerOfferRetry => 'Try again';
+
+  @override
+  String get installerOfferPreparing => 'Getting ready to install…';
+
+  @override
+  String get installerOfferBusyTitle => 'End your remote sessions first';
+
+  @override
+  String installerOfferBusyBody(String product) {
+    return 'Installing closes $product and cuts any session that’s running. End them, then choose Install.';
+  }
+
+  @override
+  String get installerOfferFailedTitle => 'Couldn’t start the install';
+
+  @override
+  String get installerOfferFailedBody =>
+      'Try again. If it keeps failing, open the installer again later.';
+
+  @override
+  String installerOfferFailedWith(String error) {
+    return 'Couldn’t start the install: $error';
+  }
+
+  @override
+  String get installerOfferOlderTitle => 'Go back to an older version?';
+
+  @override
+  String installerOfferOlderLead(String version, String installed) {
+    return 'This installer ($version) is older than the installed version ($installed).';
+  }
+
+  @override
+  String get installerOfferOlderNote =>
+      'An older version may not be able to read settings saved by a newer one. Automatic updates will also offer the newer version again.';
+
+  @override
+  String get installerOfferKeep => 'Keep current version';
+
+  @override
+  String get installerOfferInstallOlder => 'Install older version';
+
+  @override
+  String installerOfferSame(String version) {
+    return 'This version ($version) is already installed';
+  }
+
+  @override
+  String get installerOfferReinstall => 'Reinstall';
+
+  @override
+  String get installerOfferReinstallBusy => 'End your remote sessions first, then reinstall.';
+
+  @override
+  String get installerOfferUnrecognized => 'Couldn’t recognize this installer';
+
+  @override
+  String installerOutcomeSucceeded(String product, String version) {
+    return 'Updated to $product $version';
+  }
+
+  @override
+  String installerOutcomeCancelled(String version) {
+    return '$version wasn’t installed: administrator approval was cancelled. Open the installer again whenever you want to install it.';
+  }
+
+  @override
+  String installerOutcomeFailed(String version) {
+    return '$version wasn’t installed';
+  }
+
+  @override
+  String installerOutcomeFailedWith(String version, String error) {
+    return '$version wasn’t installed: $error';
+  }
+
+  @override
   String get hostServiceTitle => 'Background running: status and permissions';
 
   @override
@@ -4004,6 +4242,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String updateManualAvailable(String version) {
+    return 'Version $version is available. The Linux app needs the new package downloaded and installed by hand.';
+  }
+
+  @override
   String get updateDownloading => 'Downloading and verifying the installer…';
 
   @override
@@ -4019,6 +4262,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updateDownload => 'Download update';
+
+  @override
+  String get updateDownloadNew => 'Download new version';
+
+  @override
+  String updateDownloadOpenFailed(String url) {
+    return 'Couldn’t open the browser. Download it from $url';
+  }
 
   @override
   String get updateInstall => 'Install and restart';
@@ -6332,6 +6583,48 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsDiagHint =>
       'The background service hosts this computer, so the ID above is the one to give out. The app has an identity of its own that is shown here only for troubleshooting. Do not use it to connect.';
+
+  @override
+  String get settingsBackgroundLinuxHint =>
+      'The background service runs under systemd and starts with the computer, so it can be reached with this window closed. To stop or remove it, use systemd or your package manager.';
+
+  @override
+  String get settingsBackgroundLinuxStoppedHint =>
+      'The background service is installed but not running. Start it with systemd. To remove it, use your package manager.';
+
+  @override
+  String get settingsUnattendedBackgroundStoppedLinux =>
+      'The service is installed but not running. Start it with systemd: sudo systemctl start kubedesk-agent.';
+
+  @override
+  String get settingsUnattendedSleepBodyLinux =>
+      'While someone is connected, KubeDesk keeps this computer from going to sleep, and lets it sleep again once everyone has disconnected. With nobody connected, a sleeping computer can’t be reached, so in your system settings turn automatic sleep off or set it much longer.';
+
+  @override
+  String get settingsUnattendedFixedAdminOnly =>
+      'Not set yet. Only an administrator of this computer can set it.';
+
+  @override
+  String get settingsUnattendedApprovalAdminOnly =>
+      'It is set to “Always ask me to confirm”. Only an administrator of this computer can change that.';
+
+  @override
+  String get settingsServiceReadOnlyNote =>
+      'You’re not an administrator of this computer, so you can only view these settings. A member of the sudo, admin or wheel group can change them.';
+
+  @override
+  String get settingsErrAdminOnly =>
+      'This sign-in can’t change this. Ask an administrator of this computer.';
+
+  @override
+  String get homeAdminOnly => 'Only an administrator can change this.';
+
+  @override
+  String get settingsDrmTitle => 'Screen capture at sign-in and lock screens (DRM)';
+
+  @override
+  String get settingsDrmHint =>
+      'When on, the service reads the screen straight from the graphics card on the Wayland sign-in screen, on the lock screen, and whenever the desktop portal has not given permission, and it types with a virtual keyboard and mouse. This lets you sign in and unlock this computer remotely.';
 
   @override
   String get settingsProxyTitle => 'Network proxy';

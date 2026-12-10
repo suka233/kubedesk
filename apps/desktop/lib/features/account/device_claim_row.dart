@@ -52,8 +52,10 @@ class _DeviceClaimRowState extends State<DeviceClaimRow> {
     super.dispose();
   }
 
+  /// A computer that only controls others has no ID that others could connect to.
   bool get _cannotClaim =>
-      KubeDeskClient.instance.hostPanel?.hostServiceConnection.controllerOnly ?? false;
+      !KubeDeskClient.instance.hostSupport.canHost ||
+      (KubeDeskClient.instance.hostPanel?.hostServiceConnection.controllerOnly ?? false);
 
   Future<void> _add() async {
     final account = _account;

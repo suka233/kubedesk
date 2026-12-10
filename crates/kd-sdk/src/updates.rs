@@ -2,9 +2,14 @@
 
 use std::{
     ffi::{CString, c_char},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
+
+#[cfg(any(windows, test))]
+mod install_outcome;
+#[cfg(windows)]
+mod windows;
 
 pub(crate) fn session_gate() -> &'static Arc<kd_core::UpdateGate> {
     static GATE: OnceLock<Arc<kd_core::UpdateGate>> = OnceLock::new();
@@ -83,7 +88,6 @@ pub fn install(download: DownloadedUpdate, active_sessions: usize) -> crate::Res
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
         let directory = executable
             .parent()
             .ok_or_else(|| crate::Error::Connection("missing install directory".into()))?;
@@ -92,38 +96,15 @@ pub fn install(download: DownloadedUpdate, active_sessions: usize) -> crate::Res
         } else {
             directory
         };
-        let artifact = download
+        windows::handoff(
+            download.path(),
+            install_directory,
+            &executable,
+            &download.update().channel().version,
+        )?;
+        download
             .persist()
             .map_err(|e| crate::Error::Operation(Box::new(e)))?;
-        let script = artifact.with_extension("ps1");
-        std::fs::write(
-            &script,
-            include_bytes!("../../../tools/release/apply-windows.ps1"),
-        )?;
-        std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-            ])
-            .arg(&script)
-            .arg("-Installer")
-            .arg(&artifact)
-            .arg("-InstallDirectory")
-            .arg(install_directory)
-            .arg("-Application")
-            .arg(&executable)
-            .arg("-ApplicationId")
-            .arg(crate::build_config().application_id)
-            .arg("-ParentProcess")
-            .arg(std::process::id().to_string())
-            .creation_flags(0x08000000 | 0x00000200)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()?;
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -140,7 +121,57 @@ struct State {
     updater: Option<Updater>,
     available: Option<AvailableUpdate>,
     downloaded: Option<DownloadedUpdate>,
+    #[cfg(windows)]
+    offer: Option<kd_core::update::InstallerOffer>,
     directory: PathBuf,
+}
+
+impl State {
+    #[cfg(windows)]
+    fn installer_request(
+        &mut self,
+        operation: u32,
+        active_sessions: u32,
+        path: Option<&Path>,
+    ) -> crate::Result<Value> {
+        let update_error = |error| crate::Error::Operation(Box::new(error));
+        match operation {
+            4 => {
+                let path = path.ok_or_else(|| update_error(Error::UnrecognizedInstaller))?;
+                let offer = kd_core::update::InstallerOffer::open(path, &self.directory)
+                    .map_err(update_error)?;
+                let value = json!(offer);
+                self.offer = Some(offer);
+                Ok(value)
+            }
+            5 => {
+                if active_sessions != 0 {
+                    return Err(update_error(Error::Busy));
+                }
+                let offer = self
+                    .offer
+                    .take()
+                    .ok_or_else(|| crate::Error::Connection("open an installer first".into()))?;
+                if let Err(error) = windows::handoff_registered(offer.path(), offer.version()) {
+                    self.offer = Some(offer);
+                    return Err(error);
+                }
+                offer.persist();
+                Ok(json!({"installing":true}))
+            }
+            6 => {
+                self.offer = None;
+                Ok(json!({}))
+            }
+            7 => Ok(json!({"outcome":install_outcome::take(&self.directory)?})),
+            _ => Err(crate::Error::Connection("unknown updater operation".into())),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn installer_request(&mut self, _: u32, _: u32, _: Option<&Path>) -> crate::Result<Value> {
+        Err(crate::Error::Unsupported("installer offers"))
+    }
 }
 
 /// Opaque, thread-safe updater. Serialize requests and destroy after all requests finish.
@@ -164,6 +195,8 @@ impl KdUpdater {
             updater: Updater::from_build().ok(),
             available: None,
             downloaded: None,
+            #[cfg(windows)]
+            offer: None,
             directory,
         })))
     }
@@ -175,6 +208,17 @@ impl KdUpdater {
         active_sessions: u32,
         proxy: Option<&crate::ProxyConfig>,
     ) -> crate::Result<Value> {
+        self.request_with_installer(operation, active_sessions, proxy, None)
+    }
+
+    /// Also handles 4=open installer at `path`, 5=install offer, 6=dismiss and 7=take outcome.
+    pub fn request_with_installer(
+        &self,
+        operation: u32,
+        active_sessions: u32,
+        proxy: Option<&crate::ProxyConfig>,
+        path: Option<&Path>,
+    ) -> crate::Result<Value> {
         let mut state = self
             .0
             .lock()
@@ -183,6 +227,9 @@ impl KdUpdater {
             return Ok(
                 json!({"enabled":state.updater.is_some(), "brand":crate::build_config(), "version":env!("CARGO_PKG_VERSION")}),
             );
+        }
+        if (4..=7).contains(&operation) {
+            return state.installer_request(operation, active_sessions, path);
         }
         let updater = state
             .updater

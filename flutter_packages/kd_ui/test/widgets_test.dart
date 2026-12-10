@@ -107,6 +107,24 @@ void main() {
     expect(find.text('Close'), findsOneWidget);
   });
 
+  testWidgets('KdDialog is named by its title for screen readers', (tester) async {
+    final handle = tester.ensureSemantics();
+    await tester.pumpWidget(
+      _host(
+        KdDialog(
+          title: 'Title',
+          actions: [TextButton(onPressed: () {}, child: const Text('Close'))],
+          child: const Text('Body'),
+        ),
+      ),
+    );
+    expect(
+      tester.getSemantics(find.text('Title')),
+      matchesSemantics(label: 'Title', namesRoute: true),
+    );
+    handle.dispose();
+  });
+
   testWidgets('KdStatusDot stops animating when pulse is turned off', (tester) async {
     Widget build(bool pulse) => _host(KdStatusDot(tone: KdTone.warning, pulse: pulse));
     await tester.pumpWidget(build(true));

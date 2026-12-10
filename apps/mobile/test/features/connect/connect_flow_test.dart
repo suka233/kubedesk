@@ -195,6 +195,51 @@ void main() {
       });
     }
 
+    // What a Linux computer says when it cannot take the connection: the title of the sheet and
+    // whether it offers to try again.
+    final linuxCases = <(String, String)>[
+      (KdErrorCode.linuxWaylandSignIn, 'The sign-in screen can’t be controlled'),
+      (KdErrorCode.linuxTextConsole, 'The computer is at a text console'),
+      (KdErrorCode.linuxNoGraphicalSession, 'There is no desktop to control'),
+      (KdErrorCode.linuxDesktopHelperPending, 'The desktop is getting ready'),
+      (KdErrorCode.linuxDesktopConfirmationUnavailable, 'No one can confirm this connection'),
+    ];
+    for (final (code, title) in linuxCases) {
+      testWidgets('$code gets its own sheet, with a retry', (tester) async {
+        final client = await _pump(tester, 'office-pc');
+        client.failNextConnect(KdError(code, 'test'));
+        await _go(tester);
+        expect(find.text(title), findsOneWidget);
+        expect(find.text('Could not connect'), findsNothing);
+        expect(find.text('Retry'), findsOneWidget);
+        expect(find.text('Close'), findsOneWidget);
+        expect(find.byType(SessionPage), findsNothing);
+
+        await tester.tap(find.text('Close'));
+        await settle(tester);
+        expect(find.text(title), findsNothing);
+        expect(ConnectFlow.running.value, isFalse);
+      });
+    }
+
+    testWidgets('a Linux refusal reads in Chinese too, and Retry connects once it is over', (
+      tester,
+    ) async {
+      final client = await _pump(
+        tester,
+        'office-pc',
+        settings: const AppSettings(serverAddress: kTestServer, language: LanguageSetting.zh),
+      );
+      client.failNextConnect(const KdError(KdErrorCode.linuxDesktopHelperPending));
+      await _go(tester);
+      expect(find.text('对方桌面正在准备'), findsOneWidget);
+      expect(find.text('请稍等片刻后重试。'), findsOneWidget);
+
+      await tester.tap(find.text('重试'));
+      await settle(tester);
+      expect(find.byType(SessionPage), findsOneWidget);
+    });
+
     testWidgets('a device waiting for approval gets its own explanation', (tester) async {
       final client = await _pump(tester, 'office-pc');
       client.failNextConnect(const KdError(KdErrorCode.pendingApproval));

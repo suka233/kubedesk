@@ -524,11 +524,11 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(15), async {
                 let root = tempfile::tempdir().unwrap();
                 let mut approved = crate::runtime::wire_permissions(&["view".into(), "input".into()]).unwrap();
-                assert!(approved.contains(&Permission::Privacy));
+                assert_eq!(approved.contains(&Permission::Privacy), !cfg!(target_os = "linux"));
                 assert!(approved.contains(&Permission::Chat));
                 assert!(crate::runtime::wire_permissions(&[]).unwrap().is_empty());
                 let node = kd_sdk::KubeDesk::builder().data_dir(root.path().join("host")).server("").listen("127.0.0.1:0".parse().unwrap()).build().unwrap();
-                assert_eq!(approved.contains(&Permission::Annotation), cfg!(any(target_os = "macos", windows)));
+                assert_eq!(approved.contains(&Permission::Annotation), cfg!(any(target_os = "macos", windows, target_os = "linux")));
                 let mut policy = approved.clone();
                 policy.push(Permission::Audio);
                 // Pattern hosting has no native overlay or negotiated annotation channel.

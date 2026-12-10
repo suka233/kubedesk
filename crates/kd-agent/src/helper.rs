@@ -47,7 +47,10 @@ async fn read_frame(
                 blob: frame.data.to_vec(),
             })
         }
-        Ok(None) => bail!("capture stream ended"),
+        Ok(None) => match frames.terminal_error() {
+            Some(error) => Err(error.into()),
+            None => bail!("capture stream ended"),
+        },
         Err(_) => Ok(Packet::new(Response::Frame(None))),
     }
 }
@@ -264,13 +267,16 @@ impl Desktop {
             }
             return Ok(Packet::new(Response::Ok));
         }
-        if matches!(command, Command::Open) {
+        let describe = matches!(command, Command::OpenWithCapabilities);
+        if describe || matches!(command, Command::Open) {
             ensure!(
                 !self.slots.contains_key(&slot),
                 "duplicate desktop resource identifier"
             );
             ensure!(self.slots.len() < 16, "desktop resource limit reached");
             let platform = (self.factory)()?;
+            let independent_capture =
+                describe && platform.capturer.independent_display_capturer().is_some();
             let codecs = platform
                 .encoders
                 .available()
@@ -287,7 +293,15 @@ impl Desktop {
                     encoders: HashMap::new(),
                 },
             );
-            return Ok(Packet::new(Response::Codecs(codecs)));
+            let response = if describe {
+                Response::Opened {
+                    codecs,
+                    independent_capture,
+                }
+            } else {
+                Response::Codecs(codecs)
+            };
+            return Ok(Packet::new(response));
         }
         if matches!(command, Command::Close) {
             self.slots.remove(&slot);
@@ -304,6 +318,7 @@ impl Desktop {
             Command::Annotation(_) => unreachable!(),
             Command::ReleaseAll
             | Command::Open
+            | Command::OpenWithCapabilities
             | Command::Close
             | Command::Power { .. }
             | Command::Privacy { .. }
@@ -542,6 +557,7 @@ async fn serve_inner(
                 packet.message.command,
                 Command::ReleaseAll
                     | Command::Open
+                    | Command::OpenWithCapabilities
                     | Command::Displays
                     | Command::Cursor
                     | Command::Input(_)

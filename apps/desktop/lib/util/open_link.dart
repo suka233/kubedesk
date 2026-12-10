@@ -1,6 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter/foundation.dart';
+
+import 'desktop_process.dart';
 
 /// What [openLink] does; tests replace it.
 @visibleForTesting
@@ -14,16 +14,15 @@ Future<bool> openLink(Uri url) => linkOpener(url);
 Future<bool> _openWithSystem(Uri url) async {
   if (url.scheme != 'https' && url.scheme != 'http') return false;
   try {
-    if (defaultTargetPlatform == TargetPlatform.macOS) {
-      final result = await Process.run('open', [url.toString()]);
-      return result.exitCode == 0;
-    }
-    if (defaultTargetPlatform == TargetPlatform.windows) {
-      final result = await Process.run('cmd', ['/c', 'start', '', url.toString()]);
-      return result.exitCode == 0;
-    }
+    final address = url.toString();
+    final result = switch (defaultTargetPlatform) {
+      TargetPlatform.macOS => await desktopProcess('open', [address]),
+      TargetPlatform.windows => await desktopProcess('cmd', ['/c', 'start', '', address]),
+      TargetPlatform.linux => await desktopProcess('xdg-open', [address]),
+      _ => null,
+    };
+    return result?.exitCode == 0;
   } on Object {
     return false;
   }
-  return false;
 }

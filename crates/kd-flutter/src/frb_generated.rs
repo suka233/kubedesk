@@ -76,6 +76,7 @@ fn wire__crate__api__DesktopUpdater_request_impl(
             let api_operation = <u32>::sse_decode(&mut deserializer);
             let api_active_sessions = <u32>::sse_decode(&mut deserializer);
             let api_proxy = <Option<String>>::sse_decode(&mut deserializer);
+            let api_installer_path = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::BridgeError>((move || {
@@ -98,6 +99,7 @@ fn wire__crate__api__DesktopUpdater_request_impl(
                         api_operation,
                         api_active_sessions,
                         api_proxy,
+                        api_installer_path,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())

@@ -12,6 +12,7 @@ import '_account_harness.dart';
 const _username = ValueKey('sign-in-username');
 const _password = ValueKey('sign-in-password');
 const _code = ValueKey('sign-in-code');
+const _noAccountNote = ValueKey('sign-in-no-account-note');
 
 /// Results the dialog reported to its opener.
 typedef _Opened = ({AccountEnv env, List<bool> results});
@@ -255,10 +256,61 @@ void main() {
     expect(opened.results, [true]);
   });
 
+  testWidgets('under the form: no self-service sign-up, and no account needed to connect', (
+    tester,
+  ) async {
+    await _open(tester);
+    expect(
+      find.text(
+        "Don't have an account? KubeDesk servers don't offer self-service sign-up. Accounts are "
+        'created by the server administrator. You can still connect with an ID and password '
+        'without signing in.',
+      ),
+      findsOneWidget,
+    );
+    // Below the fields, so the form is read first.
+    expect(
+      tester.getTopLeft(find.byKey(_noAccountNote)).dy,
+      greaterThan(tester.getBottomLeft(find.byKey(_password)).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the sign-up note is in Chinese and stays when a wrong password is explained', (
+    tester,
+  ) async {
+    await _open(tester, locale: const Locale('zh'), brightness: Brightness.dark);
+    expect(
+      find.text(
+        '没有账号？KubeDesk 服务器不提供自助注册，账号由服务器管理员创建。不登录也能用 ID 和密码连接。',
+      ),
+      findsOneWidget,
+    );
+    await _fill(tester, 'alex', 'not-it');
+    await tester.tap(find.widgetWithText(FilledButton, '登录'));
+    await _settle(tester);
+    expect(find.text('账号或密码错误'), findsOneWidget);
+    expect(find.byKey(_noAccountNote), findsOneWidget);
+  });
+
+  testWidgets('the sign-up note is for the first step only', (tester) async {
+    await _open(tester);
+    expect(find.byKey(_noAccountNote), findsOneWidget);
+    await _fill(tester, 'sam', MockAccounts.password);
+    await _tapSignIn(tester);
+    expect(find.text('Enter the verification code'), findsOneWidget);
+    expect(find.byKey(_noAccountNote), findsNothing);
+
+    await tester.tap(find.text('Back'));
+    await _settle(tester);
+    expect(find.byKey(_noAccountNote), findsOneWidget);
+  });
+
   testWidgets('without a server address there is nothing to sign in to', (tester) async {
     final opened = await _open(tester, server: '');
     expect(find.text('Set up a server first'), findsOneWidget);
     expect(find.byKey(_username), findsNothing);
+    expect(find.byKey(_noAccountNote), findsNothing);
     expect(
       tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Sign in')).onPressed,
       isNull,

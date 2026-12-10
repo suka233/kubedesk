@@ -11,6 +11,22 @@ use rustls_platform_verifier::Verifier;
 use sha2::{Digest, Sha256};
 use x509_parser::certificate::X509Certificate;
 
+#[cfg(target_os = "android")]
+static ANDROID_CHAIN_VERIFIER: std::sync::OnceLock<AndroidChainVerifier> =
+    std::sync::OnceLock::new();
+
+/// Verifies the server certificate chain with the Android application's trust manager.
+#[cfg(target_os = "android")]
+pub type AndroidChainVerifier =
+    fn(&CertificateDer<'_>, &[CertificateDer<'_>], &str, UnixTime) -> Result<(), rustls::Error>;
+
+/// Installs Android chain verification before the application opens TLS connections.
+/// Rustls still verifies the server name and handshake signatures.
+#[cfg(target_os = "android")]
+pub fn set_android_chain_verifier(verify: AndroidChainVerifier) {
+    ANDROID_CHAIN_VERIFIER.get_or_init(|| verify);
+}
+
 /// Uses system trust, also accepting the supplied identity-bound SPKI if present.
 /// Use a bound configuration only for the authenticated server's advertised endpoints.
 pub fn client_config(bound_spki: Option<[u8; 32]>) -> crate::Result<ClientConfig> {
@@ -34,6 +50,7 @@ fn build_config(verification: Verification) -> crate::Result<ClientConfig> {
     let map_error = |error: rustls::Error| crate::Error::Tls(error.to_string());
     let platform = Verifier::new(provider.clone()).map_err(map_error)?;
     let verifier: Arc<dyn ServerCertVerifier> = match verification {
+        #[cfg(not(target_os = "android"))]
         Verification::Platform => Arc::new(platform),
         verification => Arc::new(ServerVerifier {
             platform,
@@ -82,6 +99,42 @@ struct ServerVerifier {
     verification: Verification,
 }
 
+impl ServerVerifier {
+    fn verify_platform_certificate(
+        &self,
+        certificate: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        #[cfg(target_os = "android")]
+        if let Some(verify) = ANDROID_CHAIN_VERIFIER.get() {
+            let started = std::time::Instant::now();
+            let hostname = name.to_str();
+            let result = verify(
+                certificate,
+                intermediates,
+                hostname.strip_suffix('.').unwrap_or(&hostname),
+                now,
+            );
+            tracing::debug!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                success = result.is_ok(),
+                "Android trust manager checked the server chain"
+            );
+            result?;
+            rustls::client::verify_server_name(
+                &rustls::server::ParsedCertificate::try_from(certificate)?,
+                name,
+            )?;
+            return Ok(ServerCertVerified::assertion());
+        }
+        self.platform
+            .verify_server_cert(certificate, intermediates, name, ocsp, now)
+    }
+}
+
 impl ServerCertVerifier for ServerVerifier {
     fn verify_server_cert(
         &self,
@@ -91,8 +144,7 @@ impl ServerCertVerifier for ServerVerifier {
         ocsp: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        self.platform
-            .verify_server_cert(certificate, intermediates, name, ocsp, now)
+        self.verify_platform_certificate(certificate, intermediates, name, ocsp, now)
             .or_else(|error| match self.verification {
                 Verification::Bound(spki) if spki_sha256(certificate.as_ref()) == Some(spki) => {
                     Ok(ServerCertVerified::assertion())

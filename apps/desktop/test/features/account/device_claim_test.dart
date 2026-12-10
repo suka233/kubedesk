@@ -136,6 +136,36 @@ void main() {
       expect(env.client.signInClaims, isEmpty);
     });
 
+    testWidgets('is not offered on a computer that others cannot control', (tester) async {
+      final env = await AccountEnv.create(
+        tester,
+        signedIn: false,
+        platform: DevicePlatform.linux,
+        hostPlatformSupport: const HostPlatformSupport(
+          level: HostSupportLevel.unavailable,
+          reason: HostUnavailableReason.waylandSession,
+        ),
+      );
+      setTestSize(tester, const Size(900, 900));
+      await tester.pumpWidget(
+        harness(
+          Builder(
+            builder: (context) => FilledButton(
+              onPressed: () => showSignInDialog(context),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_claimBox), findsNothing);
+
+      await _signInAs(tester, MockAccounts.plain);
+      expect(env.client.signInClaims, [false]);
+      expect(env.client.mockDeviceClaimAttempts, 0);
+    });
+
     testWidgets('reads in Chinese', (tester) async {
       await _openSignIn(tester, locale: const Locale('zh'));
       expect(find.text('把这台电脑加入我的设备'), findsOneWidget);
@@ -454,6 +484,33 @@ void main() {
       expect(env.client.mockAccountDevices.any((d) => d.id == 'desk-482907'), isFalse);
       expect(find.byKey(_add), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
+    });
+
+    testWidgets('a computer that cannot be controlled is not offered to My devices', (
+      tester,
+    ) async {
+      await pumpAccountCard(
+        tester,
+        platform: DevicePlatform.linux,
+        hostPlatformSupport: const HostPlatformSupport(
+          level: HostSupportLevel.unavailable,
+          reason: HostUnavailableReason.waylandSession,
+        ),
+        prepare: (env) => env.client.mockAccountDevices = _others,
+      );
+      expect(find.text('Office PC'), findsOneWidget);
+      expect(find.byKey(_add), findsNothing);
+      expect(find.byKey(_row), findsNothing);
+    });
+
+    testWidgets('a Linux computer that can be controlled is offered as usual', (tester) async {
+      await pumpAccountCard(
+        tester,
+        platform: DevicePlatform.linux,
+        hostPlatformSupport: const HostPlatformSupport(level: HostSupportLevel.experimental),
+        prepare: (env) => env.client.mockAccountDevices = _others,
+      );
+      expect(find.byKey(_add), findsOneWidget);
     });
 
     testWidgets('the menu keeps the forget-password entry of a saved password', (tester) async {

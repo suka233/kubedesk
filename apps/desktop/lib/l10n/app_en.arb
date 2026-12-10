@@ -5,6 +5,10 @@
   "signInBusy": "Signing in…",
   "signInServerLabel": "Server",
   "signInServerNote": "This is the server from Settings. Change it there if it is not yours.",
+  "signInNoAccountNote": "Don't have an account? KubeDesk servers don't offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.",
+  "@signInNoAccountNote": {
+    "description": "Note under the sign-in form: signing in is optional and there is no self-service sign-up."
+  },
   "signInNoServerTitle": "Set up a server first",
   "signInNoServerBody": "Signing in needs the address of your server.",
   "signInOpenSettings": "Open settings",
@@ -47,7 +51,7 @@
   "accountSectionTitle": "Account",
   "accountRestoring": "Restoring your account…",
   "accountSignedOutTitle": "Not signed in",
-  "accountSignedOutHint": "Sign in to see your devices and address books on the home page, and to create guest links.",
+  "accountSignedOutHint": "Accounts are created by the server administrator. Sign in to see your devices and address books on the home page, and to create guest links.",
   "accountAdminPill": "Administrator",
   "accountTotpPill": "Two-step verification on",
   "accountSignOutAction": "Sign out",
@@ -194,9 +198,14 @@
   },
   "myDevicesTab": "My devices",
   "addressBookTab": "Address books",
-  "myDevicesSignedOutTitle": "Sign in to use your devices",
-  "myDevicesSignedOutBody": "Your devices and address books appear here once you sign in.",
-  "myDevicesSignIn": "Sign in",
+  "myDevicesSignedOutLead": "You can connect by ID without signing in.",
+  "@myDevicesSignedOutLead": {
+    "description": "First line of the quiet note on the home page while signed out: signing in is optional."
+  },
+  "myDevicesSignedOutNote": "Accounts are created by the server administrator. Sign in to sync your device list.",
+  "@myDevicesSignedOutNote": {
+    "description": "Second line of the quiet note on the home page while signed out, next to the Sign in text button."
+  },
   "myDevicesRefreshing": "Refreshing…",
   "myDevicesLoading": "Loading your devices…",
   "myDevicesErrorTitle": "Couldn't load your devices",
@@ -1124,6 +1133,39 @@
   "forgetPasswordBody": "Next time you will have to enter the password again or ask the other side to confirm.",
   "forgetPasswordDone": "Password forgotten",
   "forgetPasswordFailed": "Could not forget the password. Try again.",
+  "connectLinuxWaylandSignInTitle": "The sign-in screen can’t be controlled",
+  "@connectLinuxWaylandSignInTitle": {
+    "description": "Connection error title: the Linux computer is at the Wayland sign-in screen, which the service cannot capture unless DRM capture is on."
+  },
+  "connectLinuxWaylandSignInBody": "The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.",
+  "connectLinuxWaylandSignInHint": "Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.",
+  "@connectLinuxWaylandSignInHint": {
+    "description": "Hint for the Wayland sign-in screen error. The quoted name is the title of the DRM switch in the settings of that computer."
+  },
+  "connectLinuxTextConsoleTitle": "The computer is at a text console",
+  "@connectLinuxTextConsoleTitle": {
+    "description": "Connection error title: the Linux computer shows a text console (TTY)."
+  },
+  "connectLinuxTextConsoleBody": "The other computer is on a text console (TTY), not a graphical desktop.",
+  "connectLinuxTextConsoleHint": "Switch it back to the graphical desktop, then try again.",
+  "connectLinuxNoGraphicalSessionTitle": "There is no desktop to control",
+  "@connectLinuxNoGraphicalSessionTitle": {
+    "description": "Connection error title: the Linux computer has no graphical session."
+  },
+  "connectLinuxNoGraphicalSessionBody": "The other computer has no graphical desktop available.",
+  "connectLinuxNoGraphicalSessionHint": "Sign in to a desktop on that computer, then try again.",
+  "connectLinuxDesktopHelperPendingTitle": "The desktop is getting ready",
+  "@connectLinuxDesktopHelperPendingTitle": {
+    "description": "Connection error title: the Linux service is still starting the desktop helper."
+  },
+  "connectLinuxDesktopHelperPendingBody": "The desktop of the other computer is still getting ready and can’t be controlled yet.",
+  "connectLinuxDesktopHelperPendingHint": "Wait a moment, then try again.",
+  "connectLinuxConfirmationUnavailableTitle": "No one can confirm this connection",
+  "@connectLinuxConfirmationUnavailableTitle": {
+    "description": "Connection error title: the Linux computer is locked or at the sign-in screen, so a connection that needs local approval cannot be confirmed."
+  },
+  "connectLinuxConfirmationUnavailableBody": "The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.",
+  "connectLinuxConfirmationUnavailableHint": "Connect with its fixed password instead, or ask them to unlock the computer, then try again.",
   "connectBoxListLabel": "Matching devices",
   "connectBoxSourceId": "ID",
   "connectBoxSourceAlias": "Alias",
@@ -2331,6 +2373,51 @@
   "hostServiceInfoPassword": "The one-time and fixed passwords are shown only to the account signed in at the computer itself (the console). While nobody is signed in there, only a local administrator can see them.",
   "hostServiceInfoSessionHeading": "How others choose a session",
   "hostServiceInfoSession": "After someone connects and is verified, they can choose which signed-in session to enter: the one at the computer, or a Remote Desktop session.",
+  "hostSupportExperimentalTag": "Experimental",
+  "@hostSupportExperimentalTag": {
+    "description": "Small tag on the home card of a Linux desktop, where this computer can be controlled with limits (X11, or Wayland through the desktop portal)."
+  },
+  "hostSupportExperimentalBody": "Others can connect only while this app is open. Unattended access, the lock screen and the login screen are not supported.",
+  "@hostSupportExperimentalBody": {
+    "description": "Note under the tag when no background service hosts this Linux computer (the AppImage, or the service is not installed)."
+  },
+  "hostSupportServiceBody": "The background service starts with this computer, so others can connect even when this app is closed. Turn on unattended access in Settings.",
+  "@hostSupportServiceBody": {
+    "description": "Note under the tag when the Linux background service (a systemd service from the deb package) hosts this computer."
+  },
+  "hostSupportServiceStoppedBody": "The background service is installed but not running. For now, others can connect only while this app is open.",
+  "@hostSupportServiceStoppedBody": {
+    "description": "Note under the tag when the Linux background service is installed but stopped, so the app hosts the computer itself."
+  },
+  "hostSupportConsentOnce": "The first time someone connects, the system asks you to choose the screen to share and to allow control. It won’t ask again.",
+  "@hostSupportConsentOnce": {
+    "description": "Line under the note on a Wayland desktop whose portal remembers the permission."
+  },
+  "hostSupportConsentEachTime": "Every new connection makes the system ask you to confirm sharing, so someone has to be at this computer to allow it.",
+  "@hostSupportConsentEachTime": {
+    "description": "Line under the note on a Wayland desktop whose portal asks again for every new sharing session (for example Ubuntu 22.04)."
+  },
+  "hostSupportViewOnly": "This computer’s desktop portal can only share the screen. Others can see it but can’t control it.",
+  "@hostSupportViewOnly": {
+    "description": "Line under the note on a Wayland desktop whose portal offers no remote input."
+  },
+  "hostSupportUnavailableTitle": "This computer can’t be controlled for now",
+  "hostSupportWaylandBody": "This is a Wayland session. Sharing its screen needs the desktop portal, which isn’t supported yet. You can still control other devices.",
+  "hostSupportWaylandHow": "To be controlled: sign out, then choose the X11 (Xorg) session on the login screen.",
+  "hostSupportNoDisplayBody": "No display was found. You can still control other devices.",
+  "hostSupportPortalBody": "This is a Wayland session, and the desktop portal that shares the screen is missing. You can still control other devices.",
+  "@hostSupportPortalBody": {
+    "description": "Reason shown when a Wayland session has no desktop portal with screen sharing."
+  },
+  "hostSupportPortalInstall": "To be controlled: install xdg-desktop-portal-gnome (GNOME) or xdg-desktop-portal-kde (KDE), then restart this app.",
+  "@hostSupportPortalInstall": {
+    "description": "First way out when the desktop portal is missing; the package names stay as they are."
+  },
+  "hostSupportPortalOrX11": "Or sign out and choose the X11 (Xorg) session on the login screen.",
+  "@hostSupportPortalOrX11": {
+    "description": "Second way out when the desktop portal is missing."
+  },
+  "hostSupportSettingsNote": "Settings for being controlled, such as passwords and approval, appear here once this computer can be controlled.",
   "settingsHostSecRemoteVirtualTitle": "Allow controllers to use virtual displays (experimental)",
   "@settingsHostSecRemoteVirtualTitle": {
     "description": "macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window"
@@ -2607,6 +2694,167 @@
   "installReasonBusy": "Another setup step is still running. Try again in a moment.",
   "installReasonAppExit": "The installed KubeDesk didn’t close in time. Close it yourself and try again.",
   "installReasonUnknown": "The setup program stopped for a reason it didn’t name.",
+  "installerOfferNewerTitle": "Install {product} {version}?",
+  "@installerOfferNewerTitle": {
+    "description": "Title of the dialog shown when an installer of a newer version is opened while the app is installed.",
+    "placeholders": {
+      "product": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferInstalledLabel": "Installed",
+  "@installerOfferInstalledLabel": {
+    "description": "Small label above the installed version number in the installer dialog."
+  },
+  "installerOfferNewLabel": "New version",
+  "@installerOfferNewLabel": {
+    "description": "Small label above the version number of the newer installer."
+  },
+  "installerOfferThisInstallerLabel": "This installer",
+  "@installerOfferThisInstallerLabel": {
+    "description": "Small label above the version number of an installer that is older than the installed version."
+  },
+  "installerOfferVersionsNewer": "Installed {installed}, new version {version}",
+  "@installerOfferVersionsNewer": {
+    "description": "Screen reader text of the installed to new version picture.",
+    "placeholders": {
+      "installed": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferVersionsOlder": "Installed {installed}, this installer {version}",
+  "@installerOfferVersionsOlder": {
+    "description": "Screen reader text of the installed to older version picture.",
+    "placeholders": {
+      "installed": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferStepAdmin": "Needs administrator approval. Windows will ask you to confirm.",
+  "installerOfferStepClose": "Closes {product} for everyone using this computer, and restarts the background service briefly.",
+  "@installerOfferStepClose": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferStepReopen": "Opens again by itself when it’s done.",
+  "installerOfferFile": "Installer file: {name}",
+  "@installerOfferFile": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferLater": "Later",
+  "installerOfferInstall": "Install",
+  "installerOfferRetry": "Try again",
+  "installerOfferPreparing": "Getting ready to install…",
+  "installerOfferBusyTitle": "End your remote sessions first",
+  "installerOfferBusyBody": "Installing closes {product} and cuts any session that’s running. End them, then choose Install.",
+  "@installerOfferBusyBody": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferFailedTitle": "Couldn’t start the install",
+  "installerOfferFailedBody": "Try again. If it keeps failing, open the installer again later.",
+  "installerOfferFailedWith": "Couldn’t start the install: {error}",
+  "@installerOfferFailedWith": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferOlderTitle": "Go back to an older version?",
+  "installerOfferOlderLead": "This installer ({version}) is older than the installed version ({installed}).",
+  "@installerOfferOlderLead": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "installed": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferOlderNote": "An older version may not be able to read settings saved by a newer one. Automatic updates will also offer the newer version again.",
+  "installerOfferKeep": "Keep current version",
+  "installerOfferInstallOlder": "Install older version",
+  "installerOfferSame": "This version ({version}) is already installed",
+  "@installerOfferSame": {
+    "description": "Quiet notice when the opened installer is the version that is already installed.",
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOfferReinstall": "Reinstall",
+  "@installerOfferReinstall": {
+    "description": "Action on that notice; repairs a damaged installation."
+  },
+  "installerOfferReinstallBusy": "End your remote sessions first, then reinstall.",
+  "installerOfferUnrecognized": "Couldn’t recognize this installer",
+  "@installerOfferUnrecognized": {
+    "description": "Quiet notice when the opened file is not a readable installer of this product."
+  },
+  "installerOutcomeSucceeded": "Updated to {product} {version}",
+  "@installerOutcomeSucceeded": {
+    "description": "Quiet notice after the app opened again once the installer finished.",
+    "placeholders": {
+      "product": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOutcomeCancelled": "{version} wasn’t installed: administrator approval was cancelled. Open the installer again whenever you want to install it.",
+  "@installerOutcomeCancelled": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOutcomeFailed": "{version} wasn’t installed",
+  "@installerOutcomeFailed": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "installerOutcomeFailedWith": "{version} wasn’t installed: {error}",
+  "@installerOutcomeFailedWith": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "hostServiceTitle": "Background running: status and permissions",
   "hostServiceBody": "The background process needs its own Screen Recording and Accessibility permissions. Turn it on or off with “Run in the background” above.",
   "hostServiceRunning": "Running in the background",
@@ -2629,6 +2877,14 @@
       }
     }
   },
+  "updateManualAvailable": "Version {version} is available. The Linux app needs the new package downloaded and installed by hand.",
+  "@updateManualAvailable": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
   "updateDownloading": "Downloading and verifying the installer…",
   "updateReady": "Version {version} is verified. End all sessions before installing.",
   "@updateReady": {
@@ -2641,6 +2897,15 @@
   "updateInstalling": "Preparing installation and restart…",
   "updateCheck": "Check for updates",
   "updateDownload": "Download update",
+  "updateDownloadNew": "Download new version",
+  "updateDownloadOpenFailed": "Couldn’t open the browser. Download it from {url}",
+  "@updateDownloadOpenFailed": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
   "updateInstall": "Install and restart",
   "permissionGuideHelperHint": "Grant permissions to {product} Agent. Without Accessibility, it shares the screen in view-only mode and ignores remote input.",
   "@permissionGuideHelperHint": {
@@ -4245,6 +4510,50 @@
   "settingsAboutDescription": "Remote desktop for your own devices and your team.",
   "settingsDiagTitle": "Diagnostics: this app’s own identity",
   "settingsDiagHint": "The background service hosts this computer, so the ID above is the one to give out. The app has an identity of its own that is shown here only for troubleshooting. Do not use it to connect.",
+  "settingsBackgroundLinuxHint": "The background service runs under systemd and starts with the computer, so it can be reached with this window closed. To stop or remove it, use systemd or your package manager.",
+  "@settingsBackgroundLinuxHint": {
+    "description": "Hint of the background row in the settings of a Linux desktop whose background service runs."
+  },
+  "settingsBackgroundLinuxStoppedHint": "The background service is installed but not running. Start it with systemd. To remove it, use your package manager.",
+  "@settingsBackgroundLinuxStoppedHint": {
+    "description": "Hint of the background row in the settings of a Linux desktop whose background service is installed but stopped."
+  },
+  "settingsUnattendedBackgroundStoppedLinux": "The service is installed but not running. Start it with systemd: sudo systemctl start kubedesk-agent.",
+  "@settingsUnattendedBackgroundStoppedLinux": {
+    "description": "Setup guide, Linux: why the background item is not met. The command and the unit name stay as they are."
+  },
+  "settingsUnattendedSleepBodyLinux": "While someone is connected, KubeDesk keeps this computer from going to sleep, and lets it sleep again once everyone has disconnected. With nobody connected, a sleeping computer can’t be reached, so in your system settings turn automatic sleep off or set it much longer.",
+  "@settingsUnattendedSleepBodyLinux": {
+    "description": "Setup guide, Linux: the reminder about sleep. The service blocks sleep while a connection is open and releases it after the last one ends; with no connection a sleeping computer is unreachable. There is no switch for this on Linux."
+  },
+  "settingsUnattendedFixedAdminOnly": "Not set yet. Only an administrator of this computer can set it.",
+  "@settingsUnattendedFixedAdminOnly": {
+    "description": "Setup guide, Linux: the fixed password is missing, and this sign-in is not an administrator."
+  },
+  "settingsUnattendedApprovalAdminOnly": "It is set to “Always ask me to confirm”. Only an administrator of this computer can change that.",
+  "@settingsUnattendedApprovalAdminOnly": {
+    "description": "Setup guide, Linux: the accept mode waits for a click, and this sign-in is not an administrator."
+  },
+  "settingsServiceReadOnlyNote": "You’re not an administrator of this computer, so you can only view these settings. A member of the sudo, admin or wheel group can change them.",
+  "@settingsServiceReadOnlyNote": {
+    "description": "Note at the top of the security settings of a Linux desktop whose background service lets only administrators change settings."
+  },
+  "settingsErrAdminOnly": "This sign-in can’t change this. Ask an administrator of this computer.",
+  "@settingsErrAdminOnly": {
+    "description": "Shown when the background service refuses a change because this sign-in is not allowed to make it (on Linux: not an administrator)."
+  },
+  "homeAdminOnly": "Only an administrator can change this.",
+  "@homeAdminOnly": {
+    "description": "Short line on the home card, after the state of a setting, where the background service of a Linux desktop lets only administrators change it and this sign-in is not one."
+  },
+  "settingsDrmTitle": "Screen capture at sign-in and lock screens (DRM)",
+  "@settingsDrmTitle": {
+    "description": "Title of the switch in the security settings of a Linux desktop with the background service. DRM is the Linux graphics interface the service reads the screen from."
+  },
+  "settingsDrmHint": "When on, the service reads the screen straight from the graphics card on the Wayland sign-in screen, on the lock screen, and whenever the desktop portal has not given permission, and it types with a virtual keyboard and mouse. This lets you sign in and unlock this computer remotely.",
+  "@settingsDrmHint": {
+    "description": "Hint under the DRM capture switch. Says what the switch changes."
+  },
   "settingsProxyTitle": "Network proxy",
   "settingsProxyHint": "Reach the network through a SOCKS5 or HTTP proxy.",
   "settingsProxyOnHint": "On: connections only go through the server relay, never direct.",

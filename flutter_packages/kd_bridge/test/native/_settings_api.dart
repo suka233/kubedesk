@@ -28,6 +28,7 @@ class FakeSettingsApi implements KdRustApi {
   final events = StreamController<rust.NativeEvent>.broadcast();
   final hostCalls = <Map<String, Object?>>[];
   bool service = false;
+  Map<String, Object?>? backgroundStatus;
   String embeddedServer = 'https://example.com';
   String embeddedKey = base64Encode(List.filled(32, 1));
   String? presentedKey;
@@ -122,14 +123,15 @@ class FakeSettingsApi implements KdRustApi {
       emit('client', '', client: info);
       await Future<void>.delayed(Duration.zero);
     }
-    return localStart ?? rust.ClientInfo(
-      deviceId: service ? 'service-device' : 'device-one',
-      fingerprint: service ? 'service-fingerprint' : 'device-fingerprint',
-      status: service || server.isNotEmpty ? 'online' : 'offline',
-      oneTimePassword: service ? 'service-once' : '',
-      hasFixedPassword: service,
-      startError: startError,
-    );
+    return localStart ??
+        rust.ClientInfo(
+          deviceId: service ? 'service-device' : 'device-one',
+          fingerprint: service ? 'service-fingerprint' : 'device-fingerprint',
+          status: service || server.isNotEmpty ? 'online' : 'offline',
+          oneTimePassword: service ? 'service-once' : '',
+          hasFixedPassword: service,
+          startError: startError,
+        );
   }
 
   @override
@@ -194,6 +196,13 @@ class FakeSettingsApi implements KdRustApi {
   @override
   Future<String> crateApiClientAssistance({required String payload}) async {
     final request = jsonDecode(payload) as Map<String, dynamic>;
+    // A Linux client asks once at startup; answer like an X11 desktop that can host.
+    if (request['kind'] == 'host_platform_support') {
+      return jsonEncode({'level': 'experimental', 'sessionType': 'x11', 'reason': null});
+    }
+    if (request['kind'] == 'background_status') {
+      return jsonEncode(backgroundStatus ?? {'available': service, 'enabled': service});
+    }
     hostCalls.add(request);
     if (request['kind'] == 'settings_check' && settingsLocked) {
       throw const rust.BridgeError(code: 'settings_locked', message: 'PIN required');

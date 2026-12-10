@@ -763,7 +763,11 @@ class KdDialog extends StatelessWidget {
                     const SizedBox(width: KdTokens.s12),
                   ],
                   Expanded(
-                    child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+                    // The title also names the dialog for screen readers.
+                    child: Semantics(
+                      namesRoute: true,
+                      child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+                    ),
                   ),
                 ],
               ),

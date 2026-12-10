@@ -74,6 +74,9 @@ class _SignInDialogState extends State<SignInDialog> {
   // Whether signing in also adds this computer to My devices; every try uses the same choice.
   bool _claim = true;
 
+  // A computer that others cannot control has nothing to add to My devices.
+  final bool _canClaim = KubeDeskClient.instance.hostSupport.canHost;
+
   // After several failed attempts the server wants an image answered with every try.
   bool _captchaOn = false;
   AccountCaptcha? _captcha;
@@ -201,7 +204,7 @@ class _SignInDialogState extends State<SignInDialog> {
         totp: verifying ? _code.text : null,
         captchaId: image?.captchaId,
         captchaAnswer: image == null ? null : _answer.text.trim(),
-        claimThisDevice: _claim,
+        claimThisDevice: _claim && _canClaim,
       );
       if (mounted) Navigator.of(context).pop(true);
     } on Object catch (e) {
@@ -390,10 +393,35 @@ class _SignInDialogState extends State<SignInDialog> {
             const SizedBox(height: KdTokens.s16),
             _captchaField(),
           ],
-          const SizedBox(height: KdTokens.s8),
-          _claimOption(context),
+          if (_canClaim) ...[
+            const SizedBox(height: KdTokens.s8),
+            _claimOption(context),
+          ],
         ],
         _errorBanner(context),
+        if (_hasServer) ...[const SizedBox(height: KdTokens.s16), _noAccountNote(context)],
+      ],
+    );
+  }
+
+  /// Under the form: there is no sign-up here, and signing in is not needed to connect.
+  Widget _noAccountNote(BuildContext context) {
+    final t = context.kd;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Icon(Icons.info_outline_rounded, size: 16, color: t.textTertiary),
+        ),
+        const SizedBox(width: KdTokens.s8),
+        Expanded(
+          child: Text(
+            context.l10n.signInNoAccountNote,
+            key: const ValueKey('sign-in-no-account-note'),
+            style: Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textSecondary),
+          ),
+        ),
       ],
     );
   }

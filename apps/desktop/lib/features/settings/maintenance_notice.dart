@@ -5,7 +5,9 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import '../home/host_support.dart' show isLinuxDesktop;
 import '../onboarding/permission_guide.dart';
+import 'maintenance_settings.dart' show ManualDownloadButton;
 
 /// Verified update notification and the first-run host-permission entry point.
 class MaintenanceNotice extends StatefulWidget {
@@ -20,7 +22,9 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
   @override
   void initState() {
     super.initState();
+    // A Linux service needs no permission from the person at the computer.
     if (!_permissionPromptShown &&
+        !isLinuxDesktop(KubeDeskClient.instance) &&
         KubeDeskClient.instance.desktopMaintenance?.hostServiceSupported == true) {
       _permissionPromptShown = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_promptPermissions()));
@@ -47,6 +51,7 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
       initialData: maintenance.currentUpdate,
       builder: (context, snapshot) {
         final status = snapshot.data!;
+        final manual = maintenance.manualUpdateDownload;
         if (!const {
           UpdatePhase.available,
           UpdatePhase.downloading,
@@ -63,12 +68,24 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
               child: Row(
                 children: [
-                  Expanded(child: Text(context.l10n.updateAvailable(status.version))),
+                  Expanded(
+                    child: Text(
+                      manual != null
+                          ? context.l10n.updateManualAvailable(status.version)
+                          : context.l10n.updateAvailable(status.version),
+                    ),
+                  ),
                   if (status.busy)
                     const SizedBox(
                       width: 20,
                       height: 20,
                       child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else if (manual != null)
+                    ManualDownloadButton(
+                      key: const ValueKey('update-notice-download-manual'),
+                      download: manual,
+                      compact: true,
                     )
                   else
                     TextButton(

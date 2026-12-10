@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn xft_dpi_scales_the_logical_desktop() {
+    assert_eq!(
+        scale_from_resources(b"Xft.antialias: 1\nXft.dpi:\t144\n"),
+        1.5
+    );
+    assert_eq!(scale_from_resources(b"Xft.dpi: 96\nXft.dpi: 120"), 1.25);
+    for resources in [
+        "",
+        "*dpi: 192",
+        "Xft.dpi: 0",
+        "Xft.dpi: -96",
+        "Xft.dpi: NaN",
+        "Xft.dpi: inf",
+    ] {
+        assert_eq!(scale_from_resources(resources.as_bytes()), 1.0);
+    }
+}
+
+#[test]
 fn cursor_alpha_and_root_pixel_layouts() {
     assert_eq!(
         straight_rgba(&[0x80402010, 0x00123456, 0xff123456]),
@@ -58,6 +77,19 @@ async fn x11_capture_changes_with_window() {
     let display = &displays[0];
     assert_eq!((display.width, display.height), (1280, 800));
     assert_eq!(display.position_pixels, Point::default());
+    assert!(native_multi_display_supported());
+    x11rb::wrapper::ConnectionExt::change_property8(
+        &conn,
+        PropMode::REPLACE,
+        root,
+        AtomEnum::RESOURCE_MANAGER,
+        AtomEnum::STRING,
+        b"Xft.dpi:\t144\n",
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    assert_eq!(capturer.displays().unwrap()[0].scale_factor, 1.5);
     let mut direct = Grabber::new(&display.id, false).unwrap();
     let advertised = conn
         .query_extension(b"MIT-SHM")
@@ -83,6 +115,10 @@ async fn x11_capture_changes_with_window() {
     );
     direct.frame(false).unwrap();
     let mut frames = capturer
+        .start(&display.id, CaptureOptions::default())
+        .unwrap();
+    let mut independent = capturer.independent_display_capturer().unwrap();
+    let mut additional = independent
         .start(&display.id, CaptureOptions::default())
         .unwrap();
     let first = tokio::time::timeout(Duration::from_secs(5), frames.recv())
@@ -135,6 +171,12 @@ async fn x11_capture_changes_with_window() {
     capturer.stop().unwrap();
     while frames.recv().await.is_some() {}
     capturer.stop().unwrap();
+    let extra = tokio::time::timeout(Duration::from_secs(5), additional.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((extra.width, extra.height), (1280, 800));
+    independent.stop().unwrap();
     let mut cursor = default_cursor_source().unwrap();
     let state = cursor.poll().unwrap();
     assert_eq!(

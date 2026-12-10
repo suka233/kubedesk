@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import '../../kd_bridge.dart';
 import 'generated/api.dart' as rust;
 import 'native_session.dart';
+import 'wayland_clipboard.dart';
 
 typedef FeatureCall = Future<dynamic> Function(Map<String, Object?> request);
 
@@ -148,9 +150,12 @@ class NativeFiles implements FileTransfer {
 }
 
 class NativeClipboard implements AppClipboardSync {
-  NativeClipboard(this.call, {required this.appManaged, required this.sendContent});
+  NativeClipboard(this.call, {required this.appManaged, required this.sendContent}) {
+    if (Platform.isLinux && appManaged) _wayland = WaylandClipboard(this);
+  }
   final FeatureCall call;
   final Future<void> Function(rust.ClipboardContentInfo) sendContent;
+  WaylandClipboard? _wayland;
   @override
   final bool appManaged;
   bool _enabled = false;
@@ -248,6 +253,7 @@ class NativeClipboard implements AppClipboardSync {
   }
 
   Future<void> dispose() async {
+    await _wayland?.dispose();
     reset();
     await _changes.close();
     await _events.close();

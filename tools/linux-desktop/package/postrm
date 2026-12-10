@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ] &&
+   [ "$(cat /proc/1/comm)" = systemd ] && command -v systemctl >/dev/null; then
+    systemctl daemon-reload
+fi
+if [ "$1" = purge ]; then
+    rm -rf -- /var/lib/kubedesk
+fi

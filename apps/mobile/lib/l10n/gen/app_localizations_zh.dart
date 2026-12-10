@@ -90,7 +90,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountNotSignedIn => '未登录';
 
   @override
-  String get accountNotSignedInHint => '登录后可查看你的设备，并创建访客链接。';
+  String get accountNotSignedInHint => '账号由服务器管理员创建。登录后可查看你的设备，并创建访客链接。';
+
+  @override
+  String get signInNoAccountNote => '没有账号？KubeDesk 服务器不提供自助注册，账号由服务器管理员创建。不登录也能用 ID 和密码连接。';
 
   @override
   String accountUsername(String username) {
@@ -124,10 +127,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get myDevicesTitle => '我的设备';
 
   @override
-  String get myDevicesSignedOutTitle => '在这里查看你的设备';
+  String get myDevicesSignedOutLead => '不登录也能用 ID 连接。';
 
   @override
-  String get myDevicesSignedOutBody => '登录后，这里会列出账号下的电脑，一点即可连接。';
+  String get myDevicesSignedOutNote => '账号由服务器管理员创建，登录后同步设备列表。';
 
   @override
   String get myDevicesLoading => '正在加载设备…';
@@ -1262,6 +1265,51 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get forgetPasswordFailed => '没能忘记密码，请重试';
+
+  @override
+  String get connectLinuxWaylandSignInTitle => '无法远控对方的登录界面';
+
+  @override
+  String get connectLinuxWaylandSignInBody => '对方停在 Wayland 登录界面，现在无法远控。';
+
+  @override
+  String get connectLinuxWaylandSignInHint => '请在对方电脑上登录后重试；或请对方管理员在 KubeDesk 设置里开启「登录界面和锁屏的屏幕采集」。';
+
+  @override
+  String get connectLinuxTextConsoleTitle => '对方停在文本控制台';
+
+  @override
+  String get connectLinuxTextConsoleBody => '对方电脑处于文本控制台（TTY），不是图形桌面。';
+
+  @override
+  String get connectLinuxTextConsoleHint => '请切换回图形桌面后重试。';
+
+  @override
+  String get connectLinuxNoGraphicalSessionTitle => '对方没有可用的桌面';
+
+  @override
+  String get connectLinuxNoGraphicalSessionBody => '对方电脑没有可用的图形桌面。';
+
+  @override
+  String get connectLinuxNoGraphicalSessionHint => '请在对方电脑上登录桌面后重试。';
+
+  @override
+  String get connectLinuxDesktopHelperPendingTitle => '对方桌面正在准备';
+
+  @override
+  String get connectLinuxDesktopHelperPendingBody => '对方桌面正在准备，暂时还不能远控。';
+
+  @override
+  String get connectLinuxDesktopHelperPendingHint => '请稍等片刻后重试。';
+
+  @override
+  String get connectLinuxConfirmationUnavailableTitle => '没有人能确认这次连接';
+
+  @override
+  String get connectLinuxConfirmationUnavailableBody => '对方电脑锁屏或停在登录界面，没有人能确认这次连接。';
+
+  @override
+  String get connectLinuxConfirmationUnavailableHint => '请用固定密码连接，或请对方解锁后重试。';
 
   @override
   String targetsCandCount(int count) {

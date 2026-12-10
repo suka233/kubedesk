@@ -186,6 +186,33 @@ void main() {
     });
   });
 
+  group('note about accounts', () {
+    const note =
+        "Don't have an account? KubeDesk servers don't offer self-service sign-up. "
+        'Accounts are created by the server administrator. '
+        'You can still connect with an ID and password without signing in.';
+
+    testWidgets('sits under the form and says there is no sign-up', (tester) async {
+      await _pumpSheet(tester);
+      final text = find.byKey(const ValueKey('sign-in-no-account-note'));
+      expect(find.text(note), findsOneWidget);
+      expect(tester.getTopLeft(text).dy, greaterThan(tester.getBottomLeft(_submit).dy));
+    });
+
+    testWidgets('speaks Chinese', (tester) async {
+      await _pumpSheet(tester, language: LanguageSetting.zh);
+      expect(
+        find.text('没有账号？KubeDesk 服务器不提供自助注册，账号由服务器管理员创建。不登录也能用 ID 和密码连接。'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('is left out when there is no server to sign in to', (tester) async {
+      await _pumpSheet(tester, server: '');
+      expect(find.byKey(const ValueKey('sign-in-no-account-note')), findsNothing);
+    });
+  });
+
   group('http notice', () {
     const notice = 'This connection does not use https. Use it only on a local or private network.';
 
@@ -281,6 +308,11 @@ void main() {
       await tester.enterText(_code, MockAccounts.totpCode);
       await settle(tester);
       expect(results, [true]);
+    });
+
+    testWidgets('the note about accounts is left out of this step', (tester) async {
+      await toCodeStep(tester);
+      expect(find.byKey(const ValueKey('sign-in-no-account-note')), findsNothing);
     });
 
     testWidgets('Back returns to the password step', (tester) async {

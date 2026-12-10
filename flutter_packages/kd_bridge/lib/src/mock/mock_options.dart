@@ -1,4 +1,5 @@
 import '../api/app_view_windows.dart';
+import '../api/host_platform.dart';
 import '../api/models.dart';
 import '../api/windows_install.dart';
 import '../api/workspace.dart';
@@ -140,6 +141,7 @@ class MockOptions {
     this.remoteCursorMoves = false,
     this.directRoute = DirectRoute.lan,
     this.defaultServer = '',
+    this.hostPlatformSupport = const HostPlatformSupport.supported(),
     this.demoData,
   });
 
@@ -180,6 +182,7 @@ class MockOptions {
     this.cursorFollow = false,
     this.directRoute = DirectRoute.lan,
     this.defaultServer = '',
+    this.hostPlatformSupport = const HostPlatformSupport.supported(),
   }) : stepDelay = Duration.zero,
        frameRate = 30,
        animate = false,
@@ -249,6 +252,9 @@ class MockOptions {
   /// without one. The mock client reports it as the default server while the
   /// saved server address is the same.
   final String defaultServer;
+
+  /// Hosting support the mock client reports, for Linux session states.
+  final HostPlatformSupport hostPlatformSupport;
 
   /// Simulates a session with negotiated cursor echo suppression.
   final bool cursorFollow;

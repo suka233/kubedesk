@@ -489,6 +489,7 @@ class AppLinkLauncher extends ChangeNotifier {
         _running.length > 1 ||
         workspace.windows.length != 1 ||
         workspace.auxWindows.isNotEmpty ||
+        client.desktopMaintenance?.installerOffers?.currentInstallerOffer != null ||
         shell.entries.any((entry) => entry.hasWindows)) {
       return;
     }

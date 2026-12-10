@@ -9,6 +9,9 @@ pub enum Error {
     Protocol(&'static str),
     #[error("authentication failed: {0:?}")]
     Authentication(kd_proto::v1::AuthStatus),
+    /// The desktop service refused an otherwise eligible request.
+    #[error("{0}")]
+    DesktopUnavailable(kd_proto::v1::DesktopUnavailable),
     #[error("unsupported capability: {0}")]
     Unsupported(&'static str),
     #[error("operation is not permitted")]

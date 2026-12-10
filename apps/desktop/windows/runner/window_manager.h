@@ -68,6 +68,9 @@ class WindowManager {
   void ReceiveGuestLink(std::string link);
   DesktopIntegration& desktop() { return desktop_; }
 
+  // Queues an installer path until Dart takes it.
+  void ReceiveInstallerOffer(std::string path);
+
   // Hook for every window procedure. Returns true if the message was fully
   // handled and |result| holds the value to return.
   bool HandleMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
@@ -149,9 +152,11 @@ class WindowManager {
   std::unique_ptr<flutter::PluginRegistrarWindows> registrar_;
   std::unique_ptr<flutter::MethodChannel<Value>> channel_;
   std::unique_ptr<flutter::MethodChannel<Value>> guest_link_channel_;
+  std::unique_ptr<flutter::MethodChannel<Value>> installer_offer_channel_;
   std::unique_ptr<WindowsInstall> installation_;
   std::unique_ptr<AppFileDrops> app_files_;
   flutter::EncodableList guest_links_;
+  flutter::EncodableList installer_offers_;
   DesktopIntegration desktop_;
   std::map<int64_t, Entry> entries_;
   // Closed windows are deleted later, never from inside their own window

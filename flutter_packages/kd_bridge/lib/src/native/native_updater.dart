@@ -5,6 +5,12 @@ import 'native_session.dart';
 
 /// SDK updater. Networking and hashing run on a native worker.
 class NativeUpdater {
+  static const installUpdateOperation = 3;
+  static const receiveInstallerOfferOperation = 4;
+  static const installInstallerOfferOperation = 5;
+  static const dismissInstallerOfferOperation = 6;
+  static const takeInstallOutcomeOperation = 7;
+
   rust.DesktopUpdater? _handle;
 
   Future<Map<String, dynamic>> initialize() async {
@@ -16,12 +22,14 @@ class NativeUpdater {
     int operation, {
     int activeSessions = 0,
     String? proxy,
+    String? installerPath,
   }) async {
     final response = await nativeCall(
       () => _handle!.request(
         operation: operation,
         activeSessions: activeSessions,
         proxy: proxy,
+        installerPath: installerPath,
       ),
     );
     return jsonDecode(response) as Map<String, dynamic>;

@@ -113,10 +113,19 @@ pub struct Snapshot {
     pub error_code: Option<String>,
     #[serde(default)]
     pub error_message: Option<String>,
+    /// Why the current system console cannot share its desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_unavailable: Option<String>,
+    /// The connected panel user cannot change administrator-owned settings.
+    #[serde(default)]
+    pub settings_read_only: bool,
     pub one_time_password: String,
     pub has_fixed_password: bool,
     #[serde(default)]
     pub approval_mode: kd_core::ApprovalMode,
+    /// Linux DRM capture setting, present when the service supports the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drm_capture: Option<bool>,
     #[serde(default)]
     pub shared_host_state: bool,
     pub sessions: Vec<Session>,
@@ -324,6 +333,10 @@ pub enum Command {
     },
     ApprovalMode {
         mode: kd_core::ApprovalMode,
+    },
+    #[cfg(target_os = "linux")]
+    DrmCapture {
+        enabled: bool,
     },
     UnlockSettings {
         pin: String,

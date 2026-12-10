@@ -9,6 +9,9 @@ import '_card_harness.dart';
 const _stale = ValueKey('account-list-stale');
 const _staleText = "Can't reach the server. Showing the last list.";
 
+/// First line of the note the card shows while signed out.
+const _signedOutLead = 'You can connect by ID without signing in.';
+
 int _deviceCalls(AccountEnv env) => env.client.mockAccountCalls.where((c) => c == 'devices').length;
 
 Future<void> _openBooks(WidgetTester tester) async {
@@ -77,7 +80,7 @@ void main() {
       env.client.failNext('devices', const KdError(KdErrorCode.notSignedIn));
       await tester.tap(find.byTooltip('Refresh'));
       await settleCard(tester);
-      expect(find.text('Sign in to use your devices'), findsOneWidget);
+      expect(find.text(_signedOutLead), findsOneWidget);
       expect(find.byKey(_stale), findsNothing);
     });
 

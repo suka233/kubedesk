@@ -28,6 +28,30 @@ macro_rules! session {
     };
 }
 
+#[test]
+fn a_legacy_auth_result_reader_ignores_the_desktop_detail() {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct LegacyAuthResult {
+        #[prost(int32, tag = "1")]
+        status: i32,
+        #[prost(int32, repeated, tag = "2")]
+        granted_permissions: Vec<i32>,
+    }
+    let denial = AuthResult {
+        status: AuthStatus::Denied as i32,
+        granted_permissions: Vec::new(),
+        desktop_unavailable: DesktopUnavailable::WaylandSignIn as i32,
+    };
+    let old = LegacyAuthResult::decode(denial.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(old.status, AuthStatus::Denied as i32);
+    assert!(old.granted_permissions.is_empty());
+    let decoded = AuthResult::decode(old.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(
+        decoded.desktop_unavailable,
+        DesktopUnavailable::Unspecified as i32
+    );
+}
+
 fn capabilities() -> Capabilities {
     Capabilities {
         codecs: vec![Codec::Av1 as i32, Codec::Vp9 as i32],
@@ -299,6 +323,7 @@ fn session_samples() -> Vec<(&'static str, SessionMessage)> {
             AuthResult {
                 status: AuthStatus::Success as i32,
                 granted_permissions: vec![Permission::View as i32],
+                desktop_unavailable: 0,
             }
         ),
         session!(
@@ -307,6 +332,7 @@ fn session_samples() -> Vec<(&'static str, SessionMessage)> {
             AuthResult {
                 status: AuthStatus::InvalidCredentials as i32,
                 granted_permissions: vec![],
+                desktop_unavailable: 0,
             }
         ),
         session!(

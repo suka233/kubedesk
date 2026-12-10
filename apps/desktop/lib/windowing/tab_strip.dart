@@ -122,9 +122,7 @@ class _TabStripState extends State<TabStrip> implements StripGeometry {
             : const SizedBox.expand();
 
         Widget body(double available) {
-          _slots = vertical
-              ? _Slots.vertical(tabs.length)
-              : _Slots.horizontal(tabs, available);
+          _slots = vertical ? _Slots.vertical(tabs.length) : _Slots.horizontal(tabs, available);
           final extent = _slots.extent;
           final contentChildren = <Widget>[
             for (var i = 0; i < tabs.length; i++)
@@ -242,8 +240,7 @@ class _Slots {
     const gap = TabStrip._itemGap;
     final kept = tabs.where((t) => t.isHome || t.pinned).toList();
     final flexible = tabs.length - kept.length;
-    final room =
-        available - kept.fold(0.0, (sum, t) => sum + fixed(t) + gap) - flexible * gap;
+    final room = available - kept.fold(0.0, (sum, t) => sum + fixed(t) + gap) - flexible * gap;
     final w = flexible == 0 ? 0.0 : (room / flexible).clamp(112.0, 220.0);
     final offsets = <double>[];
     final sizes = <double>[];
@@ -433,9 +430,9 @@ class _TabItemState extends State<_TabItem> {
     if (!_dragging) {
       if ((e.position - down).distance < _dragSlop) return;
       _dragging = true;
-      unawaited(_ws.drag.begin(_tab, widget.window.viewId));
+      unawaited(_ws.drag.begin(_tab, widget.window.viewId, local: e.position));
     } else {
-      unawaited(_ws.drag.update());
+      unawaited(_ws.drag.update(local: e.position));
     }
   }
 
@@ -448,7 +445,7 @@ class _TabItemState extends State<_TabItem> {
     _middle = false;
     _secondary = false;
     if (wasDragging) {
-      unawaited(_ws.drag.end());
+      unawaited(_ws.drag.end(local: e.position));
     } else if (wasMiddle && !_tab.isHome && !_tab.pinned) {
       // A pinned tab does not close by a stray click.
       unawaited(_ws.closeTab(_tab.id));

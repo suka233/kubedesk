@@ -1,4 +1,4 @@
-use super::{Error, FRAME_SAMPLES, Result, async_mpsc};
+use super::{Error, FRAME_SAMPLES, Framer, Result, async_mpsc};
 use std::{
     io::Read,
     process::{Child, Command, Stdio},
@@ -11,7 +11,21 @@ impl Drop for Session {
         let _ = self.0.wait();
     }
 }
-pub(super) fn start(send: async_mpsc::Sender<Vec<f32>>) -> Result<Session> {
+pub(super) fn start(send: async_mpsc::Sender<Vec<f32>>) -> Result<Box<dyn std::any::Any>> {
+    let mut framer = Framer::new(48_000, 2, send.clone());
+    match kd_capture::OutputMonitor::start(move |samples| framer.push(samples)) {
+        Ok(monitor) => {
+            tracing::debug!("capturing the default PipeWire output monitor");
+            Ok(Box::new(monitor))
+        }
+        Err(error) => {
+            tracing::debug!(%error, "PipeWire output monitor unavailable, trying parec");
+            Ok(Box::new(start_parec(send)?))
+        }
+    }
+}
+
+fn start_parec(send: async_mpsc::Sender<Vec<f32>>) -> Result<Session> {
     // The PulseAudio compatibility service in PipeWire supports the same monitor source.
     let mut child = Command::new("parec")
         .args([
@@ -27,6 +41,7 @@ pub(super) fn start(send: async_mpsc::Sender<Vec<f32>>) -> Result<Session> {
         .spawn()
         .map_err(|e| Error::Platform(format!("PulseAudio/PipeWire monitor needs parec: {e}")))?;
     let mut output = child.stdout.take().expect("piped capture output");
+    let session = Session(child);
     std::thread::Builder::new()
         .name("audio-monitor".into())
         .spawn(move || {
@@ -42,5 +57,36 @@ pub(super) fn start(send: async_mpsc::Sender<Vec<f32>>) -> Result<Session> {
                 let _ = send.try_send(pcm);
             }
         })?;
-    Ok(Session(child))
+    Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::audio::{AudioBackend, FRAME_SAMPLES, NativeAudio};
+    use std::time::Duration;
+
+    #[tokio::test]
+    #[ignore = "requires distinct left and right tones on the default output"]
+    async fn output_monitor_captures_stereo_audio() {
+        let mut capture = NativeAudio.capture().unwrap();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while let Some(samples) = capture.frames.recv().await {
+                assert_eq!(samples.len(), FRAME_SAMPLES);
+                assert!(samples.iter().all(|sample| sample.is_finite()));
+                let mut energy = [0.0, 0.0];
+                let mut difference = 0.0;
+                for frame in samples.chunks_exact(2) {
+                    energy[0] += frame[0].abs();
+                    energy[1] += frame[1].abs();
+                    difference += (frame[0] - frame[1]).abs();
+                }
+                if energy[0] > 1.0 && energy[1] > 1.0 && difference > 1.0 {
+                    return;
+                }
+            }
+            panic!("output monitor closed before capturing stereo samples");
+        })
+        .await
+        .expect("output monitor did not capture both channels");
+    }
 }

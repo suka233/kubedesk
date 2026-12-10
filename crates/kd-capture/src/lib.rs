@@ -1,16 +1,43 @@
 //! Screen and cursor capture with a bounded, latest-frame stream.
+//!
+//! On Linux, X11 uses MIT-SHM when available. Wayland hosting uses a
+//! desktop portal session and PipeWire shared memory via `PortalCapturer`.
+//! The host obtains the session after approving the incoming connection.
+//! Only monitors selected in the system dialog are available. Cursor metadata
+//! is preferred where supported, and other portals may embed the cursor.
+//! RemoteDesktop portals that support persistent grants may restore a session
+//! on the next connection. A ScreenCast-only portal asks for each new session.
+//! The default host factory can share independent streams for selected monitors.
+//! Stopping sharing in the desktop portal invalidates the current session.
 
 #[cfg(all(feature = "native", any(target_os = "android", test)))]
 pub mod android;
 #[cfg(feature = "camera")]
 pub mod camera;
 mod channel;
-#[cfg(any(all(feature = "native", target_os = "windows"), test))]
+#[cfg(any(
+    all(feature = "native", any(target_os = "windows", target_os = "linux")),
+    test
+))]
 mod cursor;
+#[cfg(all(feature = "drm", target_os = "linux"))]
+mod drm;
+#[cfg(all(feature = "drm", target_os = "linux"))]
+pub use drm::DrmCapturer;
 mod frame;
 mod geometry;
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod linux;
+#[cfg(all(feature = "pipewire", target_os = "linux"))]
+mod pipewire_support;
+#[cfg(all(feature = "pipewire", target_os = "linux"))]
+pub use pipewire_support::OutputMonitor;
+#[cfg(all(feature = "native", target_os = "linux"))]
+mod wayland;
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub use kd_portal as portal;
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub use wayland::PortalCapturer;
 #[cfg(any(all(feature = "native", target_os = "windows"), test))]
 mod rotation;
 
@@ -18,7 +45,11 @@ mod rotation;
 mod macos;
 #[cfg(all(feature = "native", target_os = "windows"))]
 pub mod windows;
-#[cfg(any(test, all(feature = "native", target_os = "windows")))]
+#[cfg(any(
+    test,
+    all(feature = "native", target_os = "windows"),
+    all(feature = "drm", target_os = "linux")
+))]
 mod worker;
 
 pub use channel::{FrameReceiver, FrameSender, frame_channel};
@@ -408,6 +439,9 @@ pub fn macos_virtual_display_supported() -> bool {
 
 /// Whether the default capture backend supports independent streams for different displays.
 pub fn native_multi_display_supported() -> bool {
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    return kd_portal::LinuxSession::detect() == kd_portal::LinuxSession::X11;
+    #[cfg(not(all(feature = "native", target_os = "linux")))]
     cfg!(all(
         feature = "native",
         any(target_os = "macos", target_os = "windows")

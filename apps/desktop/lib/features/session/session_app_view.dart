@@ -148,6 +148,7 @@ class SessionAppView extends ChangeNotifier {
   /// Session commands and focus for [session], or the controller for a particular
   /// application identified by its catalog ID.
   static SessionAppView? of(RemoteSession session, {int? catalogId}) {
+    if (defaultTargetPlatform == TargetPlatform.linux) return null;
     final access = session.appViewAccess;
     final views = SessionDisplayViews.of(session);
     if (access == null || views == null) return null;

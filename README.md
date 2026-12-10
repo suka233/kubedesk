@@ -87,7 +87,8 @@ This is a real recording, not an interface mock-up. On the left is the web contr
 | macOS (Apple silicon) | Desktop app | Desktop app; virtual displays and window matching are experimental |
 | Android | App | Experimental |
 | iOS | Coming soon | No |
-| Linux | Command line | X11 desktops, and the command line |
+| Linux desktop app (x86_64) | Desktop app, in X11 and Wayland sessions | X11 sessions, experimental; not in Wayland sessions |
+| Linux command line | Command line | X11 desktops, and the command line |
 | Browser | Web controller, nothing to install | No |
 
 ## Download
@@ -97,6 +98,33 @@ Get the installers for Windows, macOS and Android from the [download page](https
 If you use desktop version 0.1.0, install 0.1.1 manually to enable automatic update checks.
 
 <!-- GitHub Releases: link the release page here once the first release is published. -->
+
+### Linux desktop app
+
+Download one of these from the [GitHub Releases](https://github.com/suka233/kubedesk/releases) page, where `<version>` is the release number:
+
+- `KubeDesk-<version>-linux-x86_64.deb`
+- `KubeDesk-<version>-linux-x86_64.AppImage`
+
+Check the SHA-256 value against `SHA256SUMS` in the same release, then install:
+
+```bash
+# .deb package
+sudo apt install ./KubeDesk-<version>-linux-x86_64.deb
+
+# AppImage: make it executable, then run it
+chmod +x KubeDesk-<version>-linux-x86_64.AppImage
+./KubeDesk-<version>-linux-x86_64.AppImage
+```
+
+It runs on x86_64 with Ubuntu 22.04 or later, deepin 25, and other recent distributions.
+
+- **Control other computers:** works in both X11 and Wayland sessions.
+- **Be controlled (experimental):** works in X11 sessions. Others can connect only while the app is open, and unattended access, the lock screen and the login screen are not supported.
+- **Wayland sessions:** this computer cannot be controlled yet, and the app says so on its home screen. To be controlled, sign out and choose the X11 (Xorg) session on the login screen. Some newer distributions no longer offer one; there the app can only control other computers.
+- **Updates:** the Linux app does not install updates itself. When a new version is out, it tells you and opens the download page in your browser; install the new package the same way as the first one.
+
+The Linux command line is a separate program, `kubedesk`; see the [command line README](crates/kd-cli/README.md).
 
 ## Self-host a server
 
@@ -216,7 +244,7 @@ The [self-hosting guide](https://desk.usekube.com/en/docs/self-hosting/) covers 
 | Directory | Contents |
 | --- | --- |
 | `crates/` | Rust core: protocol, cryptography, transports, session features, SDKs, the server (`kd-server`), the command line (`kd-cli`) and the native bridge for the apps (`kd-flutter`) |
-| `apps/desktop/` | Flutter desktop app for macOS and Windows |
+| `apps/desktop/` | Flutter desktop app for macOS, Windows and Linux |
 | `apps/mobile/` | Flutter app for Android and iOS |
 | `apps/web-client/` | Browser controller |
 | `apps/web-admin/` | Server admin console |

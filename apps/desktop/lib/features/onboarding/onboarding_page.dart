@@ -6,6 +6,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../brand.dart';
 import '../../l10n/l10n.dart';
+import '../home/host_support.dart' show isLinuxDesktop;
 import 'brand_mark.dart';
 import 'permission_guide.dart';
 import 'server_setup.dart';
@@ -51,11 +52,14 @@ class _OnboardingPageState extends State<OnboardingPage> {
     super.dispose();
   }
 
+  /// Whether [s] asks for a permission step. A Linux desktop has none.
+  bool _applies(SystemPermissionStatus s) => s.applicable && !isLinuxDesktop(_client);
+
   void _applyPermissions(SystemPermissionStatus s) {
     if (!mounted) return;
     setState(() {
-      _permissionsNeeded = s.applicable && (_permissionsNeeded || !s.allGranted);
-      _permissionsMissing = s.applicable && !s.allGranted;
+      _permissionsNeeded = _applies(s) && (_permissionsNeeded || !s.allGranted);
+      _permissionsMissing = _applies(s) && !s.allGranted;
     });
   }
 
@@ -70,7 +74,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
   Future<void> _onTrusted(String address) async {
     final s = await _client.checkSystemPermissions();
     if (!mounted) return;
-    if (s.applicable && !s.allGranted) {
+    if (_applies(s) && !s.allGranted) {
       setState(() {
         _permissionsNeeded = true;
         _permissionsMissing = true;

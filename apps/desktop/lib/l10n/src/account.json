@@ -7,6 +7,11 @@
     "en": "This is the server from Settings. Change it there if it is not yours.",
     "zh": "这是设置里的服务器。如果不是你的服务器，请到设置里更换。"
   },
+  "signInNoAccountNote": {
+    "en": "Don't have an account? KubeDesk servers don't offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.",
+    "zh": "没有账号？KubeDesk 服务器不提供自助注册，账号由服务器管理员创建。不登录也能用 ID 和密码连接。",
+    "desc": "Note under the sign-in form: signing in is optional and there is no self-service sign-up."
+  },
   "signInNoServerTitle": {"en": "Set up a server first", "zh": "请先设置服务器"},
   "signInNoServerBody": {
     "en": "Signing in needs the address of your server.",
@@ -80,8 +85,8 @@
   "accountRestoring": {"en": "Restoring your account…", "zh": "正在恢复账号…"},
   "accountSignedOutTitle": {"en": "Not signed in", "zh": "未登录"},
   "accountSignedOutHint": {
-    "en": "Sign in to see your devices and address books on the home page, and to create guest links.",
-    "zh": "登录后可以在主页看到你的设备和地址簿，也可以创建访客链接。"
+    "en": "Accounts are created by the server administrator. Sign in to see your devices and address books on the home page, and to create guest links.",
+    "zh": "账号由服务器管理员创建。登录后可以在主页看到你的设备和地址簿，也可以创建访客链接。"
   },
   "accountAdminPill": {"en": "Administrator", "zh": "管理员"},
   "accountTotpPill": {"en": "Two-step verification on", "zh": "已开启两步验证"},

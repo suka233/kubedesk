@@ -30,7 +30,7 @@ use crate::{
     api::*,
     assistance, control_switch, display_controls,
     frb_generated::StreamSink,
-    logging, texture,
+    host_platform, logging, texture,
 };
 
 #[cfg(test)]
@@ -95,6 +95,8 @@ pub(crate) fn initialize() -> bool {
             return true;
         }
         logging::initialize();
+        #[cfg(target_os = "linux")]
+        let _ = host_platform::can_host();
         let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -489,6 +491,7 @@ pub(crate) fn wire_permissions(names: &[String]) -> Result<Vec<kd_sdk::Permissio
         result.extend(match name.as_str() {
             "view" => vec![View, Chat],
             "input" if cfg!(any(target_os = "macos", windows)) => vec![Input, Privacy, Annotation],
+            "input" if cfg!(target_os = "linux") => vec![Input, Annotation],
             "input" => vec![Input, Privacy],
             "clipboard" => vec![ClipboardRead, ClipboardWrite],
             "file" => vec![FileRead, FileWrite],
@@ -973,6 +976,10 @@ impl Root {
             }
             _ => self.app_desk(true)?,
         };
+        self.start_controller_registration(desk).await
+    }
+
+    async fn start_controller_registration(&mut self, desk: KubeDesk) -> Result<(), BridgeError> {
         desk.core_node()
             .set_controller_only(true)
             .await
@@ -1193,7 +1200,7 @@ impl Root {
         }
         self.info = Some(service.apply(snapshot)?);
         self.service = Some(service);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         tracing::info!("local service control panel connected");
         Ok(())
     }
@@ -1242,6 +1249,22 @@ impl Root {
             text: "{\"enabled\":false}".into(),
             ..Default::default()
         });
+        if cfg!(target_os = "linux")
+            && !host_platform::can_host()
+            && let Some(desk) = self.desk.clone()
+        {
+            let info = local_client_info(&desk);
+            self.info = Some(info.clone());
+            emit(NativeEvent {
+                kind: "client".into(),
+                client: Some(info),
+                ..Default::default()
+            });
+            if let Err(error) = self.start_controller_registration(desk).await {
+                self.publish_start_error(error);
+            }
+            return;
+        }
         if let Err(error) = self.start_app_host().await {
             emit(NativeEvent {
                 kind: "host_error".into(),
@@ -1330,6 +1353,9 @@ impl Root {
     fn device_claim_target(&self, server: &str) -> ClaimTarget {
         if server.trim_end_matches('/') != self.app_server.trim_end_matches('/') {
             return ClaimTarget::unavailable(DeviceClaimResult::DifferentServer);
+        }
+        if !host_platform::can_host() {
+            return ClaimTarget::unavailable(DeviceClaimResult::Unsupported);
         }
         if let Some(service) = &self.service {
             return if service.same_server(server, self.app_pin) {
@@ -1788,6 +1814,8 @@ impl Root {
             return;
         }
         let operation = match request.kind.as_str() {
+            #[cfg(target_os = "linux")]
+            "host_platform_support" => Some(Ok(host_platform::support().to_string())),
             "host_handoff_begin" => Some(self.begin_macos_handoff().await.map(|_| "null".into())),
             "host_handoff_finish" => Some(self.finish_macos_handoff().await.map(|_| "null".into())),
             "windows_install_begin" => Some(self.begin_windows_handoff(&request.text).await),
@@ -1803,15 +1831,42 @@ impl Root {
                     .await
                     .map(|_| "null".into()),
             ),
+            #[cfg(target_os = "linux")]
+            "set_drm_capture" => Some(match (&mut self.service, request.text.parse::<bool>()) {
+                (Some(service), Ok(enabled)) => service
+                    .set_drm_capture(enabled)
+                    .await
+                    .map(|_| "null".into()),
+                (None, _) => Err(BridgeError::new(
+                    "offline",
+                    "The Linux service panel is unavailable",
+                )),
+                (_, Err(_)) => Err(BridgeError::new(
+                    "invalid_argument",
+                    "Expected a DRM capture boolean",
+                )),
+            }),
             "background_status" => Some(Ok({
                 #[cfg(windows)]
                 let (available, enabled) = (
                     kd_agent::windows::control::service_available(),
                     kd_agent::windows::control::service_running(),
                 );
-                #[cfg(not(windows))]
+                #[cfg(target_os = "linux")]
+                let value = if let Some(service) = &self.service {
+                    service.system_status()
+                } else {
+                    use kd_agent::control_client::{
+                        linux_service_installed, linux_service_running,
+                    };
+                    let enabled = linux_service_running().await;
+                    serde_json::json!({"available": linux_service_installed() || enabled, "enabled": enabled})
+                };
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let (available, enabled) = (cfg!(target_os = "macos"), self.service.is_some());
-                serde_json::json!({"available": available, "enabled": enabled}).to_string()
+                #[cfg(not(target_os = "linux"))]
+                let value = serde_json::json!({"available": available, "enabled": enabled});
+                value.to_string()
             })),
             _ => None,
         };
@@ -2141,7 +2196,11 @@ impl Root {
                     if network_check.is_empty() && self.desk.as_ref().is_some_and(|desk| desk.core_node().server_address().is_some()) {
                         network_check.spawn_blocking(read_interfaces.clone());
                     }
-                    if self.startup.is_empty() && (cfg!(windows) || cfg!(target_os = "macos") && self.service.is_none()) && event_sink_ready() {
+                    let linux_panel = cfg!(target_os = "linux") && self.host_peers.is_empty();
+                    if self.startup.is_empty()
+                        && (cfg!(windows) || self.service.is_none() && (cfg!(target_os = "macos") || linux_panel))
+                        && event_sink_ready()
+                    {
                         self.update_desktop_backend().await;
                     }
                 },
@@ -2219,6 +2278,7 @@ impl Root {
             && desk.core_node().server_address().is_some()
             && addresses_changed(&mut self.interface_addresses, interfaces)
         {
+            tracing::debug!("local interface address set changed");
             desk.core_node().network_changed();
         }
     }
@@ -2389,7 +2449,7 @@ impl Root {
     }
 
     fn local_host_node(&self) -> Result<&kd_sdk::unstable_internal::Node, BridgeError> {
-        if !self.controller.is_empty() || self.service_expected() {
+        if (host_platform::can_host() && !self.controller.is_empty()) || self.service_expected() {
             return Err(BridgeError::new("offline", "Waiting for the local service"));
         }
         self.desk
@@ -2532,6 +2592,13 @@ impl Root {
         self.agent_enabled = agent_enabled;
         self.lan_discovery = lan_discovery;
         logging::set_directory(&directory);
+        let linux_service = if cfg!(target_os = "linux") {
+            Self::connect_service(&self.service_directory).await
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
+        tracing::info!(support = %host_platform::support(), "desktop host platform");
         #[cfg(windows)]
         let windows_access = kd_agent::windows::control::desktop_access();
         #[cfg(windows)]
@@ -2554,10 +2621,15 @@ impl Root {
             desk.local_addr()?.port()
         });
         let has_server = desk.core_node().server_address().is_some();
-        let service_expected = windows_controller || self.macos_controller;
+        let service_expected =
+            windows_controller || self.macos_controller || linux_service.is_some();
+        let can_host = linux_service.is_some() || host_platform::can_host();
         let mut info = local_client_info(&desk);
         if service_expected {
             info.device_id = None;
+        }
+        if !can_host {
+            info.has_fixed_password = false;
         }
         if has_server {
             info.status = "connecting".into();
@@ -2577,6 +2649,15 @@ impl Root {
                 kind: "connecting".into(),
                 ..Default::default()
             });
+        }
+        if !can_host {
+            emit(NativeEvent {
+                kind: "device_name".into(),
+                text: desk.name(),
+                ..Default::default()
+            });
+            self.start_controller_registration(desk).await?;
+            return Ok(info);
         }
         #[cfg(windows)]
         {
@@ -2613,7 +2694,9 @@ impl Root {
             let options = self.app_host_options();
             let otp_length = self.otp_length;
             self.startup.spawn_local(async move {
-                if !cfg!(windows)
+                if let Some(connection) = linux_service {
+                    StartupHost::Service(connection)
+                } else if cfg!(target_os = "macos")
                     && let Some(connection) = Self::connect_service(&directory).await
                 {
                     StartupHost::Service(connection)
@@ -2629,7 +2712,13 @@ impl Root {
             });
             return Ok(info);
         }
-        if !cfg!(windows) && self.try_service().await {
+        let attached = if let Some((client, states)) = linux_service {
+            self.attach_service(client, states).await?;
+            true
+        } else {
+            cfg!(target_os = "macos") && self.try_service().await
+        };
+        if attached {
             return self
                 .info
                 .clone()
@@ -3670,8 +3759,9 @@ fn connect_options(
         connect_code,
         preferred_video_codec,
         view_only,
-        cursor_follow: cursor_follow && cfg!(any(target_os = "macos", target_os = "windows")),
-        app_clipboard: cfg!(any(target_os = "android", target_os = "ios")),
+        cursor_follow: cursor_follow
+            && cfg!(any(target_os = "macos", windows, target_os = "linux")),
+        app_clipboard: host_platform::uses_app_clipboard(),
         path: match path {
             "auto" => kd_sdk::ConnectionPath::Auto,
             "direct" => kd_sdk::ConnectionPath::DirectOnly,
@@ -3687,7 +3777,7 @@ fn connect_options(
         #[cfg(target_os = "android")]
         voice: crate::android::Voice::available()
             .then(|| Arc::new(crate::android::Voice) as Arc<_>),
-        switch_control: control_switch::DESKTOP,
+        switch_control: control_switch::DESKTOP && host_platform::can_host(),
         delegate: Some(Rc::new(Stages(operation.into()))),
         ..Default::default()
     })

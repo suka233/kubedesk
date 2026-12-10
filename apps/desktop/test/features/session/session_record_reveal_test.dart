@@ -85,15 +85,19 @@ void main() {
   });
 
   group('show in folder', () {
-    testWidgets('opens the file the core made', (tester) async {
-      final s = await _pump(tester);
-      final path = await startRecording(tester, s);
-      await chooseFromToolbarMore(tester, 'Recording');
-      await tester.tap(find.byKey(const ValueKey('record-reveal')));
-      await tester.pump();
-      expect(revealed, [path]);
-      expect(find.text('Could not open the folder.'), findsNothing);
-    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+    testWidgets(
+      'opens the file the core made',
+      (tester) async {
+        final s = await _pump(tester);
+        final path = await startRecording(tester, s);
+        await chooseFromToolbarMore(tester, 'Recording');
+        await tester.tap(find.byKey(const ValueKey('record-reveal')));
+        await tester.pump();
+        expect(revealed, [path]);
+        expect(find.text('Could not open the folder.'), findsNothing);
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.macOS, TargetPlatform.linux}),
+    );
 
     testWidgets(
       'says so when the file manager cannot be started',
@@ -119,7 +123,7 @@ void main() {
         expect(find.byKey(const ValueKey('record-reveal')), findsNothing);
         expect(find.byTooltip('Copy path'), findsOneWidget);
       },
-      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
     );
 
     testWidgets(

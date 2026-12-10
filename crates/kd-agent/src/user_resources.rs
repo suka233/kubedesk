@@ -713,6 +713,13 @@ pub struct RemoteClipboard {
     pub id: u64,
 }
 impl RemoteClipboard {
+    /// Opens a remote clipboard using the authenticated login worker.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn open(peer: Arc<Endpoint>, server: Arc<Server>) -> io::Result<Arc<dyn Clipboard>> {
+        let id = user_rpc::decode(&peer.blocking(Operation::ClipboardOpen, Vec::new())?)?;
+        Ok(Arc::new(Self { peer, server, id }))
+    }
+
     fn call(&self, operation: Operation, bytes: Vec<u8>) -> kd_clipboard::Result<Vec<u8>> {
         self.peer
             .blocking(operation, bytes)

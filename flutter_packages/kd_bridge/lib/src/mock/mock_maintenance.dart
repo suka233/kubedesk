@@ -1,21 +1,27 @@
 import 'dart:async';
 
+import '../api/errors.dart';
+import '../api/installer_offers.dart';
 import '../api/maintenance.dart';
 import '../api/models.dart';
 import '../update_check_schedule.dart';
 
 /// In-memory desktop maintenance that simulates checks without fetching updates.
-class MockDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSettings {
+class MockDesktopMaintenance
+    implements DesktopMaintenance, AutomaticUpdateSettings, InstallerOffers {
   MockDesktopMaintenance({this.updatesEnabled = true, this._autoCheckForUpdates = true});
 
   /// Whether the simulated build has an update channel.
   final bool updatesEnabled;
   final _updates = StreamController<UpdateStatus>.broadcast();
   final _autoCheckChanges = StreamController<bool>.broadcast();
+  final _installerOfferChanges = StreamController<InstallerOffer?>.broadcast();
   late final _autoChecks = UpdateCheckSchedule(checkForUpdates);
   bool _started = false;
   bool _autoCheckForUpdates;
   UpdateStatus _current = const UpdateStatus(phase: UpdatePhase.disabled);
+  InstallerOffer? _currentInstallerOffer;
+  InstallOutcome? _installOutcome;
 
   /// Starts the update simulation. Called by the mock client on startup.
   void start() {
@@ -40,6 +46,41 @@ class MockDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSetti
   bool get autoCheckForUpdates => _autoCheckForUpdates;
   @override
   Stream<bool> get autoCheckForUpdatesChanges => _autoCheckChanges.stream;
+
+  /// Simulates opening an installer. A later offer replaces the current one.
+  void simulateInstallerOffer(InstallerOffer offer) => _publishInstallerOffer(offer);
+
+  /// Provides a one-time result for the next [takeInstallOutcome] call.
+  void simulateInstallOutcome(InstallOutcome outcome) => _installOutcome = outcome;
+
+  @override
+  InstallerOffer? get currentInstallerOffer => _currentInstallerOffer;
+
+  @override
+  Stream<InstallerOffer?> get installerOfferChanges => _installerOfferChanges.stream;
+
+  @override
+  Stream<KdError> get installerOfferFailures => const Stream.empty();
+
+  @override
+  Future<void> installOffer() => dismissOffer();
+
+  @override
+  Future<void> dismissOffer() async {
+    if (_currentInstallerOffer != null) _publishInstallerOffer(null);
+  }
+
+  @override
+  InstallOutcome? takeInstallOutcome() {
+    final outcome = _installOutcome;
+    _installOutcome = null;
+    return outcome;
+  }
+
+  void _publishInstallerOffer(InstallerOffer? offer) {
+    _currentInstallerOffer = offer;
+    _installerOfferChanges.add(offer);
+  }
 
   @override
   Future<void> setAutoCheckForUpdates(bool enabled) async {
@@ -94,6 +135,84 @@ class MockDesktopMaintenance implements DesktopMaintenance, AutomaticUpdateSetti
   Future<void> dispose() async {
     _started = false;
     _autoChecks.stop();
-    await Future.wait([_updates.close(), _autoCheckChanges.close()]);
+    await Future.wait([
+      _updates.close(),
+      _autoCheckChanges.close(),
+      _installerOfferChanges.close(),
+    ]);
   }
+}
+
+/// Maintenance of a build that only announces updates (Linux packages).
+/// Checks report [availableVersion] when it is not empty.
+class MockManualUpdateMaintenance extends MockDesktopMaintenance implements ManualUpdateDownload {
+  MockManualUpdateMaintenance({
+    this.availableVersion = '0.1.5',
+    this.downloadUrl = 'https://example.com/download/KubeDesk-0.1.5-linux-x86_64.deb',
+    super.updatesEnabled,
+    super.autoCheckForUpdates,
+  });
+
+  final String availableVersion;
+  final String downloadUrl;
+
+  /// Number of [openUpdateDownload] calls, for tests.
+  int opened = 0;
+
+  @override
+  String get updateDownloadUrl => currentUpdate.phase == UpdatePhase.available ? downloadUrl : '';
+
+  @override
+  Future<void> checkForUpdates() async {
+    await super.checkForUpdates();
+    if (availableVersion.isEmpty || currentUpdate.phase != UpdatePhase.idle) return;
+    _current = UpdateStatus(phase: UpdatePhase.available, version: availableVersion);
+    _updates.add(_current);
+  }
+
+  @override
+  Future<void> openUpdateDownload() async => opened++;
+}
+
+/// Maintenance of a Linux desktop whose deb package installed the background
+/// service. Starting, stopping and removing the service belong to systemd and
+/// the package manager, so those calls are refused as the real ones are.
+class MockLinuxServiceMaintenance extends MockManualUpdateMaintenance {
+  MockLinuxServiceMaintenance({
+    this.running = true,
+    this.readOnly = false,
+    super.availableVersion,
+    super.downloadUrl,
+    super.updatesEnabled,
+    super.autoCheckForUpdates,
+  });
+
+  /// Whether the service runs now. When it does not, the service is only installed.
+  final bool running;
+
+  /// Whether this sign-in is not an administrator, so it can only look.
+  final bool readOnly;
+
+  @override
+  bool get hostServiceSupported => true;
+
+  @override
+  Future<HostServiceStatus> hostServiceStatus() async => HostServiceStatus(
+    registration: 'registered',
+    enabled: running,
+    deviceId: 'desk-482907',
+    readOnly: readOnly,
+  );
+
+  Future<void> _refused() async =>
+      throw const KdError('unsupported', 'Manage the installed service with systemd');
+
+  @override
+  Future<void> setHostServiceEnabled(bool enabled) => _refused();
+  @override
+  Future<void> uninstallHostService() => _refused();
+  @override
+  Future<void> openLoginSettings() => _refused();
+  @override
+  Future<void> openHelperSettings(SystemPermission permission) => _refused();
 }

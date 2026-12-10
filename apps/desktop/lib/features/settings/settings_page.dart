@@ -10,6 +10,7 @@ import '../../shell/settings_controller.dart';
 import '../../util/labels.dart';
 import '../account/account_settings.dart';
 import '../home/home_styles.dart' show Reveal;
+import '../home/host_support.dart';
 import '../install/install_entries.dart';
 import '../install/windows_install.dart';
 import '../onboarding/server_setup.dart';
@@ -21,15 +22,18 @@ import 'settings_accept.dart';
 import 'settings_assist.dart';
 import 'settings_background.dart';
 import 'settings_display.dart';
+import 'settings_drm_capture.dart';
 import 'settings_errors.dart';
 import 'settings_fraud_note.dart';
 import 'settings_host_security.dart';
 import 'settings_lock.dart';
 import 'settings_lock_section.dart';
 import 'settings_proxy.dart';
+import 'settings_read_only.dart';
 import 'settings_remote_apps.dart';
 import 'settings_server_tile.dart';
 import 'settings_widgets.dart';
+import 'unattended_status.dart';
 import 'unattended_wizard.dart';
 
 /// Application settings. Every change is saved immediately.
@@ -146,7 +150,12 @@ class _SettingsPageState extends State<SettingsPage> {
               Expanded(
                 child: ListenableBuilder(
                   listenable: _settings,
-                  builder: (context, _) => _buildBody(context, _settings.value),
+                  // The Linux service starts and stops without the app restarting, and the
+                  // body follows it.
+                  builder: (context, _) => ServiceReadOnlyBuilder(
+                    builder: (context, serviceReadOnly) =>
+                        _buildBody(context, _settings.value, serviceReadOnly),
+                  ),
                 ),
               ),
             ],
@@ -156,10 +165,14 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildBody(BuildContext context, AppSettings s) {
+  Widget _buildBody(BuildContext context, AppSettings s, bool serviceReadOnly) {
     final l = context.l10n;
     final device = _client.localDevice;
-    final hasUnattended = _client is ConnectTargets;
+    final hostSupport = _client.hostSupport;
+    final hasUnattended = _client is ConnectTargets && UnattendedReadiness.availableTo(_client);
+    // The settings the service keeps, as a sign-in that may only look sees them.
+    final readOnly = serviceReadOnly && hostSupport.canHost;
+    Widget owned(Widget child) => ReadOnlyScope(readOnly: readOnly, child: child);
     return Scrollbar(
       controller: _scroll,
       child: SingleChildScrollView(
@@ -300,92 +313,112 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const RemoteAppsSettingsSection(),
                 const SizedBox(height: KdTokens.s24),
-                SettingsSection(
-                  title: l.settingsSectionSecurity,
-                  trailing: const ProtectedMark(),
-                  children: [
-                    SettingTile(
-                      title: l.settingsAcceptTitle,
-                      hint: l.settingsAcceptHint,
-                      block: true,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          ApprovalManagedBuilder(
-                            builder: (context, managed) => AcceptModeOptions(
-                              value: s.approvalMode,
-                              managed: managed,
-                              onChanged: (m) {
-                                setState(() => _acceptNote = m == ApprovalMode.passwordDirect);
-                                _update((s) => s.copyWith(approvalMode: m));
-                              },
-                            ),
-                          ),
-                          Reveal(
-                            show: _acceptNote && s.approvalMode == ApprovalMode.passwordDirect,
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: KdTokens.s12),
-                              child: FraudNote(
-                                key: const ValueKey('settings-fraud-note-accept'),
-                                message: l.settingsFraudNoteAccept,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    SettingTile(
-                      title: l.settingsDefaultPermissions,
-                      hint: l.settingsDefaultPermissionsHint,
-                      block: true,
-                      child: Wrap(
-                        spacing: KdTokens.s8,
-                        runSpacing: KdTokens.s8,
-                        children: [
-                          for (final p in Permission.values)
-                            PermissionToggleChip(
-                              icon: permissionIcon(p),
-                              label: permissionLabel(context, p),
-                              selected: p == Permission.view || s.defaultPermissions.contains(p),
-                              locked: p == Permission.view,
-                              lockedTooltip: l.settingsPermissionLocked,
-                              onChanged: (on) => _update(
-                                (s) => s.copyWith(
-                                  defaultPermissions: {
-                                    for (final q in Permission.values)
-                                      if (q == Permission.view ||
-                                          (q == p ? on : s.defaultPermissions.contains(q)))
-                                        q,
+                if (!hostSupport.canHost)
+                  SettingsSection(
+                    title: l.settingsSectionSecurity,
+                    children: [HostUnavailableNote(support: hostSupport, framed: false)],
+                  )
+                else
+                  SettingsSection(
+                    title: l.settingsSectionSecurity,
+                    trailing: const ProtectedMark(),
+                    children: [
+                      if (readOnly) const ServiceReadOnlyNote(),
+                      owned(
+                        SettingTile(
+                          title: l.settingsAcceptTitle,
+                          hint: l.settingsAcceptHint,
+                          block: true,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ApprovalManagedBuilder(
+                                builder: (context, managed) => AcceptModeOptions(
+                                  value: s.approvalMode,
+                                  managed: managed,
+                                  onChanged: (m) {
+                                    setState(() => _acceptNote = m == ApprovalMode.passwordDirect);
+                                    _update((s) => s.copyWith(approvalMode: m));
                                   },
                                 ),
                               ),
-                            ),
-                        ],
+                              Reveal(
+                                show: _acceptNote && s.approvalMode == ApprovalMode.passwordDirect,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(top: KdTokens.s12),
+                                  child: FraudNote(
+                                    key: const ValueKey('settings-fraud-note-accept'),
+                                    message: l.settingsFraudNoteAccept,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                    SettingTile(
-                      title: l.settingsOtpLength,
-                      hint: l.settingsOtpLengthHint,
-                      child: SettingsSegmented<int>(
-                        key: const ValueKey('settings-otp-length'),
-                        label: l.settingsOtpLength,
-                        value: s.otpLength,
-                        onChanged: (v) => _update((s) => s.copyWith(otpLength: v)),
-                        options: const [KdSegment(6, '6'), KdSegment(8, '8'), KdSegment(10, '10')],
+                      owned(
+                        SettingTile(
+                          title: l.settingsDefaultPermissions,
+                          hint: l.settingsDefaultPermissionsHint,
+                          block: true,
+                          child: Wrap(
+                            spacing: KdTokens.s8,
+                            runSpacing: KdTokens.s8,
+                            children: [
+                              for (final p in Permission.values)
+                                PermissionToggleChip(
+                                  icon: permissionIcon(p),
+                                  label: permissionLabel(context, p),
+                                  selected:
+                                      p == Permission.view || s.defaultPermissions.contains(p),
+                                  locked: p == Permission.view,
+                                  lockedTooltip: l.settingsPermissionLocked,
+                                  onChanged: (on) => _update(
+                                    (s) => s.copyWith(
+                                      defaultPermissions: {
+                                        for (final q in Permission.values)
+                                          if (q == Permission.view ||
+                                              (q == p ? on : s.defaultPermissions.contains(q)))
+                                            q,
+                                      },
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                    _FixedPasswordTile(client: _client),
-                    if (hasUnattended) const UnattendedSettingTile(),
-                  ],
-                ),
-                const HostSecuritySection(),
-                const SettingsLockSection(),
-                const AssistSettingsSection(),
+                      owned(
+                        SettingTile(
+                          title: l.settingsOtpLength,
+                          hint: l.settingsOtpLengthHint,
+                          child: SettingsSegmented<int>(
+                            key: const ValueKey('settings-otp-length'),
+                            label: l.settingsOtpLength,
+                            value: s.otpLength,
+                            onChanged: (v) => _update((s) => s.copyWith(otpLength: v)),
+                            options: const [
+                              KdSegment(6, '6'),
+                              KdSegment(8, '8'),
+                              KdSegment(10, '10'),
+                            ],
+                          ),
+                        ),
+                      ),
+                      owned(_FixedPasswordTile(client: _client)),
+                      if (hasUnattended) const UnattendedSettingTile(),
+                      // Only a Linux desktop with the background service offers it.
+                      if (hasUnattended) const DrmCaptureTile(),
+                    ],
+                  ),
+                if (hostSupport.canHost) owned(const HostSecuritySection()),
+                owned(const SettingsLockSection()),
+                if (hostSupport.canHost) owned(const AssistSettingsSection()),
                 const SizedBox(height: KdTokens.s24),
                 SettingsSection(
                   title: l.settingsSectionSystem,
                   children: [
-                    if (BackgroundRunTile.appliesTo(device.platform))
+                    if (BackgroundRunTile.shownFor(_client))
                       BackgroundRunTile(
                         enabled: s.launchAtLogin,
                         onChanged: (v) => _update((s) => s.copyWith(launchAtLogin: v)),

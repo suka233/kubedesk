@@ -32,6 +32,7 @@ VIAddVersionKey /LANG=1033 "FileDescription" "${KD_PRODUCT_NAME} Setup"
 VIAddVersionKey /LANG=1033 "CompanyName" "${KD_PRODUCT_NAME}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "${KD_PRODUCT_NAME}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${KD_VERSION}"
+VIAddVersionKey /LANG=1033 "ApplicationId" "${KD_APP_ID}"
 VIAddVersionKey /LANG=1033 "InstallProtocol" "1"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${KD_VERSION}"
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -278,7 +279,11 @@ runtime_ready:
   ${OrIf} $0 != 0
     !insertmacro Fail "" "shortcuts" "Unable to register the Start menu notification shortcut."
   ${EndIf}
-  WriteRegDWORD HKLM "${KD_UNINSTALL_KEY}" "InstallComplete" 1
+  # Names the version whose app accepts opened installers. Older setups leave it stale.
+  WriteRegStr HKLM "${KD_UNINSTALL_KEY}" "InstallerOffer" "${KD_VERSION}"
+  ${IfNot} ${Errors}
+    WriteRegDWORD HKLM "${KD_UNINSTALL_KEY}" "InstallComplete" 1
+  ${EndIf}
   ${If} ${Errors}
     !insertmacro Fail "" "registry" "Unable to complete the installation registration."
   ${EndIf}

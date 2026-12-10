@@ -3,8 +3,9 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 
-/// One slim notice under the top of a window, with an icon, a sentence and a
-/// close button. [quiet] is a notice that needs only a glance.
+/// One slim notice under the top of a window, with an icon, a sentence, an
+/// optional [action] and a close button. [quiet] is a notice that needs only a
+/// glance.
 class HostNoticeBar extends StatelessWidget {
   const HostNoticeBar({
     super.key,
@@ -13,6 +14,7 @@ class HostNoticeBar extends StatelessWidget {
     required this.iconColor,
     required this.onDismiss,
     this.quiet = false,
+    this.action,
   });
 
   final String message;
@@ -20,6 +22,9 @@ class HostNoticeBar extends StatelessWidget {
   final Color iconColor;
   final VoidCallback onDismiss;
   final bool quiet;
+
+  /// A button, or a small progress indicator, after the sentence.
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -49,6 +54,7 @@ class HostNoticeBar extends StatelessWidget {
               ),
             ),
             const SizedBox(width: KdTokens.s8),
+            if (action case final button?) ...[button, const SizedBox(width: KdTokens.s4)],
             KdIconButton(
               icon: Icons.close_rounded,
               tooltip: context.l10n.hostEndDismiss,

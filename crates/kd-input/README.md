@@ -1,6 +1,6 @@
 # Desktop input
 
-`kd-input` provides USB HID key mappings and synchronous macOS/Windows input
+`kd-input` provides USB HID key mappings and synchronous Linux, macOS, and Windows input
 injection. It does not depend on screen capture. Disable default features for
 the dependency-free mapping tables, including WebAssembly builds.
 
@@ -81,6 +81,14 @@ Windows injection calls `switch_to_input_desktop()` first. The returned
 opened handle. Use an input worker without windows or hooks. This stays in the
 current session and window station; elevated applications or restricted input
 desktops can reject injection. No Windows 10-specific APIs are used.
+
+On X11, `create_injector()` uses XTest. On Wayland, the host's native resource
+factory uses `PortalInjector` with the same RemoteDesktop session as capture.
+The system dialog controls access to the keyboard, pointer, and monitors.
+Some portals remember the grant across sessions. A ScreenCast-only portal
+can share the screen. Absolute pointer events use the selected stream's
+logical coordinates. The compositor's keysym support determines which
+committed characters it can inject.
 
 Keep calls ordered within one session and call `release_all()` on disconnect.
 Repeated downs are tracked once. Failed batches may have posted a prefix, so

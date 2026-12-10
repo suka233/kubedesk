@@ -46,7 +46,11 @@
   "accountSection": "Account",
   "accountRestoring": "Restoring your account…",
   "accountNotSignedIn": "Not signed in",
-  "accountNotSignedInHint": "Sign in to see your devices and create guest links.",
+  "accountNotSignedInHint": "Accounts are created by the server administrator. Sign in to see your devices and create guest links.",
+  "signInNoAccountNote": "Don't have an account? KubeDesk servers don't offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.",
+  "@signInNoAccountNote": {
+    "description": "Note under the sign-in form: signing in is optional and there is no self-service sign-up."
+  },
   "accountUsername": "@{username}",
   "@accountUsername": {
     "placeholders": {
@@ -70,8 +74,14 @@
     }
   },
   "myDevicesTitle": "My devices",
-  "myDevicesSignedOutTitle": "See your devices here",
-  "myDevicesSignedOutBody": "Sign in to list the computers on your account and connect with one tap.",
+  "myDevicesSignedOutLead": "You can connect by ID without signing in.",
+  "@myDevicesSignedOutLead": {
+    "description": "First line of the quiet note on the home page while signed out: signing in is optional."
+  },
+  "myDevicesSignedOutNote": "Accounts are created by the server administrator. Sign in to sync your device list.",
+  "@myDevicesSignedOutNote": {
+    "description": "Second line of the quiet note on the home page while signed out, next to the Sign in text button."
+  },
   "myDevicesLoading": "Loading your devices…",
   "myDevicesEmptyTitle": "No devices yet",
   "myDevicesEmptyBody": "Devices that use this account show up here.",
@@ -890,6 +900,39 @@
   "forgetPasswordBody": "Next time you will have to enter the password again or ask the other side to confirm.",
   "forgetPasswordDone": "Password forgotten",
   "forgetPasswordFailed": "Could not forget the password. Try again.",
+  "connectLinuxWaylandSignInTitle": "The sign-in screen can’t be controlled",
+  "@connectLinuxWaylandSignInTitle": {
+    "description": "Connection error title: the Linux computer is at the Wayland sign-in screen, which the service cannot capture unless DRM capture is on."
+  },
+  "connectLinuxWaylandSignInBody": "The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.",
+  "connectLinuxWaylandSignInHint": "Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.",
+  "@connectLinuxWaylandSignInHint": {
+    "description": "Hint for the Wayland sign-in screen error. The quoted name is the title of the DRM switch in the settings of that computer."
+  },
+  "connectLinuxTextConsoleTitle": "The computer is at a text console",
+  "@connectLinuxTextConsoleTitle": {
+    "description": "Connection error title: the Linux computer shows a text console (TTY)."
+  },
+  "connectLinuxTextConsoleBody": "The other computer is on a text console (TTY), not a graphical desktop.",
+  "connectLinuxTextConsoleHint": "Switch it back to the graphical desktop, then try again.",
+  "connectLinuxNoGraphicalSessionTitle": "There is no desktop to control",
+  "@connectLinuxNoGraphicalSessionTitle": {
+    "description": "Connection error title: the Linux computer has no graphical session."
+  },
+  "connectLinuxNoGraphicalSessionBody": "The other computer has no graphical desktop available.",
+  "connectLinuxNoGraphicalSessionHint": "Sign in to a desktop on that computer, then try again.",
+  "connectLinuxDesktopHelperPendingTitle": "The desktop is getting ready",
+  "@connectLinuxDesktopHelperPendingTitle": {
+    "description": "Connection error title: the Linux service is still starting the desktop helper."
+  },
+  "connectLinuxDesktopHelperPendingBody": "The desktop of the other computer is still getting ready and can’t be controlled yet.",
+  "connectLinuxDesktopHelperPendingHint": "Wait a moment, then try again.",
+  "connectLinuxConfirmationUnavailableTitle": "No one can confirm this connection",
+  "@connectLinuxConfirmationUnavailableTitle": {
+    "description": "Connection error title: the Linux computer is locked or at the sign-in screen, so a connection that needs local approval cannot be confirmed."
+  },
+  "connectLinuxConfirmationUnavailableBody": "The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.",
+  "connectLinuxConfirmationUnavailableHint": "Connect with its fixed password instead, or ask them to unlock the computer, then try again.",
   "targetsCandCount": "{count, plural, =1{1 matching device} other{{count} matching devices}}",
   "@targetsCandCount": {
     "description": "Caption above the suggestions under the connect field.",

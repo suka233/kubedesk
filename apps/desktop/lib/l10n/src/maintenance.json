@@ -62,6 +62,13 @@
       "version": "String"
     }
   },
+  "updateManualAvailable": {
+    "en": "Version {version} is available. The Linux app needs the new package downloaded and installed by hand.",
+    "zh": "有新版本 {version}。Linux 版需要下载后手动安装。",
+    "placeholders": {
+      "version": "String"
+    }
+  },
   "updateDownloading": {
     "en": "Downloading and verifying the installer…",
     "zh": "正在下载并校验安装包…"
@@ -84,6 +91,17 @@
   "updateDownload": {
     "en": "Download update",
     "zh": "下载更新"
+  },
+  "updateDownloadNew": {
+    "en": "Download new version",
+    "zh": "下载新版本"
+  },
+  "updateDownloadOpenFailed": {
+    "en": "Couldn’t open the browser. Download it from {url}",
+    "zh": "没能打开浏览器。请手动打开下载地址：{url}",
+    "placeholders": {
+      "url": "String"
+    }
   },
   "updateInstall": {
     "en": "Install and restart",

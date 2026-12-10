@@ -84,7 +84,7 @@ pub(super) async fn backend(
     ctx: &Context,
     factory: Option<super::ClipboardFactory>,
 ) -> Result<Arc<dyn Clipboard>> {
-    if let Some(factory) = factory {
+    if let Some(factory) = factory.or_else(|| ctx.options.clipboard_factory.clone()) {
         return tokio::task::spawn_blocking(move || factory())
             .await
             .map_err(|_| Error::Closed)?

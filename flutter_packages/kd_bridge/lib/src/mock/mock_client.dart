@@ -14,6 +14,7 @@ import '../api/control_switch.dart';
 import '../api/display.dart';
 import '../api/errors.dart';
 import '../api/group_chat.dart';
+import '../api/host_platform.dart';
 import '../api/host_security.dart';
 import '../api/maintenance.dart';
 import '../api/models.dart';
@@ -133,6 +134,7 @@ class MockKubeDeskClient extends KubeDeskClient
         MockHostElevation
     implements
         HostPanel,
+        HostPlatformSupportAccess,
         HostCollaborationProvider,
         HostGroupChatProvider,
         HostAnnotationAccess,
@@ -206,6 +208,9 @@ class MockKubeDeskClient extends KubeDeskClient
 
   @override
   final MockOptions options;
+
+  @override
+  HostPlatformSupport get hostPlatformSupport => options.hostPlatformSupport;
   @override
   bool get mockPortableElevation => options.windowsPortableElevation && !_installed;
   final math.Random _random;
@@ -703,6 +708,7 @@ class MockKubeDeskClient extends KubeDeskClient
 
   HostBackend _hostBackend = HostBackend.app;
   HostServiceConnection _hostServiceConnection = HostServiceConnection.notRunning;
+  bool _drmCapture = false;
   WindowsHostStatus? _hostServiceStatus;
   static const _appDeviceId = 'app-731520';
   final StreamController<HostBackend> _hostBackendController = StreamController.broadcast();
@@ -1418,6 +1424,9 @@ class MockKubeDeskClient extends KubeDeskClient
   Future<UnattendedStatus> unattendedStatus() async {
     final mac = options.platform == DevicePlatform.macos;
     final windows = options.platform == DevicePlatform.windows;
+    final linux = options.platform == DevicePlatform.linux;
+    // A Linux desktop has a background service only when its package installed one.
+    final linuxInstalled = linux && (_maintenance?.hostServiceSupported ?? false);
     final service =
         _hostBackend == HostBackend.service ||
         _hostServiceConnection == HostServiceConnection.otherSession ||
@@ -1426,14 +1435,35 @@ class MockKubeDeskClient extends KubeDeskClient
       hasFixedPassword: hasFixedPassword,
       backgroundAvailable:
           mac ||
+          linuxInstalled ||
           (windows &&
               (service ||
                   _serviceInstalled ||
                   _hostServiceConnection == HostServiceConnection.starting)),
-      backgroundEnabled: (mac && (_settings.launchAtLogin || service)) || (windows && service),
+      backgroundEnabled:
+          (mac && (_settings.launchAtLogin || service)) || ((windows || linuxInstalled) && service),
       permissionsGranted: !mac || (_permissions.screenRecording && _permissions.accessibility),
       approvalMode: _settings.approvalMode,
+      drmCapture: linux && service && _hostServiceConnection != HostServiceConnection.otherSession
+          ? _drmCapture
+          : null,
+      readOnly: linux && _hostServiceConnection == HostServiceConnection.readOnly,
     );
+  }
+
+  @override
+  Future<void> setDrmCapture(bool enabled) async {
+    if (options.platform != DevicePlatform.linux) {
+      throw const KdError(
+        'unsupported',
+        'DRM capture requires the Linux system service',
+      );
+    }
+    _requireFullHostPanel();
+    if (_hostServiceConnection != HostServiceConnection.attached) {
+      throw const KdError('offline', 'The Linux service panel is unavailable');
+    }
+    _drmCapture = enabled;
   }
 
   /// The current permission state without a round trip.

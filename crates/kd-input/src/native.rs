@@ -189,7 +189,7 @@ pub trait InputInjector {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 pub(crate) enum HeldInput {
     Key(HidUsage),
     Char(char),
@@ -197,10 +197,10 @@ pub(crate) enum HeldInput {
 }
 
 #[derive(Default)]
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 pub(crate) struct HeldInputs(Vec<HeldInput>);
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 impl HeldInputs {
     pub(crate) fn press(&mut self, input: HeldInput) -> bool {
         let repeated = self.0.contains(&input);
@@ -210,16 +210,16 @@ impl HeldInputs {
         repeated
     }
 
-    fn remove(&mut self, input: HeldInput) {
+    pub(crate) fn remove(&mut self, input: HeldInput) {
         self.0.retain(|held| *held != input);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn iter(&self) -> impl Iterator<Item = HeldInput> + '_ {
         self.0.iter().copied()
     }
 
-    fn release_all_with(
+    pub(crate) fn release_all_with(
         &mut self,
         mut release: impl FnMut(HeldInput, &Self) -> Result<()>,
     ) -> Result<()> {
@@ -238,12 +238,22 @@ impl HeldInputs {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", feature = "uinput"),
+    test
+))]
 pub(crate) struct Displays(Vec<DisplayGeometry>);
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", feature = "uinput"),
+    test
+))]
 impl Displays {
-    fn new(displays: Vec<DisplayGeometry>) -> Result<Self> {
+    pub(crate) fn new(displays: Vec<DisplayGeometry>) -> Result<Self> {
         if displays.is_empty() {
             return Err(InputError::InvalidGeometry("empty display list"));
         }
@@ -295,7 +305,11 @@ impl Displays {
         Ok((display.origin_x + x / scale, display.origin_y + y / scale))
     }
 
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(
+        target_os = "windows",
+        all(target_os = "linux", feature = "uinput"),
+        test
+    ))]
     pub(crate) fn normalized(&self, id: u64, x: f64, y: f64) -> Result<(i32, i32)> {
         let (x, y) = self.point(id, x, y, false)?;
         let left = self

@@ -22,6 +22,13 @@ bool IsGuestLink(std::string_view link) {
          _strnicmp(link.data(), prefix.data(), prefix.size()) == 0;
 }
 
+bool IsInstallerOfferPath(std::string_view path) {
+  return !path.empty() && path.size() <= kMaxInstallerOfferLength &&
+         path.find('\0') == std::string_view::npos &&
+         ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(),
+                               static_cast<int>(path.size()), nullptr, 0) > 0;
+}
+
 namespace {
 
 class DesktopApartment {
@@ -46,11 +53,12 @@ HWND FindPrimaryWindow() {
   return result;
 }
 
-bool ForwardToPrimary(HWND hwnd, ULONG_PTR message, std::string_view value) {
+bool ForwardToPrimary(HWND hwnd, ULONG_PTR type, std::string_view payload) {
   DWORD pid = 0;
   ::GetWindowThreadProcessId(hwnd, &pid);
   if (pid) ::AllowSetForegroundWindow(pid);
-  COPYDATASTRUCT data{message, static_cast<DWORD>(value.size()), const_cast<char*>(value.data())};
+  COPYDATASTRUCT data{type, static_cast<DWORD>(payload.size()),
+                      const_cast<char*>(payload.data())};
   DWORD_PTR handled = 0;
   return ::SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
                                reinterpret_cast<LPARAM>(&data),
@@ -105,38 +113,72 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     }
     return SUCCEEDED(hr) ? EXIT_SUCCESS : EXIT_FAILURE;
   }
-  const bool toast_launch = std::find(arguments.begin(), arguments.end(), "--toast-activated") != arguments.end();
+  std::string installer_offer;
+  const auto offer_arg = std::find(arguments.begin(), arguments.end(),
+                                   "--installer-offer");
+  if (offer_arg != arguments.end()) {
+    const auto path = std::next(offer_arg);
+    if (path == arguments.end() || !IsInstallerOfferPath(*path) ||
+        *path == "--installer-offer" ||
+        std::find(std::next(path), arguments.end(), "--installer-offer") !=
+            arguments.end()) {
+      return EXIT_FAILURE;
+    }
+    installer_offer = std::move(*path);
+    arguments.erase(offer_arg, std::next(path));
+  }
+  const bool has_installer_offer = !installer_offer.empty();
+  const auto handoff_arg = std::find(arguments.begin(), arguments.end(),
+                                     "--wait-for-instance");
+  const bool handoff = handoff_arg != arguments.end();
+  if (handoff) arguments.erase(handoff_arg);
+
+  const bool toast_launch = std::find(arguments.begin(), arguments.end(),
+                                      "--toast-activated") != arguments.end();
   std::optional<std::string> app_link;
   std::string_view guest_link;
   const auto open = std::find(arguments.begin(), arguments.end(), "--open");
-  if (open != arguments.end() && std::next(open) == arguments.end()) return EXIT_SUCCESS;
-  const auto url = open == arguments.end() ? std::find_if(arguments.begin(), arguments.end(), IsUrlArgument)
-                                            : std::next(open);
+  const auto url = open == arguments.end()
+                       ? std::find_if(arguments.begin(), arguments.end(), IsUrlArgument)
+                       : std::next(open);
   if (url != arguments.end()) {
     if (IsGuestLink(*url)) guest_link = *url;
-    else if (!(app_link = CanonicalAppLink(*url))) return EXIT_SUCCESS;
+    else app_link = CanonicalAppLink(*url);
   }
+  if ((open != arguments.end() || url != arguments.end()) && !app_link &&
+      guest_link.empty() && !has_installer_offer && !toast_launch) {
+    return EXIT_SUCCESS;
+  }
+
   const std::unique_ptr<void, decltype(&::CloseHandle)> mutex(
       ::CreateMutexW(nullptr, TRUE, kInstanceMutex), &::CloseHandle);
   const bool already_running = ::GetLastError() == ERROR_ALREADY_EXISTS;
   if (!mutex) return EXIT_FAILURE;
-  const auto handoff_arg = std::find(arguments.begin(), arguments.end(),
-                                     "--wait-for-instance");
-  const bool handoff = handoff_arg != arguments.end();
   if (handoff) {
-    arguments.erase(handoff_arg);
     if (already_running) {
       const DWORD state = ::WaitForSingleObject(mutex.get(), 60000);
       if (state != WAIT_OBJECT_0 && state != WAIT_ABANDONED) return EXIT_FAILURE;
     }
   } else if (already_running) {
-    if (toast_launch) return RelayToastActivation();
+    if (toast_launch && !app_link && guest_link.empty() && !has_installer_offer) {
+      return RelayToastActivation();
+    }
     const auto deadline = ::GetTickCount64() + 5000;
     // The first instance may still be creating its main window.
     for (;;) {
       if (HWND hwnd = FindPrimaryWindow()) {
-        const bool sent = app_link ? ForwardToPrimary(hwnd, kAppLinkMessage, *app_link)
-                                   : ForwardToPrimary(hwnd, kGuestLinkMessage, guest_link);
+        bool sent = true;
+        if (app_link) {
+          sent = ForwardToPrimary(hwnd, kAppLinkMessage, *app_link);
+        }
+        if (!guest_link.empty() || (!app_link && !has_installer_offer)) {
+          sent = ForwardToPrimary(hwnd, kGuestLinkMessage, guest_link);
+        }
+        if (has_installer_offer &&
+            !ForwardToPrimary(hwnd, kInstallerOfferMessage, installer_offer)) {
+          sent = false;
+        }
+        if (toast_launch && RelayToastActivation() != EXIT_SUCCESS) sent = false;
         return sent ? EXIT_SUCCESS : EXIT_FAILURE;
       }
       const DWORD state = ::WaitForSingleObject(mutex.get(), 50);
@@ -174,13 +216,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
 
-  if (app_link) arguments.emplace_back("--app-link-launch");
+  const bool show_on_startup = has_installer_offer || (!app_link && !toast_launch);
+  if (app_link && !show_on_startup) arguments.emplace_back("--app-link-launch");
   project.set_dart_entrypoint_arguments(std::move(arguments));
+  const bool activate_on_show = handoff || has_installer_offer;
+  if (has_installer_offer) {
+    WindowManager::Instance().ReceiveInstallerOffer(std::move(installer_offer));
+  }
 
   int exit_code = EXIT_FAILURE;
   {
-    FlutterWindow window(project, /*activate_on_show=*/handoff,
-                         /*show_on_startup=*/!app_link && !toast_launch);
+    FlutterWindow window(project, activate_on_show, show_on_startup);
     Win32Window::Point origin(10, 10);
     Win32Window::Size size(1100, 720);
     if (window.Create(L"" KD_PRODUCT_NAME, origin, size)) {

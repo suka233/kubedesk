@@ -246,8 +246,14 @@ abstract class AppLocalizations {
   /// No description provided for @accountNotSignedInHint.
   ///
   /// In en, this message translates to:
-  /// **'Sign in to see your devices and create guest links.'**
+  /// **'Accounts are created by the server administrator. Sign in to see your devices and create guest links.'**
   String get accountNotSignedInHint;
+
+  /// Note under the sign-in form: signing in is optional and there is no self-service sign-up.
+  ///
+  /// In en, this message translates to:
+  /// **'Don\'t have an account? KubeDesk servers don\'t offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.'**
+  String get signInNoAccountNote;
 
   /// No description provided for @accountUsername.
   ///
@@ -303,17 +309,17 @@ abstract class AppLocalizations {
   /// **'My devices'**
   String get myDevicesTitle;
 
-  /// No description provided for @myDevicesSignedOutTitle.
+  /// First line of the quiet note on the home page while signed out: signing in is optional.
   ///
   /// In en, this message translates to:
-  /// **'See your devices here'**
-  String get myDevicesSignedOutTitle;
+  /// **'You can connect by ID without signing in.'**
+  String get myDevicesSignedOutLead;
 
-  /// No description provided for @myDevicesSignedOutBody.
+  /// Second line of the quiet note on the home page while signed out, next to the Sign in text button.
   ///
   /// In en, this message translates to:
-  /// **'Sign in to list the computers on your account and connect with one tap.'**
-  String get myDevicesSignedOutBody;
+  /// **'Accounts are created by the server administrator. Sign in to sync your device list.'**
+  String get myDevicesSignedOutNote;
 
   /// No description provided for @myDevicesLoading.
   ///
@@ -2288,6 +2294,96 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not forget the password. Try again.'**
   String get forgetPasswordFailed;
+
+  /// Connection error title: the Linux computer is at the Wayland sign-in screen, which the service cannot capture unless DRM capture is on.
+  ///
+  /// In en, this message translates to:
+  /// **'The sign-in screen can’t be controlled'**
+  String get connectLinuxWaylandSignInTitle;
+
+  /// No description provided for @connectLinuxWaylandSignInBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.'**
+  String get connectLinuxWaylandSignInBody;
+
+  /// Hint for the Wayland sign-in screen error. The quoted name is the title of the DRM switch in the settings of that computer.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.'**
+  String get connectLinuxWaylandSignInHint;
+
+  /// Connection error title: the Linux computer shows a text console (TTY).
+  ///
+  /// In en, this message translates to:
+  /// **'The computer is at a text console'**
+  String get connectLinuxTextConsoleTitle;
+
+  /// No description provided for @connectLinuxTextConsoleBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is on a text console (TTY), not a graphical desktop.'**
+  String get connectLinuxTextConsoleBody;
+
+  /// No description provided for @connectLinuxTextConsoleHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch it back to the graphical desktop, then try again.'**
+  String get connectLinuxTextConsoleHint;
+
+  /// Connection error title: the Linux computer has no graphical session.
+  ///
+  /// In en, this message translates to:
+  /// **'There is no desktop to control'**
+  String get connectLinuxNoGraphicalSessionTitle;
+
+  /// No description provided for @connectLinuxNoGraphicalSessionBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer has no graphical desktop available.'**
+  String get connectLinuxNoGraphicalSessionBody;
+
+  /// No description provided for @connectLinuxNoGraphicalSessionHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to a desktop on that computer, then try again.'**
+  String get connectLinuxNoGraphicalSessionHint;
+
+  /// Connection error title: the Linux service is still starting the desktop helper.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop is getting ready'**
+  String get connectLinuxDesktopHelperPendingTitle;
+
+  /// No description provided for @connectLinuxDesktopHelperPendingBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop of the other computer is still getting ready and can’t be controlled yet.'**
+  String get connectLinuxDesktopHelperPendingBody;
+
+  /// No description provided for @connectLinuxDesktopHelperPendingHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait a moment, then try again.'**
+  String get connectLinuxDesktopHelperPendingHint;
+
+  /// Connection error title: the Linux computer is locked or at the sign-in screen, so a connection that needs local approval cannot be confirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'No one can confirm this connection'**
+  String get connectLinuxConfirmationUnavailableTitle;
+
+  /// No description provided for @connectLinuxConfirmationUnavailableBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.'**
+  String get connectLinuxConfirmationUnavailableBody;
+
+  /// No description provided for @connectLinuxConfirmationUnavailableHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect with its fixed password instead, or ask them to unlock the computer, then try again.'**
+  String get connectLinuxConfirmationUnavailableHint;
 
   /// Caption above the suggestions under the connect field.
   ///

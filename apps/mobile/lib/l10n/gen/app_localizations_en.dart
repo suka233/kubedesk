@@ -93,7 +93,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountNotSignedIn => 'Not signed in';
 
   @override
-  String get accountNotSignedInHint => 'Sign in to see your devices and create guest links.';
+  String get accountNotSignedInHint =>
+      'Accounts are created by the server administrator. Sign in to see your devices and create guest links.';
+
+  @override
+  String get signInNoAccountNote =>
+      'Don\'t have an account? KubeDesk servers don\'t offer self-service sign-up. Accounts are created by the server administrator. You can still connect with an ID and password without signing in.';
 
   @override
   String accountUsername(String username) {
@@ -127,11 +132,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get myDevicesTitle => 'My devices';
 
   @override
-  String get myDevicesSignedOutTitle => 'See your devices here';
+  String get myDevicesSignedOutLead => 'You can connect by ID without signing in.';
 
   @override
-  String get myDevicesSignedOutBody =>
-      'Sign in to list the computers on your account and connect with one tap.';
+  String get myDevicesSignedOutNote =>
+      'Accounts are created by the server administrator. Sign in to sync your device list.';
 
   @override
   String get myDevicesLoading => 'Loading your devices…';
@@ -1321,6 +1326,60 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get forgetPasswordFailed => 'Could not forget the password. Try again.';
+
+  @override
+  String get connectLinuxWaylandSignInTitle => 'The sign-in screen can’t be controlled';
+
+  @override
+  String get connectLinuxWaylandSignInBody =>
+      'The other computer is at the Wayland sign-in screen, which can’t be controlled remotely right now.';
+
+  @override
+  String get connectLinuxWaylandSignInHint =>
+      'Sign in on that computer and try again. Or ask its administrator to turn on “Screen capture at sign-in and lock screens” in KubeDesk settings.';
+
+  @override
+  String get connectLinuxTextConsoleTitle => 'The computer is at a text console';
+
+  @override
+  String get connectLinuxTextConsoleBody =>
+      'The other computer is on a text console (TTY), not a graphical desktop.';
+
+  @override
+  String get connectLinuxTextConsoleHint =>
+      'Switch it back to the graphical desktop, then try again.';
+
+  @override
+  String get connectLinuxNoGraphicalSessionTitle => 'There is no desktop to control';
+
+  @override
+  String get connectLinuxNoGraphicalSessionBody =>
+      'The other computer has no graphical desktop available.';
+
+  @override
+  String get connectLinuxNoGraphicalSessionHint =>
+      'Sign in to a desktop on that computer, then try again.';
+
+  @override
+  String get connectLinuxDesktopHelperPendingTitle => 'The desktop is getting ready';
+
+  @override
+  String get connectLinuxDesktopHelperPendingBody =>
+      'The desktop of the other computer is still getting ready and can’t be controlled yet.';
+
+  @override
+  String get connectLinuxDesktopHelperPendingHint => 'Wait a moment, then try again.';
+
+  @override
+  String get connectLinuxConfirmationUnavailableTitle => 'No one can confirm this connection';
+
+  @override
+  String get connectLinuxConfirmationUnavailableBody =>
+      'The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.';
+
+  @override
+  String get connectLinuxConfirmationUnavailableHint =>
+      'Connect with its fixed password instead, or ask them to unlock the computer, then try again.';
 
   @override
   String targetsCandCount(int count) {

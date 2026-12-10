@@ -15,6 +15,10 @@ inline constexpr wchar_t kInstanceWindow[] = L"" KD_BINARY_NAME L".Desktop";
 inline constexpr ULONG_PTR kGuestLinkMessage = 0x4B444755;
 inline constexpr size_t kMaxGuestLinkLength = 4096;
 bool IsGuestLink(std::string_view link);
+inline constexpr ULONG_PTR kInstallerOfferMessage = 0x4B44494F;
+// The Windows command line limit in UTF-16 code units, encoded as UTF-8.
+inline constexpr size_t kMaxInstallerOfferLength = 32767 * 3;
+bool IsInstallerOfferPath(std::string_view path);
 
 // The main window. It creates the Flutter engine through the C API so that
 // the engine handle stays available: further windows (see window_manager.h)
@@ -36,7 +40,7 @@ class FlutterWindow : public Win32Window {
  private:
   // Command line arguments passed to the Dart entrypoint.
   std::vector<std::string> dart_arguments_;
-  const bool activate_on_show_;
+  bool activate_on_show_;
   const bool show_on_startup_;
 
   // Owns the engine until the outer message loop exits. |engine_| is cleared

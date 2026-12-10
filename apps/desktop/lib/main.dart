@@ -10,9 +10,11 @@ import 'package:kd_bridge/native.dart';
 import 'brand.dart';
 import 'features/host/host_banner.dart';
 import 'features/host/host_coordinator.dart';
+import 'features/install/installer_offer_host.dart';
 import 'features/session/app_shell/app_link_banner.dart';
 import 'features/session/app_shell/remote_app_desktop.dart';
 import 'features/session/app_windows/app_window_registry.dart';
+import 'features/session/native_cursor.dart';
 import 'features/settings/maintenance_notice.dart';
 import 'shell/app_view_memory.dart';
 import 'shell/clipboard_memory.dart';
@@ -36,6 +38,7 @@ Future<void> launchDesktop({
 }) async {
   final elapsed = Stopwatch()..start();
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isLinux) NativeCursor.instance = const _LinuxNativeCursor();
   installDartErrorReporting();
 
   final useMock =
@@ -142,8 +145,16 @@ Future<void> launchDesktop({
         return MultiViewApp(
           workspace: workspace,
           launchArguments: arguments,
-          bannerBuilder: (context) =>
-              const Column(children: [HostBanner(), MaintenanceNotice(), AppLinkBanner()]),
+          bannerBuilder: (context) => Column(
+            children: [
+              const HostBanner(),
+              const MaintenanceNotice(),
+              const AppLinkBanner(),
+              // Questions about an opened installer are for the main window only.
+              if (workspace.windowByView(View.of(context).viewId)?.isMain ?? false)
+                const InstallerOfferHost(),
+            ],
+          ),
         );
       },
     ),
@@ -154,4 +165,11 @@ Future<void> launchDesktop({
   await first;
   final session = await KubeDeskClient.instance.connect(initialConnection);
   Workspace.instance.openSession(session);
+}
+
+class _LinuxNativeCursor extends TextureNativeCursor {
+  const _LinuxNativeCursor();
+
+  @override
+  bool get supported => true;
 }

@@ -154,13 +154,24 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       return TRUE;
     }
-    if (data && data->dwData == kGuestLinkMessage) {
-      if (data->cbData > kMaxGuestLinkLength) return FALSE;
-      if (data->cbData != 0) {
-        if (!data->lpData) return FALSE;
-        std::string link(static_cast<const char*>(data->lpData), data->cbData);
-        if (!IsGuestLink(link)) return FALSE;
-        WindowManager::Instance().ReceiveGuestLink(std::move(link));
+    if (data && (data->dwData == kGuestLinkMessage ||
+                 data->dwData == kInstallerOfferMessage)) {
+      if (data->dwData == kGuestLinkMessage) {
+        if (data->cbData > kMaxGuestLinkLength) return FALSE;
+        if (data->cbData != 0) {
+          if (!data->lpData) return FALSE;
+          std::string link(static_cast<const char*>(data->lpData), data->cbData);
+          if (!IsGuestLink(link)) return FALSE;
+          WindowManager::Instance().ReceiveGuestLink(std::move(link));
+        }
+      } else {
+        if (!data->lpData || data->cbData > kMaxInstallerOfferLength) return FALSE;
+        const std::string_view path(static_cast<const char*>(data->lpData),
+                                    data->cbData);
+        if (!IsInstallerOfferPath(path)) return FALSE;
+        WindowManager::Instance().ReceiveInstallerOffer(std::string(path));
+        // An installer offer may arrive before the first frame.
+        activate_on_show_ = true;
       }
       if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
       else if (!::IsWindowVisible(hwnd)) ::ShowWindow(hwnd, SW_SHOW);

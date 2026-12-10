@@ -4,8 +4,10 @@ Audio uses 48 kHz stereo, 20 ms Opus packets. Capture and playback queues are
 bounded. Windows capture opens the default WASAPI output device in loopback
 mode. macOS capture requires macOS 13 or later and Screen Recording permission;
 it uses ScreenCaptureKit audio and excludes the process's own playback. Linux
-capture requires `parec` and a PulseAudio server or PipeWire's PulseAudio service,
-and selects `@DEFAULT_MONITOR@`. It never opens a microphone.
+captures the default PipeWire output monitor. When the native monitor cannot
+open, a PulseAudio server or PipeWire's PulseAudio service can provide the
+default monitor through `parec` from `pulseaudio-utils`. The system service
+captures audio in the signed-in user's desktop helper.
 
 The Rust `opus` wrapper links static libopus. On macOS install Homebrew `opus`
 and `pkg-config`. Cross builds can select a native library directory with

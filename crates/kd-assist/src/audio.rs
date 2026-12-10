@@ -110,7 +110,7 @@ pub fn decode(decoder: &mut opus::Decoder, packet: &[u8]) -> Result<Vec<f32>> {
 }
 
 // Streaming conversion preserves the phase across callbacks and bounds memory.
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 pub(crate) struct Framer {
     rate: u32,
     channels: usize,
@@ -118,7 +118,7 @@ pub(crate) struct Framer {
     pending: Vec<f32>,
     send: async_mpsc::Sender<Vec<f32>>,
 }
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 impl Framer {
     pub(crate) fn new(rate: u32, channels: usize, send: async_mpsc::Sender<Vec<f32>>) -> Self {
         Self {
@@ -187,7 +187,7 @@ impl AudioBackend for NativeAudio {
             }
             #[cfg(target_os = "linux")]
             {
-                Ok(((), Box::new(linux::start(send)?) as Box<dyn std::any::Any>))
+                Ok(((), linux::start(send)?))
             }
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
             {
