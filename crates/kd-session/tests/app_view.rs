@@ -7,7 +7,10 @@ mod support;
 use std::{
     cell::Cell,
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -81,6 +84,7 @@ struct Desktop {
     unavailable: Option<Status>,
     fail_capture: bool,
     fail_window_capture: bool,
+    app_enumeration: Option<Arc<TestEnumeration>>,
     panel: Vec<Option<AppViewDisplay>>,
     windows: Vec<DesktopWindow>,
     hidden_windows: Vec<DesktopWindow>,
@@ -99,6 +103,31 @@ struct Desktop {
     native_titlebar: bool,
     activity: HashMap<u32, TestActivity>,
     caret: TestCaret,
+}
+
+struct TestEnumeration {
+    wait: Duration,
+    result: kd_capture::Result<()>,
+    attempts: AtomicUsize,
+    completed: AtomicUsize,
+}
+
+impl TestEnumeration {
+    fn new(wait: Duration, result: kd_capture::Result<()>) -> Arc<Self> {
+        Arc::new(Self {
+            wait,
+            result,
+            attempts: AtomicUsize::new(0),
+            completed: AtomicUsize::new(0),
+        })
+    }
+
+    fn read(&self) -> kd_capture::Result<()> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(self.wait);
+        self.completed.fetch_add(1, Ordering::SeqCst);
+        self.result.clone()
+    }
 }
 
 #[derive(Default)]
@@ -587,6 +616,11 @@ impl Capturer for Displays {
         Some(Box::new(Self::new(self.state.clone())))
     }
 
+    fn app_view_capture_factory(&self) -> Option<kd_capture::DisplayCaptureFactory> {
+        let state = self.state.clone();
+        Some(Box::new(move || Box::new(Self::new(state))))
+    }
+
     fn start(
         &mut self,
         display: &str,
@@ -608,6 +642,10 @@ impl Capturer for Displays {
         pid: u32,
         options: CaptureOptions,
     ) -> kd_capture::Result<FrameReceiver> {
+        let enumeration = self.state.lock().unwrap().app_enumeration.clone();
+        if let Some(enumeration) = enumeration {
+            enumeration.read()?;
+        }
         assert_eq!(self.state.lock().unwrap().views[&pid].id, display);
         let info = self.app_view_display_info(display)?;
         let mut state = self.state.lock().unwrap();
@@ -647,6 +685,10 @@ impl Capturer for Displays {
         region: &AppWindowCapture,
         _options: CaptureOptions,
     ) -> kd_capture::Result<FrameReceiver> {
+        let enumeration = self.state.lock().unwrap().app_enumeration.clone();
+        if let Some(enumeration) = enumeration {
+            enumeration.read()?;
+        }
         let mut desktop = self.state.lock().unwrap();
         if std::mem::take(&mut desktop.fail_window_capture) {
             return Err(CaptureError::Timeout("enumerating capture content"));
@@ -1796,6 +1838,104 @@ async fn app_exit_panel_end_and_capture_failure_restore_the_desktop() {
             Err(Error::AppView(Status::CaptureFailed))
         ));
         assert!(lab.state.lock().unwrap().views.is_empty());
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn twenty_second_app_enumeration_keeps_desktop_video_and_heartbeats_live() {
+    tokio::time::timeout(
+        Duration::from_secs(40),
+        LocalSet::new().run_until(async {
+            let lab = Lab::new();
+            let peer = lab.join("owner", true, true, true).await;
+            let desktop = peer.viewer.wait_displays().await.unwrap().displays[0].id;
+            peer.viewer.subscribe_displays(vec![desktop]).await.unwrap();
+            let mut frames = peer.viewer.frames_for_display(desktop);
+            let mut previous_pts = frames.recv().await.unwrap().pixels.pts;
+            peer.viewer.list_app_view_apps().await.unwrap();
+            let enumeration = TestEnumeration::new(Duration::from_secs(20), Ok(()));
+            lab.state.lock().unwrap().app_enumeration = Some(enumeration.clone());
+            let viewer = peer.viewer.clone();
+            let opening =
+                tokio::task::spawn_local(async move { viewer.start_app_view(APP_ID, MODE).await });
+            wait_for(|| enumeration.attempts.load(Ordering::SeqCst) == 1).await;
+            let generation = peer.viewer.take_diagnostics().unwrap().path_generation;
+            let started = tokio::time::Instant::now();
+            for elapsed in [0, 4, 8, 12, 16] {
+                tokio::time::sleep_until(started + Duration::from_secs(elapsed)).await;
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        let pts = frames.recv().await.unwrap().pixels.pts;
+                        let diagnostics = peer.viewer.take_diagnostics().unwrap();
+                        assert_eq!(diagnostics.path_generation, generation);
+                        assert_eq!(enumeration.completed.load(Ordering::SeqCst), 0);
+                        if pts > previous_pts && !diagnostics.heartbeat_max.is_zero() {
+                            previous_pts = pts;
+                            break;
+                        }
+                    }
+                })
+                .await
+                .expect("desktop video and heartbeat while enumeration is blocked");
+            }
+            let display = opening.await.unwrap().unwrap();
+            peer.frame(&display).await;
+            assert_eq!(enumeration.completed.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                peer.viewer.take_diagnostics().unwrap().path_generation,
+                generation
+            );
+            peer.close().await;
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn closing_app_view_cancels_enumeration_retries() {
+    app_lab(async {
+        let lab = Lab::new();
+        let enumeration = TestEnumeration::new(
+            Duration::from_millis(250),
+            Err(CaptureError::Timeout("enumerating capture content")),
+        );
+        lab.state.lock().unwrap().app_enumeration = Some(enumeration.clone());
+        let peer = lab.join("owner", true, true, false).await;
+        peer.start().await;
+        wait_for(|| enumeration.attempts.load(Ordering::SeqCst) >= 2).await;
+        peer.viewer.end_app_view().await.unwrap();
+        assert!(lab.state.lock().unwrap().views.is_empty());
+        let attempts = enumeration.attempts.load(Ordering::SeqCst);
+        assert_eq!(attempts, enumeration.completed.load(Ordering::SeqCst));
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(enumeration.attempts.load(Ordering::SeqCst), attempts);
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn app_display_delivers_its_first_frame_after_repeated_enumeration_timeouts() {
+    app_lab(async {
+        let lab = Lab::new();
+        let peer = multi_app_peer(&lab, "owner", (true, true)).await;
+        let first = peer.start().await;
+        let mut other_frames = peer.viewer.frames_for_display(first.id);
+        let previous_pts = other_frames.recv().await.unwrap().pixels.pts;
+        let enumeration = TestEnumeration::new(
+            Duration::from_millis(200),
+            Err(CaptureError::Timeout("enumerating capture content")),
+        );
+        lab.state.lock().unwrap().app_enumeration = Some(enumeration.clone());
+        let display = peer.viewer.start_app_view(SECOND_APP, MODE).await.unwrap();
+        wait_for(|| enumeration.completed.load(Ordering::SeqCst) >= 2).await;
+        while other_frames.recv().await.unwrap().pixels.pts <= previous_pts {}
+        lab.state.lock().unwrap().app_enumeration.take();
+        peer.frame(&display).await;
+        assert_eq!(peer.viewer.subscribed_displays(), [first.id, display.id]);
         peer.close().await;
     })
     .await;
@@ -3173,6 +3313,44 @@ async fn seamless_capture_timeout_keeps_the_subscription_and_recovers() {
             .await
             .unwrap();
         assert_eq!((frame.pixels.width, frame.pixels.height), (200, 120));
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn seamless_capture_does_not_retry_a_missing_window() {
+    app_lab(async {
+        let lab = Lab::new();
+        let enumeration = TestEnumeration::new(Duration::ZERO, Err(CaptureError::WindowNotFound));
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows = vec![window_at(41, 40.0, 30.0, 200.0, 120.0)];
+            desktop.app_enumeration = Some(enumeration.clone());
+        }
+        let peer = seamless_peer(&lab).await;
+        let mut events = peer.viewer.subscribe();
+        open_seamless(&peer).await;
+        let stream_id = peer
+            .viewer
+            .app_view_windows_changes()
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .windows[0]
+            .stream_id
+            .unwrap();
+        loop {
+            if let SessionEvent::DisplayStreamFailed(failure) = events.recv().await.unwrap() {
+                assert_eq!(failure.display_id, stream_id);
+                assert_eq!(failure.status(), wire::DisplayStreamStatus::CaptureFailed);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(enumeration.attempts.load(Ordering::SeqCst), 1);
         peer.close().await;
     })
     .await;

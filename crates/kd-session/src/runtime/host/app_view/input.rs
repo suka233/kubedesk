@@ -1356,6 +1356,7 @@ mod tests {
 
         let mut input = AppViewInput::default();
         input.enable_notices(true);
+        let start = Instant::now();
         let app = PublishedAppView {
             owner: 1,
             id: 2,
@@ -1377,9 +1378,13 @@ mod tests {
             paused: Cell::new(false),
             activity_allowed: Arc::new(AtomicBool::new(true)),
             stream: RefCell::default(),
+            timing: CaptureTiming {
+                request_id: 0,
+                requested: start,
+                display_ready: start,
+            },
             seamless: None,
         };
-        let start = Instant::now();
         for (kind, pid, name, millis) in [
             (NoticeKind::InputBlocked, 20, "Editor", 0),
             (NoticeKind::InputBlocked, 21, "Terminal", 999),

@@ -224,6 +224,14 @@ pub trait Capturer {
     fn display_capture_factory(&self) -> Option<DisplayCaptureFactory> {
         None
     }
+    /// Constructs a filtered application capture source on a worker.
+    fn app_view_capture_factory(&self) -> Option<DisplayCaptureFactory> {
+        None
+    }
+    /// Reports when the last application capture start resolved its content filter.
+    fn app_view_content_ready(&self) -> Option<std::time::Instant> {
+        None
+    }
     /// Starts capture, replacing an existing stream. Startup may block on the OS.
     fn start(&mut self, display_id: &str, options: CaptureOptions) -> Result<FrameReceiver>;
     /// Updates the running display stream and signals the first frame at the new pixel size.

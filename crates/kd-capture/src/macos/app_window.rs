@@ -4,7 +4,7 @@ use objc2_core_foundation::{CFArray, CFBoolean};
 use std::{sync::atomic::AtomicBool, thread};
 
 const UPDATE_WAIT: Duration = Duration::from_millis(1500);
-const START_CONTENT_WAIT: Duration = Duration::from_secs(3);
+pub(super) const START_CONTENT_WAIT: Duration = Duration::from_secs(3);
 const UPDATE_CONTENT_WAIT: Duration = Duration::from_secs(2);
 const RETRY_WAIT: Duration = Duration::from_millis(100);
 const STOP_CHECK: Duration = Duration::from_millis(25);
@@ -83,9 +83,11 @@ impl Worker {
     pub(super) fn start(
         region: AppWindowCapture,
         options: CaptureOptions,
-    ) -> Result<(Self, FrameReceiver)> {
+        observed: Instant,
+    ) -> Result<(Self, FrameReceiver, Instant)> {
         let (sender, frames) = frame_channel();
         let (wake, updates) = mpsc::sync_channel(1);
+        let (ready, started) = mpsc::sync_channel(1);
         let regions = Arc::new(Mutex::new(Regions::default()));
         let shared = regions.clone();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -96,21 +98,15 @@ impl Worker {
                 let mut capturer = MacCapturer::default();
                 let initial = Update {
                     region: Arc::new(region),
-                    observed: Instant::now(),
+                    observed,
                     generation: 0,
                 };
                 let started = with_platform_context(|| {
-                    capturer.start_window_region(
-                        &initial,
-                        options,
-                        sender,
-                        shared.clone(),
-                        &stopped,
-                    )
+                    capturer.start_window_region(&initial, options, sender, shared.clone())
                 });
-                if let Err(error) = started {
-                    let window_id = initial.region.windows.first().map(|window| window.id);
-                    tracing::warn!(?window_id, %error, "could not start app view window capture");
+                let running = started.is_ok();
+                let _ = ready.send(started);
+                if !running {
                     return Ok(());
                 }
                 let mut update = None;
@@ -147,7 +143,7 @@ impl Worker {
                             break;
                         }
                         let window_id = next.region.windows.first().map(|window| window.id);
-                        tracing::debug!(%error, ?window_id,
+                        tracing::trace!(%error, ?window_id,
                             "retrying app view window capture update");
                         update = Some(next);
                     }
@@ -161,7 +157,10 @@ impl Worker {
             stopping,
             thread: Some(thread),
         };
-        Ok((worker, frames))
+        let content_ready = started.recv().map_err(|_| {
+            CaptureError::Platform("window capture worker failed to start".into())
+        })??;
+        Ok((worker, frames, content_ready))
     }
 
     pub(super) fn update(&self, region: AppWindowCapture) -> Result<()> {
@@ -343,23 +342,6 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     }
 }
 
-fn filter(region: &AppWindowCapture, timeout: Duration) -> Result<Retained<SCContentFilter>> {
-    let start = Instant::now();
-    let (content, requested) = shareable_content::get(timeout, None)?;
-    let result = filter_from_content(&content, region);
-    // Quartz can report the window before the most recent ScreenCaptureKit
-    // snapshot contains it. Allow a newer enumeration within the same budget.
-    if matches!(
-        result,
-        Err(CaptureError::WindowNotFound | CaptureError::DisplayNotFound(_))
-    ) && let Some(remaining) = timeout.checked_sub(start.elapsed())
-    {
-        let (content, _) = shareable_content::get(remaining, Some(requested))?;
-        return filter_from_content(&content, region);
-    }
-    result
-}
-
 fn filter_from_content(
     content: &SCShareableContent,
     region: &AppWindowCapture,
@@ -477,8 +459,7 @@ impl MacCapturer {
         options: CaptureOptions,
         sender: FrameSender,
         regions: Arc<Mutex<Regions>>,
-        stopping: &AtomicBool,
-    ) -> Result<()> {
+    ) -> Result<Instant> {
         let region = &initial.region;
         options.validate()?;
         if permission_status() != PermissionStatus::Granted {
@@ -487,27 +468,11 @@ impl MacCapturer {
         if region.windows.is_empty() || !virtual_display::is_app_view_display(region.display) {
             return Err(CaptureError::WindowNotFound);
         }
-        // A busy WindowServer can take far longer than one wait to list the windows. Giving up
-        // would leave the remote window blank for good, so keep waiting until the app ends.
-        let started = Instant::now();
-        let filter = loop {
-            match filter(region, START_CONTENT_WAIT) {
-                Err(CaptureError::Timeout(_)) if !stopping.load(Ordering::Acquire) => {
-                    tracing::debug!(
-                        waited_ms = started.elapsed().as_millis() as u64,
-                        "still waiting for app view window capture content"
-                    );
-                }
-                result => break result?,
-            }
-        };
-        let waited = started.elapsed();
-        if waited > START_CONTENT_WAIT {
-            tracing::info!(
-                waited_ms = waited.as_millis() as u64,
-                "app view window capture content arrived late"
-            );
-        }
+        let filter =
+            shareable_content::app_view(START_CONTENT_WAIT, initial.observed, |content| {
+                filter_from_content(content, region)
+            })?;
+        let content_ready = Instant::now();
         let config = configuration(region, options);
         // No frames can use an older configuration on this new stream.
         regions
@@ -523,7 +488,7 @@ impl MacCapturer {
             region: region.as_ref().clone(),
             options,
         });
-        Ok(())
+        Ok(content_ready)
     }
 
     fn update_window_region(
@@ -587,7 +552,9 @@ impl MacCapturer {
 
         // Popup windows are already included by the process filter. Only a
         // change to the other top-level windows requires a new exception list.
-        let filter = filter(region, UPDATE_CONTENT_WAIT)?;
+        let filter = shareable_content::app_view(UPDATE_CONTENT_WAIT, observed, |content| {
+            filter_from_content(content, region)
+        })?;
         // SAFETY: ScreenCaptureKit copies the completion block and retains the filter.
         update(window_id, "filter", is_open, |callback| unsafe {
             session

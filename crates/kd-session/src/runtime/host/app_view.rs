@@ -7,9 +7,11 @@ use std::{
 use async_trait::async_trait;
 use futures::future::LocalBoxFuture;
 use kd_capture::{
-    CaptureError, DesktopApplication, DesktopWindow, DisplayInfo, FrameReceiver, LogicalPoint,
+    CaptureError, DesktopApplication, DesktopWindow, DisplayCaptureFactory, DisplayInfo,
+    LogicalPoint,
 };
 use prost::Message;
+use tokio::sync::oneshot;
 use wire::{AppViewAction as Action, AppViewEndReason as Reason, AppViewStatus as Status};
 
 use super::{
@@ -22,8 +24,19 @@ type Outcome<T> = std::result::Result<T, Status>;
 
 const MAX_APP_VIEWS: usize = 4;
 
+pub(super) fn capture_failure_status(error: &CaptureError) -> Status {
+    match error {
+        CaptureError::PermissionDenied => Status::ScreenRecordingDenied,
+        CaptureError::DisplayNotFound(_) => Status::CreationFailed,
+        _ => Status::CaptureFailed,
+    }
+}
+
 mod activity;
+mod capture;
 mod caret;
+pub(super) use capture::AppViewStream;
+use capture::{CaptureTiming, StreamSlot, Target, wait_stopped};
 #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
 mod file_drop;
 pub(super) use caret::AppCaretUpdates;
@@ -185,6 +198,10 @@ pub trait AppViewBackend {
     fn initial_desktop_windows(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
         self.desktop_windows()
     }
+    /// Reads the window notice baseline while the application is being opened.
+    async fn app_view_window_baseline(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
+        self.initial_desktop_windows()
+    }
     /// Returns the native input hit owner at a global desktop point, if available.
     fn application_at_position(&self, _point: LogicalPoint) -> Option<DesktopApplication> {
         None
@@ -262,15 +279,17 @@ impl AppViewSlot {
         Ok(AppViewReservation(lease))
     }
 
-    fn clear(&self, owner: u64, id: u64) {
+    fn clear(&self, owner: u64, id: u64) -> Vec<watch::Receiver<()>> {
+        let mut stops = Vec::new();
         self.current.borrow_mut().retain(|key, app| {
             if key.0 == owner && (id == 0 || key.1 == id) {
-                app.pause();
+                stops.extend(app.pause());
                 false
             } else {
                 true
             }
         });
+        stops
     }
 }
 
@@ -285,7 +304,8 @@ pub(super) struct PublishedAppView {
     pub(super) snapshot: DisplayInfo,
     paused: Cell<bool>,
     activity_allowed: Arc<AtomicBool>,
-    stream: RefCell<Weak<AppViewStream>>,
+    stream: RefCell<StreamSlot>,
+    timing: CaptureTiming,
     seamless: Option<SeamlessHost>,
 }
 
@@ -307,74 +327,42 @@ impl PublishedAppView {
         self.live_info(capturer)
     }
 
-    fn pause(&self) {
+    fn pause(&self) -> Vec<watch::Receiver<()>> {
         self.paused.set(true);
         self.stop_activity();
-        if let Some(stream) = self.stream.take().upgrade() {
-            stream.stop();
-        }
+        let mut stops: Vec<_> = self.stream.borrow().stop().into_iter().collect();
         if let Some(seamless) = &self.seamless {
-            seamless.pause();
+            stops.extend(seamless.pause());
         }
+        stops
     }
 
     fn subscribe(&self, factory: &dyn Capturer) -> kd_capture::Result<Rc<AppViewStream>> {
         if self.paused.get() {
             return Err(CaptureError::DisplayNotFound(self.snapshot.id.clone()));
         }
-        if let Some(stream) = self.stream.borrow().upgrade() {
-            if !stream.frames.is_closed() {
-                return Ok(stream);
-            }
-            stream.stop();
+        let mut slot = self.stream.borrow_mut();
+        if let Some(stream) = slot.active() {
+            return Ok(stream);
         }
-        self.live_info(factory)?;
-        let mut capturer = factory
-            .independent_display_capturer()
-            .ok_or(CaptureError::Unsupported)?;
-        let frames = kd_capture::with_platform_context(|| {
-            capturer.start_application_on_display(
-                self.target.display,
-                self.target.pid,
-                CaptureOptions {
-                    target_fps: 60,
-                    ..Default::default()
-                },
-            )
-        })?;
-        let stream = Rc::new(AppViewStream {
-            frames,
-            capturer: RefCell::new(Some(capturer)),
-        });
-        self.stream.replace(Rc::downgrade(&stream));
-        tracing::info!(
-            display = self.target.display,
-            pid = self.target.pid,
-            "app view capture started"
+        let stream = AppViewStream::start(
+            factory
+                .app_view_capture_factory()
+                .ok_or(CaptureError::Unsupported)?,
+            Target::Application {
+                display: self.target.display,
+                pid: self.target.pid,
+                id: Some(self.snapshot.id.clone()),
+            },
+            CaptureOptions {
+                target_fps: 60,
+                ..Default::default()
+            },
+            self.timing,
+            slot.stop(),
         );
+        slot.set(&stream);
         Ok(stream)
-    }
-}
-
-pub(super) struct AppViewStream {
-    pub(super) frames: FrameReceiver,
-    capturer: RefCell<Option<Box<dyn Capturer>>>,
-}
-
-impl AppViewStream {
-    pub(super) fn stop(&self) {
-        if let Some(mut capturer) = self.capturer.take() {
-            if let Err(error) = kd_capture::with_platform_context(|| capturer.stop()) {
-                tracing::warn!(%error, "could not stop app view capture");
-            }
-            tracing::info!("app view capture stopped");
-        }
-    }
-}
-
-impl Drop for AppViewStream {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -393,6 +381,47 @@ pub(super) struct OwnedAppView {
     initial_system_windows: Arc<OnceLock<HashSet<(u32, u64)>>>,
     key_mapping_override: Option<bool>,
     activity: activity::AppViewActivity,
+    timing: CaptureTiming,
+    startup_stopped: Option<watch::Receiver<()>>,
+}
+
+impl OwnedAppView {
+    async fn prepare_capture(
+        &mut self,
+        factory: Option<DisplayCaptureFactory>,
+        cancelled: oneshot::Receiver<()>,
+    ) -> (Option<Rc<AppViewStream>>, Outcome<()>) {
+        if self.lease.window_changes().is_some() {
+            return (None, Ok(()));
+        }
+        let Some(factory) = factory else {
+            return (None, Err(Status::CaptureFailed));
+        };
+        let target = self.lease.target();
+        let stream = AppViewStream::start(
+            factory,
+            Target::Application {
+                display: target.display,
+                pid: target.pid,
+                id: None,
+            },
+            CaptureOptions {
+                target_fps: 60,
+                ..Default::default()
+            },
+            self.timing,
+            None,
+        );
+        self.startup_stopped = Some(stream.stopped());
+        let signals = vec![(self.id, self.lease.exited(), self.lease.restoration())];
+        let result = tokio::select! {
+            _ = cancelled => return (None, Ok(())),
+            _ = HostSession::next_app_view_exit(signals) => return (None, Ok(())),
+            result = stream.prepared() => result,
+        };
+        let status = result.map_err(|error| capture_failure_status(&error));
+        (Some(stream), status)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -432,6 +461,7 @@ pub(super) struct AppViewOperation {
     request_id: u64,
     stop: Option<AppViewEnd>,
     pub(super) waiting_for_release: bool,
+    startup_cancel: Option<oneshot::Sender<()>>,
     work: LocalBoxFuture<'static, AppViewEffect>,
 }
 
@@ -440,13 +470,19 @@ pub(super) struct Start {
     size: wire::MatchWindowSize,
     prior: Vec<u64>,
     seamless: bool,
+    requested: Instant,
 }
 
 pub(super) enum AppViewEffect {
     Listed(Outcome<Vec<wire::WorkspaceApp>>),
     Released(Start, TakeoverAttempt, wire::VirtualDisplayStatus),
-    Started(Outcome<OwnedAppView>, Option<TakeoverAttempt>),
-    Resized(OwnedAppView, Outcome<()>),
+    Started(
+        Outcome<OwnedAppView>,
+        Option<TakeoverAttempt>,
+        Option<Rc<AppViewStream>>,
+        Outcome<()>,
+    ),
+    Resized(OwnedAppView, Outcome<()>, Option<Rc<AppViewStream>>),
     Window(OwnedAppView, wire::AppViewWindowOperation, Outcome<()>),
     Ended(u64, AppViewEnd, Vec<u64>, bool),
 }
@@ -598,6 +634,7 @@ impl HostSession {
     pub(super) async fn app_view_request(
         &mut self,
         request: wire::AppViewRequest,
+        requested: Instant,
         grants: &[Permission],
         mut video: MatchWindowVideo<'_>,
     ) -> Result<()> {
@@ -643,7 +680,7 @@ impl HostSession {
             } else if let Some(size) = request.size.filter(valid_size) {
                 if action == Action::Resize {
                     if let Some(target) = target {
-                        self.resize_app_view(id, target, size, &mut video);
+                        self.resize_app_view(id, target, size, requested, &mut video);
                         return Ok(());
                     }
                     Status::NotActive
@@ -683,6 +720,7 @@ impl HostSession {
                             .await;
                     }
                     let start = Start {
+                        requested,
                         app_id: request.app_id,
                         size,
                         prior: self
@@ -759,13 +797,8 @@ impl HostSession {
         self.next_app_view_id += 1;
         let view_id = self.next_app_view_id;
         let backend = self.app_view_backend.clone().ok_or(Status::Unsupported)?;
-        let initial_system_windows = Arc::new(match backend.initial_desktop_windows() {
-            Ok(windows) => OnceLock::from(input::system_window_ids(&windows)),
-            Err(error) => {
-                tracing::debug!(%error, "could not snapshot system windows at app view start");
-                OnceLock::new()
-            }
-        });
+        let factory = self.resources.capturer.app_view_capture_factory();
+        let (cancel, cancelled) = oneshot::channel();
         self.remember_app_view_foreground();
         if self.app_views.is_empty()
             && let Err(error) = self.release_input()
@@ -773,23 +806,51 @@ impl HostSession {
             tracing::warn!(%error, "could not release input for app view");
         }
         self.run_app_view_job(id, async move {
-            let lease = backend
+            let mut baseline = match backend.app_view_window_baseline().await {
+                Ok(windows) => Some(input::system_window_ids(&windows)),
+                Err(error) => {
+                    tracing::debug!(%error, "could not snapshot system windows at app view start");
+                    None
+                }
+            };
+            let lease = match backend
                 .start(start.app_id, start.size, start.seamless, reservation)
-                .await;
-            AppViewEffect::Started(
-                lease.map(|lease| OwnedAppView {
-                    id: view_id,
-                    catalog_id: start.app_id,
-                    display: None,
-                    lease,
-                    prior: start.prior,
-                    initial_system_windows,
-                    key_mapping_override: None,
-                    activity: activity::AppViewActivity::new(start.app_id),
-                }),
-                takeover,
-            )
+                .await
+            {
+                Ok(lease) => lease,
+                Err(status) => return AppViewEffect::Started(Err(status), takeover, None, Ok(())),
+            };
+            let display_ready = Instant::now();
+            if let Ok(windows) = backend.app_view_window_baseline().await {
+                baseline
+                    .get_or_insert_with(HashSet::new)
+                    .extend(input::system_window_ids(&windows));
+            }
+            let mut active = OwnedAppView {
+                id: view_id,
+                catalog_id: start.app_id,
+                display: None,
+                lease,
+                prior: start.prior,
+                initial_system_windows: Arc::new(
+                    baseline.map_or_else(OnceLock::new, OnceLock::from),
+                ),
+                key_mapping_override: None,
+                activity: activity::AppViewActivity::new(start.app_id),
+                timing: CaptureTiming {
+                    request_id: id,
+                    requested: start.requested,
+                    display_ready,
+                },
+                startup_stopped: None,
+            };
+            let (capture, status) = active.prepare_capture(factory, cancelled).await;
+            AppViewEffect::Started(Ok(active), takeover, capture, status)
         });
+        self.app_view_operation
+            .as_mut()
+            .expect("starting app view")
+            .startup_cancel = Some(cancel);
         Ok(())
     }
 
@@ -798,38 +859,69 @@ impl HostSession {
         id: u64,
         target: u64,
         size: wire::MatchWindowSize,
+        requested: Instant,
         video: &mut MatchWindowVideo<'_>,
     ) {
         let mut active = self.app_views.remove(&target).expect("active app view");
-        self.pause_app_view(target, video);
+        let stops = self.pause_app_view(target, video);
         let selected = video.selection();
+        let subscribed = active
+            .display
+            .as_ref()
+            .is_some_and(|display| selected.contains(&display.id));
+        let factory = self.resources.capturer.app_view_capture_factory();
+        let (cancel, cancelled) = oneshot::channel();
         self.run_app_view_job(id, async move {
-            let work = tokio::task::spawn_blocking(move || {
+            wait_stopped(stops).await;
+            let result = tokio::task::spawn_blocking(move || {
                 let status = active.lease.resize(size);
-                AppViewEffect::Resized(active, status)
+                (active, status)
             })
             .await;
-            work.unwrap_or_else(|_| {
-                AppViewEffect::Ended(
+            let Ok((mut active, mut status)) = result else {
+                return AppViewEffect::Ended(
                     target,
                     AppViewEnd::failed(Status::MoveFailed),
                     selected,
                     true,
-                )
-            })
+                );
+            };
+            active.timing = CaptureTiming {
+                request_id: id,
+                requested,
+                display_ready: Instant::now(),
+            };
+            let capture = if status.is_ok() && subscribed {
+                let (capture, prepared) = active.prepare_capture(factory, cancelled).await;
+                status = prepared;
+                capture
+            } else {
+                None
+            };
+            AppViewEffect::Resized(active, status, capture)
         });
+        self.app_view_operation
+            .as_mut()
+            .expect("resizing app view")
+            .startup_cancel = Some(cancel);
     }
 
-    fn pause_app_view(&mut self, target: u64, video: &mut MatchWindowVideo<'_>) {
-        if let Some(published) = self.owned_app_view(target) {
+    fn pause_app_view(
+        &mut self,
+        target: u64,
+        video: &mut MatchWindowVideo<'_>,
+    ) -> Vec<watch::Receiver<()>> {
+        let stops = if let Some(published) = self.owned_app_view(target) {
             if self.app_view_has_focus(&published) {
                 self.observe_window_drag(true);
                 if let Err(error) = self.release_input() {
                     tracing::warn!(%error, "could not release input for app view");
                 }
             }
-            published.pause();
-        }
+            published.pause()
+        } else {
+            Vec::new()
+        };
         for capture in video.capture.iter_mut().chain(video.concurrent.iter_mut()) {
             if self
                 .app_view_for_display(capture.id)
@@ -839,12 +931,14 @@ impl HostSession {
                 capture.ended = true;
             }
         }
+        stops
     }
 
     pub(super) fn end_app_view(&mut self, end: AppViewEnd, mut video: MatchWindowVideo<'_>) {
         self.app_view_end_all = Some(end);
         if let Some(operation) = &mut self.app_view_operation {
             operation.stop.get_or_insert(end);
+            operation.startup_cancel.take();
         } else {
             self.continue_ending_apps(&mut video);
         }
@@ -880,7 +974,8 @@ impl HostSession {
         if let Some(display) = &active.display {
             removed.push(display.id);
         }
-        self.pause_app_view(target, video);
+        let mut stops = self.pause_app_view(target, video);
+        stops.extend(active.startup_stopped.take());
         let mut selection = video.selection();
         let restore_selection = self.app_views.is_empty()
             && (selection.is_empty() || selection.iter().all(|id| removed.contains(id)));
@@ -902,6 +997,7 @@ impl HostSession {
             selection.extend(active.prior.iter().filter(|id| !removed.contains(id)));
         }
         self.run_app_view_job(request_id, async move {
+            wait_stopped(stops).await;
             let status = tokio::task::spawn_blocking(move || active.lease.restore())
                 .await
                 .unwrap_or(Err(Status::MoveFailed))
@@ -920,6 +1016,7 @@ impl HostSession {
             request_id,
             stop: None,
             waiting_for_release: false,
+            startup_cancel: None,
             work: Box::pin(work),
         });
     }
@@ -996,7 +1093,7 @@ impl HostSession {
         mut video: MatchWindowVideo<'_>,
     ) -> Result<()> {
         self.send_window_drags().await?;
-        let (active, status, takeover) = match effect {
+        let (active, status, takeover, prepared) = match effect {
             AppViewEffect::Listed(result) => {
                 let result = if grants.contains(&Permission::View) {
                     result
@@ -1047,8 +1144,10 @@ impl HostSession {
                     )
                     .await;
             }
-            AppViewEffect::Started(Ok(active), takeover) => (active, Ok(()), takeover),
-            AppViewEffect::Started(Err(status), _) => {
+            AppViewEffect::Started(Ok(active), takeover, prepared, status) => {
+                (active, status, takeover, prepared)
+            }
+            AppViewEffect::Started(Err(status), ..) => {
                 return self
                     .send_app_view_result(
                         id,
@@ -1060,7 +1159,7 @@ impl HostSession {
                     )
                     .await;
             }
-            AppViewEffect::Resized(active, status) => (active, status, None),
+            AppViewEffect::Resized(active, status, prepared) => (active, status, None, prepared),
             AppViewEffect::Window(active, operation, status) => {
                 let target = active.id;
                 self.app_views.insert(target, active);
@@ -1128,6 +1227,12 @@ impl HostSession {
         let failure = status
             .err()
             .or_else(|| {
+                prepared
+                    .as_ref()
+                    .and_then(|stream| stream.error())
+                    .map(|error| capture_failure_status(&error))
+            })
+            .or_else(|| {
                 self.collaboration()
                     .peer()
                     .shared_action()
@@ -1144,18 +1249,22 @@ impl HostSession {
             .or_else(|| exited.then(|| AppViewEnd::new(Reason::AppExited)))
             .or_else(|| failure.map(AppViewEnd::failed));
         if let Some(end) = end {
+            drop(prepared);
             self.begin_app_view_end(
                 id,
                 target,
                 end.with_status(end.cancellation_status()),
                 &mut video,
             );
-        } else if let Err(error) = self.install_app_view(target, &mut video).await {
+        } else if let Err(error) = self
+            .install_app_view(target, prepared.as_ref(), &mut video)
+            .await
+        {
+            drop(prepared);
             tracing::warn!(%error, "could not install app view capture");
             let status = match error {
                 Error::AppView(status) => status,
-                Error::Capture(CaptureError::PermissionDenied) => Status::ScreenRecordingDenied,
-                Error::Capture(CaptureError::DisplayNotFound(_)) => Status::CreationFailed,
+                Error::Capture(error) => capture_failure_status(&error),
                 _ => Status::CaptureFailed,
             };
             self.begin_app_view_end(id, target, AppViewEnd::failed(status), &mut video);
@@ -1184,6 +1293,7 @@ impl HostSession {
     async fn install_app_view(
         &mut self,
         target_id: u64,
+        prepared: Option<&Rc<AppViewStream>>,
         video: &mut MatchWindowVideo<'_>,
     ) -> Result<()> {
         let state = self.app_views.get_mut(&target_id).expect("active app view");
@@ -1194,20 +1304,6 @@ impl HostSession {
             .app_view_display_info(target.display)?;
         snapshot.name.clone_from(&target.app_name);
         let old = state.display.as_ref().map(|display| display.id);
-        if old.is_none()
-            && let Ok(windows) = self
-                .app_view_backend
-                .as_deref()
-                .expect("active app backend")
-                .initial_desktop_windows()
-        {
-            // The display arrangement may reveal an old window during startup.
-            let mut baseline = input::system_window_ids(&windows);
-            if let Some(initial) = state.initial_system_windows.get() {
-                baseline.extend(initial);
-            }
-            state.initial_system_windows = Arc::new(OnceLock::from(baseline));
-        }
         let state = &self.app_views[&target_id];
         let previous = self.app_window_selections();
         let previous_app = self.owned_app_view(target_id);
@@ -1230,6 +1326,10 @@ impl HostSession {
         let member = self.collaboration();
         let scoped_id = self.app_view_wire_id(target_id);
         let owner = member.peer().id();
+        let mut stream = StreamSlot::default();
+        if let Some(prepared) = prepared {
+            stream.set(prepared);
+        }
         let published = Rc::new(PublishedAppView {
             owner,
             id: target_id,
@@ -1241,7 +1341,8 @@ impl HostSession {
             snapshot,
             paused: Cell::new(false),
             activity_allowed: Arc::new(AtomicBool::new(true)),
-            stream: RefCell::default(),
+            stream: RefCell::new(stream),
+            timing: state.timing,
             seamless,
         });
         if let Some(windows) = &published.seamless {
@@ -1274,6 +1375,7 @@ impl HostSession {
                 .expect("authenticated")
                 .recording_required;
         let state = self.app_views.get_mut(&target_id).expect("active app view");
+        state.startup_stopped.take();
         if let Some(old) = old {
             video.concurrent.retain(|capture| capture.id != old);
             if let Some(index) = selection.iter().position(|&id| id == old) {
@@ -1350,13 +1452,17 @@ impl HostSession {
         }
     }
 
-    fn clear_app_view(&self, id: u64) {
-        if let Some(member) = &self.collaboration {
+    fn clear_app_view(&self, id: u64) -> Vec<watch::Receiver<()>> {
+        let stops = if let Some(member) = &self.collaboration {
             let owner = member.peer().id();
-            member.app_view_slot().clear(owner, id);
+            let stops = member.app_view_slot().clear(owner, id);
             self.app_view_input.borrow_mut().forget_app(owner, id);
-        }
+            stops
+        } else {
+            Vec::new()
+        };
         self.report_app_view_to_host();
+        stops
     }
 
     pub(super) async fn restore_app_view(&mut self) {
@@ -1368,20 +1474,26 @@ impl HostSession {
         {
             self.app_view_operation = None;
         }
-        if self.app_view_operation.is_some() {
+        if let Some(operation) = &mut self.app_view_operation {
+            operation.startup_cancel.take();
             let (_, _, effect) = Self::next_app_view(&mut self.app_view_operation).await;
             match effect {
-                AppViewEffect::Started(Ok(active), _)
-                | AppViewEffect::Resized(active, _)
+                AppViewEffect::Started(Ok(active), ..)
+                | AppViewEffect::Resized(active, ..)
                 | AppViewEffect::Window(active, _, _) => {
                     self.app_views.insert(active.id, active);
                 }
                 _ => {}
             }
         }
-        let apps = std::mem::take(&mut self.app_views);
-        self.clear_app_view(0);
+        let mut apps = std::mem::take(&mut self.app_views);
+        let mut stops = self.clear_app_view(0);
+        stops.extend(
+            apps.values_mut()
+                .filter_map(|app| app.startup_stopped.take()),
+        );
         if !apps.is_empty() {
+            wait_stopped(stops).await;
             let _ = tokio::task::spawn_blocking(move || {
                 for (_, mut active) in apps {
                     let _ = active.lease.restore();

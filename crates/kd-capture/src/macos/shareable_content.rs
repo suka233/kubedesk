@@ -2,8 +2,12 @@ use std::sync::Condvar;
 
 use super::*;
 
-const SNAPSHOT_AGE: Duration = Duration::from_millis(250);
+const APP_VIEW_SNAPSHOT_AGE: Duration = Duration::from_millis(250);
 const ERROR_RETRY_DELAY: Duration = Duration::from_millis(100);
+const APP_VIEW_REQUEST_LIFETIME: Duration = Duration::from_secs(30);
+
+static CACHE: Cache<Snapshot> = Cache::new(CALLBACK_TIMEOUT);
+static APP_VIEW_CACHE: Cache<Snapshot> = Cache::new(APP_VIEW_REQUEST_LIFETIME);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Request {
@@ -20,10 +24,11 @@ struct Inventory<T> {
 struct Cache<T> {
     inventory: Mutex<Inventory<T>>,
     changed: Condvar,
+    request_lifetime: Duration,
 }
 
 impl<T: Clone> Cache<T> {
-    const fn new() -> Self {
+    const fn new(request_lifetime: Duration) -> Self {
         Self {
             inventory: Mutex::new(Inventory {
                 pending: None,
@@ -31,6 +36,7 @@ impl<T: Clone> Cache<T> {
                 failed: None,
             }),
             changed: Condvar::new(),
+            request_lifetime,
         }
     }
 
@@ -78,7 +84,7 @@ impl<T: Clone> Cache<T> {
                 return Err(CaptureError::Timeout("enumerating capture content"));
             }
             if let Some(request) = inventory.pending {
-                let expires = request.started + CALLBACK_TIMEOUT;
+                let expires = request.started + self.request_lifetime;
                 if now < expires {
                     (inventory, _) = self
                         .changed
@@ -135,24 +141,47 @@ struct Snapshot(Retained<SCShareableContent>);
 // Their NSArray properties are immutable, and retain/release is thread-safe.
 unsafe impl Send for Snapshot {}
 
-pub(super) fn get(
+pub(super) fn app_view<T>(
     timeout: Duration,
-    after: Option<Instant>,
-) -> Result<(Retained<SCShareableContent>, Instant)> {
-    read(timeout, SNAPSHOT_AGE, after)
+    observed: Instant,
+    filter: impl Fn(&SCShareableContent) -> Result<T>,
+) -> Result<T> {
+    let start = Instant::now();
+    let (content, requested) = read(
+        &APP_VIEW_CACHE,
+        timeout,
+        APP_VIEW_SNAPSHOT_AGE.max(observed.elapsed()),
+        None,
+    )?;
+    let result = filter(&content);
+    if requested < observed
+        && matches!(
+            result,
+            Err(CaptureError::WindowNotFound | CaptureError::DisplayNotFound(_))
+        )
+    {
+        let (content, _) = read(
+            &APP_VIEW_CACHE,
+            timeout.saturating_sub(start.elapsed()),
+            observed.elapsed(),
+            Some(observed),
+        )?;
+        return filter(&content);
+    }
+    result
 }
 
 pub(super) fn fresh(timeout: Duration) -> Result<Retained<SCShareableContent>> {
-    read(timeout, Duration::ZERO, None).map(|(content, _)| content)
+    read(&CACHE, timeout, Duration::ZERO, None).map(|(content, _)| content)
 }
 
 fn read(
+    cache: &'static Cache<Snapshot>,
     timeout: Duration,
     max_age: Duration,
     after: Option<Instant>,
 ) -> Result<(Retained<SCShareableContent>, Instant)> {
-    static CACHE: Cache<Snapshot> = Cache::new();
-    let (snapshot, requested) = CACHE.get(
+    let (snapshot, requested) = cache.get(
         timeout,
         max_age,
         after,
@@ -175,7 +204,7 @@ fn read(
                             })
                         }
                     };
-                    CACHE.complete(request, result);
+                    cache.complete(request, result);
                 },
             );
             // SAFETY: ScreenCaptureKit copies the callback before returning.
@@ -190,9 +219,11 @@ mod tests {
     use super::*;
     use std::thread;
 
+    const SNAPSHOT_AGE: Duration = APP_VIEW_SNAPSHOT_AGE;
+
     #[test]
     fn short_timeout_and_parallel_readers_share_the_same_request() {
-        let cache = Cache::new();
+        let cache = Cache::new(CALLBACK_TIMEOUT);
         let (submitted, requests) = mpsc::channel();
         assert!(matches!(
             cache.get(
@@ -235,7 +266,7 @@ mod tests {
 
     #[test]
     fn changes_in_topology_and_missing_windows_refresh_a_recent_snapshot() {
-        let cache = Cache::new();
+        let cache = Cache::new(CALLBACK_TIMEOUT);
         let wait = Duration::from_secs(1);
         let (value, previous) = cache
             .get(
@@ -273,7 +304,7 @@ mod tests {
 
     #[test]
     fn retired_request_cannot_overwrite_the_new_snapshot() {
-        let cache = Cache::new();
+        let cache = Cache::new(CALLBACK_TIMEOUT);
         let overdue = Request {
             started: Instant::now() - CALLBACK_TIMEOUT,
             generation: 1,
@@ -292,5 +323,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(value, 2);
+    }
+
+    #[test]
+    fn app_view_accepts_a_pending_enumeration_older_than_the_desktop_limit() {
+        let cache = Cache::new(APP_VIEW_REQUEST_LIFETIME);
+        let slow = Request {
+            started: Instant::now() - Duration::from_secs(20),
+            generation: 1,
+        };
+        cache.inventory.lock().unwrap().pending = Some(slow);
+        assert!(matches!(
+            cache.get(
+                Duration::from_millis(10),
+                SNAPSHOT_AGE,
+                None,
+                || 1,
+                |_| { panic!("replaced a slow app view enumeration") }
+            ),
+            Err(CaptureError::Timeout(_))
+        ));
+        cache.complete(slow, Ok(72));
+        assert_eq!(
+            cache
+                .get(
+                    Duration::from_secs(1),
+                    SNAPSHOT_AGE,
+                    None,
+                    || 1,
+                    |_| { panic!("lost the slow app view enumeration") }
+                )
+                .unwrap(),
+            (72, slow.started)
+        );
     }
 }

@@ -234,6 +234,14 @@ impl AppViewBackend for Backend {
         kd_capture::with_platform_context(kd_capture::macos_all_desktop_windows)
     }
 
+    async fn app_view_window_baseline(&self) -> kd_capture::Result<Vec<DesktopWindow>> {
+        tokio::task::spawn_blocking(|| {
+            kd_capture::with_platform_context(kd_capture::macos_all_desktop_windows)
+        })
+        .await
+        .map_err(|error| kd_capture::CaptureError::Platform(error.to_string()))?
+    }
+
     fn application_at_position(&self, point: LogicalPoint) -> Option<DesktopApplication> {
         let (pid, name) = native::application_at_position(point.x, point.y)?;
         Some(DesktopApplication { pid, name })

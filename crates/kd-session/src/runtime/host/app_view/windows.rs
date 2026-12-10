@@ -148,7 +148,7 @@ fn crop<'a>(
 }
 
 struct WindowStream {
-    stream: Weak<AppViewStream>,
+    slot: StreamSlot,
     region: AppWindowCapture,
 }
 
@@ -251,12 +251,11 @@ impl SeamlessHost {
         change
     }
 
-    pub(super) fn pause(&self) {
-        for (_, entry) in self.streams.take() {
-            if let Some(stream) = entry.stream.upgrade() {
-                stream.stop();
-            }
-        }
+    pub(super) fn pause(&self) -> impl Iterator<Item = watch::Receiver<()>> + use<> {
+        self.streams
+            .take()
+            .into_values()
+            .filter_map(|entry| entry.slot.stop())
     }
 
     fn region(&self, id: u64, target: &AppViewTarget) -> Option<AppWindowCapture> {
@@ -286,18 +285,16 @@ impl SeamlessHost {
 
     fn update_streams(&self, target: &AppViewTarget) {
         self.streams.borrow_mut().retain(|&id, entry| {
-            let Some(stream) = entry.stream.upgrade() else { return false };
+            let Some(stream) = entry.slot.active() else {
+                return entry.slot.stopping();
+            };
             let Some(region) = self.region(id, target) else {
                 stream.stop();
-                return false;
+                return entry.slot.stopping();
             };
-            if region != entry.region
-                && let Some(capturer) = stream.capturer.borrow_mut().as_mut()
-            {
-                match kd_capture::with_platform_context(|| capturer.update_app_window(&region)) {
-                    Ok(()) => entry.region = region,
-                    Err(error) => tracing::warn!(%error, window_id = id, "could not update app view window capture"),
-                }
+            if region != entry.region {
+                stream.update(region.clone());
+                entry.region = region;
             }
             true
         });
@@ -501,7 +498,7 @@ impl HostSession {
             .streams
             .borrow()
             .get(&id)
-            .and_then(|entry| entry.stream.upgrade())
+            .and_then(|entry| entry.slot.stream.upgrade())
             .is_some_and(|stream| capture.is_some_and(|capture| Rc::ptr_eq(&stream, capture)))
     }
 
@@ -510,45 +507,36 @@ impl HostSession {
             .window_for_stream(stream_id)
             .ok_or_else(|| CaptureError::DisplayNotFound(stream_id.to_string()))?;
         let seamless = app.seamless.as_ref().expect("window mode");
-        if let Some(entry) = seamless.streams.borrow().get(&id)
-            && let Some(stream) = entry.stream.upgrade()
-            && !stream.frames.is_closed()
-        {
+        let mut streams = seamless.streams.borrow_mut();
+        if let Some(stream) = streams.get(&id).and_then(|entry| entry.slot.active()) {
             return Ok(stream);
         }
         let region = seamless
             .region(id, &app.target)
             .ok_or(CaptureError::WindowNotFound)?;
-        let mut capturer = self
+        let factory = self
             .resources
             .capturer
-            .independent_display_capturer()
+            .app_view_capture_factory()
             .ok_or(CaptureError::Unsupported)?;
-        let frames = kd_capture::with_platform_context(|| {
-            capturer.start_app_window(
-                &region,
-                CaptureOptions {
-                    target_fps: 60,
-                    preferred_format: if LatencyReferences::baseline_requested() {
-                        kd_capture::PixelFormat::Bgra
-                    } else {
-                        kd_capture::PixelFormat::Nv12
-                    },
-                    ..Default::default()
+        let stream = AppViewStream::start(
+            factory,
+            Target::Window(region.clone()),
+            CaptureOptions {
+                target_fps: 60,
+                preferred_format: if LatencyReferences::baseline_requested() {
+                    kd_capture::PixelFormat::Bgra
+                } else {
+                    kd_capture::PixelFormat::Nv12
                 },
-            )
-        })?;
-        let stream = Rc::new(AppViewStream {
-            frames,
-            capturer: RefCell::new(Some(capturer)),
-        });
-        seamless.streams.borrow_mut().insert(
-            id,
-            WindowStream {
-                stream: Rc::downgrade(&stream),
-                region,
+                ..Default::default()
             },
+            app.timing,
+            streams.get(&id).and_then(|entry| entry.slot.stop()),
         );
+        let mut slot = StreamSlot::default();
+        slot.set(&stream);
+        streams.insert(id, WindowStream { slot, region });
         tracing::debug!(
             window_id = id,
             stream_id,

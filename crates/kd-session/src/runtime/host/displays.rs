@@ -34,6 +34,13 @@ impl HostSession {
         captures.retain(|active| {
             requested.contains(&active.id)
                 && (self.app_view_paused(active.id)
+                    || active.ended
+                        && self.displays.is_app_view_window(active.id)
+                        && active
+                            ._app_view
+                            .as_ref()
+                            .is_some_and(|stream| stream.error().is_some())
+                        && self.app_window_capture_is_current(active.id, active._app_view.as_ref())
                     || active.recovering_from_lock
                         && active.ended
                         && self.displays.get(active.id).is_some()
@@ -141,8 +148,7 @@ impl HostSession {
                 _source: source,
                 shared,
                 _app_view: app_view,
-                app_window_state: app_window
-                    .then_some(AppWindowCaptureState::Starting { retrying: false }),
+                app_window_state: app_window.then_some(AppWindowCaptureState::Starting),
                 window_video: text.then(|| WindowVideo::new(self.app_window_visible(id))),
                 latency_references: app_window
                     .then(LatencyReferences::from_environment)
@@ -153,48 +159,6 @@ impl HostSession {
         }
         captures.sort_by_key(|capture| requested.iter().position(|id| *id == capture.id));
         apply_display_rates(captures);
-        Ok(())
-    }
-
-    pub(super) async fn retry_app_window_capture(&self, capture: &mut Capture) -> Result<()> {
-        const RETRY_DELAY: Duration = Duration::from_secs(1);
-        let id = capture.id;
-        let already_reported = match capture.app_window_state {
-            Some(AppWindowCaptureState::RetryAt(_)) => {
-                match self.app_view_stream(id) {
-                    Ok(stream) => {
-                        capture.frames = stream.frames.subscribe();
-                        capture._app_view = Some(stream);
-                        capture.app_window_state =
-                            Some(AppWindowCaptureState::Starting { retrying: true });
-                        capture.request_keyframe();
-                        return Ok(());
-                    }
-                    Err(error) => {
-                        tracing::debug!(display_id = id, %error, "could not restart app view window capture")
-                    }
-                }
-                true
-            }
-            Some(AppWindowCaptureState::Starting { retrying, .. }) => retrying,
-            None => false,
-        };
-        capture._app_view.take();
-        capture.first = None;
-        capture.last_frame = None;
-        if let Some(window) = &mut capture.window_video {
-            window.reset();
-        }
-        capture.app_window_state = Some(AppWindowCaptureState::RetryAt(
-            tokio::time::Instant::now() + RETRY_DELAY,
-        ));
-        if !already_reported {
-            tracing::warn!(
-                display_id = id,
-                "app view window capture unavailable; retrying"
-            );
-            self.display_failure(id, Status::CaptureFailed).await?;
-        }
         Ok(())
     }
 }

@@ -1,6 +1,7 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     rc::Rc,
+    sync::{Arc, Mutex},
 };
 
 use kd_capture::{
@@ -192,8 +193,8 @@ impl AppViewBackend for TestBackend {
 
 struct TestCapture {
     desktop: PatternCapturer,
-    stages: Rc<RefCell<[DisplayInfo; 2]>>,
-    starts: Rc<RefCell<Vec<u64>>>,
+    stages: Arc<Mutex<[DisplayInfo; 2]>>,
+    starts: Arc<Mutex<Vec<u64>>>,
     frames: Option<FrameSender>,
 }
 
@@ -203,15 +204,19 @@ impl Capturer for TestCapture {
     }
 
     fn app_view_display_info(&self, id: u32) -> kd_capture::Result<DisplayInfo> {
-        Ok(self.stages.borrow()[id as usize - 1].clone())
+        Ok(self.stages.lock().unwrap()[id as usize - 1].clone())
     }
 
-    fn independent_display_capturer(&self) -> Option<Box<dyn Capturer>> {
-        Some(Box::new(Self {
-            desktop: PatternCapturer::default(),
-            stages: self.stages.clone(),
-            starts: self.starts.clone(),
-            frames: None,
+    fn app_view_capture_factory(&self) -> Option<kd_capture::DisplayCaptureFactory> {
+        let stages = self.stages.clone();
+        let starts = self.starts.clone();
+        Some(Box::new(move || {
+            Box::new(Self {
+                desktop: PatternCapturer::default(),
+                stages,
+                starts,
+                frames: None,
+            })
         }))
     }
 
@@ -233,7 +238,7 @@ impl Capturer for TestCapture {
         region: &AppWindowCapture,
         _: CaptureOptions,
     ) -> kd_capture::Result<FrameReceiver> {
-        self.starts.borrow_mut().push(region.windows[0].id);
+        self.starts.lock().unwrap().push(region.windows[0].id);
         let (frames, receiver) = frame_channel();
         self.frames = Some(frames);
         self.update_app_window(region)?;
@@ -259,7 +264,7 @@ async fn surviving_stream_accepts_focus_and_text_during_a_failed_move() {
             first_stage.position_points.x = 160.0;
             first_stage.position_pixels.x = 320;
             let second_stage = stage();
-            let stages = Rc::new(RefCell::new([first_stage.clone(), second_stage.clone()]));
+            let stages = Arc::new(Mutex::new([first_stage.clone(), second_stage.clone()]));
             let mut first_app = WindowScan::new(FIRST, 2);
             first_app
                 .scan(&first_stage, &[surface(2, FIRST.pid, 0, 170.0)], Ok(()))
@@ -275,13 +280,13 @@ async fn surviving_stream_accepts_focus_and_text_during_a_failed_move() {
                 }),
                 focus: focus.clone(),
             };
-            let starts = Rc::default();
+            let starts = Arc::default();
             let input = Arc::default();
             let mut resources = support::resources(Arc::clone(&input), 320, 180);
             resources.capturer = Box::new(TestCapture {
                 desktop: PatternCapturer::default(),
                 stages: stages.clone(),
-                starts: Rc::clone(&starts),
+                starts: Arc::clone(&starts),
                 frames: None,
             });
             let mut pair = support::pair(Default::default()).await;
@@ -333,7 +338,7 @@ async fn surviving_stream_accepts_focus_and_text_during_a_failed_move() {
             let mut moved_stage = second_stage;
             moved_stage.position_points.x = first_stage.position_points.x;
             moved_stage.position_pixels.x = first_stage.position_pixels.x;
-            stages.borrow_mut()[1] = moved_stage.clone();
+            stages.lock().unwrap()[1] = moved_stage.clone();
             quartz[0].origin.x = 790.0;
             assert_eq!(
                 second_app.scan(&moved_stage, &quartz, Err(Code::MoveFailed)),
@@ -369,7 +374,8 @@ async fn surviving_stream_accepts_focus_and_text_during_a_failed_move() {
             drop(recovered);
             assert_eq!(
                 starts
-                    .borrow()
+                    .lock()
+                    .unwrap()
                     .iter()
                     .filter(|&&id| id == SECOND_WINDOW)
                     .count(),

@@ -658,6 +658,8 @@ impl Drop for Session {
 pub(super) struct MacCapturer {
     session: Option<Session>,
     window_worker: Option<app_window::Worker>,
+    app_view_content_ready: Option<Instant>,
+    app_view_requested: Option<Instant>,
 }
 
 fn matches_window(item: &SCWindow, target: WindowTarget) -> bool {
@@ -711,6 +713,19 @@ impl Capturer for MacCapturer {
 
     fn display_capture_factory(&self) -> Option<crate::DisplayCaptureFactory> {
         Some(Box::new(|| Box::<Self>::default()))
+    }
+
+    fn app_view_capture_factory(&self) -> Option<crate::DisplayCaptureFactory> {
+        Some(Box::new(|| {
+            Box::new(Self {
+                app_view_requested: Some(Instant::now()),
+                ..Self::default()
+            })
+        }))
+    }
+
+    fn app_view_content_ready(&self) -> Option<Instant> {
+        self.app_view_content_ready
     }
 
     fn displays(&self) -> Result<Vec<DisplayInfo>> {
@@ -882,30 +897,40 @@ impl Capturer for MacCapturer {
         if permission_status() != PermissionStatus::Granted {
             return Err(CaptureError::PermissionDenied);
         }
-        let content = shareable_content()?;
-        // SAFETY: All objects originate from the current retained ScreenCaptureKit snapshot.
-        let (display, app, windows) = unsafe {
-            let display = content
-                .displays()
-                .into_iter()
-                .find(|item| item.displayID() == display_id)
-                .ok_or_else(|| CaptureError::DisplayNotFound(display_id.to_string()))?;
-            let app = select_application(content.applications(), pid, |app| application_pid(app))
-                .ok_or_else(|| {
-                CaptureError::Platform(format!("application PID {pid} not available for capture"))
-            })?;
-            (display, app, content.windows())
-        };
-        let info = display_info(display_id)?;
+        let observed = self.app_view_requested.unwrap_or_else(Instant::now);
         let filter =
-            annotation_filter::registry().application_filter(&display, app, pid, &windows, &[]);
-        self.start_filter(
+            shareable_content::app_view(app_window::START_CONTENT_WAIT, observed, |content| {
+                // SAFETY: All objects originate from the current retained ScreenCaptureKit snapshot.
+                let (display, app, windows) = unsafe {
+                    let display = content
+                        .displays()
+                        .into_iter()
+                        .find(|item| item.displayID() == display_id)
+                        .ok_or_else(|| CaptureError::DisplayNotFound(display_id.to_string()))?;
+                    let app =
+                        select_application(content.applications(), pid, |app| application_pid(app))
+                            .ok_or(CaptureError::WindowNotFound)?;
+                    (display, app, content.windows())
+                };
+                Ok(annotation_filter::registry().application_filter(
+                    &display,
+                    app,
+                    pid,
+                    &windows,
+                    &[],
+                ))
+            })?;
+        let content_ready = Instant::now();
+        let info = display_info(display_id)?;
+        let frames = self.start_filter(
             &filter,
             info.width as usize,
             info.height as usize,
             options,
             false,
-        )
+        )?;
+        self.app_view_content_ready = Some(content_ready);
+        Ok(frames)
     }
 
     fn start_app_window(
@@ -914,8 +939,11 @@ impl Capturer for MacCapturer {
         options: CaptureOptions,
     ) -> Result<FrameReceiver> {
         self.stop()?;
-        let (worker, frames) = app_window::Worker::start(region.clone(), options)?;
+        let observed = self.app_view_requested.unwrap_or_else(Instant::now);
+        let (worker, frames, content_ready) =
+            app_window::Worker::start(region.clone(), options, observed)?;
         self.window_worker = Some(worker);
+        self.app_view_content_ready = Some(content_ready);
         Ok(frames)
     }
 
@@ -997,6 +1025,9 @@ impl Capturer for MacCapturer {
     }
 
     fn stop(&mut self) -> Result<()> {
+        if self.app_view_content_ready.take().is_some() && self.app_view_requested.is_some() {
+            self.app_view_requested = Some(Instant::now());
+        }
         if let Some(worker) = self.window_worker.take() {
             worker.stop()?;
         }

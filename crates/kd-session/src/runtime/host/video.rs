@@ -21,6 +21,7 @@ enum EncoderWork {
 }
 
 pub(super) enum VideoEvent {
+    AppViewCaptureDelayed,
     Captured(Option<(Frame, bool)>),
     Encoded(Result<EncodedFrame>),
     Rate(kd_codec::Result<()>),

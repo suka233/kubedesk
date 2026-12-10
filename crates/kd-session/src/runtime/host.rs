@@ -574,8 +574,8 @@ struct VideoOutput {
 
 #[derive(Clone, Copy)]
 enum AppWindowCaptureState {
-    Starting { retrying: bool },
-    RetryAt(tokio::time::Instant),
+    Starting,
+    Delayed,
 }
 
 struct Capture {
@@ -698,11 +698,18 @@ impl Capture {
             };
             frame.map(|frame| (frame, false))
         };
-        let frame = if let Some(AppWindowCaptureState::RetryAt(deadline)) = self.app_window_state {
-            tokio::time::sleep_until(deadline).await;
-            None
-        } else {
-            receive.await
+        let frame = tokio::select! {
+            biased;
+            () = async {
+                if let Some(stream) = &self._app_view {
+                    stream.delayed().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if matches!(self.app_window_state, Some(AppWindowCaptureState::Starting)) => {
+                return (self.id, VideoEvent::AppViewCaptureDelayed);
+            }
+            frame = receive => frame,
         };
         (self.id, VideoEvent::Captured(frame))
     }
@@ -1684,8 +1691,8 @@ impl HostSession {
                 if self.continue_ending_apps(&mut match_video!()) {
                     continue;
                 }
-                if let Some(request) = app_view_requests.pop_front() {
-                    self.app_view_request(request, &grants, match_video!())
+                if let Some((request, requested)) = app_view_requests.pop_front() {
+                    self.app_view_request(request, requested, &grants, match_video!())
                         .boxed_local()
                         .await?;
                     continue;
@@ -1858,7 +1865,7 @@ impl HostSession {
                 }
                 (request_id, cancelled, effect) = Self::next_app_view(&mut self.app_view_operation), if app_view_pending => {
                     let opening = match &effect {
-                        app_view::AppViewEffect::Started(Ok(view), _) => Some(view.id),
+                        app_view::AppViewEffect::Started(Ok(view), ..) => Some(view.id),
                         _ => None,
                     };
                     self.finish_app_view(request_id, cancelled, effect, &grants, match_video!()).boxed_local().await?;
@@ -2023,7 +2030,7 @@ impl HostSession {
                             if request.request_id == 0 { return Err(Error::Protocol("invalid app view request ID")); }
                             self.app_view_input.borrow_mut().enable_notices(request.input_controls);
                             if app_view_requests.len() >= 16 { return Err(Error::Protocol("too many pending app view requests")); }
-                            app_view_requests.push_back(request);
+                            app_view_requests.push_back((request, Instant::now()));
                         }
                         Some(Payload::AppViewWindowVisibility(update)) => {
                             let area = concurrent.iter().map(Capture::area).sum();
@@ -2314,6 +2321,12 @@ impl HostSession {
                     let index = concurrent.iter().position(|active| active.id == display_id);
                     let is_match = self.matched_display.as_ref().is_some_and(|active| active.display.display_id == display_id);
                     let owned_app = self.app_views.values().find(|view| view.display.as_ref().is_some_and(|display| display.id == display_id)).map(|view| (view.id, view.lease.restoring()));
+                    if matches!(event, VideoEvent::AppViewCaptureDelayed) {
+                        let active = concurrent.iter_mut().find(|active| active.id == display_id).expect("window capture");
+                        active.app_window_state = Some(AppWindowCaptureState::Delayed);
+                        self.display_failure(display_id, wire::DisplayStreamStatus::CaptureFailed).await?;
+                        continue;
+                    }
                     if matches!(event, VideoEvent::Captured(None)) {
                         let active = capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture");
                         if active.recovering_from_lock || desktop_locked || self.read_macos_screen_lock() == Some(true) {
@@ -2331,11 +2344,21 @@ impl HostSession {
                             continue;
                         }
                         let is_virtual = self.displays.get(display_id).is_some_and(|display| display.is_virtual);
-                        if self.displays.is_app_view_window(display_id) && let Some(index) = index {
-                            if self.window_for_stream(display_id).is_none() {
-                                concurrent[index].ended = true;
-                            } else {
-                                self.retry_app_window_capture(&mut concurrent[index]).await?;
+                        if self.displays.is_app_view(display_id) {
+                            active.ended = true;
+                            if let Some((target, restoring)) = owned_app && !app_view_pending {
+                                let end = if restoring {
+                                    AppViewEnd::new(wire::AppViewEndReason::HostEnded)
+                                } else {
+                                    let status = active._app_view.as_ref().and_then(|stream| stream.error())
+                                        .map_or(wire::AppViewStatus::CaptureFailed, |error| app_view::capture_failure_status(&error));
+                                    AppViewEnd::failed(status)
+                                };
+                                self.begin_app_view_end(0, target, end, &mut match_video!());
+                            } else if !matches!(active.app_window_state, Some(AppWindowCaptureState::Delayed))
+                                && (!self.displays.is_app_view_window(display_id) || self.window_for_stream(display_id).is_some())
+                            {
+                                self.display_failure(display_id, wire::DisplayStreamStatus::CaptureFailed).await?;
                             }
                             continue;
                         }
@@ -2347,11 +2370,6 @@ impl HostSession {
                                 concurrent.remove(index);
                                 self.display_failure(display_id, wire::DisplayStreamStatus::CaptureFailed).await?;
                             }
-                            continue;
-                        }
-                        if self.displays.is_app_view(display_id) {
-                            capture = None;
-                            retry_display = Some(display_id);
                             continue;
                         }
                         #[cfg(feature = "workspace")]
@@ -2374,6 +2392,7 @@ impl HostSession {
                         return Err(Error::Protocol("capture stream ended"));
                     }
                     let (encoded, rate_error) = match event {
+                        VideoEvent::AppViewCaptureDelayed => unreachable!("handled capture delay"),
                         VideoEvent::Captured(None) => unreachable!("handled capture end"),
                         VideoEvent::Captured(Some((frame, refresh))) => {
                             #[cfg(feature = "workspace")]
@@ -2388,11 +2407,7 @@ impl HostSession {
                                 }
                                 None => capture.as_mut().expect("active capture branch"),
                             };
-                            if matches!(active.app_window_state.take(),
-                                Some(AppWindowCaptureState::Starting { retrying: true, .. }))
-                            {
-                                tracing::info!(display_id, "app view window capture recovered");
-                            }
+                            active.app_window_state.take();
                             if std::mem::take(&mut active.recovering_from_lock) {
                                 tracing::info!(display_id, "capture resumed after macOS screen unlock");
                             }
