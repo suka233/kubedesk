@@ -169,10 +169,11 @@ def process_environment():
 
 
 def lsof(*args):
-    # -b avoids file-system calls that can block on unrelated mounted volumes.
+    # -b avoids file-system calls that can block on unrelated mounted volumes. A busy machine can
+    # take several seconds to list open files, so the timeout only guards against a hung lsof.
     result = subprocess.run(
         ["/usr/sbin/lsof", "-bnP", "-w", "-a", *args],
-        capture_output=True, text=True, errors="replace", timeout=5,
+        capture_output=True, text=True, errors="replace", timeout=20,
     )
     if result.returncode not in (0, 1) or result.stderr:
         raise RuntimeError("lsof could not determine which process owns the test logs.")
