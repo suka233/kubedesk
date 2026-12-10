@@ -39,6 +39,7 @@ with (helper / 'Contents/Info.plist').open('wb') as file:
         'CFBundleName': product + ' Agent',
         'CFBundleDisplayName': product + ' Agent',
         'CFBundleExecutable': 'kubedesk-agent',
+        'CFBundleIconFile': 'AppIcon',
         'CFBundlePackageType': 'APPL',
         'CFBundleShortVersionString': version,
         'CFBundleVersion': os.environ.get('FLUTTER_BUILD_NUMBER', '2'),
@@ -49,6 +50,9 @@ with (helper / 'Contents/Info.plist').open('wb') as file:
         'NSCameraUseContinuityCameraDeviceType': True,
         'NSHighResolutionCapable': True,
     }, file)
+# System Settings and the permission guide show the agent by its own bundle icon.
+(helper / 'Contents/Resources').mkdir(parents=True, exist_ok=True)
+shutil.copy2(contents / 'Resources/AppIcon.icns', helper / 'Contents/Resources/AppIcon.icns')
 licenses = contents / 'Resources/licenses'
 licenses.mkdir(parents=True, exist_ok=True)
 for name, codec in [('dav1d', 'DAV1D'), ('libvpx', 'VPX'), ('opus', 'OPUS')]:
