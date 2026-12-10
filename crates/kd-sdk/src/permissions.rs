@@ -75,17 +75,21 @@ pub fn request(permission: SystemPermission) -> crate::Result<()> {
                 "Privacy_Accessibility"
             }
         };
-        let status = std::process::Command::new("/usr/bin/open")
-            .arg(format!(
-                "x-apple.systempreferences:com.apple.preference.security?{pane}"
-            ))
-            .status()?;
-        if !status.success() {
-            return Err(crate::Error::Connection(
-                "could not open System Settings".into(),
-            ));
+        for extension in [
+            "com.apple.settings.PrivacySecurity.extension",
+            "com.apple.preference.security",
+        ] {
+            if std::process::Command::new("/usr/bin/open")
+                .arg(format!("x-apple.systempreferences:{extension}?{pane}"))
+                .status()?
+                .success()
+            {
+                return Ok(());
+            }
         }
-        Ok(())
+        Err(crate::Error::Connection(
+            "could not open System Settings".into(),
+        ))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -94,6 +98,19 @@ pub fn request(permission: SystemPermission) -> crate::Result<()> {
             "manual host permissions are unavailable on this platform".into(),
         ))
     }
+}
+
+/// macOS app entry point for the same request used by the login item.
+/// Accepts 0 for Screen Recording or 1 for Accessibility. Returns 0 on success.
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+pub extern "C" fn kd_macos_permission_request(permission: i32) -> i32 {
+    let permission = match permission {
+        0 => SystemPermission::ScreenRecording,
+        1 => SystemPermission::Accessibility,
+        _ => return -1,
+    };
+    if request(permission).is_ok() { 0 } else { -1 }
 }
 
 #[cfg(target_os = "macos")]

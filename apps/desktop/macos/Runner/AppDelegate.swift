@@ -8,6 +8,9 @@ import UserNotifications
 @main
 class AppDelegate: FlutterAppDelegate {
   static func main() {
+    if CommandLine.arguments.dropFirst().first == GuidePermissionProbe.argument {
+      GuidePermissionProbe.runAndExit()
+    }
     let request = DesktopAppLink.commandLine(Array(CommandLine.arguments.dropFirst()))
     if request.appLinkRequested {
       guard let link = request.link, let url = URL(string: link) else { return }
@@ -429,6 +432,11 @@ final class DesktopShell: NSObject, UNUserNotificationCenterDelegate {
 final class DesktopMaintenancePlugin {
   private let channel: FlutterMethodChannel
 
+  static var helperBundleURL: URL {
+    let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? ""
+    return Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LoginItems/\(name) Agent.app")
+  }
+
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "kubedesk/maintenance", binaryMessenger: messenger)
     channel.setMethodCallHandler { call, result in
@@ -437,8 +445,7 @@ final class DesktopMaintenancePlugin {
         return
       }
       let identifier = (Bundle.main.bundleIdentifier ?? "") + ".agent"
-      let product = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? ""
-      let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LoginItems/\(product) Agent.app")
+      let helper = Self.helperBundleURL
       let service = SMAppService.loginItem(identifier: identifier)
       do {
         switch call.method {

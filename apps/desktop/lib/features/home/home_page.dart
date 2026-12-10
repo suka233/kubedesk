@@ -13,6 +13,7 @@ import '../connect/connect_flow.dart';
 import '../debug/mock_debug_menu.dart';
 import '../host/host_sessions_card.dart';
 import '../onboarding/brand_mark.dart';
+import '../onboarding/mac_permission_guide.dart';
 import '../onboarding/onboarding_page.dart';
 import '../settings/settings_page.dart';
 import 'connect_card.dart';
@@ -24,27 +25,48 @@ import 'recent_list.dart';
 
 /// Content of the pinned home tab: first-run setup, the home view, and the
 /// settings page, with the home view kept alive underneath the settings.
-class HomePage extends StatelessWidget {
+class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
   @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  late bool _firstRun =
+      MacPermissionGuide.available && SettingsController.instance.value.serverAddress.isEmpty;
+
+  void _finishOnboarding({required bool skip}) {
+    setState(() => _firstRun = false);
+    final restored = MacPermissionGuide.instance.restoredPage;
+    if (restored.value?.page == PermissionGuidePage.onboarding) restored.value = null;
+    HomeNavigation.onboardingSkipped.value = skip;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final restored = MacPermissionGuide.instance.restoredPage;
     return ListenableBuilder(
       listenable: Listenable.merge([
         SettingsController.instance,
         HomeNavigation.route,
         HomeNavigation.onboardingSkipped,
+        restored,
       ]),
       builder: (context, _) {
         final needsSetup =
             SettingsController.instance.value.serverAddress.isEmpty &&
             !HomeNavigation.onboardingSkipped.value;
-        if (needsSetup) {
+        final resumePermissions = restored.value?.page == PermissionGuidePage.onboarding;
+        if (needsSetup ||
+            resumePermissions ||
+            _firstRun && !HomeNavigation.onboardingSkipped.value) {
           return ColoredBox(
             color: context.kd.canvas,
             child: OnboardingPage(
-              onFinished: () => HomeNavigation.onboardingSkipped.value = false,
-              onSkip: () => HomeNavigation.onboardingSkipped.value = true,
+              startAtPermissions: resumePermissions,
+              onFinished: () => _finishOnboarding(skip: false),
+              onSkip: () => _finishOnboarding(skip: true),
             ),
           );
         }

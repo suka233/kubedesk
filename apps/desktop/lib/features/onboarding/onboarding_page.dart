@@ -16,7 +16,12 @@ enum _Step { server, permissions }
 /// First-run wizard: server address and fingerprint, then (where the system
 /// needs it) the permission guide.
 class OnboardingPage extends StatefulWidget {
-  const OnboardingPage({super.key, required this.onFinished, this.onSkip});
+  const OnboardingPage({
+    super.key,
+    required this.onFinished,
+    this.onSkip,
+    this.startAtPermissions = false,
+  });
 
   /// Called after the server was trusted and the permission step is done.
   final VoidCallback onFinished;
@@ -24,16 +29,19 @@ class OnboardingPage extends StatefulWidget {
   /// Called when the user chooses to set up later.
   final VoidCallback? onSkip;
 
+  /// Restores the permission step after this app restarts.
+  final bool startAtPermissions;
+
   @override
   State<OnboardingPage> createState() => _OnboardingPageState();
 }
 
 class _OnboardingPageState extends State<OnboardingPage> {
-  _Step _step = _Step.server;
+  late _Step _step = widget.startAtPermissions ? _Step.permissions : _Step.server;
   ServerSetupPhase _phase = ServerSetupPhase.address;
 
   /// Whether a permission step will follow; decided from the system state.
-  bool _permissionsNeeded = false;
+  late bool _permissionsNeeded = widget.startAtPermissions;
   bool _permissionsMissing = true;
   StreamSubscription<SystemPermissionStatus>? _sub;
 
@@ -208,7 +216,7 @@ class _PermissionsStep extends StatelessWidget {
           style: text.bodyMedium!.copyWith(color: t.textSecondary),
         ),
         const SizedBox(height: KdTokens.s16),
-        const PermissionGuide(),
+        const PermissionGuide(inOnboarding: true),
         const SizedBox(height: KdTokens.s16),
         Align(
           alignment: Alignment.centerRight,

@@ -6,15 +6,19 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../brand.dart';
 import '../../l10n/l10n.dart';
+import '../../windowing/workspace.dart';
+import 'mac_permission_guide.dart';
+import 'permission_guide_panel.dart';
 
 /// Explains the system permissions the host side needs (macOS) and shows live
 /// whether each one is granted. On systems without manual permissions it
 /// shows a neutral note instead.
 class PermissionGuide extends StatefulWidget {
-  const PermissionGuide({super.key, this.forService = false});
+  const PermissionGuide({super.key, this.forService = false, this.inOnboarding = false});
 
   /// Queries the independently identified unattended helper when true.
   final bool forService;
+  final bool inOnboarding;
 
   @override
   State<PermissionGuide> createState() => _PermissionGuideState();
@@ -25,17 +29,29 @@ class _PermissionGuideState extends State<PermissionGuide> {
   StreamSubscription<SystemPermissionStatus>? _sub;
   final Set<SystemPermission> _opened = {};
   bool _checking = false;
+  bool _acting = false;
   String? _error;
+  String? _actionError;
   Timer? _poll;
+  final _native = MacPermissionGuide.available ? MacPermissionGuide.instance : null;
+  int? _guideId;
+  PermissionGuideUpdate? _update;
+  NativePermissionGuideStatus? _nativeStatus;
 
   KubeDeskClient get _client => KubeDeskClient.instance;
+  PermissionGuidePage get _page => widget.forService
+      ? PermissionGuidePage.agentDialog
+      : widget.inOnboarding
+      ? PermissionGuidePage.onboarding
+      : PermissionGuidePage.desktopDialog;
 
   @override
   void initState() {
     super.initState();
-    if (widget.forService) {
+    if (_native != null || widget.forService) {
+      _native?.updates.addListener(_onGuideUpdate);
       _poll = Timer.periodic(const Duration(seconds: 2), (_) {
-        if (!_checking) unawaited(_recheck());
+        if (!_checking && _update?.viewId == null) unawaited(_recheck());
       });
     } else {
       _sub = _client.systemPermissions.listen(
@@ -58,6 +74,8 @@ class _PermissionGuideState extends State<PermissionGuide> {
   @override
   void dispose() {
     _poll?.cancel();
+    _native?.updates.removeListener(_onGuideUpdate);
+    if (_guideId case final id?) unawaited(_native!.end(id));
     unawaited(_sub?.cancel());
     super.dispose();
   }
@@ -68,10 +86,18 @@ class _PermissionGuideState extends State<PermissionGuide> {
       _error = null;
     });
     try {
-      final s = widget.forService
-          ? await _client.desktopMaintenance!.helperPermissions()
-          : await _client.checkSystemPermissions();
-      if (mounted) setState(() => _status = s);
+      final native = await _native?.getStatus(_page);
+      final s =
+          native?.permissions ??
+          (widget.forService
+              ? await _client.desktopMaintenance!.helperPermissions()
+              : await _client.checkSystemPermissions());
+      if (mounted) {
+        setState(() {
+          _status = s;
+          _nativeStatus = native;
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
@@ -79,16 +105,81 @@ class _PermissionGuideState extends State<PermissionGuide> {
     }
   }
 
+  void _onGuideUpdate() {
+    final update = _native?.updates.value;
+    if (update == null || update.guideId != _guideId) return;
+    setState(() {
+      _update = update;
+      if (update.status case final status?) {
+        _nativeStatus = status;
+        _status = status.permissions;
+      }
+    });
+  }
+
+  bool _needsRestart(SystemPermission permission) =>
+      _nativeStatus?.needsRestart(permission) ?? false;
+
+  bool _canInstall(SystemPermission permission) =>
+      _update?.phase == PermissionGuidePhase.installRequired &&
+      _update?.resume.permission == permission &&
+      (_nativeStatus?.canInstall ?? _update!.canInstall);
+
+  String? _actionLabel(BuildContext context, SystemPermission permission) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    if (_needsRestart(permission)) return zh ? '重新打开应用' : 'Quit & Reopen';
+    if (_canInstall(permission)) return zh ? '拷贝到应用程序并打开' : 'Copy to Applications & Open';
+    return null;
+  }
+
   Future<void> _open(SystemPermission p) async {
-    setState(() => _opened.add(p));
+    if (_acting) return;
+    setState(() {
+      _opened.add(p);
+      _acting = true;
+      _actionError = null;
+    });
     try {
-      if (widget.forService) {
+      final native = _native;
+      if (native != null) {
+        final resume = PermissionGuideResume(_page, p);
+        final restart = _needsRestart(p);
+        final install = _canInstall(p);
+        if (restart || install) {
+          final workspace = Workspace.instance;
+          final main = workspace.mainWindow;
+          if (workspace.sessionsAffectedByClosing(main) +
+                  workspace.hostSessionsAffectedByClosing(main) >
+              0) {
+            final zh = Localizations.localeOf(context).languageCode == 'zh';
+            setState(
+              () => _actionError = zh ? '请结束当前会话后重试。' : 'End the active sessions and try again.',
+            );
+            return;
+          }
+          if (restart) {
+            await native.restartAndResume(resume);
+          } else {
+            await native.installAndRelaunch(resume);
+          }
+        } else {
+          final id = await native.start(resume);
+          if (!mounted) {
+            await native.end(id);
+            return;
+          }
+          _guideId = id;
+          _onGuideUpdate();
+        }
+      } else if (widget.forService) {
         await _client.desktopMaintenance!.openHelperSettings(p);
       } else {
         await _client.openSystemSettings(p);
       }
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) setState(() => _actionError = '$error');
+    } finally {
+      if (mounted) setState(() => _acting = false);
     }
   }
 
@@ -116,6 +207,8 @@ class _PermissionGuideState extends State<PermissionGuide> {
       );
     }
     final l = context.l10n;
+    final update = _update;
+    final issue = _actionError ?? update?.message ?? _error;
     if (!status.applicable) {
       return KdEmptyState(
         icon: Icons.verified_user_outlined,
@@ -127,10 +220,15 @@ class _PermissionGuideState extends State<PermissionGuide> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (_error != null)
+        if (issue != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: Text(_error!, style: TextStyle(color: context.kd.danger)),
+            child: Text(issue, style: TextStyle(color: context.kd.danger)),
+          ),
+        if (update?.phase == PermissionGuidePhase.installRequired)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(permissionGuideInstallHint(context, update!.location)),
           ),
         Text(
           widget.forService
@@ -141,26 +239,30 @@ class _PermissionGuideState extends State<PermissionGuide> {
         const SizedBox(height: KdTokens.s12),
         _PermissionRow(
           icon: Icons.desktop_windows_outlined,
-          restartProduct: widget.forService ? '${Brand.productName} Agent' : Brand.productName,
           title: l.permissionGuideScreenTitle,
           body: l.permissionGuideScreenBody(
             widget.forService ? '${Brand.productName} Agent' : Brand.productName,
           ),
           granted: status.screenRecording,
-          opened: _opened.contains(SystemPermission.screenRecording),
-          onOpen: () => unawaited(_open(SystemPermission.screenRecording)),
+          restartHint: _restartHint(
+            context,
+            SystemPermission.screenRecording,
+            status.screenRecording,
+          ),
+          actionLabel: _actionLabel(context, SystemPermission.screenRecording),
+          onOpen: _acting ? null : () => unawaited(_open(SystemPermission.screenRecording)),
         ),
         const SizedBox(height: KdTokens.s12),
         _PermissionRow(
           icon: Icons.accessibility_new_rounded,
-          restartProduct: widget.forService ? '${Brand.productName} Agent' : Brand.productName,
           title: l.permissionGuideAccessibilityTitle,
           body: l.permissionGuideAccessibilityBody(
             widget.forService ? '${Brand.productName} Agent' : Brand.productName,
           ),
           granted: status.accessibility,
-          opened: _opened.contains(SystemPermission.accessibility),
-          onOpen: () => unawaited(_open(SystemPermission.accessibility)),
+          restartHint: _restartHint(context, SystemPermission.accessibility, status.accessibility),
+          actionLabel: _actionLabel(context, SystemPermission.accessibility),
+          onOpen: _acting ? null : () => unawaited(_open(SystemPermission.accessibility)),
         ),
         const SizedBox(height: KdTokens.s8),
         Row(
@@ -195,6 +297,18 @@ class _PermissionGuideState extends State<PermissionGuide> {
       ],
     );
   }
+
+  String? _restartHint(BuildContext context, SystemPermission permission, bool granted) {
+    if (_native == null) {
+      if (granted || !_opened.contains(permission)) return null;
+      return context.l10n.permissionGuideRestartHint(
+        widget.forService ? '${Brand.productName} Agent' : Brand.productName,
+      );
+    }
+    if (!_needsRestart(permission)) return null;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    return zh ? '重新打开应用后，此权限才会生效。' : 'Reopen the app to apply this permission.';
+  }
 }
 
 class _PermissionRow extends StatelessWidget {
@@ -203,18 +317,18 @@ class _PermissionRow extends StatelessWidget {
     required this.title,
     required this.body,
     required this.granted,
-    required this.opened,
+    required this.restartHint,
+    required this.actionLabel,
     required this.onOpen,
-    required this.restartProduct,
   });
 
   final IconData icon;
   final String title;
   final String body;
   final bool granted;
-  final bool opened;
-  final VoidCallback onOpen;
-  final String restartProduct;
+  final String? restartHint;
+  final String? actionLabel;
+  final VoidCallback? onOpen;
 
   /// Below this width the button moves under the text.
   static const double _wideBreakpoint = 440;
@@ -224,10 +338,11 @@ class _PermissionRow extends StatelessWidget {
     final l = context.l10n;
     final t = context.kd;
     final text = Theme.of(context).textTheme;
+    final showAction = !granted || actionLabel != null;
     final openButton = OutlinedButton.icon(
       onPressed: onOpen,
       icon: const Icon(Icons.open_in_new_rounded, size: 16),
-      label: Text(l.permissionGuideOpenSettings),
+      label: Text(actionLabel ?? l.permissionGuideOpenSettings),
     );
     final details = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -246,10 +361,10 @@ class _PermissionRow extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         Text(body, style: text.bodyMedium!.copyWith(color: t.textSecondary)),
-        if (!granted && opened) ...[
+        if (restartHint case final hint?) ...[
           const SizedBox(height: 6),
           Text(
-            l.permissionGuideRestartHint(restartProduct),
+            hint,
             style: text.bodySmall!.copyWith(color: t.textTertiary),
           ),
         ],
@@ -275,7 +390,7 @@ class _PermissionRow extends StatelessWidget {
               leading,
               const SizedBox(width: KdTokens.s12),
               Expanded(
-                child: wide || granted
+                child: wide || !showAction
                     ? details
                     : Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -286,7 +401,7 @@ class _PermissionRow extends StatelessWidget {
                         ],
                       ),
               ),
-              if (wide && !granted) ...[const SizedBox(width: KdTokens.s12), openButton],
+              if (wide && showAction) ...[const SizedBox(width: KdTokens.s12), openButton],
             ],
           );
         },
