@@ -847,10 +847,11 @@ impl ViewerSession {
         });
     }
 
-    pub(super) fn update_app_windows(
+    pub(super) async fn update_app_windows(
         &self,
         mut snapshot: wire::AppViewWindows,
-    ) -> Result<Option<Vec<u64>>> {
+        sender: &MessageSender,
+    ) -> Result<()> {
         if !self
             .app_view_display(snapshot.app_view_id)
             .is_some_and(|display| display.seamless && display.id == snapshot.display_id)
@@ -908,6 +909,7 @@ impl ViewerSession {
             }
         }
         let mut replacement = None;
+        let mut added_window_streams = Vec::new();
         if let Some(subscription) = snapshot.subscription.take() {
             let mut ids = subscription.display_ids;
             if !super::super::media::valid_display_subscription(&ids, |id| {
@@ -926,15 +928,23 @@ impl ViewerSession {
                         .as_ref()
                         .is_some_and(|current| current.contains(&id))
             });
+            added_window_streams.extend(ids.iter().copied().filter(|&id| {
+                is_window_display(Some(list), id)
+                    && selected
+                        .as_ref()
+                        .is_none_or(|current| !current.contains(&id))
+            }));
+            let primary_changed = selected.as_ref().and_then(|ids| ids.first()) != ids.first();
             drop(selected);
             if ids.len() != len {
                 replacement = Some(ids.clone());
             }
-            if self.selected.borrow().as_ref().and_then(|ids| ids.first()) != ids.first() {
+            if primary_changed {
                 self.frames.send_replace(None);
             }
             self.set_selected(ids);
         }
+        drop(inventory);
         self.app_window_lists.send_modify(|all| {
             if snapshot.icon_png.is_empty()
                 && let Some(previous) = all.get(&snapshot.app_view_id)
@@ -951,7 +961,26 @@ impl ViewerSession {
             *current = primary;
             true
         });
-        Ok(replacement)
+        if let Some(display_ids) = replacement {
+            sender
+                .send(message(Payload::SubscribeDisplays(
+                    wire::SubscribeDisplays {
+                        display_ids,
+                        ..Default::default()
+                    },
+                )))
+                .await?;
+        }
+        // Video can arrive before the control snapshot. Request a keyframe after
+        // selecting the new streams so a static window can recover its first frame.
+        for display_id in added_window_streams {
+            sender
+                .send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
+                    display_id,
+                })))
+                .await?;
+        }
+        Ok(())
     }
 }
 
