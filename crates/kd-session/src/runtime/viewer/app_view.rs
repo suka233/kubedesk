@@ -847,11 +847,12 @@ impl ViewerSession {
         });
     }
 
-    pub(super) async fn update_app_windows(
+    /// Applies a window snapshot. Returns a corrected subscription to send, if any,
+    /// and the window streams it newly selected.
+    pub(super) fn update_app_windows(
         &self,
         mut snapshot: wire::AppViewWindows,
-        sender: &MessageSender,
-    ) -> Result<()> {
+    ) -> Result<(Option<Vec<u64>>, Vec<u64>)> {
         if !self
             .app_view_display(snapshot.app_view_id)
             .is_some_and(|display| display.seamless && display.id == snapshot.display_id)
@@ -944,7 +945,6 @@ impl ViewerSession {
             }
             self.set_selected(ids);
         }
-        drop(inventory);
         self.app_window_lists.send_modify(|all| {
             if snapshot.icon_png.is_empty()
                 && let Some(previous) = all.get(&snapshot.app_view_id)
@@ -961,26 +961,7 @@ impl ViewerSession {
             *current = primary;
             true
         });
-        if let Some(display_ids) = replacement {
-            sender
-                .send(message(Payload::SubscribeDisplays(
-                    wire::SubscribeDisplays {
-                        display_ids,
-                        ..Default::default()
-                    },
-                )))
-                .await?;
-        }
-        // Video can arrive before the control snapshot. Request a keyframe after
-        // selecting the new streams so a static window can recover its first frame.
-        for display_id in added_window_streams {
-            sender
-                .send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
-                    display_id,
-                })))
-                .await?;
-        }
-        Ok(())
+        Ok((replacement, added_window_streams))
     }
 }
 

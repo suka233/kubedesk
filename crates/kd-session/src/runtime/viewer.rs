@@ -1460,7 +1460,15 @@ impl ViewerSession {
                             }
                         }
                         Some(Payload::AppViewWindows(snapshot)) if ready.negotiated.app_view_windows => {
-                            self.update_app_windows(snapshot, &sender).await?;
+                            let (replacement, added) = self.update_app_windows(snapshot)?;
+                            if let Some(display_ids) = replacement {
+                                sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids, ..Default::default() }))).await?;
+                            }
+                            // Video can arrive before the control snapshot. Request a keyframe after
+                            // selecting the new streams so a still window recovers its first frame.
+                            for display_id in added {
+                                sender.send(message(Payload::KeyframeRequest(wire::KeyframeRequest { display_id }))).await?;
+                            }
                             self.refresh_legacy_closed_windows(&mut legacy_closed_windows, &hidden_video).await?;
                         }
                         Some(Payload::AppViewDrag(_)) => {}
