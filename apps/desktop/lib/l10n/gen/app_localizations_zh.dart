@@ -791,6 +791,67 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appFilesDropFailed => '无法粘贴拖入的文件。';
 
   @override
+  String get appIslandLabel => '窗口控制';
+
+  @override
+  String appIslandStatusSharp(int fps) {
+    return '$fps 帧 · 清晰';
+  }
+
+  @override
+  String appIslandStatusBackground(int fps) {
+    return '$fps 帧 · 后台';
+  }
+
+  @override
+  String appIslandStatusHidden(int fps) {
+    return '$fps 帧 · 隐藏';
+  }
+
+  @override
+  String get appIslandMore => '更多';
+
+  @override
+  String get appIslandMoreHint => '按 Ctrl+Alt+Shift+T 可以用键盘打开这个菜单。';
+
+  @override
+  String get appIslandCloseHint => '只关闭这个窗口，应用在对方电脑上继续运行。';
+
+  @override
+  String get appIslandRefresh => '刷新画面';
+
+  @override
+  String get appIslandRefreshHint => '请对方电脑把整个画面重新发送一次。';
+
+  @override
+  String get appIslandPosition => '灵动岛位置';
+
+  @override
+  String get appIslandDockLeft => '靠左';
+
+  @override
+  String get appIslandDockCenter => '居中';
+
+  @override
+  String get appIslandDockRight => '靠右';
+
+  @override
+  String appIslandCloseAll(String app) {
+    return '关闭 $app 的所有窗口';
+  }
+
+  @override
+  String get appIslandCloseAllHint => '关闭这个应用在这台电脑上的所有窗口。应用在对方电脑上继续运行，它的窗口会回到对方的屏幕上。';
+
+  @override
+  String appIslandQuit(String app) {
+    return '退出 $app';
+  }
+
+  @override
+  String get appIslandQuitHint => '让对方电脑上的应用真正退出，和在那边按 Cmd+Q 一样。有未保存的内容时，应用会自己询问。';
+
+  @override
   String get sessionPermView => '查看屏幕';
 
   @override

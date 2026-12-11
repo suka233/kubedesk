@@ -4,20 +4,27 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+/// Where the island at the top of a remote app's window sits: against its left
+/// edge, in the middle, or against its right edge.
+enum AppIslandDock { left, center, right }
+
 /// What the user chose for the keys of one remote app of one device: whether
-/// Ctrl is sent as Command, so that the next time the same app is opened on the
-/// same device it starts the way it ended. And whether the floating toolbar of a
-/// remote app has been shown to the person yet: its window hides it, so the first
-/// one lets it out for a moment, and no other does.
+/// Ctrl is sent as Command, and on which side of its windows the island sits, so
+/// that the next time the same app is opened on the same device it starts the way
+/// it ended. And whether the floating toolbar of a remote app has been shown to the
+/// person yet: its window hides it, so the first one lets it out for a moment, and
+/// no other does.
 ///
 /// Kept in a small file next to the desktop preferences. A choice that cannot be
 /// saved is lost on restart and nothing else.
 class AppViewMemory extends ChangeNotifier {
   AppViewMemory({
     Map<String, bool> initial = const {},
+    Map<String, AppIslandDock> docks = const {},
     this._file,
     this._toolbarIntroduced = false,
-  }) : _mapping = {...initial};
+  }) : _mapping = {...initial},
+       _docks = {...docks};
 
   /// Process-wide instance, created at start-up. Where there is none (a widget
   /// under test, a preview) a session only remembers for itself.
@@ -32,6 +39,7 @@ class AppViewMemory extends ChangeNotifier {
   static Future<AppViewMemory> open(String directory) async {
     final file = File('$directory/$fileName');
     final mapping = <String, bool>{};
+    final docks = <String, AppIslandDock>{};
     var introduced = false;
     try {
       final json = jsonDecode(await file.readAsString());
@@ -40,18 +48,29 @@ class AppViewMemory extends ChangeNotifier {
           if (value is! Map<String, dynamic>) continue;
           if (key == _windowKey) {
             introduced = value['toolbarIntroduced'] == true;
-          } else if (value['keyMapping'] case final bool on) {
-            mapping[key] = on;
+          } else {
+            if (value['keyMapping'] case final bool on) mapping[key] = on;
+            if (value['islandDock'] case final String name) {
+              for (final dock in AppIslandDock.values) {
+                if (dock.name == name) docks[key] = dock;
+              }
+            }
           }
         }
       }
     } on Object {
       // No file yet, or one that is not ours: start without choices.
     }
-    return AppViewMemory(initial: mapping, file: file, toolbarIntroduced: introduced);
+    return AppViewMemory(
+      initial: mapping,
+      docks: docks,
+      file: file,
+      toolbarIntroduced: introduced,
+    );
   }
 
   final Map<String, bool> _mapping;
+  final Map<String, AppIslandDock> _docks;
   final File? _file;
   bool _toolbarIntroduced;
   Future<void> _writes = Future.value();
@@ -74,6 +93,19 @@ class AppViewMemory extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Where the island of [appKey]'s windows on [peerId] sits, as it was last put;
+  /// null where the user chose nothing.
+  AppIslandDock? islandDock(String peerId, String appKey) => _docks[_key(peerId, appKey)];
+
+  /// Remembers where the island sits for [appKey] on [peerId] and saves it.
+  void rememberIslandDock(String peerId, String appKey, AppIslandDock dock) {
+    final key = _key(peerId, appKey);
+    if (_docks[key] == dock) return;
+    _docks[key] = dock;
+    _save();
+    notifyListeners();
+  }
+
   /// The toolbar of a remote app window has been shown to the person once.
   bool get toolbarIntroduced => _toolbarIntroduced;
 
@@ -88,7 +120,11 @@ class AppViewMemory extends ChangeNotifier {
     final file = _file;
     if (file == null) return;
     final text = jsonEncode({
-      for (final MapEntry(:key, :value) in _mapping.entries) key: {'keyMapping': value},
+      for (final key in {..._mapping.keys, ..._docks.keys})
+        key: {
+          if (_mapping[key] case final bool on) 'keyMapping': on,
+          if (_docks[key] case final AppIslandDock dock) 'islandDock': dock.name,
+        },
       if (_toolbarIntroduced) _windowKey: {'toolbarIntroduced': true},
     });
     _writes = _writes

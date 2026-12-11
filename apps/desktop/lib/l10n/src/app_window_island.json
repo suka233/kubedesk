@@ -1,0 +1,77 @@
+{
+  "appIslandLabel": {
+    "en": "Window controls",
+    "zh": "窗口控制",
+    "desc": "Accessible name of the small black capsule at the top of a remote app's window: it says how the picture is coming in, and holds the buttons to minimize, maximize, close the window and open its menu"
+  },
+  "appIslandStatusSharp": {
+    "en": "{fps} fps · Sharp",
+    "zh": "{fps} 帧 · 清晰",
+    "desc": "Status in the capsule while the window has the keyboard and its picture comes in at the full rate. {fps} is the number of pictures a second",
+    "placeholders": {"fps": "int"}
+  },
+  "appIslandStatusBackground": {
+    "en": "{fps} fps · Background",
+    "zh": "{fps} 帧 · 后台",
+    "desc": "Status in the capsule while another window has the keyboard, so the picture of this one comes in at a lower rate to leave the bandwidth to that one",
+    "placeholders": {"fps": "int"}
+  },
+  "appIslandStatusHidden": {
+    "en": "{fps} fps · Hidden",
+    "zh": "{fps} 帧 · 隐藏",
+    "desc": "Status in the capsule while the window is minimized or covered all over, so that hardly any picture comes in",
+    "placeholders": {"fps": "int"}
+  },
+  "appIslandMore": {
+    "en": "More",
+    "zh": "更多",
+    "desc": "Name of the button of the capsule that opens its menu"
+  },
+  "appIslandMoreHint": {
+    "en": "Press Ctrl+Alt+Shift+T to open this menu from the keyboard.",
+    "zh": "按 Ctrl+Alt+Shift+T 可以用键盘打开这个菜单。",
+    "desc": "Second line of the tooltip of the button that opens the menu of the capsule"
+  },
+  "appIslandCloseHint": {
+    "en": "Only closes this window. The app keeps running on the other computer.",
+    "zh": "只关闭这个窗口，应用在对方电脑上继续运行。",
+    "desc": "Second line of the tooltip of the close button of a remote app's window, below \"Close window\": it says that the app is not quit"
+  },
+  "appIslandRefresh": {
+    "en": "Refresh picture",
+    "zh": "刷新画面",
+    "desc": "Menu entry of the capsule: asks the other computer to send the whole picture of the window again"
+  },
+  "appIslandRefreshHint": {
+    "en": "Ask the other computer to send the whole picture again.",
+    "zh": "请对方电脑把整个画面重新发送一次。"
+  },
+  "appIslandPosition": {
+    "en": "Island position",
+    "zh": "灵动岛位置",
+    "desc": "Menu entry of the capsule that opens the choice of the side of the window it sits on"
+  },
+  "appIslandDockLeft": {"en": "Left", "zh": "靠左"},
+  "appIslandDockCenter": {"en": "Center", "zh": "居中"},
+  "appIslandDockRight": {"en": "Right", "zh": "靠右"},
+  "appIslandCloseAll": {
+    "en": "Close all {app} windows",
+    "zh": "关闭 {app} 的所有窗口",
+    "desc": "Menu entry of the capsule: closes every window of this remote app on this computer. The app is not quit",
+    "placeholders": {"app": "String"}
+  },
+  "appIslandCloseAllHint": {
+    "en": "Closes every window of this app here. The app keeps running on the other computer, and its windows go back to its screen.",
+    "zh": "关闭这个应用在这台电脑上的所有窗口。应用在对方电脑上继续运行，它的窗口会回到对方的屏幕上。"
+  },
+  "appIslandQuit": {
+    "en": "Quit {app}",
+    "zh": "退出 {app}",
+    "desc": "Menu entry of the capsule, in red: quits the app on the other computer for real",
+    "placeholders": {"app": "String"}
+  },
+  "appIslandQuitHint": {
+    "en": "Quits the app on the other computer, as Cmd+Q does there. If there is unsaved work, the app asks about it itself.",
+    "zh": "让对方电脑上的应用真正退出，和在那边按 Cmd+Q 一样。有未保存的内容时，应用会自己询问。"
+  }
+}

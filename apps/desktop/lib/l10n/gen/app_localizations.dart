@@ -1575,6 +1575,108 @@ abstract class AppLocalizations {
   /// **'Could not paste the dropped files.'**
   String get appFilesDropFailed;
 
+  /// Accessible name of the small black capsule at the top of a remote app's window: it says how the picture is coming in, and holds the buttons to minimize, maximize, close the window and open its menu
+  ///
+  /// In en, this message translates to:
+  /// **'Window controls'**
+  String get appIslandLabel;
+
+  /// Status in the capsule while the window has the keyboard and its picture comes in at the full rate. {fps} is the number of pictures a second
+  ///
+  /// In en, this message translates to:
+  /// **'{fps} fps · Sharp'**
+  String appIslandStatusSharp(int fps);
+
+  /// Status in the capsule while another window has the keyboard, so the picture of this one comes in at a lower rate to leave the bandwidth to that one
+  ///
+  /// In en, this message translates to:
+  /// **'{fps} fps · Background'**
+  String appIslandStatusBackground(int fps);
+
+  /// Status in the capsule while the window is minimized or covered all over, so that hardly any picture comes in
+  ///
+  /// In en, this message translates to:
+  /// **'{fps} fps · Hidden'**
+  String appIslandStatusHidden(int fps);
+
+  /// Name of the button of the capsule that opens its menu
+  ///
+  /// In en, this message translates to:
+  /// **'More'**
+  String get appIslandMore;
+
+  /// Second line of the tooltip of the button that opens the menu of the capsule
+  ///
+  /// In en, this message translates to:
+  /// **'Press Ctrl+Alt+Shift+T to open this menu from the keyboard.'**
+  String get appIslandMoreHint;
+
+  /// Second line of the tooltip of the close button of a remote app's window, below "Close window": it says that the app is not quit
+  ///
+  /// In en, this message translates to:
+  /// **'Only closes this window. The app keeps running on the other computer.'**
+  String get appIslandCloseHint;
+
+  /// Menu entry of the capsule: asks the other computer to send the whole picture of the window again
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh picture'**
+  String get appIslandRefresh;
+
+  /// No description provided for @appIslandRefreshHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask the other computer to send the whole picture again.'**
+  String get appIslandRefreshHint;
+
+  /// Menu entry of the capsule that opens the choice of the side of the window it sits on
+  ///
+  /// In en, this message translates to:
+  /// **'Island position'**
+  String get appIslandPosition;
+
+  /// No description provided for @appIslandDockLeft.
+  ///
+  /// In en, this message translates to:
+  /// **'Left'**
+  String get appIslandDockLeft;
+
+  /// No description provided for @appIslandDockCenter.
+  ///
+  /// In en, this message translates to:
+  /// **'Center'**
+  String get appIslandDockCenter;
+
+  /// No description provided for @appIslandDockRight.
+  ///
+  /// In en, this message translates to:
+  /// **'Right'**
+  String get appIslandDockRight;
+
+  /// Menu entry of the capsule: closes every window of this remote app on this computer. The app is not quit
+  ///
+  /// In en, this message translates to:
+  /// **'Close all {app} windows'**
+  String appIslandCloseAll(String app);
+
+  /// No description provided for @appIslandCloseAllHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Closes every window of this app here. The app keeps running on the other computer, and its windows go back to its screen.'**
+  String get appIslandCloseAllHint;
+
+  /// Menu entry of the capsule, in red: quits the app on the other computer for real
+  ///
+  /// In en, this message translates to:
+  /// **'Quit {app}'**
+  String appIslandQuit(String app);
+
+  /// No description provided for @appIslandQuitHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Quits the app on the other computer, as Cmd+Q does there. If there is unsaved work, the app asks about it itself.'**
+  String get appIslandQuitHint;
+
   /// No description provided for @sessionPermView.
   ///
   /// In en, this message translates to:
