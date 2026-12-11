@@ -315,6 +315,75 @@ void main() {
     });
   });
 
+  group('the real rate, in the menu', () {
+    Future<void> opened(
+      WidgetTester tester, {
+      double? fps,
+      Locale locale = const Locale('en'),
+    }) async {
+      await _pump(
+        tester,
+        _Host(note: (_) {}, fps: fps),
+        locale: locale,
+      );
+      await _openMenu(tester);
+    }
+
+    testWidgets('is with the connection and the delay, as the rate it really is', (tester) async {
+      await opened(tester, fps: 2.6);
+      expect(find.text('Direct · 12 ms · Actual 3 fps'), findsOneWidget);
+      expect(find.text('Office Mac'), findsOneWidget);
+    });
+
+    testWidgets('can be none: a window that has had no picture in that second', (tester) async {
+      await opened(tester, fps: 0);
+      expect(find.text('Direct · 12 ms · Actual 0 fps'), findsOneWidget);
+    });
+
+    testWidgets('is not told where it is not known, or is not a number', (tester) async {
+      for (final fps in [null, double.nan, double.infinity, -2.0]) {
+        await opened(tester, fps: fps);
+        expect(find.textContaining('Actual'), findsNothing, reason: 'rate $fps');
+        expect(find.text('Direct · 12 ms'), findsOneWidget, reason: 'rate $fps');
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 3));
+      }
+    });
+
+    testWidgets('is told in Chinese too', (tester) async {
+      await opened(tester, fps: 3, locale: const Locale('zh'));
+      expect(find.text('Direct · 12 ms · 实际 3 帧/秒'), findsOneWidget);
+    });
+
+    testWidgets('is told with no connection where there is none to tell', (tester) async {
+      tester.view
+        ..physicalSize = const Size(800, 500)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        SessionHarness(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AppWindowIsland(
+                presence: AppWindowPresence.foreground,
+                framesPerSecond: 4,
+                appName: 'Notes',
+                onRefresh: () {},
+                onDragStart: () {},
+                onMinimize: () {},
+                onToggleMaximize: () {},
+                onClose: () {},
+              ),
+            ],
+          ),
+        ),
+      );
+      await _openMenu(tester);
+      expect(find.text('Actual 4 fps'), findsOneWidget);
+    });
+  });
+
   group('the press', () {
     testWidgets('moving past the slop starts the drag, once, and does not bring it out', (
       tester,
@@ -728,14 +797,18 @@ void main() {
       expect(await says(tester, presence: AppWindowPresence.hidden), '1 fps · Hidden');
     });
 
-    testWidgets('says the real rate where it is known', (tester) async {
-      expect(await says(tester, fps: 57.6), '58 fps · Sharp');
+    testWidgets('does not say the real rate, which is small for a window that does not move', (
+      tester,
+    ) async {
+      for (final fps in [57.6, 3.0, 2.0, 1.0, 0.0, double.nan, -1.0]) {
+        expect(await says(tester, fps: fps), '60 fps · Sharp', reason: 'real rate $fps');
+      }
       expect(
-        await says(tester, presence: AppWindowPresence.background, fps: 14.2),
-        '14 fps · Background',
+        await says(tester, presence: AppWindowPresence.background, fps: 3),
+        '15 fps · Background',
       );
-      expect(await says(tester, fps: 0), '0 fps · Sharp');
-      expect(await says(tester, fps: double.nan), '60 fps · Sharp');
+      expect(await says(tester, presence: AppWindowPresence.hidden, fps: 0), '1 fps · Hidden');
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('a window that was just resized, and one that is paused, say so', (tester) async {

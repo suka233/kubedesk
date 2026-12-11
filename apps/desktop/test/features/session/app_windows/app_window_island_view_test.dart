@@ -10,6 +10,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart' show MockAppViewOptions;
 import 'package:kubedesk_desktop/features/session/app_shell/app_target.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_island.dart';
+import 'package:kubedesk_desktop/features/session/app_windows/app_window_picture_wait.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_presence.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_view.dart';
 import 'package:kubedesk_desktop/features/session/display_picture.dart';
@@ -182,7 +183,9 @@ void main() {
       expect(_in(2, find.textContaining('Sharp')), findsOneWidget);
     });
 
-    seamlessTest('it says the rate the pictures really come in at', (tester) async {
+    seamlessTest('it says the rate it is capped at, and the rate it really gets is in the menu', (
+      tester,
+    ) async {
       _memory();
       final session = _StatMac();
       addTearDown(session.samples.close);
@@ -191,9 +194,43 @@ void main() {
       rig.host.activatedBy(rig.view(1));
       await settle(tester);
       final stream = rig.windows.windowById(1)!.info.streamId!;
-      session.samples.add(SessionStats(fps: 24, rttMs: 7, displayFps: {stream: 23.6}));
+      // A window that does not move is sent a picture when it changes: one or two a second.
+      for (final real in [1.0, 2.0, 3.0, 0.0]) {
+        session.samples.add(SessionStats(fps: real, rttMs: 7, displayFps: {stream: real}));
+        await settle(tester);
+        expect(find.text('60 fps · Sharp'), findsOneWidget, reason: 'real rate $real');
+      }
+      expect(find.textContaining('Actual'), findsNothing, reason: 'not in the capsule');
+      session.samples.add(SessionStats(fps: 3, rttMs: 7, displayFps: {stream: 2.6}));
       await settle(tester);
-      expect(find.text('24 fps · Sharp'), findsOneWidget);
+      await _openMenu(tester);
+      expect(find.text('Direct · 7 ms · Actual 3 fps'), findsOneWidget);
+    });
+
+    seamlessTest('the menu tells no real rate where there is none yet', (tester) async {
+      _memory();
+      final rig = await _rig(tester, [_win(1, active: true)]);
+      await _pump(tester, rig, [1]);
+      expect(rig.windows.windowById(1)!.framesPerSecond, isNull);
+      await _openMenu(tester);
+      expect(find.textContaining('Actual'), findsNothing);
+      expect(find.textContaining(' ms'), findsOneWidget, reason: 'the connection is there');
+    });
+
+    seamlessTest('a background window says 15, and the real rate is the same place', (
+      tester,
+    ) async {
+      _memory();
+      final session = _StatMac();
+      addTearDown(session.samples.close);
+      final rig = await _rig(tester, [_win(1, active: true), _win(2)], session: session);
+      await _pump(tester, rig, [2]);
+      rig.host.activatedBy(rig.view(1));
+      await settle(tester);
+      final stream = rig.windows.windowById(2)!.info.streamId!;
+      session.samples.add(SessionStats(fps: 1, displayFps: {stream: 2.0}));
+      await settle(tester);
+      expect(find.text('15 fps · Background'), findsOneWidget);
     });
 
     seamlessTest('a window whose picture the other computer has stopped says paused', (
@@ -748,7 +785,7 @@ void main() {
       expect(_sent(rig), containsAllInOrder(['left down 400,520', 'left up 400,520']));
     });
 
-    seamlessTest('the island says so until the other computer has laid the window out', (
+    seamlessTest('the island says so for as long as the picture shown is stretched', (
       tester,
     ) async {
       _memory();
@@ -757,17 +794,109 @@ void main() {
       rig.host.activatedBy(rig.view(1));
       await settle(tester);
       expect(find.text('Resizing…'), findsNothing);
-      rig.host.resized(rig.view(1), const Size(900, 650));
+      // The native window is made narrower: the picture is stretched to it at once.
+      await _pump(tester, rig, [1], logical: const Size(300, 520));
+      expect(rig.windows.windowById(1)!.sizing, isFalse, reason: 'nothing was asked for yet');
+      expect(find.text('Resizing…'), findsOneWidget);
+      // And back as large as the picture: it is not stretched, and the island is as it was.
+      await _pump(tester, rig, [1]);
+      expect(find.text('Resizing…'), findsNothing);
+      expect(find.text('60 fps · Sharp'), findsOneWidget);
+    });
+
+    seamlessTest('and until the picture of the new size has come, though the window knows it', (
+      tester,
+    ) async {
+      _memory();
+      final session = _StatMac();
+      addTearDown(session.samples.close);
+      final rig = await _rig(tester, [_win(1, active: true)], session: session);
+      await _pump(tester, rig, [1]);
+      rig.host.activatedBy(rig.view(1));
+      await settle(tester);
+      final stream = rig.windows.windowById(1)!.info.streamId!;
+      // The user makes the window larger. At once the picture is stretched...
+      await _pump(tester, rig, [1], logical: const Size(450, 560));
+      rig.host.resized(rig.view(1), const Size(900, 1120));
       await tester.pump(const Duration(milliseconds: 40));
       expect(rig.windows.windowById(1)!.sizing, isTrue);
       expect(find.text('Resizing…'), findsOneWidget);
-      // The other computer answers after the pause.
-      for (var i = 0; i < 20; i++) {
+      // ...the other computer answers, and the window is the size the view is: the picture
+      // is as large as the view and it is not stretched any more. It is the old one still.
+      for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
-      expect(rig.windows.windowById(1)!.sizing, isFalse);
+      final window = rig.windows.windowById(1)!;
+      expect(window.sizing, isFalse, reason: 'the reply came');
+      expect(window.info.widthPx, 900);
+      expect(find.byType(DisplayPicture).first, findsOneWidget);
+      expect(tester.getSize(find.byType(DisplayPicture).first), const Size(450, 560));
+      expect(find.text('Resizing…'), findsOneWidget, reason: 'no picture of the new size yet');
+      // Samples with none of this window's pictures in them do not end it.
+      for (var i = 0; i < 3; i++) {
+        session.samples.add(SessionStats(fps: 1, displayFps: {stream: 0}));
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text('Resizing…'), findsOneWidget);
+      }
+      session.samples.add(const SessionStats(fps: 1, displayFps: {999: 5}));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Resizing…'), findsOneWidget, reason: 'the pictures of another window');
+      // The first picture of the new size: the next sample has it in it.
+      session.samples.add(SessionStats(fps: 1, displayFps: {stream: 1}));
+      await tester.pump(const Duration(milliseconds: 50));
       expect(find.text('Resizing…'), findsNothing);
-      expect(find.textContaining('Sharp'), findsOneWidget);
+      expect(find.text('60 fps · Sharp'), findsOneWidget);
+    });
+
+    seamlessTest('a picture that does not come does not keep the island waiting for ever', (
+      tester,
+    ) async {
+      _memory();
+      final rig = await _rig(tester, [_win(1, active: true)]);
+      await _pump(tester, rig, [1]);
+      rig.host.activatedBy(rig.view(1));
+      await settle(tester);
+      await _pump(tester, rig, [1], logical: const Size(450, 560));
+      rig.host.resized(rig.view(1), const Size(900, 1120));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.text('Resizing…'), findsOneWidget);
+      await tester.pump(kAppWindowPictureWait - const Duration(seconds: 1));
+      expect(find.text('Resizing…'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('Resizing…'), findsNothing);
+    });
+
+    seamlessTest('a window that the other computer makes another size is waited for too', (
+      tester,
+    ) async {
+      _memory();
+      final session = _StatMac();
+      addTearDown(session.samples.close);
+      final rig = await _rig(tester, [_win(1, active: true)], session: session);
+      await _pump(tester, rig, [1]);
+      rig.host.activatedBy(rig.view(1));
+      await settle(tester);
+      // The app makes its own window larger (the native window follows it).
+      final larger = window(
+        1,
+        active: true,
+        width: 900,
+        height: 1120,
+        stream: rig.windows.windowById(1)!.info.streamId,
+      );
+      session.simulateAppViewWindows([larger]);
+      await settle(tester);
+      // The native window follows, and is as large as the window is: the picture is the old
+      // one, and is waited for.
+      await _pump(tester, rig, [1], logical: const Size(450, 560));
+      expect(find.text('Resizing…'), findsOneWidget);
+      session.samples.add(
+        SessionStats(fps: 1, displayFps: {rig.windows.windowById(1)!.info.streamId!: 1}),
+      );
+      await settle(tester);
+      expect(find.text('Resizing…'), findsNothing);
     });
 
     seamlessTest('the plate over the sharing badge is stretched with the picture', (tester) async {

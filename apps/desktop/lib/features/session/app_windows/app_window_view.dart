@@ -30,6 +30,7 @@ import 'app_window_geometry.dart';
 import 'app_window_island.dart';
 import 'app_window_keys.dart';
 import 'app_window_picture.dart';
+import 'app_window_picture_wait.dart';
 import 'app_window_plate.dart';
 import 'app_window_press.dart';
 import 'session_app_windows.dart';
@@ -107,6 +108,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   late final AppFileTarget _files;
   late final _AppWindowControls _controls;
   final AppWindowIslandController _island = AppWindowIslandController();
+  final AppWindowPictureWait _pictureWait = AppWindowPictureWait();
   final FocusNode _focus = FocusNode(debugLabel: 'remote app window');
   final GlobalKey _surface = GlobalKey();
   final NativeCursorSync _cursor = NativeCursorSync();
@@ -146,6 +148,9 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _controls = _AppWindowControls(_windows, _window);
     _window.addListener(_onWindowChanged);
     _windows.addListener(_rebuild);
+    _pictureWait.addListener(_rebuild);
+    _watchPicture();
+    _live.stats.addListener(_onStats);
     _app.addListener(_onAppChanged);
     AppViewMemory.instance?.addListener(_rebuild);
     _inputBlock.addListener(_syncLive);
@@ -169,6 +174,10 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   void dispose() {
     _window.removeListener(_onWindowChanged);
     _windows.removeListener(_rebuild);
+    _live.stats.removeListener(_onStats);
+    _pictureWait
+      ..removeListener(_rebuild)
+      ..dispose();
     _app.removeListener(_onAppChanged);
     AppViewMemory.instance?.removeListener(_rebuild);
     _inputBlock
@@ -213,9 +222,24 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       // (Not while the menu of the island has the keyboard: this runs all the time.)
       _focus.requestFocus();
     }
+    _watchPicture();
     _syncLive();
     _introduceIsland();
     _rebuild();
+  }
+
+  /// The window may have a size the picture it shows is not of yet.
+  void _watchPicture() {
+    if (_stream == null || _window.paused) {
+      _pictureWait.noPicture();
+    } else {
+      _pictureWait.sizeIs(appWindowSizePx(_window.info));
+    }
+  }
+
+  void _onStats() {
+    final stream = _stream;
+    _pictureWait.sampled(stream == null ? null : _live.stats.value.displayFps[stream]);
   }
 
   void _onAppChanged() {
@@ -549,7 +573,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     return (kAppBadgeExtent.right + kAppBadgeMargin) * k + 8;
   }
 
-  Widget _islandOf(BuildContext context, AppWindowPlateLayout? plate) {
+  Widget _islandOf(BuildContext context, AppWindowPlateLayout? plate, Offset stretch) {
     final l = context.l10n;
     final launch = _app.launch;
     final device = nameOrId(_session.peerName, _session.peerId);
@@ -565,7 +589,10 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
         controller: _island,
         presence: _window.presence,
         framesPerSecond: _window.framesPerSecond,
-        sizing: _window.sizing,
+        // The size is being changed, or the picture is not of the window's size: stretched to
+        // it (the view is larger or smaller than the picture), or the old one, until the new
+        // one comes.
+        sizing: _window.sizing || stretch != const Offset(1, 1) || _pictureWait.waiting,
         paused: _window.paused,
         maximized: _window.maximized,
         dock: _dock,
@@ -695,7 +722,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
                   ),
                   // Over all of it, so that the window can be moved and closed where the
                   // connection is cut. What goes on in it is not the other computer's.
-                  _islandOf(context, plate),
+                  _islandOf(context, plate, stretch),
                   if (first)
                     Positioned(
                       left: 16,

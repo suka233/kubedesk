@@ -899,6 +899,11 @@ class AppLocalizationsEn extends AppLocalizations {
       'Quits the app on the other computer, as Cmd+Q does there. If there is unsaved work, the app asks about it itself.';
 
   @override
+  String appIslandMeasuredFps(int fps) {
+    return 'Actual $fps fps';
+  }
+
+  @override
   String get sessionPermView => 'View screen';
 
   @override
