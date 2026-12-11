@@ -1787,6 +1787,65 @@ class AppLocalizationsZh extends AppLocalizations {
   String get connectLinuxConfirmationUnavailableHint => '请用固定密码连接，或请对方解锁后重试。';
 
   @override
+  String connectTabPasswordWhy(String peer) {
+    return '$peer 用密码确认你有权连接。密码只用于这一次验证，不会以明文发送。';
+  }
+
+  @override
+  String get connectTabPasswordRetry => '请检查有没有输错，再试一次。一次性密码可能已经更新，拿不准时请向对方要一个最新的。';
+
+  @override
+  String connectTabKeyWhat(String product, String peer) {
+    return '$product 会记住你连过的每台设备的安全密钥，就像记住一张身份证。这一次 $peer 给出的密钥和上次不一样。';
+  }
+
+  @override
+  String get connectTabKeyReasonsTitle => '可能的原因';
+
+  @override
+  String connectTabKeyReasonCommon(String product) {
+    return '最常见：对方重装了系统，或重置了 $product。';
+  }
+
+  @override
+  String get connectTabKeyReasonDanger => '少见但严重：有人冒充这台设备，想窥探你的操作。';
+
+  @override
+  String get connectTabKeyHowTitle => '怎么判断';
+
+  @override
+  String get connectTabKeyHow => '用电话或当面联系对方，不要通过这条连接，问问这台设备最近有没有重装或重置过。对方说不准，就不要连接。';
+
+  @override
+  String get connectTabCloseTab => '关闭标签';
+
+  @override
+  String get connectTabDetails => '技术详情';
+
+  @override
+  String get connectTabDetailsHint => '求助时附上这些信息，更容易查清原因。';
+
+  @override
+  String get connectTabDetailCode => '错误代码';
+
+  @override
+  String get connectTabDetailReason => '原因代码';
+
+  @override
+  String get connectTabDetailMessage => '详细信息';
+
+  @override
+  String get connectTabDetailCopy => '复制详情';
+
+  @override
+  String get connectTabSasTitle => '核对安全码';
+
+  @override
+  String connectTabSasHint(String peer) {
+    return '$peer 的授权窗口里也会显示一个安全码，两边必须完全一致。不一致说明连接可能被窃听，请取消。';
+  }
+
+  @override
   String get connectBoxListLabel => '匹配的设备';
 
   @override

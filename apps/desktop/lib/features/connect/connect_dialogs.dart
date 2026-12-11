@@ -136,18 +136,12 @@ class ConnectingDialog extends StatelessWidget {
 /// What the user chose in [ConnectErrorDialog].
 enum ConnectErrorAction { close, retry, openSettings }
 
-/// Explains a failed attempt and offers the next step.
+/// Explains a failed attempt and offers the next step. Used where there is no
+/// tab to show it in; a tab shows a [ConnectErrorCard].
 class ConnectErrorDialog extends StatelessWidget {
-  const ConnectErrorDialog({
-    super.key,
-    required this.info,
-    this.onAction,
-    this.retryEnabled = true,
-  });
+  const ConnectErrorDialog({super.key, required this.info});
 
   final ConnectErrorInfo info;
-  final ValueChanged<ConnectErrorAction>? onAction;
-  final bool retryEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -156,14 +150,7 @@ class ConnectErrorDialog extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final isServerKey = info.code == KdErrorCode.serverKeyMismatch;
     final isServerDown = info.code == KdErrorCode.serverUnavailable;
-    void choose(ConnectErrorAction action) {
-      final handler = onAction;
-      if (handler == null) {
-        Navigator.pop(context, action);
-      } else {
-        handler(action);
-      }
-    }
+    void choose(ConnectErrorAction action) => Navigator.pop(context, action);
 
     return KdDialog(
       title: info.title,
@@ -185,7 +172,7 @@ class ConnectErrorDialog extends StatelessWidget {
         if (info.retryable)
           FilledButton(
             autofocus: true,
-            onPressed: retryEnabled ? () => choose(ConnectErrorAction.retry) : null,
+            onPressed: () => choose(ConnectErrorAction.retry),
             child: Text(l.actionRetry),
           ),
       ],
@@ -239,7 +226,8 @@ typedef PasswordEntry = ({String password, bool remember});
 
 /// Asks for the password of the device. Pops with the entered [PasswordEntry].
 /// Used both when the device asks for a password and when the user chose to
-/// use one instead of waiting for confirmation.
+/// use one instead of waiting for confirmation. Where there is no tab to show
+/// it in; a tab shows a [ConnectPasswordCard].
 class PasswordPromptDialog extends StatefulWidget {
   const PasswordPromptDialog({
     super.key,
@@ -247,7 +235,6 @@ class PasswordPromptDialog extends StatefulWidget {
     required this.wasWrong,
     this.canRemember = false,
     this.notice,
-    this.onAnswer,
   });
 
   final String peerId;
@@ -260,7 +247,6 @@ class PasswordPromptDialog extends StatefulWidget {
 
   /// Something the user should know before typing, e.g. that a saved password stopped working.
   final String? notice;
-  final ValueChanged<PasswordEntry?>? onAnswer;
 
   @override
   State<PasswordPromptDialog> createState() => _PasswordPromptDialogState();
@@ -283,14 +269,7 @@ class _PasswordPromptDialogState extends State<PasswordPromptDialog> {
     _answer(entry);
   }
 
-  void _answer(PasswordEntry? entry) {
-    final handler = widget.onAnswer;
-    if (handler == null) {
-      Navigator.pop(context, entry);
-    } else {
-      handler(entry);
-    }
-  }
+  void _answer(PasswordEntry? entry) => Navigator.pop(context, entry);
 
   @override
   Widget build(BuildContext context) {
@@ -394,12 +373,12 @@ class _PasswordPromptDialogState extends State<PasswordPromptDialog> {
 
 /// Warning shown when the identity key of the device changed. Pops with
 /// `true` only after the user ticked the confirmation box and pressed
-/// "Connect anyway"; the default focus is on Cancel.
+/// "Connect anyway"; the default focus is on Cancel. Where there is no tab to
+/// show it in; a tab shows a [ConnectKeyChangedCard].
 class PeerKeyChangedDialog extends StatefulWidget {
-  const PeerKeyChangedDialog({super.key, required this.info, this.onAnswer});
+  const PeerKeyChangedDialog({super.key, required this.info});
 
   final ConnectErrorInfo info;
-  final ValueChanged<bool?>? onAnswer;
 
   @override
   State<PeerKeyChangedDialog> createState() => _PeerKeyChangedDialogState();
@@ -415,14 +394,7 @@ class _PeerKeyChangedDialogState extends State<PeerKeyChangedDialog> {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final info = widget.info;
-    void answer(bool accepted) {
-      final handler = widget.onAnswer;
-      if (handler == null) {
-        Navigator.pop(context, accepted);
-      } else {
-        handler(accepted);
-      }
-    }
+    void answer(bool accepted) => Navigator.pop(context, accepted);
 
     return KdDialog(
       title: info.title,

@@ -1,0 +1,58 @@
+{
+  "connectTabPasswordWhy": {
+    "en": "{peer} uses a password to check that you are allowed in. It is only used for that check and is never sent as plain text.",
+    "zh": "{peer} 用密码确认你有权连接。密码只用于这一次验证，不会以明文发送。",
+    "desc": "Why a password is asked for, on the password card of a tab that is connecting",
+    "placeholders": {"peer": "String"}
+  },
+  "connectTabPasswordRetry": {
+    "en": "Check for typos and try again. One-time passwords can change, so ask for the current one if you are unsure.",
+    "zh": "请检查有没有输错，再试一次。一次性密码可能已经更新，拿不准时请向对方要一个最新的。",
+    "desc": "Body of the password card after a password was refused"
+  },
+  "connectTabKeyWhat": {
+    "en": "{product} keeps the security key of every device you connect to, much like an ID card. This time {peer} showed a different one.",
+    "zh": "{product} 会记住你连过的每台设备的安全密钥，就像记住一张身份证。这一次 {peer} 给出的密钥和上次不一样。",
+    "desc": "Explains what a changed device key is, on the identity card of a tab that is connecting",
+    "placeholders": {"product": "String", "peer": "String"}
+  },
+  "connectTabKeyReasonsTitle": {"en": "Possible reasons", "zh": "可能的原因"},
+  "connectTabKeyReasonCommon": {
+    "en": "Most often: the device was reinstalled, or {product} was reset on it.",
+    "zh": "最常见：对方重装了系统，或重置了 {product}。",
+    "placeholders": {"product": "String"}
+  },
+  "connectTabKeyReasonDanger": {
+    "en": "Rarely, but serious: someone is posing as the device to watch what you do.",
+    "zh": "少见但严重：有人冒充这台设备，想窥探你的操作。"
+  },
+  "connectTabKeyHowTitle": {"en": "How to tell", "zh": "怎么判断"},
+  "connectTabKeyHow": {
+    "en": "Reach the owner by phone or in person, not through this connection, and ask whether the device was reinstalled or reset. If they cannot say for sure, do not connect.",
+    "zh": "用电话或当面联系对方，不要通过这条连接，问问这台设备最近有没有重装或重置过。对方说不准，就不要连接。"
+  },
+  "connectTabCloseTab": {
+    "en": "Close tab",
+    "zh": "关闭标签",
+    "desc": "Gives up on a connection that failed and closes the tab it was in"
+  },
+  "connectTabDetails": {"en": "Technical details", "zh": "技术详情"},
+  "connectTabDetailsHint": {
+    "en": "Useful if you ask for help.",
+    "zh": "求助时附上这些信息，更容易查清原因。"
+  },
+  "connectTabDetailCode": {"en": "Error code", "zh": "错误代码"},
+  "connectTabDetailReason": {"en": "Reason", "zh": "原因代码"},
+  "connectTabDetailMessage": {"en": "Message", "zh": "详细信息"},
+  "connectTabDetailCopy": {"en": "Copy details", "zh": "复制详情"},
+  "connectTabSasTitle": {
+    "en": "Check the security code",
+    "zh": "核对安全码",
+    "desc": "Heading of the code to compare with the other computer while waiting for it to accept"
+  },
+  "connectTabSasHint": {
+    "en": "{peer} shows a security code in its approval window too. The two codes must match exactly. If they do not, someone may be listening in: cancel the connection.",
+    "zh": "{peer} 的授权窗口里也会显示一个安全码，两边必须完全一致。不一致说明连接可能被窃听，请取消。",
+    "placeholders": {"peer": "String"}
+  }
+}

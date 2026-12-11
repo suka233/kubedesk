@@ -1250,6 +1250,65 @@
   },
   "connectLinuxConfirmationUnavailableBody": "The other computer is locked or at the sign-in screen, so nobody there can confirm this connection.",
   "connectLinuxConfirmationUnavailableHint": "Connect with its fixed password instead, or ask them to unlock the computer, then try again.",
+  "connectTabPasswordWhy": "{peer} uses a password to check that you are allowed in. It is only used for that check and is never sent as plain text.",
+  "@connectTabPasswordWhy": {
+    "description": "Why a password is asked for, on the password card of a tab that is connecting",
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "connectTabPasswordRetry": "Check for typos and try again. One-time passwords can change, so ask for the current one if you are unsure.",
+  "@connectTabPasswordRetry": {
+    "description": "Body of the password card after a password was refused"
+  },
+  "connectTabKeyWhat": "{product} keeps the security key of every device you connect to, much like an ID card. This time {peer} showed a different one.",
+  "@connectTabKeyWhat": {
+    "description": "Explains what a changed device key is, on the identity card of a tab that is connecting",
+    "placeholders": {
+      "product": {
+        "type": "String"
+      },
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "connectTabKeyReasonsTitle": "Possible reasons",
+  "connectTabKeyReasonCommon": "Most often: the device was reinstalled, or {product} was reset on it.",
+  "@connectTabKeyReasonCommon": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "connectTabKeyReasonDanger": "Rarely, but serious: someone is posing as the device to watch what you do.",
+  "connectTabKeyHowTitle": "How to tell",
+  "connectTabKeyHow": "Reach the owner by phone or in person, not through this connection, and ask whether the device was reinstalled or reset. If they cannot say for sure, do not connect.",
+  "connectTabCloseTab": "Close tab",
+  "@connectTabCloseTab": {
+    "description": "Gives up on a connection that failed and closes the tab it was in"
+  },
+  "connectTabDetails": "Technical details",
+  "connectTabDetailsHint": "Useful if you ask for help.",
+  "connectTabDetailCode": "Error code",
+  "connectTabDetailReason": "Reason",
+  "connectTabDetailMessage": "Message",
+  "connectTabDetailCopy": "Copy details",
+  "connectTabSasTitle": "Check the security code",
+  "@connectTabSasTitle": {
+    "description": "Heading of the code to compare with the other computer while waiting for it to accept"
+  },
+  "connectTabSasHint": "{peer} shows a security code in its approval window too. The two codes must match exactly. If they do not, someone may be listening in: cancel the connection.",
+  "@connectTabSasHint": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
   "connectBoxListLabel": "Matching devices",
   "connectBoxSourceId": "ID",
   "connectBoxSourceAlias": "Alias",

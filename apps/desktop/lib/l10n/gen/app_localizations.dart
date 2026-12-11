@@ -3303,6 +3303,108 @@ abstract class AppLocalizations {
   /// **'Connect with its fixed password instead, or ask them to unlock the computer, then try again.'**
   String get connectLinuxConfirmationUnavailableHint;
 
+  /// Why a password is asked for, on the password card of a tab that is connecting
+  ///
+  /// In en, this message translates to:
+  /// **'{peer} uses a password to check that you are allowed in. It is only used for that check and is never sent as plain text.'**
+  String connectTabPasswordWhy(String peer);
+
+  /// Body of the password card after a password was refused
+  ///
+  /// In en, this message translates to:
+  /// **'Check for typos and try again. One-time passwords can change, so ask for the current one if you are unsure.'**
+  String get connectTabPasswordRetry;
+
+  /// Explains what a changed device key is, on the identity card of a tab that is connecting
+  ///
+  /// In en, this message translates to:
+  /// **'{product} keeps the security key of every device you connect to, much like an ID card. This time {peer} showed a different one.'**
+  String connectTabKeyWhat(String product, String peer);
+
+  /// No description provided for @connectTabKeyReasonsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Possible reasons'**
+  String get connectTabKeyReasonsTitle;
+
+  /// No description provided for @connectTabKeyReasonCommon.
+  ///
+  /// In en, this message translates to:
+  /// **'Most often: the device was reinstalled, or {product} was reset on it.'**
+  String connectTabKeyReasonCommon(String product);
+
+  /// No description provided for @connectTabKeyReasonDanger.
+  ///
+  /// In en, this message translates to:
+  /// **'Rarely, but serious: someone is posing as the device to watch what you do.'**
+  String get connectTabKeyReasonDanger;
+
+  /// No description provided for @connectTabKeyHowTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'How to tell'**
+  String get connectTabKeyHowTitle;
+
+  /// No description provided for @connectTabKeyHow.
+  ///
+  /// In en, this message translates to:
+  /// **'Reach the owner by phone or in person, not through this connection, and ask whether the device was reinstalled or reset. If they cannot say for sure, do not connect.'**
+  String get connectTabKeyHow;
+
+  /// Gives up on a connection that failed and closes the tab it was in
+  ///
+  /// In en, this message translates to:
+  /// **'Close tab'**
+  String get connectTabCloseTab;
+
+  /// No description provided for @connectTabDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Technical details'**
+  String get connectTabDetails;
+
+  /// No description provided for @connectTabDetailsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Useful if you ask for help.'**
+  String get connectTabDetailsHint;
+
+  /// No description provided for @connectTabDetailCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Error code'**
+  String get connectTabDetailCode;
+
+  /// No description provided for @connectTabDetailReason.
+  ///
+  /// In en, this message translates to:
+  /// **'Reason'**
+  String get connectTabDetailReason;
+
+  /// No description provided for @connectTabDetailMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Message'**
+  String get connectTabDetailMessage;
+
+  /// No description provided for @connectTabDetailCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy details'**
+  String get connectTabDetailCopy;
+
+  /// Heading of the code to compare with the other computer while waiting for it to accept
+  ///
+  /// In en, this message translates to:
+  /// **'Check the security code'**
+  String get connectTabSasTitle;
+
+  /// No description provided for @connectTabSasHint.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer} shows a security code in its approval window too. The two codes must match exactly. If they do not, someone may be listening in: cancel the connection.'**
+  String connectTabSasHint(String peer);
+
   /// No description provided for @connectBoxListLabel.
   ///
   /// In en, this message translates to:
