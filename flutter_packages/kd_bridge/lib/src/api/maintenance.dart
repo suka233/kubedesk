@@ -127,6 +127,12 @@ abstract interface class DesktopMaintenance {
   Stream<UpdateStatus> get updates;
   Future<void> checkForUpdates();
 
+  /// Incoming and outgoing sessions, including remote apps and connections in progress.
+  int get activeSessionCount;
+
+  /// Broadcasts changes to [activeSessionCount]. Read the getter for the initial count.
+  Stream<int> get activeSessionCountChanges;
+
   /// Notes for the current version. Re-read after startup update status changes.
   WhatsNew? get whatsNew;
 

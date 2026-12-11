@@ -34,6 +34,10 @@ class MaintenanceFake implements DesktopMaintenance {
   @override
   Stream<UpdateStatus> get updates => events.stream;
   @override
+  int get activeSessionCount => 0;
+  @override
+  Stream<int> get activeSessionCountChanges => const Stream.empty();
+  @override
   WhatsNew? get whatsNew => null;
   @override
   Future<void> dismissWhatsNew() async {}
@@ -196,11 +200,14 @@ void main() {
     maintenance.download.complete();
     await tester.pump();
     await tester.pumpAndSettle();
-    // The sentence says what it means; the updater's own words stay below it.
+    // The sentence says what it means; the updater's own words are folded under it.
     expect(
-      find.text('The downloaded update didn’t pass verification, so it was not installed.'),
+      find.text('The downloaded update didn’t pass verification, so it wasn’t installed'),
       findsOneWidget,
     );
+    expect(find.text('Installer hash mismatch'), findsNothing);
+    await tester.tap(find.text('Technical details'));
+    await tester.pumpAndSettle();
     expect(find.text('Installer hash mismatch'), findsOneWidget);
     expect(find.text('Restart to update'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());

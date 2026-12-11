@@ -3,6 +3,8 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import 'release_notes.dart';
+import 'release_notes_view.dart';
 
 /// Asks before the restart that does not wait: it ends the sessions that are
 /// still running. With none running there is nothing to ask. Restarts when the
@@ -53,16 +55,12 @@ Future<void> showUpdateNotes(BuildContext context, UpdateStatus status) {
       actions: [
         FilledButton(
           key: const ValueKey('update-notes-close'),
+          autofocus: true,
           onPressed: () => Navigator.of(context).pop(),
           child: Text(l.actionClose),
         ),
       ],
-      child: SelectableText(
-        status.notes,
-        style: Theme.of(
-          context,
-        ).textTheme.bodyMedium!.copyWith(color: context.kd.textSecondary),
-      ),
+      child: SelectionArea(child: ReleaseNotesView(notes: ReleaseNotes.parse(status.notes))),
     ),
   );
 }

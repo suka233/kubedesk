@@ -795,6 +795,7 @@ class NativeKubeDeskClient
         _hostChats.clear();
         _groupChat.update(const GroupChatState());
         _activeHosts.clear();
+        _maintenance?.notifyActiveSessionCountChanged();
         _hostPaths.clear();
         _hosts.add(currentHostSessions);
       case 'host_permissions':
@@ -884,6 +885,7 @@ class NativeKubeDeskClient
           _hostPaths[event.sessionId] = path;
         }
         _activeHosts.add(nativeHostStarted(event));
+        _maintenance?.notifyActiveSessionCountChanged();
         _hosts.add(currentHostSessions);
       case 'host_ended':
         _voice.ended(event.sessionId, hosted: true);
@@ -900,6 +902,7 @@ class NativeKubeDeskClient
           (session) => session.sessionId == event.sessionId,
         );
         if (index >= 0) _activeHosts.removeAt(index);
+        _maintenance?.notifyActiveSessionCountChanged();
         _hosts.add(currentHostSessions);
       case 'host_rejection':
         final rejection = jsonDecode(event.text) as Map<String, dynamic>;
@@ -968,6 +971,7 @@ class NativeKubeDeskClient
             _voice.ended(event.sessionId, hosted: false);
             _camera.ended(event.sessionId, hosted: false);
             _sessions.remove(event.sessionId);
+            _maintenance?.notifyActiveSessionCountChanged();
             unawaited(session.disposeStreams());
           }
         } else if ((_stages.isNotEmpty || _incomingSwitches.isNotEmpty) &&
@@ -1188,6 +1192,7 @@ class NativeKubeDeskClient
     }
     final operation = 'connect-${++_operation}';
     _stages[operation] = request.onStage;
+    _maintenance?.notifyActiveSessionCountChanged();
     request.onStage?.call(SessionStateKind.connecting);
     final result = () async {
       try {
@@ -1218,6 +1223,7 @@ class NativeKubeDeskClient
         return session;
       } finally {
         _stages.remove(operation);
+        _maintenance?.notifyActiveSessionCountChanged();
         if (_stages.isEmpty && _incomingSwitches.isEmpty) _earlyEvents.clear();
       }
     }();
@@ -1233,6 +1239,7 @@ class NativeKubeDeskClient
     }
     final operation = 'connect-${++_operation}';
     _stages[operation] = null;
+    _maintenance?.notifyActiveSessionCountChanged();
     try {
       final info = await nativeCall(
         () => rust.connectAssistance(
@@ -1247,6 +1254,7 @@ class NativeKubeDeskClient
       );
     } finally {
       _stages.remove(operation);
+      _maintenance?.notifyActiveSessionCountChanged();
       if (_stages.isEmpty && _incomingSwitches.isEmpty) _earlyEvents.clear();
     }
   }
@@ -1279,11 +1287,13 @@ class NativeKubeDeskClient
       keyboardMode: _store.settings.keyboardMode,
     );
     _sessions[session.sessionId] = session;
+    _maintenance?.notifyActiveSessionCountChanged();
     for (final event in _earlyEvents.remove(session.sessionId) ?? <rust.NativeEvent>[]) {
       session.handleEvent(event);
     }
     if (session.currentState.isClosed) {
       _sessions.remove(session.sessionId);
+      _maintenance?.notifyActiveSessionCountChanged();
       unawaited(session.disposeStreams());
     } else {
       if (!_store.settings.macShortcutMapping && session.macShortcutMapping) {

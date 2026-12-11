@@ -18,6 +18,7 @@ class MockDesktopMaintenance
   /// Whether the simulated build has an update channel.
   final bool updatesEnabled;
   final _updates = StreamController<UpdateStatus>.broadcast();
+  final _activeSessionCountChanges = StreamController<int>.broadcast();
   final _autoCheckChanges = StreamController<bool>.broadcast();
   final _autoInstallChanges = StreamController<bool>.broadcast();
   final _installerOfferChanges = StreamController<InstallerOffer?>.broadcast();
@@ -25,6 +26,7 @@ class MockDesktopMaintenance
   bool _started = false;
   bool _autoCheckForUpdates;
   bool _autoInstallWhenIdle;
+  int _activeSessionCount = 0;
   UpdateStatus _current = const UpdateStatus(phase: UpdatePhase.disabled);
   final _dismissedNotes = <String>{};
   WhatsNew? _whatsNew;
@@ -51,6 +53,10 @@ class MockDesktopMaintenance
   @override
   Stream<UpdateStatus> get updates => _updates.stream;
   @override
+  int get activeSessionCount => _activeSessionCount;
+  @override
+  Stream<int> get activeSessionCountChanges => _activeSessionCountChanges.stream;
+  @override
   bool get autoCheckForUpdates => _autoCheckForUpdates;
   @override
   Stream<bool> get autoCheckForUpdatesChanges => _autoCheckChanges.stream;
@@ -63,6 +69,13 @@ class MockDesktopMaintenance
   void simulateUpdate(UpdateStatus status) {
     _current = status;
     _updates.add(status);
+  }
+
+  /// Sets the current session count independently of the update phase.
+  void simulateActiveSessions(int count) {
+    if (count == _activeSessionCount) return;
+    _activeSessionCount = count;
+    _activeSessionCountChanges.add(count);
   }
 
   /// Offers release notes for a simulated installed version.
@@ -208,6 +221,7 @@ class MockDesktopMaintenance
     _autoChecks.stop();
     await Future.wait([
       _updates.close(),
+      _activeSessionCountChanges.close(),
       _autoCheckChanges.close(),
       _autoInstallChanges.close(),
       _installerOfferChanges.close(),

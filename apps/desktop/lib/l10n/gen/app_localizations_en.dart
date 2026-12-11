@@ -4297,8 +4297,18 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String updateLastChecked(String time) {
-    return 'Last checked $time';
+  String updateCheckedToday(String time) {
+    return 'Last checked today at $time';
+  }
+
+  @override
+  String updateCheckedYesterday(String time) {
+    return 'Last checked yesterday at $time';
+  }
+
+  @override
+  String updateCheckedOn(String date, String time) {
+    return 'Last checked $date at $time';
   }
 
   @override
@@ -4387,21 +4397,53 @@ class AppLocalizationsEn extends AppLocalizations {
   String get updateRetry => 'Try again';
 
   @override
-  String get updateFailNetwork =>
-      'Couldn’t get the update from the server. Check your network or proxy and try again.';
+  String get updateFailNetwork => 'Couldn’t reach the update server';
+
+  @override
+  String get updateFailNetworkAdvice =>
+      'Check that this computer is online. If you use a proxy, make sure its settings are right.';
+
+  @override
+  String get updateFailProxy => 'Proxy settings';
 
   @override
   String get updateFailVerify =>
-      'The downloaded update didn’t pass verification, so it was not installed.';
+      'The downloaded update didn’t pass verification, so it wasn’t installed';
 
   @override
-  String get updateFailDisk => 'There isn’t enough disk space to save the update.';
+  String get updateFailVerifyAdvice =>
+      'The file may be incomplete or was changed on the way. Trying again downloads it afresh. If it keeps happening, try another network.';
 
   @override
-  String get updateFailDenied => 'The installation was cancelled or not allowed.';
+  String get updateFailDisk => 'Couldn’t save the update to disk';
 
   @override
-  String get updateFailGeneric => 'Something went wrong while updating. Try again in a moment.';
+  String get updateFailDiskAdvice =>
+      'Make sure the disk has free space and isn’t read-only, then try again.';
+
+  @override
+  String get updateFailDenied => 'The installation was cancelled or isn’t allowed';
+
+  @override
+  String get updateFailDeniedAdvice =>
+      'If the system asked for permission, choose Allow, then try again.';
+
+  @override
+  String get updateFailService => 'The background update service isn’t responding';
+
+  @override
+  String get updateFailServiceAdvice =>
+      'Try again in a moment. If it keeps happening, restart the app and try again.';
+
+  @override
+  String get updateFailGeneric => 'Something went wrong while updating';
+
+  @override
+  String get updateFailGenericAdvice =>
+      'Try again in a moment. If it keeps happening, please send us the technical details.';
+
+  @override
+  String get updateFailDetails => 'Technical details';
 
   @override
   String get updateNotesAction => 'What’s new';
@@ -4410,6 +4452,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String updateNotesTitle(String version) {
     return 'What’s new in $version';
   }
+
+  @override
+  String get updateNotesAll => 'View all';
+
+  @override
+  String get updateNotesPreviewLabel => 'In this update';
+
+  @override
+  String releaseNotesLinkFailed(String url) {
+    return 'Couldn’t open the browser. The link is $url';
+  }
+
+  @override
+  String whatsNewTitle(String version) {
+    return 'Updated to $version';
+  }
+
+  @override
+  String get whatsNewSubtitle => 'Here’s what’s new in this version.';
+
+  @override
+  String get whatsNewDismiss => 'Got it';
 
   @override
   String get updateInstall => 'Restart to update';

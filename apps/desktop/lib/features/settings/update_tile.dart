@@ -7,9 +7,14 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../util/second_clock.dart';
+import '../home/home_styles.dart' show monoStyle;
 import 'manual_download_button.dart';
+import 'release_notes.dart';
+import 'settings_proxy.dart';
 import 'update_dialogs.dart';
 import 'update_failure.dart';
+import 'update_notes_preview.dart';
+import 'update_time.dart';
 
 /// Below this width the actions sit under the text instead of beside it, as
 /// they do for the other settings.
@@ -34,6 +39,10 @@ class _UpdateTileState extends State<UpdateTile> {
   /// A problem that the status does not carry: the browser that did not open,
   /// or a call that failed without the updater saying so.
   String? _problem;
+
+  /// The failure whose technical details are open. They close by themselves
+  /// when the failure is another one.
+  String? _detailsOf;
 
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
@@ -79,42 +88,31 @@ class _UpdateTileState extends State<UpdateTile> {
           style: text.bodyLarge!.copyWith(fontSize: 14, fontWeight: FontWeight.w500),
         ),
         const SizedBox(height: 2),
-        Wrap(
-          spacing: KdTokens.s12,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Semantics(
-              container: true,
-              liveRegion: true,
-              child: Text(
-                face.headline,
-                style: text.bodyMedium!.copyWith(color: face.headlineColor ?? t.textPrimary),
-              ),
-            ),
-            if (face.showNotes && status.notes.isNotEmpty)
-              TextButton(
-                key: const ValueKey('settings-update-notes'),
-                style: _linkStyle,
-                onPressed: () => unawaited(showUpdateNotes(context, status)),
-                child: Text(context.l10n.updateNotesAction),
-              ),
-          ],
+        Semantics(
+          container: true,
+          liveRegion: true,
+          child: Text(
+            face.headline,
+            style: text.bodyMedium!.copyWith(color: face.headlineColor ?? t.textPrimary),
+          ),
         ),
         for (final line in face.details)
           Padding(
             padding: const EdgeInsets.only(top: 2),
-            child: line.technical
-                // Meant to be copied into a report, so it can be selected.
-                ? SelectableText(
-                    line.text,
-                    style: text.bodySmall!.copyWith(color: t.textTertiary),
-                  )
-                : Text(
-                    line.text,
-                    style: text.bodySmall!.copyWith(
-                      color: line.strong ? t.textSecondary : t.textTertiary,
-                    ),
-                  ),
+            child: Text(
+              line.text,
+              style: text.bodySmall!.copyWith(
+                color: line.strong ? t.textSecondary : t.textTertiary,
+              ),
+            ),
+          ),
+        if (face.notes case final notes?)
+          Padding(
+            padding: const EdgeInsets.only(top: KdTokens.s12),
+            child: UpdateNotesPreview(
+              notes: notes,
+              onViewAll: () => unawaited(showUpdateNotes(context, status)),
+            ),
           ),
         if (face.showProgress)
           Padding(
@@ -122,6 +120,16 @@ class _UpdateTileState extends State<UpdateTile> {
             child: _DownloadProgress(
               label: face.headline,
               value: status.progress,
+            ),
+          ),
+        if (face.technical case final technical?)
+          Padding(
+            padding: const EdgeInsets.only(top: KdTokens.s4),
+            child: _TechnicalDetails(
+              text: technical,
+              open: _detailsOf == technical,
+              onToggle: () =>
+                  setState(() => _detailsOf = _detailsOf == technical ? null : technical),
             ),
           ),
         if (problem != null)
@@ -150,10 +158,16 @@ class _UpdateTileState extends State<UpdateTile> {
                     if (stacked && face.actions.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: KdTokens.s12),
-                        child: Wrap(
-                          spacing: KdTokens.s8,
-                          runSpacing: KdTokens.s8,
-                          children: face.actions,
+                        // A text button's own padding would push its words in from the text above;
+                        // it is taken back so that they line up.
+                        child: Transform.translate(
+                          offset: Offset(face.actions.first is TextButton ? -KdTokens.s12 : 0, 0),
+                          child: Wrap(
+                            spacing: KdTokens.s8,
+                            runSpacing: KdTokens.s8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: face.actions,
+                          ),
                         ),
                       ),
                   ],
@@ -161,10 +175,16 @@ class _UpdateTileState extends State<UpdateTile> {
               ),
               if (!stacked && face.actions.isNotEmpty) ...[
                 const SizedBox(width: KdTokens.s16),
-                for (var i = 0; i < face.actions.length; i++) ...[
-                  if (i > 0) const SizedBox(width: KdTokens.s8),
-                  face.actions[i],
-                ],
+                // Centered on each other: a text button is not as tall as an outlined one.
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    for (var i = 0; i < face.actions.length; i++) ...[
+                      if (i > 0) const SizedBox(width: KdTokens.s8),
+                      face.actions[i],
+                    ],
+                  ],
+                ),
               ],
             ],
           ),
@@ -202,7 +222,7 @@ class _UpdateTileState extends State<UpdateTile> {
             _Line(
               [
                 _installedVersion(l),
-                if (checked != null) _checkedAt(l, checked),
+                if (checked != null) describeLastChecked(l, checked, SecondClock.currentTime()),
               ].where((part) => part.isNotEmpty).join(' · '),
             ),
           ],
@@ -239,7 +259,7 @@ class _UpdateTileState extends State<UpdateTile> {
           icon: Icons.system_update_alt_rounded,
           tone: KdTone.accent,
           headline: l.updateReady(version),
-          showNotes: true,
+          notes: _notes(status),
           details: [
             if (sessions > 0)
               _Line(l.updateReadySessions(sessions), strong: true)
@@ -260,7 +280,7 @@ class _UpdateTileState extends State<UpdateTile> {
           icon: Icons.hourglass_top_rounded,
           tone: KdTone.warning,
           headline: sessions > 0 ? l.updateWaitForSessions(sessions) : l.updateWaitConfirming,
-          showNotes: true,
+          notes: _notes(status),
           details: [_Line(l.updateWaitHint)],
           actions: [
             TextButton(
@@ -284,13 +304,31 @@ class _UpdateTileState extends State<UpdateTile> {
         );
       case UpdatePhase.failed:
         final failure = describeUpdateFailure(l, status.errorKind, status.error);
+        final (icon, tone) = switch (status.errorKind) {
+          UpdateErrorKind.network => (Icons.wifi_off_rounded, KdTone.danger),
+          UpdateErrorKind.verification => (Icons.gpp_maybe_outlined, KdTone.danger),
+          UpdateErrorKind.disk => (Icons.sd_storage_outlined, KdTone.danger),
+          UpdateErrorKind.denied => (Icons.lock_outline_rounded, KdTone.warning),
+          UpdateErrorKind.serviceUnavailable => (
+            Icons.miscellaneous_services_outlined,
+            KdTone.danger,
+          ),
+          UpdateErrorKind.other || null => (Icons.error_outline_rounded, KdTone.danger),
+        };
         return _Face(
-          icon: Icons.error_outline_rounded,
-          tone: KdTone.danger,
+          icon: icon,
+          tone: tone,
           headline: failure.message,
-          headlineColor: t.danger,
-          details: [if (failure.detail.isNotEmpty) _Line(failure.detail, technical: true)],
+          headlineColor: tone.foreground(t),
+          details: [_Line(failure.advice, strong: true)],
+          technical: failure.detail.isEmpty ? null : failure.detail,
           actions: [
+            if (failure.action == UpdateFailureAction.proxySettings)
+              TextButton(
+                key: const ValueKey('settings-update-proxy'),
+                onPressed: () => unawaited(showProxyDialog(context)),
+                child: Text(l.updateFailProxy),
+              ),
             OutlinedButton(
               key: const ValueKey('settings-update-retry'),
               onPressed: _tap(maintenance.checkForUpdates),
@@ -301,17 +339,15 @@ class _UpdateTileState extends State<UpdateTile> {
     }
   }
 
+  /// The notes of the update, for the preview; null when there are none.
+  ReleaseNotes? _notes(UpdateStatus status) {
+    final notes = ReleaseNotes.parse(status.notes);
+    return notes.isEmpty ? null : notes;
+  }
+
   String _installedVersion(AppLocalizations l) {
     final version = widget.maintenance.version;
     return version.isEmpty ? '' : l.updateVersionLabel(version);
-  }
-
-  /// "Last checked 2:32 PM", or with the date when it was not today.
-  String _checkedAt(AppLocalizations l, DateTime time) {
-    final now = SecondClock.currentTime();
-    final today = time.year == now.year && time.month == now.month && time.day == now.day;
-    final format = today ? DateFormat.jm(l.localeName) : DateFormat.MMMd(l.localeName).add_jm();
-    return l.updateLastChecked(format.format(time));
   }
 }
 
@@ -323,15 +359,12 @@ final ButtonStyle _linkStyle = TextButton.styleFrom(
 
 /// One line under the headline.
 class _Line {
-  const _Line(this.text, {this.strong = false, this.technical = false});
+  const _Line(this.text, {this.strong = false});
 
   final String text;
 
   /// Read before the others: the line that explains what pressing the button does.
   final bool strong;
-
-  /// The updater's own words, for whoever looks into a failure.
-  final bool technical;
 }
 
 /// What the row shows for one state of the update.
@@ -342,7 +375,8 @@ class _Face {
     this.tone = KdTone.neutral,
     this.spinner = false,
     this.headlineColor,
-    this.showNotes = false,
+    this.notes,
+    this.technical,
     this.showProgress = false,
     this.details = const [],
     this.actions = const [],
@@ -356,8 +390,11 @@ class _Face {
   final bool spinner;
   final Color? headlineColor;
 
-  /// An entry to the release notes next to the headline.
-  final bool showNotes;
+  /// The release notes of the update that is ready, previewed under the lines.
+  final ReleaseNotes? notes;
+
+  /// The updater's own words about a failure, folded away under the lines.
+  final String? technical;
 
   /// The download bar under the lines.
   final bool showProgress;
@@ -447,6 +484,77 @@ class _DownloadProgress extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// "Technical details" under a failed update: closed, it is one small line; open,
+/// it shows the updater's own words, which can be selected and copied into a report.
+class _TechnicalDetails extends StatelessWidget {
+  const _TechnicalDetails({required this.text, required this.open, required this.onToggle});
+
+  final String text;
+  final bool open;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final small = Theme.of(context).textTheme.bodySmall!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          expanded: open,
+          child: TextButton(
+            key: const ValueKey('settings-update-details-toggle'),
+            style: _linkStyle.copyWith(
+              foregroundColor: WidgetStateProperty.all(t.textTertiary),
+              textStyle: WidgetStateProperty.all(small),
+            ),
+            onPressed: onToggle,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedRotation(
+                  turns: open ? 0.25 : 0,
+                  duration: KdTokens.fast,
+                  child: const Icon(Icons.chevron_right_rounded, size: 16),
+                ),
+                const SizedBox(width: 2),
+                Text(l.updateFailDetails),
+              ],
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: KdTokens.medium,
+          curve: KdTokens.curve,
+          alignment: Alignment.topLeft,
+          child: open
+              ? Container(
+                  key: const ValueKey('settings-update-details'),
+                  margin: const EdgeInsets.only(top: KdTokens.s4),
+                  padding: const EdgeInsets.all(KdTokens.s8),
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  decoration: BoxDecoration(
+                    color: t.surfaceSunken,
+                    borderRadius: BorderRadius.circular(KdTokens.rSmall),
+                  ),
+                  child: SelectableText(
+                    text,
+                    style: monoStyle(
+                      context,
+                      size: 11.5,
+                      weight: FontWeight.w400,
+                      color: t.textSecondary,
+                    ).copyWith(height: 1.45, letterSpacing: 0),
+                  ),
+                )
+              : const SizedBox(width: double.infinity),
+        ),
+      ],
     );
   }
 }

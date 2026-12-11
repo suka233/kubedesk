@@ -17,6 +17,7 @@ import 'features/session/app_shell/remote_app_desktop.dart';
 import 'features/session/app_windows/app_window_registry.dart';
 import 'features/session/native_cursor.dart';
 import 'features/settings/maintenance_notice.dart';
+import 'features/settings/whats_new_host.dart';
 import 'shell/app_view_memory.dart';
 import 'shell/clipboard_memory.dart';
 import 'shell/codec_memory.dart';
@@ -184,9 +185,12 @@ Future<void> launchDesktop({
               const HostBanner(),
               MaintenanceNotice(promptForPermissions: !updateInTray),
               const AppLinkBanner(),
-              // Questions about an opened installer are for the main window only.
-              if (workspace.windowByView(View.of(context).viewId)?.isMain ?? false)
+              // Questions about an opened installer, and the welcome to a new version, are for the
+              // main window only.
+              if (workspace.windowByView(View.of(context).viewId)?.isMain ?? false) ...[
                 const InstallerOfferHost(),
+                WhatsNewHost(mainWindowOpen: mainWindowOpen(client, workspace)),
+              ],
             ],
           ),
         );
@@ -199,6 +203,19 @@ Future<void> launchDesktop({
   await first;
   final session = await KubeDeskClient.instance.connect(initialConnection);
   Workspace.instance.openSession(session);
+}
+
+/// How to ask the native layer whether the main window is on the screen: an update that installed
+/// itself while idle starts with the window hidden in the tray. Null where nothing is hidden that
+/// way.
+Future<bool> Function()? mainWindowOpen(KubeDeskClient client, Workspace workspace) {
+  final host = workspace.host;
+  if (client is! NativeKubeDeskClient ||
+      !(Platform.isMacOS || Platform.isWindows) ||
+      host is! NativeWindowHost) {
+    return null;
+  }
+  return () async => (await host.updatePresence()).mainOpen;
 }
 
 class _LinuxNativeCursor extends TextureNativeCursor {

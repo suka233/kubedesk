@@ -18,6 +18,10 @@ class RecordingMaintenance extends MockDesktopMaintenance {
   /// Thrown by [setAutoInstallWhenIdle] when set.
   Object? saveError;
 
+  /// How many times the notes were marked as seen, and what [dismissWhatsNew] throws when set.
+  int dismissals = 0;
+  Object? dismissError;
+
   @override
   Future<void> checkForUpdates() {
     calls.add('check');
@@ -36,6 +40,13 @@ class RecordingMaintenance extends MockDesktopMaintenance {
   Future<void> cancelPendingUpdate() {
     calls.add('cancel');
     return super.cancelPendingUpdate();
+  }
+
+  @override
+  Future<void> dismissWhatsNew() async {
+    dismissals++;
+    if (dismissError != null) throw dismissError!;
+    await super.dismissWhatsNew();
   }
 
   @override
@@ -74,5 +85,30 @@ const waitingUpdate = UpdateStatus(
   phase: UpdatePhase.waitingForSessions,
   version: '0.2.0',
   notes: 'Faster reconnects.\nSmaller installer.',
+  activeSessions: 2,
+);
+
+/// Notes in the style the channel writes them: headings, bold, a link and more entries than the
+/// preview in the settings shows.
+const longNotes =
+    '## Highlights\n'
+    '- **Faster reconnects** on unstable networks.\n'
+    '- Fixes a crash when a display is unplugged.\n'
+    '- Smaller installer.\n'
+    '- Read more in the [guide](https://example.com/guide).\n'
+    '\n'
+    '## Fixes\n'
+    '- Clipboard sync on Windows.';
+
+const readyWithLongNotes = UpdateStatus(
+  phase: UpdatePhase.ready,
+  version: '0.2.0',
+  notes: longNotes,
+);
+
+const waitingWithLongNotes = UpdateStatus(
+  phase: UpdatePhase.waitingForSessions,
+  version: '0.2.0',
+  notes: longNotes,
   activeSessions: 2,
 );
