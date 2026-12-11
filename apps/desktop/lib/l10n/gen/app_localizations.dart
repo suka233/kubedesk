@@ -7188,37 +7188,31 @@ abstract class AppLocalizations {
   /// No description provided for @updateCurrent.
   ///
   /// In en, this message translates to:
-  /// **'You are up to date.'**
+  /// **'You’re up to date'**
   String get updateCurrent;
 
-  /// No description provided for @updateAutoCheckTitle.
+  /// Installed version, under the "up to date" line
   ///
   /// In en, this message translates to:
-  /// **'Check for updates automatically'**
-  String get updateAutoCheckTitle;
+  /// **'Version {version}'**
+  String updateVersionLabel(String version);
 
-  /// No description provided for @updateAutoCheckHint.
+  /// The time of the last update check, already formatted
   ///
   /// In en, this message translates to:
-  /// **'At startup and every 6 hours, downloads a small signed update manifest from the project website. You can still check manually when it’s off.'**
-  String get updateAutoCheckHint;
-
-  /// No description provided for @updateAutoCheckSaveFailed.
-  ///
-  /// In en, this message translates to:
-  /// **'Could not save this setting. It may revert the next time the app starts.'**
-  String get updateAutoCheckSaveFailed;
+  /// **'Last checked {time}'**
+  String updateLastChecked(String time);
 
   /// No description provided for @updateChecking.
   ///
   /// In en, this message translates to:
-  /// **'Checking the signed channel…'**
+  /// **'Checking for updates…'**
   String get updateChecking;
 
   /// No description provided for @updateAvailable.
   ///
   /// In en, this message translates to:
-  /// **'Version {version} is available'**
+  /// **'Version {version} found. Getting ready to download…'**
   String updateAvailable(String version);
 
   /// No description provided for @updateManualAvailable.
@@ -7230,25 +7224,55 @@ abstract class AppLocalizations {
   /// No description provided for @updateDownloading.
   ///
   /// In en, this message translates to:
-  /// **'Downloading and verifying the installer…'**
-  String get updateDownloading;
+  /// **'Downloading version {version}'**
+  String updateDownloading(String version);
+
+  /// No description provided for @updateDownloadingHint.
+  ///
+  /// In en, this message translates to:
+  /// **'It downloads in the background and is verified when it finishes. Nothing to do.'**
+  String get updateDownloadingHint;
 
   /// No description provided for @updateReady.
   ///
   /// In en, this message translates to:
-  /// **'Version {version} is ready to install.'**
+  /// **'Version {version} is ready'**
   String updateReady(String version);
+
+  /// No description provided for @updateReadyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart to start using it.'**
+  String get updateReadyHint;
+
+  /// Shown next to the restart button while sessions are still running
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 session is in progress. Restarting waits for it to end, then updates automatically.} other{{count} sessions are in progress. Restarting waits for them to end, then updates automatically.}}'**
+  String updateReadySessions(int count);
 
   /// No description provided for @updateWaitForSessions.
   ///
   /// In en, this message translates to:
-  /// **'The app will update when all sessions end.'**
-  String get updateWaitForSessions;
+  /// **'Updates when sessions end ({count} in progress)'**
+  String updateWaitForSessions(int count);
+
+  /// Waiting phase when the last session just ended
+  ///
+  /// In en, this message translates to:
+  /// **'Sessions have ended. Updating in a moment…'**
+  String get updateWaitConfirming;
+
+  /// No description provided for @updateWaitHint.
+  ///
+  /// In en, this message translates to:
+  /// **'It restarts and reopens on its own once they are all done.'**
+  String get updateWaitHint;
 
   /// No description provided for @updateCancelPending.
   ///
   /// In en, this message translates to:
-  /// **'Cancel scheduled restart'**
+  /// **'Cancel update'**
   String get updateCancelPending;
 
   /// No description provided for @updateRestartNow.
@@ -7257,35 +7281,119 @@ abstract class AppLocalizations {
   /// **'Restart now'**
   String get updateRestartNow;
 
+  /// No description provided for @updateForceTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart and update now?'**
+  String get updateForceTitle;
+
   /// No description provided for @updateForceConfirmation.
   ///
   /// In en, this message translates to:
-  /// **'This will disconnect {count} active sessions.'**
+  /// **'{count, plural, =1{This will disconnect 1 active session.} other{This will disconnect {count} active sessions.}} The app restarts to update and reopens afterwards. Disconnected sessions are not restored.'**
   String updateForceConfirmation(int count);
-
-  /// No description provided for @updateAutoInstallTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Install updates when idle'**
-  String get updateAutoInstallTitle;
-
-  /// No description provided for @updateAutoInstallHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Restarts after 10 minutes of inactivity in the tray with no open windows or sessions.'**
-  String get updateAutoInstallHint;
 
   /// No description provided for @updateInstalling.
   ///
   /// In en, this message translates to:
-  /// **'Preparing installation and restart…'**
+  /// **'Installing the update…'**
   String get updateInstalling;
+
+  /// No description provided for @updateInstallingHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The app reopens by itself when it is done.'**
+  String get updateInstallingHint;
 
   /// No description provided for @updateCheck.
   ///
   /// In en, this message translates to:
   /// **'Check for updates'**
   String get updateCheck;
+
+  /// No description provided for @updateRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get updateRetry;
+
+  /// No description provided for @updateFailNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t get the update from the server. Check your network or proxy and try again.'**
+  String get updateFailNetwork;
+
+  /// No description provided for @updateFailVerify.
+  ///
+  /// In en, this message translates to:
+  /// **'The downloaded update didn’t pass verification, so it was not installed.'**
+  String get updateFailVerify;
+
+  /// No description provided for @updateFailDisk.
+  ///
+  /// In en, this message translates to:
+  /// **'There isn’t enough disk space to save the update.'**
+  String get updateFailDisk;
+
+  /// No description provided for @updateFailDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'The installation was cancelled or not allowed.'**
+  String get updateFailDenied;
+
+  /// No description provided for @updateFailGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong while updating. Try again in a moment.'**
+  String get updateFailGeneric;
+
+  /// No description provided for @updateNotesAction.
+  ///
+  /// In en, this message translates to:
+  /// **'What’s new'**
+  String get updateNotesAction;
+
+  /// No description provided for @updateNotesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'What’s new in {version}'**
+  String updateNotesTitle(String version);
+
+  /// No description provided for @updateInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart to update'**
+  String get updateInstall;
+
+  /// No description provided for @updateAutoCheckTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for updates automatically'**
+  String get updateAutoCheckTitle;
+
+  /// No description provided for @updateAutoCheckHint.
+  ///
+  /// In en, this message translates to:
+  /// **'At startup and every 6 hours, downloads a small signed update manifest from the project website. A new version is then downloaded in the background. You can still check manually when it’s off.'**
+  String get updateAutoCheckHint;
+
+  /// No description provided for @updateAutoCheckSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save this setting. It may revert the next time the app starts.'**
+  String get updateAutoCheckSaveFailed;
+
+  /// No description provided for @updateAutoInstallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update when idle'**
+  String get updateAutoInstallTitle;
+
+  /// No description provided for @updateAutoInstallHint.
+  ///
+  /// In en, this message translates to:
+  /// **'With no sessions and no open windows (only in the tray or menu bar), after 10 idle minutes the update installs and the app reopens by itself.'**
+  String get updateAutoInstallHint;
 
   /// No description provided for @updateDownloadNew.
   ///
@@ -7298,12 +7406,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Couldn’t open the browser. Download it from {url}'**
   String updateDownloadOpenFailed(String url);
-
-  /// No description provided for @updateInstall.
-  ///
-  /// In en, this message translates to:
-  /// **'Restart to update'**
-  String get updateInstall;
 
   /// No description provided for @permissionGuideHelperHint.
   ///

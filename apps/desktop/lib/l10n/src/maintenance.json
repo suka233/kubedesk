@@ -36,28 +36,32 @@
     "zh": "此构建未配置签名更新通道。"
   },
   "updateCurrent": {
-    "en": "You are up to date.",
-    "zh": "当前已是最新版本。"
+    "en": "You’re up to date",
+    "zh": "当前已是最新版本"
   },
-  "updateAutoCheckTitle": {
-    "en": "Check for updates automatically",
-    "zh": "自动检查更新"
+  "updateVersionLabel": {
+    "en": "Version {version}",
+    "zh": "当前版本 {version}",
+    "desc": "Installed version, under the \"up to date\" line",
+    "placeholders": {
+      "version": "String"
+    }
   },
-  "updateAutoCheckHint": {
-    "en": "At startup and every 6 hours, downloads a small signed update manifest from the project website. You can still check manually when it’s off.",
-    "zh": "启动时和每 6 小时从官网下载一个签名的更新清单。关掉后仍可手动检查。"
-  },
-  "updateAutoCheckSaveFailed": {
-    "en": "Could not save this setting. It may revert the next time the app starts.",
-    "zh": "没能保存这项设置，下次启动时可能恢复原样。"
+  "updateLastChecked": {
+    "en": "Last checked {time}",
+    "zh": "上次检查 {time}",
+    "desc": "The time of the last update check, already formatted",
+    "placeholders": {
+      "time": "String"
+    }
   },
   "updateChecking": {
-    "en": "Checking the signed channel…",
-    "zh": "正在检查签名通道…"
+    "en": "Checking for updates…",
+    "zh": "正在检查更新…"
   },
   "updateAvailable": {
-    "en": "Version {version} is available",
-    "zh": "有新版本 {version} 可用",
+    "en": "Version {version} found. Getting ready to download…",
+    "zh": "发现新版本 {version}，正在准备下载…",
     "placeholders": {
       "version": "String"
     }
@@ -70,50 +74,140 @@
     }
   },
   "updateDownloading": {
-    "en": "Downloading and verifying the installer…",
-    "zh": "正在下载并校验安装包…"
-  },
-  "updateReady": {
-    "en": "Version {version} is ready to install.",
-    "zh": "版本 {version} 已校验，可以安装。",
+    "en": "Downloading version {version}",
+    "zh": "正在下载新版本 {version}",
     "placeholders": {
       "version": "String"
     }
   },
+  "updateDownloadingHint": {
+    "en": "It downloads in the background and is verified when it finishes. Nothing to do.",
+    "zh": "在后台下载，完成后自动校验，无需操作。"
+  },
+  "updateReady": {
+    "en": "Version {version} is ready",
+    "zh": "新版本 {version} 已就绪",
+    "placeholders": {
+      "version": "String"
+    }
+  },
+  "updateReadyHint": {
+    "en": "Restart to start using it.",
+    "zh": "重启后即可使用新版本。"
+  },
+  "updateReadySessions": {
+    "en": "{count, plural, =1{1 session is in progress. Restarting waits for it to end, then updates automatically.} other{{count} sessions are in progress. Restarting waits for them to end, then updates automatically.}}",
+    "zh": "有 {count} 个会话进行中。点击后会等会话结束，再自动更新。",
+    "desc": "Shown next to the restart button while sessions are still running",
+    "placeholders": {
+      "count": "int"
+    }
+  },
   "updateWaitForSessions": {
-    "en": "The app will update when all sessions end.",
-    "zh": "所有会话结束后将自动更新。"
+    "en": "Updates when sessions end ({count} in progress)",
+    "zh": "会话结束后自动更新（{count} 个会话进行中）",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "updateWaitConfirming": {
+    "en": "Sessions have ended. Updating in a moment…",
+    "zh": "会话已结束，即将更新…",
+    "desc": "Waiting phase when the last session just ended"
+  },
+  "updateWaitHint": {
+    "en": "It restarts and reopens on its own once they are all done.",
+    "zh": "全部结束后会自动重启并重新打开。"
   },
   "updateCancelPending": {
-    "en": "Cancel scheduled restart",
-    "zh": "取消待更新"
+    "en": "Cancel update",
+    "zh": "取消更新"
   },
   "updateRestartNow": {
     "en": "Restart now",
     "zh": "立即重启"
   },
+  "updateForceTitle": {
+    "en": "Restart and update now?",
+    "zh": "立即重启并更新？"
+  },
   "updateForceConfirmation": {
-    "en": "This will disconnect {count} active sessions.",
-    "zh": "这将断开 {count} 个活动会话。",
+    "en": "{count, plural, =1{This will disconnect 1 active session.} other{This will disconnect {count} active sessions.}} The app restarts to update and reopens afterwards. Disconnected sessions are not restored.",
+    "zh": "这会断开 {count} 个进行中的会话。更新完成后应用会重新打开，断开的会话不会恢复。",
     "placeholders": {
       "count": "int"
     }
   },
-  "updateAutoInstallTitle": {
-    "en": "Install updates when idle",
-    "zh": "空闲时自动安装更新"
-  },
-  "updateAutoInstallHint": {
-    "en": "Restarts after 10 minutes of inactivity in the tray with no open windows or sessions.",
-    "zh": "没有打开的窗口和会话，且在托盘或菜单栏空闲满 10 分钟后，重启以更新。"
-  },
   "updateInstalling": {
-    "en": "Preparing installation and restart…",
-    "zh": "正在准备重启以更新…"
+    "en": "Installing the update…",
+    "zh": "正在安装更新…"
+  },
+  "updateInstallingHint": {
+    "en": "The app reopens by itself when it is done.",
+    "zh": "完成后会自动重新打开。"
   },
   "updateCheck": {
     "en": "Check for updates",
     "zh": "检查更新"
+  },
+  "updateRetry": {
+    "en": "Try again",
+    "zh": "重试"
+  },
+  "updateFailNetwork": {
+    "en": "Couldn’t get the update from the server. Check your network or proxy and try again.",
+    "zh": "没能从更新服务器获取更新，请检查网络或代理后重试。"
+  },
+  "updateFailVerify": {
+    "en": "The downloaded update didn’t pass verification, so it was not installed.",
+    "zh": "下载的更新没有通过校验，因此没有安装。"
+  },
+  "updateFailDisk": {
+    "en": "There isn’t enough disk space to save the update.",
+    "zh": "磁盘空间不足，没能保存更新。"
+  },
+  "updateFailDenied": {
+    "en": "The installation was cancelled or not allowed.",
+    "zh": "安装被取消，或没有获得所需的权限。"
+  },
+  "updateFailGeneric": {
+    "en": "Something went wrong while updating. Try again in a moment.",
+    "zh": "更新时出了点问题，请稍后重试。"
+  },
+  "updateNotesAction": {
+    "en": "What’s new",
+    "zh": "更新说明"
+  },
+  "updateNotesTitle": {
+    "en": "What’s new in {version}",
+    "zh": "{version} 更新说明",
+    "placeholders": {
+      "version": "String"
+    }
+  },
+  "updateInstall": {
+    "en": "Restart to update",
+    "zh": "重启以更新"
+  },
+  "updateAutoCheckTitle": {
+    "en": "Check for updates automatically",
+    "zh": "自动检查更新"
+  },
+  "updateAutoCheckHint": {
+    "en": "At startup and every 6 hours, downloads a small signed update manifest from the project website. A new version is then downloaded in the background. You can still check manually when it’s off.",
+    "zh": "启动时和每 6 小时从官网获取一个签名的更新清单，发现新版本后在后台自动下载。关掉后仍可手动检查。"
+  },
+  "updateAutoCheckSaveFailed": {
+    "en": "Could not save this setting. It may revert the next time the app starts.",
+    "zh": "没能保存这项设置，下次启动时可能恢复原样。"
+  },
+  "updateAutoInstallTitle": {
+    "en": "Update when idle",
+    "zh": "空闲时自动更新"
+  },
+  "updateAutoInstallHint": {
+    "en": "With no sessions and no open windows (only in the tray or menu bar), after 10 idle minutes the update installs and the app reopens by itself.",
+    "zh": "没有会话、没有打开的窗口（只在托盘或菜单栏），并空闲满 10 分钟后，自动安装更新并重新打开。"
   },
   "updateDownloadNew": {
     "en": "Download new version",
@@ -125,10 +219,6 @@
     "placeholders": {
       "url": "String"
     }
-  },
-  "updateInstall": {
-    "en": "Restart to update",
-    "zh": "重启以更新"
   },
   "permissionGuideHelperHint": {
     "en": "Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.",

@@ -4289,25 +4289,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get updateDisabled => 'No signed update channel is configured for this build.';
 
   @override
-  String get updateCurrent => 'You are up to date.';
+  String get updateCurrent => 'You’re up to date';
 
   @override
-  String get updateAutoCheckTitle => 'Check for updates automatically';
+  String updateVersionLabel(String version) {
+    return 'Version $version';
+  }
 
   @override
-  String get updateAutoCheckHint =>
-      'At startup and every 6 hours, downloads a small signed update manifest from the project website. You can still check manually when it’s off.';
+  String updateLastChecked(String time) {
+    return 'Last checked $time';
+  }
 
   @override
-  String get updateAutoCheckSaveFailed =>
-      'Could not save this setting. It may revert the next time the app starts.';
-
-  @override
-  String get updateChecking => 'Checking the signed channel…';
+  String get updateChecking => 'Checking for updates…';
 
   @override
   String updateAvailable(String version) {
-    return 'Version $version is available';
+    return 'Version $version found. Getting ready to download…';
   }
 
   @override
@@ -4316,39 +4315,122 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get updateDownloading => 'Downloading and verifying the installer…';
-
-  @override
-  String updateReady(String version) {
-    return 'Version $version is ready to install.';
+  String updateDownloading(String version) {
+    return 'Downloading version $version';
   }
 
   @override
-  String get updateWaitForSessions => 'The app will update when all sessions end.';
+  String get updateDownloadingHint =>
+      'It downloads in the background and is verified when it finishes. Nothing to do.';
 
   @override
-  String get updateCancelPending => 'Cancel scheduled restart';
+  String updateReady(String version) {
+    return 'Version $version is ready';
+  }
+
+  @override
+  String get updateReadyHint => 'Restart to start using it.';
+
+  @override
+  String updateReadySessions(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count sessions are in progress. Restarting waits for them to end, then updates automatically.',
+      one: '1 session is in progress. Restarting waits for it to end, then updates automatically.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String updateWaitForSessions(int count) {
+    return 'Updates when sessions end ($count in progress)';
+  }
+
+  @override
+  String get updateWaitConfirming => 'Sessions have ended. Updating in a moment…';
+
+  @override
+  String get updateWaitHint => 'It restarts and reopens on its own once they are all done.';
+
+  @override
+  String get updateCancelPending => 'Cancel update';
 
   @override
   String get updateRestartNow => 'Restart now';
 
   @override
+  String get updateForceTitle => 'Restart and update now?';
+
+  @override
   String updateForceConfirmation(int count) {
-    return 'This will disconnect $count active sessions.';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'This will disconnect $count active sessions.',
+      one: 'This will disconnect 1 active session.',
+    );
+    return '$_temp0 The app restarts to update and reopens afterwards. Disconnected sessions are not restored.';
   }
 
   @override
-  String get updateAutoInstallTitle => 'Install updates when idle';
+  String get updateInstalling => 'Installing the update…';
 
   @override
-  String get updateAutoInstallHint =>
-      'Restarts after 10 minutes of inactivity in the tray with no open windows or sessions.';
-
-  @override
-  String get updateInstalling => 'Preparing installation and restart…';
+  String get updateInstallingHint => 'The app reopens by itself when it is done.';
 
   @override
   String get updateCheck => 'Check for updates';
+
+  @override
+  String get updateRetry => 'Try again';
+
+  @override
+  String get updateFailNetwork =>
+      'Couldn’t get the update from the server. Check your network or proxy and try again.';
+
+  @override
+  String get updateFailVerify =>
+      'The downloaded update didn’t pass verification, so it was not installed.';
+
+  @override
+  String get updateFailDisk => 'There isn’t enough disk space to save the update.';
+
+  @override
+  String get updateFailDenied => 'The installation was cancelled or not allowed.';
+
+  @override
+  String get updateFailGeneric => 'Something went wrong while updating. Try again in a moment.';
+
+  @override
+  String get updateNotesAction => 'What’s new';
+
+  @override
+  String updateNotesTitle(String version) {
+    return 'What’s new in $version';
+  }
+
+  @override
+  String get updateInstall => 'Restart to update';
+
+  @override
+  String get updateAutoCheckTitle => 'Check for updates automatically';
+
+  @override
+  String get updateAutoCheckHint =>
+      'At startup and every 6 hours, downloads a small signed update manifest from the project website. A new version is then downloaded in the background. You can still check manually when it’s off.';
+
+  @override
+  String get updateAutoCheckSaveFailed =>
+      'Could not save this setting. It may revert the next time the app starts.';
+
+  @override
+  String get updateAutoInstallTitle => 'Update when idle';
+
+  @override
+  String get updateAutoInstallHint =>
+      'With no sessions and no open windows (only in the tray or menu bar), after 10 idle minutes the update installs and the app reopens by itself.';
 
   @override
   String get updateDownloadNew => 'Download new version';
@@ -4357,9 +4439,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String updateDownloadOpenFailed(String url) {
     return 'Couldn’t open the browser. Download it from $url';
   }
-
-  @override
-  String get updateInstall => 'Restart to update';
 
   @override
   String permissionGuideHelperHint(String product) {

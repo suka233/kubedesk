@@ -100,7 +100,7 @@ void main() {
     testWidgets('has no download before there is a new version', (tester) async {
       final update = await _linux(tester, checked: false);
       await _pumpSettings(tester, update);
-      expect(find.text('You are up to date.'), findsOneWidget);
+      expect(find.text('You’re up to date'), findsOneWidget);
       expect(find.text('Download new version'), findsNothing);
     });
 
@@ -154,6 +154,8 @@ void main() {
       expect(find.text('Download new version'), findsOneWidget);
       expect(find.text('Download update'), findsNothing);
       expect(find.text('Install and restart'), findsNothing);
+      // The bar for an update that is installed by hand is only a pointer, not a notice to close.
+      expect(find.byKey(const ValueKey('update-notice-close')), findsNothing);
       await tester.tap(find.text('Download new version'));
       await tester.pumpAndSettle();
       expect(update.opened, 1);

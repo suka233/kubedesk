@@ -2948,12 +2948,27 @@
   "hostServiceUninstall": "Turn off and remove the background process",
   "updateTitle": "Software updates",
   "updateDisabled": "No signed update channel is configured for this build.",
-  "updateCurrent": "You are up to date.",
-  "updateAutoCheckTitle": "Check for updates automatically",
-  "updateAutoCheckHint": "At startup and every 6 hours, downloads a small signed update manifest from the project website. You can still check manually when it’s off.",
-  "updateAutoCheckSaveFailed": "Could not save this setting. It may revert the next time the app starts.",
-  "updateChecking": "Checking the signed channel…",
-  "updateAvailable": "Version {version} is available",
+  "updateCurrent": "You’re up to date",
+  "updateVersionLabel": "Version {version}",
+  "@updateVersionLabel": {
+    "description": "Installed version, under the \"up to date\" line",
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updateLastChecked": "Last checked {time}",
+  "@updateLastChecked": {
+    "description": "The time of the last update check, already formatted",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "updateChecking": "Checking for updates…",
+  "updateAvailable": "Version {version} found. Getting ready to download…",
   "@updateAvailable": {
     "placeholders": {
       "version": {
@@ -2969,8 +2984,16 @@
       }
     }
   },
-  "updateDownloading": "Downloading and verifying the installer…",
-  "updateReady": "Version {version} is ready to install.",
+  "updateDownloading": "Downloading version {version}",
+  "@updateDownloading": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updateDownloadingHint": "It downloads in the background and is verified when it finishes. Nothing to do.",
+  "updateReady": "Version {version} is ready",
   "@updateReady": {
     "placeholders": {
       "version": {
@@ -2978,10 +3001,33 @@
       }
     }
   },
-  "updateWaitForSessions": "The app will update when all sessions end.",
-  "updateCancelPending": "Cancel scheduled restart",
+  "updateReadyHint": "Restart to start using it.",
+  "updateReadySessions": "{count, plural, =1{1 session is in progress. Restarting waits for it to end, then updates automatically.} other{{count} sessions are in progress. Restarting waits for them to end, then updates automatically.}}",
+  "@updateReadySessions": {
+    "description": "Shown next to the restart button while sessions are still running",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "updateWaitForSessions": "Updates when sessions end ({count} in progress)",
+  "@updateWaitForSessions": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "updateWaitConfirming": "Sessions have ended. Updating in a moment…",
+  "@updateWaitConfirming": {
+    "description": "Waiting phase when the last session just ended"
+  },
+  "updateWaitHint": "It restarts and reopens on its own once they are all done.",
+  "updateCancelPending": "Cancel update",
   "updateRestartNow": "Restart now",
-  "updateForceConfirmation": "This will disconnect {count} active sessions.",
+  "updateForceTitle": "Restart and update now?",
+  "updateForceConfirmation": "{count, plural, =1{This will disconnect 1 active session.} other{This will disconnect {count} active sessions.}} The app restarts to update and reopens afterwards. Disconnected sessions are not restored.",
   "@updateForceConfirmation": {
     "placeholders": {
       "count": {
@@ -2989,10 +3035,30 @@
       }
     }
   },
-  "updateAutoInstallTitle": "Install updates when idle",
-  "updateAutoInstallHint": "Restarts after 10 minutes of inactivity in the tray with no open windows or sessions.",
-  "updateInstalling": "Preparing installation and restart…",
+  "updateInstalling": "Installing the update…",
+  "updateInstallingHint": "The app reopens by itself when it is done.",
   "updateCheck": "Check for updates",
+  "updateRetry": "Try again",
+  "updateFailNetwork": "Couldn’t get the update from the server. Check your network or proxy and try again.",
+  "updateFailVerify": "The downloaded update didn’t pass verification, so it was not installed.",
+  "updateFailDisk": "There isn’t enough disk space to save the update.",
+  "updateFailDenied": "The installation was cancelled or not allowed.",
+  "updateFailGeneric": "Something went wrong while updating. Try again in a moment.",
+  "updateNotesAction": "What’s new",
+  "updateNotesTitle": "What’s new in {version}",
+  "@updateNotesTitle": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updateInstall": "Restart to update",
+  "updateAutoCheckTitle": "Check for updates automatically",
+  "updateAutoCheckHint": "At startup and every 6 hours, downloads a small signed update manifest from the project website. A new version is then downloaded in the background. You can still check manually when it’s off.",
+  "updateAutoCheckSaveFailed": "Could not save this setting. It may revert the next time the app starts.",
+  "updateAutoInstallTitle": "Update when idle",
+  "updateAutoInstallHint": "With no sessions and no open windows (only in the tray or menu bar), after 10 idle minutes the update installs and the app reopens by itself.",
   "updateDownloadNew": "Download new version",
   "updateDownloadOpenFailed": "Couldn’t open the browser. Download it from {url}",
   "@updateDownloadOpenFailed": {
@@ -3002,7 +3068,6 @@
       }
     }
   },
-  "updateInstall": "Restart to update",
   "permissionGuideHelperHint": "Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.",
   "@permissionGuideHelperHint": {
     "placeholders": {

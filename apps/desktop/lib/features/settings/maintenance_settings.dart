@@ -11,6 +11,7 @@ import '../onboarding/permission_guide.dart';
 import 'settings_errors.dart';
 import 'settings_lock.dart';
 import 'settings_widgets.dart';
+import 'update_tile.dart';
 
 /// Uses the existing settings rows for update and host-service actions.
 class MaintenanceSettings extends StatefulWidget {
@@ -145,98 +146,29 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
             ),
           ),
         if (_showsService) Divider(color: context.kd.outline),
-        StreamBuilder<UpdateStatus>(
-          stream: maintenance.updates,
-          initialData: maintenance.currentUpdate,
-          builder: (context, snapshot) {
-            final status = snapshot.data!;
-            // A build that cannot install an update itself only points to the download.
-            final manual = maintenance.manualUpdateDownload;
-            final description = switch (status.phase) {
-              UpdatePhase.disabled => l.updateDisabled,
-              UpdatePhase.idle => l.updateCurrent,
-              UpdatePhase.checking => l.updateChecking,
-              UpdatePhase.available =>
-                manual != null
-                    ? l.updateManualAvailable(status.version)
-                    : l.updateAvailable(status.version),
-              UpdatePhase.downloading => l.updateDownloading,
-              UpdatePhase.ready => l.updateReady(status.version),
-              UpdatePhase.waitingForSessions => l.updateWaitForSessions,
-              UpdatePhase.installing => l.updateInstalling,
-              UpdatePhase.failed => status.error,
-            };
-            return SettingTile(
-              title: l.updateTitle,
-              hint: description,
-              block: true,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (status.notes.isNotEmpty) Text(status.notes),
-                  if (status.busy)
-                    LinearProgressIndicator(value: status.progress)
-                  else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        if ((manual != null && status.phase != UpdatePhase.disabled) ||
-                            status.phase == UpdatePhase.idle ||
-                            status.phase == UpdatePhase.failed)
-                          OutlinedButton(
-                            onPressed: () => unawaited(_run(maintenance.checkForUpdates)),
-                            child: Text(l.updateCheck),
-                          ),
-                        if (status.phase == UpdatePhase.available && manual != null)
-                          ManualDownloadButton(
-                            key: const ValueKey('settings-update-download-manual'),
-                            download: manual,
-                            onError: (message) => setState(() => _error = message),
-                          ),
-                        if (status.phase == UpdatePhase.ready && manual == null)
-                          FilledButton(
-                            onPressed: () => unawaited(_run(maintenance.restartToUpdate)),
-                            child: Text(l.updateInstall),
-                          ),
-                        if (status.phase == UpdatePhase.waitingForSessions) ...[
-                          OutlinedButton(
-                            onPressed: () => unawaited(_run(maintenance.cancelPendingUpdate)),
-                            child: Text(l.updateCancelPending),
-                          ),
-                          FilledButton(
-                            onPressed: () =>
-                                unawaited(_run(() => confirmForcedUpdate(context, maintenance))),
-                            child: Text(l.updateRestartNow),
-                          ),
-                        ],
-                      ],
-                    ),
-                ],
-              ),
-            );
-          },
-        ),
+        UpdateTile(maintenance: maintenance),
         if (maintenance.automaticUpdateSettings case final settings?) ...[
           Divider(color: context.kd.outline),
-          _AutoCheckTile(settings: settings),
-          if (maintenance.manualUpdateDownload == null)
-            StreamBuilder<bool>(
-              stream: settings.autoInstallWhenIdleChanges,
-              initialData: settings.autoInstallWhenIdle,
-              builder: (context, snapshot) => MergeSemantics(
-                child: SettingTile(
-                  title: l.updateAutoInstallTitle,
-                  hint: l.updateAutoInstallHint,
-                  child: Switch(
-                    key: const ValueKey('settings-auto-install-update'),
-                    value: snapshot.data ?? settings.autoInstallWhenIdle,
-                    onChanged: (enabled) =>
-                        unawaited(_run(() => settings.setAutoInstallWhenIdle(enabled))),
-                  ),
-                ),
-              ),
+          _UpdateSwitchTile(
+            switchKey: const ValueKey('settings-auto-update-check'),
+            title: l.updateAutoCheckTitle,
+            hint: l.updateAutoCheckHint,
+            value: settings.autoCheckForUpdates,
+            changes: settings.autoCheckForUpdatesChanges,
+            save: settings.setAutoCheckForUpdates,
+          ),
+          // Installing by itself belongs to the builds that install by themselves.
+          if (maintenance.manualUpdateDownload == null) ...[
+            Divider(color: context.kd.outline),
+            _UpdateSwitchTile(
+              switchKey: const ValueKey('settings-auto-install-update'),
+              title: l.updateAutoInstallTitle,
+              hint: l.updateAutoInstallHint,
+              value: settings.autoInstallWhenIdle,
+              changes: settings.autoInstallWhenIdleChanges,
+              save: settings.setAutoInstallWhenIdle,
             ),
+          ],
         ],
         if (_busy) const LinearProgressIndicator(),
         if (_error != null)
@@ -249,42 +181,31 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
   }
 }
 
-Future<void> confirmForcedUpdate(BuildContext context, DesktopMaintenance maintenance) async {
-  final l = context.l10n;
-  final accepted = await showDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(l.updateRestartNow),
-      content: Text(l.updateForceConfirmation(maintenance.currentUpdate.activeSessions)),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: Text(l.actionCancel),
-        ),
-        FilledButton(
-          key: const ValueKey('update-confirm-restart'),
-          onPressed: () => Navigator.pop(context, true),
-          child: Text(l.updateRestartNow),
-        ),
-      ],
-    ),
-  );
-  if (accepted == true && maintenance.currentUpdate.phase == UpdatePhase.waitingForSessions) {
-    await maintenance.restartToUpdate(force: true);
-  }
-}
-
-/// The switch for the scheduled update checks. It follows the preference, so a
+/// A switch for one of the update preferences. It follows the preference, so a
 /// change made elsewhere shows up here too.
-class _AutoCheckTile extends StatelessWidget {
-  const _AutoCheckTile({required this.settings});
+class _UpdateSwitchTile extends StatelessWidget {
+  const _UpdateSwitchTile({
+    required this.switchKey,
+    required this.title,
+    required this.hint,
+    required this.value,
+    required this.changes,
+    required this.save,
+  });
 
-  final AutomaticUpdateSettings settings;
+  final Key switchKey;
+  final String title;
+  final String hint;
+
+  /// The saved value; the stream carries the changes after it.
+  final bool value;
+  final Stream<bool> changes;
+  final Future<void> Function(bool enabled) save;
 
   Future<void> _set(BuildContext context, bool enabled) async {
     final l = context.l10n;
     try {
-      await settings.setAutoCheckForUpdates(enabled);
+      await save(enabled);
     } on Object {
       if (context.mounted) {
         showKdToast(context, l.updateAutoCheckSaveFailed, tone: KdTone.danger);
@@ -293,83 +214,19 @@ class _AutoCheckTile extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
-    return StreamBuilder<bool>(
-      stream: settings.autoCheckForUpdatesChanges,
-      initialData: settings.autoCheckForUpdates,
-      builder: (context, snapshot) => MergeSemantics(
-        child: SettingTile(
-          title: l.updateAutoCheckTitle,
-          hint: l.updateAutoCheckHint,
-          child: Switch(
-            key: const ValueKey('settings-auto-update-check'),
-            value: snapshot.data ?? settings.autoCheckForUpdates,
-            onChanged: (value) => unawaited(_set(context, value)),
-          ),
+  Widget build(BuildContext context) => StreamBuilder<bool>(
+    stream: changes,
+    initialData: value,
+    builder: (context, snapshot) => MergeSemantics(
+      child: SettingTile(
+        title: title,
+        hint: hint,
+        child: Switch(
+          key: switchKey,
+          value: snapshot.data ?? value,
+          onChanged: (enabled) => unawaited(_set(context, enabled)),
         ),
       ),
-    );
-  }
-}
-
-/// "Download new version": opens the package address in the browser. When no
-/// browser starts, [onError] gets a line that says where to download it.
-class ManualDownloadButton extends StatefulWidget {
-  const ManualDownloadButton({
-    super.key,
-    required this.download,
-    this.onError,
-    this.compact = false,
-  });
-
-  final ManualUpdateDownload download;
-
-  /// A text button, for the thin notice bar, instead of the filled one.
-  final bool compact;
-
-  /// Called with the text to show when the browser could not be started.
-  final ValueChanged<String>? onError;
-
-  @override
-  State<ManualDownloadButton> createState() => _ManualDownloadButtonState();
-}
-
-class _ManualDownloadButtonState extends State<ManualDownloadButton> {
-  bool _opening = false;
-
-  Future<void> _open() async {
-    if (_opening) return;
-    final l = context.l10n;
-    final url = widget.download.updateDownloadUrl;
-    setState(() => _opening = true);
-    try {
-      await widget.download.openUpdateDownload();
-    } on Object {
-      if (mounted) {
-        final message = l.updateDownloadOpenFailed(url);
-        final report = widget.onError;
-        if (report != null) {
-          report(message);
-        } else {
-          showKdToast(context, message, tone: KdTone.danger);
-        }
-      }
-    } finally {
-      if (mounted) setState(() => _opening = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final onPressed = _opening ? null : () => unawaited(_open());
-    const icon = Icon(Icons.open_in_new_rounded, size: 18);
-    final label = Text(context.l10n.updateDownloadNew);
-    return Tooltip(
-      message: widget.download.updateDownloadUrl,
-      child: widget.compact
-          ? TextButton.icon(onPressed: onPressed, icon: icon, label: label)
-          : FilledButton.icon(onPressed: onPressed, icon: icon, label: label),
-    );
-  }
+    ),
+  );
 }

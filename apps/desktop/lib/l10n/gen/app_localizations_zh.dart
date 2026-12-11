@@ -3979,23 +3979,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get updateDisabled => '此构建未配置签名更新通道。';
 
   @override
-  String get updateCurrent => '当前已是最新版本。';
+  String get updateCurrent => '当前已是最新版本';
 
   @override
-  String get updateAutoCheckTitle => '自动检查更新';
+  String updateVersionLabel(String version) {
+    return '当前版本 $version';
+  }
 
   @override
-  String get updateAutoCheckHint => '启动时和每 6 小时从官网下载一个签名的更新清单。关掉后仍可手动检查。';
+  String updateLastChecked(String time) {
+    return '上次检查 $time';
+  }
 
   @override
-  String get updateAutoCheckSaveFailed => '没能保存这项设置，下次启动时可能恢复原样。';
-
-  @override
-  String get updateChecking => '正在检查签名通道…';
+  String get updateChecking => '正在检查更新…';
 
   @override
   String updateAvailable(String version) {
-    return '有新版本 $version 可用';
+    return '发现新版本 $version，正在准备下载…';
   }
 
   @override
@@ -4004,38 +4005,103 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get updateDownloading => '正在下载并校验安装包…';
-
-  @override
-  String updateReady(String version) {
-    return '版本 $version 已校验，可以安装。';
+  String updateDownloading(String version) {
+    return '正在下载新版本 $version';
   }
 
   @override
-  String get updateWaitForSessions => '所有会话结束后将自动更新。';
+  String get updateDownloadingHint => '在后台下载，完成后自动校验，无需操作。';
 
   @override
-  String get updateCancelPending => '取消待更新';
+  String updateReady(String version) {
+    return '新版本 $version 已就绪';
+  }
+
+  @override
+  String get updateReadyHint => '重启后即可使用新版本。';
+
+  @override
+  String updateReadySessions(int count) {
+    return '有 $count 个会话进行中。点击后会等会话结束，再自动更新。';
+  }
+
+  @override
+  String updateWaitForSessions(int count) {
+    return '会话结束后自动更新（$count 个会话进行中）';
+  }
+
+  @override
+  String get updateWaitConfirming => '会话已结束，即将更新…';
+
+  @override
+  String get updateWaitHint => '全部结束后会自动重启并重新打开。';
+
+  @override
+  String get updateCancelPending => '取消更新';
 
   @override
   String get updateRestartNow => '立即重启';
 
   @override
+  String get updateForceTitle => '立即重启并更新？';
+
+  @override
   String updateForceConfirmation(int count) {
-    return '这将断开 $count 个活动会话。';
+    return '这会断开 $count 个进行中的会话。更新完成后应用会重新打开，断开的会话不会恢复。';
   }
 
   @override
-  String get updateAutoInstallTitle => '空闲时自动安装更新';
+  String get updateInstalling => '正在安装更新…';
 
   @override
-  String get updateAutoInstallHint => '没有打开的窗口和会话，且在托盘或菜单栏空闲满 10 分钟后，重启以更新。';
-
-  @override
-  String get updateInstalling => '正在准备重启以更新…';
+  String get updateInstallingHint => '完成后会自动重新打开。';
 
   @override
   String get updateCheck => '检查更新';
+
+  @override
+  String get updateRetry => '重试';
+
+  @override
+  String get updateFailNetwork => '没能从更新服务器获取更新，请检查网络或代理后重试。';
+
+  @override
+  String get updateFailVerify => '下载的更新没有通过校验，因此没有安装。';
+
+  @override
+  String get updateFailDisk => '磁盘空间不足，没能保存更新。';
+
+  @override
+  String get updateFailDenied => '安装被取消，或没有获得所需的权限。';
+
+  @override
+  String get updateFailGeneric => '更新时出了点问题，请稍后重试。';
+
+  @override
+  String get updateNotesAction => '更新说明';
+
+  @override
+  String updateNotesTitle(String version) {
+    return '$version 更新说明';
+  }
+
+  @override
+  String get updateInstall => '重启以更新';
+
+  @override
+  String get updateAutoCheckTitle => '自动检查更新';
+
+  @override
+  String get updateAutoCheckHint => '启动时和每 6 小时从官网获取一个签名的更新清单，发现新版本后在后台自动下载。关掉后仍可手动检查。';
+
+  @override
+  String get updateAutoCheckSaveFailed => '没能保存这项设置，下次启动时可能恢复原样。';
+
+  @override
+  String get updateAutoInstallTitle => '空闲时自动更新';
+
+  @override
+  String get updateAutoInstallHint => '没有会话、没有打开的窗口（只在托盘或菜单栏），并空闲满 10 分钟后，自动安装更新并重新打开。';
 
   @override
   String get updateDownloadNew => '下载新版本';
@@ -4044,9 +4110,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String updateDownloadOpenFailed(String url) {
     return '没能打开浏览器。请手动打开下载地址：$url';
   }
-
-  @override
-  String get updateInstall => '重启以更新';
 
   @override
   String permissionGuideHelperHint(String product) {

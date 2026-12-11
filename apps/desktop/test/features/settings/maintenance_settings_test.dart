@@ -172,7 +172,7 @@ void main() {
       harness(SingleChildScrollView(child: MaintenanceSettings(maintenance: maintenance))),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Version 0.2.0 is ready to install.'), findsOneWidget);
+    expect(find.text('Version 0.2.0 is ready'), findsOneWidget);
     expect(find.text('Restart to update'), findsOneWidget);
     // One identity: the service shows no ID or password of its own.
     expect(find.textContaining('host-example'), findsNothing);
@@ -187,6 +187,11 @@ void main() {
     maintenance.download.complete();
     await tester.pump();
     await tester.pumpAndSettle();
+    // The sentence says what it means; the updater's own words stay below it.
+    expect(
+      find.text('The downloaded update didn’t pass verification, so it was not installed.'),
+      findsOneWidget,
+    );
     expect(find.text('Installer hash mismatch'), findsOneWidget);
     expect(find.text('Restart to update'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -206,7 +211,7 @@ void main() {
     await tester.tap(find.text('Restart now'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('This will disconnect 2 active sessions.'), findsOneWidget);
+    expect(find.textContaining('This will disconnect 2 active sessions.'), findsOneWidget);
     expect(maintenance.forced, isNull);
     await tester.tap(find.byKey(const ValueKey('update-confirm-restart')));
     await tester.pumpAndSettle();
@@ -305,7 +310,8 @@ void main() {
       expect(
         find.text(
           'At startup and every 6 hours, downloads a small signed update manifest from the '
-          'project website. You can still check manually when it’s off.',
+          'project website. A new version is then downloaded in the background. You can still '
+          'check manually when it’s off.',
         ),
         findsOneWidget,
       );
@@ -319,7 +325,7 @@ void main() {
     testWidgets('it is in Chinese with the Chinese language', (tester) async {
       await pumpMock(tester, locale: const Locale('zh'));
       expect(find.text('自动检查更新'), findsOneWidget);
-      expect(find.text('启动时和每 6 小时从官网下载一个签名的更新清单。关掉后仍可手动检查。'), findsOneWidget);
+      expect(find.text('启动时和每 6 小时从官网获取一个签名的更新清单，发现新版本后在后台自动下载。关掉后仍可手动检查。'), findsOneWidget);
     });
 
     testWidgets('the status line no longer promises a schedule the switch may have turned off', (
@@ -330,7 +336,7 @@ void main() {
       // Stream events arrive between frames.
       await tester.pump();
       await tester.pump();
-      expect(find.text('You are up to date.'), findsOneWidget);
+      expect(find.text('You’re up to date'), findsOneWidget);
       await mock.setAutoCheckForUpdates(false);
       await tester.pump();
       expect(find.textContaining('Checks run at startup'), findsNothing);
