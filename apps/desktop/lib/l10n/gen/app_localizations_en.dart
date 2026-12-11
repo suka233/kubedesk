@@ -4441,11 +4441,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String permissionGuideHelperHint(String product) {
-    return 'Turn on both for $product Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.';
-  }
-
-  @override
   String permissionGuideDesktopHint(String product) {
     return 'Turn on both for $product so others can see and control this Mac. The background agent is authorised separately.';
   }
@@ -4580,17 +4575,38 @@ class AppLocalizationsEn extends AppLocalizations {
   String get permissionGuideScreenTitle => 'Screen recording';
 
   @override
-  String permissionGuideScreenBody(String product) {
-    return 'Lets $product capture this screen so others can see it.';
-  }
+  String get permissionGuideScreenBody => 'Lets the other person see your screen.';
+
+  @override
+  String get permissionGuideScreenOff =>
+      'Without it, they only see a black screen or your wallpaper.';
 
   @override
   String get permissionGuideAccessibilityTitle => 'Accessibility';
 
   @override
-  String permissionGuideAccessibilityBody(String product) {
-    return 'Lets $product move the pointer and press keys for the remote user.';
+  String get permissionGuideAccessibilityBody =>
+      'Lets the other person use your mouse and keyboard to help you. Clicking and typing in a remote app depend on it too.';
+
+  @override
+  String get permissionGuideAccessibilityOff => 'Without it, they can only watch, not control.';
+
+  @override
+  String get permissionGuideAgentWhyTitle => 'Why ask for permissions again?';
+
+  @override
+  String permissionGuideAgentWhyBody(String product) {
+    return 'The background agent is a separate small program, so the system treats it as another app and asks again. It keeps this Mac reachable when the screen is locked or the $product window is closed. Without it, nobody can connect then.';
   }
+
+  @override
+  String permissionGuideAgentName(String name) {
+    return 'In the System Settings list it is called “$name”.';
+  }
+
+  @override
+  String get permissionGuideReassure =>
+      'Nobody can connect without your password or your approval.';
 
   @override
   String get permissionGuideGranted => 'Granted';
@@ -4671,6 +4687,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String permissionGuideInstallAgentNote(String product) {
+    return 'The background agent lives inside $product, so it moves with it.';
+  }
+
+  @override
   String get permissionGuideInstallAction => 'Copy to Applications & Open';
 
   @override
@@ -4684,6 +4705,25 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get permissionGuideErrorNoRestart => 'Nothing needs a reopen right now.';
+
+  @override
+  String get permissionGuidePanelWhy => 'What’s this for?';
+
+  @override
+  String get permissionGuidePanelWhyClose => 'Hide';
+
+  @override
+  String get permissionGuidePanelAgentWhy =>
+      'The background agent is a separate small program, so the system asks again. It keeps this Mac reachable when the screen is locked or the window is closed.';
+
+  @override
+  String permissionGuidePanelDragLabel(String product) {
+    return 'Drag $product into the list in System Settings';
+  }
+
+  @override
+  String get permissionGuidePanelDragHelp =>
+      'Drag this icon into the list of apps in System Settings.';
 
   @override
   String get permissionGuidePanelWaiting => 'Opening System Settings…';

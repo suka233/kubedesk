@@ -149,12 +149,18 @@ class MacPermissionGuide {
       _channel.invokeMethod('installAndRelaunch', resume.wire);
 
   /// [rect] is in logical pixels with a top-left origin in the panel's Flutter view.
-  Future<void> setDragRect(int viewId, Rect? rect) => _channel.invokeMethod('setDragRect', {
-    'viewId': viewId,
-    'rect': rect == null
-        ? null
-        : {'x': rect.left, 'y': rect.top, 'width': rect.width, 'height': rect.height},
-  });
+  ///
+  /// [label] and [help] are what a screen reader says about the icon the native side draws there,
+  /// in the language of the app.
+  Future<void> setDragRect(int viewId, Rect? rect, {String? label, String? help}) =>
+      _channel.invokeMethod('setDragRect', {
+        'viewId': viewId,
+        'rect': rect == null
+            ? null
+            : {'x': rect.left, 'y': rect.top, 'width': rect.width, 'height': rect.height},
+        if (rect != null && label != null) 'label': label,
+        if (rect != null && help != null) 'help': help,
+      });
 
   /// Loads the one-shot destination before starting the client in a new process.
   Future<void> restoreLaunch() async {

@@ -146,7 +146,8 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
               View(
                 key: ValueKey('view-${view.viewId}'),
                 view: view,
-                child: KdApp(home: PermissionGuidePanel(update: tip)),
+                // The panel stands beside System Settings, which follows the system theme.
+                child: KdApp(followSystemTheme: true, home: PermissionGuidePanel(update: tip)),
               ),
             );
           } else if (content != null) {

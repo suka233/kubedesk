@@ -14,14 +14,20 @@ import 'permission_guide_stage.dart';
 ///
 /// The app icon itself is drawn and dragged by the native side over the empty
 /// slot that this widget reports with [MacPermissionGuide.setDragRect], so the
-/// slot stays empty here.
+/// slot stays empty here. The native side also clips the panel to
+/// [cornerRadius]; the picture here fills the whole rectangle and draws its
+/// outline along the same curve.
 class PermissionGuidePanel extends StatefulWidget {
   const PermissionGuidePanel({super.key, required this.update});
 
   final PermissionGuideUpdate update;
 
-  /// Size of the native panel, in logical pixels.
-  static const Size size = Size(304, 180);
+  /// Size of the native panel, in logical pixels. Keep it equal to the one in
+  /// `PermissionGuidePanel.swift`.
+  static const Size size = Size(304, 224);
+
+  /// Radius of the corners of the native panel, in logical pixels.
+  static const double cornerRadius = 14;
 
   /// Side of the small icon in the strip under the switch picture.
   static const double stripIconSize = 28;
@@ -34,21 +40,53 @@ class _PermissionGuidePanelState extends State<PermissionGuidePanel> {
   final _dragSlot = GlobalKey();
   final _stripSlot = GlobalKey();
   Rect? _reportedRect;
+  String? _reportedLabel;
   bool _reportedLayout = false;
+
+  /// Whether the explanation of the permission takes the place of the steps.
+  bool _why = false;
+
+  @override
+  void didUpdateWidget(PermissionGuidePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final before = oldWidget.update;
+    final now = widget.update;
+    // A step that moved on, or another permission, is a new page; a repeated event is not.
+    if (before.phase != now.phase ||
+        before.resume.permission != now.resume.permission ||
+        before.resume.page != now.resume.page) {
+      _why = false;
+    }
+  }
+
+  String get _product =>
+      widget.update.resume.page.isAgent ? '${Brand.productName} Agent' : Brand.productName;
 
   void _reportLayout() {
     if (!mounted) return;
-    final key = switch (widget.update.phase) {
-      PermissionGuidePhase.dragIntoList => _dragSlot,
-      PermissionGuidePhase.enableToggle => _stripSlot,
-      _ => null,
-    };
+    final key = _why
+        ? null
+        : switch (widget.update.phase) {
+            PermissionGuidePhase.dragIntoList => _dragSlot,
+            PermissionGuidePhase.enableToggle => _stripSlot,
+            _ => null,
+          };
     final box = key?.currentContext?.findRenderObject() as RenderBox?;
     final rect = box == null || !box.attached ? null : box.localToGlobal(Offset.zero) & box.size;
-    if (_reportedLayout && _reportedRect == rect) return;
+    final l = context.l10n;
+    final label = rect == null ? null : l.permissionGuidePanelDragLabel(_product);
+    if (_reportedLayout && _reportedRect == rect && _reportedLabel == label) return;
     _reportedLayout = true;
     _reportedRect = rect;
-    unawaited(MacPermissionGuide.instance.setDragRect(View.of(context).viewId, rect));
+    _reportedLabel = label;
+    unawaited(
+      MacPermissionGuide.instance.setDragRect(
+        View.of(context).viewId,
+        rect,
+        label: label,
+        help: rect == null ? null : l.permissionGuidePanelDragHelp,
+      ),
+    );
   }
 
   @override
@@ -60,14 +98,15 @@ class _PermissionGuidePanelState extends State<PermissionGuidePanel> {
       child: Material(
         color: t.surfaceRaised,
         child: DecoratedBox(
-          decoration: BoxDecoration(border: Border.all(color: t.outline)),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              KdTokens.s16,
-              14,
-              KdTokens.s16,
-              14,
+          position: DecorationPosition.foreground,
+          decoration: ShapeDecoration(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(PermissionGuidePanel.cornerRadius),
+              side: BorderSide(color: t.outline),
             ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(KdTokens.s16, 14, KdTokens.s16, 14),
             child: _content(context),
           ),
         ),
@@ -79,12 +118,37 @@ class _PermissionGuidePanelState extends State<PermissionGuidePanel> {
     final l = context.l10n;
     final update = widget.update;
     final permission = update.resume.permission;
-    final product = update.resume.page.isAgent ? '${Brand.productName} Agent' : Brand.productName;
+    final product = _product;
     final name = switch (permission) {
       SystemPermission.screenRecording => l.permissionGuideScreenTitle,
       SystemPermission.accessibility => l.permissionGuideAccessibilityTitle,
     };
-    final eyebrow = _Eyebrow(permission: permission, name: name);
+    final explainable =
+        update.phase == PermissionGuidePhase.dragIntoList ||
+        update.phase == PermissionGuidePhase.enableToggle;
+    final eyebrow = _Eyebrow(
+      permission: permission,
+      name: name,
+      action: explainable
+          ? _WhyButton(open: _why, onPressed: () => setState(() => _why = !_why))
+          : null,
+    );
+    if (explainable && _why) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          eyebrow,
+          const SizedBox(height: KdTokens.s8),
+          Expanded(
+            child: _Why(
+              key: const ValueKey('why'),
+              permission: permission,
+              forAgent: update.resume.page.isAgent,
+            ),
+          ),
+        ],
+      );
+    }
     return switch (update.phase) {
       PermissionGuidePhase.waitingForSettings => _Message(
         eyebrow: eyebrow,
@@ -95,23 +159,36 @@ class _PermissionGuidePanelState extends State<PermissionGuidePanel> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           eyebrow,
-          const SizedBox(height: 6),
+          const SizedBox(height: KdTokens.s8),
           _Title(l.permissionGuidePanelDragTitle(product)),
-          const SizedBox(height: 10),
-          PermissionGuideStage(
-            key: const ValueKey('drag-stage'),
-            mode: PermissionGuideStageMode.drag,
-            iconSlot: Semantics(
-              label: product,
-              child: SizedBox.square(key: _dragSlot, dimension: PermissionGuideStage.iconSize),
+          Expanded(
+            child: Center(
+              child: PermissionGuideStage(
+                key: const ValueKey('drag-stage'),
+                mode: PermissionGuideStageMode.drag,
+                iconSlot: Semantics(
+                  label: l.permissionGuidePanelDragLabel(product),
+                  child: SizedBox.square(key: _dragSlot, dimension: PermissionGuideStage.iconSize),
+                ),
+              ),
             ),
           ),
-          const Spacer(),
-          Text(
-            l.permissionGuidePanelDragHint,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: _hintStyle(context),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: context.kd.outline)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: SizedBox(
+                width: double.infinity,
+                child: Text(
+                  l.permissionGuidePanelDragHint,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _hintStyle(context),
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -119,15 +196,17 @@ class _PermissionGuidePanelState extends State<PermissionGuidePanel> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           eyebrow,
-          const SizedBox(height: 6),
+          const SizedBox(height: KdTokens.s8),
           _Title(l.permissionGuidePanelToggleTitle(product)),
-          const SizedBox(height: 10),
-          PermissionGuideStage(
-            key: const ValueKey('toggle-stage'),
-            mode: PermissionGuideStageMode.toggle,
-            label: product,
+          Expanded(
+            child: Center(
+              child: PermissionGuideStage(
+                key: const ValueKey('toggle-stage'),
+                mode: PermissionGuideStageMode.toggle,
+                label: product,
+              ),
+            ),
           ),
-          const Spacer(),
           DecoratedBox(
             decoration: BoxDecoration(
               border: Border(top: BorderSide(color: context.kd.outline)),
@@ -137,7 +216,7 @@ class _PermissionGuidePanelState extends State<PermissionGuidePanel> {
               child: Row(
                 children: [
                   Semantics(
-                    label: product,
+                    label: l.permissionGuidePanelDragLabel(product),
                     child: SizedBox.square(
                       key: _stripSlot,
                       dimension: PermissionGuidePanel.stripIconSize,
@@ -192,43 +271,195 @@ class _PermissionGuidePanelState extends State<PermissionGuidePanel> {
       Theme.of(context).textTheme.bodySmall!.copyWith(color: context.kd.textSecondary);
 }
 
-/// The permission being set up, above the title.
+/// The permission being set up, above the title, and the way to ask why it is needed.
 class _Eyebrow extends StatelessWidget {
-  const _Eyebrow({required this.permission, required this.name});
+  const _Eyebrow({required this.permission, required this.name, this.action});
 
   final SystemPermission permission;
   final String name;
+  final Widget? action;
+
+  /// Tall enough for [_WhyButton], so that the rows below do not move when it comes and goes.
+  static const double height = 22;
 
   @override
   Widget build(BuildContext context) {
     final t = context.kd;
-    return Row(
-      children: [
-        Container(
-          width: 18,
-          height: 18,
-          decoration: BoxDecoration(
-            color: t.accentSoft,
-            borderRadius: BorderRadius.circular(5),
+    return SizedBox(
+      height: height,
+      child: Row(
+        children: [
+          Container(
+            width: 18,
+            height: 18,
+            decoration: BoxDecoration(
+              color: t.accentSoft,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Icon(
+              permission == SystemPermission.screenRecording
+                  ? Icons.desktop_windows_outlined
+                  : Icons.accessibility_new_rounded,
+              size: 12,
+              color: t.accent,
+            ),
           ),
-          child: Icon(
-            permission == SystemPermission.screenRecording
-                ? Icons.desktop_windows_outlined
-                : Icons.accessibility_new_rounded,
-            size: 12,
-            color: t.accent,
+          const SizedBox(width: KdTokens.s8),
+          Expanded(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium!.copyWith(color: t.textSecondary),
+            ),
+          ),
+          if (action case final action?)
+            // A long label gives way to the name rather than pushing it out of the panel.
+            ConstrainedBox(constraints: const BoxConstraints(maxWidth: 148), child: action),
+        ],
+      ),
+    );
+  }
+}
+
+/// Opens and closes the explanation of the permission.
+class _WhyButton extends StatelessWidget {
+  const _WhyButton({required this.open, required this.onPressed});
+
+  final bool open;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    // One node for the button, so that the state is announced with it.
+    return MergeSemantics(
+      child: Semantics(
+        expanded: open,
+        child: TextButton(
+          onPressed: onPressed,
+          style: TextButton.styleFrom(
+            foregroundColor: t.accent,
+            minimumSize: const Size(0, _Eyebrow.height),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            // The panel stays where it is, so the button must not ask for more room than it uses.
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.compact,
+            textStyle: Theme.of(context).textTheme.labelMedium,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(KdTokens.rSmall)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!open) ...[
+                const Icon(Icons.help_outline_rounded, size: 13),
+                const SizedBox(width: 4),
+              ],
+              Flexible(
+                child: Text(
+                  open ? l.permissionGuidePanelWhyClose : l.permissionGuidePanelWhy,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(width: KdTokens.s8),
-        Expanded(
-          child: Text(
-            name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.labelMedium!.copyWith(color: t.textSecondary),
+      ),
+    );
+  }
+}
+
+/// What the permission is for and what does not work without it; for the background
+/// agent also why it asks again. The same words as the permission page.
+class _Why extends StatelessWidget {
+  const _Why({super.key, required this.permission, required this.forAgent});
+
+  final SystemPermission permission;
+  final bool forAgent;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final style = Theme.of(context).textTheme.bodySmall!.copyWith(height: 1.35);
+    final (what, off) = switch (permission) {
+      SystemPermission.screenRecording => (
+        l.permissionGuideScreenBody,
+        l.permissionGuideScreenOff,
+      ),
+      SystemPermission.accessibility => (
+        l.permissionGuideAccessibilityBody,
+        l.permissionGuideAccessibilityOff,
+      ),
+    };
+    // Anything beyond the panel can be reached by scrolling rather than being cut off. A screen
+    // reader reads all of it, as one piece, when it appears.
+    return SingleChildScrollView(
+      child: MergeSemantics(
+        child: Semantics(
+          liveRegion: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(what, style: style.copyWith(color: t.textPrimary)),
+              const SizedBox(height: 6),
+              _Note(icon: Icons.info_outline_rounded, text: off, style: style),
+              if (forAgent)
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: t.outline)),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      l.permissionGuidePanelAgentWhy,
+                      style: style.copyWith(color: t.textSecondary),
+                    ),
+                  ),
+                )
+              else
+                _Note(
+                  icon: Icons.lock_outline_rounded,
+                  text: l.permissionGuideReassure,
+                  style: style,
+                ),
+            ],
           ),
         ),
-      ],
+      ),
+    );
+  }
+}
+
+/// A small line with a glyph in front, for what is lost without a permission and for reassurance.
+class _Note extends StatelessWidget {
+  const _Note({required this.icon, required this.text, required this.style});
+
+  final IconData icon;
+  final String text;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.kd;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(icon, size: 12, color: t.textTertiary),
+          ),
+          const SizedBox(width: 5),
+          Expanded(
+            child: Text(text, style: style.copyWith(color: t.textSecondary)),
+          ),
+        ],
+      ),
     );
   }
 }

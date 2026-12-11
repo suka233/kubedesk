@@ -7407,12 +7407,6 @@ abstract class AppLocalizations {
   /// **'Couldn’t open the browser. Download it from {url}'**
   String updateDownloadOpenFailed(String url);
 
-  /// No description provided for @permissionGuideHelperHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.'**
-  String permissionGuideHelperHint(String product);
-
   /// No description provided for @permissionGuideDesktopHint.
   ///
   /// In en, this message translates to:
@@ -7647,11 +7641,17 @@ abstract class AppLocalizations {
   /// **'Screen recording'**
   String get permissionGuideScreenTitle;
 
-  /// No description provided for @permissionGuideScreenBody.
+  /// What Screen Recording is for, under its name on the permission page and in the floating guide.
   ///
   /// In en, this message translates to:
-  /// **'Lets {product} capture this screen so others can see it.'**
-  String permissionGuideScreenBody(String product);
+  /// **'Lets the other person see your screen.'**
+  String get permissionGuideScreenBody;
+
+  /// What happens while Screen Recording is off. Shown only while it is off.
+  ///
+  /// In en, this message translates to:
+  /// **'Without it, they only see a black screen or your wallpaper.'**
+  String get permissionGuideScreenOff;
 
   /// No description provided for @permissionGuideAccessibilityTitle.
   ///
@@ -7659,11 +7659,41 @@ abstract class AppLocalizations {
   /// **'Accessibility'**
   String get permissionGuideAccessibilityTitle;
 
-  /// No description provided for @permissionGuideAccessibilityBody.
+  /// What Accessibility is for, under its name on the permission page and in the floating guide.
   ///
   /// In en, this message translates to:
-  /// **'Lets {product} move the pointer and press keys for the remote user.'**
-  String permissionGuideAccessibilityBody(String product);
+  /// **'Lets the other person use your mouse and keyboard to help you. Clicking and typing in a remote app depend on it too.'**
+  String get permissionGuideAccessibilityBody;
+
+  /// What happens while Accessibility is off. Shown only while it is off.
+  ///
+  /// In en, this message translates to:
+  /// **'Without it, they can only watch, not control.'**
+  String get permissionGuideAccessibilityOff;
+
+  /// Heading of the note on the background agent permission page.
+  ///
+  /// In en, this message translates to:
+  /// **'Why ask for permissions again?'**
+  String get permissionGuideAgentWhyTitle;
+
+  /// No description provided for @permissionGuideAgentWhyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The background agent is a separate small program, so the system treats it as another app and asks again. It keeps this Mac reachable when the screen is locked or the {product} window is closed. Without it, nobody can connect then.'**
+  String permissionGuideAgentWhyBody(String product);
+
+  /// No description provided for @permissionGuideAgentName.
+  ///
+  /// In en, this message translates to:
+  /// **'In the System Settings list it is called “{name}”.'**
+  String permissionGuideAgentName(String name);
+
+  /// Reassurance under the permission steps: turning these on does not let anyone in by itself.
+  ///
+  /// In en, this message translates to:
+  /// **'Nobody can connect without your password or your approval.'**
+  String get permissionGuideReassure;
 
   /// No description provided for @permissionGuideGranted.
   ///
@@ -7797,6 +7827,12 @@ abstract class AppLocalizations {
   /// **'Quit {product}. In Finder, drag the original app into Applications, then open it from there.'**
   String permissionGuideInstallTranslocatedBody(String product);
 
+  /// No description provided for @permissionGuideInstallAgentNote.
+  ///
+  /// In en, this message translates to:
+  /// **'The background agent lives inside {product}, so it moves with it.'**
+  String permissionGuideInstallAgentNote(String product);
+
   /// No description provided for @permissionGuideInstallAction.
   ///
   /// In en, this message translates to:
@@ -7826,6 +7862,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Nothing needs a reopen right now.'**
   String get permissionGuideErrorNoRestart;
+
+  /// Button in the floating guide beside System Settings that shows what the permission is for.
+  ///
+  /// In en, this message translates to:
+  /// **'What’s this for?'**
+  String get permissionGuidePanelWhy;
+
+  /// Button in the floating guide that goes back from the explanation to the steps.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide'**
+  String get permissionGuidePanelWhyClose;
+
+  /// Why the background agent needs its own permissions, short enough for the floating guide.
+  ///
+  /// In en, this message translates to:
+  /// **'The background agent is a separate small program, so the system asks again. It keeps this Mac reachable when the screen is locked or the window is closed.'**
+  String get permissionGuidePanelAgentWhy;
+
+  /// Spoken name of the app icon that can be dragged out of the floating guide.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag {product} into the list in System Settings'**
+  String permissionGuidePanelDragLabel(String product);
+
+  /// Spoken hint of the app icon that can be dragged out of the floating guide.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag this icon into the list of apps in System Settings.'**
+  String get permissionGuidePanelDragHelp;
 
   /// Floating guide beside System Settings, before the window has appeared.
   ///
