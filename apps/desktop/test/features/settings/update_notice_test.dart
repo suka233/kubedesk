@@ -105,14 +105,68 @@ void main() {
         status: const UpdateStatus(phase: UpdatePhase.ready, version: '0.2.0'),
       );
       expect(find.byKey(_notes), findsNothing);
+      expect(find.byKey(const ValueKey('update-notice-summary')), findsNothing);
     });
 
-    testWidgets('the notes open in a dialog', (tester) async {
+    testWidgets('a line of the notes sits under the headline, with the way to all of them', (
+      tester,
+    ) async {
       await pumpNotice(tester, status: readyUpdate);
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('update-notice-summary'))).data,
+        'Faster reconnects · Smaller installer',
+      );
+      expect(find.text('What’s new'), findsOneWidget);
+    });
+
+    testWidgets('the summary leaves out the markup and the headings', (tester) async {
+      await pumpNotice(tester, status: readyWithLongNotes);
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('update-notice-summary'))).data,
+        'Faster reconnects on unstable networks · Fixes a crash when a display is unplugged',
+      );
+    });
+
+    testWidgets(
+      'the summary shares the line of the headline when there is room, else goes under it',
+      (
+        tester,
+      ) async {
+        double rise(WidgetTester tester, String headline) =>
+            tester.getTopLeft(find.byKey(const ValueKey('update-notice-summary'))).dy -
+            tester.getTopLeft(find.text(headline)).dy;
+
+        await pumpNotice(tester, status: readyUpdate, size: const Size(1200, 500));
+        expect(rise(tester, 'Version 0.2.0 is ready'), lessThan(6));
+
+        await pumpNotice(tester, status: readyUpdate, size: const Size(700, 500));
+        expect(rise(tester, 'Version 0.2.0 is ready'), greaterThan(10));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('the summary stays on one line in a narrow window', (tester) async {
+      await pumpNotice(tester, status: readyWithLongNotes, size: const Size(420, 500));
+      final summary = tester.widget<Text>(find.byKey(const ValueKey('update-notice-summary')));
+      expect(summary.maxLines, 1);
+      expect(summary.overflow, TextOverflow.ellipsis);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the summary is there while the restart waits, too', (tester) async {
+      await pumpNotice(tester, status: waitingUpdate);
+      expect(find.byKey(const ValueKey('update-notice-summary')), findsOneWidget);
+      expect(find.byKey(_notes), findsOneWidget);
+    });
+
+    testWidgets('the notes open in a dialog, rendered', (tester) async {
+      await pumpNotice(tester, status: readyWithLongNotes);
       await tester.tap(find.byKey(_notes));
       await tester.pumpAndSettle();
       expect(find.text('What’s new in 0.2.0'), findsOneWidget);
-      expect(find.textContaining('Smaller installer.'), findsOneWidget);
+      expect(find.text('Highlights'), findsOneWidget);
+      expect(find.textContaining('Clipboard sync on Windows.'), findsOneWidget);
+      expect(find.textContaining('##'), findsNothing);
     });
   });
 
@@ -168,12 +222,7 @@ void main() {
       );
       await tester.tap(find.byKey(_restart));
       await flush(tester);
-      expect(
-        find.text(
-          'Couldn’t get the update from the server. Check your network or proxy and try again.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Couldn’t reach the update server'), findsOneWidget);
       await tester.pumpAndSettle(const Duration(seconds: 5));
     });
   });

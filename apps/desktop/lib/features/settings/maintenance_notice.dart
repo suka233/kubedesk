@@ -8,6 +8,7 @@ import '../../l10n/l10n.dart';
 import '../home/host_support.dart' show isLinuxDesktop;
 import '../onboarding/permission_guide.dart';
 import 'manual_download_button.dart';
+import 'release_notes.dart';
 import 'update_dialogs.dart';
 import 'update_failure.dart';
 import 'update_notice_memory.dart';
@@ -104,7 +105,8 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
     _wasShowing = showing;
     if (!showing) return const SizedBox.shrink();
     void close() => UpdateNoticeMemory.instance.close(status.version);
-    final notes = status.notes.isEmpty
+    final summary = ReleaseNotes.parse(status.notes).summary();
+    final notes = summary.isEmpty
         ? null
         : TextButton(
             key: const ValueKey('update-notice-notes'),
@@ -119,6 +121,7 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
           headline: status.activeSessions > 0
               ? l.updateWaitForSessions(status.activeSessions)
               : l.updateWaitConfirming,
+          summary: summary,
           notes: notes,
           actions: [
             TextButton(
@@ -146,6 +149,7 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
           icon: Icons.system_update_alt_rounded,
           headline: l.updateReady(status.version),
           line: status.activeSessions > 0 ? l.updateReadySessions(status.activeSessions) : null,
+          summary: summary,
           notes: notes,
           actions: [
             FilledButton(
@@ -182,6 +186,10 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
 /// Below this width the actions go under the text.
 const double _kStackWidth = 560;
 
+/// The room the summary of the notes needs, besides the headline, to share its line: the gap, the
+/// link to all the notes and a stretch of the summary that is worth reading.
+const double _kInlineRoom = 440;
+
 final ButtonStyle _compact = ButtonStyle(
   minimumSize: WidgetStateProperty.all(const Size(0, 32)),
   padding: WidgetStateProperty.all(const EdgeInsets.symmetric(horizontal: 14)),
@@ -193,6 +201,19 @@ final ButtonStyle _linkStyle = TextButton.styleFrom(
   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
 );
 
+/// How wide [text] is on one line.
+double _width(BuildContext context, String text, TextStyle style) {
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  )..layout();
+  final width = painter.width;
+  painter.dispose();
+  return width;
+}
+
 /// The bar itself: the mark of the state, the words, the actions, and the close.
 class _NoticeBar extends StatelessWidget {
   const _NoticeBar({
@@ -200,6 +221,7 @@ class _NoticeBar extends StatelessWidget {
     this.icon,
     this.spinner = false,
     this.line,
+    this.summary = '',
     this.notes,
     this.actions = const [],
     this.onClose,
@@ -214,7 +236,10 @@ class _NoticeBar extends StatelessWidget {
   /// A second, quieter line under the headline.
   final String? line;
 
-  /// The entry to the release notes, next to the headline.
+  /// The first lines of the release notes in one line, quiet, under the headline.
+  final String summary;
+
+  /// The entry to the full release notes, at the end of [summary].
   final Widget? notes;
   final List<Widget> actions;
 
@@ -233,28 +258,55 @@ class _NoticeBar extends StatelessWidget {
             )
           : Icon(icon, size: 20, color: t.accent),
     );
-    final words = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          spacing: KdTokens.s12,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Semantics(
-              container: true,
-              liveRegion: true,
-              child: Text(headline, style: text.labelLarge!.copyWith(color: t.textPrimary)),
-            ),
-            ?notes,
-          ],
-        ),
-        if (line != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(line!, style: text.bodySmall!.copyWith(color: t.textSecondary)),
+    final headlineStyle = text.labelLarge!.copyWith(color: t.textPrimary);
+    Widget words({required bool inline}) {
+      final headlineText = Semantics(
+        container: true,
+        liveRegion: true,
+        child: Text(headline, style: headlineStyle),
+      );
+      final summaryRow = [
+        Flexible(
+          child: Text(
+            summary,
+            key: const ValueKey('update-notice-summary'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: text.bodySmall!.copyWith(color: t.textSecondary),
           ),
-      ],
-    );
+        ),
+        if (notes != null) ...[const SizedBox(width: KdTokens.s8), notes!],
+      ];
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (summary.isEmpty)
+            headlineText
+          else if (inline)
+            // Room enough: the summary goes on after the headline, so the bar stays low.
+            Row(
+              children: [
+                headlineText,
+                const SizedBox(width: KdTokens.s12),
+                ...summaryRow,
+              ],
+            )
+          else ...[
+            headlineText,
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Row(children: summaryRow),
+            ),
+          ],
+          if (line != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(line!, style: text.bodySmall!.copyWith(color: t.textSecondary)),
+            ),
+        ],
+      );
+    }
+
     final close = onClose == null
         ? null
         : KdIconButton(
@@ -289,7 +341,16 @@ class _NoticeBar extends StatelessWidget {
                     children: [
                       SizedBox(width: 20, child: Center(child: mark)),
                       const SizedBox(width: KdTokens.s12),
-                      Expanded(child: words),
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (context, room) => words(
+                            inline:
+                                summary.isNotEmpty &&
+                                room.maxWidth - _width(context, headline, headlineStyle) >=
+                                    _kInlineRoom,
+                          ),
+                        ),
+                      ),
                       if (!stacked && actions.isNotEmpty) ...[
                         const SizedBox(width: KdTokens.s12),
                         buttons(),

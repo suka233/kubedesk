@@ -3987,8 +3987,18 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String updateLastChecked(String time) {
-    return '上次检查 $time';
+  String updateCheckedToday(String time) {
+    return '上次检查：今天 $time';
+  }
+
+  @override
+  String updateCheckedYesterday(String time) {
+    return '上次检查：昨天 $time';
+  }
+
+  @override
+  String updateCheckedOn(String date, String time) {
+    return '上次检查：$date $time';
   }
 
   @override
@@ -4063,19 +4073,46 @@ class AppLocalizationsZh extends AppLocalizations {
   String get updateRetry => '重试';
 
   @override
-  String get updateFailNetwork => '没能从更新服务器获取更新，请检查网络或代理后重试。';
+  String get updateFailNetwork => '没能连上更新服务器';
 
   @override
-  String get updateFailVerify => '下载的更新没有通过校验，因此没有安装。';
+  String get updateFailNetworkAdvice => '请检查这台电脑的网络；如果你使用代理，也请确认代理设置没有问题。';
 
   @override
-  String get updateFailDisk => '磁盘空间不足，没能保存更新。';
+  String get updateFailProxy => '检查代理设置';
 
   @override
-  String get updateFailDenied => '安装被取消，或没有获得所需的权限。';
+  String get updateFailVerify => '下载的更新没有通过校验，因此没有安装';
 
   @override
-  String get updateFailGeneric => '更新时出了点问题，请稍后重试。';
+  String get updateFailVerifyAdvice => '文件可能没下载完整，或在传输中被改动。重试会重新下载；如果反复出现，请换个网络再试。';
+
+  @override
+  String get updateFailDisk => '没能把更新保存到磁盘';
+
+  @override
+  String get updateFailDiskAdvice => '请确认磁盘还有可用空间、没有被设为只读，然后重试。';
+
+  @override
+  String get updateFailDenied => '安装被取消，或没有获得所需的权限';
+
+  @override
+  String get updateFailDeniedAdvice => '如果系统弹出了授权窗口，请选择允许，然后再重试。';
+
+  @override
+  String get updateFailService => '后台更新服务没有响应';
+
+  @override
+  String get updateFailServiceAdvice => '请稍后重试；如果一直这样，请重新启动应用后再试。';
+
+  @override
+  String get updateFailGeneric => '更新时出了点问题';
+
+  @override
+  String get updateFailGenericAdvice => '请稍后重试；如果反复出现，请把技术细节反馈给我们。';
+
+  @override
+  String get updateFailDetails => '技术细节';
 
   @override
   String get updateNotesAction => '更新说明';
@@ -4084,6 +4121,28 @@ class AppLocalizationsZh extends AppLocalizations {
   String updateNotesTitle(String version) {
     return '$version 更新说明';
   }
+
+  @override
+  String get updateNotesAll => '查看全部';
+
+  @override
+  String get updateNotesPreviewLabel => '本次更新内容';
+
+  @override
+  String releaseNotesLinkFailed(String url) {
+    return '没能打开浏览器。链接是：$url';
+  }
+
+  @override
+  String whatsNewTitle(String version) {
+    return '已更新到 $version';
+  }
+
+  @override
+  String get whatsNewSubtitle => '来看看这个版本带来了什么。';
+
+  @override
+  String get whatsNewDismiss => '知道了';
 
   @override
   String get updateInstall => '重启以更新';

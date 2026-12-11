@@ -47,11 +47,28 @@
       "version": "String"
     }
   },
-  "updateLastChecked": {
-    "en": "Last checked {time}",
-    "zh": "上次检查 {time}",
-    "desc": "The time of the last update check, already formatted",
+  "updateCheckedToday": {
+    "en": "Last checked today at {time}",
+    "zh": "上次检查：今天 {time}",
+    "desc": "Under the \"up to date\" line; the time of day is already formatted",
     "placeholders": {
+      "time": "String"
+    }
+  },
+  "updateCheckedYesterday": {
+    "en": "Last checked yesterday at {time}",
+    "zh": "上次检查：昨天 {time}",
+    "desc": "Under the \"up to date\" line; the time of day is already formatted",
+    "placeholders": {
+      "time": "String"
+    }
+  },
+  "updateCheckedOn": {
+    "en": "Last checked {date} at {time}",
+    "zh": "上次检查：{date} {time}",
+    "desc": "For a check that was before yesterday; date and time are already formatted",
+    "placeholders": {
+      "date": "String",
       "time": "String"
     }
   },
@@ -155,24 +172,62 @@
     "zh": "重试"
   },
   "updateFailNetwork": {
-    "en": "Couldn’t get the update from the server. Check your network or proxy and try again.",
-    "zh": "没能从更新服务器获取更新，请检查网络或代理后重试。"
+    "en": "Couldn’t reach the update server",
+    "zh": "没能连上更新服务器"
+  },
+  "updateFailNetworkAdvice": {
+    "en": "Check that this computer is online. If you use a proxy, make sure its settings are right.",
+    "zh": "请检查这台电脑的网络；如果你使用代理，也请确认代理设置没有问题。"
+  },
+  "updateFailProxy": {
+    "en": "Proxy settings",
+    "zh": "检查代理设置",
+    "desc": "Button in the failed update row that opens the network proxy settings"
   },
   "updateFailVerify": {
-    "en": "The downloaded update didn’t pass verification, so it was not installed.",
-    "zh": "下载的更新没有通过校验，因此没有安装。"
+    "en": "The downloaded update didn’t pass verification, so it wasn’t installed",
+    "zh": "下载的更新没有通过校验，因此没有安装"
+  },
+  "updateFailVerifyAdvice": {
+    "en": "The file may be incomplete or was changed on the way. Trying again downloads it afresh. If it keeps happening, try another network.",
+    "zh": "文件可能没下载完整，或在传输中被改动。重试会重新下载；如果反复出现，请换个网络再试。"
   },
   "updateFailDisk": {
-    "en": "There isn’t enough disk space to save the update.",
-    "zh": "磁盘空间不足，没能保存更新。"
+    "en": "Couldn’t save the update to disk",
+    "zh": "没能把更新保存到磁盘"
+  },
+  "updateFailDiskAdvice": {
+    "en": "Make sure the disk has free space and isn’t read-only, then try again.",
+    "zh": "请确认磁盘还有可用空间、没有被设为只读，然后重试。"
   },
   "updateFailDenied": {
-    "en": "The installation was cancelled or not allowed.",
-    "zh": "安装被取消，或没有获得所需的权限。"
+    "en": "The installation was cancelled or isn’t allowed",
+    "zh": "安装被取消，或没有获得所需的权限"
+  },
+  "updateFailDeniedAdvice": {
+    "en": "If the system asked for permission, choose Allow, then try again.",
+    "zh": "如果系统弹出了授权窗口，请选择允许，然后再重试。"
+  },
+  "updateFailService": {
+    "en": "The background update service isn’t responding",
+    "zh": "后台更新服务没有响应"
+  },
+  "updateFailServiceAdvice": {
+    "en": "Try again in a moment. If it keeps happening, restart the app and try again.",
+    "zh": "请稍后重试；如果一直这样，请重新启动应用后再试。"
   },
   "updateFailGeneric": {
-    "en": "Something went wrong while updating. Try again in a moment.",
-    "zh": "更新时出了点问题，请稍后重试。"
+    "en": "Something went wrong while updating",
+    "zh": "更新时出了点问题"
+  },
+  "updateFailGenericAdvice": {
+    "en": "Try again in a moment. If it keeps happening, please send us the technical details.",
+    "zh": "请稍后重试；如果反复出现，请把技术细节反馈给我们。"
+  },
+  "updateFailDetails": {
+    "en": "Technical details",
+    "zh": "技术细节",
+    "desc": "Toggle under a failed update that shows the updater’s own message"
   },
   "updateNotesAction": {
     "en": "What’s new",
@@ -184,6 +239,38 @@
     "placeholders": {
       "version": "String"
     }
+  },
+  "updateNotesAll": {
+    "en": "View all",
+    "zh": "查看全部",
+    "desc": "Opens the full release notes from the short preview in the settings"
+  },
+  "updateNotesPreviewLabel": {
+    "en": "In this update",
+    "zh": "本次更新内容",
+    "desc": "Small label above the first lines of the release notes of a ready update"
+  },
+  "releaseNotesLinkFailed": {
+    "en": "Couldn’t open the browser. The link is {url}",
+    "zh": "没能打开浏览器。链接是：{url}",
+    "placeholders": {
+      "url": "String"
+    }
+  },
+  "whatsNewTitle": {
+    "en": "Updated to {version}",
+    "zh": "已更新到 {version}",
+    "placeholders": {
+      "version": "String"
+    }
+  },
+  "whatsNewSubtitle": {
+    "en": "Here’s what’s new in this version.",
+    "zh": "来看看这个版本带来了什么。"
+  },
+  "whatsNewDismiss": {
+    "en": "Got it",
+    "zh": "知道了"
   },
   "updateInstall": {
     "en": "Restart to update",

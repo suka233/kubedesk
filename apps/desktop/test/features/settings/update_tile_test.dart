@@ -15,6 +15,10 @@ const _retry = ValueKey('settings-update-retry');
 const _cancel = ValueKey('settings-update-cancel');
 const _restartNow = ValueKey('settings-update-restart-now');
 const _notes = ValueKey('settings-update-notes');
+const _preview = ValueKey('settings-update-notes-preview');
+const _proxy = ValueKey('settings-update-proxy');
+const _detailsToggle = ValueKey('settings-update-details-toggle');
+const _details = ValueKey('settings-update-details');
 const _idleSwitch = ValueKey('settings-auto-install-update');
 
 /// The main (filled) buttons of the update row: the one action that belongs to the state.
@@ -88,8 +92,29 @@ void main() {
         ),
       );
       expect(maintenance.calls, isEmpty);
-      expect(find.textContaining('Dec 10'), findsOneWidget);
-      expect(find.textContaining('2:36'), findsOneWidget);
+      // The clock of the test is on the 11th, so this was yesterday.
+      // (The space before PM is a narrow no-break space.)
+      expect(find.textContaining(RegExp(r'Last checked yesterday at 2:36\sPM')), findsOneWidget);
+    });
+
+    testWidgets('names today in Chinese, and an older day by its date', (tester) async {
+      final maintenance = await pumpRow(
+        tester,
+        locale: const Locale('zh'),
+        status: UpdateStatus(
+          phase: UpdatePhase.idle,
+          lastCheckedAt: DateTime(2026, 12, 11, 14, 32).toUtc(),
+        ),
+      );
+      expect(find.textContaining('当前版本 0.1.0 · 上次检查：今天 14:32'), findsOneWidget);
+      maintenance.simulateUpdate(
+        UpdateStatus(
+          phase: UpdatePhase.idle,
+          lastCheckedAt: DateTime(2026, 12, 8, 9, 5).toUtc(),
+        ),
+      );
+      await flush(tester);
+      expect(find.textContaining('上次检查：12月8日 09:05'), findsOneWidget);
     });
 
     testWidgets('while checking it only says so', (tester) async {
@@ -166,27 +191,62 @@ void main() {
       await pumpRow(tester, status: readyUpdate);
       expect(find.text('Version 0.2.0 is ready'), findsOneWidget);
       expect(find.text('Restart to start using it.'), findsOneWidget);
-      // The restart is the only main button; the notes are a link beside the headline.
+      // The restart is the only main button; the notes are a quiet panel under the lines.
       expect(_mainButtons(), findsOneWidget);
       expect(find.byKey(_restart), findsOneWidget);
       expect(find.text('Restart to update'), findsOneWidget);
       expect(find.textContaining('sessions are in progress'), findsNothing);
+      expect(find.byKey(_preview), findsOneWidget);
+      expect(find.text('In this update'), findsOneWidget);
+      // Short notes are all there is to see, so there is nothing to open.
+      expect(find.text('Faster reconnects.'), findsOneWidget);
+      expect(find.text('Smaller installer.'), findsOneWidget);
+      expect(find.byKey(_notes), findsNothing);
+    });
+
+    testWidgets('shows the first entries of longer notes and opens all of them', (tester) async {
+      await pumpRow(tester, status: readyWithLongNotes);
+      expect(find.byKey(_preview), findsOneWidget);
+      expect(find.text('Highlights'), findsOneWidget);
+      expect(find.textContaining('Faster reconnects'), findsOneWidget);
+      expect(find.textContaining('Fixes a crash'), findsOneWidget);
+      expect(find.textContaining('Smaller installer'), findsOneWidget);
+      // The fourth entry and what follows wait behind "View all".
+      expect(find.textContaining('Read more in the'), findsNothing);
+      expect(find.text('Fixes'), findsNothing);
+      expect(find.textContaining('Clipboard sync'), findsNothing);
 
       await tester.tap(find.byKey(_notes));
       await tester.pumpAndSettle();
       expect(find.text('What’s new in 0.2.0'), findsOneWidget);
-      expect(find.textContaining('Faster reconnects.'), findsOneWidget);
+      expect(find.textContaining('Read more in the'), findsOneWidget);
+      expect(find.text('Fixes'), findsOneWidget);
+      expect(find.textContaining('Clipboard sync'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('update-notes-close')));
       await tester.pumpAndSettle();
       expect(find.text('What’s new in 0.2.0'), findsNothing);
     });
 
-    testWidgets('has no entry to notes that there are none of', (tester) async {
-      await pumpRow(
+    testWidgets('the notes are read as notes: no markup shows', (tester) async {
+      await pumpRow(tester, status: readyWithLongNotes);
+      expect(find.textContaining('##'), findsNothing);
+      expect(find.textContaining('**'), findsNothing);
+    });
+
+    testWidgets('has no panel for notes that there are none of', (tester) async {
+      final maintenance = await pumpRow(
         tester,
         status: const UpdateStatus(phase: UpdatePhase.ready, version: '0.2.0'),
       );
+      expect(find.byKey(_preview), findsNothing);
       expect(find.byKey(_notes), findsNothing);
+      expect(find.text('In this update'), findsNothing);
+      // Notes that are only white space are none either.
+      maintenance.simulateUpdate(
+        const UpdateStatus(phase: UpdatePhase.ready, version: '0.2.0', notes: ' \n \n'),
+      );
+      await flush(tester);
+      expect(find.byKey(_preview), findsNothing);
     });
 
     testWidgets('without sessions the restart goes straight to installing', (tester) async {
@@ -247,12 +307,7 @@ void main() {
       maintenance.restartError = StateError('update download stalled');
       await tester.tap(find.byKey(_restart));
       await flush(tester);
-      expect(
-        find.text(
-          'Something went wrong while updating. Try again in a moment.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Something went wrong while updating'), findsOneWidget);
       // The button is back for another try.
       expect(tester.widget<FilledButton>(find.byKey(_restart)).onPressed, isNotNull);
     });
@@ -267,7 +322,17 @@ void main() {
       expect(find.text('Cancel update'), findsOneWidget);
       expect(find.text('Restart now'), findsOneWidget);
       expect(find.text('Restart to update'), findsNothing);
+      expect(find.byKey(_preview), findsOneWidget);
+      expect(find.text('Faster reconnects.'), findsOneWidget);
+    });
+
+    testWidgets('shows the notes with "View all" here too', (tester) async {
+      await pumpRow(tester, status: waitingWithLongNotes);
+      expect(find.byKey(_preview), findsOneWidget);
       expect(find.byKey(_notes), findsOneWidget);
+      await tester.tap(find.byKey(_notes));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Clipboard sync'), findsOneWidget);
     });
 
     testWidgets('once the last session has ended it says the update follows', (tester) async {
@@ -354,7 +419,9 @@ void main() {
       expect(_buttons(), findsNothing);
     });
 
-    testWidgets('a failure is told in a sentence, with the updater’s words below', (tester) async {
+    testWidgets('a failure says what happened and what to try, with the updater’s words folded', (
+      tester,
+    ) async {
       final maintenance = await pumpRow(
         tester,
         status: const UpdateStatus(
@@ -364,19 +431,131 @@ void main() {
           errorKind: UpdateErrorKind.network,
         ),
       );
+      expect(find.text('Couldn’t reach the update server'), findsOneWidget);
       expect(
         find.text(
-          'Couldn’t get the update from the server. Check your network or proxy and try again.',
+          'Check that this computer is online. If you use a proxy, make sure its settings are '
+          'right.',
         ),
         findsOneWidget,
       );
-      expect(find.text('update download stalled'), findsOneWidget);
       expect(find.textContaining('KdError'), findsNothing);
-      expect(_buttons(), findsOneWidget);
+      // The updater’s words are one tap away, not on the screen.
+      expect(find.text('Technical details'), findsOneWidget);
+      expect(find.byKey(_details), findsNothing);
+      expect(find.text('update download stalled'), findsNothing);
+      await tester.tap(find.byKey(_detailsToggle));
+      await flush(tester);
+      expect(find.byKey(_details), findsOneWidget);
+      expect(find.text('update download stalled'), findsOneWidget);
+      await tester.tap(find.byKey(_detailsToggle));
+      await flush(tester);
+      expect(find.byKey(_details), findsNothing);
+
       await tester.tap(find.byKey(_retry));
       await flush(tester);
       expect(maintenance.calls, ['check']);
       expect(find.text('You’re up to date'), findsOneWidget);
+    });
+
+    testWidgets('a network failure offers the proxy settings, and nothing else does', (
+      tester,
+    ) async {
+      final maintenance = await pumpRow(
+        tester,
+        status: const UpdateStatus(
+          phase: UpdatePhase.failed,
+          error: 'x',
+          errorKind: UpdateErrorKind.network,
+        ),
+      );
+      expect(find.byKey(_proxy), findsOneWidget);
+      expect(find.text('Proxy settings'), findsOneWidget);
+      await tester.tap(find.byKey(_proxy));
+      await tester.pumpAndSettle();
+      // The same dialog as the proxy row of the server section.
+      expect(find.byKey(const ValueKey('settings-proxy-kind')), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      for (final kind in [
+        UpdateErrorKind.verification,
+        UpdateErrorKind.disk,
+        UpdateErrorKind.denied,
+        UpdateErrorKind.serviceUnavailable,
+        UpdateErrorKind.other,
+        null,
+      ]) {
+        maintenance.simulateUpdate(
+          UpdateStatus(phase: UpdatePhase.failed, error: 'x', errorKind: kind),
+        );
+        await flush(tester);
+        expect(find.byKey(_proxy), findsNothing, reason: '$kind');
+        expect(find.byKey(_retry), findsOneWidget, reason: '$kind');
+      }
+    });
+
+    testWidgets('every kind of failure has its own sentence and advice', (tester) async {
+      final maintenance = await pumpRow(tester);
+      for (final (kind, message, advice) in [
+        (
+          UpdateErrorKind.verification,
+          'The downloaded update didn’t pass verification, so it wasn’t installed',
+          'The file may be incomplete or was changed on the way. Trying again downloads it '
+              'afresh. If it keeps happening, try another network.',
+        ),
+        (
+          UpdateErrorKind.disk,
+          'Couldn’t save the update to disk',
+          'Make sure the disk has free space and isn’t read-only, then try again.',
+        ),
+        (
+          UpdateErrorKind.denied,
+          'The installation was cancelled or isn’t allowed',
+          'If the system asked for permission, choose Allow, then try again.',
+        ),
+        (
+          UpdateErrorKind.serviceUnavailable,
+          'The background update service isn’t responding',
+          'Try again in a moment. If it keeps happening, restart the app and try again.',
+        ),
+        (
+          UpdateErrorKind.other,
+          'Something went wrong while updating',
+          'Try again in a moment. If it keeps happening, please send us the technical details.',
+        ),
+      ]) {
+        maintenance.simulateUpdate(
+          UpdateStatus(phase: UpdatePhase.failed, error: 'diagnostic', errorKind: kind),
+        );
+        await flush(tester);
+        expect(find.text(message), findsOneWidget, reason: '$kind');
+        expect(find.text(advice), findsOneWidget, reason: '$kind');
+      }
+    });
+
+    testWidgets('the details of one failure do not stay open for the next', (tester) async {
+      final maintenance = await pumpRow(
+        tester,
+        status: const UpdateStatus(
+          phase: UpdatePhase.failed,
+          error: 'first diagnostic',
+          errorKind: UpdateErrorKind.disk,
+        ),
+      );
+      await tester.tap(find.byKey(_detailsToggle));
+      await flush(tester);
+      expect(find.text('first diagnostic'), findsOneWidget);
+      maintenance.simulateUpdate(
+        const UpdateStatus(
+          phase: UpdatePhase.failed,
+          error: 'second diagnostic',
+          errorKind: UpdateErrorKind.disk,
+        ),
+      );
+      await flush(tester);
+      expect(find.text('second diagnostic'), findsNothing);
+      expect(find.byKey(_details), findsNothing);
     });
 
     testWidgets('a failure the app cannot tell is still a plain sentence', (tester) async {
@@ -384,19 +563,14 @@ void main() {
         tester,
         status: const UpdateStatus(phase: UpdatePhase.failed, error: 'oops'),
       );
-      expect(
-        find.text('Something went wrong while updating. Try again in a moment.'),
-        findsOneWidget,
-      );
-      expect(find.text('oops'), findsOneWidget);
+      expect(find.text('Something went wrong while updating'), findsOneWidget);
+      expect(find.textContaining('Try again in a moment'), findsOneWidget);
     });
 
-    testWidgets('a failure without any words has no second line', (tester) async {
+    testWidgets('a failure without any words has no technical details', (tester) async {
       await pumpRow(tester, status: const UpdateStatus(phase: UpdatePhase.failed));
-      expect(
-        find.text('Something went wrong while updating. Try again in a moment.'),
-        findsOneWidget,
-      );
+      expect(find.text('Something went wrong while updating'), findsOneWidget);
+      expect(find.byKey(_detailsToggle), findsNothing);
     });
   });
 
@@ -476,7 +650,7 @@ void main() {
       expect(find.text('50%'), findsOneWidget);
       await show(readyWithSessions);
       expect(find.text('新版本 0.2.0 已就绪'), findsOneWidget);
-      expect(find.text('更新说明'), findsOneWidget);
+      expect(find.text('本次更新内容'), findsOneWidget);
       expect(find.text('有 2 个会话进行中。点击后会等会话结束，再自动更新。'), findsOneWidget);
       expect(find.text('重启以更新'), findsOneWidget);
       await show(waitingUpdate);
@@ -492,7 +666,8 @@ void main() {
           errorKind: UpdateErrorKind.verification,
         ),
       );
-      expect(find.text('下载的更新没有通过校验，因此没有安装。'), findsOneWidget);
+      expect(find.text('下载的更新没有通过校验，因此没有安装'), findsOneWidget);
+      expect(find.text('技术细节'), findsOneWidget);
       expect(find.text('重试'), findsOneWidget);
     });
 

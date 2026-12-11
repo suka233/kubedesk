@@ -7197,11 +7197,23 @@ abstract class AppLocalizations {
   /// **'Version {version}'**
   String updateVersionLabel(String version);
 
-  /// The time of the last update check, already formatted
+  /// Under the "up to date" line; the time of day is already formatted
   ///
   /// In en, this message translates to:
-  /// **'Last checked {time}'**
-  String updateLastChecked(String time);
+  /// **'Last checked today at {time}'**
+  String updateCheckedToday(String time);
+
+  /// Under the "up to date" line; the time of day is already formatted
+  ///
+  /// In en, this message translates to:
+  /// **'Last checked yesterday at {time}'**
+  String updateCheckedYesterday(String time);
+
+  /// For a check that was before yesterday; date and time are already formatted
+  ///
+  /// In en, this message translates to:
+  /// **'Last checked {date} at {time}'**
+  String updateCheckedOn(String date, String time);
 
   /// No description provided for @updateChecking.
   ///
@@ -7320,32 +7332,86 @@ abstract class AppLocalizations {
   /// No description provided for @updateFailNetwork.
   ///
   /// In en, this message translates to:
-  /// **'Couldn’t get the update from the server. Check your network or proxy and try again.'**
+  /// **'Couldn’t reach the update server'**
   String get updateFailNetwork;
+
+  /// No description provided for @updateFailNetworkAdvice.
+  ///
+  /// In en, this message translates to:
+  /// **'Check that this computer is online. If you use a proxy, make sure its settings are right.'**
+  String get updateFailNetworkAdvice;
+
+  /// Button in the failed update row that opens the network proxy settings
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy settings'**
+  String get updateFailProxy;
 
   /// No description provided for @updateFailVerify.
   ///
   /// In en, this message translates to:
-  /// **'The downloaded update didn’t pass verification, so it was not installed.'**
+  /// **'The downloaded update didn’t pass verification, so it wasn’t installed'**
   String get updateFailVerify;
+
+  /// No description provided for @updateFailVerifyAdvice.
+  ///
+  /// In en, this message translates to:
+  /// **'The file may be incomplete or was changed on the way. Trying again downloads it afresh. If it keeps happening, try another network.'**
+  String get updateFailVerifyAdvice;
 
   /// No description provided for @updateFailDisk.
   ///
   /// In en, this message translates to:
-  /// **'There isn’t enough disk space to save the update.'**
+  /// **'Couldn’t save the update to disk'**
   String get updateFailDisk;
+
+  /// No description provided for @updateFailDiskAdvice.
+  ///
+  /// In en, this message translates to:
+  /// **'Make sure the disk has free space and isn’t read-only, then try again.'**
+  String get updateFailDiskAdvice;
 
   /// No description provided for @updateFailDenied.
   ///
   /// In en, this message translates to:
-  /// **'The installation was cancelled or not allowed.'**
+  /// **'The installation was cancelled or isn’t allowed'**
   String get updateFailDenied;
+
+  /// No description provided for @updateFailDeniedAdvice.
+  ///
+  /// In en, this message translates to:
+  /// **'If the system asked for permission, choose Allow, then try again.'**
+  String get updateFailDeniedAdvice;
+
+  /// No description provided for @updateFailService.
+  ///
+  /// In en, this message translates to:
+  /// **'The background update service isn’t responding'**
+  String get updateFailService;
+
+  /// No description provided for @updateFailServiceAdvice.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again in a moment. If it keeps happening, restart the app and try again.'**
+  String get updateFailServiceAdvice;
 
   /// No description provided for @updateFailGeneric.
   ///
   /// In en, this message translates to:
-  /// **'Something went wrong while updating. Try again in a moment.'**
+  /// **'Something went wrong while updating'**
   String get updateFailGeneric;
+
+  /// No description provided for @updateFailGenericAdvice.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again in a moment. If it keeps happening, please send us the technical details.'**
+  String get updateFailGenericAdvice;
+
+  /// Toggle under a failed update that shows the updater’s own message
+  ///
+  /// In en, this message translates to:
+  /// **'Technical details'**
+  String get updateFailDetails;
 
   /// No description provided for @updateNotesAction.
   ///
@@ -7358,6 +7424,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'What’s new in {version}'**
   String updateNotesTitle(String version);
+
+  /// Opens the full release notes from the short preview in the settings
+  ///
+  /// In en, this message translates to:
+  /// **'View all'**
+  String get updateNotesAll;
+
+  /// Small label above the first lines of the release notes of a ready update
+  ///
+  /// In en, this message translates to:
+  /// **'In this update'**
+  String get updateNotesPreviewLabel;
+
+  /// No description provided for @releaseNotesLinkFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t open the browser. The link is {url}'**
+  String releaseNotesLinkFailed(String url);
+
+  /// No description provided for @whatsNewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated to {version}'**
+  String whatsNewTitle(String version);
+
+  /// No description provided for @whatsNewSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Here’s what’s new in this version.'**
+  String get whatsNewSubtitle;
+
+  /// No description provided for @whatsNewDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Got it'**
+  String get whatsNewDismiss;
 
   /// No description provided for @updateInstall.
   ///

@@ -2958,10 +2958,31 @@
       }
     }
   },
-  "updateLastChecked": "Last checked {time}",
-  "@updateLastChecked": {
-    "description": "The time of the last update check, already formatted",
+  "updateCheckedToday": "Last checked today at {time}",
+  "@updateCheckedToday": {
+    "description": "Under the \"up to date\" line; the time of day is already formatted",
     "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "updateCheckedYesterday": "Last checked yesterday at {time}",
+  "@updateCheckedYesterday": {
+    "description": "Under the \"up to date\" line; the time of day is already formatted",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "updateCheckedOn": "Last checked {date} at {time}",
+  "@updateCheckedOn": {
+    "description": "For a check that was before yesterday; date and time are already formatted",
+    "placeholders": {
+      "date": {
+        "type": "String"
+      },
       "time": {
         "type": "String"
       }
@@ -3039,11 +3060,26 @@
   "updateInstallingHint": "The app reopens by itself when it is done.",
   "updateCheck": "Check for updates",
   "updateRetry": "Try again",
-  "updateFailNetwork": "Couldn’t get the update from the server. Check your network or proxy and try again.",
-  "updateFailVerify": "The downloaded update didn’t pass verification, so it was not installed.",
-  "updateFailDisk": "There isn’t enough disk space to save the update.",
-  "updateFailDenied": "The installation was cancelled or not allowed.",
-  "updateFailGeneric": "Something went wrong while updating. Try again in a moment.",
+  "updateFailNetwork": "Couldn’t reach the update server",
+  "updateFailNetworkAdvice": "Check that this computer is online. If you use a proxy, make sure its settings are right.",
+  "updateFailProxy": "Proxy settings",
+  "@updateFailProxy": {
+    "description": "Button in the failed update row that opens the network proxy settings"
+  },
+  "updateFailVerify": "The downloaded update didn’t pass verification, so it wasn’t installed",
+  "updateFailVerifyAdvice": "The file may be incomplete or was changed on the way. Trying again downloads it afresh. If it keeps happening, try another network.",
+  "updateFailDisk": "Couldn’t save the update to disk",
+  "updateFailDiskAdvice": "Make sure the disk has free space and isn’t read-only, then try again.",
+  "updateFailDenied": "The installation was cancelled or isn’t allowed",
+  "updateFailDeniedAdvice": "If the system asked for permission, choose Allow, then try again.",
+  "updateFailService": "The background update service isn’t responding",
+  "updateFailServiceAdvice": "Try again in a moment. If it keeps happening, restart the app and try again.",
+  "updateFailGeneric": "Something went wrong while updating",
+  "updateFailGenericAdvice": "Try again in a moment. If it keeps happening, please send us the technical details.",
+  "updateFailDetails": "Technical details",
+  "@updateFailDetails": {
+    "description": "Toggle under a failed update that shows the updater’s own message"
+  },
   "updateNotesAction": "What’s new",
   "updateNotesTitle": "What’s new in {version}",
   "@updateNotesTitle": {
@@ -3053,6 +3089,32 @@
       }
     }
   },
+  "updateNotesAll": "View all",
+  "@updateNotesAll": {
+    "description": "Opens the full release notes from the short preview in the settings"
+  },
+  "updateNotesPreviewLabel": "In this update",
+  "@updateNotesPreviewLabel": {
+    "description": "Small label above the first lines of the release notes of a ready update"
+  },
+  "releaseNotesLinkFailed": "Couldn’t open the browser. The link is {url}",
+  "@releaseNotesLinkFailed": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "whatsNewTitle": "Updated to {version}",
+  "@whatsNewTitle": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "whatsNewSubtitle": "Here’s what’s new in this version.",
+  "whatsNewDismiss": "Got it",
   "updateInstall": "Restart to update",
   "updateAutoCheckTitle": "Check for updates automatically",
   "updateAutoCheckHint": "At startup and every 6 hours, downloads a small signed update manifest from the project website. A new version is then downloaded in the background. You can still check manually when it’s off.",
