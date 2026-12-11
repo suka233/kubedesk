@@ -15,6 +15,7 @@ import 'package:kubedesk_desktop/util/labels.dart' show nameOrId;
 import 'package:kubedesk_desktop/windowing/desktop_integration.dart';
 import 'package:kubedesk_desktop/windowing/fake_desktop_integration.dart';
 import 'package:kubedesk_desktop/windowing/remote_app_windows.dart';
+import 'package:kubedesk_desktop/windowing/window_host.dart';
 import 'package:kubedesk_desktop/windowing/workspace.dart';
 
 import '../../../windowing/fake_window_host.dart';
@@ -112,6 +113,36 @@ class _LateDisplayInventory extends SeamlessMac {
   }
 }
 
+class _ClosingMac extends SeamlessMac {
+  final closeGate = Completer<void>();
+  Future<void>? _closing;
+
+  @override
+  Future<void> close() async {
+    if (currentState.isClosed) return;
+    await (_closing ??= closeGate.future.then((_) => super.close()));
+  }
+}
+
+class _HiddenMainWindowHost extends FakeWindowHost {
+  _HiddenMainWindowHost(this.session);
+
+  final RemoteSession session;
+  SessionState? stateAtQuit;
+
+  @override
+  Future<void> quitIfNoWindows() async {
+    await super.quitIfNoWindows();
+    if (windows.isEmpty) emit(const QuitRequested());
+  }
+
+  @override
+  Future<void> quit() async {
+    stateAtQuit = session.currentState;
+    await super.quit();
+  }
+}
+
 /// The launcher on the rig, with a connection that is the rig's mock Mac.
 class LauncherRig {
   LauncherRig(this.shell, this.launcher, this.presenter, this.connects);
@@ -125,8 +156,14 @@ class LauncherRig {
     AppLinkConnect? connect,
     SeamlessMac? session,
     MockKubeDeskClient? client,
+    FakeWindowHost? windowHost,
+    Future<void> Function()? stopSessions,
   }) async {
-    final shell = await ShellRig.create(session: session);
+    final shell = await ShellRig.create(
+      session: session,
+      windowHost: windowHost,
+      stopSessions: stopSessions,
+    );
     final presenter = FakePresenter();
     final connects = <String>[];
     final kept = client ?? MockKubeDeskClient(options: const MockOptions.test());
@@ -579,6 +616,66 @@ void main() {
       await settle(tester);
       expect(r.shell.session.currentState.isClosed, isTrue);
     });
+
+    for (final timesOut in [false, true]) {
+      seamlessTest(
+        timesOut
+            ? 'closing the last app window still quits when session shutdown times out'
+            : 'closing the last app window quits after the session closes normally',
+        (tester) async {
+          final session = _ClosingMac();
+          final host = _HiddenMainWindowHost(session);
+          var shutdowns = 0;
+          final r = await LauncherRig.create(
+            session: session,
+            windowHost: host,
+            stopSessions: () {
+              shutdowns++;
+              return session.close();
+            },
+          );
+          try {
+            final launch = r.launcher.open(_chrome);
+            await settle(tester);
+            await r.listWindows(tester);
+            expect(await launch, AppLinkResult.opened);
+            expect(r.shell.workspace.mainWindow.tabs.single.isHome, isTrue);
+
+            final windows = r.shell.rig.windows;
+            await windows.closeLocal(windows.windows.single);
+            await tester.pump(kAppWindowsEmptyEnd);
+            await tester.pump();
+            expect(session.ended, 1);
+            expect(host.emptyQuitChecks, 1);
+            expect(shutdowns, 1);
+            expect(host.stateAtQuit, isNull);
+
+            host.emit(const QuitRequested());
+            await tester.pump();
+            expect(shutdowns, 1);
+
+            if (timesOut) {
+              const step = Duration(milliseconds: 1);
+              await tester.pump(Workspace.quitSessionTimeout - step);
+              expect(host.stateAtQuit, isNull);
+              await tester.pump(step);
+              expect(host.stateAtQuit?.isClosed, isFalse);
+            } else {
+              session.closeGate.complete();
+              await tester.pump();
+              expect(host.stateAtQuit?.isClosed, isTrue);
+              expect(host.stateAtQuit?.closeReason, 'local');
+            }
+            expect(host.calls.where((call) => call == 'quit'), hasLength(1));
+          } finally {
+            if (!session.closeGate.isCompleted) {
+              session.closeGate.complete();
+              await session.close();
+            }
+          }
+        },
+      );
+    }
 
     seamlessTest('one that has its own tab since stays up when the app ends', (tester) async {
       final r = await LauncherRig.create();

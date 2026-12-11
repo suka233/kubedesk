@@ -3440,6 +3440,37 @@ impl Root {
                 let _ = reply.send(result);
             }
             Command::Stop(reply) => {
+                self.abandon_switches();
+                for (_, task) in self.attempts.borrow_mut().drain() {
+                    task.abort();
+                }
+                // Give every viewer the shutdown window, including those without a tab.
+                let mut viewer_closes = JoinSet::new();
+                for actor in self.sessions.borrow().values() {
+                    let sender = actor.commands.clone();
+                    viewer_closes.spawn_local(async move {
+                        let (reply, received) = oneshot::channel();
+                        if sender
+                            .send((
+                                SessionCommand {
+                                    kind: "close".into(),
+                                    x: 0.0,
+                                    y: 0.0,
+                                    code: 0,
+                                    down: false,
+                                    text: String::new(),
+                                    scroll_phase: None,
+                                    momentum_phase: None,
+                                },
+                                reply,
+                            ))
+                            .await
+                            .is_ok()
+                        {
+                            let _ = received.await;
+                        }
+                    });
+                }
                 self.cancel_startup().await;
                 self.controller.shutdown().await;
                 self.server_status = None;
@@ -3449,43 +3480,12 @@ impl Root {
                 self.service = None;
                 #[cfg(windows)]
                 self.publish_windows_host_status(None);
-                self.abandon_switches();
-                for (_, task) in self.attempts.borrow_mut().drain() {
-                    task.abort();
-                }
-                let sessions: Vec<_> = self
-                    .sessions
-                    .borrow()
-                    .values()
-                    .map(|actor| actor.commands.clone())
-                    .collect();
-                for sender in sessions {
-                    let (reply, received) = oneshot::channel();
-                    if sender
-                        .send((
-                            SessionCommand {
-                                kind: "close".into(),
-                                x: 0.0,
-                                y: 0.0,
-                                code: 0,
-                                down: false,
-                                text: String::new(),
-                                scroll_phase: None,
-                                momentum_phase: None,
-                            },
-                            reply,
-                        ))
-                        .await
-                        .is_ok()
-                    {
-                        let _ = received.await;
-                    }
-                }
                 let result = if let Some(mut host) = self.host.take() {
                     host.stop().await.map_err(Into::into)
                 } else {
                     Ok(())
                 };
+                while viewer_closes.join_next().await.is_some() {}
                 self.agent_events = None;
                 self.close_agent_confirmations(None);
                 self.agent_confirmation_events.clear();

@@ -396,6 +396,11 @@ class NativeKubeDeskClient
     if (KdRust.instance.initialized) rust.logAppView(message: message);
   }
 
+  /// Drains the native runtime's sessions before the desktop engine is destroyed.
+  static Future<void> stopForExit() async {
+    if (KdRust.instance.initialized) await nativeCall(rust.stop);
+  }
+
   /// Emitted after a fixed verifier has actually been changed in the SDK.
   @override
   Stream<bool> get fixedPasswordChanges => _fixed.stream;

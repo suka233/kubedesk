@@ -258,7 +258,8 @@ void main() {
       (
         tester,
       ) async {
-        final r = await ShellRig.create();
+        final session = SeamlessMac();
+        final r = await ShellRig.create(session: session, stopSessions: session.close);
         final asked = <Uri>[];
         r.shell.onOpenLink = asked.add;
         await r.openBrowser(tester);
@@ -271,7 +272,8 @@ void main() {
         expect(asked, [_link]);
         r.desktop.tapTrayItem(kTrayQuit);
         await settle(tester);
-        // Nobody is connected in a tab, and no one controls this computer: it goes at once.
+        // The session belongs to the remote app. There is no session tab.
+        expect(session.currentState.closeReason, 'local');
         expect(r.host.calls, contains('quit'));
       },
     );

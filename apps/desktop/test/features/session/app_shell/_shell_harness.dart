@@ -46,17 +46,21 @@ class ShellRig {
     SeamlessMac? session,
     AppDesktopMemory? memory,
     AppLocalizations Function()? l10n,
+    FakeWindowHost? windowHost,
+    Future<void> Function()? stopSessions,
   }) async {
-    final host = FakeWindowHost(
-      caps: WindowCapabilities(platform: mac ? 'macos' : 'windows', multiView: true),
-      firstViewId: 40,
-    );
+    final host =
+        windowHost ??
+        FakeWindowHost(
+          caps: WindowCapabilities(platform: mac ? 'macos' : 'windows', multiView: true),
+          firstViewId: 40,
+        );
     final rig = SeamlessRig.create(host: host, session: session);
     final settings = SettingsController.instance = SettingsController(
       MockKubeDeskClient(options: const MockOptions.test()),
     );
     addTearDown(settings.dispose);
-    final workspace = Workspace(host: host);
+    final workspace = Workspace(host: host, stopSessions: stopSessions);
     addTearDown(workspace.dispose);
     await workspace.init();
     final desktop = FakeDesktopIntegration();

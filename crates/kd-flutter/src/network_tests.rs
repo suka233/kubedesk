@@ -52,6 +52,40 @@ async fn wait_for_server(root: &mut Root, matches: impl FnMut(&HostServerStatus)
 }
 
 #[test]
+fn stop_requests_all_viewer_closes_before_waiting_for_replies() {
+    kd_sdk::run(async {
+        let mut root = Root::default();
+        let mut viewers = Vec::new();
+        for id in ["viewer-one", "viewer-two"] {
+            let (commands, requests) = mpsc::channel(1);
+            let (display_commands, _) = mpsc::channel(1);
+            root.sessions.borrow_mut().insert(
+                id.into(),
+                ViewerActor {
+                    commands,
+                    display_commands,
+                    switch: None,
+                },
+            );
+            viewers.push(requests);
+        }
+        let receive_closes = async {
+            let mut replies = Vec::new();
+            for requests in &mut viewers {
+                let (command, reply) = requests.recv().await.unwrap();
+                assert_eq!(command.kind, "close");
+                replies.push(reply);
+            }
+            for reply in replies {
+                reply.send(Ok(())).unwrap();
+            }
+        };
+        tokio::join!(stop_client(&mut root), receive_closes);
+    })
+    .unwrap();
+}
+
+#[test]
 fn cold_start_returns_while_discovery_is_unreachable() {
     kd_sdk::run(async {
         let directory = tempfile::tempdir().unwrap();

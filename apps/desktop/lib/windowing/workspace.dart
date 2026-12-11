@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/widgets.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/native.dart';
 
 import '../shell/tab_pin_memory.dart';
 import '../util/labels.dart' show nameOrId;
@@ -217,7 +218,9 @@ const homeTabId = 'home';
 /// All windows live in one Flutter engine and one isolate, so a [TabState]
 /// can be handed from one [WindowState] to another directly.
 class Workspace extends ChangeNotifier {
-  Workspace({WindowHost? host}) : host = host ?? NativeWindowHost() {
+  Workspace({WindowHost? host, Future<void> Function()? stopSessions})
+    : host = host ?? NativeWindowHost(),
+      _stopSessions = stopSessions ?? NativeKubeDeskClient.stopForExit {
     drag = DragController(this);
   }
 
@@ -225,6 +228,7 @@ class Workspace extends ChangeNotifier {
   static late Workspace instance;
 
   final WindowHost host;
+  final Future<void> Function() _stopSessions;
   late final DragController drag;
   final List<WindowState> windows = [];
   final Map<int, AuxWindowState> auxWindows = {};
@@ -235,6 +239,10 @@ class Workspace extends ChangeNotifier {
   final ValueNotifier<int> newWindowUnsupported = ValueNotifier(0);
   StreamSubscription<WindowEvent>? _events;
   int _focusedViewId = -1;
+  Future<void>? _quitting;
+
+  /// Maximum time the native session shutdown can delay quitting.
+  static const quitSessionTimeout = Duration(seconds: 2);
 
   /// Default size of windows created for torn-off tabs.
   static const sessionWindowSize = Size(1100, 720);
@@ -798,6 +806,10 @@ class Workspace extends ChangeNotifier {
       await host.closeWindow(viewId);
       return;
     }
+    if (w.isMain && _quitting != null) {
+      await _quitting;
+      return;
+    }
     if (sessionsAffectedByClosing(w) == 0 && hostSessionsAffectedByClosing(w) == 0) {
       await closeWindowNow(viewId);
       return;
@@ -819,10 +831,7 @@ class Workspace extends ChangeNotifier {
     final w = windowByView(viewId);
     if (w == null) return;
     if (w.isMain) {
-      _endTabs([
-        for (final other in windows) ...other.tabs.where((t) => !t.isHome),
-      ]);
-      await host.quit();
+      await (_quitting ??= _quitApplication());
       return;
     }
     final gone = [...w.tabs.where((t) => !t.isHome)];
@@ -832,6 +841,19 @@ class Workspace extends ChangeNotifier {
     for (final session in ended) {
       await _closeCameraTabsOf(session);
     }
+  }
+
+  Future<void> _quitApplication() async {
+    _endTabs([
+      for (final window in windows) ...window.tabs.where((tab) => !tab.isHome),
+    ]);
+    try {
+      // The runtime also owns sessions with no tab and closes already in progress.
+      await _stopSessions().timeout(quitSessionTimeout);
+    } on Object catch (error) {
+      debugPrint('Could not finish session shutdown before quitting ($error)');
+    }
+    await host.quit();
   }
 
   // Aux windows --------------------------------------------------------------
