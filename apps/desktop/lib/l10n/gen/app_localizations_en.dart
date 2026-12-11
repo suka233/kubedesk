@@ -835,6 +835,70 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appFilesDropFailed => 'Could not paste the dropped files.';
 
   @override
+  String get appIslandLabel => 'Window controls';
+
+  @override
+  String appIslandStatusSharp(int fps) {
+    return '$fps fps · Sharp';
+  }
+
+  @override
+  String appIslandStatusBackground(int fps) {
+    return '$fps fps · Background';
+  }
+
+  @override
+  String appIslandStatusHidden(int fps) {
+    return '$fps fps · Hidden';
+  }
+
+  @override
+  String get appIslandMore => 'More';
+
+  @override
+  String get appIslandMoreHint => 'Press Ctrl+Alt+Shift+T to open this menu from the keyboard.';
+
+  @override
+  String get appIslandCloseHint =>
+      'Only closes this window. The app keeps running on the other computer.';
+
+  @override
+  String get appIslandRefresh => 'Refresh picture';
+
+  @override
+  String get appIslandRefreshHint => 'Ask the other computer to send the whole picture again.';
+
+  @override
+  String get appIslandPosition => 'Island position';
+
+  @override
+  String get appIslandDockLeft => 'Left';
+
+  @override
+  String get appIslandDockCenter => 'Center';
+
+  @override
+  String get appIslandDockRight => 'Right';
+
+  @override
+  String appIslandCloseAll(String app) {
+    return 'Close all $app windows';
+  }
+
+  @override
+  String get appIslandCloseAllHint =>
+      'Closes every window of this app here. The app keeps running on the other computer, and its windows go back to its screen.';
+
+  @override
+  String appIslandQuit(String app) {
+    return 'Quit $app';
+  }
+
+  @override
+  String get appIslandQuitHint =>
+      'Quits the app on the other computer, as Cmd+Q does there. If there is unsaved work, the app asks about it itself.';
+
+  @override
   String get sessionPermView => 'View screen';
 
   @override

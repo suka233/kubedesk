@@ -419,6 +419,81 @@
   "@appFilesDropFailed": {
     "description": "Error after attempting to paste a file selection"
   },
+  "appIslandLabel": "Window controls",
+  "@appIslandLabel": {
+    "description": "Accessible name of the small black capsule at the top of a remote app's window: it says how the picture is coming in, and holds the buttons to minimize, maximize, close the window and open its menu"
+  },
+  "appIslandStatusSharp": "{fps} fps · Sharp",
+  "@appIslandStatusSharp": {
+    "description": "Status in the capsule while the window has the keyboard and its picture comes in at the full rate. {fps} is the number of pictures a second",
+    "placeholders": {
+      "fps": {
+        "type": "int"
+      }
+    }
+  },
+  "appIslandStatusBackground": "{fps} fps · Background",
+  "@appIslandStatusBackground": {
+    "description": "Status in the capsule while another window has the keyboard, so the picture of this one comes in at a lower rate to leave the bandwidth to that one",
+    "placeholders": {
+      "fps": {
+        "type": "int"
+      }
+    }
+  },
+  "appIslandStatusHidden": "{fps} fps · Hidden",
+  "@appIslandStatusHidden": {
+    "description": "Status in the capsule while the window is minimized or covered all over, so that hardly any picture comes in",
+    "placeholders": {
+      "fps": {
+        "type": "int"
+      }
+    }
+  },
+  "appIslandMore": "More",
+  "@appIslandMore": {
+    "description": "Name of the button of the capsule that opens its menu"
+  },
+  "appIslandMoreHint": "Press Ctrl+Alt+Shift+T to open this menu from the keyboard.",
+  "@appIslandMoreHint": {
+    "description": "Second line of the tooltip of the button that opens the menu of the capsule"
+  },
+  "appIslandCloseHint": "Only closes this window. The app keeps running on the other computer.",
+  "@appIslandCloseHint": {
+    "description": "Second line of the tooltip of the close button of a remote app's window, below \"Close window\": it says that the app is not quit"
+  },
+  "appIslandRefresh": "Refresh picture",
+  "@appIslandRefresh": {
+    "description": "Menu entry of the capsule: asks the other computer to send the whole picture of the window again"
+  },
+  "appIslandRefreshHint": "Ask the other computer to send the whole picture again.",
+  "appIslandPosition": "Island position",
+  "@appIslandPosition": {
+    "description": "Menu entry of the capsule that opens the choice of the side of the window it sits on"
+  },
+  "appIslandDockLeft": "Left",
+  "appIslandDockCenter": "Center",
+  "appIslandDockRight": "Right",
+  "appIslandCloseAll": "Close all {app} windows",
+  "@appIslandCloseAll": {
+    "description": "Menu entry of the capsule: closes every window of this remote app on this computer. The app is not quit",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appIslandCloseAllHint": "Closes every window of this app here. The app keeps running on the other computer, and its windows go back to its screen.",
+  "appIslandQuit": "Quit {app}",
+  "@appIslandQuit": {
+    "description": "Menu entry of the capsule, in red: quits the app on the other computer for real",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appIslandQuitHint": "Quits the app on the other computer, as Cmd+Q does there. If there is unsaved work, the app asks about it itself.",
   "sessionPermView": "View screen",
   "sessionPermInput": "Keyboard and mouse",
   "sessionPermClipboardRead": "Read clipboard",
