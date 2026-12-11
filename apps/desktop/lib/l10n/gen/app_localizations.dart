@@ -9069,10 +9069,10 @@ abstract class AppLocalizations {
   /// **'The other computer moves the app\'s windows onto a screen of its own. This can take a few seconds.'**
   String get appViewOpeningHint;
 
-  /// Second line of the card shown while a remote app opens: where the toolbar is, as it is hidden by default
+  /// Second line of the card shown while a remote app opens: where the controls of its windows are (the small island at the top of a window, or the toolbar where the app is in the session's window), as they are tucked away by default
   ///
   /// In en, this message translates to:
-  /// **'Once it is open, move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, for the toolbar.'**
+  /// **'Once it is open, rest the pointer at the top middle of its window, or press Ctrl+Alt+Shift+T, for its controls.'**
   String get appViewOpeningToolbarHint;
 
   /// No description provided for @appViewStartFailed.

@@ -1,7 +1,9 @@
 // Renders reference images of a remote app shown as windows of its own: two windows and
 // a menu that reaches out of one of them, on a stand-in for the desktop of Windows; a close-up
-// of the corners of a window, with and without the cut; the toolbar; and a window the other
-// computer has paused. In Chinese light and dark and in English light. It only runs when
+// of the corners of a window, with and without the cut; the island at the top of a window (in
+// the window that has the keyboard and in the one that has not, out, with its menu, with the
+// plate over the sharing badge, docked to the left, while the picture waits for a new size);
+// and a window the other computer has paused. In Chinese light and dark and in English light. It only runs when
 // KD_SHOT_DIR names a folder to write them to, and needs a system font with Chinese glyphs
 // (KD_SHOT_FONT, default: a macOS one).
 //
@@ -19,9 +21,12 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_view.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/session_app_windows.dart';
+import 'package:kubedesk_desktop/shell/app_view_memory.dart';
 
+import '../features/session/app_shell/_shell_harness.dart' show ShellRig;
 import '../features/session/app_windows/_seamless_harness.dart'
     show SeamlessMac, SeamlessRig, popup, window;
+import '../features/session/app_windows/_sharing_badge.dart' show BadgeMac;
 import '_shot_support.dart';
 
 const _variants = [
@@ -63,16 +68,20 @@ Future<Uint8List> _appIcon() async {
   return data!.buffer.asUint8List();
 }
 
-SeamlessMac _mac(Locale locale, {required bool dark}) => SeamlessMac(
-  appView: MockAppViewOptions(
+SeamlessMac _mac(Locale locale, {required bool dark, bool badge = false}) {
+  final appView = MockAppViewOptions(
     initialWindows: const [],
     windowFontFamily: 'KdShot',
     chinese: locale.languageCode == 'zh',
     windowsDark: dark,
-  ),
-  peerId: '482 113 906',
-  peerName: locale.languageCode == 'zh' ? '设计部的 MacBook' : "Design team's MacBook",
-);
+  );
+  const peerId = '482113906';
+  final peerName = locale.languageCode == 'zh' ? '设计部的 MacBook' : "Design team's MacBook";
+  // A Mac that draws the sharing badge over the corner of the window, as macOS does.
+  return badge
+      ? BadgeMac(appView: appView, peerId: peerId, peerName: peerName, dark: dark)
+      : SeamlessMac(appView: appView, peerId: peerId, peerName: peerName);
+}
 
 /// The stand-in for a native window: its content over a plain shadow.
 class _Native extends StatelessWidget {
@@ -182,6 +191,42 @@ class _Backdrop extends StatelessWidget {
   }
 }
 
+/// The pointer, drawn where it rests.
+class _Arrow extends StatelessWidget {
+  const _Arrow();
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: const Size(18, 24), painter: _ArrowPainter());
+}
+
+class _ArrowPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(0, 17)
+      ..lineTo(4.5, 13)
+      ..lineTo(7.5, 20)
+      ..lineTo(10.5, 18.6)
+      ..lineTo(7.6, 12)
+      ..lineTo(13, 12)
+      ..close();
+    canvas.drawPath(path, Paint()..color = Colors.white);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Colors.black
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ArrowPainter old) => false;
+}
+
 class _Scene {
   _Scene(this.rig, this.icon);
 
@@ -194,6 +239,7 @@ Future<_Scene> _start(
   Locale locale, {
   required List<AppViewWindow> windows,
   bool dark = false,
+  bool badge = false,
 }) async {
   final png = (await tester.runAsync(_appIcon))!;
   final app = WorkspaceApp(
@@ -204,7 +250,7 @@ Future<_Scene> _start(
     identifier: 'com.example.Notes',
     iconPng: png,
   );
-  final session = _mac(locale, dark: dark);
+  final session = _mac(locale, dark: dark, badge: badge);
   final rig = SeamlessRig.create(session: session);
   unawaited(
     rig.app.open(app, controls: rig.controls, title: (name) => name),
@@ -444,17 +490,195 @@ void main() {
       await _end(tester);
     }, skip: !canShoot);
 
-    testWidgets('the toolbar of the window the user is in, $tag', (tester) async {
-      final scene = await twoWindows(tester, menu: false);
-      await pumpDesktop(tester, scene, withMenu: false);
-      final zone = find.byKey(const ValueKey('app-view-reveal-zone'));
+    // The island ---------------------------------------------------------------------
+
+    /// One large window with the keyboard (large enough for the menu to hang in it), at
+    /// (40, 30) on the desktop. With [plate] the window says where its buttons are, so
+    /// that the plate lies over the sharing badge of the other computer's system.
+    Future<_Scene> oneWindow(WidgetTester tester, {bool plate = false}) async {
+      final scene = await _start(
+        tester,
+        locale,
+        dark: dark,
+        badge: plate,
+        windows: [
+          window(
+            1,
+            title: _t(locale, '备忘录 — 本周', 'Notes — This week'),
+            width: 1120,
+            height: 900,
+            x: 0,
+            y: 0,
+            active: true,
+            titleBar: plate ? const Rect.fromLTWH(0, 0, 560, 30) : null,
+            buttons: plate ? const Rect.fromLTWH(8, 9, 52, 12) : null,
+          ),
+        ],
+      );
+      _place(scene.rig, const {1: Offset(40, 30)});
+      await _settle(tester);
+      scene.rig.host.activatedBy(scene.rig.view(1));
+      await _settle(tester);
+      return scene;
+    }
+
+    /// [oneWindow] on the stand-in desktop; [shrunk] is how much of its size the native
+    /// window is given (the user is changing it).
+    Future<void> pumpOne(
+      WidgetTester tester,
+      _Scene scene, {
+      Size shrunk = const Size(1, 1),
+      Offset? pointer,
+      bool still = false,
+    }) async {
+      shotSize(tester, const Size(660, 540));
+      final windows = scene.rig.windows;
+      final w = windows.windowById(1)!;
+      final size = Size(w.info.widthPx / 2 * shrunk.width, w.info.heightPx / 2 * shrunk.height);
+      await tester.pumpWidget(
+        shotApp(
+          _Backdrop(
+            dark: dark,
+            buttons: [(scene.icon, w.info.title, true)],
+            child: Stack(
+              children: [
+                _Native(
+                  at: const Offset(40, 30),
+                  size: size,
+                  child: AppWindowView(windows: windows, window: w),
+                ),
+                if (pointer case final at?)
+                  Positioned(
+                    left: at.dx,
+                    top: at.dy,
+                    child: const IgnorePointer(child: _Arrow()),
+                  ),
+              ],
+            ),
+          ),
+          brightness: brightness,
+          locale: locale,
+        ),
+      );
+      await _settle(tester);
+    }
+
+    Offset islandOf(WidgetTester tester) =>
+        tester.getCenter(find.byKey(const ValueKey('app-window-island')));
+
+    Future<TestGesture> islandOut(WidgetTester tester) async {
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      await mouse.addPointer(location: const Offset(10, 10));
+      await mouse.addPointer(location: const Offset(2, 2));
       addTearDown(mouse.removePointer);
-      await mouse.moveTo(tester.getCenter(zone));
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.pump(const Duration(milliseconds: 400));
-      await saveShot(tester, 'toolbar-$tag');
+      await tester.pump();
+      await mouse.moveTo(islandOf(tester));
+      await tester.pump(const Duration(milliseconds: 350));
+      await _settle(tester);
+      await mouse.moveTo(
+        tester.getTopLeft(find.byKey(const ValueKey('app-window-island'))) + const Offset(18, 19),
+      );
+      await tester.pump();
+      return mouse;
+    }
+
+    Future<void> menuOpen(WidgetTester tester) async {
+      await islandOut(tester);
+      await tester.tap(find.byKey(const ValueKey('app-island-more')));
+      await _settle(tester);
+    }
+
+    testWidgets(
+      'the islands of two windows, the one with the keyboard and the one without, $tag',
+      (
+        tester,
+      ) async {
+        final scene = await twoWindows(tester, menu: false);
+        await pumpDesktop(tester, scene, withMenu: false);
+        await saveShot(tester, 'island-two-windows-$tag');
+        await _end(tester);
+      },
+      skip: !canShoot,
+    );
+
+    testWidgets('the island of a window, out and with the pointer on it, $tag', (tester) async {
+      final scene = await oneWindow(tester);
+      await pumpOne(tester, scene);
+      await islandOut(tester);
+      final at = tester.getTopLeft(find.byKey(const ValueKey('app-window-island')));
+      await pumpOne(tester, scene, pointer: at + const Offset(26, 22));
+      await saveShot(tester, 'island-expanded-$tag');
+      await _end(tester);
+    }, skip: !canShoot);
+
+    testWidgets('the menu of the island, $tag', (tester) async {
+      final scene = await oneWindow(tester);
+      await pumpOne(tester, scene);
+      await menuOpen(tester);
+      await saveShot(tester, 'island-menu-$tag');
+      await _end(tester);
+    }, skip: !canShoot);
+
+    testWidgets('the window with the plate over the sharing badge, $tag', (tester) async {
+      final scene = await oneWindow(tester, plate: true);
+      await pumpOne(tester, scene);
+      await saveShot(tester, 'island-plate-$tag');
+      await _end(tester);
+    }, skip: !canShoot);
+
+    testWidgets('the island docked to the left, clear of the plate, $tag', (tester) async {
+      final memory = AppViewMemory(toolbarIntroduced: true);
+      final before = AppViewMemory.instance;
+      AppViewMemory.instance = memory;
+      addTearDown(() => AppViewMemory.instance = before);
+      final scene = await oneWindow(tester, plate: true);
+      memory.rememberIslandDock(scene.rig.session.peerId, 'com.example.Notes', AppIslandDock.left);
+      await pumpOne(tester, scene);
+      await saveShot(tester, 'island-dock-left-$tag');
+      await islandOut(tester);
+      await saveShot(tester, 'island-dock-left-expanded-$tag');
+      await tester.tap(find.byKey(const ValueKey('app-island-more')));
+      await _settle(tester);
+      await saveShot(tester, 'island-dock-left-menu-$tag');
+      await _end(tester);
+    }, skip: !canShoot);
+
+    testWidgets('the picture stretched while the other computer lays the window out, $tag', (
+      tester,
+    ) async {
+      final scene = await oneWindow(tester, plate: true);
+      // The user made the window narrower and shorter; what is in it is the old picture, and
+      // the other computer is asked for the new size when the user pauses.
+      await pumpOne(tester, scene, shrunk: const Size(0.78, 0.78), still: true);
+      scene.rig.host.resized(scene.rig.view(1), const Size(880, 700));
+      await tester.pump(const Duration(milliseconds: 40));
+      await saveShot(tester, 'island-sizing-$tag');
+      await _end(tester);
+    }, skip: !canShoot);
+
+    testWidgets('the shortcuts in the menu of the island, $tag', (tester) async {
+      final shell = await ShellRig.create(session: _mac(locale, dark: dark));
+      await shell.openBrowser(
+        tester,
+        windows: [
+          window(
+            1,
+            title: _t(locale, '备忘录 — 本周', 'Notes — This week'),
+            width: 1120,
+            height: 900,
+            active: true,
+          ),
+        ],
+      );
+      _place(shell.rig, const {1: Offset(40, 30)});
+      await _settle(tester);
+      shell.rig.host.activatedBy(shell.rig.view(1));
+      await _settle(tester);
+      final png = (await tester.runAsync(_appIcon))!;
+      await pumpOne(tester, _Scene(shell.rig, png));
+      await menuOpen(tester);
+      await tester.tap(find.byKey(const ValueKey('app-shortcut-submenu')));
+      await _settle(tester);
+      await saveShot(tester, 'island-menu-shortcut-$tag');
       await _end(tester);
     }, skip: !canShoot);
 

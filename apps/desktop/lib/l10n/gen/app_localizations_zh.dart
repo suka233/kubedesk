@@ -5043,7 +5043,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appViewOpeningHint => '对方电脑正在把应用的窗口搬到单独的屏幕上，可能要几秒。';
 
   @override
-  String get appViewOpeningToolbarHint => '打开后，把鼠标移到窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出工具条。';
+  String get appViewOpeningToolbarHint => '打开后，把鼠标停在窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出它的控制按钮和菜单。';
 
   @override
   String appViewStartFailed(String app) {

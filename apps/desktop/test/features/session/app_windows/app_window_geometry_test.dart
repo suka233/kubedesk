@@ -120,4 +120,28 @@ void main() {
       expect(appPopupCornerPx(window(1)), 16);
     });
   });
+
+  group('the picture stretched to the view', () {
+    // 800 by 600 pixels of content: 400 by 300 where there are two pixels to the pixel.
+    test('is not where the view is as large as the content', () {
+      expect(windowStretchOf(const Size(400, 300), window(1), 2), const Offset(1, 1));
+      expect(windowStretchOf(const Size(800, 600), window(1), 1), const Offset(1, 1));
+    });
+
+    test('is not where the view is a pixel and a half off: the sizes only round', () {
+      expect(windowStretchOf(const Size(400.7, 299.3), window(1), 2), const Offset(1, 1));
+      expect(windowStretchOf(const Size(400.76, 300), window(1), 2).dx, isNot(1));
+    });
+
+    test('is how much larger or smaller the view is, across and down by their own', () {
+      expect(windowStretchOf(const Size(600, 300), window(1), 2), const Offset(1.5, 1));
+      expect(windowStretchOf(const Size(400, 150), window(1), 2), const Offset(1, 0.5));
+      expect(windowStretchOf(const Size(200, 450), window(1), 2), const Offset(0.5, 1.5));
+    });
+
+    test('is nothing where there is nothing to go by', () {
+      expect(windowStretchOf(Size.zero, window(1), 2), const Offset(1, 1));
+      expect(windowStretchOf(const Size(400, 300), window(1), 0), const Offset(1, 1));
+    });
+  });
 }

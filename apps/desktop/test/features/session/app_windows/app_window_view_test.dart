@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart' show MockAppViewOptions;
 import 'package:kubedesk_desktop/features/session/app_view_cards.dart';
+import 'package:kubedesk_desktop/features/session/app_view_toolbar.dart' show AppViewToolbarLayer;
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_view.dart';
 import 'package:kubedesk_desktop/features/session/display_picture.dart';
 import 'package:kubedesk_desktop/features/session/session_page.dart';
@@ -240,7 +241,8 @@ void main() {
       final rig = await _rig(tester, [window(1, stream: null)]);
       await _pump(tester, rig, 1);
       expect(find.byKey(const ValueKey('app-window-paused')), findsOneWidget);
-      expect(find.text('Paused'), findsOneWidget);
+      // On the picture's place, and in the island, which says it as well.
+      expect(find.text('Paused'), findsNWidgets(2));
       expect(find.byType(DisplayPicture), findsNothing);
       await tester.tapAt(const Offset(100, 200));
       await settle(tester);
@@ -250,7 +252,7 @@ void main() {
     seamlessTest('the words are in Chinese in a Chinese app', (tester) async {
       final rig = await _rig(tester, [window(1, stream: null)]);
       await _pump(tester, rig, 1, locale: const Locale('zh'));
-      expect(find.text('已暂停'), findsOneWidget);
+      expect(find.text('已暂停'), findsNWidgets(2));
     });
   });
 
@@ -334,44 +336,47 @@ void main() {
       expect(rig.session.appViewPointerLog, isEmpty);
     });
 
-    seamlessTest('known title bar drags immediately and its buttons are the window\'s own', (
-      tester,
-    ) async {
-      final session = _SlowDragProbe();
-      final info = AppViewWindow.fromJson({
-        'window_id': 1,
-        'width_px': 800,
-        'height_px': 600,
-        'width_points': 400,
-        'height_points': 300,
-        'active': true,
-        'stream_id': 0,
-        'title_bar': {'x': 0, 'y': 0, 'width': 400, 'height': 28},
-        'window_buttons': {'x': 8, 'y': 5, 'width': 58, 'height': 14},
-      });
-      final rig = await _rig(tester, [info], session: session);
-      await _pump(tester, rig, 1);
-      final mouse = await _mouse(tester, const Offset(100, 10));
-      await mouse.down(const Offset(100, 10));
-      await mouse.moveTo(const Offset(140, 30));
-      await settle(tester);
-      expect(rig.host.calls, contains('drag:${rig.view(1)}'));
-      expect(session.probes, 0);
-      expect(rig.session.appViewPointerLog, isEmpty);
-      await mouse.up();
-      rig.host.emit(WindowDragEnded(rig.view(1)));
-      await settle(tester);
+    seamlessTest(
+      'known title bar drags immediately and the corner of its buttons is the plate\'s',
+      (
+        tester,
+      ) async {
+        final session = _SlowDragProbe();
+        final info = AppViewWindow.fromJson({
+          'window_id': 1,
+          'width_px': 800,
+          'height_px': 600,
+          'width_points': 400,
+          'height_points': 300,
+          'active': true,
+          'stream_id': 0,
+          'title_bar': {'x': 0, 'y': 0, 'width': 400, 'height': 28},
+          'window_buttons': {'x': 8, 'y': 5, 'width': 58, 'height': 14},
+        });
+        final rig = await _rig(tester, [info], session: session);
+        await _pump(tester, rig, 1);
+        final mouse = await _mouse(tester, const Offset(100, 10));
+        await mouse.down(const Offset(100, 10));
+        await mouse.moveTo(const Offset(140, 30));
+        await settle(tester);
+        expect(rig.host.calls, contains('drag:${rig.view(1)}'));
+        expect(session.probes, 0);
+        expect(rig.session.appViewPointerLog, isEmpty);
+        await mouse.up();
+        rig.host.emit(WindowDragEnded(rig.view(1)));
+        await settle(tester);
 
-      // The window buttons are drawn here, over the other computer's: a press on one is
-      // not sent, it closes the window.
-      await mouse.down(const Offset(20, 10));
-      await mouse.up();
-      await settle(tester);
-      expect(session.probes, 0);
-      expect(_input(rig), isEmpty);
-      expect(rig.windows.windowById(1), isNull);
-      expect(rig.session.appViewWindowLog, isNot(contains('close 1')));
-    });
+        // Where the window buttons are is under the plate over the sharing badge: a press there
+        // is not sent, and not a press on a button either: the buttons are not drawn here.
+        await mouse.down(const Offset(20, 10));
+        await mouse.up();
+        await settle(tester);
+        expect(session.probes, 0);
+        expect(_input(rig), isEmpty);
+        expect(rig.windows.windowById(1), isNotNull);
+        expect(rig.session.appViewWindowLog, isNot(contains('close 1')));
+      },
+    );
 
     seamlessTest('a title bar drawn by the app forwards pointer coordinates without local motion', (
       tester,
@@ -478,33 +483,29 @@ void main() {
     });
   });
 
-  group('the toolbar and the reminders', () {
-    seamlessTest('are in the window the user is in, and not in the one they are not', (
+  group('the island and the reminders', () {
+    seamlessTest('every window has an island, the one the user is in and the ones they are not', (
       tester,
     ) async {
-      final rig = await _rig(tester, [window(1)]);
+      final rig = await _rig(tester, [window(1), window(2, active: true)]);
       await _pump(tester, rig, 1);
-      expect(find.byKey(const ValueKey('app-view-reveal-zone')), findsNothing);
+      expect(find.byKey(const ValueKey('app-window-island')), findsOneWidget);
       rig.host.activatedBy(rig.view(1));
       await settle(tester);
-      expect(find.byKey(const ValueKey('app-view-reveal-zone')), findsOneWidget);
+      expect(find.byKey(const ValueKey('app-window-island')), findsOneWidget);
     });
 
-    seamlessTest('the toolbar comes out at the top of the window and ends the app', (tester) async {
+    seamlessTest('there is no toolbar that comes out at the top of the window', (tester) async {
       final rig = await _rig(tester, [window(1, active: true)]);
       await _pump(tester, rig, 1);
       rig.host.activatedBy(rig.view(1));
       await settle(tester);
       final mouse = await _mouse(tester, const Offset(10, 100));
-      await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('app-view-reveal-zone'))));
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.byKey(const ValueKey('app-view-toolbar')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('app-view-end')));
-      await settle(tester);
-      expect(rig.session.ended, 1);
-      // Nothing of that went to the other computer as a click.
-      expect(rig.session.appViewPointerLog.where((e) => e.$4 is AppViewPointerButton), isEmpty);
+      await mouse.moveTo(const Offset(30, 2));
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.byKey(const ValueKey('app-view-reveal-zone')), findsNothing);
+      expect(find.byKey(const ValueKey('app-view-toolbar')), findsNothing);
+      expect(find.byType(AppViewToolbarLayer), findsNothing);
     });
 
     seamlessTest('a reminder is told in the window the user was in last', (tester) async {

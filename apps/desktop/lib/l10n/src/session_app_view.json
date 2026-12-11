@@ -234,9 +234,9 @@
     "zh": "对方电脑正在把应用的窗口搬到单独的屏幕上，可能要几秒。"
   },
   "appViewOpeningToolbarHint": {
-    "en": "Once it is open, move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, for the toolbar.",
-    "zh": "打开后，把鼠标移到窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出工具条。",
-    "desc": "Second line of the card shown while a remote app opens: where the toolbar is, as it is hidden by default"
+    "en": "Once it is open, rest the pointer at the top middle of its window, or press Ctrl+Alt+Shift+T, for its controls.",
+    "zh": "打开后，把鼠标停在窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出它的控制按钮和菜单。",
+    "desc": "Second line of the card shown while a remote app opens: where the controls of its windows are (the small island at the top of a window, or the toolbar where the app is in the session's window), as they are tucked away by default"
   },
   "appViewStartFailed": {
     "en": "{app} could not be opened",

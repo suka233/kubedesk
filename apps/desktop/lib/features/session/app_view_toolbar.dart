@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -30,30 +29,8 @@ String appViewWinKeyName() => defaultTargetPlatform == TargetPlatform.linux ? 'S
 /// [kToolbarRevealDwell]), not just pass.
 const Size kAppViewRevealZone = Size(240, 6);
 
-/// The same for a window of its own. There the top of the window can belong to
-/// the system: on Windows the first few pixels are the frame the window is
-/// resized by, and the pointer over it never reaches the picture, so a strip at
-/// the very edge cannot be rested in. The strip lies below that, in what is the
-/// middle of the title bar, which has nothing to click there.
-const Size kAppWindowRevealZone = Size(240, 12);
-
-/// How far down from the top edge of a window of its own the strip begins: a
-/// little more than the thickest frame the system draws over the top of it
-/// (eight logical pixels on Windows).
-const double kAppWindowEdgeGuard = 10;
-
-/// How long the pointer has to rest in the strip of a window of its own. A
-/// little longer than at the edge of a picture, as the strip is no longer at
-/// the very edge.
-const Duration kAppWindowRevealDwell = Duration(milliseconds: 400);
-
 /// How far the pointer may move and still be at rest.
 const double kAppViewRestSlop = 4;
-
-/// About how wide the toolbar is. A window that is narrower than this and has buttons
-/// of its own at its left corner gives the toolbar the room that is left of them, so that
-/// it is not laid over them.
-const double kAppViewToolbarSpan = 700;
 
 /// How long the toolbar stays out when it is shown to a person for the first
 /// time.
@@ -216,9 +193,13 @@ class AppViewToolbarReveal extends ChangeNotifier {
   }
 }
 
-/// The toolbar of the window of a remote app, and the strip at the top edge that
-/// brings it out. Over the picture; where the toolbar is away nothing of it is
-/// there but the strip, which only watches the pointer.
+/// The toolbar of the remote app, and the strip at the top edge that brings it out. Over
+/// the picture; where the toolbar is away nothing of it is there but the strip, which only
+/// watches the pointer.
+///
+/// (A remote app that is shown as windows of their own has no toolbar: each window has an
+/// island at its top, which holds the same. This is the one of the app that is shown in
+/// the window of a session.)
 class AppViewToolbarLayer extends StatelessWidget {
   const AppViewToolbarLayer({
     super.key,
@@ -231,9 +212,6 @@ class AppViewToolbarLayer extends StatelessWidget {
     required this.onActionDone,
     required this.scopeNode,
     this.zoneEnabled = true,
-    this.zoneSize = kAppViewRevealZone,
-    this.zoneInset = 0,
-    this.clearLeft = kToolbarEdgeGap,
   });
 
   final AppViewToolbarReveal reveal;
@@ -250,86 +228,71 @@ class AppViewToolbarLayer extends StatelessWidget {
   /// The strip at the top edge is there (not while there is no picture to hover).
   final bool zoneEnabled;
 
-  /// How large the strip is, and how far below the top edge it begins.
-  final Size zoneSize;
-  final double zoneInset;
-
-  /// Where, from the left edge, the toolbar may begin where the window is too narrow for
-  /// it to stand in the middle: the right end of the window's own buttons.
-  final double clearLeft;
-
   @override
   Widget build(BuildContext context) => Positioned.fill(
     child: ListenableBuilder(
       listenable: reveal,
       builder: (context, _) {
         final visible = reveal.visible;
-        return LayoutBuilder(
-          builder: (context, box) => Stack(
-            children: [
-              if (zoneEnabled)
-                Align(
-                  alignment: Alignment.topCenter,
-                  child: Padding(
-                    padding: EdgeInsets.only(top: zoneInset),
-                    child: Listener(
-                      behavior: HitTestBehavior.translucent,
-                      onPointerDown: (_) => reveal.zonePressed(),
-                      child: MouseRegion(
-                        opaque: false,
-                        hitTestBehavior: HitTestBehavior.translucent,
-                        onEnter: (e) => reveal.zoneEntered(e.position),
-                        onHover: (e) => reveal.zoneMoved(e.position),
-                        onExit: (_) => reveal.zoneExited(),
-                        child: SizedBox(
-                          key: const ValueKey('app-view-reveal-zone'),
-                          width: zoneSize.width,
-                          height: zoneSize.height,
-                        ),
-                      ),
+        return Stack(
+          children: [
+            if (zoneEnabled)
+              Align(
+                alignment: Alignment.topCenter,
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: (_) => reveal.zonePressed(),
+                  child: MouseRegion(
+                    opaque: false,
+                    hitTestBehavior: HitTestBehavior.translucent,
+                    onEnter: (e) => reveal.zoneEntered(e.position),
+                    onHover: (e) => reveal.zoneMoved(e.position),
+                    onExit: (_) => reveal.zoneExited(),
+                    child: SizedBox(
+                      key: const ValueKey('app-view-reveal-zone'),
+                      width: kAppViewRevealZone.width,
+                      height: kAppViewRevealZone.height,
                     ),
                   ),
                 ),
-              Positioned(
-                top: 10,
-                left: box.maxWidth < kAppViewToolbarSpan
-                    ? math.max(kToolbarEdgeGap, clearLeft)
-                    : kToolbarEdgeGap,
-                right: kToolbarEdgeGap,
-                child: IgnorePointer(
-                  ignoring: !visible,
-                  child: ExcludeFocus(
+              ),
+            Positioned(
+              top: 10,
+              left: kToolbarEdgeGap,
+              right: kToolbarEdgeGap,
+              child: IgnorePointer(
+                ignoring: !visible,
+                child: ExcludeFocus(
+                  excluding: !visible,
+                  child: ExcludeSemantics(
                     excluding: !visible,
-                    child: ExcludeSemantics(
-                      excluding: !visible,
-                      child: AnimatedSlide(
+                    child: AnimatedSlide(
+                      duration: KdTokens.medium,
+                      curve: KdTokens.curve,
+                      offset: visible ? Offset.zero : const Offset(0, -1.6),
+                      child: AnimatedOpacity(
                         duration: KdTokens.medium,
-                        curve: KdTokens.curve,
-                        offset: visible ? Offset.zero : const Offset(0, -1.6),
-                        child: AnimatedOpacity(
-                          duration: KdTokens.medium,
-                          opacity: visible ? 1 : 0,
-                          child: Align(
-                            alignment: Alignment.topCenter,
-                            child: MouseRegion(
-                              onEnter: (_) => reveal.toolbarEntered(),
-                              onExit: (_) => reveal.toolbarExited(),
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: AppViewToolbar(
-                                  session: session,
-                                  appView: appView,
-                                  stats: stats,
-                                  onFullDesktop: onFullDesktop,
-                                  onEnd: onEnd,
-                                  onActionDone: onActionDone,
-                                  onEscape: () {
-                                    reveal.dismiss();
-                                    onActionDone();
-                                  },
-                                  onMenuChanged: reveal.menuChanged,
-                                  scopeNode: scopeNode,
-                                ),
+                        opacity: visible ? 1 : 0,
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: MouseRegion(
+                            onEnter: (_) => reveal.toolbarEntered(),
+                            onExit: (_) => reveal.toolbarExited(),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: AppViewToolbar(
+                                session: session,
+                                appView: appView,
+                                stats: stats,
+                                onFullDesktop: onFullDesktop,
+                                onEnd: onEnd,
+                                onActionDone: onActionDone,
+                                onEscape: () {
+                                  reveal.dismiss();
+                                  onActionDone();
+                                },
+                                onMenuChanged: reveal.menuChanged,
+                                scopeNode: scopeNode,
                               ),
                             ),
                           ),
@@ -339,8 +302,8 @@ class AppViewToolbarLayer extends StatelessWidget {
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     ),

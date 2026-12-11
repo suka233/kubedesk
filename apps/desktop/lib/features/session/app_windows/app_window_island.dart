@@ -20,6 +20,10 @@ const Duration kAppIslandHoverDelay = Duration(milliseconds: 300);
 /// How long the island stays out after the pointer has left it (and the menu is closed).
 const Duration kAppIslandCollapseDelay = Duration(milliseconds: 1500);
 
+/// How long the island stays out when it is brought out to be seen (see
+/// [AppWindowIslandController.peek]).
+const Duration kAppIslandPeekTime = Duration(milliseconds: 3400);
+
 /// How long it takes the island to come out and to go back.
 const Duration kAppIslandMotion = Duration(milliseconds: 150);
 
@@ -75,6 +79,10 @@ class AppWindowIslandController {
 
   /// Closes the menu.
   void closeMenu() => _state?._menu.close();
+
+  /// Brings the capsule out for [hold], so that a person who has not seen it sees where it
+  /// is. It stays while the pointer is on it or the menu is open.
+  void peek({Duration hold = kAppIslandPeekTime}) => _state?._peek(hold);
 
   /// The menu is open.
   bool get menuOpen => _state?._menuOpen ?? false;
@@ -350,6 +358,16 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
     _expand();
     _openTimer = Timer(kAppIslandMotion, () {
       if (mounted) _menu.open();
+    });
+  }
+
+  void _peek(Duration hold) {
+    if (!mounted) return;
+    _expand();
+    _collapseTimer?.cancel();
+    if (_mustStay) return;
+    _collapseTimer = Timer(hold, () {
+      if (mounted && !_mustStay) _collapse();
     });
   }
 
@@ -934,14 +952,13 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
     final groups = [view, input, window, quit].where((g) => g.isNotEmpty).toList();
     final device = widget.deviceName?.trim() ?? '';
     final detail = widget.connectionDetail?.trim() ?? '';
-    final facts = [device, detail].where((s) => s.isNotEmpty).join(' · ');
     return [
       // The keyboard goes here when the menu opens: it is in the menu, so Esc and the arrow
       // keys are the menu's, and no entry is chosen (a submenu would open on being reached).
       Focus(
         focusNode: _menuStart,
         skipTraversal: true,
-        child: _MenuHeader(app: app, facts: facts),
+        child: _MenuHeader(app: app, facts: [device, detail]),
       ),
       for (final group in groups) ...[const Divider(), ...group],
     ];
@@ -1203,7 +1220,9 @@ class _MenuHeader extends StatelessWidget {
   const _MenuHeader({required this.app, required this.facts});
 
   final String app;
-  final String facts;
+
+  /// What is said under the app, a line each: where it runs, how the connection is.
+  final List<String> facts;
 
   @override
   Widget build(BuildContext context) {
@@ -1222,10 +1241,10 @@ class _MenuHeader extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: text.titleSmall!.copyWith(color: t.textPrimary),
           ),
-          if (facts.isNotEmpty)
+          for (final (i, fact) in facts.where((f) => f.isNotEmpty).indexed)
             Text(
-              facts,
-              key: const ValueKey('app-island-menu-facts'),
+              fact,
+              key: ValueKey('app-island-menu-fact-$i'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: text.bodySmall!.copyWith(

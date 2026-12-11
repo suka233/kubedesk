@@ -89,6 +89,23 @@ Offset popupScreenPosition(Offset parentScreenPx, AppViewWindow parent, AppViewW
 bool mayBeTitleBar(AppViewWindow window, int y) =>
     y >= 0 && y < kAppTitleBandPoints * window.pixelsPerPoint;
 
+/// How much the picture of [window] is stretched to fill its [view] (logical pixels, on a
+/// screen of [pixelRatio] pixels to the logical pixel): the width and the height each
+/// by their own factor. One, one while the view is as large as the window's content, to a
+/// pixel and a half: then the picture is drawn as it is. The view is larger or smaller
+/// where the user has just changed the window's size and the other computer has not yet
+/// laid the window out at the new one; the picture it has is stretched meanwhile.
+Offset windowStretchOf(Size view, AppViewWindow window, double pixelRatio) {
+  final size = appWindowSizePx(window);
+  if (pixelRatio <= 0 || view.isEmpty) return const Offset(1, 1);
+  double factor(double viewPx, double contentPx) =>
+      (viewPx - contentPx).abs() <= 1.5 ? 1 : viewPx / contentPx;
+  return Offset(
+    factor(view.width * pixelRatio, size.width),
+    factor(view.height * pixelRatio, size.height),
+  );
+}
+
 /// Whether two sizes are the same size as far as windows go (to a pixel and a half).
 bool sameWindowSize(Size a, Size b) =>
     (a.width - b.width).abs() <= 1.5 && (a.height - b.height).abs() <= 1.5;

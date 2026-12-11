@@ -5406,7 +5406,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appViewOpeningToolbarHint =>
-      'Once it is open, move the pointer to the top middle of the window, or press Ctrl+Alt+Shift+T, for the toolbar.';
+      'Once it is open, rest the pointer at the top middle of its window, or press Ctrl+Alt+Shift+T, for its controls.';
 
   @override
   String appViewStartFailed(String app) {

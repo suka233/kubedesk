@@ -11,8 +11,9 @@ enum AppIslandDock { left, center, right }
 /// What the user chose for the keys of one remote app of one device: whether
 /// Ctrl is sent as Command, and on which side of its windows the island sits, so
 /// that the next time the same app is opened on the same device it starts the way
-/// it ended. And whether the floating toolbar of a remote app has been shown to the
-/// person yet: its window hides it, so the first one lets it out for a moment, and
+/// it ended. And whether the controls of a remote app (the island at the top of its
+/// window, or the floating toolbar where it is in the session's window) have been shown to
+/// the person yet: they are tucked away, so the first one lets them out for a moment, and
 /// no other does.
 ///
 /// Kept in a small file next to the desktop preferences. A choice that cannot be
@@ -106,7 +107,7 @@ class AppViewMemory extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The toolbar of a remote app window has been shown to the person once.
+  /// The controls of a remote app window have been shown to the person once.
   bool get toolbarIntroduced => _toolbarIntroduced;
 
   void markToolbarIntroduced() {

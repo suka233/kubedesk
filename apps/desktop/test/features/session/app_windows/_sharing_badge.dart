@@ -10,7 +10,14 @@ const Rect kSharingBadge = Rect.fromLTWH(7, 8, 66, 20);
 /// A Mac that draws the sharing badge over every picture it sends: a grey pill with a
 /// screen and a person in it, which covers the window buttons of the picture.
 class BadgeMac extends SeamlessMac {
-  BadgeMac({super.appView, super.titleBar, this.dark = false, this.pixelsPerPoint = 2});
+  BadgeMac({
+    super.appView,
+    super.titleBar,
+    super.peerName,
+    super.peerId,
+    this.dark = false,
+    this.pixelsPerPoint = 2,
+  });
 
   /// The window is drawn with a dark title bar, and the badge with it.
   final bool dark;

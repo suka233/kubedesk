@@ -14,6 +14,10 @@ import 'app_window_geometry.dart';
 /// shows (a window's content, or a menu), both in pixels of the picture; [pixelRatio]
 /// is how many pixels of this screen make a logical pixel.
 ///
+/// [stretch] is how much larger (or smaller) the part is drawn than it is: the picture is
+/// stretched to fill the view while the window has just been resized, and the other computer
+/// has not laid it out at the new size yet (see [windowStretchOf]).
+///
 /// The corners of the part are cut to [cornerPx]. A window of a Mac is captured as a
 /// rectangle with black outside its rounded corners, and its corners can be rounder
 /// than the ones it is cut to here; what is black there is painted over, so that no
@@ -30,6 +34,7 @@ class AppWindowPicture extends StatelessWidget {
     required this.region,
     required this.pixelRatio,
     this.cornerPx = 0,
+    this.stretch = const Offset(1, 1),
   });
 
   final RemoteSession session;
@@ -38,16 +43,18 @@ class AppWindowPicture extends StatelessWidget {
   final Rect region;
   final double pixelRatio;
   final double cornerPx;
+  final Offset stretch;
 
   @override
   Widget build(BuildContext context) {
     final ratio = pixelRatio <= 0 ? 1.0 : pixelRatio;
-    final shown = Size(region.width / ratio, region.height / ratio);
+    final (sx, sy) = (stretch.dx, stretch.dy);
+    final shown = Size(region.width / ratio * sx, region.height / ratio * sy);
     final frame = Rect.fromLTWH(
-      -region.left / ratio,
-      -region.top / ratio,
-      picturePx.width / ratio,
-      picturePx.height / ratio,
+      -region.left / ratio * sx,
+      -region.top / ratio * sy,
+      picturePx.width / ratio * sx,
+      picturePx.height / ratio * sy,
     );
     final radius = cornerPx / ratio;
     final fill = math.min(radius * kAppCornerFillFactor, math.min(shown.width, shown.height) / 2);

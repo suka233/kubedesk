@@ -65,8 +65,16 @@ class AppLocalWindow extends ChangeNotifier {
   /// The size this side last set the native window to, which it reports back.
   Size? setSize;
 
-  /// The user is changing the size: a request is waiting or on its way.
-  bool sizing = false;
+  /// The user is changing the size: a request is waiting or on its way. The picture is the
+  /// old one, stretched, until the other computer has laid the window out again.
+  bool get sizing => _sizing;
+  set sizing(bool value) {
+    if (_sizing == value) return;
+    _sizing = value;
+    notifyListeners();
+  }
+
+  bool _sizing = false;
   Timer? _resizeTimer;
   bool _closing = false;
   bool _nativeDragging = false;

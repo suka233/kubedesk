@@ -273,6 +273,48 @@ void main() {
     });
   });
 
+  group('showing it to a person', () {
+    testWidgets('peek brings it out for a while and then puts it away', (tester) async {
+      final controller = AppWindowIslandController();
+      await _pump(tester, _Host(note: (_) {}, controller: controller));
+      expect(_out(tester), isFalse);
+      controller.peek();
+      await _settle(tester);
+      expect(_out(tester), isTrue);
+      await tester.pump(kAppIslandPeekTime - const Duration(milliseconds: 700));
+      expect(_out(tester), isTrue, reason: 'longer than it takes to go away by itself');
+      await tester.pump(const Duration(milliseconds: 800));
+      await _settle(tester);
+      expect(_out(tester), isFalse);
+    });
+
+    testWidgets('it stays while the pointer is on it, and goes when it leaves', (tester) async {
+      final controller = AppWindowIslandController();
+      await _pump(tester, _Host(note: (_) {}, controller: controller));
+      final mouse = await _mouse(tester);
+      await mouse.moveTo(_centerOfIsland(tester));
+      controller.peek(hold: const Duration(seconds: 1));
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 5));
+      expect(_out(tester), isTrue);
+      await mouse.moveTo(const Offset(400, 400));
+      await tester.pump(kAppIslandCollapseDelay + const Duration(milliseconds: 100));
+      await _settle(tester);
+      expect(_out(tester), isFalse);
+    });
+
+    testWidgets('it stays while the menu is open', (tester) async {
+      final controller = AppWindowIslandController();
+      await _pump(tester, _Host(note: (_) {}, controller: controller));
+      controller.openMenu();
+      await _settle(tester);
+      controller.peek(hold: const Duration(milliseconds: 500));
+      await tester.pump(const Duration(seconds: 5));
+      expect(_out(tester), isTrue);
+      expect(controller.menuOpen, isTrue);
+    });
+  });
+
   group('the press', () {
     testWidgets('moving past the slop starts the drag, once, and does not bring it out', (
       tester,
@@ -444,7 +486,8 @@ void main() {
         last = y;
       }
       expect(find.text('Notes'), findsOneWidget);
-      expect(find.text('Office Mac · Direct · 12 ms'), findsOneWidget);
+      expect(find.text('Office Mac'), findsOneWidget);
+      expect(find.text('Direct · 12 ms'), findsOneWidget);
       expect(find.text('Quit Notes'), findsOneWidget);
       expect(find.text('Close all Notes windows'), findsOneWidget);
     });

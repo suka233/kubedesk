@@ -9,11 +9,14 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../shell/app_view_memory.dart';
+import '../../../util/labels.dart' show linkPathShortLabel, nameOrId;
 import '../../../windowing/remote_app_windows.dart';
 import '../../../windowing/window_controls.dart';
 import '../../../windowing/workspace.dart' show Workspace;
+import '../app_shell/app_shortcut_button.dart';
+import '../app_shell/app_target.dart';
+import '../app_shell/remote_app_shell.dart';
 import '../app_view_cards.dart';
-import '../app_view_toolbar.dart';
 import '../native_cursor.dart';
 import '../session_app_view.dart';
 import '../session_assist.dart';
@@ -22,12 +25,12 @@ import '../session_input_state.dart';
 import '../session_state_overlay.dart';
 import '../session_streams.dart';
 import '../session_view_state.dart';
-import '../toolbar_dock.dart' show kToolbarEdgeGap;
 import 'app_file_target.dart';
-import 'app_window_buttons.dart';
 import 'app_window_geometry.dart';
+import 'app_window_island.dart';
 import 'app_window_keys.dart';
 import 'app_window_picture.dart';
+import 'app_window_plate.dart';
 import 'app_window_press.dart';
 import 'session_app_windows.dart';
 
@@ -81,8 +84,8 @@ class _AppWindowControls implements WindowControls {
 
 /// The content of the native window that stands for one window of a remote app: its
 /// picture, at the size it was drawn, with the corners of a window; the pointer and
-/// the keyboard of this computer going to it; and, in the window that has the keyboard,
-/// the toolbar and the reminders of the other computer.
+/// the keyboard of this computer going to it; the island at its top, in every window; and,
+/// in the window that has the keyboard, the reminders of the other computer.
 class AppWindowView extends StatefulWidget {
   const AppWindowView({super.key, required this.windows, required this.window});
 
@@ -103,9 +106,8 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   late final AppWindowPress _press;
   late final AppFileTarget _files;
   late final _AppWindowControls _controls;
-  late final AppViewToolbarReveal _reveal;
+  final AppWindowIslandController _island = AppWindowIslandController();
   final FocusNode _focus = FocusNode(debugLabel: 'remote app window');
-  final FocusScopeNode _toolbarScope = FocusScopeNode(debugLabel: 'remote app toolbar');
   final GlobalKey _surface = GlobalKey();
   final NativeCursorSync _cursor = NativeCursorSync();
   double _ratio = 1;
@@ -115,6 +117,9 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   bool _plateDown = false;
   bool _introChecked = false;
   bool _imeScheduled = false;
+
+  /// Where the island sits where there is nowhere to remember it.
+  AppIslandDock _dockHere = AppIslandDock.center;
 
   SessionAppWindows get _windows => widget.windows;
   AppLocalWindow get _window => widget.window;
@@ -139,16 +144,19 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     }, _fileDropPoint);
     _files.api?.carets.addListener(_scheduleIme);
     _controls = _AppWindowControls(_windows, _window);
-    _reveal = AppViewToolbarReveal(dwell: kAppWindowRevealDwell)..addListener(_rebuild);
     _window.addListener(_onWindowChanged);
+    _windows.addListener(_rebuild);
     _app.addListener(_onAppChanged);
+    AppViewMemory.instance?.addListener(_rebuild);
     _inputBlock.addListener(_syncLive);
     _live.state.addListener(_syncLive);
     _live.cursor.addListener(_syncCursor);
     _focus.addListener(_syncLive);
-    _toolbarScope.addListener(_onToolbarFocus);
     _syncControls();
-    _introduceToolbar();
+    // The island is not there to be shown to before the first frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _introduceIsland();
+    });
   }
 
   @override
@@ -160,27 +168,24 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   @override
   void dispose() {
     _window.removeListener(_onWindowChanged);
+    _windows.removeListener(_rebuild);
     _app.removeListener(_onAppChanged);
+    AppViewMemory.instance?.removeListener(_rebuild);
     _inputBlock
       ..removeListener(_syncLive)
       ..dispose();
     _live.state.removeListener(_syncLive);
     _live.cursor.removeListener(_syncCursor);
     _focus.removeListener(_syncLive);
-    _toolbarScope.removeListener(_onToolbarFocus);
     _press.cancel();
     _files.api?.carets.removeListener(_scheduleIme);
     _files.dispose();
     _keys.dispose();
     _cursor.release();
-    _reveal
-      ..removeListener(_rebuild)
-      ..dispose();
     _health?.dispose();
     _assist?.dispose();
     _live.dispose();
     _focus.dispose();
-    _toolbarScope.dispose();
     _controls.focusedNotifier.dispose();
     _controls.fullscreenNotifier.dispose();
     super.dispose();
@@ -202,34 +207,34 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       _held &= ~kPrimaryButton;
     }
     if (!_window.focused) {
-      _reveal.dismiss();
       _press.cancel();
       _held = 0;
-    } else if (!_focus.hasFocus && !_toolbarScope.hasFocus) {
+    } else if (!_focus.hasFocus && !_island.menuOpen) {
+      // (Not while the menu of the island has the keyboard: this runs all the time.)
       _focus.requestFocus();
     }
     _syncLive();
-    _introduceToolbar();
+    _introduceIsland();
     _rebuild();
   }
 
   void _onAppChanged() {
-    _introduceToolbar();
+    _introduceIsland();
     _rebuild();
   }
 
-  /// The first time a person has a remote app, the toolbar comes out for a moment so
-  /// that they know it is there.
-  void _introduceToolbar() {
+  /// The first time a person has a remote app, the island comes out for a moment so that
+  /// they know it is there.
+  void _introduceIsland() {
     if (_introChecked || !_window.focused || !_app.active) return;
     _introChecked = true;
     final memory = AppViewMemory.instance;
     if (memory == null || memory.toolbarIntroduced) return;
     memory.markToolbarIntroduced();
-    _reveal.introduce();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _island.peek();
+    });
   }
-
-  void _onToolbarFocus() => _reveal.focusChanged(_toolbarScope.hasFocus);
 
   // Whether input is live ----------------------------------------------------
 
@@ -310,7 +315,22 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
 
   // The pointer -------------------------------------------------------------
 
-  (int, int) _point(Offset local) => hostPoint(local, _ratio);
+  /// How much the picture is stretched to fill the window just now (one, one but while the
+  /// user has just changed the size, and the other computer has not caught up).
+  Offset get _stretch {
+    final box = _surface.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return const Offset(1, 1);
+    return windowStretchOf(box.size, _window.info, _ratio);
+  }
+
+  /// [local] as it would be where the picture is not stretched: the other computer's
+  /// pointer is where it is in the picture, not in the view.
+  Offset _unstretch(Offset local) {
+    final stretch = _stretch;
+    return Offset(local.dx / stretch.dx, local.dy / stretch.dy);
+  }
+
+  (int, int) _point(Offset local) => hostPoint(_unstretch(local), _ratio);
 
   (int, int)? _fileDropPoint(Offset viewPoint) {
     final box = _surface.currentContext?.findRenderObject();
@@ -323,7 +343,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   /// pointer is not the window's. A press there is a press on the title bar (it drags the
   /// window, two of them maximize it), and nothing of it, nor of a move or a wheel, goes to
   /// the other computer, where it would be on the badge.
-  Rect? get _plate => AppWindowButtonsLayout.of(_window.info, _ratio)?.plate;
+  Rect? get _plate => AppWindowPlateLayout.of(_window.info, _ratio, stretch: _stretch)?.plate;
 
   bool _onPlate(Offset local) => _plate?.contains(local) ?? false;
 
@@ -409,7 +429,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   }
 
   void _wantKeyboard() {
-    if (!_focus.hasFocus && !_toolbarScope.hasFocus) _focus.requestFocus();
+    if (!_focus.hasFocus) _focus.requestFocus();
   }
 
   /// A press, a move with a button down, or a release: the buttons that changed go to
@@ -433,7 +453,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
             if (_inputAllowed) sendButton(at, down: true);
           } else {
             final info = _window.info;
-            final points = e.localPosition * (_ratio / info.pixelsPerPoint);
+            final points = _unstretch(e.localPosition) * (_ratio / info.pixelsPerPoint);
             final titleBar = info.titleBar;
             final overButton = info.windowButtons?.contains(points) ?? false;
             _press.down(
@@ -481,13 +501,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
           keys.isControlPressed &&
           keys.isAltPressed &&
           keys.isShiftPressed) {
-        _reveal.force();
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          _toolbarScope.requestFocus();
-          _toolbarScope.nextFocus();
-          if (!_toolbarScope.hasFocus) _reveal.focusChanged(false);
-        });
+        _island.openMenu();
         return KeyEventResult.handled;
       }
     }
@@ -498,6 +512,92 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     if (mounted) _focus.requestFocus();
   }
 
+  // The island ----------------------------------------------------------------
+
+  /// The key the island's place is remembered under for this app on this device: the app's
+  /// identifier where the other computer gave one (see [AppViewLaunch.memoryKey]).
+  String? get _memoryKey => _app.launch?.memoryKey;
+
+  AppIslandDock get _dock {
+    final key = _memoryKey;
+    final remembered = key == null
+        ? null
+        : AppViewMemory.instance?.islandDock(_session.peerId, key);
+    return remembered ?? _dockHere;
+  }
+
+  void _dockChanged(AppIslandDock dock) {
+    _dockHere = dock;
+    final key = _memoryKey;
+    if (key != null) AppViewMemory.instance?.rememberIslandDock(_session.peerId, key, dock);
+    _rebuild();
+  }
+
+  /// Closes every window of the app on this computer, as closing each of them does: the
+  /// app goes on running over there, and ends here with the last of them.
+  void _closeAll() {
+    for (final window in _windows.windows.toList()) {
+      unawaited(_windows.closeLocal(window));
+    }
+  }
+
+  /// Where the left-docked island begins: past the plate over the sharing badge, or past
+  /// where the badge would be if the window has no plate.
+  double _clearLeft(AppWindowPlateLayout? plate) {
+    if (plate != null) return plate.plate.right + 8;
+    final k = _window.info.pixelsPerPoint / _ratio;
+    return (kAppBadgeExtent.right + kAppBadgeMargin) * k + 8;
+  }
+
+  Widget _islandOf(BuildContext context, AppWindowPlateLayout? plate) {
+    final l = context.l10n;
+    final launch = _app.launch;
+    final device = nameOrId(_session.peerName, _session.peerId);
+    final target = launch == null ? null : AppTarget.of(_session, launch.app, deviceName: device);
+    final shortcuts = target != null && target.canLink && RemoteAppShell.instance != null
+        ? AppShortcutSubmenu(target: target, tokens: KdTokens.dark)
+        : null;
+    final fullscreen = _window.state == RemoteAppWindowState.fullscreen;
+    final keyMapping = _app.keyMapping;
+    return ValueListenableBuilder<SessionStats>(
+      valueListenable: _live.stats,
+      builder: (context, stats, _) => AppWindowIsland(
+        controller: _island,
+        presence: _window.presence,
+        framesPerSecond: _window.framesPerSecond,
+        sizing: _window.sizing,
+        paused: _window.paused,
+        maximized: _window.maximized,
+        dock: _dock,
+        clearLeft: _clearLeft(plate),
+        appName: _app.appName ?? _window.info.title,
+        deviceName: device,
+        connectionDetail: [
+          linkPathShortLabel(l, stats.path, route: stats.directRoute),
+          l.sessionUnitMs(stats.rttMs),
+        ].join(' · '),
+        canQuit: _windows.canQuitApplication,
+        keyMapping: keyMapping?.enabled,
+        fullscreen: fullscreen,
+        quality: _session.quality,
+        extraMenuItems: [?shortcuts],
+        onDragStart: () => _windows.startNativeDrag(_window),
+        onMinimize: () => unawaited(_windows.minimize(_window)),
+        onToggleMaximize: () => _windows.toggleMaximized(_window),
+        onClose: () => unawaited(_windows.closeLocal(_window)),
+        onQuit: () => unawaited(_windows.quitApplication()),
+        onCloseAll: _windows.windows.length > 1 ? _closeAll : null,
+        onRefresh: () => _windows.refreshPicture(_window),
+        onFullDesktop: () => unawaited(_app.showFullDesktop(_controls)),
+        onToggleFullscreen: () => unawaited(_controls.setFullscreen(!fullscreen)),
+        onKeyMappingChanged: (on) => unawaited(_app.setKeyMapping(on)),
+        onQualityChanged: (preset) => unawaited(_session.setQuality(preset).whenComplete(_rebuild)),
+        onDockChanged: _dockChanged,
+        onActionDone: _focusPicture,
+      ),
+    );
+  }
+
   // Build -------------------------------------------------------------------
 
   @override
@@ -506,132 +606,120 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     final info = _window.info;
     final stream = info.streamId;
     final t = context.kd;
-    final focused = _window.focused;
     final first = _windows.focusedWindow == _window;
     final radius = _window.maximized ? 0.0 : appWindowCornerPx(info) / _ratio;
-    Widget picture = stream == null
-        ? const SizedBox.expand()
-        : AppWindowPicture(
-            session: _session,
-            streamId: stream,
-            picturePx: info.captureRect.size,
-            region: windowRegionInPicture(info),
-            pixelRatio: _ratio,
-            cornerPx: _window.maximized ? 0 : appWindowCornerPx(info),
-          );
-    picture = ColoredBox(color: t.surface, child: picture);
-    final buttons = AppWindowButtonsLayout.of(info, _ratio);
     return WindowScope(
       controls: _controls,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(radius),
         child: Material(
           type: MaterialType.transparency,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Focus(
-                focusNode: _focus,
-                autofocus: true,
-                onKeyEvent: _onKey,
-                child: Listener(
-                  key: _surface,
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: _onPointer,
-                  onPointerMove: _onPointer,
-                  onPointerUp: _onPointer,
-                  onPointerHover: _onPointer,
-                  onPointerCancel: _onPointer,
-                  onPointerSignal: _onPointer,
-                  onPointerPanZoomUpdate: _onPointer,
-                  child: MouseRegion(
-                    onEnter: (_) {
-                      _inside = true;
-                      _syncCursor();
-                    },
-                    onExit: (_) {
-                      _inside = false;
-                      _syncCursor();
-                    },
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        picture,
-                        if (_window.paused) _PausedCover(title: info.title),
-                      ],
+          // The picture fills the window; while the size was just changed, and the other
+          // computer has not laid the window out at it yet, it is stretched to.
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final stretch = windowStretchOf(box.biggest, info, _ratio);
+              final plate = AppWindowPlateLayout.of(info, _ratio, stretch: stretch);
+              final picture = ColoredBox(
+                color: t.surface,
+                child: stream == null
+                    ? const SizedBox.expand()
+                    : AppWindowPicture(
+                        session: _session,
+                        streamId: stream,
+                        picturePx: info.captureRect.size,
+                        region: windowRegionInPicture(info),
+                        pixelRatio: _ratio,
+                        cornerPx: _window.maximized ? 0 : appWindowCornerPx(info),
+                        stretch: stretch,
+                      ),
+              );
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  Focus(
+                    focusNode: _focus,
+                    autofocus: true,
+                    onKeyEvent: _onKey,
+                    child: Listener(
+                      key: _surface,
+                      behavior: HitTestBehavior.opaque,
+                      onPointerDown: _onPointer,
+                      onPointerMove: _onPointer,
+                      onPointerUp: _onPointer,
+                      onPointerHover: _onPointer,
+                      onPointerCancel: _onPointer,
+                      onPointerSignal: _onPointer,
+                      onPointerPanZoomUpdate: _onPointer,
+                      child: MouseRegion(
+                        onEnter: (_) {
+                          _inside = true;
+                          _syncCursor();
+                        },
+                        onExit: (_) {
+                          _inside = false;
+                          _syncCursor();
+                        },
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            picture,
+                            if (_window.paused) _PausedCover(title: info.title),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-              // The buttons of the window, over the badge that the other computer's system
-              // puts on top of its own.
-              if (buttons != null)
-                Positioned.fill(
-                  child: AppWindowButtonsLayer(
-                    layout: buttons,
-                    active: focused,
-                    maximized: _window.maximized,
-                    onClose: () => unawaited(_windows.closeLocal(_window)),
-                    onMinimize: () => unawaited(_windows.minimize(_window)),
-                    onZoom: () => _windows.toggleMaximized(_window),
-                    cover: stream == null
-                        ? null
-                        : AppWindowBadgeCover(
-                            layout: buttons,
-                            session: _session,
-                            streamId: stream,
-                            picturePx: info.captureRect.size,
-                            region: windowRegionInPicture(info),
-                            pixelRatio: _ratio,
-                          ),
-                  ),
-                ),
-              if (!_connected)
-                Positioned.fill(
-                  child: SessionStateOverlay(
-                    state: _live.state.value,
-                    peerName: _session.peerName,
-                    hasPicture: true,
-                  ),
-                ),
-              ListenableBuilder(listenable: _files, builder: (context, _) => _files.hint(context)),
-              if (focused && _app.active)
-                AppViewToolbarLayer(
-                  reveal: _reveal,
-                  session: _session,
-                  appView: _app,
-                  stats: _live.stats,
-                  onFullDesktop: () => unawaited(_app.showFullDesktop(_controls)),
-                  onEnd: () => unawaited(_app.endNow()),
-                  onActionDone: _focusPicture,
-                  scopeNode: _toolbarScope,
-                  zoneSize: kAppWindowRevealZone,
-                  zoneInset: kAppWindowEdgeGuard,
-                  // Not over the window's own buttons.
-                  clearLeft: buttons == null ? kToolbarEdgeGap : buttons.plate.right + 8,
-                ),
-              if (first)
-                Positioned(
-                  left: 16,
-                  right: 16,
-                  bottom: 16,
-                  child: Align(
-                    alignment: Alignment.bottomRight,
-                    child: AppViewToasts(
-                      notice: _app.notice,
-                      resizing: false,
-                      onFullDesktop: () {
-                        _app.dismissNotice();
-                        unawaited(_app.showFullDesktop(_controls));
-                      },
-                      onDismiss: () {
-                        _app.dismissNotice();
-                        _focusPicture();
-                      },
+                  // The patch over the badge that the other computer's system puts on top
+                  // of the window's own buttons.
+                  if (plate != null && stream != null)
+                    AppWindowBadgeCover(
+                      layout: plate,
+                      session: _session,
+                      streamId: stream,
+                      picturePx: info.captureRect.size,
+                      region: windowRegionInPicture(info),
+                      pixelRatio: _ratio,
                     ),
+                  if (!_connected)
+                    Positioned.fill(
+                      child: SessionStateOverlay(
+                        state: _live.state.value,
+                        peerName: _session.peerName,
+                        hasPicture: true,
+                      ),
+                    ),
+                  ListenableBuilder(
+                    listenable: _files,
+                    builder: (context, _) => _files.hint(context),
                   ),
-                ),
-            ],
+                  // Over all of it, so that the window can be moved and closed where the
+                  // connection is cut. What goes on in it is not the other computer's.
+                  _islandOf(context, plate),
+                  if (first)
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: 16,
+                      child: Align(
+                        alignment: Alignment.bottomRight,
+                        child: AppViewToasts(
+                          notice: _app.notice,
+                          resizing: false,
+                          onFullDesktop: () {
+                            _app.dismissNotice();
+                            unawaited(_app.showFullDesktop(_controls));
+                          },
+                          onDismiss: () {
+                            _app.dismissNotice();
+                            _focusPicture();
+                          },
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
         ),
       ),

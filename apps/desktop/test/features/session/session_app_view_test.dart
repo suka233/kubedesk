@@ -580,11 +580,11 @@ void main() {
       expect(find.byKey(const ValueKey('app-view-opening')), findsOneWidget);
       expect(find.text('Opening Google Chrome on Office Mac…'), findsOneWidget);
       expect(find.byType(RemoteVideoView), findsNothing);
-      // While it opens, the card says where the toolbar of the window will be.
+      // While it opens, the card says where the controls of the window will be.
       expect(
         find.text(
-          'Once it is open, move the pointer to the top middle of the window, or press '
-          'Ctrl+Alt+Shift+T, for the toolbar.',
+          'Once it is open, rest the pointer at the top middle of its window, or press '
+          'Ctrl+Alt+Shift+T, for its controls.',
         ),
         findsOneWidget,
       );
