@@ -300,6 +300,10 @@ impl Features {
                     .map_err(failure)?;
                 clipboard_state(*self.handle.clipboard_state().borrow())
             }
+            "clipboard_sync" => {
+                self.handle.sync_clipboard_from_peer().map_err(failure)?;
+                Value::Null
+            }
             "terminal_open" => {
                 let terminal = self
                     .handle

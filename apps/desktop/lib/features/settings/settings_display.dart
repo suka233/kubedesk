@@ -6,7 +6,7 @@ import '../../l10n/l10n.dart';
 import 'settings_widgets.dart';
 
 /// How new sessions look and behave on this computer: default scaling, the
-/// remote cursor and the mouse buttons. Only sessions opened afterwards use
+/// remote cursor, mouse buttons and display tabs. Only sessions opened afterwards use
 /// these; a session can still be changed on the fly without touching them.
 List<Widget> displayPreferenceTiles(
   BuildContext context,
@@ -46,6 +46,17 @@ List<Widget> displayPreferenceTiles(
         key: const ValueKey('settings-display-swap-buttons'),
         value: s.swapMouseButtons,
         onChanged: (v) => update((s) => s.copyWith(swapMouseButtons: v)),
+      ),
+    ),
+    SettingTile(
+      title: l.settingsOpenDisplayTabs,
+      child: Semantics(
+        label: l.settingsOpenDisplayTabs,
+        child: Switch(
+          key: const ValueKey('settings-open-display-tabs'),
+          value: s.openDisplayTabs,
+          onChanged: (v) => update((s) => s.copyWith(openDisplayTabs: v)),
+        ),
       ),
     ),
   ];

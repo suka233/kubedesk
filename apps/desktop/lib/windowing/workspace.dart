@@ -7,6 +7,13 @@ import 'package:flutter/widgets.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/native.dart';
 
+import '../features/session/display_names.dart';
+import '../features/session/display_text.dart';
+import '../features/session/session_clipboard.dart';
+import '../features/session/session_displays.dart';
+import '../l10n/l10n.dart';
+import '../shell/current_l10n.dart';
+import '../shell/settings_controller.dart';
 import '../shell/tab_pin_memory.dart';
 import '../util/labels.dart' show nameOrId;
 import 'drag_controller.dart';
@@ -21,8 +28,7 @@ enum TabKind {
   /// asked on.
   camera,
 
-  /// One display of a session, in a window of its own. It shares the session
-  /// with the tab that opened it.
+  /// One display, sharing the connection with the tab that opened it.
   display,
 }
 
@@ -63,6 +69,8 @@ class TabState extends ChangeNotifier {
   final FutureOr<void> Function()? onClose;
   String _defaultTitle;
   String? _customTitle;
+  VoidCallback? _stopInitialDisplays;
+  VoidCallback? _stopDisplayTitle;
 
   /// User-chosen title, or the default one.
   String get title => _customTitle ?? _defaultTitle;
@@ -178,6 +186,21 @@ class _WindowControlsImpl implements WindowControls {
     onClose: onClose,
   );
   @override
+  Future<bool> openDisplayTab(
+    RemoteSession session, {
+    required int displayId,
+    required String title,
+    required FutureOr<void> Function() onClose,
+    required bool activate,
+  }) => Workspace.instance.openDisplayTab(
+    session,
+    viewId: viewId,
+    displayId: displayId,
+    title: title,
+    onClose: onClose,
+    activate: activate,
+  );
+  @override
   Future<bool> openAppViewWindow(
     RemoteSession session, {
     required String title,
@@ -220,6 +243,7 @@ const homeTabId = 'home';
 class Workspace extends ChangeNotifier {
   Workspace({
     WindowHost? host,
+    this._settings,
     Future<void> Function()? stopSessions,
     this._beginExit,
     this._installOnExit,
@@ -232,6 +256,7 @@ class Workspace extends ChangeNotifier {
   static late Workspace instance;
 
   final WindowHost host;
+  final SettingsController? _settings;
   final Future<void> Function() _stopSessions;
   final VoidCallback? _beginExit;
   final Future<void> Function()? _installOnExit;
@@ -267,6 +292,7 @@ class Workspace extends ChangeNotifier {
     main.focused.value = true;
     windows.add(main);
     _focusedViewId = main.viewId;
+    addListener(_syncClipboardFocus);
     _events = host.events.listen(_onEvent);
     // The system can have put the window in full screen before the interface
     // started (a window restored as it was left): no event tells of that.
@@ -281,6 +307,7 @@ class Workspace extends ChangeNotifier {
 
   @override
   void dispose() {
+    SessionClipboard.activate(null);
     unawaited(_events?.cancel());
     super.dispose();
   }
@@ -308,6 +335,11 @@ class Workspace extends ChangeNotifier {
   /// The window that currently has keyboard focus, if it is one of ours.
   WindowState? get focusedWindow => windowByView(_focusedViewId);
 
+  void _syncClipboardFocus() {
+    final tab = focusedWindow?.activeTab;
+    SessionClipboard.activate(tab?.kind == TabKind.camera ? null : tab?.session);
+  }
+
   /// Whether this system can show more than one window.
   bool get canCreateWindows => capabilities.multiView;
 
@@ -316,6 +348,15 @@ class Workspace extends ChangeNotifier {
   /// Opens [session] in a new tab of the main window (or of [viewId]) and
   /// activates it.
   TabState openSession(RemoteSession session, {int? viewId, String? title}) {
+    return _openSession(session, viewId: viewId, title: title, initial: true);
+  }
+
+  TabState _openSession(
+    RemoteSession session, {
+    int? viewId,
+    String? title,
+    required bool initial,
+  }) {
     final asked = viewId != null ? windowByView(viewId) : null;
     // The window of a remote app is not the place for another tab.
     final window = asked == null || asked.immersive ? mainWindow : asked;
@@ -326,6 +367,8 @@ class Workspace extends ChangeNotifier {
       // A name that only repeats the ID says nothing more than the ID.
       title: title ?? nameOrId(session.peerName, session.peerId),
     );
+    final views = SessionDisplayViews.of(session);
+    views?.attachMain();
     // A device whose tab was pinned gets a pinned tab again. A second connection
     // to a device that is open already is an extra one, not the pinned one.
     if ((TabPinMemory.instance?.isPinned(session.peerId) ?? false) &&
@@ -337,7 +380,114 @@ class Workspace extends ChangeNotifier {
     window.touch();
     notifyListeners();
     unawaited(host.focusWindow(window.viewId));
+    if (initial && views != null && _settings?.value.openDisplayTabs == true) {
+      _openInitialDisplays(tab, views);
+    }
     return tab;
+  }
+
+  void _openInitialDisplays(TabState tab, SessionDisplayViews views) {
+    final session = views.session;
+    final subscriptions = <StreamSubscription<Object?>>[];
+    void stop() {
+      for (final subscription in subscriptions) {
+        unawaited(subscription.cancel());
+      }
+      tab._stopInitialDisplays = null;
+    }
+
+    void openWhenReady() {
+      if (session.currentState.isClosed) {
+        stop();
+      } else if (session.currentState.kind == SessionStateKind.connected &&
+          session.currentDisplays.isNotEmpty) {
+        stop();
+        final l = currentL10n(language: _settings!.value.language);
+        unawaited(openAllDisplays(tab.id, l).catchError((Object _) {}));
+      }
+    }
+
+    tab._stopInitialDisplays = stop;
+    subscriptions.addAll([
+      session.state.listen((_) => openWhenReady()),
+      session.displays.listen((_) => openWhenReady()),
+    ]);
+    openWhenReady();
+  }
+
+  /// Whether this tab's session can show its displays together.
+  bool canOpenAllDisplays(TabState tab) {
+    if (tab.kind != TabKind.session && tab.displayId == null) return false;
+    final session = tab.session!;
+    final views = SessionDisplayViews.of(session);
+    return views != null &&
+        views.multi &&
+        !views.matchOnly &&
+        session.currentState.kind == SessionStateKind.connected &&
+        SessionDisplayViews.normalDisplays(session.currentDisplays).length > 1;
+  }
+
+  /// Opens displays that do not have a view yet, without changing the active tab.
+  Future<void> openAllDisplays(String tabId, AppLocalizations l) async {
+    final tab = tabById(tabId);
+    if (tab == null || !canOpenAllDisplays(tab)) return;
+    final session = tab.session!;
+    final views = SessionDisplayViews.of(session)!;
+    final entries = displayEntries(
+      l,
+      SessionDisplayViews.normalDisplays(session.currentDisplays),
+      matchedId: views.access.matchWindow?.matchWindowState.display?.id,
+    );
+    final main = tabById(sessionTabId(session));
+    if (main != null) _labelMainDisplay(main, views, l);
+    for (final entry in entries) {
+      final window = windowOfTab(tabId);
+      if (window == null) return;
+      final id = entry.display.id;
+      if ((!views.tiled && main != null && views.mainDisplayId == id) ||
+          tabById(displayTabId(session, id)) != null) {
+        continue;
+      }
+      await views.openTab(
+        id,
+        controls: window.controls,
+        title: displayWindowTitle(l, session, entry.name),
+        activate: false,
+      );
+    }
+  }
+
+  void _labelMainDisplay(TabState tab, SessionDisplayViews views, AppLocalizations l) {
+    if (tab._stopDisplayTitle != null) return;
+    final base = tab._defaultTitle;
+    void updateTitle() {
+      final displays = SessionDisplayViews.normalDisplays(views.session.currentDisplays);
+      final shown = views.tiled ? null : views.mainDisplayId;
+      final display = displays.where((display) => display.id == shown).firstOrNull;
+      final title = display == null
+          ? base
+          : l.sessionDisplayWindowTitle(
+              base,
+              displayNameOf(
+                l,
+                displays,
+                display,
+                matchedId: views.access.matchWindow?.matchWindowState.display?.id,
+              ),
+            );
+      if (tab._defaultTitle != title) {
+        tab.defaultTitle = title;
+        windowOfTab(tab.id)?.touch();
+      }
+    }
+
+    views.addListener(updateTitle);
+    final inventory = views.session.displays.listen((_) => updateTitle());
+    tab._stopDisplayTitle = () {
+      views.removeListener(updateTitle);
+      unawaited(inventory.cancel());
+    };
+    updateTitle();
   }
 
   /// Opens the tab that shows the camera of [session], right after the tab of
@@ -383,6 +533,44 @@ class Workspace extends ChangeNotifier {
   static String displayTabId(RemoteSession session, int displayId) =>
       'display-${session.sessionId}-$displayId';
 
+  /// Adds one display of [session] to [viewId], reusing an open view of it.
+  Future<bool> openDisplayTab(
+    RemoteSession session, {
+    required int viewId,
+    required int displayId,
+    required String title,
+    required FutureOr<void> Function() onClose,
+    required bool activate,
+  }) async {
+    final window = windowByView(viewId);
+    if (window == null ||
+        window.immersive ||
+        session.currentState.isClosed ||
+        !_viewed(session, {})) {
+      return false;
+    }
+    final id = displayTabId(session, displayId);
+    final current = windowOfTab(id);
+    if (current != null) {
+      if (activate) await moveTab(id, viewId);
+    } else {
+      window.tabs.add(
+        TabState(
+          id: id,
+          kind: TabKind.display,
+          session: session,
+          displayId: displayId,
+          title: title,
+          onClose: onClose,
+        ),
+      );
+      window.touch();
+      notifyListeners();
+    }
+    if (activate) activateTab(id);
+    return true;
+  }
+
   /// Opens a window that shows one display of [session] and nothing else. The
   /// window shares the session with the tab that is open already; closing it
   /// runs [onClose], and ends the session only when it was the last view of it.
@@ -396,11 +584,10 @@ class Workspace extends ChangeNotifier {
     required FutureOr<void> Function() onClose,
   }) async {
     final id = displayTabId(session, displayId);
-    final open = tabById(id);
-    if (open != null) {
+    if (tabById(id) != null) {
+      final detached = await detachTab(id);
+      if (detached == null) return false;
       activateTab(id);
-      final window = windowOfTab(id);
-      if (window != null) unawaited(host.focusWindow(window.viewId));
       return true;
     }
     if (!canCreateWindows) {
@@ -496,7 +683,7 @@ class Workspace extends ChangeNotifier {
     final id = sessionTabId(session);
     final window = windowOfTab(id);
     if (window == null) {
-      openSession(session);
+      _openSession(session, initial: false);
       return;
     }
     activateTab(id);
@@ -621,7 +808,7 @@ class Workspace extends ChangeNotifier {
     return dst;
   }
 
-  /// Closes a tab. A session tab ends its session; the last tab of a
+  /// Closes a tab. A session ends with its last view; the last tab of a
   /// secondary window closes that window. The home tab cannot be closed.
   Future<void> closeTab(String tabId) async {
     final w = windowOfTab(tabId);
@@ -743,7 +930,12 @@ class Workspace extends ChangeNotifier {
   /// let go), and its session unless another tab still shows it ([closing] are
   /// the tabs that go away together with this one). Returns whether the session
   /// was ended.
-  bool _endTab(TabState tab, Set<TabState> closing) {
+  bool _endTab(TabState tab, Set<TabState> closing, {Set<RemoteSession>? ended}) {
+    if (tab.kind == TabKind.session) {
+      tab._stopInitialDisplays?.call();
+      tab._stopDisplayTitle?.call();
+      SessionDisplayViews.of(tab.session!)?.detachMain();
+    }
     final onClose = tab.onClose;
     if (onClose != null) {
       unawaited(Future<void>.sync(onClose).catchError((Object _) {}));
@@ -756,6 +948,7 @@ class Workspace extends ChangeNotifier {
             false)) {
       return false;
     }
+    if (ended != null && !ended.add(s)) return false;
     unawaited(s.close().catchError((Object _) {}));
     return true;
   }
@@ -763,10 +956,11 @@ class Workspace extends ChangeNotifier {
   /// [_endTab] for tabs that are closed together.
   Set<RemoteSession> _endTabs(Iterable<TabState> tabs) {
     final closing = tabs.toSet();
-    return {
-      for (final tab in closing)
-        if (_endTab(tab, closing)) tab.session!,
-    };
+    final ended = <RemoteSession>{};
+    for (final tab in closing) {
+      _endTab(tab, closing, ended: ended);
+    }
+    return ended;
   }
 
   Future<void> _destroyWindow(WindowState w) async {
@@ -934,6 +1128,7 @@ class Workspace extends ChangeNotifier {
         } else if (_focusedViewId == viewId) {
           _focusedViewId = -1;
         }
+        _syncClipboardFocus();
       case WindowCloseRequested(:final viewId, remoteApp: false):
         unawaited(requestCloseWindow(viewId));
       case WindowClosed(:final viewId, remoteApp: false):

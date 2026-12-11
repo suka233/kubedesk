@@ -5929,6 +5929,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionDisplayOpenWindow => 'Open in new window';
 
   @override
+  String get sessionDisplayOpenTab => 'Open in tab';
+
+  @override
   String get sessionDisplayMore => 'More for this display';
 
   @override
@@ -5979,7 +5982,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionDisplayLimit =>
-      'At most 4 displays can be shown at once. Close a display window or leave the tiled view first.';
+      'At most 4 displays can be shown at once. Close a display tab or window, or leave the tiled view first.';
 
   @override
   String get sessionDisplayActionFailed => 'The displays could not be changed. Try again.';
@@ -6611,6 +6614,9 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get winSessionWhySwap =>
       'Swapping who controls whom does not work in a Remote Desktop session. Switch to the console session first.';
+
+  @override
+  String get settingsOpenDisplayTabs => 'Open a tab for each display on connection';
 
   @override
   String get settingsTitle => 'Settings';
@@ -7722,6 +7728,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tabOpenAnother => 'Open another connection';
+
+  @override
+  String get tabOpenAllDisplays => 'Open all displays';
 
   @override
   String get tabCopyDeviceId => 'Copy device ID';

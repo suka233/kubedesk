@@ -27,16 +27,23 @@ void main() {
     expect(restored.hashCode, settings.hashCode);
     expect(HostSecuritySettings.fromJson({}), const HostSecuritySettings());
     for (final scale in DisplayScale.values) {
-      final app = AppSettings(defaultScale: scale, showRemoteCursor: false, swapMouseButtons: true);
+      final app = AppSettings(
+        defaultScale: scale,
+        showRemoteCursor: false,
+        swapMouseButtons: true,
+        openDisplayTabs: false,
+      );
       final decoded = decodeSettings(encodeSettings(app));
       expect(decoded.defaultScale, scale);
       expect(decoded.showRemoteCursor, false);
       expect(decoded.swapMouseButtons, true);
+      expect(decoded.openDisplayTabs, false);
       expect(app.copyWith(theme: ThemeSetting.dark).defaultScale, scale);
     }
     expect(decodeSettings({}).defaultScale, DisplayScale.fit);
     expect(decodeSettings({}).showRemoteCursor, true);
     expect(decodeSettings({}).swapMouseButtons, false);
+    expect(decodeSettings({}).openDisplayTabs, true);
   });
 
   test('toolbar preferences round trip, default to centred, and stay within range', () {

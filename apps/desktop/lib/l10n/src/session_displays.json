@@ -3,6 +3,10 @@
     "en": "Open in new window",
     "zh": "在新窗口中打开"
   },
+  "sessionDisplayOpenTab": {
+    "en": "Open in tab",
+    "zh": "在标签页中打开"
+  },
   "sessionDisplayMore": {
     "en": "More for this display",
     "zh": "此显示器的更多操作"
@@ -79,8 +83,8 @@
     }
   },
   "sessionDisplayLimit": {
-    "en": "At most 4 displays can be shown at once. Close a display window or leave the tiled view first.",
-    "zh": "最多同时显示 4 块显示器。请先关闭一个显示器窗口，或退出平铺视图。"
+    "en": "At most 4 displays can be shown at once. Close a display tab or window, or leave the tiled view first.",
+    "zh": "最多同时显示 4 块显示器。请先关闭一个显示器标签页或窗口，或退出平铺视图。"
   },
   "sessionDisplayActionFailed": {
     "en": "The displays could not be changed. Try again.",

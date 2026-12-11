@@ -1,4 +1,8 @@
 {
+  "settingsOpenDisplayTabs": {
+    "en": "Open a tab for each display on connection",
+    "zh": "连接时为每块屏幕打开一个标签页"
+  },
   "settingsTitle": {
     "en": "Settings",
     "zh": "设置"

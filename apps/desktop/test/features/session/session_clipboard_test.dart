@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,7 +10,11 @@ import 'package:kubedesk_desktop/features/session/session_clipboard.dart';
 import 'package:kubedesk_desktop/features/session/session_page.dart';
 import 'package:kubedesk_desktop/features/session/session_view_state.dart';
 import 'package:kubedesk_desktop/shell/clipboard_memory.dart';
+import 'package:kubedesk_desktop/windowing/window_host.dart';
+import 'package:kubedesk_desktop/windowing/workspace.dart';
 
+import '../../windowing/fake_window_host.dart';
+import '../../windowing/pump.dart';
 import '_harness.dart';
 
 /// A clipboard that starts off, as a session's does, and that tests can feed.
@@ -71,6 +76,35 @@ class _Session extends FakeRemoteSession {
   ClipboardSync get clipboard => clip;
 }
 
+class _PeerClipboard {
+  (_DesktopSession, ClipboardContent)? current;
+}
+
+class _DesktopSession extends MockRemoteSession implements DesktopClipboardAccess {
+  _DesktopSession(String name, this.system)
+    : super(options: const MockOptions.test(), sessionId: name, peerId: name, peerName: name);
+
+  final _PeerClipboard system;
+  final receivedOnPeer = <ClipboardContent>[];
+
+  void copyOnPeer(ClipboardContent content) {
+    system.current = (this, content);
+    switch (content) {
+      case ClipboardText(:final text):
+        clipboard.simulateReceived(text);
+      case ClipboardPng(:final bytes):
+        clipboard.simulateReceivedImage(bytes);
+    }
+  }
+
+  @override
+  Future<void> syncClipboardFromOtherSession() async {
+    if (system.current case (final source, final content) when source != this) {
+      receivedOnPeer.add(content);
+    }
+  }
+}
+
 Future<_Session> _pump(WidgetTester tester, {bool enabled = false}) async {
   final s = _Session(enabled: enabled);
   await pumpSession(tester, SessionPage(session: s), controls: FakeWindowControls());
@@ -92,6 +126,62 @@ KdIconButton _button(WidgetTester tester) =>
 
 void main() {
   tearDown(() => ClipboardMemory.instance = null);
+
+  testWidgets('switching tabs shares remote text and images only with a writable clipboard', (
+    tester,
+  ) async {
+    final host = FakeWindowHost()
+      ..addWindow(0, const Rect.fromLTWH(0, 0, 1100, 720), kind: WindowKind.main);
+    final ws = Workspace.instance = Workspace(host: host);
+    await ws.init();
+    addTearDown(ws.dispose);
+    final system = _PeerClipboard();
+    final a = _DesktopSession('Source', system);
+    final b = _DesktopSession('Destination', system);
+    ws.openSession(b);
+    ws.openSession(a);
+    await pumpShell(tester, ws, ws.mainWindow);
+
+    Future<void> select(_DesktopSession session) async {
+      await tester.tap(find.text(session.peerName));
+      await tester.pump();
+    }
+
+    const text = ClipboardText('Copied on the source');
+    a.copyOnPeer(text);
+    await tester.pump();
+    expect(b.receivedOnPeer, isEmpty);
+    await select(b);
+    expect(b.receivedOnPeer, [text]);
+
+    await select(a);
+    final png = ClipboardPng(Uint8List.fromList([1, 2, 3]));
+    a.copyOnPeer(png);
+    await tester.pump();
+    await select(b);
+    expect(b.receivedOnPeer, [text, png]);
+
+    // A remote copy can arrive after the tab switch.
+    const late = ClipboardText('Arrived after switching');
+    a.copyOnPeer(late);
+    await tester.pump();
+    expect(b.receivedOnPeer, [text, png, late]);
+    await select(a);
+    expect(a.receivedOnPeer, isEmpty);
+
+    final grants = b.grantedPermissions;
+    b.simulatePermissions(grants.difference({SessionPermission.clipboardWrite}));
+    await select(b);
+    expect(b.receivedOnPeer, [text, png, late]);
+    await select(a);
+    b.simulatePermissions(grants);
+    await b.clipboard.setEnabled(false);
+    await select(b);
+    expect(b.receivedOnPeer, [text, png, late]);
+    await ws.closeTab(Workspace.sessionTabId(a));
+    await ws.closeTab(Workspace.sessionTabId(b));
+    await tester.pump();
+  });
 
   group('sync starts by itself', () {
     testWidgets('once the session is up and the clipboard is allowed', (tester) async {

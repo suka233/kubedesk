@@ -40,11 +40,14 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('settings-display-cursor')));
       await tester.tap(find.byKey(const ValueKey('settings-display-swap-buttons')));
+      expect(env.settings.value.openDisplayTabs, isTrue);
+      await tester.tap(find.byKey(const ValueKey('settings-open-display-tabs')));
       await tester.pump();
       final saved = await env.client.loadSettings();
       expect(saved.defaultScale, DisplayScale.stretch);
       expect(saved.showRemoteCursor, isFalse);
       expect(saved.swapMouseButtons, isTrue);
+      expect(saved.openDisplayTabs, isFalse);
 
       await tester.tap(
         find.descendant(
@@ -62,6 +65,7 @@ void main() {
           defaultScale: DisplayScale.original,
           showRemoteCursor: false,
           swapMouseButtons: true,
+          openDisplayTabs: false,
         ),
       );
       await pumpSettingsPage(tester, locale: const Locale('zh'));
@@ -69,6 +73,7 @@ void main() {
       expect(find.text('适应窗口'), findsOneWidget);
       expect(find.text('原始大小'), findsOneWidget);
       expect(find.text('拉伸填满'), findsOneWidget);
+      expect(find.text('连接时为每块屏幕打开一个标签页'), findsOneWidget);
       expect(
         tester.widget<Switch>(find.byKey(const ValueKey('settings-display-cursor'))).value,
         isFalse,

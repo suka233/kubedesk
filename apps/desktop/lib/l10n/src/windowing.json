@@ -4,6 +4,7 @@
   "tabMoveToNewWindow": {"en": "Move to new window", "zh": "移到新窗口"},
   "tabCloseRight": {"en": "Close tabs to the right", "zh": "关闭右侧标签页"},
   "tabOpenAnother": {"en": "Open another connection", "zh": "再开一个连接"},
+  "tabOpenAllDisplays": {"en": "Open all displays", "zh": "打开所有屏幕"},
   "tabCopyDeviceId": {"en": "Copy device ID", "zh": "复制设备 ID"},
   "tabPin": {"en": "Pin tab", "zh": "固定标签页"},
   "tabUnpin": {"en": "Unpin tab", "zh": "取消固定"},

@@ -172,7 +172,7 @@ impl X11Clipboard {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(window);
-        Ok(Self {
+        let mut backend = Self {
             conn,
             root,
             window,
@@ -185,7 +185,19 @@ impl X11Clipboard {
             rendered_rx,
             jobs: Vec::new(),
             leases: Vec::new(),
-        })
+        };
+        // A worker opened after another session wrote the clipboard missed its
+        // XFixes notification. Read the timestamp from that in-process owner.
+        if backend.owns_change()
+            && let Ok(Some(data)) = backend.receive(atoms.timestamp)
+            && data.kind == u32::from(AtomEnum::INTEGER)
+            && data.format == 32
+            && let Ok(bytes) = data.bytes.try_into()
+            && backend.sequence == u64::from(owner)
+        {
+            backend.sequence = (u64::from(u32::from_ne_bytes(bytes)) << 32) | u64::from(owner);
+        }
+        Ok(backend)
     }
 
     fn notify(&self, request: SelectionRequestEvent, property: Atom) -> Result<()> {

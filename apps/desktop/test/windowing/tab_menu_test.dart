@@ -82,6 +82,36 @@ void main() {
   tearDown(() => TabPinMemory.instance = null);
 
   group('what the menu offers', () {
+    testWidgets('open all displays restores only missing tabs', (tester) async {
+      final env = await createEnv(tester);
+      final ws = env.workspace;
+      final session = await _connect(tester, env, 'office-pc');
+      final main = ws.openSession(session);
+      await _pumpWindow(tester, env);
+      await _rightClick(tester, main.title);
+      await tester.tap(_entry('openAllDisplays'));
+      await settleMenu(tester);
+      final second = ws.tabById(Workspace.displayTabId(session, 2))!;
+      expect(ws.mainWindow.activeTab, same(main));
+      expect(ws.mainWindow.tabs.skip(1), [main, second]);
+      expect(second.session, same(session));
+      expect(session.displayAccess!.subscribedDisplayIds, [1, 2]);
+
+      await ws.closeTab(main.id);
+      await tester.pumpAndSettle();
+      expect(session.currentState.isClosed, isFalse);
+      expect(session.displayAccess!.subscribedDisplayIds, [2]);
+      ws.activateTab(second.id);
+      await tester.pumpAndSettle();
+      await _rightClick(tester, second.title);
+      await tester.tap(_entry('openAllDisplays'));
+      await settleMenu(tester);
+      final first = ws.tabById(Workspace.displayTabId(session, 1))!;
+      expect(ws.mainWindow.tabs.skip(1), [second, first]);
+      expect(ws.mainWindow.activeTab, same(second));
+      expect(session.displayAccess!.subscribedDisplayIds, unorderedEquals([1, 2]));
+    });
+
     testWidgets('a connected session: every item, grouped by how often it is used', (tester) async {
       final env = await createEnv(tester);
       final session = await _connect(tester, env, 'office-pc');
@@ -91,6 +121,7 @@ void main() {
       expect(_menuOrder(tester), [
         'reconnect',
         'openAnother',
+        'openAllDisplays',
         'newWindow',
         'pin',
         'rename',
@@ -102,7 +133,17 @@ void main() {
         'closeOthers',
         'closeRight',
       ]);
-      for (final name in ['reconnect', 'openAnother', 'newWindow', 'pin', 'rename', 'copyId', 'info', 'close']) {
+      for (final name in [
+        'reconnect',
+        'openAnother',
+        'openAllDisplays',
+        'newWindow',
+        'pin',
+        'rename',
+        'copyId',
+        'info',
+        'close',
+      ]) {
         expect(_enabled(tester, name), isTrue, reason: name);
       }
       // Nothing is open next to it: nothing to close with it.
@@ -112,6 +153,7 @@ void main() {
       for (final text in [
         'Reconnect',
         'Open another connection',
+        'Open all displays',
         'Move to new window',
         'Pin tab',
         'Rename',
@@ -136,6 +178,7 @@ void main() {
       for (final text in [
         '重新连接',
         '再开一个连接',
+        '打开所有屏幕',
         '移到新窗口',
         '固定标签页',
         '重命名',

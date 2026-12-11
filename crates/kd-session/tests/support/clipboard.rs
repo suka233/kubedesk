@@ -13,6 +13,7 @@ type SnapshotState = (
     u64,
     Vec<ClipboardContent>,
     Option<Arc<dyn FileContentProvider>>,
+    Option<ClipboardSource>,
 );
 
 #[derive(Default)]
@@ -28,12 +29,24 @@ impl FakeClipboard {
         contents: Vec<ClipboardContent>,
         provider: Option<Arc<dyn FileContentProvider>>,
     ) {
+        self.replace(contents, provider, None);
+    }
+    fn replace(
+        &self,
+        contents: Vec<ClipboardContent>,
+        provider: Option<Arc<dyn FileContentProvider>>,
+        source: Option<ClipboardSource>,
+    ) {
         let mut state = self.state.lock().unwrap();
         state.0 += 1;
         state.1 = contents;
         state.2 = provider;
+        state.3 = source;
         let event = ClipboardEvent { sequence: state.0 };
         drop(state);
+        if source.is_some() {
+            return;
+        }
         self.subscribers
             .lock()
             .unwrap()
@@ -79,6 +92,22 @@ impl Clipboard for FakeClipboard {
     }
     fn write_image(&self, png: &[u8]) -> Result<()> {
         self.write(vec![ClipboardContent::Image(png.to_vec())], None)
+    }
+    fn write_from_peer(&self, content: ClipboardContent, source: ClipboardSource) -> Result<()> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.replace(vec![content], None, Some(source));
+        Ok(())
+    }
+    fn read_from_other_peer(&self, source: ClipboardSource) -> Result<Option<ClipboardSnapshot>> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .3
+            .filter(|origin| *origin != source)
+            .map(|_| ClipboardSnapshot {
+                sequence: state.0,
+                contents: state.1.clone(),
+                file_provider: None,
+            }))
     }
     fn write_files_deferred(
         &self,

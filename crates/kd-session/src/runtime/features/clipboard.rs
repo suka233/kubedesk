@@ -62,6 +62,12 @@ fn has_grant(ctx: &Context) -> bool {
     ctx.require(ctx.clip_in()).is_ok() || ctx.require(ctx.clip_out()).is_ok()
 }
 
+fn can_offer(ctx: &Context, epoch: u64) -> bool {
+    ctx.clip_state.borrow().enabled
+        && ctx.require(ctx.clip_out()).is_ok()
+        && collaboration_epoch(ctx) == Some(epoch)
+}
+
 fn clear_offers(ctx: &Context) {
     ctx.offer.lock().expect("clipboard offer poisoned").take();
     ctx.app_offer
@@ -237,6 +243,21 @@ pub(super) async fn send(ctx: &Context, content: Content) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn sync_from_other_peer(ctx: &Context) -> Result<()> {
+    if !cfg!(feature = "clipboard")
+        || app_managed(ctx)
+        || ctx.session.info().role != Role::Controller
+    {
+        return Err(Error::Unsupported("native clipboard sync"));
+    }
+    ctx.require(ctx.clip_out())?;
+    if !ctx.clip_state.borrow().enabled {
+        return Err(Error::PermissionDenied);
+    }
+    ctx.clip_refresh.notify_one();
+    Ok(())
+}
+
 struct ClearAppOffer<'a> {
     ctx: &'a Context,
     sequence: u64,
@@ -313,6 +334,7 @@ async fn serve_inner(
     let mut peer_sequence = 0;
     let mut requested = None;
     let mut written: Option<Vec<Content>> = None;
+    let source = ctx.session.info().handshake_hash;
     loop {
         tokio::select! {
             change = grants.changed() => {
@@ -323,21 +345,37 @@ async fn serve_inner(
                     ctx.app_offer.lock().expect("app clipboard offer poisoned").take();
                 }
             }
-            _ = tick.tick(), if native.is_some() => {
+            refresh = async {
+                tokio::select! {
+                    _ = ctx.clip_refresh.notified() => true,
+                    _ = tick.tick() => false,
+                }
+            }, if native.is_some() => {
                 let (clipboard, events) = native.as_ref().expect("native clipboard");
-                let mut changed = false;
-                while events.try_recv().is_ok() { changed = true; }
+                let mut changed = refresh;
+                if !refresh {
+                    while events.try_recv().is_ok() { changed = true; }
+                }
                 let Some(epoch) = collaboration_epoch(&ctx) else { continue; };
-                if !changed || !ctx.clip_state.borrow().enabled || ctx.require(ctx.clip_out()).is_err() { continue; }
+                if !changed || !can_offer(&ctx, epoch) { continue; }
                 let reading = clipboard.clone();
-                let snapshot = match tokio::task::spawn_blocking(move || reading.read()).await.map_err(|_| Error::Closed)? {
-                    Ok(snapshot) => snapshot,
+                let snapshot = match tokio::task::spawn_blocking(move || {
+                    if refresh { reading.read_from_other_peer(source) } else { reading.read_external_change() }
+                }).await.map_err(|_| Error::Closed)? {
+                    Ok(Some(snapshot)) => snapshot,
+                    Ok(None) => continue,
                     Err(error) => {
                         tracing::debug!(%error, "clipboard read will retry on the next change");
                         continue;
                     }
                 };
-                if written.as_ref().and_then(|contents| contents.first()) == snapshot.contents.first() { continue; }
+                let mut snapshot = snapshot;
+                if refresh {
+                    snapshot.contents.retain(|item| matches!(item, Content::Text(_) | Content::Image(_)));
+                } else if written.as_ref().and_then(|contents| contents.first()) == snapshot.contents.first() {
+                    continue;
+                }
+                if !can_offer(&ctx, epoch) { continue; }
                 publish(&ctx, &sender, snapshot, epoch).await?;
             }
             incoming = receiver.recv() => match incoming?.payload {
@@ -414,7 +452,7 @@ async fn serve_inner(
                         (Content::Image(png), Ok(Format::Png)) => Some(png.clone()),
                         _ => None,
                     });
-                    if let Some(data) = data { sender.send_if(message(Payload::ClipboardData(wire::ClipboardData { sequence, format: request.format, content: Some(clipboard_data::Content::Data(data)), alt_text })), || collaboration_epoch(&ctx) == Some(epoch)).await?; }
+                    if let Some(data) = data { sender.send_if(message(Payload::ClipboardData(wire::ClipboardData { sequence, format: request.format, content: Some(clipboard_data::Content::Data(data)), alt_text })), || can_offer(&ctx, epoch)).await?; }
                 }
                 Some(Payload::ClipboardData(data)) => {
                     let Some(epoch) = collaboration_epoch(&ctx) else { continue; };
@@ -443,12 +481,18 @@ async fn serve_inner(
                         let context = ctx.clone();
                         let applied = tokio::task::spawn_blocking(move || {
                             if let Content::Image(ref png) = copy { kd_clipboard::formats::validate_png(png)?; }
-                            if collaboration_epoch(&context) != Some(epoch) { return Ok(false); }
-                            match copy {
-                                Content::Text(text) => writing.write_text(&text),
-                                Content::Html { html, alt_text } => writing.write_html(&html, &alt_text),
-                                Content::Image(png) => writing.write_image(&png),
-                                _ => unreachable!("validated representation"),
+                            if collaboration_epoch(&context) != Some(epoch)
+                                || *context.clip_state.borrow() != state
+                                || context.require(context.clip_in()).is_err() { return Ok(false); }
+                            if context.session.info().role == Role::Controller {
+                                writing.write_from_peer(copy, source)
+                            } else {
+                                match copy {
+                                    Content::Text(text) => writing.write_text(&text),
+                                    Content::Html { html, alt_text } => writing.write_html(&html, &alt_text),
+                                    Content::Image(png) => writing.write_image(&png),
+                                    _ => unreachable!("validated representation"),
+                                }
                             }.map(|_| true)
                         }).await.map_err(|_| Error::Closed)??;
                         if !applied { continue; }
@@ -588,7 +632,7 @@ async fn publish(
                 formats,
                 files,
             })),
-            || collaboration_epoch(ctx) == Some(epoch),
+            || can_offer(ctx, epoch),
         )
         .await?;
     if sent {

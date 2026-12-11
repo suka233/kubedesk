@@ -306,6 +306,7 @@ class FakeWindowControls implements WindowControls {
   /// title. [displayWindowClosers] holds what closing each of them runs.
   final List<(RemoteSession, int, String)> displayWindows = [];
   final List<FutureOr<void> Function()> displayWindowClosers = [];
+  final List<(RemoteSession, int, String)> displayTabs = [];
 
   /// The remote app windows that were asked for: the session and the title.
   /// [appViewWindowClosers] holds what closing each of them runs.
@@ -348,6 +349,18 @@ class FakeWindowControls implements WindowControls {
     if (!canOpenWindows) return false;
     displayWindows.add((session, displayId, title));
     displayWindowClosers.add(onClose);
+    return true;
+  }
+
+  @override
+  Future<bool> openDisplayTab(
+    RemoteSession session, {
+    required int displayId,
+    required String title,
+    required FutureOr<void> Function() onClose,
+    required bool activate,
+  }) async {
+    displayTabs.add((session, displayId, title));
     return true;
   }
 

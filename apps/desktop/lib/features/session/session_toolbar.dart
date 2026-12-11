@@ -773,22 +773,27 @@ class _SessionToolbarState extends State<SessionToolbar> {
         position: RelativeRect.fromRect(local, Offset.zero & overlay.size),
         items: [
           if (multi)
-            PopupMenuItem(
-              key: ValueKey('display-open-window-${d.id}'),
-              value: _DisplayAction.openWindow,
-              height: 36,
-              enabled: !windowWaits,
-              child: windowWaits
-                  ? Tooltip(
-                      message: l.sessionMatchOldHost,
-                      child: label(
-                        Icons.open_in_new_rounded,
-                        l.sessionDisplayOpenWindow,
-                        color: t.textTertiary,
-                      ),
-                    )
-                  : label(Icons.open_in_new_rounded, l.sessionDisplayOpenWindow),
-            ),
+            for (final (action, id, icon, text) in [
+              (
+                _DisplayAction.openWindow,
+                'window',
+                Icons.open_in_new_rounded,
+                l.sessionDisplayOpenWindow,
+              ),
+              (_DisplayAction.openTab, 'tab', Icons.tab_rounded, l.sessionDisplayOpenTab),
+            ])
+              PopupMenuItem(
+                key: ValueKey('display-open-$id-${d.id}'),
+                value: action,
+                height: 36,
+                enabled: !windowWaits,
+                child: windowWaits
+                    ? Tooltip(
+                        message: l.sessionMatchOldHost,
+                        child: label(icon, text, color: t.textTertiary),
+                      )
+                    : label(icon, text),
+              ),
           if (entry.removable)
             PopupMenuItem(
               key: ValueKey('display-remove-virtual-${d.id}'),
@@ -822,7 +827,8 @@ class _SessionToolbarState extends State<SessionToolbar> {
     if (action != null) _displaysController.close();
     switch (action) {
       case _DisplayAction.openWindow:
-        await _openWindow(entry);
+      case _DisplayAction.openTab:
+        await _openDisplay(entry, inTab: action == _DisplayAction.openTab);
       case _DisplayAction.removeVirtual:
         await _removeVirtual(d);
       case null:
@@ -1125,14 +1131,18 @@ class _SessionToolbarState extends State<SessionToolbar> {
     }
   }
 
-  Future<void> _openWindow(DisplayEntry entry) async {
+  Future<void> _openDisplay(DisplayEntry entry, {required bool inTab}) async {
     final views = _views;
     if (views == null) return;
     final l = context.l10n;
     final controls = WindowScope.of(context);
     final title = displayWindowTitle(l, widget.session, entry.name);
     try {
-      await views.openWindow(entry.display.id, controls: controls, title: title);
+      if (inTab) {
+        await views.openTab(entry.display.id, controls: controls, title: title);
+      } else {
+        await views.openWindow(entry.display.id, controls: controls, title: title);
+      }
     } on DisplayLimitReached {
       if (mounted) showKdToast(context, l.sessionDisplayLimit, tone: KdTone.warning);
     } on Object {
@@ -1592,7 +1602,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
 }
 
 /// What the menu of a display offers.
-enum _DisplayAction { openWindow, removeVirtual }
+enum _DisplayAction { openWindow, openTab, removeVirtual }
 
 enum _TagTone { neutral, accent }
 

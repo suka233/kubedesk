@@ -15,10 +15,10 @@ class DisplayLimitReached implements Exception {
 /// Which displays of one session are on screen, and where.
 ///
 /// A session has one set of subscribed displays, shared by every view of it:
-/// the tab that opened it (one display, or all displays tiled) and each window
+/// the tab that opened it (one display, or all displays tiled) and each view
 /// opened for one display. This object keeps what each of them wants and
-/// subscribes the union, so that closing one window lets go of its display and
-/// nothing else. Like [SessionViewState], one is kept per session, so it
+/// subscribes the union when tabs and windows open or close.
+/// Like [SessionViewState], one is kept per session, so it
 /// survives moving the tab to another window.
 ///
 /// The screen that shows one application (a remote app) is not one of the
@@ -80,8 +80,9 @@ class SessionDisplayViews extends ChangeNotifier {
   /// The screen that matched the window the last time it was looked at.
   int? _seenMatch;
   int _mainViews = 0;
-  final Set<int> _windows = {};
+  final Set<int> _displayViews = {};
   Future<void> _queue = Future.value();
+  Future<void> _opening = Future.value();
   bool _applying = false;
   final StreamController<void> _manual = StreamController<void>.broadcast(sync: true);
 
@@ -102,8 +103,8 @@ class SessionDisplayViews extends ChangeNotifier {
   /// The tab shows all displays in one picture.
   bool get tiled => _tiled && multi && !matchOnly && !_appOnly;
 
-  /// Displays that have a window of their own.
-  Set<int> get windowDisplays => Set.unmodifiable(_windows);
+  /// Displays that have a tab or window of their own.
+  Set<int> get windowDisplays => Set.unmodifiable(_displayViews);
 
   /// One event, before it is applied, each time the viewer chooses another
   /// display for the tab, as opposed to the picture following somebody
@@ -220,7 +221,7 @@ class SessionDisplayViews extends ChangeNotifier {
     };
     bool isApp(int id) => hostAppIds.contains(id) || _isAppScreen(id);
 
-    for (final id in _windows) {
+    for (final id in _displayViews) {
       // A display that is gone cannot be subscribed any more.
       if (!ids.contains(id) && (known.isEmpty || known.any((d) => d.id == id))) ids.add(id);
     }
@@ -338,9 +339,9 @@ class SessionDisplayViews extends ChangeNotifier {
         return;
       }
       _matchOnMain = first == _matchedId;
-      // A display that has a window is not where the tab goes: it keeps its own.
+      // A display with its own view keeps that view when the main one changes.
       if (!_matchOnMain &&
-          !_windows.contains(first) &&
+          !_displayViews.contains(first) &&
           !_isAppScreen(first) &&
           session.currentDisplays.any((d) => d.id == first)) {
         _mainId = first;
@@ -416,40 +417,64 @@ class SessionDisplayViews extends ChangeNotifier {
     int displayId, {
     required WindowControls controls,
     required String title,
-  }) async {
-    if (!multi || matchOnly) return false;
-    final added = _windows.add(displayId);
-    if (added) {
+  }) => _openDisplay(
+    displayId,
+    (onClose) =>
+        controls.openDisplayWindow(session, displayId: displayId, title: title, onClose: onClose),
+  );
+
+  /// Opens a tab for [displayId] in the caller's window and subscribes it.
+  Future<bool> openTab(
+    int displayId, {
+    required WindowControls controls,
+    required String title,
+    bool activate = true,
+  }) => _openDisplay(
+    displayId,
+    (onClose) => controls.openDisplayTab(
+      session,
+      displayId: displayId,
+      title: title,
+      onClose: onClose,
+      activate: activate,
+    ),
+  );
+
+  Future<bool> _openDisplay(
+    int displayId,
+    Future<bool> Function(VoidCallback onClose) open,
+  ) {
+    final opening = _opening.then((_) async {
+      if (!multi || matchOnly || session.currentState.isClosed) return false;
+      if (!_displayViews.add(displayId)) return open(() => _displayClosed(displayId));
       final desktop = _desktopAlongsideApps;
       if (_appsActive && displayId != _matchedId && !_isAppScreen(displayId)) {
         _desktopAlongsideApps = true;
       }
-      if (_displaySlots(_wanted()) > maxDisplays) {
-        _windows.remove(displayId);
-        _desktopAlongsideApps = desktop;
-        throw const DisplayLimitReached();
-      }
+      var opened = false;
       try {
+        final wanted = _wanted();
+        if (_displaySlots(wanted) > maxDisplays || !wanted.contains(displayId)) {
+          throw const DisplayLimitReached();
+        }
         await _apply();
-      } on Object {
-        _windows.remove(displayId);
-        _desktopAlongsideApps = desktop;
-        rethrow;
+        opened = await open(() => _displayClosed(displayId));
+        return opened;
+      } finally {
+        if (opened) {
+          notifyListeners();
+        } else {
+          _desktopAlongsideApps = desktop;
+          _displayClosed(displayId);
+        }
       }
-    }
-    final opened = await controls.openDisplayWindow(
-      session,
-      displayId: displayId,
-      title: title,
-      onClose: () => _windowClosed(displayId),
-    );
-    if (!opened && added) _windowClosed(displayId);
-    notifyListeners();
-    return opened;
+    });
+    _opening = opening.then<void>((_) {}, onError: (Object _) {});
+    return opening;
   }
 
-  void _windowClosed(int displayId) {
-    if (!_windows.remove(displayId)) return;
+  void _displayClosed(int displayId) {
+    if (!_displayViews.remove(displayId)) return;
     notifyListeners();
     _scheduleSync();
   }
@@ -464,9 +489,9 @@ class SessionDisplayViews extends ChangeNotifier {
   Future<void> removeVirtualDisplay(int displayId, {required WindowControls controls}) async {
     await access.removeVirtualDisplay(displayId);
     if (_mainId == displayId) _mainId = null;
-    if (_windows.contains(displayId)) {
+    if (_displayViews.contains(displayId)) {
       controls.closeTab(Workspace.displayTabId(session, displayId));
-      _windowClosed(displayId);
+      _displayClosed(displayId);
     }
     notifyListeners();
   }

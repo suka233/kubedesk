@@ -312,6 +312,14 @@ impl Backend for WinClipboard {
         self.deferred = None;
         Ok(())
     }
+    fn write_from_peer(&mut self, content: ClipboardContent) -> Result<()> {
+        self.write(content)?;
+        // Rendering may otherwise change the sequence the next time a tab reads it.
+        // SAFETY: The data object was just published on this STA thread.
+        unsafe { OleFlushClipboard().map_err(native)? };
+        self.owned = None;
+        Ok(())
+    }
     fn files(
         &mut self,
         entries: Vec<FileDescriptor>,

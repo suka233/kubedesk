@@ -42,16 +42,31 @@ class SessionClipboard extends ChangeNotifier {
     _subscriptions = [
       _session.state.listen(_onState),
       _session.clipboard.events.listen(_onEvent),
-      ?assistanceOf(_session)?.permissionChanges.listen((_) => _autoStart()),
+      _session.clipboard.enabledChanges.listen((enabled) {
+        if (enabled) _syncFromOtherSession();
+      }),
+      ?assistanceOf(_session)?.permissionChanges.listen((_) {
+        _autoStart();
+        _syncFromOtherSession();
+      }),
     ];
     _autoStart();
   }
 
   static final Expando<SessionClipboard> _all = Expando('SessionClipboard');
+  static SessionClipboard? _active;
 
   /// The one of [session], created on first use.
   static SessionClipboard of(RemoteSession session) =>
       _all[session] ??= SessionClipboard._(session);
+
+  /// Follows the session in the tab that has the keyboard.
+  static void activate(RemoteSession? session) {
+    final active = session is DesktopClipboardAccess ? of(session!) : null;
+    if (identical(active, _active)) return;
+    _active = active;
+    active?._syncFromOtherSession();
+  }
 
   /// How long the notice stays after the last thing that arrived.
   static const Duration noticeTime = Duration(milliseconds: 1500);
@@ -82,6 +97,7 @@ class SessionClipboard extends ChangeNotifier {
 
   void _onState(SessionState state) {
     if (state.isClosed) {
+      if (identical(_active, this)) _active = null;
       _timer?.cancel();
       _timer = null;
       for (final subscription in _subscriptions) {
@@ -90,6 +106,22 @@ class SessionClipboard extends ChangeNotifier {
       return;
     }
     _autoStart();
+    _syncFromOtherSession();
+  }
+
+  void _syncFromOtherSession() {
+    final access = _session;
+    if (!identical(_active, this) ||
+        access is! DesktopClipboardAccess ||
+        _session.currentState.kind != SessionStateKind.connected ||
+        !_session.clipboard.enabled) {
+      return;
+    }
+    final grants = assistanceOf(_session)?.grantedPermissions;
+    if (grants != null && !grants.contains(SessionPermission.clipboardWrite)) return;
+    unawaited(
+      (access as DesktopClipboardAccess).syncClipboardFromOtherSession().catchError((Object _) {}),
+    );
   }
 
   void _autoStart() {
@@ -111,6 +143,12 @@ class SessionClipboard extends ChangeNotifier {
 
   void _onEvent(ClipboardEvent event) {
     if (event.direction != ClipboardDirection.received) return;
+    // A copy can reach this computer just after the user switched tabs. Let the
+    // clipboard adapter queue its write before the focused session reads it.
+    final active = _active;
+    if (active != null && active != this && event.supported && event.kind != ClipboardKind.files) {
+      scheduleMicrotask(active._syncFromOtherSession);
+    }
     _notice = ClipboardNotice(
       kind: event.kind,
       preview: event.kind == ClipboardKind.text ? clipboardPreview(event.summary) : null,

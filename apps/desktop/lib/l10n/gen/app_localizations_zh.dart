@@ -5528,6 +5528,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionDisplayOpenWindow => '在新窗口中打开';
 
   @override
+  String get sessionDisplayOpenTab => '在标签页中打开';
+
+  @override
   String get sessionDisplayMore => '此显示器的更多操作';
 
   @override
@@ -5577,7 +5580,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get sessionDisplayLimit => '最多同时显示 4 块显示器。请先关闭一个显示器窗口，或退出平铺视图。';
+  String get sessionDisplayLimit => '最多同时显示 4 块显示器。请先关闭一个显示器标签页或窗口，或退出平铺视图。';
 
   @override
   String get sessionDisplayActionFailed => '显示器操作没有成功，请再试一次。';
@@ -6156,6 +6159,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get winSessionWhySwap => '远程桌面会话里不能互换控制方向。请先切换到控制台会话。';
+
+  @override
+  String get settingsOpenDisplayTabs => '连接时为每块屏幕打开一个标签页';
 
   @override
   String get settingsTitle => '设置';
@@ -7181,6 +7187,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get tabOpenAnother => '再开一个连接';
+
+  @override
+  String get tabOpenAllDisplays => '打开所有屏幕';
 
   @override
   String get tabCopyDeviceId => '复制设备 ID';

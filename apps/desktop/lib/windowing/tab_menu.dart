@@ -8,6 +8,7 @@ import 'package:kd_ui/kd_ui.dart';
 import '../features/account/add_to_address_book.dart';
 import '../features/connect/connect_flow.dart';
 import '../features/home/recent_actions.dart';
+import '../features/session/session_displays.dart';
 import '../features/session/session_status.dart';
 import '../features/session/session_streams.dart';
 import '../features/session/session_view_state.dart';
@@ -19,6 +20,7 @@ import 'workspace.dart';
 enum _TabAction {
   reconnect,
   openAnother,
+  openAllDisplays,
   newWindow,
   pin,
   rename,
@@ -63,6 +65,17 @@ Future<void> showTabMenu(
       await _reconnect(context, workspace, window, tab);
     case _TabAction.openAnother:
       await _openAnother(context, workspace, window, tab);
+    case _TabAction.openAllDisplays:
+      final l = context.l10n;
+      try {
+        await workspace.openAllDisplays(tab.id, l);
+      } on DisplayLimitReached {
+        if (context.mounted) showKdToast(context, l.sessionDisplayLimit, tone: KdTone.warning);
+      } on Object {
+        if (context.mounted) {
+          showKdToast(context, l.sessionDisplayActionFailed, tone: KdTone.danger);
+        }
+      }
     case _TabAction.newWindow:
       final snap = await workspace.host.snapshot();
       final here = snap.byViewId(window.viewId);
@@ -184,6 +197,9 @@ List<PopupMenuEntry<_TabAction>> _items(
           why: why,
         ),
       );
+  }
+  if (workspace.canOpenAllDisplays(tab)) {
+    connection.add(item(_TabAction.openAllDisplays, Icons.tab_rounded, l.tabOpenAllDisplays));
   }
   // A window of its own for a tab that already is alone in one makes no sense.
   if (workspace.canCreateWindows && (window.isMain || window.tabs.length > 1)) {

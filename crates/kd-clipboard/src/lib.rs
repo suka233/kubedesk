@@ -139,16 +139,38 @@ pub struct ClipboardEvent {
 /// Blocking event stream; a slow consumer coalesces changes into one pending event.
 pub type ClipboardEvents = mpsc::Receiver<ClipboardEvent>;
 
+/// Identifies the connection that put a remote item on the local clipboard.
+pub type ClipboardSource = [u8; 32];
+
 /// Thread-safe synchronous access to the system clipboard.
 pub trait Clipboard: Send + Sync {
     /// Reads all supported formats. Reading deferred file URLs can fetch files.
     fn read(&self) -> Result<ClipboardSnapshot>;
+    /// Reads a watched change if it has not been replaced by a write from a peer.
+    fn read_external_change(&self) -> Result<Option<ClipboardSnapshot>> {
+        self.read().map(Some)
+    }
     /// Replaces clipboard contents with plain text.
     fn write_text(&self, text: &str) -> Result<()>;
     /// Replaces contents with HTML and a plain text alternative.
     fn write_html(&self, html: &str, alt_text: &str) -> Result<()>;
     /// Replaces contents with an image supplied as PNG bytes.
     fn write_image(&self, png: &[u8]) -> Result<()>;
+    /// Writes a remote text or image and identifies its connection for tab switches.
+    fn write_from_peer(&self, content: ClipboardContent, _source: ClipboardSource) -> Result<()> {
+        match content {
+            ClipboardContent::Text(text) => self.write_text(&text),
+            ClipboardContent::Html { html, alt_text } => self.write_html(&html, &alt_text),
+            ClipboardContent::Image(png) => self.write_image(&png),
+            ClipboardContent::Files(_) => {
+                Err(Error::Invalid("use write_files_deferred for files".into()))
+            }
+        }
+    }
+    /// Reads the current item if a different connection put it on this clipboard.
+    fn read_from_other_peer(&self, _source: ClipboardSource) -> Result<Option<ClipboardSnapshot>> {
+        Ok(None)
+    }
     /// Advertises files without opening the provider until native consumption.
     fn write_files_deferred(
         &self,

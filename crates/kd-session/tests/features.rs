@@ -618,6 +618,83 @@ async fn clipboard_formats_lazy_files_loop_guard_and_revocation() {
 }
 
 #[tokio::test]
+async fn clipboard_activation_replays_text_and_png_to_a_different_writable_peer() {
+    LocalSet::new()
+        .run_until(async {
+            let local: Arc<FakeClipboard> = Arc::default();
+            let host_a: Arc<FakeClipboard> = Arc::default();
+            let host_b: Arc<FakeClipboard> = Arc::default();
+            let a = Running::new(None, host_a.clone(), local.clone()).await;
+            let b = Running::new(None, host_b.clone(), local.clone()).await;
+            for link in [&a, &b] {
+                link.viewer_features
+                    .set_clipboard_enabled(true)
+                    .await
+                    .unwrap();
+            }
+            support::wait_for(|| {
+                a.host_features.clipboard_enabled() && b.host_features.clipboard_enabled()
+            })
+            .await;
+
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgba8(2, 2)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let text = Content::Text("Copied on the first device".into());
+            for (index, item) in [text, Content::Image(png.into_inner())]
+                .into_iter()
+                .enumerate()
+            {
+                host_a.external(vec![item.clone()], None);
+                support::wait_for(|| local.contents() == std::slice::from_ref(&item)).await;
+
+                a.viewer_features.sync_clipboard_from_peer().unwrap();
+                assert_eq!(host_b.writes.load(Ordering::SeqCst), index);
+                b.viewer_features.sync_clipboard_from_peer().unwrap();
+                support::wait_for(|| host_b.contents() == std::slice::from_ref(&item)).await;
+                assert_eq!(host_a.writes.load(Ordering::SeqCst), 0);
+            }
+
+            b.host_handle
+                .set_permissions(vec![P::ClipboardRead])
+                .await
+                .unwrap();
+            support::wait_for(|| !b.viewer_handle.permissions().contains(&P::ClipboardWrite)).await;
+            host_a.external(
+                vec![Content::Text("Read only in the second session".into())],
+                None,
+            );
+            support::wait_for(|| {
+                local.contents() == [Content::Text("Read only in the second session".into())]
+            })
+            .await;
+            assert!(matches!(
+                b.viewer_features.sync_clipboard_from_peer(),
+                Err(kd_session::Error::PermissionDenied)
+            ));
+
+            b.host_handle
+                .set_permissions(vec![P::ClipboardRead, P::ClipboardWrite])
+                .await
+                .unwrap();
+            support::wait_for(|| b.viewer_handle.permissions().contains(&P::ClipboardWrite)).await;
+            b.viewer_features
+                .set_clipboard_enabled(false)
+                .await
+                .unwrap();
+            assert!(matches!(
+                b.viewer_features.sync_clipboard_from_peer(),
+                Err(kd_session::Error::PermissionDenied)
+            ));
+            assert_eq!(host_b.writes.load(Ordering::SeqCst), 2);
+            a.close().await;
+            b.close().await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn clipboard_disable_or_revoke_during_file_open_preserves_session() {
     LocalSet::new()
         .run_until(async {

@@ -72,6 +72,14 @@ class _AppWindowControls implements WindowControls {
     required FutureOr<void> Function() onClose,
   }) async => false;
   @override
+  Future<bool> openDisplayTab(
+    RemoteSession session, {
+    required int displayId,
+    required String title,
+    required FutureOr<void> Function() onClose,
+    required bool activate,
+  }) async => false;
+  @override
   Future<bool> openAppViewWindow(
     RemoteSession session, {
     required String title,

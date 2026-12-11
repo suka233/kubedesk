@@ -1143,6 +1143,7 @@ class AppSettings {
     this.defaultScale = DisplayScale.fit,
     this.showRemoteCursor = true,
     this.swapMouseButtons = false,
+    this.openDisplayTabs = true,
     this.approvalMode = ApprovalMode.fixedPasswordDirect,
     this.defaultPermissions = const {
       Permission.view,
@@ -1170,6 +1171,9 @@ class AppSettings {
   final DisplayScale defaultScale;
   final bool showRemoteCursor;
   final bool swapMouseButtons;
+
+  /// Opens each display in its own tab when a new desktop session connects.
+  final bool openDisplayTabs;
 
   /// Host side: which verified passwords may bypass a local confirmation.
   final ApprovalMode approvalMode;
@@ -1206,6 +1210,7 @@ class AppSettings {
     DisplayScale? defaultScale,
     bool? showRemoteCursor,
     bool? swapMouseButtons,
+    bool? openDisplayTabs,
     ApprovalMode? approvalMode,
     Set<Permission>? defaultPermissions,
     int? otpLength,
@@ -1225,6 +1230,7 @@ class AppSettings {
     defaultScale: defaultScale ?? this.defaultScale,
     showRemoteCursor: showRemoteCursor ?? this.showRemoteCursor,
     swapMouseButtons: swapMouseButtons ?? this.swapMouseButtons,
+    openDisplayTabs: openDisplayTabs ?? this.openDisplayTabs,
     approvalMode: approvalMode ?? this.approvalMode,
     defaultPermissions: defaultPermissions ?? this.defaultPermissions,
     otpLength: otpLength ?? this.otpLength,
