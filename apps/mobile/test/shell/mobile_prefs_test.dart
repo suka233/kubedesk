@@ -109,6 +109,53 @@ void main() {
     });
   });
 
+  group('the hint on how a touch mode works', () {
+    test('comes up once for each mode, and that is remembered', () async {
+      final prefs = await _load({});
+      expect(prefs.coachSeen(TouchMode.touchpad), isFalse);
+      expect(prefs.coachSeen(TouchMode.direct), isFalse);
+      final saving = prefs.markCoachSeen(TouchMode.direct);
+      expect(prefs.coachSeen(TouchMode.direct), isTrue, reason: 'at once, before it is written');
+      await saving;
+      expect(prefs.coachSeen(TouchMode.touchpad), isFalse);
+
+      final again = await MobilePrefs.load();
+      expect(again.coachSeen(TouchMode.direct), isTrue);
+      expect(again.coachSeen(TouchMode.touchpad), isFalse);
+      await again.markCoachSeen(TouchMode.touchpad);
+      final both = await MobilePrefs.load();
+      expect(both.coachSeen(TouchMode.touchpad), isTrue);
+      expect(both.coachSeen(TouchMode.direct), isTrue);
+    });
+
+    test('marking it again writes nothing', () async {
+      final prefs = await _load({
+        'kd.coachSeen': ['touchpad'],
+      });
+      expect(prefs.coachSeen(TouchMode.touchpad), isTrue);
+      await prefs.markCoachSeen(TouchMode.touchpad);
+      expect((await SharedPreferences.getInstance()).getStringList('kd.coachSeen'), ['touchpad']);
+    });
+
+    test(
+      'a phone that showed the notice of the changed gestures showed the touchpad hint',
+      () async {
+        final prefs = await _load({'kd.gestureNoticeSeen': true});
+        expect(prefs.coachSeen(TouchMode.touchpad), isTrue);
+        expect(prefs.coachSeen(TouchMode.direct), isFalse);
+      },
+    );
+
+    test('what was written wins over that guess, and names nobody it does not know', () async {
+      final prefs = await _load({
+        'kd.gestureNoticeSeen': true,
+        'kd.coachSeen': ['direct', 'workspace'],
+      });
+      expect(prefs.coachSeen(TouchMode.touchpad), isFalse);
+      expect(prefs.coachSeen(TouchMode.direct), isTrue);
+    });
+  });
+
   group('the video codec picked for a device', () {
     test('none to begin with', () async {
       expect((await _load({})).videoCodecFor('office-pc'), isNull);

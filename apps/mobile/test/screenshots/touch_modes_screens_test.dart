@@ -1,7 +1,9 @@
-// Renders reference images of the touchpad mode on a phone with the mock session: the session with
+// Renders reference images of the touch modes on a phone with the mock session: the touchpad mode with
 // its cursor and scroll bar, the bar lit by a finger, the magnifier of a long press, the cursor speed
-// in the settings, the gesture help and the first hint. It only runs when KD_SHOT_DIR names a folder to
-// write them to, and needs a system font with Chinese glyphs (KD_SHOT_FONT, default: a macOS one).
+// in the settings, the gesture help and the first hint; and the direct mode with its first hint, its
+// scroll bar, the picture moved by one finger and the rings of a tap, two taps and a long press. It
+// only runs when KD_SHOT_DIR names a folder to write them to, and needs a system font with Chinese
+// glyphs (KD_SHOT_FONT, default: a macOS one).
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -136,16 +138,17 @@ void main() {
     _finger.value = null;
   });
 
-  /// A session on a 390 x 844 phone in the touchpad mode. With [hint] the first
-  /// hint of the run stays on screen.
+  /// A session on a 390 x 844 phone in the touchpad mode (or [mode]). With [hint] the first
+  /// hint of the mode stays on screen.
   Future<MockRemoteSession> start(
     WidgetTester tester, {
     required LanguageSetting language,
     required ThemeSetting theme,
     bool hint = false,
+    TouchMode mode = TouchMode.touchpad,
   }) async {
     final prefs = MobilePrefs();
-    await prefs.setTouchMode(TouchMode.touchpad);
+    await prefs.setTouchMode(mode);
     if (hint) {
       resetSessionCoach();
     } else {
@@ -331,6 +334,109 @@ void main() {
       cursorAt(tester, const Offset(520, 330));
       await tester.pump();
       await _save(tester, 'first-hint-$look');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(ms(1500));
+    }, skip: !canShoot);
+
+    testWidgets('first hint of the direct mode $look', (tester) async {
+      await start(tester, language: language, theme: theme, hint: true, mode: TouchMode.direct);
+      await _save(tester, 'direct-first-hint-$look');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(ms(1500));
+    }, skip: !canShoot);
+
+    testWidgets('direct mode: the scroll bar touched $look', (tester) async {
+      await start(tester, language: language, theme: theme, mode: TouchMode.direct);
+      await _save(tester, 'direct-session-$look');
+      final track = tester.getRect(find.byKey(const ValueKey('scroll-track')));
+      final at = Offset(track.center.dx, track.center.dy + 40);
+      final g = await tester.startGesture(at + const Offset(0, -40));
+      _finger.value = at + const Offset(-14, 0);
+      await g.moveBy(const Offset(0, 20));
+      await g.moveBy(const Offset(0, 20));
+      await animate(tester);
+      await _save(tester, 'direct-scrollbar-active-$look');
+      await g.up();
+      _finger.value = null;
+      await tester.pump(ms(1500));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(ms(1500));
+    }, skip: !canShoot);
+
+    testWidgets('direct mode: the picture moved by one finger $look', (tester) async {
+      await start(tester, language: language, theme: theme, mode: TouchMode.direct);
+      await pinchOut(tester, const Offset(180, 430));
+      const from = Offset(250, 600);
+      final g = await tester.startGesture(from);
+      _finger.value = from;
+      await g.moveBy(const Offset(-40, -30));
+      await g.moveBy(const Offset(-40, -30));
+      await g.moveBy(const Offset(-40, -30));
+      _finger.value = from + const Offset(-120, -90);
+      await tester.pump(ms(100));
+      await _save(tester, 'direct-pan-$look');
+      await g.up();
+      _finger.value = null;
+      await tester.pump(ms(1500));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(ms(1500));
+    }, skip: !canShoot);
+
+    testWidgets('direct mode: the ring of a tap $look', (tester) async {
+      await start(tester, language: language, theme: theme, mode: TouchMode.direct);
+      const at = Offset(106, 379);
+      final g = await tester.startGesture(at);
+      _finger.value = at;
+      await tester.pump(ms(60));
+      await g.up();
+      // The finger is off the glass when the click goes out: the ring is all there is.
+      _finger.value = null;
+      await tester.pump(ms(100));
+      await _save(tester, 'direct-tap-$look');
+      await tester.pump(ms(1500));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(ms(1500));
+    }, skip: !canShoot);
+
+    testWidgets('direct mode: the rings of two taps $look', (tester) async {
+      await start(tester, language: language, theme: theme, mode: TouchMode.direct);
+      const at = Offset(106, 379);
+      for (var i = 0; i < 2; i++) {
+        final g = await tester.startGesture(at);
+        await tester.pump(ms(50));
+        await g.up();
+        if (i == 0) await tester.pump(ms(110));
+      }
+      await tester.pump(ms(110));
+      await _save(tester, 'direct-double-tap-$look');
+      await tester.pump(ms(1500));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(ms(1500));
+    }, skip: !canShoot);
+
+    testWidgets('direct mode: the ring of a long press $look', (tester) async {
+      await start(tester, language: language, theme: theme, mode: TouchMode.direct);
+      const at = Offset(106, 379);
+      final g = await tester.startGesture(at);
+      _finger.value = at;
+      await tester.pump(ms(560));
+      await tester.pump(ms(120));
+      await _save(tester, 'direct-long-press-$look');
+      await g.up();
+      _finger.value = null;
+      await tester.pump(ms(1500));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(ms(1500));
+    }, skip: !canShoot);
+
+    testWidgets('touch mode picker with the gesture guide $look', (tester) async {
+      await start(tester, language: language, theme: theme);
+      await tester.tap(find.byIcon(Icons.touch_app_outlined).first);
+      await tester.pumpAndSettle();
+      await _save(tester, 'mode-picker-guide-$look');
+      await tester.tap(find.byKey(const ValueKey('touch-mode-guide')));
+      await tester.pumpAndSettle();
+      await _save(tester, 'gesture-guide-from-picker-$look');
       await tester.pumpWidget(const SizedBox());
       await tester.pump(ms(1500));
     }, skip: !canShoot);

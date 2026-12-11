@@ -315,8 +315,8 @@
     "zh": "滑动移动光标，像笔记本触控板；轻点点击。长按不动再松开是右键，长按后滑动是拖拽。滚动用右侧的滚动条。"
   },
   "sessionModeDirectHint": {
-    "en": "The cursor jumps to where your finger touches the screen.",
-    "zh": "光标直接跳到手指触摸的位置。"
+    "en": "The cursor jumps to where your finger touches. Slide one finger to move the picture. Scroll with the bar on the right.",
+    "zh": "光标直接跳到手指触摸的位置，单指滑动是移动画面，滚动用右侧的滚动条。"
   },
   "sessionToolbarMode": {
     "en": "Touch mode: {mode}. Tap to change.",
@@ -538,10 +538,6 @@
   "sessionActionRightClick": {
     "en": "Right click",
     "zh": "右键单击"
-  },
-  "sessionActionDragHere": {
-    "en": "Drag from where you touched",
-    "zh": "从触点开始拖拽"
   },
   "sessionActionScrollOrMove": {
     "en": "Scroll; a zoomed-in picture moves first, then scrolls at its edge",

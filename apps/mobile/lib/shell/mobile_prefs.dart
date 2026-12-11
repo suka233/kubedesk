@@ -39,6 +39,7 @@ class MobilePrefs extends ChangeNotifier {
   static const _kNatural = 'kd.naturalScroll';
   static const _kHaptics = 'kd.haptics';
   static const _kNotice = 'kd.gestureNoticeSeen';
+  static const _kCoachSeen = 'kd.coachSeen';
   static const _kClipboardOff = 'kd.clipboardOff';
   static const _kVideoCodecs = 'kd.videoCodecs';
 
@@ -53,6 +54,7 @@ class MobilePrefs extends ChangeNotifier {
   bool _naturalScroll = true;
   bool _haptics = true;
   bool _noticeSeen = false;
+  final Set<TouchMode> _coachSeen = {};
   final Set<String> _clipboardOff = {};
   final Map<String, VideoCodec> _videoCodecs = {};
 
@@ -72,6 +74,10 @@ class MobilePrefs extends ChangeNotifier {
 
   /// The one-time hint that says how the touch gestures changed was shown.
   bool get gestureNoticeSeen => _noticeSeen;
+
+  /// The hint on how [mode] works was shown in a session: it comes up once for
+  /// each mode, and the gesture guide has it whenever it is wanted again.
+  bool coachSeen(TouchMode mode) => _coachSeen.contains(mode);
 
   static String _deviceKey(String peerId) => peerId.trim().toLowerCase();
 
@@ -126,6 +132,14 @@ class MobilePrefs extends ChangeNotifier {
       unawaited(s.setString(_kMode, _touchMode.name));
     }
     _noticeSeen = s.getBool(_kNotice) ?? _noticeSeen;
+    final seen = s.getStringList(_kCoachSeen);
+    if (seen != null) {
+      _coachSeen.addAll(TouchMode.values.where((m) => seen.contains(m.name)));
+    } else if (_noticeSeen) {
+      // The hint of the touchpad mode was shown before it was remembered: the
+      // notice of the changed gestures came up with it.
+      _coachSeen.add(TouchMode.touchpad);
+    }
     _pointerSpeed = (s.getDouble(_kSpeed) ?? _pointerSpeed).clamp(minSpeed, maxSpeed);
     _naturalScroll = s.getBool(_kNatural) ?? _naturalScroll;
     _haptics = s.getBool(_kHaptics) ?? _haptics;
@@ -168,6 +182,13 @@ class MobilePrefs extends ChangeNotifier {
     _naturalScroll = on;
     notifyListeners();
     await _store?.setBool(_kNatural, on);
+  }
+
+  /// Remembers that the hint on how [mode] works was shown. The answer of
+  /// [coachSeen] changes at once; the write follows.
+  Future<void> markCoachSeen(TouchMode mode) async {
+    if (!_coachSeen.add(mode)) return;
+    await _store?.setStringList(_kCoachSeen, [for (final m in _coachSeen) m.name]..sort());
   }
 
   /// Remembers that the hint about the changed gestures was shown.

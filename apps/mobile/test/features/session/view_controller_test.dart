@@ -1,5 +1,7 @@
 import 'dart:ui';
 
+import 'package:flutter/painting.dart' show EdgeInsets;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kubedesk_mobile/features/session/view_controller.dart';
 
@@ -173,6 +175,77 @@ void main() {
       expect(moved, isTrue);
       expect(v.pan.dx, lessThan(350));
       expect(v.pan.dx, greaterThanOrEqualTo(-200));
+    });
+  });
+
+  group('what lies over the viewport', () {
+    const toolbar = EdgeInsets.only(bottom: 60);
+
+    test('the picture can go far enough to bring its bottom out from under it', () {
+      final v = make()..zoomBy(2, const Offset(200, 200));
+      v.setInsets(covered: toolbar, reach: EdgeInsets.zero);
+      v.panBy(const Offset(0, -5000));
+      expect(v.picture.bottom, closeTo(340, 0.001));
+      v.panBy(const Offset(0, 5000));
+      expect(v.picture.top, closeTo(0, 0.001), reason: 'the top has nothing over it');
+      expect(v.visible, const Rect.fromLTRB(0, 0, 400, 340));
+    });
+
+    test('a picture that is as tall as the viewport can go up by as much', () {
+      final v = make(viewport: const Size(400, 200), remote: const Size(800, 400))
+        ..setInsets(covered: toolbar, reach: EdgeInsets.zero);
+      expect(v.isZoomed, isFalse);
+      expect(v.panBy(const Offset(0, -500)), const Offset(0, -60));
+      expect(v.isAdjusted, isTrue);
+      expect(v.panBy(const Offset(0, 500)), const Offset(0, 60), reason: 'and no further down');
+      v.reset();
+      expect(v.pan, Offset.zero);
+    });
+
+    test('a picture that clears it, or is narrower than the screen, stays centred', () {
+      final strip = make(viewport: const Size(400, 800), remote: const Size(1600, 800))
+        ..setInsets(covered: toolbar, reach: EdgeInsets.zero);
+      expect(strip.panBy(const Offset(50, -50)), Offset.zero);
+      expect(strip.pan, Offset.zero);
+    });
+
+    test('ensureVisible keeps a point out of it, and out of the reach of the cursor', () {
+      final v = make()..zoomBy(2, const Offset(200, 200));
+      v.setInsets(covered: toolbar, reach: const EdgeInsets.only(right: 14, bottom: 24));
+      expect(v.cursorArea, const Rect.fromLTRB(0, 0, 386, 316));
+      // Remote (400, 520) is view (200, 320) now; it needs to be 316 - 4 at most.
+      expect(v.ensureVisible(const Offset(400, 520), margin: 4), isTrue);
+      expect(v.toView(const Offset(400, 520)).dy, closeTo(312, 0.001));
+      // A point that is in the area does not move it.
+      expect(v.ensureVisible(const Offset(400, 520), margin: 4), isFalse);
+    });
+
+    test('a picture that fits needs no ensureVisible', () {
+      final v = make(viewport: const Size(400, 800), remote: const Size(1600, 800));
+      expect(v.ensureVisible(const Offset(800, 790)), isFalse);
+      expect(v.canPanBy(const Offset(0, -10)), isFalse);
+    });
+
+    test('taking it away puts a plain picture back in range, but not one moved freely', () {
+      final v = make()..zoomBy(2, const Offset(200, 200));
+      v.setInsets(covered: toolbar, reach: EdgeInsets.zero);
+      v.panBy(const Offset(0, -5000));
+      expect(v.pan.dy, -260);
+      v.setInsets(covered: EdgeInsets.zero, reach: EdgeInsets.zero);
+      expect(v.pan.dy, -200);
+
+      final free = make()..zoomBy(2, const Offset(200, 200));
+      free.setInsets(covered: toolbar, reach: EdgeInsets.zero);
+      free.panBy(const Offset(0, -300), free: true);
+      free.setInsets(covered: EdgeInsets.zero, reach: EdgeInsets.zero);
+      expect(free.pan.dy, -300);
+    });
+
+    test('a room that is too small is kept to a quarter of the viewport at least', () {
+      final v = make()
+        ..setInsets(covered: const EdgeInsets.only(bottom: 900), reach: EdgeInsets.zero);
+      expect(v.visible.height, 100);
+      expect(v.cursorArea.height, greaterThanOrEqualTo(100));
     });
   });
 }

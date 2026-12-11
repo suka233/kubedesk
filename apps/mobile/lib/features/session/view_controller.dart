@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show EdgeInsets;
 import 'package:kd_bridge/kd_bridge.dart' show DisplayScale;
 
 /// Geometry of the remote picture on the phone screen: the picture is fitted
@@ -31,6 +32,9 @@ class RemoteViewController extends ChangeNotifier {
   /// may lie off its usual range.
   bool _free = false;
 
+  EdgeInsets _covered = EdgeInsets.zero;
+  EdgeInsets _reach = EdgeInsets.zero;
+
   Size get viewport => _viewport;
 
   /// Size of the remote display in remote pixels.
@@ -52,6 +56,55 @@ class RemoteViewController extends ChangeNotifier {
   /// The part of the picture (as a fraction of the smaller of the picture and
   /// the viewport, on each axis) that stays on screen when it is moved freely.
   static const double freeKeep = 0.25;
+
+  /// The parts of the viewport that controls lie over (the toolbar). The picture
+  /// can be moved far enough to bring its edges out from under them, and the
+  /// cursor is kept out of them.
+  EdgeInsets get covered => _covered;
+
+  /// How far the drawn cursor reaches beyond its hotspot on each side.
+  EdgeInsets get reach => _reach;
+
+  /// The part of the viewport nothing lies over.
+  Rect get visible => _shrink(covered);
+
+  /// Where the hotspot of the cursor is when the whole cursor can be seen: the
+  /// [visible] part, less what the cursor itself takes on each side. The picture
+  /// moves on to keep the cursor in it where it can; at the edge of the picture
+  /// the hotspot goes as far as [visible] (like a pointer at the edge of a real
+  /// screen, only the tip shows there).
+  Rect get cursorArea => _shrink(covered + reach);
+
+  /// Sets what lies over the viewport and how far the cursor reaches. The
+  /// picture is put back in range when the room it has changed (not while it was
+  /// moved freely). Not during layout: it notifies.
+  void setInsets({required EdgeInsets covered, required EdgeInsets reach}) {
+    if (covered == _covered && reach == _reach) return;
+    _covered = covered;
+    _reach = reach;
+    if (hasPicture && !_free) _pan = _clampPan(_pan);
+    notifyListeners();
+  }
+
+  /// The viewport less [insets], and never less than a quarter of it on an axis,
+  /// so that a large cursor or a tall toolbar on a small screen leaves room.
+  Rect _shrink(EdgeInsets insets) {
+    final size = _viewport;
+    double side(double a, double b, double total) {
+      final sum = a + b;
+      final room = total * 0.75;
+      return sum <= room || sum == 0 ? 1 : room / sum;
+    }
+
+    final kx = side(insets.left, insets.right, size.width);
+    final ky = side(insets.top, insets.bottom, size.height);
+    return Rect.fromLTRB(
+      insets.left * kx,
+      insets.top * ky,
+      size.width - insets.right * kx,
+      size.height - insets.bottom * ky,
+    );
+  }
 
   /// View pixels per remote pixel when the picture is fitted (zoom 1).
   double get fitScale =>
@@ -165,12 +218,15 @@ class RemoteViewController extends ChangeNotifier {
     zoomBy(zoom / _zoom, _viewport.center(Offset.zero));
   }
 
-  /// Pans the minimum needed to bring the remote point inside the viewport,
-  /// [margin] away from its edges. Returns whether the view moved.
+  /// Pans the minimum needed to bring the remote point inside [cursorArea],
+  /// [margin] away from its edges. Returns whether the view moved. The picture
+  /// is moved within its usual range only (see [panBy]); that reaches far enough
+  /// to bring its edges out from under what lies over the viewport.
   bool ensureVisible(Offset remotePoint, {double margin = 48}) {
-    if (!hasPicture || !isZoomed) return false;
+    if (!hasPicture) return false;
     final v = toView(remotePoint);
-    final area = (Offset.zero & _viewport).deflate(math.min(margin, _viewport.shortestSide / 4));
+    final inner = cursorArea;
+    final area = inner.deflate(math.min(margin, math.min(inner.width, inner.height) / 4));
     var dx = 0.0;
     var dy = 0.0;
     if (v.dx < area.left) dx = area.left - v.dx;
@@ -185,22 +241,50 @@ class RemoteViewController extends ChangeNotifier {
     return moved;
   }
 
+  /// Whether [panBy] (not free) would move the picture by anything.
+  bool canPanBy(Offset delta) => hasPicture && _stepWithin(delta) != _pan;
+
   /// The pan after moving by [delta] without leaving the usual range further
   /// than it is out of it already (see [panBy]).
   Offset _stepWithin(Offset delta) {
-    final w = _remote.width * scale;
-    final h = _remote.height * scale;
-    double axis(double pan, double d, double picture, double view) {
-      final limit = math.max(0.0, (picture - view) / 2);
-      if (d > 0) return math.min(pan + d, math.max(limit, pan));
-      if (d < 0) return math.max(pan + d, math.min(-limit, pan));
+    final (loX, hiX, loY, hiY) = _range();
+    double axis(double pan, double d, double lo, double hi) {
+      if (d > 0) return math.min(pan + d, math.max(hi, pan));
+      if (d < 0) return math.max(pan + d, math.min(lo, pan));
       return pan;
     }
 
-    return Offset(
-      axis(_pan.dx, delta.dx, w, _viewport.width),
-      axis(_pan.dy, delta.dy, h, _viewport.height),
+    return Offset(axis(_pan.dx, delta.dx, loX, hiX), axis(_pan.dy, delta.dy, loY, hiY));
+  }
+
+  /// The usual range of the pan on each axis: the picture leaves no empty space
+  /// inside the viewport on an axis on which it is larger than the viewport, and
+  /// stays centred on the other. What lies over the viewport adds to the room:
+  /// the picture can go that much further, so that its edges can be brought out
+  /// from under it.
+  (double, double, double, double) _range() {
+    final area = visible;
+    (double, double) axis(double picture, double view, double near, double far) {
+      // The picture covers the free part of the viewport when its start is at or
+      // before the near edge of it and its end at or after the far edge.
+      final lo = view / 2 - far - picture / 2;
+      final hi = near - view / 2 + picture / 2;
+      return (math.min(0.0, lo), math.max(0.0, hi));
+    }
+
+    final (loX, hiX) = axis(
+      _remote.width * scale,
+      _viewport.width,
+      area.left,
+      _viewport.width - area.right,
     );
+    final (loY, hiY) = axis(
+      _remote.height * scale,
+      _viewport.height,
+      area.top,
+      _viewport.height - area.bottom,
+    );
+    return (loX, hiX, loY, hiY);
   }
 
   /// A quarter of the picture (or of the viewport, whichever is smaller) has to
@@ -217,13 +301,9 @@ class RemoteViewController extends ChangeNotifier {
     );
   }
 
-  /// The picture may not leave empty space inside the viewport on an axis on
-  /// which it is larger than the viewport, and stays centred on the other.
+  /// Puts [pan] inside the usual range (see [_range]).
   Offset _clampPan(Offset pan) {
-    final w = _remote.width * scale;
-    final h = _remote.height * scale;
-    final maxX = math.max(0.0, (w - _viewport.width) / 2);
-    final maxY = math.max(0.0, (h - _viewport.height) / 2);
-    return Offset(pan.dx.clamp(-maxX, maxX).toDouble(), pan.dy.clamp(-maxY, maxY).toDouble());
+    final (loX, hiX, loY, hiY) = _range();
+    return Offset(pan.dx.clamp(loX, hiX).toDouble(), pan.dy.clamp(loY, hiY).toDouble());
   }
 }

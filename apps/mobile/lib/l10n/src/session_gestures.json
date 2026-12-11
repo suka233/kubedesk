@@ -80,8 +80,8 @@
     "zh": "滑动移动光标，轻点点击。长按不动再松开是右键。双指移动、缩放画面，双指轻点复位。滚动用右侧的滚动条。"
   },
   "sessionCoachBodyDirect": {
-    "en": "Tap to click where you touch, slide to drag, touch and hold to right-click. Slide with two fingers to scroll, pinch to zoom.",
-    "zh": "轻点在触点点击，滑动拖拽，长按右键。双指滑动滚动，双指捏合缩放。"
+    "en": "Tap to click where you touch, tap twice to double-click, touch and hold to right-click. Slide one finger to move the picture. Scroll with two fingers or the bar on the right; pinch to zoom.",
+    "zh": "轻点在触点点击，连点两次是双击，长按是右键。单指滑动移动画面。双指滑动或右侧滚动条滚动，双指捏合缩放。"
   },
   "sessionCoachChangedTitle": {
     "en": "Touch gestures have changed",
@@ -118,5 +118,18 @@
   "sessionScrollDown": {
     "en": "Scroll down",
     "zh": "向下滚动"
+  },
+  "sessionActionPanPicture": {
+    "en": "Move the picture",
+    "zh": "移动画面"
+  },
+  "sessionActionDoubleClickHere": {
+    "en": "Double click where you touch",
+    "zh": "在触点双击"
+  },
+  "sessionGuideEntry": {
+    "en": "Gesture guide",
+    "zh": "查看手势说明",
+    "desc": "Opens the list of what each touch gesture does, from the touch mode picker and the settings"
   }
 }

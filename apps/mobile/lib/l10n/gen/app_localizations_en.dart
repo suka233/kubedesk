@@ -3162,7 +3162,8 @@ class AppLocalizationsEn extends AppLocalizations {
       'Slide to move the cursor like on a laptop touchpad, tap to click. Hold still and lift for a right click, or hold and slide to drag. Scroll with the bar on the right.';
 
   @override
-  String get sessionModeDirectHint => 'The cursor jumps to where your finger touches the screen.';
+  String get sessionModeDirectHint =>
+      'The cursor jumps to where your finger touches. Slide one finger to move the picture. Scroll with the bar on the right.';
 
   @override
   String sessionToolbarMode(String mode) {
@@ -3330,9 +3331,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionActionRightClick => 'Right click';
-
-  @override
-  String get sessionActionDragHere => 'Drag from where you touched';
 
   @override
   String get sessionActionScrollOrMove =>
@@ -3991,7 +3989,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionCoachBodyDirect =>
-      'Tap to click where you touch, slide to drag, touch and hold to right-click. Slide with two fingers to scroll, pinch to zoom.';
+      'Tap to click where you touch, tap twice to double-click, touch and hold to right-click. Slide one finger to move the picture. Scroll with two fingers or the bar on the right; pinch to zoom.';
 
   @override
   String get sessionCoachChangedTitle => 'Touch gestures have changed';
@@ -4018,6 +4016,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionScrollDown => 'Scroll down';
+
+  @override
+  String get sessionActionPanPicture => 'Move the picture';
+
+  @override
+  String get sessionActionDoubleClickHere => 'Double click where you touch';
+
+  @override
+  String get sessionGuideEntry => 'Gesture guide';
 
   @override
   String get sessionPrefShowCursor => 'Show cursor';

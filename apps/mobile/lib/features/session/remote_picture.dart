@@ -16,6 +16,29 @@ const double kMinCursorScale = 1.2;
 /// [kMinCursorScale].
 double cursorDrawScale(RemoteViewController view) => math.max(view.fitScale, kMinCursorScale);
 
+/// Most the cursor is taken to reach beyond its hotspot on one side, so that a
+/// huge bitmap does not take the whole screen.
+const double kMaxCursorReach = 64;
+
+/// How far the cursor drawn at [scale] reaches beyond its hotspot on each side,
+/// in view pixels: the room the hotspot needs for the whole cursor to be seen.
+EdgeInsets cursorReach(RemoteCursor cursor, double scale) {
+  double side(double v) => (v * scale).clamp(0, kMaxCursorReach).toDouble();
+  final shape = cursor.shape;
+  if (shape == null) return EdgeInsets.fromLTRB(0, 0, side(_kArrowWidth), side(_kArrowHeight));
+  final h = cursor.hotspot;
+  return EdgeInsets.fromLTRB(
+    side(h.dx),
+    side(h.dy),
+    side(shape.width - h.dx),
+    side(shape.height - h.dy),
+  );
+}
+
+/// Size of the plain arrow that is drawn without a bitmap.
+const double _kArrowWidth = 12;
+const double _kArrowHeight = 19.5;
+
 /// The remote picture drawn into [rect], a place in the view space of the
 /// parent. Frames come from the native texture when the session has one,
 /// otherwise from its frame stream. Every copy of it reads the same texture,

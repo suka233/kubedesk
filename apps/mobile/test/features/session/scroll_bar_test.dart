@@ -193,9 +193,9 @@ void main() {
       expect(bar.bottom, lessThanOrEqualTo(panel.top));
     });
 
-    testWidgets('is not there in direct tap mode', (tester) async {
+    testWidgets('is there in direct tap mode as well', (tester) async {
       await _pump(tester, mode: TouchMode.direct);
-      expect(_bar, findsNothing);
+      expect(_bar, findsOneWidget);
     });
 
     testWidgets('is not there while the phone can only watch', (tester) async {

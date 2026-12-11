@@ -11,6 +11,7 @@ import '../collab/session_ink.dart';
 import 'magnifier.dart';
 import 'remote_picture.dart';
 import 'session_live.dart';
+import 'touch_echo.dart';
 import 'touch_engine.dart';
 import 'view_controller.dart';
 
@@ -104,6 +105,7 @@ class RemoteSurface extends StatelessWidget {
                         ),
                       ),
                     ),
+                  TouchEchoLayer(engine: engine),
                   if (collab case final collab? when windowSize == null)
                     CollabOverlay(
                       collab: collab,
@@ -132,7 +134,8 @@ class RemoteSurface extends StatelessWidget {
 
 /// Draws the cursor where the engine put it, so that it follows the finger
 /// without waiting for the round trip. Its shape, and whether it is shown at
-/// all, are what the other computer reports.
+/// all, are what the other computer reports, except that a cursor a finger has
+/// just moved is shown even when the other computer's pointer is hidden.
 class CursorPainter extends CustomPainter {
   /// [cursor] is what the other computer reports: the shape and whether to draw it.
   CursorPainter({required this.view, required this.engine, required this.cursor})
@@ -145,7 +148,8 @@ class CursorPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final c = cursor.value;
-    if (!c.visible || !view.hasPicture) return;
+    final shown = c.visible || (engine.shownDespiteHidden && !engine.independentPointer);
+    if (!shown || !view.hasPicture) return;
     // While somebody else holds the mouse the cursor drawn here is theirs, where
     // the other computer says it is; the phone's own pointer is drawn apart.
     if (engine.independentPointer && c.position == Offset.zero) return;

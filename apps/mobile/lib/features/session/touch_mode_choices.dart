@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shell/mobile_prefs.dart';
+import 'gesture_help.dart';
 
 /// Name of a touch mode, as shown in the toolbar tip, the picker and the settings.
 String touchModeTitle(AppLocalizations l, TouchMode mode) => switch (mode) {
@@ -50,6 +53,16 @@ class TouchModeChoices extends StatelessWidget {
             ),
             if (mode != TouchMode.values.last) const SizedBox(height: KdTokens.s8),
           ],
+          const SizedBox(height: KdTokens.s4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const ValueKey('touch-mode-guide'),
+              onPressed: () => unawaited(showGestureHelp(context, first: value)),
+              icon: const Icon(Icons.help_outline_rounded, size: 18),
+              label: Text(l.sessionGuideEntry),
+            ),
+          ),
         ],
       ),
     );

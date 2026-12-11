@@ -2981,7 +2981,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionModeTouchpadHint => '滑动移动光标，像笔记本触控板；轻点点击。长按不动再松开是右键，长按后滑动是拖拽。滚动用右侧的滚动条。';
 
   @override
-  String get sessionModeDirectHint => '光标直接跳到手指触摸的位置。';
+  String get sessionModeDirectHint => '光标直接跳到手指触摸的位置，单指滑动是移动画面，滚动用右侧的滚动条。';
 
   @override
   String sessionToolbarMode(String mode) {
@@ -3147,9 +3147,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionActionRightClick => '右键单击';
-
-  @override
-  String get sessionActionDragHere => '从触点开始拖拽';
 
   @override
   String get sessionActionScrollOrMove => '滚动；画面放大时先移动画面，到边再滚动';
@@ -3762,7 +3759,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionCoachBodyTouchpad => '滑动移动光标，轻点点击。长按不动再松开是右键。双指移动、缩放画面，双指轻点复位。滚动用右侧的滚动条。';
 
   @override
-  String get sessionCoachBodyDirect => '轻点在触点点击，滑动拖拽，长按右键。双指滑动滚动，双指捏合缩放。';
+  String get sessionCoachBodyDirect => '轻点在触点点击，连点两次是双击，长按是右键。单指滑动移动画面。双指滑动或右侧滚动条滚动，双指捏合缩放。';
 
   @override
   String get sessionCoachChangedTitle => '触控手势有调整';
@@ -3787,6 +3784,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionScrollDown => '向下滚动';
+
+  @override
+  String get sessionActionPanPicture => '移动画面';
+
+  @override
+  String get sessionActionDoubleClickHere => '在触点双击';
+
+  @override
+  String get sessionGuideEntry => '查看手势说明';
 
   @override
   String get sessionPrefShowCursor => '显示光标';

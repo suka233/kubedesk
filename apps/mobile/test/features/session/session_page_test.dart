@@ -492,9 +492,14 @@ void main() {
         find.byType(ListView).first,
         const Offset(0, -80),
       );
-      expect(find.text('Drag the scroll bar'), findsOneWidget);
-      expect(find.text('Scroll about three lines'), findsOneWidget);
+      // Both modes have the bar.
+      expect(find.text('Drag the scroll bar'), findsNWidgets(2));
+      expect(find.text('Scroll about three lines'), findsNWidgets(2));
       expect(find.text('Direct tap'), findsOneWidget);
+      // One finger moves the picture there, and nothing drags.
+      expect(find.text('Move the picture'), findsOneWidget);
+      expect(find.text('Double click where you touch'), findsOneWidget);
+      expect(find.textContaining('Drag from where'), findsNothing);
       // In direct tap mode two fingers move a zoomed-in picture before they scroll.
       expect(
         find.text('Scroll; a zoomed-in picture moves first, then scrolls at its edge'),
@@ -584,6 +589,7 @@ void main() {
     testWidgets('the hint of the direct mode says what that mode does', (tester) async {
       await pumpSession(tester, mode: TouchMode.direct, coach: true);
       expect(find.textContaining('Tap to click where you touch'), findsOneWidget);
+      expect(find.textContaining('Slide one finger to move the picture'), findsOneWidget);
       expect(find.text('Touch gestures have changed'), findsNothing);
     });
 
@@ -598,13 +604,13 @@ void main() {
       await tester.tap(find.text('Got it'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Touch gestures have changed'), findsNothing);
-      // Another run of the app, the same phone: the plain hint.
+      // Another run of the app, the same phone: no hint, it was shown.
       final prefs = MobilePrefs.instance;
       await tester.pumpWidget(const SizedBox());
       resetSessionCoach();
       await pumpSession(tester, coach: true, prefs: prefs);
       expect(find.text('Touch gestures have changed'), findsNothing);
-      expect(find.textContaining('Slide to move the cursor, tap to click'), findsOneWidget);
+      expect(find.textContaining('Slide to move the cursor, tap to click'), findsNothing);
     });
 
     for (final (name, size, scale) in [
