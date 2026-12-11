@@ -940,18 +940,22 @@ void main() {
         expect(SessionDisplayViews.of(s)!.tiled, isFalse);
       });
 
-      testWidgets('opening a display in a window waits too', (tester) async {
+      testWidgets('opening a display in a window or tab waits too', (tester) async {
         final (s, controls) = await _pumpMac(tester, session: _MacSession(options: oldHost));
         await _toggle(tester);
         final matched = s.matchWindowState.display!.id;
         await tester.tap(find.byKey(ValueKey('display-more-$matched')));
         await tester.pumpAndSettle();
-        expect(windowItem, findsOneWidget);
-        expect(tester.widget<PopupMenuItem<Object?>>(windowItem).enabled, isFalse);
-        expect(find.byTooltip(reason), findsNWidgets(3 + 1));
-        await tester.tap(find.text('Open in new window'), warnIfMissed: false);
+        final tabItem = find.byKey(ValueKey('display-open-tab-$matched'));
+        for (final action in [windowItem, tabItem]) {
+          expect(action, findsOneWidget);
+          expect(tester.widget<PopupMenuItem<Object?>>(action).enabled, isFalse);
+          expect(find.descendant(of: action, matching: find.byTooltip(reason)), findsOneWidget);
+          await tester.tap(action, warnIfMissed: false);
+        }
         await tester.pumpAndSettle();
         expect(controls.displayWindows, isEmpty);
+        expect(controls.displayTabs, isEmpty);
         expect(SessionDisplayViews.of(s)!.windowDisplays, isEmpty);
       });
 

@@ -4,10 +4,23 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
+import 'package:kd_bridge/src/native/wayland_clipboard.dart';
 
 Uint8List pixelPng() => base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQ1cAAAAASUVORK5CYII=',
 );
+
+class _RecordingClipboard extends MockClipboardSync {
+  _RecordingClipboard() : super(appManaged: true);
+
+  final sent = <ClipboardContent>[];
+
+  @override
+  Future<void> send(ClipboardContent content) async {
+    await super.send(content);
+    sent.add(content);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -59,6 +72,65 @@ void main() {
     );
     mock.dispose();
     expect(await received, isEmpty);
+  });
+
+  test('Wayland activation sends the current selection to a different session', () async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const images = MethodChannel('com.usekube.kubedesk/clipboard_images');
+    String? text;
+    Uint8List? png;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      switch (call.method) {
+        case 'Clipboard.setData':
+          text = (call.arguments as Map)['text'] as String;
+          png = null;
+          return null;
+        case 'Clipboard.getData':
+          return text == null ? null : {'text': text};
+        default:
+          fail('Unexpected method ${call.method}');
+      }
+    });
+    messenger.setMockMethodCallHandler(images, (call) async {
+      switch (call.method) {
+        case 'writePng':
+          png = call.arguments as Uint8List;
+          text = null;
+          return null;
+        case 'readPng':
+          return png;
+        default:
+          fail('Unexpected method ${call.method}');
+      }
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(images, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+    final a = _RecordingClipboard();
+    final b = _RecordingClipboard();
+    final first = WaylandClipboard(a);
+    final second = WaylandClipboard(b);
+    addTearDown(() async {
+      await first.dispose();
+      await second.dispose();
+      a.dispose();
+      b.dispose();
+    });
+    await a.setEnabled(true);
+    await b.setEnabled(true);
+    b.simulateReceived('same text');
+    await Future<void>.delayed(Duration.zero);
+    a.simulateReceived('same text');
+    await Future<void>.delayed(Duration.zero);
+    await first.syncFromOtherSession();
+    await second.syncFromOtherSession();
+    expect(a.sent, isEmpty);
+    expect(b.sent, [const ClipboardText('same text')]);
+    a.simulateReceivedImage(pixelPng());
+    await Future<void>.delayed(Duration.zero);
+    await second.syncFromOtherSession();
+    expect(b.sent.last, ClipboardPng(pixelPng()));
   });
 
   test(

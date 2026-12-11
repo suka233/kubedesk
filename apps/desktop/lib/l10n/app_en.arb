@@ -4237,6 +4237,7 @@
     "description": "Toast when a codec change made the recording continue in a new file"
   },
   "sessionDisplayOpenWindow": "Open in new window",
+  "sessionDisplayOpenTab": "Open in tab",
   "sessionDisplayMore": "More for this display",
   "sessionDisplayTiled": "All displays (tiled)",
   "sessionDisplayVirtualTag": "Virtual",
@@ -4301,7 +4302,7 @@
       }
     }
   },
-  "sessionDisplayLimit": "At most 4 displays can be shown at once. Close a display window or leave the tiled view first.",
+  "sessionDisplayLimit": "At most 4 displays can be shown at once. Close a display tab or window, or leave the tiled view first.",
   "sessionDisplayActionFailed": "The displays could not be changed. Try again.",
   "sessionDisplayTiledScaleHint": "The tiled view always fits the window",
   "sessionDisplayGone": "This display is no longer on the other computer.",
@@ -4734,6 +4735,7 @@
   "winSessionWhyVoiceRdp": "Voice calls do not work in a Remote Desktop session. Switch to the console session to use them.",
   "winSessionWhyVoiceLogin": "The console is at the sign-in screen. Voice calls work once somebody has signed in.",
   "winSessionWhySwap": "Swapping who controls whom does not work in a Remote Desktop session. Switch to the console session first.",
+  "settingsOpenDisplayTabs": "Open a tab for each display on connection",
   "settingsTitle": "Settings",
   "settingsSectionServer": "Server",
   "settingsSectionAppearance": "Appearance",
@@ -5262,6 +5264,7 @@
   "tabMoveToNewWindow": "Move to new window",
   "tabCloseRight": "Close tabs to the right",
   "tabOpenAnother": "Open another connection",
+  "tabOpenAllDisplays": "Open all displays",
   "tabCopyDeviceId": "Copy device ID",
   "tabPin": "Pin tab",
   "tabUnpin": "Unpin tab",

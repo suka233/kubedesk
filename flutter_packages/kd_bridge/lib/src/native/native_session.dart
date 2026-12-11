@@ -64,6 +64,7 @@ class NativeRemoteSession
         SessionInputMethodAccess,
         SessionVideoCodecAccess,
         SessionDisplayAccess,
+        DesktopClipboardAccess,
         MatchWindowAccess,
         AppViewAccess,
         AppViewWindowsAccess,
@@ -1439,6 +1440,8 @@ class NativeRemoteSession
 
   @override
   ClipboardSync get clipboard => _clipboard;
+  @override
+  Future<void> syncClipboardFromOtherSession() => _clipboard.syncFromOtherSession();
   @override
   FileTransfer get files => _files;
   @override

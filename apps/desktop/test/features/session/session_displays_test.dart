@@ -358,8 +358,8 @@ void main() {
       expect(title, 'Office Mac · Display 2');
     });
 
-    testWidgets('a right click on a display opens the same menu', (tester) async {
-      await _pumpMac(tester);
+    testWidgets('a right click can open the display in a tab', (tester) async {
+      final (s, controls) = await _pumpMac(tester);
       await openDisplayMenu(tester);
       final row = tester.getCenter(find.byKey(const ValueKey('display-item-2')));
       final mouse = await tester.createGesture(
@@ -370,6 +370,11 @@ void main() {
       await mouse.up();
       await tester.pumpAndSettle();
       expect(find.text('Open in new window'), findsOneWidget);
+      await tester.tap(find.text('Open in tab'));
+      await tester.pumpAndSettle();
+      expect(controls.displayTabs, [(s, 2, 'Office Mac · Display 2')]);
+      expect(controls.displayWindows, isEmpty);
+      expect(s.subscribedDisplayIds, [1, 2]);
     });
 
     group('the menu of one display', () {

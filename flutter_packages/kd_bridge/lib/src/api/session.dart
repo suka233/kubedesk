@@ -103,6 +103,12 @@ abstract class ClipboardSync {
   Stream<ClipboardEvent> get events;
 }
 
+/// Desktop clipboard support for transferring an item between sessions on focus change.
+abstract interface class DesktopClipboardAccess {
+  /// Offers the current clipboard item when it came from another connection.
+  Future<void> syncClipboardFromOtherSession();
+}
+
 /// Optional clipboard content access for sessions that support app management.
 abstract interface class AppClipboardSync implements ClipboardSync {
   bool get appManaged;

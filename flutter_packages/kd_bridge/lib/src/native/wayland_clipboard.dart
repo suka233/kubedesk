@@ -12,17 +12,31 @@ class WaylandClipboard {
       _session.enabledChanges.listen((enabled) {
         if (enabled) _enqueue(_offer);
       }),
-      _session.incoming.listen((item) => _enqueue(() => _apply(item))),
+      _session.incoming.listen((item) {
+        _writes = _writes
+            .then((_) async {
+              if (_session.enabled && !_disposed) await _apply(item);
+            })
+            .catchError((Object _) {});
+      }),
     ];
   }
 
   final AppClipboardSync _session;
+  final Object _source = Object();
+  // These sessions all use the same GTK selection. Serialize writes and keep
+  // the representation GTK actually exposes with the session that supplied it.
+  static Future<void> _writes = Future.value();
+  static ({Object source, ClipboardContent item})? _remote;
   late final List<StreamSubscription<Object?>> _subscriptions;
   Future<void> _pending = Future.value();
   ClipboardContent? _last;
   bool _disposed = false;
 
-  void _enqueue(Future<void> Function() operation) {
+  /// Offers a remote clipboard item to the desktop session that gained focus.
+  Future<void> syncFromOtherSession() => _enqueue(() => _offer(peerOnly: true));
+
+  Future<void> _enqueue(Future<void> Function() operation) {
     _pending = _pending
         .then((_) async {
           if (_session.enabled && !_disposed) await operation();
@@ -30,11 +44,19 @@ class WaylandClipboard {
         .catchError((Object _) {
           // The selection can disappear on focus change or a permission can be revoked.
         });
+    return _pending;
   }
 
-  Future<void> _offer() async {
+  Future<void> _offer({bool peerOnly = false}) async {
+    final writes = _writes;
+    await writes;
     final item = await _read();
-    if (item == null || item == _last || !_session.enabled || _disposed) return;
+    if (!identical(writes, _writes)) return;
+    final remote = _remote;
+    final fromPeer = remote != null && item == remote.item;
+    if (!fromPeer) _remote = null;
+    if (item == null || !_session.enabled || _disposed) return;
+    if (peerOnly ? !fromPeer || remote.source == _source : fromPeer || item == _last) return;
     await _session.send(item);
     _last = item;
   }
@@ -48,7 +70,9 @@ class WaylandClipboard {
     }
     // GTK can re-encode PNG selections. Cache the actual clipboard copy so the
     // owner-change notification does not send the peer its own image back.
-    _last = await _read();
+    final actual = await _read();
+    _last = actual;
+    _remote = actual == null ? null : (source: _source, item: actual);
   }
 
   Future<ClipboardContent?> _read() async {

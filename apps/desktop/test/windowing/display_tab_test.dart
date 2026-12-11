@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/session/session_displays.dart';
+import 'package:kubedesk_desktop/shell/settings_controller.dart';
 import 'package:kubedesk_desktop/windowing/window_host.dart';
 import 'package:kubedesk_desktop/windowing/workspace.dart';
 
@@ -48,6 +49,68 @@ void main() {
   }
 
   group('opening', () {
+    test(
+      'opening in a tab reuses the display across the current window and a newly detached one',
+      () async {
+        final a = _mac('a');
+        addTearDown(a.close);
+        ws.openSession(a);
+        final views = SessionDisplayViews.of(a)!;
+        final controls = ws.mainWindow.controls;
+        const title = 'Office Mac · Display 2';
+        expect(await views.openTab(2, controls: controls, title: title), isTrue);
+        final tab = ws.mainWindow.activeTab!;
+        expect(tab.session, same(a));
+        expect(tab.displayId, 2);
+        expect(a.subscribedDisplayIds, [1, 2]);
+        expect(ws.windows, hasLength(1));
+
+        expect(await views.openWindow(2, controls: controls, title: title), isTrue);
+        expect(ws.windows, hasLength(2));
+        expect(ws.windows.last.tabs, [tab]);
+        expect(await views.openTab(2, controls: controls, title: title), isTrue);
+        expect(ws.windows, hasLength(1));
+        expect(ws.mainWindow.activeTab, same(tab));
+        expect(a.subscribedDisplayIds, [1, 2]);
+      },
+    );
+
+    for (final enabled in [true, false]) {
+      test('a new connection uses the saved display tab setting ($enabled)', () async {
+        final settings = SettingsController(MockKubeDeskClient(options: const MockOptions.test()));
+        await settings.load(
+          initial: enabled
+              ? const AppSettings(language: LanguageSetting.en)
+              : const AppSettings(language: LanguageSetting.en, openDisplayTabs: false),
+        );
+        ws = Workspace(host: host, settings: settings);
+        Workspace.instance = ws;
+        await ws.init();
+        final session = _mac('a');
+        addTearDown(session.close);
+        final main = ws.openSession(session);
+        await Future<void>.delayed(Duration.zero);
+        expect(ws.mainWindow.activeTab, same(main));
+        expect(ws.windows, hasLength(1));
+        expect(session.subscribedDisplayIds, enabled ? [1, 2] : [1]);
+        expect(main.title, enabled ? 'Office Mac · Display 1' : 'Office Mac');
+        final second = ws.tabById(Workspace.displayTabId(session, 2));
+        if (enabled) {
+          expect(second!.title, 'Office Mac · Display 2');
+          expect(second.session, same(session));
+          await ws.closeTab(main.id);
+          await Future<void>.delayed(Duration.zero);
+          expect(session.currentState.isClosed, isFalse);
+          expect(session.subscribedDisplayIds, [2]);
+          await ws.closeTab(second.id);
+        } else {
+          expect(second, isNull);
+          await ws.closeTab(main.id);
+        }
+        expect(session.currentState.isClosed, isTrue);
+      });
+    }
+
     test('a display gets a window of its own that shares the session', () async {
       final a = TestSession('a');
       ws.openSession(a);

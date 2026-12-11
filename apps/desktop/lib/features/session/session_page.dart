@@ -261,10 +261,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       ..reevaluate();
     final health = widget.session.health;
     _health = health == null ? null : SessionHealthLive(health);
+    _clipboard = SessionClipboard.of(widget.session);
     // The features of the session itself stay with its own tab.
     if (!_secondary) {
-      // Clipboard sync starts by itself; the notice about what arrived is shown here.
-      _clipboard = SessionClipboard.of(widget.session);
       _elevation = ElevationLive.of(widget.session);
       final voice = widget.voice ?? currentVoiceClient();
       _voice = voice == null

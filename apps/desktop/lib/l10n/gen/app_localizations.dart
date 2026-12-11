@@ -9987,6 +9987,12 @@ abstract class AppLocalizations {
   /// **'Open in new window'**
   String get sessionDisplayOpenWindow;
 
+  /// No description provided for @sessionDisplayOpenTab.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in tab'**
+  String get sessionDisplayOpenTab;
+
   /// No description provided for @sessionDisplayMore.
   ///
   /// In en, this message translates to:
@@ -10068,7 +10074,7 @@ abstract class AppLocalizations {
   /// No description provided for @sessionDisplayLimit.
   ///
   /// In en, this message translates to:
-  /// **'At most 4 displays can be shown at once. Close a display window or leave the tiled view first.'**
+  /// **'At most 4 displays can be shown at once. Close a display tab or window, or leave the tiled view first.'**
   String get sessionDisplayLimit;
 
   /// No description provided for @sessionDisplayActionFailed.
@@ -11126,6 +11132,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Swapping who controls whom does not work in a Remote Desktop session. Switch to the console session first.'**
   String get winSessionWhySwap;
+
+  /// No description provided for @settingsOpenDisplayTabs.
+  ///
+  /// In en, this message translates to:
+  /// **'Open a tab for each display on connection'**
+  String get settingsOpenDisplayTabs;
 
   /// No description provided for @settingsTitle.
   ///
@@ -13070,6 +13082,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open another connection'**
   String get tabOpenAnother;
+
+  /// No description provided for @tabOpenAllDisplays.
+  ///
+  /// In en, this message translates to:
+  /// **'Open all displays'**
+  String get tabOpenAllDisplays;
 
   /// No description provided for @tabCopyDeviceId.
   ///

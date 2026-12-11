@@ -122,6 +122,7 @@ Map<String, Object?> encodeSettings(AppSettings settings) => {
   'defaultScale': settings.defaultScale.name,
   'showRemoteCursor': settings.showRemoteCursor,
   'swapMouseButtons': settings.swapMouseButtons,
+  'openDisplayTabs': settings.openDisplayTabs,
   'approvalMode': settings.approvalMode.name,
   'permissions': settings.defaultPermissions.map((permission) => permission.name).toList(),
   'otpLength': settings.otpLength,
@@ -177,6 +178,7 @@ AppSettings decodeSettings(Map<String, dynamic> json) => AppSettings(
   defaultScale: _enum(DisplayScale.values, json['defaultScale'], DisplayScale.fit),
   showRemoteCursor: json['showRemoteCursor'] as bool? ?? true,
   swapMouseButtons: json['swapMouseButtons'] as bool? ?? false,
+  openDisplayTabs: json['openDisplayTabs'] as bool? ?? true,
   approvalMode: _enum(
     ApprovalMode.values,
     json['approvalMode'],

@@ -80,6 +80,7 @@ Future<void> launchDesktop({
     KubeDeskClient.instance = client;
     final settings = SettingsController.instance = SettingsController(client);
     final workspace = Workspace.instance = Workspace(
+      settings: settings,
       beginExit: client is NativeKubeDeskClient ? client.beginDesktopExit : null,
       installOnExit: client is NativeKubeDeskClient ? client.installUpdateOnExit : null,
     );

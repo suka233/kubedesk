@@ -176,6 +176,15 @@ class NativeClipboard implements AppClipboardSync {
   @override
   Stream<ClipboardContent> get incoming => _incoming.stream;
 
+  /// Replays a peer's desktop clipboard item through this connection.
+  Future<void> syncFromOtherSession() async {
+    if (_wayland case final clipboard?) {
+      await clipboard.syncFromOtherSession();
+    } else if (!appManaged) {
+      await call({'kind': 'clipboard_sync'});
+    }
+  }
+
   @override
   Future<void> setEnabled(bool enabled) async {
     final epoch = _epoch;

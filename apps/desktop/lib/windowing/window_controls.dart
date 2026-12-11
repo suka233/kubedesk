@@ -42,6 +42,15 @@ abstract class WindowControls {
     required FutureOr<void> Function() onClose,
   });
 
+  /// Opens a display in this window, moving its existing tab here if needed.
+  Future<bool> openDisplayTab(
+    RemoteSession session, {
+    required int displayId,
+    required String title,
+    required FutureOr<void> Function() onClose,
+    required bool activate,
+  });
+
   /// Opens a window that shows one application of the other computer, named
   /// [title] and drawn with [icon] where there is one; the application's window
   /// that is open already is brought forward. Closing the window runs [onClose],
@@ -89,6 +98,14 @@ class _FallbackWindowControls implements WindowControls {
     required int displayId,
     required String title,
     required FutureOr<void> Function() onClose,
+  }) async => false;
+  @override
+  Future<bool> openDisplayTab(
+    RemoteSession session, {
+    required int displayId,
+    required String title,
+    required FutureOr<void> Function() onClose,
+    required bool activate,
   }) async => false;
   @override
   Future<bool> openAppViewWindow(

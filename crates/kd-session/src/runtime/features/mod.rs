@@ -267,6 +267,7 @@ struct Context {
     clip_sender: tokio::sync::Mutex<Option<MessageSender>>,
     clip_active: AtomicBool,
     clip_state: watch::Sender<ClipboardState>,
+    clip_refresh: tokio::sync::Notify,
     offer: Mutex<Option<(u64, Arc<ClipboardSnapshot>, u64)>>,
     app_offer: Mutex<Option<clipboard::AppOffer>>,
     next_offer: AtomicU64,
@@ -691,6 +692,10 @@ impl FeatureHandle {
     pub async fn send_clipboard(&self, content: ClipboardContent) -> Result<()> {
         clipboard::send(&self.context, content).await
     }
+    /// Offers the current native clipboard item from another connection, if allowed.
+    pub fn sync_clipboard_from_peer(&self) -> Result<()> {
+        clipboard::sync_from_other_peer(&self.context)
+    }
     /// Opens an interactive PTY with an optional shell executable.
     pub async fn open_terminal(&self, shell: &str, rows: u32, columns: u32) -> Result<Terminal> {
         terminal::open(self.context.clone(), shell, rows, columns).await
@@ -837,6 +842,7 @@ impl Features {
             clip_sender: tokio::sync::Mutex::new(None),
             clip_active: AtomicBool::new(false),
             clip_state: watch::channel(ClipboardState::default()).0,
+            clip_refresh: tokio::sync::Notify::new(),
             offer: Mutex::new(None),
             app_offer: Mutex::new(None),
             next_offer: AtomicU64::new(1),
