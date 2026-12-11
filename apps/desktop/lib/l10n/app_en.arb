@@ -5054,6 +5054,8 @@
   "settingsUnattendedFixedAction": "Set password…",
   "settingsUnattendedBackgroundMet": "Running in the background; the computer can be reached with this window closed.",
   "settingsUnattendedBackgroundMissing": "Not turned on. Once this window is closed, the computer can’t be reached.",
+  "settingsUnattendedBackgroundNeedsApproval": "In System Settings › General › Login Items & Extensions, allow the background item, then return here and turn it on.",
+  "settingsUnattendedBackgroundNeedsServer": "Connect to a trusted server in Settings before turning on background running.",
   "settingsUnattendedBackgroundStopped": "The service is installed but not running. Start it in the system’s service manager.",
   "settingsUnattendedBackgroundAction": "Turn on",
   "settingsUnattendedPermissionsTitle": "System permissions",

@@ -125,7 +125,7 @@ class _UnattendedWizardState extends State<_UnattendedWizard> {
   final GlobalKey<UnattendedReadinessBuilderState> _status = GlobalKey();
   UnattendedKind? _busy;
   bool _acting = false;
-  String? _error;
+  Object? _error;
 
   /// Runs one action. [spin] shows the button as busy; actions that open a
   /// dialog of their own leave it off, since the dialog is the activity.
@@ -143,7 +143,7 @@ class _UnattendedWizardState extends State<_UnattendedWizard> {
     try {
       await action();
     } on Object catch (error) {
-      if (mounted) _error = settingsErrorText(context.l10n, error);
+      if (mounted) _error = error;
     } finally {
       if (mounted) {
         setState(() {
@@ -157,6 +157,16 @@ class _UnattendedWizardState extends State<_UnattendedWizard> {
 
   Future<void> _change(AppSettings Function(AppSettings s) change) async {
     await runUnlocked(context, () => SettingsController.instance.update(change));
+  }
+
+  Future<void> _openLoginSettings(Future<void> Function() open) async {
+    try {
+      await open();
+    } on Exception catch (error) {
+      if (mounted) {
+        setState(() => _error = HostServiceChangeException(HostServiceChangeResult.failed(error)));
+      }
+    }
   }
 
   Future<void> _act(UnattendedItem item, UnattendedReadiness r) => switch (item.kind) {
@@ -185,6 +195,10 @@ class _UnattendedWizardState extends State<_UnattendedWizard> {
     final l = context.l10n;
     final t = context.kd;
     final text = Theme.of(context).textTheme;
+    final openLoginSettings = switch (_error) {
+      HostServiceChangeException(:final result) => result.openLoginSettings,
+      _ => null,
+    };
     return KdDialog(
       title: l.settingsUnattendedTitle,
       icon: Icons.shield_outlined,
@@ -236,10 +250,23 @@ class _UnattendedWizardState extends State<_UnattendedWizard> {
                     _run(item.kind, () => showInstallDialog(context), spin: false),
                   ),
                 ),
-              if (_error != null) ...[
+              if (_error case final error?) ...[
                 const SizedBox(height: KdTokens.s8),
-                Text(_error!, style: text.bodySmall!.copyWith(color: t.danger)),
+                Text(
+                  settingsErrorText(l, error),
+                  style: text.bodySmall!.copyWith(
+                    color: openLoginSettings == null ? t.danger : t.textSecondary,
+                  ),
+                ),
               ],
+              if (openLoginSettings != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => unawaited(_openLoginSettings(openLoginSettings)),
+                    child: Text(l.hostServiceLoginSettings),
+                  ),
+                ),
               const SizedBox(height: KdTokens.s12),
               const _SleepReminder(),
             ],

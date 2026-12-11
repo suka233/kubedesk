@@ -484,38 +484,66 @@ final class DesktopMaintenancePlugin {
           NSWorkspace.shared.openApplication(at: helper, configuration: config) { _, error in
             DispatchQueue.main.async {
               if let error = error {
-                result(FlutterError(code: "agent", message: error.localizedDescription, details: nil))
+                result(Self.agentError(error))
               } else { result(nil) }
             }
           }
         case "registerService":
-          if service.status == .notRegistered { try service.register() }
-          result(Self.describe(service, identifier: identifier))
+          let status = try Self.registerService(status: { service.status }, register: service.register)
+          result(Self.describe(status, identifier: identifier))
         case "unregisterService":
           if service.status != .notRegistered && service.status != .notFound { try service.unregister() }
-          result(Self.describe(service, identifier: identifier))
+          result(Self.describe(service.status, identifier: identifier))
         case "serviceStatus":
-          result(Self.describe(service, identifier: identifier))
+          result(Self.describe(service.status, identifier: identifier))
         case "openLoginSettings":
           SMAppService.openSystemSettingsLoginItems()
           result(nil)
         default: result(FlutterMethodNotImplemented)
         }
       } catch {
-        result(FlutterError(code: "agent", message: error.localizedDescription, details: nil))
+        result(Self.agentError(error))
       }
     }
   }
 
   @available(macOS 13.0, *)
-  private static func describe(_ service: SMAppService, identifier: String) -> [String: Any] {
+  static func registerService(
+    status: () -> SMAppService.Status,
+    register: () throws -> Void
+  ) throws -> SMAppService.Status {
+    let current = status()
+    guard current == .notFound || current == .notRegistered else { return current }
+    do {
+      try register()
+    } catch {
+      // Registration can report an error even when the item is now registered.
+      let updated = status()
+      if updated == .requiresApproval || updated == .enabled { return updated }
+      throw error
+    }
+    return status()
+  }
+
+  @available(macOS 13.0, *)
+  private static func describe(_ state: SMAppService.Status, identifier: String) -> [String: Any] {
     let status: String
-    switch service.status {
+    switch state {
     case .enabled: status = "enabled"
     case .requiresApproval: status = "requiresApproval"
     case .notFound: status = "notFound"
-    default: status = "notRegistered"
+    case .notRegistered: status = "notRegistered"
+    @unknown default: status = "unknown"
     }
     return ["status": status, "bundleId": identifier]
+  }
+
+  static func agentError(_ error: Error) -> FlutterError {
+    let nativeError = error as NSError
+    return FlutterError(
+      code: "agent",
+      message: nativeError.localizedDescription,
+      details: ["domain": nativeError.domain, "code": nativeError.code]
+    )
   }
 }

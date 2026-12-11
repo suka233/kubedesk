@@ -6913,6 +6913,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsUnattendedBackgroundMissing => '还没有开启，关闭本窗口后就连不上了。';
 
   @override
+  String get settingsUnattendedBackgroundNeedsApproval =>
+      '请在「系统设置 › 通用 › 登录项与扩展」中允许后台运行，然后回到这里重新开启。';
+
+  @override
+  String get settingsUnattendedBackgroundNeedsServer => '请先在设置中连接并信任服务器，再开启后台运行。';
+
+  @override
   String get settingsUnattendedBackgroundStopped => '服务已安装但没有运行，请在系统的服务管理里启动它。';
 
   @override

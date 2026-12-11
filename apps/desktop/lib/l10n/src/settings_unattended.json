@@ -86,6 +86,14 @@
     "en": "Not turned on. Once this window is closed, the computer can’t be reached.",
     "zh": "还没有开启，关闭本窗口后就连不上了。"
   },
+  "settingsUnattendedBackgroundNeedsApproval": {
+    "en": "In System Settings › General › Login Items & Extensions, allow the background item, then return here and turn it on.",
+    "zh": "请在「系统设置 › 通用 › 登录项与扩展」中允许后台运行，然后回到这里重新开启。"
+  },
+  "settingsUnattendedBackgroundNeedsServer": {
+    "en": "Connect to a trusted server in Settings before turning on background running.",
+    "zh": "请先在设置中连接并信任服务器，再开启后台运行。"
+  },
   "settingsUnattendedBackgroundStopped": {
     "en": "The service is installed but not running. Start it in the system’s service manager.",
     "zh": "服务已安装但没有运行，请在系统的服务管理里启动它。"

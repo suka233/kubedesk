@@ -12507,6 +12507,18 @@ abstract class AppLocalizations {
   /// **'Not turned on. Once this window is closed, the computer can’t be reached.'**
   String get settingsUnattendedBackgroundMissing;
 
+  /// No description provided for @settingsUnattendedBackgroundNeedsApproval.
+  ///
+  /// In en, this message translates to:
+  /// **'In System Settings › General › Login Items & Extensions, allow the background item, then return here and turn it on.'**
+  String get settingsUnattendedBackgroundNeedsApproval;
+
+  /// No description provided for @settingsUnattendedBackgroundNeedsServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to a trusted server in Settings before turning on background running.'**
+  String get settingsUnattendedBackgroundNeedsServer;
+
   /// No description provided for @settingsUnattendedBackgroundStopped.
   ///
   /// In en, this message translates to:

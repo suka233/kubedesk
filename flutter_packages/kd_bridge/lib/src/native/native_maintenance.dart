@@ -881,43 +881,75 @@ class NativeDesktopMaintenance
   }
 
   @override
-  Future<void> setHostServiceEnabled(
+  Future<HostServiceChangeResult> setHostServiceEnabled(
     bool enabled, {
     String? Function()? proxyOverride,
   }) async {
-    await _helperSetup;
-    if (enabled) {
+    try {
+      await _helperSetup;
+      if (!enabled) {
+        await _rpc('disable');
+        await _finishHostChange(() => _channel.invokeMethod<void>('unregisterService'));
+        return const HostServiceChangeResult.disabled();
+      }
+
       await _startConfiguredHelper();
-      final state = await _rpc('status');
-      if (state['enabled'] == true) {
-        await _channel.invokeMethod<void>('registerService');
-        await finishHostHandoff();
-        return;
+      final alreadyEnabled = (await _rpc('status'))['enabled'] == true;
+      if (!alreadyEnabled) {
+        final config = server();
+        if (config.address.isEmpty || config.pin.isEmpty) {
+          return const HostServiceChangeResult.requiresTrustedServer();
+        }
+        await _rpc('configure', {
+          'server': config.address,
+          'serverKey': config.pin,
+          'proxy': (proxyOverride ?? proxy)(),
+        });
+        await beginHostHandoff();
       }
-      final config = server();
-      await _rpc('configure', {
-        'server': config.address,
-        'serverKey': config.pin,
-        'proxy': (proxyOverride ?? proxy)(),
+
+      return await _finishHostChange(() async {
+        final registration = await _channel.invokeMapMethod<String, dynamic>('registerService');
+        final status = registration?['status'];
+        if (status == 'requiresApproval') {
+          return HostServiceChangeResult.requiresApproval(openLoginSettings);
+        }
+        if (status != 'enabled') {
+          throw KdError('agent', 'macOS did not register the background service ($status)');
+        }
+        if (!alreadyEnabled) {
+          try {
+            await _rpc('enable');
+          } on Exception {
+            try {
+              await _channel.invokeMethod<void>('unregisterService');
+            } on Exception {
+              // Keep the Agent's enable error if unregistering also fails.
+            }
+            rethrow;
+          }
+        }
+        return const HostServiceChangeResult.enabled();
       });
-      await beginHostHandoff();
-      try {
-        await _channel.invokeMethod<void>('registerService');
-        await _rpc('enable');
-      } catch (_) {
-        await _channel.invokeMethod<void>('unregisterService');
-        rethrow;
-      } finally {
-        await finishHostHandoff();
-      }
-    } else {
-      await _rpc('disable');
-      try {
-        await _channel.invokeMethod<void>('unregisterService');
-      } finally {
-        await finishHostHandoff();
-      }
+    } on Exception catch (error) {
+      return HostServiceChangeResult.failed(error);
     }
+  }
+
+  Future<T> _finishHostChange<T>(Future<T> Function() change) async {
+    final T result;
+    try {
+      result = await change();
+    } catch (_) {
+      try {
+        await finishHostHandoff();
+      } on Exception {
+        // Keep the original service error if resuming the desktop host fails.
+      }
+      rethrow;
+    }
+    await finishHostHandoff();
+    return result;
   }
 
   @override
@@ -1026,8 +1058,10 @@ class NativeLinuxDesktopMaintenance extends NativeDesktopMaintenance
   }
 
   @override
-  Future<void> setHostServiceEnabled(bool enabled, {String? Function()? proxyOverride}) =>
-      _systemServiceSettings();
+  Future<HostServiceChangeResult> setHostServiceEnabled(
+    bool enabled, {
+    String? Function()? proxyOverride,
+  }) => _systemServiceSettings();
 
   @override
   Future<void> uninstallHostService() => _systemServiceSettings();
@@ -1038,7 +1072,7 @@ class NativeLinuxDesktopMaintenance extends NativeDesktopMaintenance
   @override
   Future<void> openHelperSettings(SystemPermission permission) => _systemServiceSettings();
 
-  Future<void> _systemServiceSettings() async =>
+  Future<T> _systemServiceSettings<T>() async =>
       throw const KdError('unsupported', 'Manage the installed service with systemd');
 
   @override

@@ -7415,6 +7415,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'Not turned on. Once this window is closed, the computer can’t be reached.';
 
   @override
+  String get settingsUnattendedBackgroundNeedsApproval =>
+      'In System Settings › General › Login Items & Extensions, allow the background item, then return here and turn it on.';
+
+  @override
+  String get settingsUnattendedBackgroundNeedsServer =>
+      'Connect to a trusted server in Settings before turning on background running.';
+
+  @override
   String get settingsUnattendedBackgroundStopped =>
       'The service is installed but not running. Start it in the system’s service manager.';
 

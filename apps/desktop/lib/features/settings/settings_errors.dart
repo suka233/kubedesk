@@ -1,10 +1,11 @@
+import 'package:flutter/services.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
 import '../../l10n/l10n.dart';
 
-/// A short, friendly sentence for a failed settings operation. The error's own
-/// message is an English diagnostic for logs and is never shown.
+/// A message for a failed settings operation, including any host service diagnostic.
 String settingsErrorText(AppLocalizations l, Object error) {
+  if (error is HostServiceChangeException) return hostServiceChangeText(l, error.result);
   if (error is KdError) {
     switch (error.code) {
       case KdErrorCode.settingsLocked:
@@ -24,6 +25,31 @@ String settingsErrorText(AppLocalizations l, Object error) {
     }
   }
   return l.settingsErrGeneric;
+}
+
+/// Explains the outcome of changing the background service.
+String hostServiceChangeText(AppLocalizations l, HostServiceChangeResult result) =>
+    switch (result.status) {
+      HostServiceChangeStatus.enabled => l.hostServiceRunning,
+      HostServiceChangeStatus.disabled => l.hostServiceStopped,
+      HostServiceChangeStatus.requiresApproval => l.settingsUnattendedBackgroundNeedsApproval,
+      HostServiceChangeStatus.requiresTrustedServer => l.settingsUnattendedBackgroundNeedsServer,
+      HostServiceChangeStatus.failed => _hostServiceErrorText(l, result.error),
+    };
+
+String _hostServiceErrorText(AppLocalizations l, Object? error) {
+  if (error is PlatformException) {
+    final message = error.message ?? error.code;
+    if (error.details case {'domain': final String domain, 'code': final int code}) {
+      return '$message ($domain $code)';
+    }
+    return message;
+  }
+  if (error is KdError) {
+    if (isSettingsGateError(error)) return settingsErrorText(l, error);
+    return error.message.isEmpty ? error.code : error.message;
+  }
+  return error?.toString() ?? l.settingsErrGeneric;
 }
 
 /// Whether [error] is one of the lock or administrator answers that
