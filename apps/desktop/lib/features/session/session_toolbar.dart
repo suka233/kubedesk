@@ -41,6 +41,8 @@ import 'session_windows.dart';
 import 'toolbar_dock.dart';
 import 'toolbar_menu_button.dart';
 import 'video_geometry.dart';
+import 'virtual_display_sizes.dart';
+import 'virtual_size_dialog.dart';
 
 /// Floating toolbar of a session: display, quality, input, clipboard, panels,
 /// full screen, information and disconnect.
@@ -586,9 +588,13 @@ class _SessionToolbarState extends State<SessionToolbar> {
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
     child: Text(
       title,
-      style: Theme.of(
-        context,
-      ).textTheme.labelMedium!.copyWith(color: context.kd.textTertiary, fontWeight: FontWeight.w600),
+      style:
+          Theme.of(
+            context,
+          ).textTheme.labelMedium!.copyWith(
+            color: context.kd.textTertiary,
+            fontWeight: FontWeight.w600,
+          ),
     ),
   );
 
@@ -836,8 +842,8 @@ class _SessionToolbarState extends State<SessionToolbar> {
     }
   }
 
-  /// "Add virtual display": a few resolutions to choose from, this screen's
-  /// own first.
+  /// "Add virtual display": this screen's own resolution and the usual ones
+  /// first, then groups of sizes by what they are for, then a size of one's own.
   Widget _addVirtualEntry(AppLocalizations l, {String? sharedWhy}) {
     if (sharedWhy != null) {
       // With several people connected, whoever operates changes the displays.
@@ -864,26 +870,109 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final view = View.maybeOf(context);
     final screen = view == null ? Size.zero : screenSizeOf(view);
     final own = screen.isEmpty ? null : (screen.width.round(), screen.height.round());
-    final sizes = <(int, int)>[
-      ?own,
-      for (final preset in const [(1920, 1080), (2560, 1440)])
-        if (preset != own) preset,
-    ].where((size) => _virtualSizeFits(size.$1, size.$2));
+    // The sizes of a group, without this screen's own (it is listed first).
+    Iterable<VirtualSizePreset> presetsOf(VirtualSizeGroup group) => [
+      for (final preset in kVirtualSizePresets[group]!)
+        if ((preset.width, preset.height) != own && virtualSizeFits(preset.width, preset.height))
+          preset,
+    ];
     return SubmenuButton(
       key: const ValueKey('display-add-virtual'),
       leadingIcon: const Icon(Icons.add_to_queue_rounded),
       menuChildren: [
-        for (final (w, h) in sizes)
-          MenuItemButton(
-            key: ValueKey('display-add-virtual-${w}x$h'),
-            onPressed: () => unawaited(_addVirtual(w, h)),
-            child: Text(
-              (w, h) == own ? l.sessionDisplayVirtualLocal(w, h) : '$w×$h',
+        _menuHeader(l.sessionVirtualGroupCommon),
+        if (own != null && virtualSizeFits(own.$1, own.$2))
+          _virtualSizeItem(l, own.$1, own.$2, isOwn: true),
+        for (final preset in presetsOf(VirtualSizeGroup.common))
+          _virtualSizeItem(l, preset.width, preset.height, tag: preset.tag),
+        const Divider(height: 8),
+        _menuHeader(l.sessionVirtualGroupMore),
+        for (final group in VirtualSizeGroup.values.skip(1))
+          if (presetsOf(group).isNotEmpty)
+            SubmenuButton(
+              key: ValueKey('display-add-virtual-group-${group.name}'),
+              menuChildren: [
+                for (final preset in presetsOf(group))
+                  _virtualSizeItem(l, preset.width, preset.height, tag: preset.tag),
+              ],
+              child: Text(virtualSizeGroupText(l, group)),
             ),
-          ),
+        const Divider(height: 8),
+        MenuItemButton(
+          key: const ValueKey('display-add-virtual-custom'),
+          leadingIcon: const Icon(Icons.straighten_rounded),
+          onPressed: () => unawaited(_addCustomVirtual(own)),
+          child: Text(l.sessionVirtualCustomEntry),
+        ),
       ],
       child: Text(l.sessionDisplayAddVirtual),
     );
+  }
+
+  /// One size of the add menu: the size, then what it is for and its shape.
+  Widget _virtualSizeItem(
+    AppLocalizations l,
+    int width,
+    int height, {
+    VirtualSizeTag? tag,
+    bool isOwn = false,
+  }) {
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    final hint = isOwn ? aspectRatioLabel(width, height) : virtualSizeHint(l, width, height, tag);
+    return MenuItemButton(
+      key: ValueKey('display-add-virtual-${width}x$height'),
+      onPressed: () => unawaited(_addVirtual(width, height)),
+      child: SizedBox(
+        width: 268,
+        child: isOwn
+            ? Row(
+                children: [
+                  Expanded(child: Text(l.sessionDisplayVirtualLocal(width, height))),
+                  if (hint != null) ...[
+                    const SizedBox(width: 12),
+                    Text(hint, style: text.bodySmall!.copyWith(color: t.textTertiary)),
+                  ],
+                ],
+              )
+            : Row(
+                children: [
+                  Text(
+                    '$width×$height',
+                    style: const TextStyle(fontFeatures: KdTheme.tabularFigures),
+                  ),
+                  if (hint != null) ...[
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        hint,
+                        textAlign: TextAlign.end,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodySmall!.copyWith(color: t.textTertiary),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+      ),
+    );
+  }
+
+  /// Asks for a size and adds a virtual display of it.
+  Future<void> _addCustomVirtual((int, int)? own) async {
+    final size = await showDialog<(int, int)>(
+      context: context,
+      builder: (_) => VirtualSizeDialog(
+        initialWidth: own != null && virtualSizeFits(own.$1, own.$2) ? own.$1 : 1920,
+        initialHeight: own != null && virtualSizeFits(own.$1, own.$2) ? own.$2 : 1080,
+      ),
+    );
+    if (!mounted) return;
+    if (size == null) {
+      widget.onActionDone();
+      return;
+    }
+    await _addVirtual(size.$1, size.$2);
   }
 
   /// The switch for matching the window, and its HiDPI option. The switch
@@ -1097,10 +1186,6 @@ class _SessionToolbarState extends State<SessionToolbar> {
     );
     return allowed ? row : Tooltip(message: l.sessionMatchTakeOverNeedControl, child: row);
   }
-
-  /// What the other computer accepts for a virtual display.
-  static bool _virtualSizeFits(int width, int height) =>
-      width >= 1 && height >= 1 && width <= 16383 && height <= 16383 && width * height <= 33554432;
 
   Future<void> _selectDisplay(int id) async {
     final l = context.l10n;

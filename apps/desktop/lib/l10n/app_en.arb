@@ -4484,6 +4484,113 @@
   "@sessionClipboardFailed": {
     "description": "Toast when switching clipboard sync on or off failed"
   },
+  "sessionLoadTitle": "Connecting to {peer}",
+  "@sessionLoadTitle": {
+    "description": "Headline of the loading screen while a session opens",
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadTitleAgain": "Reconnecting to {peer}",
+  "@sessionLoadTitleAgain": {
+    "description": "Headline of the loading screen while a session that was up is restored",
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadStepServer": "Reach device",
+  "sessionLoadStepSecure": "Secure link",
+  "sessionLoadStepApproval": "Approval",
+  "sessionLoadStepPicture": "Screen",
+  "sessionLoadServer": "Looking for {peer} and opening a route to it…",
+  "@sessionLoadServer": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadSecure": "Setting up an encrypted link. Only you and {peer} can read what passes through.",
+  "@sessionLoadSecure": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadApproval": "Waiting for {peer} to accept. Ask them to click Allow.",
+  "@sessionLoadApproval": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadPicture": "Connected and encrypted. Bringing up the screen…",
+  "sessionLoadServerAgain": "The link was interrupted. Getting back to {peer}…",
+  "@sessionLoadServerAgain": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadSecureAgain": "{peer} answered. Verifying identity again…",
+  "@sessionLoadSecureAgain": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadApprovalAgain": "Waiting for {peer} to accept the reconnection…",
+  "@sessionLoadApprovalAgain": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadPictureAgain": "Reconnected. Waiting for the picture to resume…",
+  "sessionLoadSlowServer": "This is taking longer than usual. The network may be slow, or the connection may be moving to a relay route. A few more seconds is normal. If it drags on, check that {peer} is switched on and online.",
+  "@sessionLoadSlowServer": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadSlowSecure": "The identity check is slow, which usually means a weak network. It carries on by itself.",
+  "sessionLoadSlowApproval": "No answer yet. {peer} may be away from the computer, or the Allow prompt may be hidden behind other windows. You could get in touch and ask them to take a look.",
+  "@sessionLoadSlowApproval": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadSlowPicture": "The picture is slow to start. The other computer may be locked, asleep or busy preparing its screen, or the network is slow. It shows up as soon as it arrives.",
+  "sessionLoadSlowAgain": "Still trying to reach {peer}. It may have lost its network or gone to sleep. You can keep waiting, or cancel.",
+  "@sessionLoadSlowAgain": {
+    "placeholders": {
+      "peer": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadElapsed": "{seconds} s so far",
+  "@sessionLoadElapsed": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionLoadCancel": "Cancel connection",
   "sessionMatchTitle": "Match window size",
   "@sessionMatchTitle": {
     "description": "Switch in the display menu: the other computer's screen takes the size of this window, so the picture has no black bars"
@@ -4676,6 +4783,77 @@
   "@sessionPrefThisSessionOnly": {
     "description": "Tooltip of the session-local display options"
   },
+  "sessionVirtualGroupCommon": "Common sizes",
+  "sessionVirtualGroupMore": "More sizes",
+  "sessionVirtualGroupLaptop": "Laptops",
+  "sessionVirtualGroupSmall": "Smaller screens",
+  "sessionVirtualGroupPortrait": "Portrait",
+  "sessionVirtualGroupTablet": "Tablets",
+  "sessionVirtualTagFullHd": "Full HD",
+  "sessionVirtualTagQhd": "2K",
+  "sessionVirtualTagUhd": "4K",
+  "sessionVirtualTagLaptopCompact": "Compact laptop",
+  "sessionVirtualTagLaptop": "Laptop",
+  "sessionVirtualTagLaptopSharp": "Laptop, sharp",
+  "sessionVirtualTagLaptopLarge": "Large laptop, sharp",
+  "sessionVirtualTagHd": "HD",
+  "sessionVirtualTagHdPlus": "HD+",
+  "sessionVirtualTagLaptopOld": "Older laptop",
+  "sessionVirtualTagPortrait": "Portrait",
+  "sessionVirtualTagPortraitQhd": "Portrait 2K",
+  "sessionVirtualTagTablet": "Tablet",
+  "sessionVirtualTagTabletLarge": "Large tablet",
+  "sessionVirtualCustomEntry": "Custom size…",
+  "sessionVirtualCustomTitle": "Custom virtual display size",
+  "sessionVirtualCustomIntro": "Pick the size of the new screen, in pixels.",
+  "sessionVirtualCustomWidth": "Width",
+  "sessionVirtualCustomHeight": "Height",
+  "sessionVirtualCustomSwap": "Swap width and height",
+  "sessionVirtualCustomHelp": "Even numbers from {min} to {max} pixels on each side.",
+  "@sessionVirtualCustomHelp": {
+    "placeholders": {
+      "min": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionVirtualCustomRatio": "Aspect ratio {ratio}",
+  "@sessionVirtualCustomRatio": {
+    "placeholders": {
+      "ratio": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionVirtualCustomErrMin": "At least {min}",
+  "@sessionVirtualCustomErrMin": {
+    "placeholders": {
+      "min": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionVirtualCustomErrMax": "At most {max}",
+  "@sessionVirtualCustomErrMax": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionVirtualCustomErrEven": "Use an even number",
+  "sessionVirtualCustomErrPixels": "That is too many pixels in all. Keep width × height under {limit} million.",
+  "@sessionVirtualCustomErrPixels": {
+    "placeholders": {
+      "limit": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionVirtualCustomAdd": "Add display",
   "winSessionConsole": "Console",
   "winSessionRdp": "Remote Desktop",
   "winSessionConsoleLogin": "Console (login screen)",

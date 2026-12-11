@@ -1,0 +1,85 @@
+{
+  "sessionLoadTitle": {
+    "en": "Connecting to {peer}",
+    "zh": "正在连接 {peer}",
+    "desc": "Headline of the loading screen while a session opens",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadTitleAgain": {
+    "en": "Reconnecting to {peer}",
+    "zh": "正在重新连接 {peer}",
+    "desc": "Headline of the loading screen while a session that was up is restored",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadStepServer": {"en": "Reach device", "zh": "联系设备"},
+  "sessionLoadStepSecure": {"en": "Secure link", "zh": "加密连接"},
+  "sessionLoadStepApproval": {"en": "Approval", "zh": "对方确认"},
+  "sessionLoadStepPicture": {"en": "Screen", "zh": "获取画面"},
+  "sessionLoadServer": {
+    "en": "Looking for {peer} and opening a route to it…",
+    "zh": "正在找到 {peer}，并建立连接通路…",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadSecure": {
+    "en": "Setting up an encrypted link. Only you and {peer} can read what passes through.",
+    "zh": "正在建立加密连接，传输的内容只有你和 {peer} 能看到。",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadApproval": {
+    "en": "Waiting for {peer} to accept. Ask them to click Allow.",
+    "zh": "正在等待 {peer} 确认，请让对方点击「允许」。",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadPicture": {
+    "en": "Connected and encrypted. Bringing up the screen…",
+    "zh": "连接已建立并已加密，正在调取对方的屏幕…"
+  },
+  "sessionLoadServerAgain": {
+    "en": "The link was interrupted. Getting back to {peer}…",
+    "zh": "连接中断了，正在重新联系 {peer}…",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadSecureAgain": {
+    "en": "{peer} answered. Verifying identity again…",
+    "zh": "{peer} 已回应，正在重新验证身份…",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadApprovalAgain": {
+    "en": "Waiting for {peer} to accept the reconnection…",
+    "zh": "正在等待 {peer} 确认重新连接…",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadPictureAgain": {
+    "en": "Reconnected. Waiting for the picture to resume…",
+    "zh": "已重新连上，正在等待画面恢复…"
+  },
+  "sessionLoadSlowServer": {
+    "en": "This is taking longer than usual. The network may be slow, or the connection may be moving to a relay route. A few more seconds is normal. If it drags on, check that {peer} is switched on and online.",
+    "zh": "比平时慢一些。可能是网络较慢，或连接正在改走中继线路，再等几秒是正常的。如果一直这样，请确认 {peer} 已开机并联网。",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadSlowSecure": {
+    "en": "The identity check is slow, which usually means a weak network. It carries on by itself.",
+    "zh": "身份验证有点慢，通常是网络信号不佳，会自动继续。"
+  },
+  "sessionLoadSlowApproval": {
+    "en": "No answer yet. {peer} may be away from the computer, or the Allow prompt may be hidden behind other windows. You could get in touch and ask them to take a look.",
+    "zh": "对方还没有回应。{peer} 可能不在电脑前，或「允许」提示被其他窗口挡住了，可以联系对方看一眼。",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadSlowPicture": {
+    "en": "The picture is slow to start. The other computer may be locked, asleep or busy preparing its screen, or the network is slow. It shows up as soon as it arrives.",
+    "zh": "画面启动得比较慢。对方电脑可能已锁屏、休眠或正忙着准备屏幕，也可能是网络较慢。画面一到就会显示。"
+  },
+  "sessionLoadSlowAgain": {
+    "en": "Still trying to reach {peer}. It may have lost its network or gone to sleep. You can keep waiting, or cancel.",
+    "zh": "仍在尝试联系 {peer}。对方可能断网或进入了休眠，可以继续等待，或取消连接。",
+    "placeholders": {"peer": "String"}
+  },
+  "sessionLoadElapsed": {
+    "en": "{seconds} s so far",
+    "zh": "已等待 {seconds} 秒",
+    "placeholders": {"seconds": "int"}
+  },
+  "sessionLoadCancel": {"en": "Cancel connection", "zh": "取消连接"}
+}

@@ -124,6 +124,29 @@ class _AppViewApi extends FakeSettingsApi {
     ),
   );
 
+  /// The first decoded frames, as the core reports them: a native session shows no
+  /// picture, and has no loading screen over it, until then.
+  void firstFrames() => events.add(
+    rust.NativeEvent(
+      kind: 'stats',
+      sessionId: connectReply!.sessionId,
+      operationId: '',
+      text: '',
+      peerId: '',
+      permissions: const [],
+      stats: const rust.StatsInfo(
+        fps: 30,
+        bitrateKbps: 4000,
+        rttMs: 12,
+        decodeMs: 2,
+        codec: 'H264',
+        submittedFrames: 30,
+        conversionMs: 1,
+        submitMs: 1,
+      ),
+    ),
+  );
+
   void send(String kind, Map<String, Object> payload) =>
       emit(kind, jsonEncode(payload), sessionId: connectReply!.sessionId);
 
@@ -257,6 +280,10 @@ void main() {
     final rig = await ShellRig.create();
     final session = (await connect(tester))!;
     await pumpSession(tester, SessionPage(session: session));
+    api.firstFrames();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     SessionViewState.of(session).toolbarPinned = true;
     await tester.pump();
     await tester.tap(

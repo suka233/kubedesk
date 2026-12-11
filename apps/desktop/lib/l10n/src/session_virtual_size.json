@@ -1,0 +1,58 @@
+{
+  "sessionVirtualGroupCommon": {"en": "Common sizes", "zh": "常用尺寸"},
+  "sessionVirtualGroupMore": {"en": "More sizes", "zh": "更多尺寸"},
+  "sessionVirtualGroupLaptop": {"en": "Laptops", "zh": "笔记本"},
+  "sessionVirtualGroupSmall": {"en": "Smaller screens", "zh": "小屏"},
+  "sessionVirtualGroupPortrait": {"en": "Portrait", "zh": "竖屏"},
+  "sessionVirtualGroupTablet": {"en": "Tablets", "zh": "平板"},
+  "sessionVirtualTagFullHd": {"en": "Full HD", "zh": "全高清"},
+  "sessionVirtualTagQhd": {"en": "2K", "zh": "2K"},
+  "sessionVirtualTagUhd": {"en": "4K", "zh": "4K"},
+  "sessionVirtualTagLaptopCompact": {"en": "Compact laptop", "zh": "小尺寸笔记本"},
+  "sessionVirtualTagLaptop": {"en": "Laptop", "zh": "笔记本"},
+  "sessionVirtualTagLaptopSharp": {"en": "Laptop, sharp", "zh": "笔记本（高清）"},
+  "sessionVirtualTagLaptopLarge": {"en": "Large laptop, sharp", "zh": "大屏笔记本（高清）"},
+  "sessionVirtualTagHd": {"en": "HD", "zh": "高清"},
+  "sessionVirtualTagHdPlus": {"en": "HD+", "zh": "HD+"},
+  "sessionVirtualTagLaptopOld": {"en": "Older laptop", "zh": "旧款笔记本"},
+  "sessionVirtualTagPortrait": {"en": "Portrait", "zh": "竖屏"},
+  "sessionVirtualTagPortraitQhd": {"en": "Portrait 2K", "zh": "竖屏 2K"},
+  "sessionVirtualTagTablet": {"en": "Tablet", "zh": "平板"},
+  "sessionVirtualTagTabletLarge": {"en": "Large tablet", "zh": "大平板"},
+  "sessionVirtualCustomEntry": {"en": "Custom size…", "zh": "自定义尺寸…"},
+  "sessionVirtualCustomTitle": {"en": "Custom virtual display size", "zh": "自定义虚拟显示器尺寸"},
+  "sessionVirtualCustomIntro": {
+    "en": "Pick the size of the new screen, in pixels.",
+    "zh": "设置新屏幕的大小，单位是像素。"
+  },
+  "sessionVirtualCustomWidth": {"en": "Width", "zh": "宽"},
+  "sessionVirtualCustomHeight": {"en": "Height", "zh": "高"},
+  "sessionVirtualCustomSwap": {"en": "Swap width and height", "zh": "交换宽和高"},
+  "sessionVirtualCustomHelp": {
+    "en": "Even numbers from {min} to {max} pixels on each side.",
+    "zh": "宽和高都填偶数，范围 {min} 到 {max} 像素。",
+    "placeholders": {"min": "int", "max": "int"}
+  },
+  "sessionVirtualCustomRatio": {
+    "en": "Aspect ratio {ratio}",
+    "zh": "比例 {ratio}",
+    "placeholders": {"ratio": "String"}
+  },
+  "sessionVirtualCustomErrMin": {
+    "en": "At least {min}",
+    "zh": "至少 {min}",
+    "placeholders": {"min": "int"}
+  },
+  "sessionVirtualCustomErrMax": {
+    "en": "At most {max}",
+    "zh": "至多 {max}",
+    "placeholders": {"max": "int"}
+  },
+  "sessionVirtualCustomErrEven": {"en": "Use an even number", "zh": "请填偶数"},
+  "sessionVirtualCustomErrPixels": {
+    "en": "That is too many pixels in all. Keep width × height under {limit} million.",
+    "zh": "总像素太多了，宽 × 高请控制在 {limit} 百万以内。",
+    "placeholders": {"limit": "String"}
+  },
+  "sessionVirtualCustomAdd": {"en": "Add display", "zh": "添加显示器"}
+}
