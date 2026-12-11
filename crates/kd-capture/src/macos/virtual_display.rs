@@ -479,7 +479,7 @@ impl VirtualDisplay {
         VirtualDisplayScope::default().matched(size, limit, hi_dpi)
     }
 
-    /// Creates an extended display for application capture outside the ordinary display inventory.
+    /// Creates and positions a display for application capture outside the ordinary inventory.
     /// As with matched displays, macOS can limit the usable mode range at creation.
     pub fn new_app_view(size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
         VirtualDisplayScope::default().app_view(size, limit, hi_dpi)
@@ -974,10 +974,46 @@ impl DisplayArrangement {
             .collect()
     }
 
+    fn position_new_app_view(&self, display_id: u32) -> Result<()> {
+        let current = Self::capture().map_err(|error| {
+            CaptureError::Platform(format!(
+                "reading the desktop after creating application display {display_id}: {error}"
+            ))
+        })?;
+        let primary_before = self.displays[0].0;
+        let primary_after = current.displays[0].0;
+        tracing::debug!(
+            display_id,
+            primary_before,
+            primary_after,
+            displays_before_points = ?self.displays,
+            displays_after_points = ?current.displays,
+            "application display layout before and after creation"
+        );
+        let mut app_views = current.app_view_displays();
+        if !app_views.contains(&display_id) {
+            app_views.push(display_id);
+        }
+        let positions = current.app_view_positions(self, &app_views)?;
+        if !positions.is_empty() {
+            configure_layout(primary_before, &positions)?;
+        }
+        if primary_after != primary_before {
+            tracing::info!(
+                display_id,
+                previous_primary = primary_after,
+                restored_primary = primary_before,
+                ?positions,
+                "restored primary display after creating application display"
+            );
+        }
+        Ok(())
+    }
+
     /// Places application displays immediately beyond the live desktop's right edge.
     pub fn position_app_views() -> Result<()> {
         let current = Self::capture()?;
-        let positions = current.app_view_positions(&current.app_view_displays())?;
+        let positions = current.app_view_positions(&current, &current.app_view_displays())?;
         if positions.is_empty() {
             return Ok(());
         }
@@ -986,25 +1022,54 @@ impl DisplayArrangement {
         Ok(())
     }
 
-    fn app_view_positions(&self, app_views: &[u32]) -> Result<Vec<DisplayOrigin>> {
+    fn app_view_positions(&self, before: &Self, app_views: &[u32]) -> Result<Vec<DisplayOrigin>> {
         if app_views.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(edge) = self
-            .displays
-            .iter()
-            .filter(|(id, _)| !app_views.contains(id))
-            .map(|&(_, rect)| rect)
-            .max_by_key(|rect| i64::from(rect.x) + i64::from(rect.width))
-        else {
-            return Ok(Vec::new());
-        };
-        let mut x = i64::from(edge.x) + i64::from(edge.width);
-        let y = i64::from(edge.y);
+        let primary = before.displays[0].0;
+        let restore_primary = self.displays[0].0 != primary;
         let mut positions = Vec::new();
-        for &id in app_views {
+        if restore_primary {
+            if self.bounds(primary).is_none() {
+                return Err(CaptureError::Platform(format!(
+                    "restoring macOS primary display {primary}: display no longer active"
+                )));
+            }
+            positions.push((primary, 0, 0));
+        }
+
+        let mut edge = None;
+        for &(id, live) in &self.displays {
+            if app_views.contains(&id) {
+                continue;
+            }
+            // Creating an application display can displace existing desktop displays.
+            let saved = before.bounds(id).unwrap_or(live);
+            if id != primary && (restore_primary || (saved.x, saved.y) != (live.x, live.y)) {
+                positions.push((id, saved.x, saved.y));
+            }
+            let right = i64::from(saved.x) + i64::from(live.width);
+            if edge.is_none_or(|(x, _)| right >= x) {
+                edge = Some((right, saved.y));
+            }
+        }
+        let Some((mut x, y)) = edge else {
+            return Ok(positions);
+        };
+        let y = i64::from(y);
+
+        // Keep existing stages in their previous order even if the new display was listed first.
+        let mut app_views = app_views.to_vec();
+        app_views.sort_by_key(|id| {
+            before
+                .displays
+                .iter()
+                .position(|(saved, _)| saved == id)
+                .unwrap_or(usize::MAX)
+        });
+        for id in app_views {
             if let Some(rect) = self.bounds(id) {
-                if (i64::from(rect.x), i64::from(rect.y)) != (x, y) {
+                if restore_primary || (i64::from(rect.x), i64::from(rect.y)) != (x, y) {
                     positions.push(display_origin(id, x, y)?);
                 }
                 x += i64::from(rect.width);
@@ -1025,48 +1090,63 @@ fn display_origin(id: u32, x: i64, y: i64) -> Result<DisplayOrigin> {
 
 fn configure_layout(primary: u32, positions: &[DisplayOrigin]) -> Result<()> {
     let mut config = std::ptr::null_mut();
-    let check = |error: CGError| {
+    let check = |stage, error: CGError| {
         if error.0 == 0 {
             Ok(())
         } else {
             Err(CaptureError::Platform(format!(
-                "macOS display configuration: {error:?}"
+                "{stage} macOS display configuration: {error:?}"
             )))
         }
     };
     // SAFETY: Begin initializes the configuration. Complete and cancel each consume it.
     unsafe {
-        check(CGBeginDisplayConfiguration(&mut config))?;
+        check("beginning", CGBeginDisplayConfiguration(&mut config))?;
         for &(id, x, y) in positions {
             // Setting a mirrored follower's origin directly removes it from the mirror set.
             if CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay {
                 continue;
             }
-            if let Err(error) = check(CGConfigureDisplayOrigin(config, id, x, y)) {
+            let error = CGConfigureDisplayOrigin(config, id, x, y);
+            if error.0 != 0 {
                 let _ = CGCancelDisplayConfiguration(config);
-                return Err(error);
+                return Err(CaptureError::Platform(format!(
+                    "setting macOS display {id} origin to ({x}, {y}): {error:?}"
+                )));
             }
         }
-        check(CGCompleteDisplayConfiguration(
-            config,
-            CGConfigureOption::ForAppOnly,
-        ))?;
+        check(
+            "committing",
+            CGCompleteDisplayConfiguration(config, CGConfigureOption::ForAppOnly),
+        )?;
     }
     let deadline = Instant::now() + READY_TIMEOUT;
-    while CGMainDisplayID() != primary
-        || !positions.iter().all(|&(id, x, y)| {
-            CGDisplayIsActive(id)
-                && active_bounds(id).is_some_and(|bounds| (bounds.x, bounds.y) == (x, y))
-        })
-    {
+    loop {
+        let actual_primary = CGMainDisplayID();
+        if actual_primary == primary
+            && positions.iter().all(|&(id, x, y)| {
+                CGDisplayIsActive(id)
+                    && active_bounds(id).is_some_and(|bounds| (bounds.x, bounds.y) == (x, y))
+            })
+        {
+            return Ok(());
+        }
         if Instant::now() >= deadline {
-            return Err(CaptureError::Platform(
-                "macOS did not apply the requested display arrangement".into(),
-            ));
+            let error = if actual_primary != primary {
+                format!(
+                    "verifying macOS primary display: expected {primary}, found {actual_primary}"
+                )
+            } else {
+                let actual: Vec<_> = positions
+                    .iter()
+                    .map(|&(id, _, _)| (id, active_bounds(id).filter(|_| CGDisplayIsActive(id))))
+                    .collect();
+                format!("verifying macOS display origins: expected {positions:?}, found {actual:?}")
+            };
+            return Err(CaptureError::Platform(error));
         }
         thread::sleep(Duration::from_millis(20));
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1203,6 +1283,69 @@ mod tests {
     }
 
     #[test]
+    fn application_display_that_starts_primary_is_placed_beside_the_original_primary() {
+        let before = DisplayArrangement {
+            displays: vec![(1, screen(0, 0, 1536, 960))],
+        };
+        let mut current = DisplayArrangement {
+            displays: vec![(2, screen(0, 0, 960, 540)), (1, screen(960, 0, 1536, 960))],
+        };
+        let positions = current.app_view_positions(&before, &[2]).unwrap();
+        assert_eq!(positions, [(1, 0, 0), (2, 1536, 0)]);
+        apply_positions(&mut current, &positions);
+        assert_eq!(
+            current.displays(),
+            [(1, screen(0, 0, 1536, 960)), (2, screen(1536, 0, 960, 540))]
+        );
+        assert!(
+            current
+                .app_view_positions(&current, &[2])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn application_display_creation_restores_displaced_desktop_origins_and_keeps_app_order() {
+        let built_in = screen(0, 0, 1200, 800);
+        let external = screen(1200, 60, 1280, 720);
+        let app = screen(2480, 60, 640, 480);
+        let before = DisplayArrangement {
+            displays: vec![(1, built_in), (2, external), (3, app)],
+        };
+        for new_primary in [true, false] {
+            let mut current = DisplayArrangement {
+                displays: vec![
+                    (1, screen(if new_primary { 960 } else { 0 }, 0, 1200, 800)),
+                    (2, screen(2160, 60, 1280, 720)),
+                    (3, screen(3440, 60, 640, 480)),
+                    (4, screen(if new_primary { 0 } else { 1200 }, 0, 960, 540)),
+                ],
+            };
+            if new_primary {
+                current.displays.rotate_right(1);
+            }
+
+            let positions = current.app_view_positions(&before, &[4, 3]).unwrap();
+            let expected = [(1, 0, 0), (2, 1200, 60), (3, 2480, 60), (4, 3120, 60)];
+            assert_eq!(
+                positions,
+                if new_primary {
+                    &expected[..]
+                } else {
+                    &expected[1..]
+                }
+            );
+            apply_scoped_positions(&mut current, 1, &positions);
+            assert_eq!(current.displays()[0].0, 1);
+            assert_eq!(current.bounds(1), Some(built_in));
+            assert_eq!(current.bounds(2), Some(external));
+            assert_eq!(current.bounds(3), Some(app));
+            assert_eq!(current.bounds(4), Some(screen(3120, 60, 960, 540)));
+        }
+    }
+
+    #[test]
     fn match_and_app_view_own_separate_display_origins_in_all_open_and_close_orders() {
         const MAIN: u32 = 1;
         const OTHER: u32 = 2;
@@ -1218,10 +1361,16 @@ mod tests {
                     ],
                 };
                 let open_app = |current: &mut DisplayArrangement| {
-                    current.displays.push((APP, screen(-640, 0, 640, 480)));
-                    let positions = current.app_view_positions(&[APP]).unwrap();
-                    assert_eq!(positions.iter().map(|pos| pos.0).collect::<Vec<_>>(), [APP]);
-                    apply_scoped_positions(current, current.displays[0].0, &positions);
+                    let before = DisplayArrangement {
+                        displays: current.displays.clone(),
+                    };
+                    for (_, rect) in &mut current.displays {
+                        rect.x += 640;
+                    }
+                    current.displays.insert(0, (APP, screen(0, 0, 640, 480)));
+                    let positions = current.app_view_positions(&before, &[APP]).unwrap();
+                    assert_eq!(positions[0], (before.displays[0].0, 0, 0));
+                    apply_positions(current, &positions);
                 };
                 if app_first {
                     open_app(&mut current);
@@ -1261,11 +1410,16 @@ mod tests {
                 current.displays.retain(|(id, _)| *id != MATCH);
                 assert_eq!(current.bounds(OTHER), Some(screen(1200, 170, 1280, 720)));
                 if !app_ends_first {
-                    let app_positions = current.app_view_positions(&[APP]).unwrap();
+                    let app_positions = current.app_view_positions(&current, &[APP]).unwrap();
                     assert!(app_positions.iter().all(|pos| pos.0 == APP));
                     apply_scoped_positions(&mut current, MAIN, &app_positions);
                     assert_eq!(current.bounds(APP), Some(screen(2480, 170, 640, 480)));
-                    assert!(current.app_view_positions(&[APP]).unwrap().is_empty());
+                    assert!(
+                        current
+                            .app_view_positions(&current, &[APP])
+                            .unwrap()
+                            .is_empty()
+                    );
                     current.displays.retain(|(id, _)| *id != APP);
                 }
                 assert_eq!(

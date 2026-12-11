@@ -1592,15 +1592,13 @@ fn physical_displays(registry: &Registry) -> kd_capture::Result<Vec<(u32, Rect)>
 
 fn new_display(registry: &Registry, size: MatchWindowSize) -> Outcome<VirtualDisplay> {
     let scope = registry.display_scope().map_err(display_error)?;
-    let display = scope
+    scope
         .app_view(
             (size.width, size.height),
             (size.max_width, size.max_height),
             size.hi_dpi,
         )
-        .map_err(display_error)?;
-    DisplayArrangement::position_app_views().map_err(display_error)?;
-    Ok(display)
+        .map_err(display_error)
 }
 
 fn window_pixels(points: f64, scale: f64) -> u32 {

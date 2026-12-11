@@ -62,19 +62,20 @@ impl VirtualDisplayScope {
         VirtualDisplay::create(self, Kind::Matched, size, limit, hi_dpi)
     }
 
-    /// Creates a display for application capture outside the normal display inventory.
+    /// Creates and positions an application display, preserving the desktop's primary display.
     pub fn app_view(
         self,
         size: (u32, u32),
         limit: (u32, u32),
         hi_dpi: bool,
     ) -> Result<VirtualDisplay> {
+        let before = DisplayArrangement::capture().map_err(|error| {
+            CaptureError::Platform(format!(
+                "saving the desktop before application display creation: {error}"
+            ))
+        })?;
         let display = VirtualDisplay::create(self, Kind::AppView, size, limit, hi_dpi)?;
-        if CGDisplayIsMain(display.id) {
-            return Err(CaptureError::Platform(
-                "macOS made the application display primary".into(),
-            ));
-        }
+        before.position_new_app_view(display.id())?;
         Ok(display)
     }
 
