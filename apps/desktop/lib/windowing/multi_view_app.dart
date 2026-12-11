@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
 import '../features/camera/camera_page.dart';
+import '../features/connect/connection_tab.dart';
 import '../features/connect/guest_link_route.dart';
 import '../features/home/home_page.dart';
 import '../features/onboarding/mac_permission_guide.dart';
@@ -95,8 +96,17 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
 
   Widget _tabContent(BuildContext context, TabState tab) => switch (tab.kind) {
     TabKind.home => widget.homeBuilder?.call(context) ?? const HomePage(),
+    TabKind.connecting => ConnectionTabPage(
+      connection: tab.connection!,
+      onClose: () => unawaited(widget.workspace.closeTab(tab.id)),
+    ),
     TabKind.session =>
-      widget.sessionBuilder?.call(context, tab.session!) ?? SessionPage(session: tab.session!),
+      widget.sessionBuilder?.call(context, tab.session!) ??
+          SessionPage(
+            session: tab.session!,
+            loadingKey: tab.loadingKey,
+            approvalSeen: tab.approvalSeen,
+          ),
     TabKind.camera =>
       widget.cameraBuilder?.call(context, tab.session!) ?? CameraPage(session: tab.session!),
     TabKind.display when tab.appView => SessionPage(

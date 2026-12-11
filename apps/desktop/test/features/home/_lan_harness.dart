@@ -100,6 +100,7 @@ Future<(TestEnv, LanTestClient)> createLanEnv(WidgetTester tester) async {
     ..addWindow(0, const Rect.fromLTWH(0, 0, 1100, 720), kind: WindowKind.main);
   final ws = Workspace(host: host);
   Workspace.instance = ws;
+  connectionWorkspaces[tester] = ws;
   await tester.runAsync(ws.init);
 
   HomeNavigation.reset();

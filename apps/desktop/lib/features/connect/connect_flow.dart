@@ -11,6 +11,7 @@ import '../../windowing/workspace.dart';
 import '../home/home_navigation.dart';
 import 'connect_dialogs.dart';
 import 'connect_errors.dart';
+import 'connection_tab.dart';
 import 'saved_password.dart';
 
 /// Whether [text] should be sent to the core as a guest link.
@@ -24,20 +25,19 @@ bool joinsAsGuest(String text) =>
 /// Starts one attempt for [request]; the flow cancels or ignores it later.
 typedef _Starter = ClientAttempt<RemoteSession> Function(ConnectRequest request);
 
-/// How the user left the progress dialog before the attempt ended.
+/// Resolves a typed target before dialing. Null means there is no chosen device.
+typedef ResolveConnectPeer = Future<String?> Function(Future<void> closed);
+
+/// How the user stopped the attempt before it ended.
 enum _Leave { cancel, usePassword }
 
-/// Runs one user-initiated connection from start to a new session tab, with
-/// the progress and error dialogs in between.
+/// Runs a user-initiated connection in the tab that will show the session.
 abstract final class ConnectFlow {
-  /// True while a flow is on screen; a second one cannot start meanwhile.
+  /// True during a handshake or its input prompts, not on a failure card.
   static final ValueNotifier<bool> running = ValueNotifier(false);
 
-  /// Connects with [request] and opens the session in a tab of the main
-  /// window (or of [intoWindow]). Failures are explained in dialogs; those
-  /// that can be fixed (wrong password, changed key, a retry) loop back to a
-  /// new attempt. While the other side is asked to confirm, the user can
-  /// switch to a password, and a password can be remembered on this device.
+  /// Opens a tab of the main window (or of [intoWindow]) and connects with
+  /// [request]. A password, identity confirmation or retry stays in that tab.
   /// Returns the session that was opened, or null when the attempt was
   /// cancelled or failed.
   ///
@@ -51,14 +51,16 @@ abstract final class ConnectFlow {
     int? intoWindow,
     bool openTab = true,
     KdError? afterError,
+    ResolveConnectPeer? resolvePeer,
   }) => _drive(
     context,
-    withSavedCodec(request),
+    request,
     KubeDeskClient.instance.beginConnect,
     intoWindow: intoWindow,
     byDeviceId: true,
     openTab: openTab,
     afterError: afterError,
+    resolvePeer: resolvePeer,
   );
 
   /// [request] asking for the codec the user picked for its device earlier.
@@ -73,19 +75,11 @@ abstract final class ConnectFlow {
   /// for any connection: a password or a changed key is asked for in the same
   /// dialogs, and the next attempt carries the answer.
   static Future<void> runLan(BuildContext context, LanDevice device) {
-    final lan = KubeDeskClient.instance.assistance;
+    final client = KubeDeskClient.instance;
     return _drive(
       context,
       ConnectRequest(peerId: device.id, path: ConnectPath.direct),
-      (request) => ClientAttempt(
-        lan.connectLan(
-          device,
-          password: request.password,
-          viewOnly: request.viewOnly,
-          acceptNewPeerKey: request.acceptNewPeerKey,
-        ),
-        () async {},
-      ),
+      (request) => client.beginConnectLan(device, request),
       label: device.name,
     );
   }
@@ -94,7 +88,7 @@ abstract final class ConnectFlow {
   /// works once, so a refusal is explained and never retried silently. A
   /// password or a changed key is asked for like on any connection.
   static Future<void> runGuest(BuildContext context, String url) {
-    final guest = KubeDeskClient.instance.assistance;
+    final client = KubeDeskClient.instance;
     final link = url.trim();
     final uri = Uri.tryParse(link);
     final label =
@@ -103,14 +97,7 @@ abstract final class ConnectFlow {
     return _drive(
       context,
       ConnectRequest(peerId: label),
-      (request) => ClientAttempt(
-        guest.connectGuest(
-          link,
-          password: request.password,
-          acceptNewPeerKey: request.acceptNewPeerKey,
-        ),
-        () async {},
-      ),
+      (request) => client.beginConnectGuest(link, request),
       label: label,
       guest: true,
     );
@@ -128,27 +115,54 @@ abstract final class ConnectFlow {
     bool byDeviceId = false,
     bool openTab = true,
     KdError? afterError,
+    ResolveConnectPeer? resolvePeer,
   }) async {
-    if (running.value) return null;
-    running.value = true;
+    var ownsSlot = false;
+    bool acquire() {
+      if (running.value) return false;
+      ownsSlot = true;
+      running.value = true;
+      return true;
+    }
+
+    void release() {
+      if (!ownsSlot) return;
+      ownsSlot = false;
+      running.value = false;
+    }
+
+    if (!context.mounted || !acquire()) return null;
+    final l = context.l10n;
+    final peerLabel = label ?? request.peerId;
+    final workspace = openTab ? Workspace.instance : null;
+    final tab = openTab ? ConnectionTab(peerLabel) : null;
+    final pending = tab == null ? null : workspace!.openConnection(tab, viewId: intoWindow);
+    var promoted = false;
     try {
       var current = request;
+      if (resolvePeer != null && tab != null) {
+        final peer = await resolvePeer(tab.closed);
+        if (peer == null || tab.isClosed) return null;
+        current = current.copyWith(peerId: peer);
+      }
+      if (byDeviceId) current = withSavedCodec(current);
       // Passwords are only remembered for device IDs, not for addresses.
-      final canRemember = byDeviceId && isDeviceId(request.peerId);
+      final canRemember = byDeviceId && isDeviceId(current.peerId);
       // A stale saved password is dropped by the core; the retry carries none.
       var savedRejected = false;
       String? notice;
       // An attempt that was made before this flow began is the first one.
       _Attempt? made = afterError == null ? null : _Attempt.failed(afterError);
       while (true) {
-        if (!context.mounted) return null;
+        if (tab?.isClosed ?? !context.mounted) return null;
         final attempt =
             made ??
             await _attempt(
-              context,
+              context.mounted ? context : null,
               current,
               start,
-              label ?? current.peerId,
+              peerLabel,
+              tab: tab,
               canUsePassword: byDeviceId && current.password == null,
               notice: notice,
             );
@@ -156,11 +170,12 @@ abstract final class ConnectFlow {
         notice = null;
         if (attempt.cancelled) return null;
         if (attempt.wantsPassword) {
-          if (!context.mounted) return null;
+          if (tab?.isClosed ?? !context.mounted) return null;
           final next = await _askPassword(
-            context,
+            context.mounted ? context : null,
             current,
-            label ?? current.peerId,
+            peerLabel,
+            tab: tab,
             canRemember: canRemember,
           );
           if (next == null) return null;
@@ -169,7 +184,13 @@ abstract final class ConnectFlow {
         }
         final session = attempt.session;
         if (session != null) {
-          if (openTab) Workspace.instance.openSession(session, viewId: intoWindow);
+          if (pending != null) {
+            promoted = workspace!.completeConnection(pending, session);
+            if (!promoted) {
+              session.close().ignore();
+              return null;
+            }
+          }
           if (session.passwordSaved) {
             SavedPasswords.changed();
             if (context.mounted) {
@@ -181,19 +202,23 @@ abstract final class ConnectFlow {
           }
           return session;
         }
-        if (!context.mounted) return null;
+        if (tab?.isClosed ?? !context.mounted) return null;
         final error = attempt.error!;
         if (error.code == KdErrorCode.savedPasswordRejected && !savedRejected) {
           savedRejected = true;
           SavedPasswords.changed();
-          notice = context.l10n.connectSavedPasswordRejected;
+          notice = l.connectSavedPasswordRejected;
           continue;
         }
         final next = await _resolve(
-          context,
+          context.mounted ? context : null,
+          l,
           current,
           error,
-          label ?? current.peerId,
+          peerLabel,
+          tab: tab,
+          acquire: acquire,
+          release: release,
           guest: guest,
           canRemember: canRemember,
           savedRejected: savedRejected,
@@ -202,11 +227,13 @@ abstract final class ConnectFlow {
         current = next;
       }
     } finally {
-      running.value = false;
+      if (pending != null && !promoted) unawaited(workspace!.closeTab(pending.id));
+      tab?.close();
+      release();
     }
   }
 
-  /// One attempt behind a progress dialog.
+  /// One attempt, owned by its tab or by a dialog for callers without a tab.
   ///
   /// "Cancel" and "Use a password instead" ask the attempt to stop;
   /// implementations that cannot abort a pending `connect` only detach the
@@ -214,56 +241,92 @@ abstract final class ConnectFlow {
   /// is closed right away. [canUsePassword] offers the second one while the
   /// other side is asked to confirm; [notice] is shown in the dialog.
   static Future<_Attempt> _attempt(
-    BuildContext context,
+    BuildContext? context,
     ConnectRequest request,
     _Starter start,
     String label, {
+    ConnectionTab? tab,
     bool canUsePassword = false,
     String? notice,
   }) async {
     final stage = ValueNotifier(SessionStateKind.connecting);
     final leave = Completer<_Leave>();
-    final navigator = Navigator.of(context, rootNavigator: true);
+    var tracking = true;
     void leaveWith(_Leave how) {
       if (!leave.isCompleted) leave.complete(how);
     }
 
-    final route = DialogRoute<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => ConnectingDialog(
-        peerId: label,
-        stage: stage,
-        onCancel: () => leaveWith(_Leave.cancel),
-        onUsePassword: canUsePassword ? () => leaveWith(_Leave.usePassword) : null,
-        notice: notice,
-      ),
-    );
-    unawaited(navigator.push(route));
+    final usePassword = canUsePassword ? () => leaveWith(_Leave.usePassword) : null;
+    DialogRoute<void>? route;
+    if (tab != null) {
+      tab.begin(notice: notice, usePassword: usePassword);
+      await Future.any([WidgetsBinding.instance.endOfFrame, tab.closed]);
+      if (tab.isClosed) return const _Attempt.cancelled();
+    } else {
+      route = DialogRoute<void>(
+        context: context!,
+        barrierDismissible: false,
+        builder: (_) => ConnectingDialog(
+          peerId: label,
+          stage: stage,
+          onCancel: () => leaveWith(_Leave.cancel),
+          onUsePassword: usePassword,
+          notice: notice,
+        ),
+      );
+      unawaited(Navigator.of(context, rootNavigator: true).push(route));
+    }
 
-    final nativeAttempt = start(request.copyWith(onStage: (s) => stage.value = s));
-    final pending = nativeAttempt.result.then<Object>(
-      (session) => session,
-      onError: (Object e) => e is KdError ? e : KdError('unknown', '$e'),
-    );
-    final first = await Future.any<Object>([pending, leave.future]);
-
-    if (route.isActive) {
-      if (route.isCurrent) {
-        navigator.pop();
-      } else {
-        navigator.removeRoute(route);
+    final ClientAttempt<RemoteSession> nativeAttempt;
+    final Future<Object> pending;
+    final Object first;
+    try {
+      nativeAttempt = start(
+        request.copyWith(
+          onStage: (value) {
+            if (!tracking || (tab?.isClosed ?? false)) return;
+            request.onStage?.call(value);
+            if (tab == null) {
+              stage.value = value;
+            } else {
+              tab.stage(value);
+            }
+          },
+          onSas: (value) {
+            if (!tracking || (tab?.isClosed ?? false)) return;
+            request.onSas?.call(value);
+            tab?.sas(value);
+          },
+        ),
+      );
+      pending = nativeAttempt.result.then<Object>(
+        (session) => session,
+        onError: (Object error) => error is KdError ? error : KdError('unknown', '$error'),
+      );
+      first = await Future.any<Object>([
+        pending,
+        leave.future,
+        if (tab != null) tab.closed.then((_) => _Leave.cancel),
+      ]);
+    } on Object catch (error) {
+      return _Attempt.failed(error is KdError ? error : KdError('unknown', '$error'));
+    } finally {
+      tracking = false;
+      if (route != null && route.isActive) {
+        if (route.isCurrent) {
+          route.navigator!.pop();
+        } else {
+          route.navigator!.removeRoute(route);
+        }
       }
     }
     if (first is _Leave) {
-      final stopped = nativeAttempt.cancel();
-      unawaited(
-        pending.then((late) {
-          if (late is RemoteSession) unawaited(late.close());
-        }),
-      );
+      final stopped = Future<void>.sync(nativeAttempt.cancel);
+      pending.then((late) {
+        if (late is RemoteSession) late.close().ignore();
+      }).ignore();
       if (first == _Leave.cancel) {
-        unawaited(stopped);
+        stopped.ignore();
         return const _Attempt.cancelled();
       }
       // The new request must not overtake the withdrawal of this one.
@@ -281,21 +344,23 @@ abstract final class ConnectFlow {
   /// Asks for the password; returns the request that carries it, or null when
   /// the user gives up.
   static Future<ConnectRequest?> _askPassword(
-    BuildContext context,
+    BuildContext? context,
     ConnectRequest request,
     String label, {
     required bool canRemember,
+    ConnectionTab? tab,
     String? notice,
   }) async {
-    final entry = await showDialog<PasswordEntry>(
-      context: context,
-      builder: (_) => PasswordPromptDialog(
-        peerId: label,
-        wasWrong: request.password != null,
-        canRemember: canRemember,
-        notice: notice,
-      ),
+    Widget prompt(ValueChanged<PasswordEntry?>? answer) => PasswordPromptDialog(
+      peerId: label,
+      wasWrong: request.password != null,
+      canRemember: canRemember,
+      notice: notice,
+      onAnswer: answer,
     );
+    final entry =
+        await (tab?.ask<PasswordEntry>(prompt) ??
+            showDialog<PasswordEntry>(context: context!, builder: (_) => prompt(null)));
     return entry == null
         ? null
         : request.copyWith(password: entry.password, rememberPassword: entry.remember);
@@ -305,15 +370,18 @@ abstract final class ConnectFlow {
   /// when the user gives up. For a guest link ([guest]) any other error is
   /// explained with the link's own texts.
   static Future<ConnectRequest?> _resolve(
-    BuildContext context,
+    BuildContext? context,
+    AppLocalizations l,
     ConnectRequest request,
     KdError error,
     String label, {
     bool guest = false,
+    ConnectionTab? tab,
+    required bool Function() acquire,
+    required VoidCallback release,
     required bool canRemember,
     required bool savedRejected,
   }) async {
-    final l = context.l10n;
     final info = describeConnectError(
       l,
       error,
@@ -326,35 +394,66 @@ abstract final class ConnectFlow {
           context,
           request,
           label,
+          tab: tab,
           canRemember: canRemember,
           notice: savedRejected && request.password == null
               ? l.connectSavedPasswordRejectedAsk
               : null,
         );
       case KdErrorCode.peerKeyChanged:
-        final accepted = await showDialog<bool>(
-          context: context,
-          builder: (_) => PeerKeyChangedDialog(info: info),
-        );
+        final accepted =
+            await (tab?.ask<bool>(
+                  (answer) => PeerKeyChangedDialog(info: info, onAnswer: answer),
+                ) ??
+                showDialog<bool>(
+                  context: context!,
+                  builder: (_) => PeerKeyChangedDialog(info: info),
+                ));
         return (accepted ?? false) ? request.copyWith(acceptNewPeerKey: true) : null;
       default:
         return _showError(
           context,
           request,
           guest ? describeGuestLinkError(l, error, label: label) : info,
+          tab: tab,
+          acquire: acquire,
+          release: release,
         );
     }
   }
 
   static Future<ConnectRequest?> _showError(
-    BuildContext context,
+    BuildContext? context,
     ConnectRequest request,
-    ConnectErrorInfo info,
-  ) async {
-    final action = await showDialog<ConnectErrorAction>(
-      context: context,
-      builder: (_) => ConnectErrorDialog(info: info),
-    );
+    ConnectErrorInfo info, {
+    ConnectionTab? tab,
+    required bool Function() acquire,
+    required VoidCallback release,
+  }) async {
+    final ConnectErrorAction? action;
+    if (tab == null) {
+      action = await showDialog<ConnectErrorAction>(
+        context: context!,
+        builder: (_) => ConnectErrorDialog(info: info),
+      );
+    } else {
+      final answer = tab.ask<ConnectErrorAction>(
+        (choose) => ValueListenableBuilder(
+          valueListenable: running,
+          builder: (context, busy, _) => ConnectErrorDialog(
+            info: info,
+            retryEnabled: !busy,
+            onAction: (action) {
+              if (!tab.isClosed && (action != ConnectErrorAction.retry || acquire())) {
+                choose(action);
+              }
+            },
+          ),
+        ),
+      );
+      release();
+      action = await answer;
+    }
     switch (action) {
       case ConnectErrorAction.retry:
         // The app is trying to get the server back anyway; do not wait for its timer.
@@ -363,6 +462,7 @@ abstract final class ConnectFlow {
         }
         return request;
       case ConnectErrorAction.openSettings:
+        if (tab != null) Workspace.instance.activateTab(homeTabId);
         HomeNavigation.openSettings();
         return null;
       case ConnectErrorAction.close || null:

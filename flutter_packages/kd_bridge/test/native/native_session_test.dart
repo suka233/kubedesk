@@ -145,6 +145,82 @@ void main() {
     keyboardMode: keyboardMode,
   );
 
+  test('first frames are remembered for the exact texture and cleared on reconnect', () async {
+    final remote = session(supportsMultipleDisplays: true);
+    addTearDown(remote.disposeStreams);
+    expect(remote.hasPresentedFrame(), isFalse);
+
+    void textures(int second) => appInputEvent(remote, 'display_textures', {
+      'ids': [9, 10],
+      'textures': {'9': 42, '10': second},
+    });
+    void frame(int display, int texture) => appInputEvent(remote, 'first_frame', {
+      'display_id': display,
+      'texture_id': texture,
+    });
+    textures(43);
+    final notified = remote.framePresentationChanges.first;
+    frame(10, 43);
+    await notified;
+    expect(remote.hasPresentedFrame(), isFalse);
+    expect(remote.hasPresentedFrame(displayId: 9), isFalse);
+    expect(remote.hasPresentedFrame(displayId: 10), isTrue);
+
+    frame(9, 41);
+    expect(remote.hasPresentedFrame(), isTrue);
+    expect(remote.hasPresentedFrame(displayId: 9), isFalse);
+    frame(9, 42);
+    expect(remote.hasPresentedFrame(displayId: 9), isTrue);
+    textures(44);
+    frame(10, 43);
+    expect(remote.hasPresentedFrame(displayId: 10), isFalse);
+    frame(10, 44);
+    expect(remote.hasPresentedFrame(displayId: 10), isTrue);
+
+    remote.handleEvent(
+      rust.NativeEvent(
+        kind: 'reconnected',
+        sessionId: remote.sessionId,
+        operationId: '',
+        text: '',
+        peerId: '',
+        permissions: const [],
+        session: remote.info,
+      ),
+    );
+    expect(remote.hasPresentedFrame(), isFalse);
+    expect(remote.hasPresentedFrame(displayId: 9), isFalse);
+    expect(remote.hasPresentedFrame(displayId: 10), isFalse);
+  });
+
+  test('only legacy native statistics opt in to the frame inference fallback', () {
+    for (final reportsFirstFrame in [false, true]) {
+      final remote = session();
+      addTearDown(remote.disposeStreams);
+      remote.handleEvent(
+        rust.NativeEvent(
+          kind: 'stats',
+          sessionId: remote.sessionId,
+          operationId: '',
+          text: reportsFirstFrame ? '{"first_frame_events":true}' : '{}',
+          peerId: '',
+          permissions: const [],
+          stats: const rust.StatsInfo(
+            fps: 30,
+            bitrateKbps: 2000,
+            rttMs: 25,
+            decodeMs: 3,
+            codec: 'VP9',
+            submittedFrames: 0,
+            conversionMs: 1,
+            submitMs: 1,
+          ),
+        ),
+      );
+      expect(remote.hasPresentedFrame(), reportsFirstFrame ? isFalse : isNull);
+    }
+  });
+
   test('native caret events publish physical rectangles and clear the position', () {
     final remote = session();
     addTearDown(remote.disposeStreams);

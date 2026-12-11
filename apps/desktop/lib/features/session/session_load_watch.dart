@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
@@ -5,28 +7,57 @@ import 'session_streams.dart';
 
 /// Whether a picture has come yet, for the loading screen of a session.
 ///
-/// A session that draws into a native texture has a texture from the start,
-/// long before a picture: it says nothing about one. The first decoded frames
-/// show in the statistics instead (frame rate, decode time, codec), which the
-/// session reports twice a second. A session that sends its frames as images
-/// has its first one at once.
+/// Native sessions notify when the texture accepts its first frame. Older
+/// bridges report decoded frames only in statistics; software sessions have
+/// the image itself.
 ///
 /// It also remembers whether the session was up before, so that the loading
 /// screen can say "reconnecting", and whether the other side was asked to
 /// accept, so that it can show that step.
 class SessionLoadWatch extends ChangeNotifier {
-  SessionLoadWatch(this.session, this.live) {
+  SessionLoadWatch(
+    this.session,
+    this.live, {
+    this.displayId,
+    bool approvalSeen = false,
+    bool usePresentation = true,
+  }) {
     final kind = live.state.value.kind;
     _connected = kind == SessionStateKind.connected;
     _everConnected = _connected;
-    _approvalSeen = kind == SessionStateKind.waitingApproval;
+    _approvalSeen = approvalSeen || kind == SessionStateKind.waitingApproval;
     live.state.addListener(_onState);
     live.stats.addListener(_onPicture);
     live.frames.addListener(_onFrame);
+    if (session case final SessionFramePresentation presentation when usePresentation) {
+      _presentation = presentation;
+      _subscriptions.add(presentation.framePresentationChanges.listen((_) => _onPresentation()));
+      if (session.displayAccess case final access?) {
+        _subscriptions.addAll([
+          access.displayFailures.listen((failure) {
+            if (_failedDisplays.add(failure.displayId)) notifyListeners();
+          }),
+          access.displayRecoveries.listen((id) {
+            if (_failedDisplays.remove(id)) notifyListeners();
+          }),
+          access.displaySubscriptionChanges.listen((ids) {
+            _failedDisplays.retainAll(ids);
+            notifyListeners();
+          }),
+        ]);
+      }
+    }
   }
 
   final RemoteSession session;
   final SessionLive live;
+  final int? displayId;
+  SessionFramePresentation? _presentation;
+  final _subscriptions = <StreamSubscription<Object?>>[];
+  final _failedDisplays = <int>{};
+
+  /// Whether the display's failure card should be visible instead of loading.
+  bool get displayFailed => _failedDisplays.contains(displayId ?? live.currentDisplay?.id);
 
   bool _connected = false;
   bool _everConnected = false;
@@ -72,7 +103,10 @@ class SessionLoadWatch extends ChangeNotifier {
           SessionStateKind.waitingApproval:
         if (_everConnected) _reconnecting = true;
         if (kind == SessionStateKind.waitingApproval) _approvalSeen = true;
-        if (_connected) _latestIsCurrent = false;
+        if (_connected) {
+          _latestIsCurrent = false;
+          _failedDisplays.clear();
+        }
         _connected = false;
         _picture = false;
         _frameArrived = false;
@@ -92,13 +126,27 @@ class SessionLoadWatch extends ChangeNotifier {
     if (_picture) notifyListeners();
   }
 
+  void _onPresentation() {
+    final previouslyShown = _picture;
+    _picture = false;
+    _look();
+    if (_picture != previouslyShown) notifyListeners();
+  }
+
   /// Takes stock of what the session shows now.
   void _look() {
     if (_picture || !_connected) return;
     final stats = live.stats.value;
-    final seen = session.textureId != null
+    final id = displayId;
+    final signalled = _presentation?.hasPresentedFrame(displayId: id);
+    final decoded = id == null
         ? stats.fps > 0 || stats.decodeMs > 0 || stats.codec.isNotEmpty
-        : _frameArrived || (_latestIsCurrent && session.latestFrame != null);
+        : (stats.displayFps[id] ?? 0) > 0 || stats.displayFrameSizes.containsKey(id);
+    final seen =
+        signalled ??
+        (session.textureId != null
+            ? decoded
+            : _frameArrived || (_latestIsCurrent && session.latestFrame != null));
     if (!seen) return;
     _picture = true;
     _reconnecting = false;
@@ -107,6 +155,9 @@ class SessionLoadWatch extends ChangeNotifier {
 
   @override
   void dispose() {
+    for (final subscription in _subscriptions) {
+      unawaited(subscription.cancel());
+    }
     live.state.removeListener(_onState);
     live.stats.removeListener(_onPicture);
     live.frames.removeListener(_onFrame);

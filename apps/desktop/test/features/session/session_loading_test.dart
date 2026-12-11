@@ -41,6 +41,28 @@ class _TextureSession extends FakeRemoteSession {
   SessionStats get currentStats => const SessionStats();
 }
 
+class _PresentingSession extends _TextureSession implements SessionFramePresentation {
+  final _presented = <int?>{};
+  final _presentations = StreamController<void>.broadcast();
+
+  @override
+  bool hasPresentedFrame({int? displayId}) => _presented.contains(displayId);
+
+  @override
+  Stream<void> get framePresentationChanges => _presentations.stream;
+
+  void present({int? displayId}) {
+    _presented.add(displayId);
+    _presentations.add(null);
+  }
+
+  @override
+  Future<void> close() async {
+    if (!_presentations.isClosed) await _presentations.close();
+    await super.close();
+  }
+}
+
 const _sessionConnected = SessionState(SessionStateKind.connected);
 
 SessionLoadProgress _at(
@@ -490,6 +512,51 @@ void main() {
   });
 
   group('SessionPage', () {
+    testWidgets('an explicit first frame starts fading on the next paint, without statistics', (
+      tester,
+    ) async {
+      final session = _PresentingSession();
+      addTearDown(session.close);
+      await pumpSession(tester, SessionPage(session: session), controls: FakeWindowControls());
+      final loader = find.byType(SessionLoadingLayer);
+      final overlay = find.descendant(of: loader, matching: find.byType(IgnorePointer)).first;
+      expect(tester.widget<IgnorePointer>(overlay).ignoring, isFalse);
+      session.emitStats(const SessionStats(fps: 30, codec: 'H264', decodeMs: 2));
+      session.present(displayId: 2);
+      await tester.pump();
+      await tester.pump();
+      expect(tester.widget<IgnorePointer>(overlay).ignoring, isFalse);
+
+      session.present();
+      await tester.pump();
+      await tester.pump();
+      expect(tester.widget<IgnorePointer>(overlay).ignoring, isTrue);
+      expect(find.byType(SessionLoadingView), findsOneWidget);
+      final opacity = find.descendant(of: loader, matching: find.byType(Opacity)).first;
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.widget<Opacity>(opacity).opacity, inExclusiveRange(0, 1));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.byType(SessionLoadingView), findsNothing);
+    });
+
+    testWidgets('one display does not take another display out of loading', (tester) async {
+      final session = _PresentingSession();
+      addTearDown(session.close);
+      final live = SessionLive(session);
+      addTearDown(live.dispose);
+      final first = SessionLoadWatch(session, live, displayId: 1);
+      final second = SessionLoadWatch(session, live, displayId: 2);
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      session.present(displayId: 1);
+      await tester.pump();
+      expect(first.pictureReceived, isTrue);
+      expect(second.pictureReceived, isFalse);
+      session.present(displayId: 2);
+      await tester.pump();
+      expect(second.pictureReceived, isTrue);
+    });
+
     testWidgets('a texture session shows the loading screen until the first frames', (
       tester,
     ) async {

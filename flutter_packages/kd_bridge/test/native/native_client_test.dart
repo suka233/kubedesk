@@ -462,7 +462,55 @@ void main() {
     }
   });
 
-  test('native display events reach the connected viewer', () async {
+  test('LAN and guest attempts report approval and cancel the same native operation', () async {
+    await client.start(dataDir: directory.path);
+    for (final kind in ['lan', 'guest']) {
+      final connect = Completer<rust.SessionInfo>();
+      late String operation;
+      late Map<String, dynamic> payload;
+      api.onConnectAssistance = (id, data) {
+        operation = id;
+        payload = data;
+        return connect.future;
+      };
+      final stages = <SessionStateKind>[];
+      final sas = <String>[];
+      final request = ConnectRequest(peerId: 'example-device', onStage: stages.add, onSas: sas.add);
+      final attempt = kind == 'lan'
+          ? client.beginConnectLan(
+              const LanDevice(
+                id: 'example-device',
+                name: 'Example',
+                fingerprint: '',
+                addresses: [],
+              ),
+              request,
+            )
+          : client.beginConnectGuest('kubedesk://guest?id=example-device', request);
+      final failed = expectLater(
+        attempt.result,
+        throwsA(isA<KdError>().having((error) => error.code, 'code', 'cancelled')),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(payload['kind'], kind == 'lan' ? 'connect_lan' : 'connect_guest');
+      api.emit('authenticating', '123 456', operationId: operation);
+      api.emit('waitingApproval', '', operationId: operation);
+      await Future<void>.delayed(Duration.zero);
+      expect(stages, [
+        SessionStateKind.connecting,
+        SessionStateKind.authenticating,
+        SessionStateKind.waitingApproval,
+      ]);
+      expect(sas, ['123 456']);
+      await attempt.cancel();
+      expect(api.cancelledConnects.last, operation);
+      connect.completeError(const rust.BridgeError(code: 'cancelled', message: 'Cancelled'));
+      await failed;
+    }
+    expect(api.cancelledConnects.toSet(), hasLength(2));
+  });
+
+  test('native display events reach the connected viewer, even before it registers', () async {
     api.connectReply = const rust.SessionInfo(
       sessionId: 'viewer',
       peerId: 'example-device',
@@ -489,13 +537,20 @@ void main() {
       ),
     );
     await client.start(dataDir: directory.path);
-    final session = await client.connect(
+    final gate = Completer<void>();
+    api.connectGate = gate.future;
+    final connecting = client.connect(
       const ConnectRequest(
         peerId: 'example-device',
         preferredVideoCodec: VideoCodec.hevc,
         deferDisplaySelection: true,
       ),
     );
+    api.emit('first_frame', '{"display_id":9,"texture_id":41}', sessionId: 'viewer');
+    await Future<void>.delayed(Duration.zero);
+    gate.complete();
+    final session = await connecting;
+    expect((session as SessionFramePresentation).hasPresentedFrame(), isTrue);
     expect(api.connectPreferredVideoCodec, 'hevc');
     expect(api.connectDeferredDisplay, isTrue);
     expect(session.availableVideoCodecs, [VideoCodec.hevc, VideoCodec.vp9]);

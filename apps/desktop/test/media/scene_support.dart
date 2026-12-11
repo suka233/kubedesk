@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kd_ui/kd_ui.dart';
 import 'package:kubedesk_desktop/features/connect/connect_flow.dart';
+import 'package:kubedesk_desktop/features/connect/connection_tab.dart';
 import 'package:kubedesk_desktop/features/home/home_navigation.dart';
 import 'package:kubedesk_desktop/features/home/home_page.dart';
 import 'package:kubedesk_desktop/features/session/remote_video_view.dart';
@@ -56,6 +58,10 @@ Future<Widget> desktopShell(
       tabBarPosition: settings.value.tabBarPosition,
       tabBuilder: (_, tab) => switch (tab.kind) {
         TabKind.home => const HomePage(),
+        TabKind.connecting => ConnectionTabPage(
+          connection: tab.connection!,
+          onClose: () => unawaited(workspace.closeTab(tab.id)),
+        ),
         TabKind.session || TabKind.display => SessionPage(
           session: tab.session!,
           displayId: tab.displayId,

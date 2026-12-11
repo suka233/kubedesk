@@ -85,7 +85,7 @@ void main() {
       expect(find.text('Connecting to demo'), findsOneWidget);
       expect(ConnectFlow.running.value, isTrue);
       // A second start while one is running is ignored.
-      final ctx = tester.element(find.byType(HomePage));
+      final ctx = tester.element(find.byType(HomePage, skipOffstage: false));
       await ConnectFlow.run(ctx, const ConnectRequest(peerId: 'other'));
       expect(env.client.requests, hasLength(1));
 

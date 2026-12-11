@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/native.dart';
 
+import '../features/connect/connection_tab.dart';
 import '../features/session/display_names.dart';
 import '../features/session/display_text.dart';
 import '../features/session/session_clipboard.dart';
@@ -22,6 +23,7 @@ import 'window_host.dart';
 
 enum TabKind {
   home,
+  connecting,
   session,
 
   /// The picture of the other computer's camera, next to the session it was
@@ -36,9 +38,10 @@ enum TabKind {
 /// between windows; it is never recreated.
 class TabState extends ChangeNotifier {
   TabState({
-    required this.id,
-    required this.kind,
-    this.session,
+    required this._id,
+    required this._kind,
+    this._session,
+    this._connection,
     this.displayId,
     this.appView = false,
     this.appCatalogId,
@@ -47,9 +50,19 @@ class TabState extends ChangeNotifier {
     this.onClose,
   }) : _defaultTitle = title;
 
-  final String id;
-  final TabKind kind;
-  final RemoteSession? session;
+  String _id;
+  TabKind _kind;
+  RemoteSession? _session;
+  ConnectionTab? _connection;
+  GlobalKey? _loadingKey;
+  bool _approvalSeen = false;
+
+  String get id => _id;
+  TabKind get kind => _kind;
+  RemoteSession? get session => _session;
+  ConnectionTab? get connection => _connection;
+  GlobalKey? get loadingKey => _loadingKey;
+  bool get approvalSeen => _approvalSeen;
 
   /// The display a [TabKind.display] tab shows.
   final int? displayId;
@@ -345,6 +358,39 @@ class Workspace extends ChangeNotifier {
 
   // Tabs ---------------------------------------------------------------------
 
+  int _nextConnection = 0;
+
+  /// Inserts a pending connection in the window before starting its handshake.
+  TabState openConnection(ConnectionTab connection, {int? viewId}) {
+    final window = _sessionWindow(viewId);
+    final tab = TabState(
+      id: 'connecting-${++_nextConnection}',
+      kind: TabKind.connecting,
+      connection: connection,
+      title: connection.label,
+    );
+    window.tabs.add(tab);
+    window.activeTabId = tab.id;
+    window.touch();
+    notifyListeners();
+    unawaited(host.focusWindow(window.viewId));
+    return tab;
+  }
+
+  /// Gives a pending tab its session in the window that holds it now.
+  /// Returns false if the user closed the tab before the session arrived.
+  bool completeConnection(TabState pending, RemoteSession session) {
+    final window = windowOfTab(pending.id);
+    if (window == null) return false;
+    _openSession(session, viewId: window.viewId, initial: true, pending: pending);
+    return true;
+  }
+
+  WindowState _sessionWindow(int? viewId) {
+    final asked = viewId == null ? null : windowByView(viewId);
+    return asked == null || asked.immersive ? mainWindow : asked;
+  }
+
   /// Opens [session] in a new tab of the main window (or of [viewId]) and
   /// activates it.
   TabState openSession(RemoteSession session, {int? viewId, String? title}) {
@@ -356,30 +402,43 @@ class Workspace extends ChangeNotifier {
     int? viewId,
     String? title,
     required bool initial,
+    TabState? pending,
   }) {
-    final asked = viewId != null ? windowByView(viewId) : null;
-    // The window of a remote app is not the place for another tab.
-    final window = asked == null || asked.immersive ? mainWindow : asked;
-    final tab = TabState(
-      id: sessionTabId(session),
-      kind: TabKind.session,
-      session: session,
-      // A name that only repeats the ID says nothing more than the ID.
-      title: title ?? nameOrId(session.peerName, session.peerId),
-    );
+    final window = _sessionWindow(viewId);
+    final defaultTitle = title ?? nameOrId(session.peerName, session.peerId);
+    final index = pending == null ? window.tabs.length : window.indexOf(pending.id);
+    final wasActive = pending == null || window.activeTabId == pending.id;
+    final pin =
+        (TabPinMemory.instance?.isPinned(session.peerId) ?? false) &&
+        !_hasLiveSessionTab(session.peerId);
+    final tab =
+        pending ??
+        TabState(
+          id: sessionTabId(session),
+          kind: TabKind.session,
+          session: session,
+          title: defaultTitle,
+        );
+    if (pending != null) {
+      final connection = pending.connection!;
+      window.tabs.removeAt(index);
+      tab
+        .._loadingKey = connection.loadingKey
+        .._approvalSeen = connection.approvalSeen
+        .._connection = null
+        .._id = sessionTabId(session)
+        .._kind = TabKind.session
+        .._session = session
+        ..defaultTitle = defaultTitle;
+    }
     final views = SessionDisplayViews.of(session);
     views?.attachMain();
-    // A device whose tab was pinned gets a pinned tab again. A second connection
-    // to a device that is open already is an extra one, not the pinned one.
-    if ((TabPinMemory.instance?.isPinned(session.peerId) ?? false) &&
-        !_hasLiveSessionTab(session.peerId)) {
-      tab._pin(true);
-    }
-    window.tabs.insert(tab.pinned ? _pinnedEnd(window) : window.tabs.length, tab);
-    window.activeTabId = tab.id;
+    if (pin) tab._pin(true);
+    window.tabs.insert(tab.pinned ? _pinnedEnd(window) : index, tab);
+    if (wasActive) window.activeTabId = tab.id;
     window.touch();
     notifyListeners();
-    unawaited(host.focusWindow(window.viewId));
+    if (pending == null) unawaited(host.focusWindow(window.viewId));
     if (initial && views != null && _settings?.value.openDisplayTabs == true) {
       _openInitialDisplays(tab, views);
     }
@@ -798,6 +857,10 @@ class Workspace extends ChangeNotifier {
         minimizable: true,
       ),
     );
+    if (windowOfTab(tab.id) != src) {
+      await host.closeWindow(viewId);
+      return null;
+    }
     final dst = WindowState(viewId: viewId, isMain: false, host: host);
     windows.add(dst);
     _removeFromWindow(src, tab);
@@ -931,6 +994,7 @@ class Workspace extends ChangeNotifier {
   /// the tabs that go away together with this one). Returns whether the session
   /// was ended.
   bool _endTab(TabState tab, Set<TabState> closing, {Set<RemoteSession>? ended}) {
+    tab.connection?.close();
     if (tab.kind == TabKind.session) {
       tab._stopInitialDisplays?.call();
       tab._stopDisplayTitle?.call();

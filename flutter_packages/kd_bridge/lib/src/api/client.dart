@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'assistance.dart';
 import 'errors.dart';
 import 'models.dart';
 import 'qr.dart';
@@ -88,9 +89,31 @@ abstract class KubeDeskClient {
   Future<void> forgetPassword(String peerId);
 
   /// Native implementations cancel the handshake; the fallback closes a late result.
-  ClientAttempt<RemoteSession> beginConnect(ConnectRequest request) {
+  ClientAttempt<RemoteSession> beginConnect(ConnectRequest request) => _attempt(connect(request));
+
+  /// Starts a LAN handshake that can be cancelled before a session exists.
+  ClientAttempt<RemoteSession> beginConnectLan(LanDevice device, ConnectRequest request) =>
+      _attempt(
+        assistance.connectLan(
+          device,
+          password: request.password,
+          viewOnly: request.viewOnly,
+          acceptNewPeerKey: request.acceptNewPeerKey,
+        ),
+      );
+
+  /// Starts a guest handshake that can be cancelled before a session exists.
+  ClientAttempt<RemoteSession> beginConnectGuest(String url, ConnectRequest request) => _attempt(
+    assistance.connectGuest(
+      url,
+      password: request.password,
+      acceptNewPeerKey: request.acceptNewPeerKey,
+    ),
+  );
+
+  ClientAttempt<RemoteSession> _attempt(Future<RemoteSession> result) {
     var cancelled = false;
-    final pending = connect(request).then((session) async {
+    final pending = result.then((session) async {
       if (cancelled) {
         await session.close();
         throw const KdError('cancelled', 'Connection cancelled');

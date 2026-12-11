@@ -150,6 +150,7 @@ class ConnectRequest {
     this.preferredVideoCodec = VideoCodec.auto,
     this.deferDisplaySelection = false,
     this.onStage,
+    this.onSas,
   });
 
   final String peerId;
@@ -177,7 +178,11 @@ class ConnectRequest {
   /// while `connect` is still pending.
   final void Function(SessionStateKind stage)? onStage;
 
+  /// The code to compare with the one shown on the other computer.
+  final void Function(String code)? onSas;
+
   ConnectRequest copyWith({
+    String? peerId,
     String? password,
     bool? rememberPassword,
     bool? acceptNewPeerKey,
@@ -185,8 +190,9 @@ class ConnectRequest {
     bool? viewOnly,
     VideoCodec? preferredVideoCodec,
     void Function(SessionStateKind stage)? onStage,
+    void Function(String code)? onSas,
   }) => ConnectRequest(
-    peerId: peerId,
+    peerId: peerId ?? this.peerId,
     password: password ?? this.password,
     rememberPassword: rememberPassword ?? this.rememberPassword,
     connectCode: connectCode,
@@ -196,6 +202,7 @@ class ConnectRequest {
     preferredVideoCodec: preferredVideoCodec ?? this.preferredVideoCodec,
     deferDisplaySelection: deferDisplaySelection,
     onStage: onStage ?? this.onStage,
+    onSas: onSas ?? this.onSas,
   );
 }
 

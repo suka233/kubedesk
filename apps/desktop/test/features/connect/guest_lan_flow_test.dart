@@ -171,7 +171,8 @@ void main() {
         findsOneWidget,
       );
       expect(client.requests, isEmpty);
-      expect(env.workspace.mainWindow.tabs, hasLength(1));
+      expect(env.workspace.mainWindow.tabs, hasLength(2));
+      expect(env.workspace.mainWindow.activeTab!.connection, isNotNull);
     });
 
     testWidgets('spaces around the link are ignored', (tester) async {
@@ -255,8 +256,8 @@ void main() {
       await settle(tester);
 
       expect(find.text('Connection declined'), findsOneWidget);
-      expect(find.text('Try again'), findsNothing);
-      expect(env.workspace.mainWindow.tabs, hasLength(1));
+      expect(find.text('Retry'), findsNothing);
+      expect(env.workspace.mainWindow.tabs, hasLength(2));
       expect(client.mockSessions, isEmpty);
     });
   });

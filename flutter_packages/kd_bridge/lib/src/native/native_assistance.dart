@@ -352,18 +352,17 @@ class NativeClientAssistance implements ClientAssistance, HostAgentAccess {
     String? password,
     bool viewOnly = false,
     bool acceptNewPeerKey = false,
-  }) => connect({
-    'kind': 'connect_lan',
-    'password': password,
-    'view_only': viewOnly,
-    'accept_new_peer_key': acceptNewPeerKey,
-    'device': {
-      'id': device.id,
-      'name': device.name,
-      'fingerprint': device.fingerprint,
-      'addresses': device.addresses,
-    },
-  });
+  }) => connect(
+    nativeLanConnectPayload(
+      device,
+      ConnectRequest(
+        peerId: device.id,
+        password: password,
+        viewOnly: viewOnly,
+        acceptNewPeerKey: acceptNewPeerKey,
+      ),
+    ),
+  );
 
   @override
   Future<void> wake(String deviceId) async {
@@ -396,12 +395,16 @@ class NativeClientAssistance implements ClientAssistance, HostAgentAccess {
     String url, {
     String? password,
     bool acceptNewPeerKey = false,
-  }) => connect({
-    'kind': 'connect_guest',
-    'url': url,
-    'password': password,
-    'accept_new_peer_key': acceptNewPeerKey,
-  });
+  }) => connect(
+    nativeGuestConnectPayload(
+      url,
+      ConnectRequest(
+        peerId: url,
+        password: password,
+        acceptNewPeerKey: acceptNewPeerKey,
+      ),
+    ),
+  );
 
   Future<void> dispose() async {
     _pending.clear();
@@ -415,3 +418,25 @@ class NativeClientAssistance implements ClientAssistance, HostAgentAccess {
     ]);
   }
 }
+
+/// Wire parameters for a native LAN handshake.
+Map<String, Object?> nativeLanConnectPayload(LanDevice device, ConnectRequest request) => {
+  'kind': 'connect_lan',
+  'password': request.password,
+  'view_only': request.viewOnly,
+  'accept_new_peer_key': request.acceptNewPeerKey,
+  'device': {
+    'id': device.id,
+    'name': device.name,
+    'fingerprint': device.fingerprint,
+    'addresses': device.addresses,
+  },
+};
+
+/// Wire parameters for a native guest handshake.
+Map<String, Object?> nativeGuestConnectPayload(String url, ConnectRequest request) => {
+  'kind': 'connect_guest',
+  'url': url,
+  'password': request.password,
+  'accept_new_peer_key': request.acceptNewPeerKey,
+};

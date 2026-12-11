@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 import 'package:kubedesk_desktop/features/connect/connect_flow.dart';
+import 'package:kubedesk_desktop/features/connect/connection_tab.dart';
 import 'package:kubedesk_desktop/features/session/session_view_state.dart';
 import 'package:kubedesk_desktop/shell/kd_app.dart';
 import 'package:kubedesk_desktop/shell/tab_pin_memory.dart';
@@ -36,7 +39,13 @@ Future<void> _pumpWindow(
           workspace: env.workspace,
           window: w,
           tabBarPosition: position,
-          tabBuilder: (context, tab) => Center(child: Text('content ${tab.id}')),
+          tabBuilder: (context, tab) => switch (tab.connection) {
+            final connection? => ConnectionTabPage(
+              connection: connection,
+              onClose: () => env.workspace.closeTab(tab.id),
+            ),
+            null => Center(child: Text('content ${tab.id}')),
+          },
         ),
       ),
     ),
@@ -418,6 +427,10 @@ void main() {
       await tester.tap(_entry('reconnect'));
       await settle(tester);
       expect(find.text('Device is offline'), findsOneWidget);
+      expect(env.workspace.mainWindow.activeTab!.kind, TabKind.connecting);
+      expect(_ids(env.workspace.mainWindow), hasLength(3));
+      expect(tab.session!.currentState.isClosed, isFalse);
+      await env.workspace.closeTab(env.workspace.mainWindow.activeTab!.id);
       expect(_ids(env.workspace.mainWindow), ['home', tab.id]);
       expect(tab.session!.currentState.isClosed, isFalse);
     });
@@ -429,10 +442,14 @@ void main() {
       final first = env.workspace.openSession(await _connect(tester, env, 'office-pc'));
       final second = env.workspace.openSession(await _connect(tester, env, 'home-mac'));
       env.client.requests.clear();
+      env.client.gate = Completer<void>();
       await _pumpWindow(tester, env);
       await _rightClick(tester, first.title);
       await tester.tap(_entry('openAnother'));
-      await settle(tester);
+      await tester.pump();
+      expect(env.workspace.mainWindow.activeTab!.kind, TabKind.connecting);
+      expect(find.text('Connecting to office-pc'), findsOneWidget);
+      env.client.gate!.complete();
       await settle(tester);
       expect(env.client.requests.single.peerId, 'office-pc');
       final ids = _ids(env.workspace.mainWindow);

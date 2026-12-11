@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/connect/connect_flow.dart';
+import 'package:kubedesk_desktop/features/connect/connection_tab.dart';
 import 'package:kubedesk_desktop/features/home/home_navigation.dart';
 import 'package:kubedesk_desktop/shell/kd_app.dart';
 import 'package:kubedesk_desktop/shell/settings_controller.dart';
@@ -14,6 +15,8 @@ import 'package:kubedesk_desktop/windowing/window_host.dart';
 import 'package:kubedesk_desktop/windowing/workspace.dart';
 
 import '../../windowing/fake_window_host.dart';
+
+final connectionWorkspaces = Expando<Workspace>();
 
 /// Mock client that remembers every request and can hold `connect` back.
 class SpyClient extends MockKubeDeskClient {
@@ -92,6 +95,7 @@ Future<TestEnv> createEnv(
     ..addWindow(0, const Rect.fromLTWH(0, 0, 1100, 720), kind: WindowKind.main);
   final ws = Workspace(host: host);
   Workspace.instance = ws;
+  connectionWorkspaces[tester] = ws;
   await tester.runAsync(ws.init);
 
   HomeNavigation.reset();
@@ -110,7 +114,38 @@ Future<void> pumpApp(
   tester.view.physicalSize = size;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(KdApp(home: Scaffold(body: child)));
+  final workspace = connectionWorkspaces[tester];
+  await tester.pumpWidget(
+    KdApp(
+      home: Scaffold(
+        body: workspace == null
+            ? child
+            : ListenableBuilder(
+                listenable: workspace,
+                child: child,
+                builder: (context, home) {
+                  final tab = workspace.mainWindow.activeTab;
+                  final connection = tab?.connection;
+                  return Stack(
+                    children: [
+                      Offstage(
+                        offstage: connection != null,
+                        child: ExcludeFocus(excluding: connection != null, child: home!),
+                      ),
+                      if (connection != null)
+                        SizedBox.expand(
+                          child: ConnectionTabPage(
+                            connection: connection,
+                            onClose: () => unawaited(workspace.closeTab(tab!.id)),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+      ),
+    ),
+  );
   await tester.pump();
 }
 

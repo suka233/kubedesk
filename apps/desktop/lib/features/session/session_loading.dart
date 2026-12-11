@@ -93,8 +93,14 @@ class SessionLoadProgress {
 /// What the page lets the loading screen do and know besides the stage.
 @immutable
 class SessionLoadOptions {
-  const SessionLoadOptions({this.reconnecting = false, this.approvalSeen = false, this.onCancel});
+  const SessionLoadOptions({
+    this.key,
+    this.reconnecting = false,
+    this.approvalSeen = false,
+    this.onCancel,
+  });
 
+  final Key? key;
   final bool reconnecting;
   final bool approvalSeen;
 
@@ -112,11 +118,13 @@ class SessionLoadingLayer extends StatefulWidget {
     required this.progress,
     required this.peerName,
     this.onCancel,
+    this.actions,
   });
 
   final SessionLoadProgress? progress;
   final String peerName;
   final VoidCallback? onCancel;
+  final Widget? actions;
 
   @override
   State<SessionLoadingLayer> createState() => _SessionLoadingLayerState();
@@ -184,6 +192,7 @@ class _SessionLoadingLayerState extends State<SessionLoadingLayer>
           progress: shown,
           peerName: widget.peerName,
           onCancel: widget.onCancel,
+          actions: widget.actions,
         ),
       ),
     );
@@ -199,11 +208,13 @@ class SessionLoadingView extends StatefulWidget {
     required this.progress,
     required this.peerName,
     this.onCancel,
+    this.actions,
   });
 
   final SessionLoadProgress progress;
   final String peerName;
   final VoidCallback? onCancel;
+  final Widget? actions;
 
   @override
   State<SessionLoadingView> createState() => _SessionLoadingViewState();
@@ -345,6 +356,10 @@ class _SessionLoadingViewState extends State<SessionLoadingView> {
                         ] else ...[
                           const SizedBox(height: KdTokens.s32),
                           IgnorePointer(child: _Steps(progress: p)),
+                        ],
+                        if (widget.actions case final actions?) ...[
+                          const SizedBox(height: KdTokens.s16),
+                          actions,
                         ],
                         SecondTicker(
                           builder: (context, now) {

@@ -130,6 +130,7 @@ void main() {
       expect(session.availableVideoCodecs, contains(VideoCodec.vp9));
       expect(session.preferredVideoCodec, VideoCodec.vp9);
       expect(session.supportsVideoCodecSwitch, isTrue);
+      final presentation = session as SessionFramePresentation;
       final displays = session.displayAccess!;
       expect(displays.supportsMultipleDisplays, isTrue);
       final inventory = session.currentDisplays;
@@ -150,6 +151,12 @@ void main() {
       await _waitFor(
         () => inventory.every((display) => frames(display) >= initial[display.id]! + 3),
         'both texture callbacks',
+      );
+      await _waitFor(
+        () =>
+            presentation.hasPresentedFrame() == true &&
+            ids.every((id) => presentation.hasPresentedFrame(displayId: id) == true),
+        'first frame on the main texture and on both display textures',
       );
       await _waitFor(
         () => session.currentStats.bytesReceived > traffic.bytesReceived,
@@ -191,6 +198,8 @@ void main() {
       await displays.subscribeDisplays([secondary.id]).timeout(_wait);
       expect(await remaining.timeout(_wait), {secondary.id: textures[secondary.id]});
       expect(displays.textureIdForDisplay(inventory.first.id), isNull);
+      expect(presentation.hasPresentedFrame(displayId: inventory.first.id), isFalse);
+      expect(presentation.hasPresentedFrame(displayId: secondary.id), isTrue);
       final before = frames(secondary);
       await _waitFor(() => frames(secondary) > before, 'frames with only the second display open');
     },

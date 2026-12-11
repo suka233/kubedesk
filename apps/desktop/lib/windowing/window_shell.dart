@@ -592,10 +592,13 @@ class _TabPages extends StatelessWidget {
             offstage: tab != active,
             child: TickerMode(
               enabled: tab == active,
-              child: TabScope(
-                tab: tab,
-                active: tab == active,
-                child: builder(context, tab),
+              child: ExcludeFocus(
+                excluding: tab != active,
+                child: TabScope(
+                  tab: tab,
+                  active: tab == active,
+                  child: builder(context, tab),
+                ),
               ),
             ),
           ),

@@ -5,6 +5,17 @@ import 'files.dart';
 import 'models.dart';
 import 'workspace.dart';
 
+/// Optional signal that the native texture accepted a frame, without waiting
+/// for the periodic decoding statistics.
+abstract interface class SessionFramePresentation {
+  /// Whether the current texture has a picture. With [displayId], checks the
+  /// texture that actually shows that display. Null means a legacy bridge.
+  bool? hasPresentedFrame({int? displayId});
+
+  /// Changes to the picture readiness of any texture in this session.
+  Stream<void> get framePresentationChanges;
+}
+
 /// Optional workspace feature exposed by native and mock sessions.
 abstract interface class SessionWorkspaceAccess {
   SessionWorkspace? get workspace;

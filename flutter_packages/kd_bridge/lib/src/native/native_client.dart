@@ -253,7 +253,8 @@ class NativeKubeDeskClient
       : DevicePlatform.linux;
   final _fixed = StreamController<bool>.broadcast();
   final _sessions = <String, NativeRemoteSession>{};
-  final _stages = <String, void Function(SessionStateKind)?>{};
+  final _stages =
+      <String, ({void Function(SessionStateKind)? stage, void Function(String)? sas})>{};
   final _earlyEvents = <String, List<rust.NativeEvent>>{};
   final _probed = <String, String>{};
   final _activeHosts = <HostSessionInfo>[];
@@ -867,9 +868,11 @@ class NativeKubeDeskClient
       case 'connecting':
         _setStatus(const ServerStatus.connecting());
       case 'authenticating':
-        _stages[event.operationId]?.call(SessionStateKind.authenticating);
+        final callbacks = _stages[event.operationId];
+        callbacks?.stage?.call(SessionStateKind.authenticating);
+        if (event.text.isNotEmpty) callbacks?.sas?.call(event.text);
       case 'waitingApproval':
-        _stages[event.operationId]?.call(SessionStateKind.waitingApproval);
+        _stages[event.operationId]?.stage?.call(SessionStateKind.waitingApproval);
       case 'incoming':
         final request = _NativeIncoming(event.incoming!);
         _incomingApprovals[request.info.requestId] = request;
@@ -923,6 +926,7 @@ class NativeKubeDeskClient
         );
       case 'health' ||
           'stats' ||
+          'first_frame' ||
           'chat' ||
           'closed' ||
           'displays' ||
@@ -1187,7 +1191,7 @@ class NativeKubeDeskClient
       );
     }
     final operation = 'connect-${++_operation}';
-    _stages[operation] = request.onStage;
+    _stages[operation] = (stage: request.onStage, sas: request.onSas);
     request.onStage?.call(SessionStateKind.connecting);
     final result = () async {
       try {
@@ -1227,28 +1231,54 @@ class NativeKubeDeskClient
     );
   }
 
-  Future<RemoteSession> _connectAssistance(Map<String, Object?> request) async {
+  @override
+  NativeAttempt<RemoteSession> beginConnectLan(LanDevice device, ConnectRequest request) =>
+      _beginConnectAssistance(nativeLanConnectPayload(device, request), request);
+
+  @override
+  NativeAttempt<RemoteSession> beginConnectGuest(String url, ConnectRequest request) =>
+      _beginConnectAssistance(nativeGuestConnectPayload(url, request), request);
+
+  Future<RemoteSession> _connectAssistance(Map<String, Object?> payload) =>
+      _beginConnectAssistance(payload).result;
+
+  NativeAttempt<RemoteSession> _beginConnectAssistance(
+    Map<String, Object?> payload, [
+    ConnectRequest? request,
+  ]) {
     if (_maintenance?.currentUpdate.phase == UpdatePhase.installing) {
-      throw const KdError('busy', 'An update is being installed');
+      return NativeAttempt(
+        Future.error(const KdError('busy', 'An update is being installed')),
+        () async {},
+      );
     }
     final operation = 'connect-${++_operation}';
-    _stages[operation] = null;
-    try {
-      final info = await nativeCall(
-        () => rust.connectAssistance(
-          operationId: operation,
-          payload: jsonEncode({...request, if (_cursorFollow) 'cursor_follow': true}),
-        ),
-      );
-      return await _acceptSession(
-        info,
-        viewOnly: request['view_only'] == true,
-        recentId: info.peerId,
-      );
-    } finally {
-      _stages.remove(operation);
-      if (_stages.isEmpty && _incomingSwitches.isEmpty) _earlyEvents.clear();
-    }
+    _stages[operation] = (stage: request?.onStage, sas: request?.onSas);
+    request?.onStage?.call(SessionStateKind.connecting);
+    final result = () async {
+      try {
+        final info = await nativeCall(
+          () => rust.connectAssistance(
+            operationId: operation,
+            payload: jsonEncode({...payload, if (_cursorFollow) 'cursor_follow': true}),
+          ),
+        );
+        final session = await _acceptSession(
+          info,
+          viewOnly: payload['view_only'] == true,
+          recentId: info.peerId,
+        );
+        request?.onStage?.call(SessionStateKind.connected);
+        return session;
+      } finally {
+        _stages.remove(operation);
+        if (_stages.isEmpty && _incomingSwitches.isEmpty) _earlyEvents.clear();
+      }
+    }();
+    return NativeAttempt(
+      result,
+      () => nativeCall(() => rust.cancelConnect(operationId: operation)),
+    );
   }
 
   Future<NativeRemoteSession> _acceptSession(

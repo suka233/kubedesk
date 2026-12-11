@@ -7,6 +7,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kubedesk_desktop/features/connect/connect_dialogs.dart';
 import 'package:kubedesk_desktop/features/connect/connect_errors.dart';
 import 'package:kubedesk_desktop/features/connect/connect_flow.dart';
+import 'package:kubedesk_desktop/features/connect/connection_tab.dart';
 import 'package:kubedesk_desktop/features/home/home_navigation.dart';
 import 'package:kubedesk_desktop/features/home/home_page.dart';
 import 'package:kubedesk_desktop/features/settings/settings_page.dart';
@@ -142,7 +143,7 @@ void main() {
     });
   });
 
-  group('error dialogs', () {
+  group('connection failure cards', () {
     for (final c in _cases) {
       for (final zh in [false, true]) {
         testWidgets('${c.code} in ${zh ? 'Chinese' : 'English'}', (tester) async {
@@ -163,11 +164,13 @@ void main() {
             find.text(l.connectOpenServerSettings),
             c.code == KdErrorCode.serverKeyMismatch ? findsOneWidget : findsNothing,
           );
-          expect(env.workspace.mainWindow.tabs, hasLength(1));
+          expect(env.workspace.mainWindow.tabs, hasLength(2));
+          expect(env.workspace.mainWindow.activeTab!.connection, isNotNull);
 
           await tester.tap(find.text(l.actionClose));
           await settle(tester);
           expect(find.byType(ConnectErrorDialog), findsNothing);
+          expect(env.workspace.mainWindow.tabs, hasLength(1));
           expect(ConnectFlow.running.value, isFalse);
         });
       }
@@ -179,12 +182,14 @@ void main() {
       env.client.failNextConnect(const KdError(KdErrorCode.network));
       await _startFlow(tester, 'demo');
       expect(find.text('Network problem'), findsOneWidget);
+      final tab = env.workspace.mainWindow.activeTab;
 
       await tester.tap(find.text('Retry'));
       await settle(tester);
       expect(env.client.requests, hasLength(2));
       expect(env.client.requests.last.peerId, 'demo');
       expect(env.workspace.mainWindow.tabs, hasLength(2));
+      expect(env.workspace.mainWindow.activeTab, same(tab));
     });
 
     testWidgets('an unreachable server is not blamed on the other device', (tester) async {
@@ -364,7 +369,7 @@ void main() {
     });
   });
 
-  group('progress dialog', () {
+  group('connection tab', () {
     testWidgets('shows the handshake stage and the hint while waiting', (tester) async {
       final env = await createEnv(tester);
       env.client.gate = Completer<void>();
@@ -372,11 +377,11 @@ void main() {
       await _startFlow(tester, 'demo');
 
       expect(find.text('Connecting to demo'), findsOneWidget);
-      expect(find.text('Waiting for the other side to accept…'), findsOneWidget);
-      expect(find.text('Ask the person at that computer to click Allow.'), findsOneWidget);
+      expect(find.text('Waiting for demo to accept. Ask them to click Allow.'), findsOneWidget);
+      expect(find.byType(ConnectingDialog), findsNothing);
       env.client.gate!.complete();
       await settle(tester);
-      expect(find.byType(ConnectingDialog), findsNothing);
+      expect(find.byType(ConnectionTabPage), findsNothing);
     });
 
     test('stage texts and step indexes', () {
@@ -393,11 +398,11 @@ void main() {
       env.client.gate = Completer<void>();
       await pumpApp(tester, const HomePage());
       await _startFlow(tester, 'demo');
-      expect(find.byType(ConnectingDialog), findsOneWidget);
+      expect(find.byType(ConnectionTabPage), findsOneWidget);
 
       await tester.tap(find.text('Cancel'));
       await settle(tester);
-      expect(find.byType(ConnectingDialog), findsNothing);
+      expect(find.byType(ConnectionTabPage), findsNothing);
       expect(ConnectFlow.running.value, isFalse);
       expect(env.workspace.mainWindow.tabs, hasLength(1));
 
@@ -415,7 +420,7 @@ void main() {
       await _startFlow(tester, 'demo');
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await settle(tester);
-      expect(find.byType(ConnectingDialog), findsNothing);
+      expect(find.byType(ConnectionTabPage), findsNothing);
       env.client.gate!.complete();
       await settle(tester);
       expect(env.client.mockSessions, isEmpty);
