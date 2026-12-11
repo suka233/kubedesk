@@ -14,6 +14,9 @@ enum UpdatePhase {
   failed,
 }
 
+/// Stable reason for an update failure. The original diagnostic is in [UpdateStatus.error].
+enum UpdateErrorKind { network, verification, disk, denied, serviceUnavailable, other }
+
 /// Immutable UI snapshot; release text comes only from verified channel bytes.
 class UpdateStatus {
   const UpdateStatus({
@@ -21,6 +24,8 @@ class UpdateStatus {
     this.version = '',
     this.notes = '',
     this.error = '',
+    this.errorKind,
+    this.lastCheckedAt,
     this.progress,
     this.activeSessions = 0,
   });
@@ -28,6 +33,10 @@ class UpdateStatus {
   final String version;
   final String notes;
   final String error;
+  final UpdateErrorKind? errorKind;
+
+  /// Time of the last successful verification of the signed channel, in UTC.
+  final DateTime? lastCheckedAt;
 
   /// Verified size fraction received in the current download attempt.
   final double? progress;
@@ -37,6 +46,14 @@ class UpdateStatus {
 
   bool get busy =>
       const {UpdatePhase.checking, UpdatePhase.downloading, UpdatePhase.installing}.contains(phase);
+}
+
+/// Release notes for the installed version, offered until dismissed.
+class WhatsNew {
+  const WhatsNew({required this.version, required this.notes});
+
+  final String version;
+  final String notes;
 }
 
 /// The login item's actual registration state and local host identity.
@@ -71,6 +88,12 @@ abstract interface class DesktopMaintenance {
   UpdateStatus get currentUpdate;
   Stream<UpdateStatus> get updates;
   Future<void> checkForUpdates();
+
+  /// Notes for the current version. Re-read after startup update status changes.
+  WhatsNew? get whatsNew;
+
+  /// Marks these notes as seen for this version across future launches.
+  Future<void> dismissWhatsNew();
 
   /// Installs and restarts, waiting for sessions to finish unless [force] closes them.
   Future<void> restartToUpdate({bool force = false});

@@ -7,9 +7,9 @@ class UpdateCheckSchedule {
   final Future<void> Function() _check;
   Timer? _timer;
 
-  void start() {
+  void start({Future<void> Function()? initialCheck}) {
     if (_timer != null) return;
-    unawaited(_check());
+    unawaited((initialCheck ?? _check)());
     _timer = Timer.periodic(const Duration(hours: 6), (_) => unawaited(_check()));
   }
 

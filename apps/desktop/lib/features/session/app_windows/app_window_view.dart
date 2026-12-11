@@ -233,13 +233,16 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     if (_stream == null || _window.paused) {
       _pictureWait.noPicture();
     } else {
-      _pictureWait.sizeIs(appWindowSizePx(_window.info));
+      _pictureWait.sizeIs(
+        appWindowSizePx(_window.info),
+        pictureSize: _window.info.captureRect.size,
+      );
     }
   }
 
   void _onStats() {
     final stream = _stream;
-    _pictureWait.sampled(stream == null ? null : _live.stats.value.displayFps[stream]);
+    _pictureWait.sampled(stream == null ? null : _live.stats.value.displayFrameSizes[stream]);
   }
 
   void _onAppChanged() {

@@ -12,7 +12,6 @@ import 'package:kubedesk_desktop/features/settings/maintenance_notice.dart';
 import 'package:kubedesk_desktop/features/settings/maintenance_settings.dart';
 import 'package:kubedesk_desktop/features/settings/settings_page.dart';
 import 'package:kubedesk_desktop/features/settings/settings_widgets.dart';
-import 'package:kubedesk_desktop/features/settings/update_check_log.dart';
 import 'package:kubedesk_desktop/features/settings/update_notice_memory.dart';
 import 'package:kubedesk_desktop/l10n/l10n.dart';
 import 'package:kubedesk_desktop/util/second_clock.dart';
@@ -65,7 +64,8 @@ final _states = <(String, UpdateStatus)>[
     const UpdateStatus(
       phase: UpdatePhase.failed,
       version: '0.2.0',
-      error: 'KdError(update: update download stalled)',
+      error: 'update download stalled',
+      errorKind: UpdateErrorKind.network,
     ),
   ),
 ];
@@ -106,10 +106,12 @@ void main() {
       createClient: (options) => MockKubeDeskClient(options: options, maintenance: maintenance),
     );
     if (status == null) {
-      // The row that shows the time of the last check: one check has just finished.
-      UpdateCheckLog.of(maintenance);
-      maintenance.simulateUpdate(const UpdateStatus(phase: UpdatePhase.checking));
-      maintenance.simulateUpdate(const UpdateStatus(phase: UpdatePhase.idle));
+      maintenance.simulateUpdate(
+        UpdateStatus(
+          phase: UpdatePhase.idle,
+          lastCheckedAt: DateTime(2026, 12, 11, 14, 36).toUtc(),
+        ),
+      );
     } else {
       maintenance.simulateUpdate(status);
     }

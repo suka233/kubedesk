@@ -8,7 +8,6 @@ import '../../l10n/l10n.dart';
 import '../home/host_support.dart' show isLinuxDesktop;
 import '../onboarding/permission_guide.dart';
 import 'manual_download_button.dart';
-import 'update_check_log.dart';
 import 'update_dialogs.dart';
 import 'update_failure.dart';
 import 'update_notice_memory.dart';
@@ -66,8 +65,6 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
   Widget build(BuildContext context) {
     final maintenance = KubeDeskClient.instance.desktopMaintenance;
     if (maintenance == null) return const SizedBox.shrink();
-    // Starts the record of checks here, so that it is complete without the settings open.
-    UpdateCheckLog.of(maintenance);
     return StreamBuilder<UpdateStatus>(
       stream: maintenance.updates,
       initialData: maintenance.currentUpdate,
@@ -127,14 +124,16 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
             TextButton(
               key: const ValueKey('update-notice-cancel'),
               style: _compact,
-              onPressed: () => unawaited(_run(context, maintenance.cancelPendingUpdate)),
+              onPressed: () =>
+                  unawaited(_run(context, maintenance, maintenance.cancelPendingUpdate)),
               child: Text(l.updateCancelPending),
             ),
             OutlinedButton(
               key: const ValueKey('update-notice-restart-now'),
               style: _compact,
-              onPressed: () =>
-                  unawaited(_run(context, () => confirmForcedUpdate(context, maintenance))),
+              onPressed: () => unawaited(
+                _run(context, maintenance, () => confirmForcedUpdate(context, maintenance)),
+              ),
               child: Text(l.updateRestartNow),
             ),
           ],
@@ -152,7 +151,7 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
             FilledButton(
               key: const ValueKey('update-notice-restart'),
               style: _compact,
-              onPressed: () => unawaited(_run(context, maintenance.restartToUpdate)),
+              onPressed: () => unawaited(_run(context, maintenance, maintenance.restartToUpdate)),
               child: Text(l.updateInstall),
             ),
           ],
@@ -161,14 +160,18 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
     }
   }
 
-  Future<void> _run(BuildContext context, Future<void> Function() action) async {
+  Future<void> _run(
+    BuildContext context,
+    DesktopMaintenance maintenance,
+    Future<void> Function() action,
+  ) async {
     try {
       await action();
-    } catch (error) {
+    } catch (_) {
       if (context.mounted) {
         showKdToast(
           context,
-          describeUpdateFailure(context.l10n, '$error').message,
+          describeUpdateFailure(context.l10n, maintenance.currentUpdate.errorKind).message,
           tone: KdTone.danger,
         );
       }

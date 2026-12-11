@@ -4632,7 +4632,14 @@ async fn session_loop(
                 let metrics = output.presentation();
                 let display_fps = session.app_view_display_fps();
                 emit(NativeEvent { kind: "stats".into(), session_id: id.clone(), displays: inventory,
-                    text: if display_fps.is_empty() { String::new() } else { serde_json::json!(display_fps).to_string() },
+                    text: if display_fps.is_empty() && stats.display_frame_sizes.is_empty() {
+                        String::new()
+                    } else {
+                        serde_json::json!({
+                            "display_fps": display_fps,
+                            "display_frame_sizes": stats.display_frame_sizes,
+                        }).to_string()
+                    },
                     stats: Some(StatsInfo {
                     fps: stats.fps, bitrate_kbps: stats.bitrate_bps / 1000, rtt_ms: stats.rtt_ms, decode_ms: metrics.decode_ms,
                     codec: stats.codec.clone(),

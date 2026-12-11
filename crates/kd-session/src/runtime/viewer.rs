@@ -111,6 +111,8 @@ pub struct SessionStats {
     pub fps: f64,
     /// Decoded frames per second for each application window with a received frame.
     pub display_fps: BTreeMap<u64, f64>,
+    /// Width and height of each display's latest decoded picture, in pixels.
+    pub display_frame_sizes: BTreeMap<u64, (u32, u32)>,
     pub bitrate_bps: u64,
     pub rtt: Duration,
     pub mean_decode_time: Duration,
@@ -1215,6 +1217,8 @@ impl ViewerSession {
         let mut app_input_controls = false;
         let mut app_focus = None;
         let mut app_nonce = 0_u64;
+        let mut legacy_closed_windows = BTreeMap::new();
+        let (hidden_video, _) = watch::channel(HashSet::new());
         let mut display_codecs = HashMap::new();
         let mut windows_request: Option<(u64, oneshot::Sender<Selection>)> = None;
         let mut windows_nonce = 0;
@@ -1432,6 +1436,10 @@ impl ViewerSession {
                             if !matches!(pending, Some((wire::AppViewAction::FocusDisplay | wire::AppViewAction::Window | wire::AppViewAction::ProbeDrag, _))) {
                                 let previous = self.app_view_display(result.app_view_id).map(|display| display.id);
                                 self.update_app_view(&result, &sender).await?;
+                                if self.app_view_display(result.app_view_id).is_none() {
+                                    legacy_closed_windows.retain(|&(app, _), _| app != result.app_view_id);
+                                }
+                                self.refresh_legacy_closed_windows(&mut legacy_closed_windows, &hidden_video).await?;
                                 if previous.is_some() && app_focus == Some(previous) {
                                     app_focus = Some(self.app_view_display(result.app_view_id).map(|display| display.id));
                                 }
@@ -1448,6 +1456,7 @@ impl ViewerSession {
                             if let Some(display_ids) = self.update_app_windows(snapshot)? {
                                 sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids, ..Default::default() }))).await?;
                             }
+                            self.refresh_legacy_closed_windows(&mut legacy_closed_windows, &hidden_video).await?;
                         }
                         Some(Payload::AppViewDrag(_)) => {}
                         Some(Payload::AppViewNotification(notification)) if ready.negotiated.app_view_notifications => {
@@ -1609,11 +1618,12 @@ impl ViewerSession {
                             let channel = streams;
                             let generation = receiver.video_generation();
                             let selection = self.selected.subscribe();
+                            let hidden = hidden_video.subscribe();
                             #[cfg(feature = "recording")]
                             let recording = self.recording.clone();
                             let worker = self.workers.spawn(async move {
                                 let _keepalive = channel_sender;
-                                if let Err(error) = video::receive((channel, receiver), &session, &video_codecs, &incoming, selection, #[cfg(feature = "recording")] recording, video::StreamDecoder::create).await
+                                if let Err(error) = video::receive((channel, receiver), &session, &video_codecs, &incoming, (selection, hidden), #[cfg(feature = "recording")] recording, video::StreamDecoder::create).await
                                     && !matches!(error, Error::ChannelReplaced | Error::EmptyChannel) { let _ = incoming.send(Inbound::Error(error)).await; }
                                 let _ = incoming.send(Inbound::VideoEnded(channel)).await;
                             });
@@ -1766,6 +1776,16 @@ impl ViewerSession {
                                     ..Default::default()
                                 }
                             } else {
+                                for &id in &update.window_ids {
+                                    let key = (update.app_view_id, id);
+                                    if update.subscribed {
+                                        legacy_closed_windows.remove(&key);
+                                    } else {
+                                        legacy_closed_windows.entry(key).or_insert(None);
+                                    }
+                                }
+                                // Throttle the stream before asking an old host to remove it.
+                                self.refresh_legacy_closed_windows(&mut legacy_closed_windows, &hidden_video).await?;
                                 let mut selected = self.selected.borrow().clone().unwrap_or_default();
                                 if let Some(snapshot) = self.app_window_lists.borrow().get(&update.app_view_id) {
                                     for id in snapshot.windows.iter().filter_map(|window| {
@@ -1780,6 +1800,7 @@ impl ViewerSession {
                                     }
                                 }
                                 self.set_selected(selected.clone());
+                                self.refresh_legacy_closed_windows(&mut legacy_closed_windows, &hidden_video).await?;
                                 wire::SubscribeDisplays { display_ids: selected, ..Default::default() }
                             };
                             sender.send(message(Payload::SubscribeDisplays(request))).await?;
@@ -1904,6 +1925,7 @@ impl ViewerSession {
                     match event {
                         Inbound::Frame { channel, generation, codec, frame, workspace_input_id } => {
                             if !desktop_active || migration.as_ref().is_some_and(|status| status.borrow().generation != generation) { continue; }
+                            if hidden_video.borrow().contains(&frame.display_id) { continue; }
                             if self.video_codecs.current(frame.display_id) != Some(codec) { continue; }
                             #[cfg(feature = "workspace")]
                             let window_frame = workspace && frame.display_id == super::features::workspace::VIDEO_ID;
@@ -1958,9 +1980,10 @@ impl ViewerSession {
                                 }
                             }
                         }
-                        Inbound::DecodeFailed(display_id) => self.display_failed(wire::DisplayStreamFailure {
+                        Inbound::DecodeFailed(display_id) if !hidden_video.borrow().contains(&display_id) => self.display_failed(wire::DisplayStreamFailure {
                             display_id, status: wire::DisplayStreamStatus::DecodeFailed as i32,
                         }),
+                        Inbound::DecodeFailed(_) => {},
                         Inbound::Dropped => stats.dropped_frames += 1,
                         Inbound::Cursor(channel,payload) => {
                             match active_cursor {Some(active) if active != channel => return Err(Error::Protocol("multiple cursor streams")),None=>active_cursor=Some(channel),_=>{}}
@@ -1979,8 +2002,8 @@ impl ViewerSession {
                     if migration.as_ref().is_none_or(|status| status.borrow().connected) {
                         let selection = self.selected.borrow().clone();
                         for display_id in self.video_codecs.check_timeouts(|id| {
-                            !multi_display && !supports_video_codec_switch || id >= 1 << 40
-                                || selection.as_ref().map_or(!multi_display, |ids| ids.contains(&id))
+                            !hidden_video.borrow().contains(&id) && (!multi_display && !supports_video_codec_switch || id >= 1 << 40
+                                || selection.as_ref().map_or(!multi_display, |ids| ids.contains(&id)))
                         })? {
                             self.display_failed(wire::DisplayStreamFailure {
                                 display_id, status: wire::DisplayStreamStatus::DecodeFailed as i32,
@@ -1991,6 +2014,9 @@ impl ViewerSession {
                     self.recording.checkpoint()?;
                     let elapsed = sampled.elapsed().as_secs_f64().max(0.001);
                     stats.fps = count as f64 / elapsed;
+                    stats.display_frame_sizes = self.display_frames.borrow().iter().map(|(&id, frame)| {
+                        (id, (frame.pixels.width, frame.pixels.height))
+                    }).collect();
                     let display_elapsed = displays_sampled.elapsed().as_secs_f64();
                     if display_elapsed >= 0.95 {
                         let frames = self.display_frames.borrow();

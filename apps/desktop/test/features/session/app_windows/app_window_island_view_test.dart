@@ -832,17 +832,22 @@ void main() {
       expect(find.byType(DisplayPicture).first, findsOneWidget);
       expect(tester.getSize(find.byType(DisplayPicture).first), const Size(450, 560));
       expect(find.text('Resizing…'), findsOneWidget, reason: 'no picture of the new size yet');
-      // Samples with none of this window's pictures in them do not end it.
+      // The app is animated, so decoded frames of the old size keep arriving.
       for (var i = 0; i < 3; i++) {
-        session.samples.add(SessionStats(fps: 1, displayFps: {stream: 0}));
+        session.samples.add(
+          SessionStats(
+            displayFps: {stream: 60},
+            displayFrameSizes: {stream: const Size(800, 1040)},
+          ),
+        );
         await tester.pump(const Duration(seconds: 1));
         expect(find.text('Resizing…'), findsOneWidget);
       }
-      session.samples.add(const SessionStats(fps: 1, displayFps: {999: 5}));
+      session.samples.add(const SessionStats(displayFrameSizes: {999: Size(900, 1120)}));
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Resizing…'), findsOneWidget, reason: 'the pictures of another window');
       // The first picture of the new size: the next sample has it in it.
-      session.samples.add(SessionStats(fps: 1, displayFps: {stream: 1}));
+      session.samples.add(SessionStats(displayFrameSizes: {stream: window.info.captureRect.size}));
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.text('Resizing…'), findsNothing);
       expect(find.text('60 fps · Sharp'), findsOneWidget);
@@ -892,8 +897,11 @@ void main() {
       // one, and is waited for.
       await _pump(tester, rig, [1], logical: const Size(450, 560));
       expect(find.text('Resizing…'), findsOneWidget);
+      final windowInfo = rig.windows.windowById(1)!.info;
       session.samples.add(
-        SessionStats(fps: 1, displayFps: {rig.windows.windowById(1)!.info.streamId!: 1}),
+        SessionStats(
+          displayFrameSizes: {windowInfo.streamId!: windowInfo.captureRect.size},
+        ),
       );
       await settle(tester);
       expect(find.text('Resizing…'), findsNothing);

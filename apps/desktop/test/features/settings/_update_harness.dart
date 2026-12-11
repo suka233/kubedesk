@@ -13,6 +13,7 @@ class RecordingMaintenance extends MockDesktopMaintenance {
 
   /// Thrown by [restartToUpdate] when set.
   Object? restartError;
+  UpdateStatus? restartFailure;
 
   /// Thrown by [setAutoInstallWhenIdle] when set.
   Object? saveError;
@@ -26,6 +27,7 @@ class RecordingMaintenance extends MockDesktopMaintenance {
   @override
   Future<void> restartToUpdate({bool force = false}) async {
     calls.add(force ? 'restart(force)' : 'restart');
+    if (restartFailure case final failure?) simulateUpdate(failure);
     if (restartError != null) throw restartError!;
     await super.restartToUpdate(force: force);
   }

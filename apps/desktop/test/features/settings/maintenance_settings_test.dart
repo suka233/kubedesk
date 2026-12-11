@@ -34,6 +34,10 @@ class MaintenanceFake implements DesktopMaintenance {
   @override
   Stream<UpdateStatus> get updates => events.stream;
   @override
+  WhatsNew? get whatsNew => null;
+  @override
+  Future<void> dismissWhatsNew() async {}
+  @override
   Future<void> checkForUpdates() async {}
 
   Future<void> simulateDownload() async {
@@ -45,7 +49,11 @@ class MaintenanceFake implements DesktopMaintenance {
     );
     events.add(currentUpdate);
     await download.future;
-    currentUpdate = const UpdateStatus(phase: UpdatePhase.failed, error: 'Installer hash mismatch');
+    currentUpdate = const UpdateStatus(
+      phase: UpdatePhase.failed,
+      error: 'Installer hash mismatch',
+      errorKind: UpdateErrorKind.verification,
+    );
     events.add(currentUpdate);
   }
 

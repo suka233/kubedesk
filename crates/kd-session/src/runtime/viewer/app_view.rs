@@ -519,6 +519,59 @@ impl ViewerHandle {
 }
 
 impl ViewerSession {
+    pub(super) async fn refresh_legacy_closed_windows(
+        &self,
+        closed: &mut BTreeMap<(u64, u64), Option<u64>>,
+        hidden: &watch::Sender<HashSet<u64>>,
+    ) -> Result<()> {
+        if closed.is_empty() && hidden.borrow().is_empty() {
+            return Ok(());
+        }
+        let mut streams = HashSet::new();
+        let mut reports = Vec::new();
+        {
+            let snapshots = self.app_window_lists.borrow();
+            let selected = self.selected.borrow();
+            for (&(view, window), reported) in closed.iter_mut() {
+                let stream = snapshots.get(&view).and_then(|snapshot| {
+                    snapshot.windows.iter().find_map(|item| {
+                        (item.window_id == window && item.parent_window_id.is_none())
+                            .then_some(item.stream_id)
+                            .flatten()
+                    })
+                });
+                streams.extend(stream);
+                let active =
+                    stream.filter(|id| selected.as_ref().is_some_and(|ids| ids.contains(id)));
+                if *reported != active {
+                    *reported = active;
+                    if let Some(stream) = active {
+                        reports.push((window, stream));
+                    }
+                }
+            }
+        }
+        hidden.send_if_modified(|previous| {
+            if *previous == streams {
+                return false;
+            }
+            *previous = streams;
+            true
+        });
+        for (window, stream) in reports {
+            self.app_view_control
+                .report_window_presence(
+                    &self.session,
+                    window,
+                    stream,
+                    false,
+                    wire::AppViewWindowPresence::Hidden,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(super) fn update_app_view_availability(&self, list: &wire::DisplayList) {
         self.app_view.send_if_modified(|state| {
             let status = list.app_view_status();

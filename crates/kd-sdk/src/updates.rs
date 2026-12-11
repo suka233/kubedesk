@@ -38,8 +38,8 @@ pub extern "C" fn kd_update_lock_sessions(lock: bool) -> bool {
 use serde_json::{Value, json};
 
 pub use kd_core::update::{
-    AvailableUpdate, CHECK_INTERVAL, Channel, DownloadedUpdate, Error, Result, Updater, is_newer,
-    platform, verify_channel,
+    AvailableUpdate, CHECK_INTERVAL, Channel, DownloadedUpdate, Error, Result, Updater,
+    file_error_code, is_newer, platform, verify_channel,
 };
 
 /// Desktop presentation after the installer exits.
@@ -292,10 +292,11 @@ impl KdUpdater {
         match operation {
             1 => {
                 let proxy = proxy.map(str::parse).transpose()?;
-                let available = state
+                let check = state
                     .runtime
-                    .block_on(updater.check_with_proxy(proxy.as_ref()))
+                    .block_on(updater.check_with_details(proxy.as_ref()))
                     .map_err(convert)?;
+                let available = check.available;
                 let retained = state.downloaded.as_ref().is_some_and(|download| {
                     available.as_ref().is_some_and(|update| {
                         download.update().channel().version == update.channel().version
@@ -303,7 +304,7 @@ impl KdUpdater {
                             && download.update().artifact().size == update.artifact().size
                     })
                 });
-                let value = json!({"available":available,"downloaded":retained});
+                let value = json!({"available":available,"downloaded":retained,"currentNotes":check.current_notes});
                 state.available = available;
                 if !retained {
                     state.downloaded = None;
@@ -319,7 +320,7 @@ impl KdUpdater {
                 let downloaded = state.runtime.block_on(async {
                     tokio::select! {
                         biased;
-                        _ = self.cancel_download.notified() => Err(Error::Invalid("update download cancelled".into())),
+                        _ = self.cancel_download.notified() => Err(Error::Cancelled),
                         result = updater.download_with_progress(update, &state.directory, proxy, |progress| {
                             self.progress.store((progress as f32).to_bits(), Ordering::Relaxed);
                         }) => result,

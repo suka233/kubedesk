@@ -8,7 +8,6 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../util/second_clock.dart';
 import 'manual_download_button.dart';
-import 'update_check_log.dart';
 import 'update_dialogs.dart';
 import 'update_failure.dart';
 
@@ -44,9 +43,10 @@ class _UpdateTileState extends State<UpdateTile> {
     });
     try {
       await action();
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
-        setState(() => _problem = describeUpdateFailure(context.l10n, '$error').message);
+        final kind = widget.maintenance.currentUpdate.errorKind;
+        setState(() => _problem = describeUpdateFailure(context.l10n, kind).message);
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -62,10 +62,7 @@ class _UpdateTileState extends State<UpdateTile> {
     return StreamBuilder<UpdateStatus>(
       stream: maintenance.updates,
       initialData: maintenance.currentUpdate,
-      builder: (context, snapshot) => ListenableBuilder(
-        listenable: UpdateCheckLog.of(maintenance),
-        builder: (context, _) => _layout(context, snapshot.data!),
-      ),
+      builder: (context, snapshot) => _layout(context, snapshot.data!),
     );
   }
 
@@ -196,7 +193,7 @@ class _UpdateTileState extends State<UpdateTile> {
           details: [_Line(_installedVersion(l))],
         );
       case UpdatePhase.idle:
-        final checked = UpdateCheckLog.of(maintenance).lastChecked;
+        final checked = status.lastCheckedAt?.toLocal();
         return _Face(
           icon: Icons.check_circle_outline_rounded,
           tone: KdTone.success,
@@ -286,7 +283,7 @@ class _UpdateTileState extends State<UpdateTile> {
           details: [_Line(l.updateInstallingHint)],
         );
       case UpdatePhase.failed:
-        final failure = describeUpdateFailure(l, status.error);
+        final failure = describeUpdateFailure(l, status.errorKind, status.error);
         return _Face(
           icon: Icons.error_outline_rounded,
           tone: KdTone.danger,

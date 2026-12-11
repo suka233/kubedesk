@@ -260,7 +260,7 @@ void main() {
         kind: 'stats',
         sessionId: remote.sessionId,
         operationId: '',
-        text: '',
+        text: '{"display_fps":{"11":12.5},"display_frame_sizes":{"11":[900,512],"12":[1440,900]}}',
         peerId: '',
         permissions: const [],
         stats: const rust.StatsInfo(
@@ -276,6 +276,11 @@ void main() {
       ),
     );
     expect(remote.currentStats.codec, 'VP9');
+    expect(remote.currentStats.displayFps, {11: 12.5});
+    expect(remote.currentStats.displayFrameSizes, {
+      11: const ui.Size(900, 512),
+      12: const ui.Size(1440, 900),
+    });
 
     final newer = session(
       videoCodecs: const rust.VideoCodecInfo(
@@ -506,6 +511,48 @@ void main() {
       await changes;
     },
   );
+
+  test('early application window metadata keeps its own subscription slots', () async {
+    final remote = session(supportsMultipleDisplays: true);
+    addTearDown(remote.disposeStreams);
+    remote.handleEvent(
+      rust.NativeEvent(
+        kind: 'displays',
+        sessionId: remote.sessionId,
+        operationId: '',
+        permissions: const [],
+        peerId: '',
+        text: '{}',
+        displays: [
+          for (var id = 1; id <= 6; id++)
+            rust.DisplayInfo(
+              id: id,
+              name: 'Display $id',
+              width: 800,
+              height: 600,
+              scale: 1,
+              primary: id == 1,
+              kind: id == 6 ? 6 : 1,
+            ),
+        ],
+      ),
+    );
+    remote.handleEvent(
+      rust.NativeEvent(
+        kind: 'app_view_windows',
+        sessionId: remote.sessionId,
+        operationId: '',
+        permissions: const [],
+        peerId: '',
+        text: '{"display_id":8,"windows":[{"window_id":11,"stream_id":7}],'
+            '"subscribed_display_ids":[1,6,7]}',
+      ),
+    );
+    api.workspaceReply = 'null';
+    await remote.subscribeDisplays([1, 2, 3, 4, 6, 7]);
+    expect(api.workspaceRequests.last['ids'], [1, 2, 3, 4, 6, 7]);
+    await expectLater(remote.subscribeDisplays([1, 2, 3, 4, 5, 6, 7]), throwsA(isA<KdError>()));
+  });
 
   test('display events carry layout, independent textures and failures', () async {
     final remote = session(supportsMultipleDisplays: true, canAddVirtualDisplay: true);

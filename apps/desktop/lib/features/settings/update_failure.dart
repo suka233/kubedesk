@@ -1,3 +1,5 @@
+import 'package:kd_bridge/kd_bridge.dart';
+
 import '../../l10n/l10n.dart';
 
 /// What to tell about a failed update: one plain sentence, and the text the
@@ -8,42 +10,22 @@ class UpdateFailure {
   /// The reason in the person's own words. Never empty.
   final String message;
 
-  /// The updater's own text without the error wrapper. Empty when there is none.
+  /// The updater's original diagnostic.
   final String detail;
 }
 
-final _wrapped = RegExp(r'^KdError\(\w+(?:: (.*))?\)$', dotAll: true);
-
-/// The updater reports a failure as one string. This picks the sentence that
-/// fits the cause when it can tell, and a general one otherwise; the string
-/// itself stays available as [UpdateFailure.detail].
-UpdateFailure describeUpdateFailure(AppLocalizations l, String raw) {
-  final wrapped = _wrapped.firstMatch(raw.trim());
-  final detail = (wrapped == null ? raw : wrapped.group(1) ?? '').trim();
-  final text = detail.toLowerCase();
-  bool has(List<String> needles) => needles.any(text.contains);
-  final message = has(const ['no space left', 'os error 28', 'disk full', 'not enough space'])
-      ? l.updateFailDisk
-      : has(const ['cancel', 'access is denied', 'permission denied', 'os error 1223'])
-      ? l.updateFailDenied
-      : has(const ['sha-256', 'signature', 'does not match', 'hash mismatch'])
-      ? l.updateFailVerify
-      : has(const [
-          'stalled',
-          'error sending request',
-          'timed out',
-          'timeout',
-          'connect error',
-          'connection refused',
-          'connection reset',
-          'dns',
-          'proxy',
-          'network',
-          'unreachable',
-          'tls',
-          'http status',
-        ])
-      ? l.updateFailNetwork
-      : l.updateFailGeneric;
-  return UpdateFailure(message: message, detail: detail);
-}
+/// Chooses localized copy from the updater's failure code.
+UpdateFailure describeUpdateFailure(
+  AppLocalizations l,
+  UpdateErrorKind? kind, [
+  String detail = '',
+]) => UpdateFailure(
+  message: switch (kind) {
+    UpdateErrorKind.network => l.updateFailNetwork,
+    UpdateErrorKind.verification => l.updateFailVerify,
+    UpdateErrorKind.disk => l.updateFailDisk,
+    UpdateErrorKind.denied => l.updateFailDenied,
+    UpdateErrorKind.serviceUnavailable || UpdateErrorKind.other || null => l.updateFailGeneric,
+  },
+  detail: detail,
+);

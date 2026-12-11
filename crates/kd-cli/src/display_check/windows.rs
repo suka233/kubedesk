@@ -1,6 +1,6 @@
 use kd_capture::popup_trace;
 use kd_sdk::{
-    AppViewDragPhase, AppViewPointer, AppViewPointerAction, AppViewWindow, AppViewWindowAction,
+    AppViewPointer, AppViewPointerAction, AppViewWindow, AppViewWindowAction,
     AppViewWindowOperation, AppViewWindows, InputEvent, KeyState, MouseButton, MouseButtonKind,
     MouseMove,
 };
@@ -386,7 +386,8 @@ async fn perform(
                 Step::Drag {
                     x, y, to_x, to_y, ..
                 } => {
-                    let mut events = session.events();
+                    let layouts = layouts.context("drag needs --app-view-layout-events")?;
+                    let cursor = layout::event_cursor(layouts)?;
                     pointer(session, stream, x, y, Some(true)).await?;
                     for step in 1..=8 {
                         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -396,24 +397,14 @@ async fn perform(
                         pointer(session, stream, along(x, to_x), along(y, to_y), None).await?;
                     }
                     pointer(session, stream, to_x, to_y, Some(false)).await?;
-                    loop {
-                        if let SessionEvent::AppViewDrag(drag) = events.recv().await?
-                            && drag.window_id == id
-                        {
-                            let phase = drag
-                                .phase()
-                                .as_str_name()
-                                .trim_start_matches("APP_VIEW_DRAG_PHASE_")
-                                .to_ascii_lowercase();
-                            println!(
-                                "App view drag {}",
-                                json!({"window_id": id, "stream_id": drag.stream_id,
-                                "phase": phase, "dx_points": drag.dx_points, "dy_points": drag.dy_points})
-                            );
-                            if drag.phase() == AppViewDragPhase::End {
-                                break;
-                            }
-                        }
+                    let origins = layout::wait_for_drag_restore(layouts, cursor).await?;
+                    let [x, y] = origins[0];
+                    for (phase, [at_x, at_y]) in ["start", "move", "end"].into_iter().zip(origins) {
+                        println!(
+                            "App view drag {}",
+                            json!({"window_id": id, "stream_id": stream,
+                                "phase": phase, "dx_points": at_x - x, "dy_points": y - at_y})
+                        );
                     }
                 }
                 _ => unreachable!("window input step"),

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
     time::{Duration, Instant as WallClock},
 };
@@ -506,7 +506,10 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
     session: &SecureSession,
     codecs: &VideoCodecs,
     incoming: &mpsc::Sender<Inbound>,
-    mut selection: watch::Receiver<Option<Vec<u64>>>,
+    (mut selection, mut hidden): (
+        watch::Receiver<Option<Vec<u64>>>,
+        watch::Receiver<HashSet<u64>>,
+    ),
     #[cfg(feature = "recording")] recording: super::super::recording::RecordingControl,
     create_decoder: impl Fn(Codec, bool) -> F + Send,
 ) -> Result<()> {
@@ -533,6 +536,14 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 }
                 continue;
             }
+            _ = hidden.changed() => {
+                if display.is_some_and(|id| hidden.borrow_and_update().contains(&id)) {
+                    decode_pending.record(0);
+                    decoder = None;
+                    can_retry = false;
+                }
+                continue;
+            }
 
             envelope = receiver.recv() => {
                 let received_at = WallClock::now();
@@ -550,6 +561,12 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 }
                 display = Some(frame.display_id);
                 last_pts = Some(frame.pts_us);
+                if hidden.borrow().contains(&frame.display_id) {
+                    decode_pending.record(0);
+                    decoder = None;
+                    can_retry = false;
+                    continue;
+                }
                 let Some(codec) = codecs.accept(&frame, || subscribed(&selection.borrow(), frame.display_id))? else {
                     decode_pending.record(0);
                     decoder = None;
@@ -952,6 +969,7 @@ mod tests {
                 let (_, _viewer_write, reader) = viewer.accept_channel().await.unwrap();
                 let (incoming, mut received) = mpsc::channel(8);
                 let (_selected, selection) = watch::channel(None);
+                let (_hidden, hidden) = watch::channel(HashSet::new());
                 let (entered, decoding) = tokio::sync::oneshot::channel();
                 let (release, released) = std::sync::mpsc::channel();
                 let blocked = Mutex::new(Some(Block {
@@ -968,7 +986,7 @@ mod tests {
                         &viewer,
                         &codecs,
                         &incoming,
-                        selection,
+                        (selection, hidden),
                         #[cfg(feature = "recording")]
                         recording,
                         |codec, software_only| {

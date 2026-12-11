@@ -3,6 +3,31 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 
 void main() {
+  test('mock offers release notes once per version and publishes typed update states', () async {
+    final mock = MockDesktopMaintenance(autoCheckForUpdates: false);
+    addTearDown(mock.dispose);
+    final DesktopMaintenance maintenance = mock;
+    const first = WhatsNew(version: '1.0.0', notes: 'The first release');
+    const next = WhatsNew(version: '1.0.1', notes: 'The next release');
+    mock.simulateWhatsNew(first);
+    expect(maintenance.whatsNew, first);
+    await maintenance.dismissWhatsNew();
+    mock.simulateWhatsNew(first);
+    expect(maintenance.whatsNew, isNull);
+    mock.simulateWhatsNew(next);
+    expect(maintenance.whatsNew, next);
+    final at = DateTime.utc(2026, 1, 1);
+    mock.simulateUpdate(
+      UpdateStatus(
+        phase: UpdatePhase.failed,
+        errorKind: UpdateErrorKind.disk,
+        lastCheckedAt: at,
+      ),
+    );
+    expect(maintenance.currentUpdate.errorKind, UpdateErrorKind.disk);
+    expect(maintenance.currentUpdate.lastCheckedAt, at);
+  });
+
   test('mock can seed a pending installer and a one-time outcome', () async {
     final maintenance = MockDesktopMaintenance();
     addTearDown(maintenance.dispose);

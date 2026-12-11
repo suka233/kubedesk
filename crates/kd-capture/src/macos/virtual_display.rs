@@ -839,6 +839,7 @@ pub(crate) fn physical_bounds() -> Result<Vec<(u32, Rect)>> {
 }
 
 /// Active Quartz display origins saved before changing the primary display.
+#[derive(Debug)]
 pub struct DisplayArrangement {
     displays: Vec<(u32, Rect)>,
 }
@@ -1089,6 +1090,49 @@ fn display_origin(id: u32, x: i64, y: i64) -> Result<DisplayOrigin> {
 }
 
 fn configure_layout(primary: u32, positions: &[DisplayOrigin]) -> Result<()> {
+    let before = tracing::enabled!(tracing::Level::DEBUG).then(DisplayArrangement::capture);
+    let result = apply_layout(primary, positions);
+    if let Some(before) = before {
+        let after = DisplayArrangement::capture();
+        tracing::debug!(
+            ?before,
+            ?after,
+            "macOS display layout before and after arrangement"
+        );
+    }
+    if let Err(error) = &result {
+        let actual_primary = CGMainDisplayID();
+        let actual = actual_origins(positions);
+        tracing::warn!(expected_primary = primary, actual_primary, expected_origins = ?positions,
+            actual_origins = ?actual, %error, "macOS display arrangement failed");
+    }
+    result
+}
+
+fn actual_origins(positions: &[DisplayOrigin]) -> Vec<(u32, Option<Rect>)> {
+    positions
+        .iter()
+        .map(|&(id, _, _)| (id, active_bounds(id).filter(|_| CGDisplayIsActive(id))))
+        .collect()
+}
+
+fn layout_timeout(
+    primary: u32,
+    positions: &[DisplayOrigin],
+    actual_primary: u32,
+    actual: &[(u32, Option<Rect>)],
+) -> CaptureError {
+    let stage = if actual_primary != primary {
+        "primary display"
+    } else {
+        "display origins"
+    };
+    CaptureError::Platform(format!(
+        "verifying macOS {stage}: expected primary {primary} and origins {positions:?}, found primary {actual_primary} and bounds {actual:?}"
+    ))
+}
+
+fn apply_layout(primary: u32, positions: &[DisplayOrigin]) -> Result<()> {
     let mut config = std::ptr::null_mut();
     let check = |stage, error: CGError| {
         if error.0 == 0 {
@@ -1132,18 +1176,12 @@ fn configure_layout(primary: u32, positions: &[DisplayOrigin]) -> Result<()> {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            let error = if actual_primary != primary {
-                format!(
-                    "verifying macOS primary display: expected {primary}, found {actual_primary}"
-                )
-            } else {
-                let actual: Vec<_> = positions
-                    .iter()
-                    .map(|&(id, _, _)| (id, active_bounds(id).filter(|_| CGDisplayIsActive(id))))
-                    .collect();
-                format!("verifying macOS display origins: expected {positions:?}, found {actual:?}")
-            };
-            return Err(CaptureError::Platform(error));
+            return Err(layout_timeout(
+                primary,
+                positions,
+                actual_primary,
+                &actual_origins(positions),
+            ));
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -1164,6 +1202,18 @@ mod tests {
             y,
             width,
             height,
+        }
+    }
+
+    #[test]
+    fn arrangement_timeout_reports_expected_and_observed_primary_and_origins() {
+        let expected = [(4, 0, 0), (1, 960, 0)];
+        let actual = [(4, Some(screen(800, -24, 960, 540))), (1, None)];
+        for (primary, stage) in [(1, "primary display"), (4, "display origins")] {
+            let detail = layout_timeout(4, &expected, primary, &actual).to_string();
+            assert!(detail.contains(&format!("verifying macOS {stage}")));
+            assert!(detail.contains(&format!("expected primary 4 and origins {expected:?}")));
+            assert!(detail.contains(&format!("found primary {primary} and bounds {actual:?}")));
         }
     }
 

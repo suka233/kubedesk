@@ -39,13 +39,12 @@ class SessionDisplayViews extends ChangeNotifier {
     _seenMatch = _matchedId;
     _matchOnMain = _seenMatch != null && access.subscribedDisplayIds.firstOrNull == _seenMatch;
     access.matchWindow?.matchWindowChanges.listen((_) => _onMatchChanged());
+    session.displays.listen((_) => _scheduleSync());
+    session.appViewWindowsAccess?.appViewWindowListChanges.listen((_) => _scheduleSync());
     final appView = session.appViewAccess;
     if (appView != null) {
       _onAppViewChanged(appView.appViewState);
       appView.appViewChanges.listen(_onAppViewChanged);
-      session.displays.listen((_) {
-        if (_seamlessStages.isNotEmpty) _scheduleSync();
-      });
     }
   }
 
@@ -58,7 +57,7 @@ class SessionDisplayViews extends ChangeNotifier {
     return _all[session] ??= SessionDisplayViews._(session, access);
   }
 
-  /// Most displays that are subscribed at once.
+  /// Most desktop and full-application displays subscribed at once.
   static const int maxDisplays = 4;
 
   final RemoteSession session;
@@ -158,6 +157,13 @@ class SessionDisplayViews extends ChangeNotifier {
       (_appDisplays.containsValue(id) ||
           session.currentDisplays.any((d) => d.id == id && _isAppKind(d.kind)));
 
+  Set<int> get _appWindowStreams => {
+    for (final list
+        in session.appViewWindowsAccess?.appViewWindowLists.values ?? const <AppViewWindows>[])
+      for (final window in list.windows)
+        if (window.isTopLevel && window.streamId != null) window.streamId!,
+  };
+
   bool get _appsActive =>
       _appDisplays.isNotEmpty || (session.appViewAccess?.appViewState.active ?? false);
 
@@ -207,11 +213,10 @@ class SessionDisplayViews extends ChangeNotifier {
       }
     }
     final known = session.currentDisplays;
+    final windowStreams = _appWindowStreams;
     final hostAppIds = {
       for (final id in access.subscribedDisplayIds)
-        // Window subscriptions can arrive before the display inventory. Keep
-        // those IDs until we can tell a desktop apart from an app stream.
-        if (known.any((d) => d.id == id) ? _isAppScreen(id) : _seamlessStages.isNotEmpty) id,
+        if (_isAppScreen(id) || windowStreams.contains(id)) id,
     };
     bool isApp(int id) => hostAppIds.contains(id) || _isAppScreen(id);
 
@@ -288,8 +293,18 @@ class SessionDisplayViews extends ChangeNotifier {
 
   Future<void> _applyNow() async {
     if (session.currentState.isClosed) return;
+    final subscribed = access.subscribedDisplayIds;
+    final known = session.currentDisplays;
+    final windowStreams = _appWindowStreams;
+    // A complete subscription can arrive before its display inventory or app state.
+    // Wait until either inventory identifies every stream before replacing it.
+    if (subscribed.any(
+      (id) => !windowStreams.contains(id) && !known.any((display) => display.id == id),
+    )) {
+      return;
+    }
     final ids = _wanted();
-    if ((ids.isEmpty && !_appsActive) || listEquals(ids, access.subscribedDisplayIds)) return;
+    if ((ids.isEmpty && !_appsActive) || listEquals(ids, subscribed)) return;
     _applying = true;
     try {
       if (!multi) {
@@ -338,6 +353,15 @@ class SessionDisplayViews extends ChangeNotifier {
 
   void _scheduleSync() => scheduleMicrotask(() => unawaited(_apply().catchError((Object _) {})));
 
+  // Window streams have their own negotiated limit and take no desktop slots.
+  int _displaySlots(List<int> ids) {
+    final windows = _appWindowStreams;
+    for (final display in session.currentDisplays) {
+      if (display.kind == RemoteDisplayKind.appViewWindow) windows.add(display.id);
+    }
+    return ids.where((id) => !windows.contains(id)).length;
+  }
+
   /// Makes the tab show display [id] alone, because the viewer chose it.
   Future<void> selectMain(int id) async {
     final shown = pickCurrentDisplay(session.currentDisplays, session.activeDisplayId)?.id;
@@ -370,7 +394,7 @@ class SessionDisplayViews extends ChangeNotifier {
     final desktop = _desktopAlongsideApps;
     if (on && _appsActive) _desktopAlongsideApps = true;
     _tiled = on;
-    if (_wanted().length > maxDisplays) {
+    if (_displaySlots(_wanted()) > maxDisplays) {
       _tiled = false;
       _desktopAlongsideApps = desktop;
       throw const DisplayLimitReached();
@@ -400,7 +424,7 @@ class SessionDisplayViews extends ChangeNotifier {
       if (_appsActive && displayId != _matchedId && !_isAppScreen(displayId)) {
         _desktopAlongsideApps = true;
       }
-      if (_wanted().length > maxDisplays) {
+      if (_displaySlots(_wanted()) > maxDisplays) {
         _windows.remove(displayId);
         _desktopAlongsideApps = desktop;
         throw const DisplayLimitReached();

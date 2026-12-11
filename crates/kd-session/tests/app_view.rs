@@ -91,6 +91,8 @@ struct Desktop {
     steps: Vec<Step>,
     physical_captures: usize,
     physical_frames_encoded: usize,
+    other_frames_encoded: HashMap<(u32, u32), usize>,
+    encoder_fps: HashMap<(u32, u32), u32>,
     unavailable: Option<Status>,
     fail_capture: bool,
     fail_window_capture: bool,
@@ -827,16 +829,13 @@ impl EncoderFactory for DesktopEncoders {
         kind: CodecKind,
         config: EncoderConfig,
     ) -> kd_codec::Result<Box<dyn VideoEncoder>> {
-        let physical = (config.width, config.height) == (320, 180);
-        let mut encoder = self.inner.create(kind, config)?;
-        if physical {
-            encoder = Box::new(DesktopEncoder(encoder, self.state.clone()));
-        }
-        Ok(encoder)
+        let size = (config.width, config.height);
+        let encoder = self.inner.create(kind, config)?;
+        Ok(Box::new(DesktopEncoder(encoder, self.state.clone(), size)))
     }
 }
 
-struct DesktopEncoder(Box<dyn VideoEncoder>, State);
+struct DesktopEncoder(Box<dyn VideoEncoder>, State, (u32, u32));
 
 impl VideoEncoder for DesktopEncoder {
     fn encode(
@@ -845,7 +844,12 @@ impl VideoEncoder for DesktopEncoder {
         force: bool,
     ) -> kd_codec::Result<Vec<EncodedPacket>> {
         let result = self.0.encode(frame, force);
-        self.1.lock().unwrap().physical_frames_encoded += 1;
+        let mut state = self.1.lock().unwrap();
+        if self.2 == (320, 180) {
+            state.physical_frames_encoded += 1;
+        } else {
+            *state.other_frames_encoded.entry(self.2).or_default() += 1;
+        }
         result
     }
 
@@ -854,6 +858,7 @@ impl VideoEncoder for DesktopEncoder {
     }
 
     fn set_framerate(&mut self, fps: u32) -> kd_codec::Result<()> {
+        self.1.lock().unwrap().encoder_fps.insert(self.2, fps);
         self.0.set_framerate(fps)
     }
 
@@ -868,6 +873,7 @@ struct Lab {
     control: HostCollaborationHandle,
     input_details: (bool, bool),
     track_desktop_encoding: bool,
+    legacy_window_visibility: bool,
     clipboards: Option<(Arc<FakeClipboard>, Arc<FakeClipboard>)>,
     #[cfg(feature = "assist")]
     system: Option<Arc<ScreenLockBackend>>,
@@ -903,6 +909,7 @@ impl Lab {
             control,
             input_details: (false, false),
             track_desktop_encoding: false,
+            legacy_window_visibility: false,
             clipboards: None,
             #[cfg(feature = "assist")]
             system: None,
@@ -988,6 +995,10 @@ impl Lab {
             advertise_app_view_windows(&mut host);
             advertise_app_view_window_visibility(&mut host);
         }
+        if self.legacy_window_visibility {
+            host.app_view_window_presence = false;
+            host.app_view_window_subscription = false;
+        }
         let mut grants = if input {
             vec![Permission::View, Permission::Input]
         } else {
@@ -1045,7 +1056,7 @@ impl Lab {
         let (viewer, handle, _) = ViewerSession::new(links.viewer).unwrap();
         let mut host_options = FeatureOptions::default();
         let mut viewer_options = FeatureOptions::default();
-        let attach_features = self.clipboards.is_some();
+        let attach_features = self.clipboards.is_some() || self.legacy_window_visibility;
         if let Some((host_clipboard, viewer_clipboard)) = &self.clipboards {
             host_options.clipboard = Some(host_clipboard.clone());
             viewer_options.clipboard = Some(viewer_clipboard.clone());
@@ -3124,6 +3135,89 @@ async fn closed_local_windows_release_and_rejoin_video_during_window_matching() 
             );
         }
         assert_eq!(viewer.subscribed_displays(), [matched.id]);
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_host_restores_closed_stream_but_only_sends_hidden_video() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        lab.legacy_window_visibility = true;
+        lab.track_desktop_encoding = true;
+        lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 30.0, 200.0, 120.0)];
+        let peer = lab
+            .join_with_app_features(
+                "owner",
+                true,
+                true,
+                true,
+                Platform::Windows,
+                AppCapabilities {
+                    windows: (true, true),
+                    multiple: (true, true),
+                    matching: true,
+                },
+            )
+            .await;
+        let viewer = &peer.viewer;
+        let features = peer.features.as_ref().unwrap();
+        let desktop = viewer.wait_displays().await.unwrap().displays[0].id;
+        viewer.subscribe_displays(vec![desktop]).await.unwrap();
+        let matched = viewer.start_match_window(MATCH_MODE).await.unwrap();
+        let app = open_seamless(&peer).await;
+        let mut windows = viewer.app_view_windows_changes();
+        let window = windows
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .windows[0]
+            .clone();
+        let stream = window.stream_id.unwrap();
+        let size = (window.capture_width_px, window.capture_height_px);
+        let mut frames = viewer.frames_for_display(stream);
+        let frame = frames.recv().await.unwrap();
+        assert_eq!((frame.pixels.width, frame.pixels.height), size);
+        wait_for(|| viewer.stats().display_frame_sizes.get(&stream) == Some(&size)).await;
+
+        let set_subscribed = |subscribed| {
+            features.set_app_view_windows_subscribed(wire::AppViewWindowSubscription {
+                app_view_id: app.app_view_id,
+                window_ids: vec![41],
+                subscribed,
+            })
+        };
+        set_subscribed(false).await.unwrap();
+        viewer.list_app_view_apps().await.unwrap();
+        assert_eq!(viewer.subscribed_displays(), [matched.id, stream]);
+        wait_for(|| lab.state.lock().unwrap().encoder_fps.get(&size) == Some(&1)).await;
+        assert!(frames.latest().is_none());
+        wait_for(|| !viewer.stats().display_frame_sizes.contains_key(&stream)).await;
+        let count = {
+            let state = lab.state.lock().unwrap();
+            state.window_frames[&41]
+                .upgrade()
+                .unwrap()
+                .send(PatternCapturer::new(size.0, size.1).unwrap().frame_at(5));
+            state.other_frames_encoded[&size]
+        };
+        wait_for(|| lab.state.lock().unwrap().other_frames_encoded[&size] > count).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), frames.recv())
+                .await
+                .is_err()
+        );
+
+        set_subscribed(true).await.unwrap();
+        features
+            .report_app_view_window_presence(41, stream, wire::AppViewWindowPresence::Foreground)
+            .await
+            .unwrap();
+        frames.recv().await.unwrap();
+        wait_for(|| lab.state.lock().unwrap().encoder_fps[&size] > 1).await;
         peer.close().await;
     })
     .await;
