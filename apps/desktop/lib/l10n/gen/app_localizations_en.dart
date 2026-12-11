@@ -6301,6 +6301,95 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionClipboardFailed => 'Could not change clipboard sync';
 
   @override
+  String sessionLoadTitle(String peer) {
+    return 'Connecting to $peer';
+  }
+
+  @override
+  String sessionLoadTitleAgain(String peer) {
+    return 'Reconnecting to $peer';
+  }
+
+  @override
+  String get sessionLoadStepServer => 'Reach device';
+
+  @override
+  String get sessionLoadStepSecure => 'Secure link';
+
+  @override
+  String get sessionLoadStepApproval => 'Approval';
+
+  @override
+  String get sessionLoadStepPicture => 'Screen';
+
+  @override
+  String sessionLoadServer(String peer) {
+    return 'Looking for $peer and opening a route to it…';
+  }
+
+  @override
+  String sessionLoadSecure(String peer) {
+    return 'Setting up an encrypted link. Only you and $peer can read what passes through.';
+  }
+
+  @override
+  String sessionLoadApproval(String peer) {
+    return 'Waiting for $peer to accept. Ask them to click Allow.';
+  }
+
+  @override
+  String get sessionLoadPicture => 'Connected and encrypted. Bringing up the screen…';
+
+  @override
+  String sessionLoadServerAgain(String peer) {
+    return 'The link was interrupted. Getting back to $peer…';
+  }
+
+  @override
+  String sessionLoadSecureAgain(String peer) {
+    return '$peer answered. Verifying identity again…';
+  }
+
+  @override
+  String sessionLoadApprovalAgain(String peer) {
+    return 'Waiting for $peer to accept the reconnection…';
+  }
+
+  @override
+  String get sessionLoadPictureAgain => 'Reconnected. Waiting for the picture to resume…';
+
+  @override
+  String sessionLoadSlowServer(String peer) {
+    return 'This is taking longer than usual. The network may be slow, or the connection may be moving to a relay route. A few more seconds is normal. If it drags on, check that $peer is switched on and online.';
+  }
+
+  @override
+  String get sessionLoadSlowSecure =>
+      'The identity check is slow, which usually means a weak network. It carries on by itself.';
+
+  @override
+  String sessionLoadSlowApproval(String peer) {
+    return 'No answer yet. $peer may be away from the computer, or the Allow prompt may be hidden behind other windows. You could get in touch and ask them to take a look.';
+  }
+
+  @override
+  String get sessionLoadSlowPicture =>
+      'The picture is slow to start. The other computer may be locked, asleep or busy preparing its screen, or the network is slow. It shows up as soon as it arrives.';
+
+  @override
+  String sessionLoadSlowAgain(String peer) {
+    return 'Still trying to reach $peer. It may have lost its network or gone to sleep. You can keep waiting, or cancel.';
+  }
+
+  @override
+  String sessionLoadElapsed(int seconds) {
+    return '$seconds s so far';
+  }
+
+  @override
+  String get sessionLoadCancel => 'Cancel connection';
+
+  @override
   String get sessionMatchTitle => 'Match window size';
 
   @override
@@ -6493,6 +6582,115 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionPrefThisSessionOnly => 'This session only. The starting value is in Settings.';
+
+  @override
+  String get sessionVirtualGroupCommon => 'Common sizes';
+
+  @override
+  String get sessionVirtualGroupMore => 'More sizes';
+
+  @override
+  String get sessionVirtualGroupLaptop => 'Laptops';
+
+  @override
+  String get sessionVirtualGroupSmall => 'Smaller screens';
+
+  @override
+  String get sessionVirtualGroupPortrait => 'Portrait';
+
+  @override
+  String get sessionVirtualGroupTablet => 'Tablets';
+
+  @override
+  String get sessionVirtualTagFullHd => 'Full HD';
+
+  @override
+  String get sessionVirtualTagQhd => '2K';
+
+  @override
+  String get sessionVirtualTagUhd => '4K';
+
+  @override
+  String get sessionVirtualTagLaptopCompact => 'Compact laptop';
+
+  @override
+  String get sessionVirtualTagLaptop => 'Laptop';
+
+  @override
+  String get sessionVirtualTagLaptopSharp => 'Laptop, sharp';
+
+  @override
+  String get sessionVirtualTagLaptopLarge => 'Large laptop, sharp';
+
+  @override
+  String get sessionVirtualTagHd => 'HD';
+
+  @override
+  String get sessionVirtualTagHdPlus => 'HD+';
+
+  @override
+  String get sessionVirtualTagLaptopOld => 'Older laptop';
+
+  @override
+  String get sessionVirtualTagPortrait => 'Portrait';
+
+  @override
+  String get sessionVirtualTagPortraitQhd => 'Portrait 2K';
+
+  @override
+  String get sessionVirtualTagTablet => 'Tablet';
+
+  @override
+  String get sessionVirtualTagTabletLarge => 'Large tablet';
+
+  @override
+  String get sessionVirtualCustomEntry => 'Custom size…';
+
+  @override
+  String get sessionVirtualCustomTitle => 'Custom virtual display size';
+
+  @override
+  String get sessionVirtualCustomIntro => 'Pick the size of the new screen, in pixels.';
+
+  @override
+  String get sessionVirtualCustomWidth => 'Width';
+
+  @override
+  String get sessionVirtualCustomHeight => 'Height';
+
+  @override
+  String get sessionVirtualCustomSwap => 'Swap width and height';
+
+  @override
+  String sessionVirtualCustomHelp(int min, int max) {
+    return 'Even numbers from $min to $max pixels on each side.';
+  }
+
+  @override
+  String sessionVirtualCustomRatio(String ratio) {
+    return 'Aspect ratio $ratio';
+  }
+
+  @override
+  String sessionVirtualCustomErrMin(int min) {
+    return 'At least $min';
+  }
+
+  @override
+  String sessionVirtualCustomErrMax(int max) {
+    return 'At most $max';
+  }
+
+  @override
+  String get sessionVirtualCustomErrEven => 'Use an even number';
+
+  @override
+  String sessionVirtualCustomErrPixels(String limit) {
+    return 'That is too many pixels in all. Keep width × height under $limit million.';
+  }
+
+  @override
+  String get sessionVirtualCustomAdd => 'Add display';
 
   @override
   String get winSessionConsole => 'Console';

@@ -43,6 +43,8 @@ import 'session_elevation.dart';
 import 'session_health.dart';
 import 'session_input_hint.dart';
 import 'session_input_state.dart';
+import 'session_load_watch.dart';
+import 'session_loading.dart';
 import 'session_match_notices.dart';
 import 'session_match_window.dart';
 import 'session_notice.dart';
@@ -104,6 +106,9 @@ class SessionPage extends StatefulWidget {
 
 class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   late SessionLive _live;
+
+  /// Whether the picture has come yet, for the loading screen.
+  late SessionLoadWatch _load;
   SessionAssistLive? _assist;
   SessionHealthLive? _health;
   ElevationLive? _elevation;
@@ -216,6 +221,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   void _attach() {
     _live = SessionLive(widget.session);
+    _load = SessionLoadWatch(widget.session, _live);
     _view = SessionViewState.of(widget.session);
     _views = SessionDisplayViews.of(widget.session)?..addListener(_onViewChanged);
     if (!_secondary) _views?.attachMain();
@@ -364,6 +370,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _live.state.removeListener(_onViewChanged);
     _live.displays.removeListener(_onViewChanged);
     _live.frames.removeListener(_onFirstFrame);
+    _load.dispose();
     _live.dispose();
   }
 
@@ -1525,28 +1532,39 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                   tiled: tiled,
                 ),
         ),
-        // Progress and "ended" cards. A session that closes because the other
-        // side took over has the notice instead, and goes away by itself.
+        // The loading screen while there is no picture, and the "ended" card. A
+        // session that closes because the other side took over has the notice
+        // instead, and goes away by itself.
         ListenableBuilder(
-          listenable: Listenable.merge([_live.state, _view, _switch]),
-          builder: (context, _) => (_switch?.completed ?? false)
-              ? const SizedBox.shrink()
-              : SessionStateOverlay(
-                  state: _live.state.value,
-                  peerName: nameOrId(widget.session.peerName, widget.session.peerId),
-                  hasPicture:
-                      widget.session.latestFrame != null || widget.session.textureId != null,
-                  onCloseTab: _closeTabAction(context),
-                  onReconnect: _secondary ? null : () => unawaited(_reconnect(context)),
-                  restartRequested: _view.restartRequested,
-                ),
+          listenable: Listenable.merge([_live.state, _view, _switch, _load]),
+          builder: (context, _) {
+            if (_switch?.completed ?? false) return const SizedBox.shrink();
+            final hasPicture = _load.pictureReceived;
+            return SessionStateOverlay(
+              state: _live.state.value,
+              peerName: nameOrId(widget.session.peerName, widget.session.peerId),
+              hasPicture: hasPicture,
+              loading: SessionLoadOptions(
+                reconnecting: _load.reconnecting,
+                approvalSeen: _load.approvalSeen,
+                onCancel: () => unawaited(widget.session.close()),
+              ),
+              onCloseTab: _closeTabAction(context),
+              onReconnect: _secondary ? null : () => unawaited(_reconnect(context)),
+              restartRequested: _view.restartRequested,
+            );
+          },
         ),
         // The link is down: dim the picture and say that it recovers by itself.
         if (_health != null)
           ListenableBuilder(
             listenable: Listenable.merge([_health!.link, _live.state]),
             builder: (context, _) => _live.connected
-                ? SessionLinkOverlay(status: _health!.link.value)
+                ? SessionLinkOverlay(
+                    status: _health!.link.value,
+                    peerName: nameOrId(widget.session.peerName, widget.session.peerId),
+                    onCancel: () => unawaited(widget.session.close()),
+                  )
                 : const SizedBox.shrink(),
           ),
         if (_waitingRestart && !_live.state.value.isClosed)

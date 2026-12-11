@@ -4,16 +4,20 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../util/second_clock.dart';
+import 'session_loading.dart';
 import 'session_status.dart';
 
-/// Card shown over the picture while the session is not connected, or after
-/// it ended. Renders nothing for a connected session with a picture.
+/// What is shown over the picture while the session is not connected, or has
+/// no picture yet, and after it ended: with [loading] the loading screen that
+/// covers the whole picture, without it a small progress card. Renders nothing
+/// for a connected session with a picture.
 class SessionStateOverlay extends StatelessWidget {
   const SessionStateOverlay({
     super.key,
     required this.state,
     required this.peerName,
     required this.hasPicture,
+    this.loading,
     this.onCloseTab,
     this.onReconnect,
     this.restartRequested = false,
@@ -24,6 +28,10 @@ class SessionStateOverlay extends StatelessWidget {
 
   /// Whether a first picture was received.
   final bool hasPicture;
+
+  /// Shows the progress as the loading screen, with these details; null shows
+  /// it as a card.
+  final SessionLoadOptions? loading;
 
   /// Shown on the "ended" card; null hides the button.
   final VoidCallback? onCloseTab;
@@ -39,6 +47,21 @@ class SessionStateOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
+    final loading = this.loading;
+    if (loading != null && state.kind != SessionStateKind.closed) {
+      // Also while there is nothing to show: the screen takes its leave softly
+      // once the picture is there.
+      return SessionLoadingLayer(
+        progress: SessionLoadProgress.of(
+          state,
+          hasPicture: hasPicture,
+          reconnecting: loading.reconnecting,
+          approvalSeen: loading.approvalSeen,
+        ),
+        peerName: peerName,
+        onCancel: loading.onCancel,
+      );
+    }
     final String? progress = switch (state.kind) {
       SessionStateKind.connecting => l.sessionConnecting(peerName),
       SessionStateKind.authenticating => l.sessionAuthenticating,
@@ -72,23 +95,49 @@ class SessionStateOverlay extends StatelessWidget {
   }
 }
 
-/// Dims the picture and says that nothing arrives from the other side, for as
-/// long as the link is stalled or reconnecting. It goes away by itself once
-/// the link is good again. Pointer events pass through it.
+/// Says that nothing arrives from the other side, for as long as the link is
+/// stalled or reconnecting. A stalled link dims the picture under a card; one
+/// that is being restored gets the loading screen. It goes away by itself once
+/// the link is good again.
 class SessionLinkOverlay extends StatelessWidget {
-  const SessionLinkOverlay({super.key, required this.status});
+  const SessionLinkOverlay({
+    super.key,
+    required this.status,
+    required this.peerName,
+    this.onCancel,
+  });
 
   final LinkStatus status;
+  final String peerName;
+
+  /// Gives up on the session while the link is being restored; null hides it.
+  final VoidCallback? onCancel;
 
   @override
   Widget build(BuildContext context) {
-    if (status.health == LinkHealth.good) return const SizedBox.shrink();
-    final l = context.l10n;
     final reconnecting = status.health == LinkHealth.reconnecting;
-    final attempt = status.attempt;
-    final message = reconnecting
-        ? (attempt == null ? l.sessionLinkReconnecting : l.sessionLinkReconnectingAttempt(attempt))
-        : l.sessionLinkStalled;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (status.health == LinkHealth.stalled) _stalledCard(context),
+        SessionLoadingLayer(
+          key: const ValueKey('session-link-loading'),
+          progress: reconnecting
+              ? SessionLoadProgress(
+                  stage: SessionLoadStage.link,
+                  reconnecting: true,
+                  attempt: status.attempt,
+                )
+              : null,
+          peerName: peerName,
+          onCancel: onCancel,
+        ),
+      ],
+    );
+  }
+
+  Widget _stalledCard(BuildContext context) {
+    final l = context.l10n;
     final since = status.since;
     return IgnorePointer(
       child: TweenAnimationBuilder<double>(
@@ -104,10 +153,8 @@ class SessionLinkOverlay extends StatelessWidget {
               builder: (context, now) {
                 final silent = since == null ? 0 : now.difference(since).inSeconds;
                 return _ProgressCard(
-                  message: message,
-                  hint: !reconnecting && silent >= 1
-                      ? l.sessionLinkSilentFor(silent)
-                      : l.sessionLinkWillResume,
+                  message: l.sessionLinkStalled,
+                  hint: silent >= 1 ? l.sessionLinkSilentFor(silent) : l.sessionLinkWillResume,
                 );
               },
             ),

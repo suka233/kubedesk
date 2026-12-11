@@ -5867,6 +5867,93 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionClipboardFailed => '无法更改剪贴板同步';
 
   @override
+  String sessionLoadTitle(String peer) {
+    return '正在连接 $peer';
+  }
+
+  @override
+  String sessionLoadTitleAgain(String peer) {
+    return '正在重新连接 $peer';
+  }
+
+  @override
+  String get sessionLoadStepServer => '联系设备';
+
+  @override
+  String get sessionLoadStepSecure => '加密连接';
+
+  @override
+  String get sessionLoadStepApproval => '对方确认';
+
+  @override
+  String get sessionLoadStepPicture => '获取画面';
+
+  @override
+  String sessionLoadServer(String peer) {
+    return '正在找到 $peer，并建立连接通路…';
+  }
+
+  @override
+  String sessionLoadSecure(String peer) {
+    return '正在建立加密连接，传输的内容只有你和 $peer 能看到。';
+  }
+
+  @override
+  String sessionLoadApproval(String peer) {
+    return '正在等待 $peer 确认，请让对方点击「允许」。';
+  }
+
+  @override
+  String get sessionLoadPicture => '连接已建立并已加密，正在调取对方的屏幕…';
+
+  @override
+  String sessionLoadServerAgain(String peer) {
+    return '连接中断了，正在重新联系 $peer…';
+  }
+
+  @override
+  String sessionLoadSecureAgain(String peer) {
+    return '$peer 已回应，正在重新验证身份…';
+  }
+
+  @override
+  String sessionLoadApprovalAgain(String peer) {
+    return '正在等待 $peer 确认重新连接…';
+  }
+
+  @override
+  String get sessionLoadPictureAgain => '已重新连上，正在等待画面恢复…';
+
+  @override
+  String sessionLoadSlowServer(String peer) {
+    return '比平时慢一些。可能是网络较慢，或连接正在改走中继线路，再等几秒是正常的。如果一直这样，请确认 $peer 已开机并联网。';
+  }
+
+  @override
+  String get sessionLoadSlowSecure => '身份验证有点慢，通常是网络信号不佳，会自动继续。';
+
+  @override
+  String sessionLoadSlowApproval(String peer) {
+    return '对方还没有回应。$peer 可能不在电脑前，或「允许」提示被其他窗口挡住了，可以联系对方看一眼。';
+  }
+
+  @override
+  String get sessionLoadSlowPicture => '画面启动得比较慢。对方电脑可能已锁屏、休眠或正忙着准备屏幕，也可能是网络较慢。画面一到就会显示。';
+
+  @override
+  String sessionLoadSlowAgain(String peer) {
+    return '仍在尝试联系 $peer。对方可能断网或进入了休眠，可以继续等待，或取消连接。';
+  }
+
+  @override
+  String sessionLoadElapsed(int seconds) {
+    return '已等待 $seconds 秒';
+  }
+
+  @override
+  String get sessionLoadCancel => '取消连接';
+
+  @override
   String get sessionMatchTitle => '画面匹配窗口';
 
   @override
@@ -6045,6 +6132,115 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionPrefThisSessionOnly => '只对本次会话生效，默认值在设置里修改。';
+
+  @override
+  String get sessionVirtualGroupCommon => '常用尺寸';
+
+  @override
+  String get sessionVirtualGroupMore => '更多尺寸';
+
+  @override
+  String get sessionVirtualGroupLaptop => '笔记本';
+
+  @override
+  String get sessionVirtualGroupSmall => '小屏';
+
+  @override
+  String get sessionVirtualGroupPortrait => '竖屏';
+
+  @override
+  String get sessionVirtualGroupTablet => '平板';
+
+  @override
+  String get sessionVirtualTagFullHd => '全高清';
+
+  @override
+  String get sessionVirtualTagQhd => '2K';
+
+  @override
+  String get sessionVirtualTagUhd => '4K';
+
+  @override
+  String get sessionVirtualTagLaptopCompact => '小尺寸笔记本';
+
+  @override
+  String get sessionVirtualTagLaptop => '笔记本';
+
+  @override
+  String get sessionVirtualTagLaptopSharp => '笔记本（高清）';
+
+  @override
+  String get sessionVirtualTagLaptopLarge => '大屏笔记本（高清）';
+
+  @override
+  String get sessionVirtualTagHd => '高清';
+
+  @override
+  String get sessionVirtualTagHdPlus => 'HD+';
+
+  @override
+  String get sessionVirtualTagLaptopOld => '旧款笔记本';
+
+  @override
+  String get sessionVirtualTagPortrait => '竖屏';
+
+  @override
+  String get sessionVirtualTagPortraitQhd => '竖屏 2K';
+
+  @override
+  String get sessionVirtualTagTablet => '平板';
+
+  @override
+  String get sessionVirtualTagTabletLarge => '大平板';
+
+  @override
+  String get sessionVirtualCustomEntry => '自定义尺寸…';
+
+  @override
+  String get sessionVirtualCustomTitle => '自定义虚拟显示器尺寸';
+
+  @override
+  String get sessionVirtualCustomIntro => '设置新屏幕的大小，单位是像素。';
+
+  @override
+  String get sessionVirtualCustomWidth => '宽';
+
+  @override
+  String get sessionVirtualCustomHeight => '高';
+
+  @override
+  String get sessionVirtualCustomSwap => '交换宽和高';
+
+  @override
+  String sessionVirtualCustomHelp(int min, int max) {
+    return '宽和高都填偶数，范围 $min 到 $max 像素。';
+  }
+
+  @override
+  String sessionVirtualCustomRatio(String ratio) {
+    return '比例 $ratio';
+  }
+
+  @override
+  String sessionVirtualCustomErrMin(int min) {
+    return '至少 $min';
+  }
+
+  @override
+  String sessionVirtualCustomErrMax(int max) {
+    return '至多 $max';
+  }
+
+  @override
+  String get sessionVirtualCustomErrEven => '请填偶数';
+
+  @override
+  String sessionVirtualCustomErrPixels(String limit) {
+    return '总像素太多了，宽 × 高请控制在 $limit 百万以内。';
+  }
+
+  @override
+  String get sessionVirtualCustomAdd => '添加显示器';
 
   @override
   String get winSessionConsole => '控制台';

@@ -191,11 +191,15 @@ void main() {
         SessionPage(session: s),
         controls: FakeWindowControls(),
       );
-      expect(find.text('Waiting for Office PC to accept…'), findsOneWidget);
+      expect(
+        find.text('Waiting for Office PC to accept. Ask them to click Allow.'),
+        findsOneWidget,
+      );
       s.emitState(const SessionState(SessionStateKind.connected));
       await giveFrame(tester, s);
       await tester.pump();
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('Waiting for Office'), findsNothing);
     });
   });

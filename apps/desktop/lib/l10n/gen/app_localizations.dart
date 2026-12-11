@@ -10551,6 +10551,132 @@ abstract class AppLocalizations {
   /// **'Could not change clipboard sync'**
   String get sessionClipboardFailed;
 
+  /// Headline of the loading screen while a session opens
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting to {peer}'**
+  String sessionLoadTitle(String peer);
+
+  /// Headline of the loading screen while a session that was up is restored
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting to {peer}'**
+  String sessionLoadTitleAgain(String peer);
+
+  /// No description provided for @sessionLoadStepServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Reach device'**
+  String get sessionLoadStepServer;
+
+  /// No description provided for @sessionLoadStepSecure.
+  ///
+  /// In en, this message translates to:
+  /// **'Secure link'**
+  String get sessionLoadStepSecure;
+
+  /// No description provided for @sessionLoadStepApproval.
+  ///
+  /// In en, this message translates to:
+  /// **'Approval'**
+  String get sessionLoadStepApproval;
+
+  /// No description provided for @sessionLoadStepPicture.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen'**
+  String get sessionLoadStepPicture;
+
+  /// No description provided for @sessionLoadServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Looking for {peer} and opening a route to it…'**
+  String sessionLoadServer(String peer);
+
+  /// No description provided for @sessionLoadSecure.
+  ///
+  /// In en, this message translates to:
+  /// **'Setting up an encrypted link. Only you and {peer} can read what passes through.'**
+  String sessionLoadSecure(String peer);
+
+  /// No description provided for @sessionLoadApproval.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for {peer} to accept. Ask them to click Allow.'**
+  String sessionLoadApproval(String peer);
+
+  /// No description provided for @sessionLoadPicture.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected and encrypted. Bringing up the screen…'**
+  String get sessionLoadPicture;
+
+  /// No description provided for @sessionLoadServerAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'The link was interrupted. Getting back to {peer}…'**
+  String sessionLoadServerAgain(String peer);
+
+  /// No description provided for @sessionLoadSecureAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer} answered. Verifying identity again…'**
+  String sessionLoadSecureAgain(String peer);
+
+  /// No description provided for @sessionLoadApprovalAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for {peer} to accept the reconnection…'**
+  String sessionLoadApprovalAgain(String peer);
+
+  /// No description provided for @sessionLoadPictureAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnected. Waiting for the picture to resume…'**
+  String get sessionLoadPictureAgain;
+
+  /// No description provided for @sessionLoadSlowServer.
+  ///
+  /// In en, this message translates to:
+  /// **'This is taking longer than usual. The network may be slow, or the connection may be moving to a relay route. A few more seconds is normal. If it drags on, check that {peer} is switched on and online.'**
+  String sessionLoadSlowServer(String peer);
+
+  /// No description provided for @sessionLoadSlowSecure.
+  ///
+  /// In en, this message translates to:
+  /// **'The identity check is slow, which usually means a weak network. It carries on by itself.'**
+  String get sessionLoadSlowSecure;
+
+  /// No description provided for @sessionLoadSlowApproval.
+  ///
+  /// In en, this message translates to:
+  /// **'No answer yet. {peer} may be away from the computer, or the Allow prompt may be hidden behind other windows. You could get in touch and ask them to take a look.'**
+  String sessionLoadSlowApproval(String peer);
+
+  /// No description provided for @sessionLoadSlowPicture.
+  ///
+  /// In en, this message translates to:
+  /// **'The picture is slow to start. The other computer may be locked, asleep or busy preparing its screen, or the network is slow. It shows up as soon as it arrives.'**
+  String get sessionLoadSlowPicture;
+
+  /// No description provided for @sessionLoadSlowAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Still trying to reach {peer}. It may have lost its network or gone to sleep. You can keep waiting, or cancel.'**
+  String sessionLoadSlowAgain(String peer);
+
+  /// No description provided for @sessionLoadElapsed.
+  ///
+  /// In en, this message translates to:
+  /// **'{seconds} s so far'**
+  String sessionLoadElapsed(int seconds);
+
+  /// No description provided for @sessionLoadCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel connection'**
+  String get sessionLoadCancel;
+
   /// Switch in the display menu: the other computer's screen takes the size of this window, so the picture has no black bars
   ///
   /// In en, this message translates to:
@@ -10850,6 +10976,204 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This session only. The starting value is in Settings.'**
   String get sessionPrefThisSessionOnly;
+
+  /// No description provided for @sessionVirtualGroupCommon.
+  ///
+  /// In en, this message translates to:
+  /// **'Common sizes'**
+  String get sessionVirtualGroupCommon;
+
+  /// No description provided for @sessionVirtualGroupMore.
+  ///
+  /// In en, this message translates to:
+  /// **'More sizes'**
+  String get sessionVirtualGroupMore;
+
+  /// No description provided for @sessionVirtualGroupLaptop.
+  ///
+  /// In en, this message translates to:
+  /// **'Laptops'**
+  String get sessionVirtualGroupLaptop;
+
+  /// No description provided for @sessionVirtualGroupSmall.
+  ///
+  /// In en, this message translates to:
+  /// **'Smaller screens'**
+  String get sessionVirtualGroupSmall;
+
+  /// No description provided for @sessionVirtualGroupPortrait.
+  ///
+  /// In en, this message translates to:
+  /// **'Portrait'**
+  String get sessionVirtualGroupPortrait;
+
+  /// No description provided for @sessionVirtualGroupTablet.
+  ///
+  /// In en, this message translates to:
+  /// **'Tablets'**
+  String get sessionVirtualGroupTablet;
+
+  /// No description provided for @sessionVirtualTagFullHd.
+  ///
+  /// In en, this message translates to:
+  /// **'Full HD'**
+  String get sessionVirtualTagFullHd;
+
+  /// No description provided for @sessionVirtualTagQhd.
+  ///
+  /// In en, this message translates to:
+  /// **'2K'**
+  String get sessionVirtualTagQhd;
+
+  /// No description provided for @sessionVirtualTagUhd.
+  ///
+  /// In en, this message translates to:
+  /// **'4K'**
+  String get sessionVirtualTagUhd;
+
+  /// No description provided for @sessionVirtualTagLaptopCompact.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact laptop'**
+  String get sessionVirtualTagLaptopCompact;
+
+  /// No description provided for @sessionVirtualTagLaptop.
+  ///
+  /// In en, this message translates to:
+  /// **'Laptop'**
+  String get sessionVirtualTagLaptop;
+
+  /// No description provided for @sessionVirtualTagLaptopSharp.
+  ///
+  /// In en, this message translates to:
+  /// **'Laptop, sharp'**
+  String get sessionVirtualTagLaptopSharp;
+
+  /// No description provided for @sessionVirtualTagLaptopLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Large laptop, sharp'**
+  String get sessionVirtualTagLaptopLarge;
+
+  /// No description provided for @sessionVirtualTagHd.
+  ///
+  /// In en, this message translates to:
+  /// **'HD'**
+  String get sessionVirtualTagHd;
+
+  /// No description provided for @sessionVirtualTagHdPlus.
+  ///
+  /// In en, this message translates to:
+  /// **'HD+'**
+  String get sessionVirtualTagHdPlus;
+
+  /// No description provided for @sessionVirtualTagLaptopOld.
+  ///
+  /// In en, this message translates to:
+  /// **'Older laptop'**
+  String get sessionVirtualTagLaptopOld;
+
+  /// No description provided for @sessionVirtualTagPortrait.
+  ///
+  /// In en, this message translates to:
+  /// **'Portrait'**
+  String get sessionVirtualTagPortrait;
+
+  /// No description provided for @sessionVirtualTagPortraitQhd.
+  ///
+  /// In en, this message translates to:
+  /// **'Portrait 2K'**
+  String get sessionVirtualTagPortraitQhd;
+
+  /// No description provided for @sessionVirtualTagTablet.
+  ///
+  /// In en, this message translates to:
+  /// **'Tablet'**
+  String get sessionVirtualTagTablet;
+
+  /// No description provided for @sessionVirtualTagTabletLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Large tablet'**
+  String get sessionVirtualTagTabletLarge;
+
+  /// No description provided for @sessionVirtualCustomEntry.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom size…'**
+  String get sessionVirtualCustomEntry;
+
+  /// No description provided for @sessionVirtualCustomTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom virtual display size'**
+  String get sessionVirtualCustomTitle;
+
+  /// No description provided for @sessionVirtualCustomIntro.
+  ///
+  /// In en, this message translates to:
+  /// **'Pick the size of the new screen, in pixels.'**
+  String get sessionVirtualCustomIntro;
+
+  /// No description provided for @sessionVirtualCustomWidth.
+  ///
+  /// In en, this message translates to:
+  /// **'Width'**
+  String get sessionVirtualCustomWidth;
+
+  /// No description provided for @sessionVirtualCustomHeight.
+  ///
+  /// In en, this message translates to:
+  /// **'Height'**
+  String get sessionVirtualCustomHeight;
+
+  /// No description provided for @sessionVirtualCustomSwap.
+  ///
+  /// In en, this message translates to:
+  /// **'Swap width and height'**
+  String get sessionVirtualCustomSwap;
+
+  /// No description provided for @sessionVirtualCustomHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Even numbers from {min} to {max} pixels on each side.'**
+  String sessionVirtualCustomHelp(int min, int max);
+
+  /// No description provided for @sessionVirtualCustomRatio.
+  ///
+  /// In en, this message translates to:
+  /// **'Aspect ratio {ratio}'**
+  String sessionVirtualCustomRatio(String ratio);
+
+  /// No description provided for @sessionVirtualCustomErrMin.
+  ///
+  /// In en, this message translates to:
+  /// **'At least {min}'**
+  String sessionVirtualCustomErrMin(int min);
+
+  /// No description provided for @sessionVirtualCustomErrMax.
+  ///
+  /// In en, this message translates to:
+  /// **'At most {max}'**
+  String sessionVirtualCustomErrMax(int max);
+
+  /// No description provided for @sessionVirtualCustomErrEven.
+  ///
+  /// In en, this message translates to:
+  /// **'Use an even number'**
+  String get sessionVirtualCustomErrEven;
+
+  /// No description provided for @sessionVirtualCustomErrPixels.
+  ///
+  /// In en, this message translates to:
+  /// **'That is too many pixels in all. Keep width × height under {limit} million.'**
+  String sessionVirtualCustomErrPixels(String limit);
+
+  /// No description provided for @sessionVirtualCustomAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add display'**
+  String get sessionVirtualCustomAdd;
 
   /// No description provided for @winSessionConsole.
   ///
