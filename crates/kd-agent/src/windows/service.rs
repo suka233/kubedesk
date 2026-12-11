@@ -261,6 +261,9 @@ async fn run(
         tracing::info!("temporary service starting with the portable identity and route");
     }
     let node = kd_core::Node::new(node_config)?;
+    if temporary.is_none() {
+        super::updates::cleanup_stages(&directory);
+    }
     let update_gate = Arc::new(kd_core::UpdateGate::default());
     node.set_update_gate(update_gate.clone());
     tracing::info!("Windows service starting");

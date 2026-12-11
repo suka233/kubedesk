@@ -3,7 +3,10 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::windows::ffi::{OsStrExt, OsStringExt},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     ptr,
     rc::Rc,
@@ -22,12 +25,15 @@ use tokio::{
     time::{sleep, timeout},
 };
 use windows_sys::Win32::{
-    Foundation::LocalFree,
+    Foundation::{ERROR_SHARING_VIOLATION, LocalFree},
     Security::{
         Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
         SECURITY_ATTRIBUTES,
     },
-    Storage::FileSystem::CreateDirectoryW,
+    Storage::FileSystem::{
+        CreateDirectoryW, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    },
     System::{SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW},
 };
 
@@ -35,6 +41,10 @@ use crate::control_protocol::{self as wire, Failure};
 
 const QUIET: Duration = Duration::from_secs(3);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(180);
+const OUTCOME_RETENTION: Duration = Duration::from_secs(30 * 60);
+pub(super) const DIRECTORY: &str = "updates";
+const STAGE_PREFIX: &str = "update-";
+const STAGE_ID_BYTES: usize = 16;
 const INSTALLER: &str = "setup.exe";
 const WORKER: &str = "install.ps1";
 const OUTCOME: &str = "outcome.json";
@@ -240,20 +250,135 @@ async fn reply<T: Serialize>(
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
+fn is_stage_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix(STAGE_PREFIX))
+        .is_some_and(|id| {
+            id.len() == STAGE_ID_BYTES * 2 && id.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
+pub(super) fn is_stage_path(directory: &Path, path: &Path) -> bool {
+    path.file_name().is_some_and(is_stage_name)
+        && path.parent().is_some_and(|parent| {
+            parent.parent() == Some(directory)
+                && parent
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(DIRECTORY))
+        })
+}
+
+pub(super) fn stages(parent: &Path) -> io::Result<Vec<PathBuf>> {
+    let metadata = match fs::symlink_metadata(parent) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a plain update directory",
+        ));
+    }
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        if is_stage_name(&entry.file_name()) {
+            let metadata = entry.metadata()?;
+            if metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                paths.push(entry.path());
+            }
+        }
+    }
+    Ok(paths)
+}
+
+pub(super) fn cleanup_stages(directory: &Path) {
+    let parent = directory.join(DIRECTORY);
+    let paths = match stages(&parent) {
+        Ok(paths) => paths,
+        Err(error) => {
+            tracing::warn!(%error, path = %parent.display(), "could not list update stages");
+            return;
+        }
+    };
+    for path in paths {
+        if let Err(error) = cleanup_stage(&path) {
+            tracing::warn!(%error, path = %path.display(), "could not remove an old update stage");
+        }
+    }
+}
+
+fn cleanup_stage(path: &Path) -> io::Result<()> {
+    // A running worker uses this directory as its current directory. Check for
+    // delete access before remove_dir_all can touch any of the files inside it.
+    let _deleting = match open_for_deletion(path) {
+        Ok(file) => file,
+        Err(error)
+            if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+                || error.kind() == io::ErrorKind::NotFound =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    match fs::symlink_metadata(path.join(OUTCOME)) {
+        Ok(result) => {
+            // The desktop worker can wait up to 30 minutes for the result.
+            if !result
+                .modified()?
+                .elapsed()
+                .is_ok_and(|age| age >= OUTCOME_RETENTION)
+            {
+                return Ok(());
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::remove_dir_all(path)
+}
+
+pub(super) fn purge_stages(directory: &Path) -> io::Result<()> {
+    let paths = stages(&directory.join(DIRECTORY))?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    // Elevated uninstall needs backup access to the SYSTEM-owned stages.
+    let token = super::process::Token::current()?;
+    token.enable_privilege("SeBackupPrivilege")?;
+    token.enable_privilege("SeRestorePrivilege")?;
+    for path in paths {
+        let _deleting = open_for_deletion(&path)?;
+        super::process::protect_tree_for_purge(&path)?;
+        fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}
+
+fn open_for_deletion(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
 struct Stage {
     path: PathBuf,
     keep: bool,
 }
 
 impl Stage {
-    fn new(parent: &Path, sid: &str) -> Result<Self> {
-        let mut random = [0; 16];
+    fn new(directory: &Path, sid: &str) -> Result<Self> {
+        let parent = directory.join(DIRECTORY);
+        fs::create_dir_all(&parent)?;
+        let mut random = [0; STAGE_ID_BYTES];
         getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
         let name = random
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let path = parent.join(format!("update-{name}"));
+        let path = parent.join(format!("{STAGE_PREFIX}{name}"));
         let wide_path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         // The authenticated user may read the result. Every file inherits SYSTEM-only write access.
         let sddl = super::wide(&format!("O:SYD:P(A;OICI;FA;;;SY)(A;OICI;GRGX;;;{sid})"));
@@ -338,6 +463,48 @@ fn system_powershell() -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    #[test]
+    fn startup_removes_old_stages_and_keeps_active_stages_and_recent_results() {
+        let directory = tempfile::tempdir().unwrap();
+        let parent = directory.path().join(DIRECTORY);
+        let make_stage = |id: char| {
+            let path = parent.join(format!("update-{id:0>32}"));
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join(INSTALLER), b"installer").unwrap();
+            path
+        };
+        let abandoned = make_stage('1');
+        let expired = make_stage('2');
+        let result = File::create(expired.join(OUTCOME)).unwrap();
+        result.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        drop(result);
+        let active = make_stage('3');
+        let worker_directory = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&active)
+            .unwrap();
+        let recent = make_stage('4');
+        fs::write(recent.join(OUTCOME), b"{}").unwrap();
+        let unrelated = parent.join("update-not-a-stage");
+        fs::create_dir(&unrelated).unwrap();
+
+        cleanup_stages(directory.path());
+
+        assert!(!abandoned.exists());
+        assert!(!expired.exists());
+        assert!(active.join(INSTALLER).is_file());
+        assert!(recent.join(OUTCOME).is_file());
+        assert!(unrelated.is_dir());
+
+        drop(worker_directory);
+        cleanup_stages(directory.path());
+        assert!(!active.exists());
+    }
 
     #[tokio::test]
     async fn staged_copy_requires_the_exact_signed_length_and_digest() {

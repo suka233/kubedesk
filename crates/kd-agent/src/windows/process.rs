@@ -3,10 +3,12 @@ use crate::config::{child_arguments, quote_argument};
 use std::os::windows::io::BorrowedHandle;
 use std::{
     ffi::OsStr,
+    fs::{self, OpenOptions},
     io,
     mem::size_of,
     os::windows::{
         ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
@@ -16,6 +18,10 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Security::{Authorization::ConvertSidToStringSidW, *},
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    },
     System::{
         Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
         JobObjects::*,
@@ -783,15 +789,22 @@ pub fn protect_program_directory(directory: &Path) -> io::Result<()> {
     protect_tree(
         directory,
         "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)",
+        false,
     )
 }
 
+const SERVICE_DATA_POLICY: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
 /// Protects persisted service identity and policy from non-administrator owners.
 pub fn protect_data_directory(directory: &Path) -> io::Result<()> {
-    protect_tree(directory, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    protect_tree(directory, SERVICE_DATA_POLICY, true)
 }
 
-fn protect_tree(directory: &Path, policy: &str) -> io::Result<()> {
+pub(super) fn protect_tree_for_purge(stage: &Path) -> io::Result<()> {
+    protect_tree(stage, SERVICE_DATA_POLICY, false)
+}
+
+fn protect_tree(directory: &Path, policy: &str, preserve_stages: bool) -> io::Result<()> {
     use windows_sys::Win32::Security::Authorization::*;
     let sddl = wide(policy);
     let mut descriptor = ptr::null_mut();
@@ -825,23 +838,28 @@ fn protect_tree(directory: &Path, policy: &str) -> io::Result<()> {
         }
         let mut pending = vec![directory.to_path_buf()];
         while let Some(path) = pending.pop() {
-            use std::os::windows::fs::MetadataExt;
-            let metadata = std::fs::symlink_metadata(&path)?;
-            if metadata.file_attributes()
-                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-                != 0
-            {
+            let metadata = fs::symlink_metadata(&path)?;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "protected service directories must not contain reparse points",
                 ));
             }
-            let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            // SAFETY: descriptor buffers outlive the call and all targets are
-            // concrete children of the dedicated installation directory.
+            if preserve_stages
+                && metadata.is_dir()
+                && super::updates::is_stage_path(directory, &path)
+            {
+                // The desktop needs the per-stage DACL to read the update result.
+                continue;
+            }
+            let file = OpenOptions::new()
+                .access_mode(READ_CONTROL | WRITE_DAC | WRITE_OWNER)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)?;
+            // SAFETY: the opened file and descriptor buffers outlive the call.
             let result = unsafe {
-                SetNamedSecurityInfoW(
-                    name.as_ptr(),
+                SetSecurityInfo(
+                    file.as_raw_handle(),
                     SE_FILE_OBJECT,
                     OWNER_SECURITY_INFORMATION
                         | DACL_SECURITY_INFORMATION
@@ -856,7 +874,7 @@ fn protect_tree(directory: &Path, policy: &str) -> io::Result<()> {
                 return Err(io::Error::from_raw_os_error(result as i32));
             }
             if metadata.is_dir() {
-                for entry in std::fs::read_dir(path)? {
+                for entry in fs::read_dir(path)? {
                     pending.push(entry?.path());
                 }
             }

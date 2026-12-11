@@ -1,6 +1,7 @@
 use super::{
     process,
     registry::{Key, Root, SasStore},
+    updates,
 };
 use crate::{
     config::{Names, require_dedicated_directory},
@@ -29,6 +30,30 @@ pub(super) fn manager(create: bool) -> Result<ServiceManager> {
 }
 fn absent(error: &windows_service::Error) -> bool {
     matches!(error, windows_service::Error::Winapi(error) if error.raw_os_error() == Some(1060))
+}
+
+fn require_service_data_directory(directory: &Path) -> Result<()> {
+    require_dedicated_directory(
+        directory,
+        &[
+            "identity.key",
+            "settings.toml",
+            "known-peers.json",
+            "state.lock",
+            "agent.log",
+            "agent.log.1",
+            "agent.toml",
+            "agent-audit.jsonl",
+            "recordings",
+            super::user::WORKSPACE_LOGONS,
+            "account.json",
+            ".settings.tmp",
+            "embedding",
+            ".installing-state",
+            ".installing-agent.toml",
+            updates::DIRECTORY,
+        ],
+    )
 }
 
 /// Installs an auto-start LocalSystem service and records reversible machine policy.
@@ -63,26 +88,7 @@ pub fn install_with_migration(directory: &Path, migrate_from: Option<&Path>) -> 
         ],
     )?;
     super::install_state::prepare_service_directory(directory)?;
-    require_dedicated_directory(
-        directory,
-        &[
-            "identity.key",
-            "settings.toml",
-            "known-peers.json",
-            "state.lock",
-            "agent.log",
-            "agent.log.1",
-            "agent.toml",
-            "agent-audit.jsonl",
-            "recordings",
-            super::user::WORKSPACE_LOGONS,
-            "account.json",
-            ".settings.tmp",
-            "embedding",
-            ".installing-state",
-            ".installing-agent.toml",
-        ],
-    )?;
+    require_service_data_directory(directory)?;
     process::protect_program_directory(program_directory)?;
     process::protect_data_directory(directory)?;
     let names = Names::default();
@@ -255,6 +261,7 @@ pub fn uninstall(purge: bool) -> Result<()> {
             directory.is_absolute() && directory.file_name().is_some(),
             "invalid saved service data directory"
         );
+        updates::purge_stages(&directory).context("purge update stages")?;
         match std::fs::remove_dir_all(&directory) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -264,4 +271,23 @@ pub fn uninstall(purge: bool) -> Result<()> {
     drop(key);
     Key::delete_tree(Root::Machine, &names.install_key)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn service_data_directory_accepts_update_stages() {
+        let directory = tempfile::tempdir().unwrap();
+        let stage_name = "update-0123456789abcdef0123456789abcdef";
+        let stage = directory.path().join(updates::DIRECTORY).join(stage_name);
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("setup.exe"), b"installer").unwrap();
+        require_service_data_directory(directory.path()).unwrap();
+
+        fs::create_dir(directory.path().join(stage_name)).unwrap();
+        assert!(require_service_data_directory(directory.path()).is_err());
+    }
 }
