@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
@@ -33,6 +35,7 @@ class SessionLoadProgress {
     this.reconnecting = false,
     this.approvalSeen = false,
     this.attempt,
+    this.failed = false,
   });
 
   final SessionLoadStage stage;
@@ -45,6 +48,9 @@ class SessionLoadProgress {
 
   /// Reconnect attempt number of a dropped link, when known.
   final int? attempt;
+
+  /// The step [stage] did not get done; the steps show where it stopped.
+  final bool failed;
 
   /// What to show for a session in [state], or null for nothing: it has a
   /// picture, or it is over.
@@ -84,10 +90,11 @@ class SessionLoadProgress {
       other.stage == stage &&
       other.reconnecting == reconnecting &&
       other.approvalSeen == approvalSeen &&
-      other.attempt == attempt;
+      other.attempt == attempt &&
+      other.failed == failed;
 
   @override
-  int get hashCode => Object.hash(stage, reconnecting, approvalSeen, attempt);
+  int get hashCode => Object.hash(stage, reconnecting, approvalSeen, attempt, failed);
 }
 
 /// What the page lets the loading screen do and know besides the stage.
@@ -119,12 +126,26 @@ class SessionLoadingLayer extends StatefulWidget {
     required this.peerName,
     this.onCancel,
     this.actions,
+    this.notice,
+    this.verification,
+    this.card,
   });
 
   final SessionLoadProgress? progress;
   final String peerName;
   final VoidCallback? onCancel;
   final Widget? actions;
+
+  /// Something to know about this attempt, under the sentence of the step.
+  final Widget? notice;
+
+  /// Something to check with the other side while waiting, under the steps.
+  final Widget? verification;
+
+  /// A step that needs the user (a password, a decision, the reason a step
+  /// failed). It takes the place of the sentence and of what waits below the
+  /// steps, so the bricks and the steps stay where they were.
+  final Widget? card;
 
   @override
   State<SessionLoadingLayer> createState() => _SessionLoadingLayerState();
@@ -193,6 +214,9 @@ class _SessionLoadingLayerState extends State<SessionLoadingLayer>
           peerName: widget.peerName,
           onCancel: widget.onCancel,
           actions: widget.actions,
+          notice: widget.notice,
+          verification: widget.verification,
+          card: widget.card,
         ),
       ),
     );
@@ -209,18 +233,28 @@ class SessionLoadingView extends StatefulWidget {
     required this.peerName,
     this.onCancel,
     this.actions,
+    this.notice,
+    this.verification,
+    this.card,
   });
 
   final SessionLoadProgress progress;
   final String peerName;
   final VoidCallback? onCancel;
   final Widget? actions;
+  final Widget? notice;
+  final Widget? verification;
+  final Widget? card;
 
   @override
   State<SessionLoadingView> createState() => _SessionLoadingViewState();
 }
 
 class _SessionLoadingViewState extends State<SessionLoadingView> {
+  /// From this height of the screen on, the bricks keep a good size while there is
+  /// something to read next to them.
+  static const double _roomyHeight = 640;
+
   late DateTime _since = SecondClock.currentTime();
 
   @override
@@ -228,7 +262,8 @@ class _SessionLoadingViewState extends State<SessionLoadingView> {
     super.didUpdateWidget(old);
     // Every step has its own patience.
     if (old.progress.stage != widget.progress.stage ||
-        old.progress.reconnecting != widget.progress.reconnecting) {
+        old.progress.reconnecting != widget.progress.reconnecting ||
+        (old.card != null && widget.card == null)) {
       _since = SecondClock.currentTime();
     }
   }
@@ -279,6 +314,9 @@ class _SessionLoadingViewState extends State<SessionLoadingView> {
     final t = context.kd;
     final text = Theme.of(context).textTheme;
     final p = widget.progress;
+    final asking = widget.card != null;
+    // With something to read or decide, the bricks make room for it.
+    final compact = asking || widget.verification != null;
     final title = p.reconnecting
         ? l.sessionLoadTitleAgain(widget.peerName)
         : l.sessionLoadTitle(widget.peerName);
@@ -302,47 +340,65 @@ class _SessionLoadingViewState extends State<SessionLoadingView> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        BrickLoader(glyph: _glyph, cell: cell),
-                        SizedBox(height: cell * 2.4),
-                        IgnorePointer(
-                          child: Text(
-                            title,
-                            style: text.titleLarge!.copyWith(
-                              color: t.textPrimary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                        _Mark(
+                          glyph: _glyph,
+                          cell: cell,
+                          // Smaller still where the window has little height.
+                          compactCell: box.maxHeight >= _roomyHeight ? 8 : 4,
+                          compact: compact,
                         ),
-                        const SizedBox(height: KdTokens.s8),
-                        AnimatedSize(
-                          duration: KdTokens.medium,
-                          curve: KdTokens.curve,
-                          alignment: Alignment.topCenter,
-                          child: AnimatedSwitcher(
-                            duration: KdTokens.slow,
-                            switchInCurve: KdTokens.curve,
-                            layoutBuilder: (current, previous) => Stack(
-                              alignment: Alignment.topCenter,
-                              children: [...previous, ?current],
-                            ),
-                            child: Semantics(
-                              key: ValueKey((p.stage, p.reconnecting, p.attempt)),
-                              liveRegion: true,
-                              child: IgnorePointer(
-                                child: Text(
-                                  _message(l),
-                                  style: text.bodyLarge!.copyWith(
-                                    color: t.textSecondary,
-                                    height: 1.45,
-                                  ),
-                                  textAlign: TextAlign.center,
+                        _Collapse(
+                          child: asking
+                              ? null
+                              : Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IgnorePointer(
+                                      child: Text(
+                                        title,
+                                        style: text.titleLarge!.copyWith(
+                                          color: t.textPrimary,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        textAlign: TextAlign.center,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const SizedBox(height: KdTokens.s8),
+                                    AnimatedSize(
+                                      duration: KdTokens.medium,
+                                      curve: KdTokens.curve,
+                                      alignment: Alignment.topCenter,
+                                      child: AnimatedSwitcher(
+                                        duration: KdTokens.slow,
+                                        switchInCurve: KdTokens.curve,
+                                        layoutBuilder: (current, previous) => Stack(
+                                          alignment: Alignment.topCenter,
+                                          children: [...previous, ?current],
+                                        ),
+                                        child: Semantics(
+                                          key: ValueKey((p.stage, p.reconnecting, p.attempt)),
+                                          liveRegion: true,
+                                          child: IgnorePointer(
+                                            child: Text(
+                                              _message(l),
+                                              style: text.bodyLarge!.copyWith(
+                                                color: t.textSecondary,
+                                                height: 1.45,
+                                              ),
+                                              textAlign: TextAlign.center,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (widget.notice case final notice?) ...[
+                                      const SizedBox(height: KdTokens.s16),
+                                      notice,
+                                    ],
+                                  ],
                                 ),
-                              ),
-                            ),
-                          ),
                         ),
                         if (p.stage == SessionLoadStage.link) ...[
                           const SizedBox(height: KdTokens.s4),
@@ -354,34 +410,50 @@ class _SessionLoadingViewState extends State<SessionLoadingView> {
                             ),
                           ),
                         ] else ...[
-                          const SizedBox(height: KdTokens.s32),
-                          IgnorePointer(child: _Steps(progress: p)),
+                          AnimatedPadding(
+                            duration: KdTokens.slow,
+                            curve: KdTokens.curve,
+                            padding: EdgeInsets.only(top: compact ? KdTokens.s16 : KdTokens.s32),
+                            child: IgnorePointer(child: _Steps(progress: p)),
+                          ),
                         ],
-                        if (widget.actions case final actions?) ...[
-                          const SizedBox(height: KdTokens.s16),
-                          actions,
-                        ],
-                        SecondTicker(
-                          builder: (context, now) {
-                            final waited = now.difference(_since);
-                            final slow = waited >= SessionLoadProgress.slowAfter(p.stage);
-                            return AnimatedSize(
-                              duration: KdTokens.medium,
-                              curve: KdTokens.curve,
+                        _Collapse(
+                          child: widget.verification == null || asking
+                              ? null
+                              : Padding(
+                                  padding: const EdgeInsets.only(top: KdTokens.s20),
+                                  child: widget.verification,
+                                ),
+                        ),
+                        AnimatedSize(
+                          duration: KdTokens.medium,
+                          curve: KdTokens.curve,
+                          alignment: Alignment.topCenter,
+                          // A card has a shadow, which reaches past its size.
+                          clipBehavior: Clip.none,
+                          child: AnimatedSwitcher(
+                            duration: KdTokens.medium,
+                            reverseDuration: KdTokens.fast,
+                            switchInCurve: KdTokens.curve,
+                            // What leaves does so on top of what comes, so the
+                            // room it took is given up at once.
+                            layoutBuilder: (current, previous) => Stack(
                               alignment: Alignment.topCenter,
-                              child: slow
-                                  ? Padding(
-                                      padding: const EdgeInsets.only(top: KdTokens.s24),
-                                      child: _SlowHint(
-                                        key: const ValueKey('session-loading-slow'),
-                                        message: _slowHint(l),
-                                        elapsed: l.sessionLoadElapsed(waited.inSeconds),
-                                        onCancel: widget.onCancel,
-                                      ),
-                                    )
-                                  : const SizedBox(width: double.infinity),
-                            );
-                          },
+                              clipBehavior: Clip.none,
+                              children: [
+                                for (final gone in previous)
+                                  Positioned(top: 0, left: 0, right: 0, child: gone),
+                                ?current,
+                              ],
+                            ),
+                            child: widget.card != null
+                                ? Padding(
+                                    key: widget.card!.key ?? const ValueKey('session-loading-card'),
+                                    padding: const EdgeInsets.only(top: KdTokens.s16),
+                                    child: widget.card,
+                                  )
+                                : _tail(l),
+                          ),
                         ),
                       ],
                     ),
@@ -392,6 +464,121 @@ class _SessionLoadingViewState extends State<SessionLoadingView> {
           },
         ),
       ],
+    );
+  }
+
+  /// What waits under the steps while nothing is asked: the buttons, and after a
+  /// while why it may take long.
+  Widget _tail(AppLocalizations l) {
+    final p = widget.progress;
+    return Column(
+      key: const ValueKey('session-loading-tail'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.actions case final actions?) ...[
+          const SizedBox(height: KdTokens.s16),
+          actions,
+        ],
+        // The room for it is given by the AnimatedSize around what is under the steps.
+        SecondTicker(
+          builder: (context, now) {
+            final waited = now.difference(_since);
+            final slow = waited >= SessionLoadProgress.slowAfter(p.stage);
+            return slow
+                ? Padding(
+                    padding: const EdgeInsets.only(top: KdTokens.s24),
+                    child: _SlowHint(
+                      key: const ValueKey('session-loading-slow'),
+                      message: _slowHint(l),
+                      elapsed: l.sessionLoadElapsed(waited.inSeconds),
+                      onCancel: widget.onCancel,
+                    ),
+                  )
+                : const SizedBox(width: double.infinity);
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// The brand bricks, at full size while the screen only waits and smaller while
+/// it has something to say. The bricks are not rebuilt for that: they keep
+/// moving and are only drawn smaller.
+class _Mark extends StatelessWidget {
+  const _Mark({
+    required this.glyph,
+    required this.cell,
+    required this.compactCell,
+    required this.compact,
+  });
+
+  final BrickGlyph glyph;
+  final double cell;
+
+  /// Side of a brick while [compact]. Like [cell] a multiple of four, so that no
+  /// brick leaves a seam.
+  final double compactCell;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = compact ? math.min(1.0, compactCell / cell) : 1.0;
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: scale),
+      duration: KdTokens.slow,
+      curve: KdTokens.curve,
+      child: BrickLoader(glyph: glyph, cell: cell),
+      builder: (context, s, child) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox.square(
+            dimension: cell * 14 * s,
+            child: FittedBox(child: child),
+          ),
+          SizedBox(height: cell * 2.4 * s),
+        ],
+      ),
+    );
+  }
+}
+
+/// Opens to the height of [child] while fading it in, and closes again while
+/// fading the child it had out. A null [child] is closed.
+class _Collapse extends StatefulWidget {
+  const _Collapse({required this.child});
+
+  final Widget? child;
+
+  @override
+  State<_Collapse> createState() => _CollapseState();
+}
+
+class _CollapseState extends State<_Collapse> {
+  Widget? _last;
+
+  @override
+  Widget build(BuildContext context) {
+    final child = widget.child;
+    if (child != null) _last = child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: child == null ? 0 : 1),
+      duration: KdTokens.slow,
+      curve: KdTokens.curve,
+      builder: (context, openness, _) {
+        if (openness == 0 || _last == null) {
+          // What it had to show is no longer needed once it is closed.
+          if (child == null) _last = null;
+          return const SizedBox(width: double.infinity);
+        }
+        return ClipRect(
+          child: Align(
+            alignment: Alignment.topCenter,
+            heightFactor: openness,
+            child: Opacity(opacity: openness, child: _last),
+          ),
+        );
+      },
     );
   }
 }
@@ -484,7 +671,9 @@ class _Steps extends StatelessWidget {
                   label: steps[i].$2,
                   state: i < current
                       ? _StepState.done
-                      : (i == current ? _StepState.current : _StepState.todo),
+                      : (i == current
+                            ? (progress.failed ? _StepState.failed : _StepState.current)
+                            : _StepState.todo),
                   leadFilled: i <= current,
                   first: i == 0,
                   last: i == steps.length - 1,
@@ -498,7 +687,7 @@ class _Steps extends StatelessWidget {
   }
 }
 
-enum _StepState { done, current, todo }
+enum _StepState { done, current, failed, todo }
 
 class _Step extends StatelessWidget {
   const _Step({
@@ -546,8 +735,15 @@ class _Step extends StatelessWidget {
             textAlign: TextAlign.center,
             maxLines: 2,
             style: text.labelMedium!.copyWith(
-              color: state == _StepState.todo ? t.textTertiary : t.textPrimary,
-              fontWeight: state == _StepState.current ? FontWeight.w600 : FontWeight.w500,
+              color: switch (state) {
+                _StepState.todo => t.textTertiary,
+                _StepState.failed => t.danger,
+                _ => t.textPrimary,
+              },
+              fontWeight: switch (state) {
+                _StepState.current || _StepState.failed => FontWeight.w600,
+                _ => FontWeight.w500,
+              },
               height: 1.25,
             ),
           ),
@@ -605,6 +801,7 @@ class _DotState extends State<_Dot> with SingleTickerProviderStateMixin {
     final t = context.kd;
     const size = 22.0;
     final done = widget.state == _StepState.done;
+    final failed = widget.state == _StepState.failed;
     final current = widget.state == _StepState.current;
     return SizedBox.square(
       dimension: size,
@@ -626,14 +823,19 @@ class _DotState extends State<_Dot> with SingleTickerProviderStateMixin {
           AnimatedContainer(
             duration: KdTokens.slow,
             curve: KdTokens.curve,
-            width: current ? 14 : (done ? 20 : 12),
-            height: current ? 14 : (done ? 20 : 12),
+            width: current ? 14 : (done || failed ? 20 : 12),
+            height: current ? 14 : (done || failed ? 20 : 12),
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: done ? t.accent : (current ? t.accent : t.canvas),
-              border: Border.all(color: done || current ? t.accent : t.outlineStrong, width: 2),
+              color: failed ? t.danger : (done || current ? t.accent : t.canvas),
+              border: Border.all(
+                color: failed ? t.danger : (done || current ? t.accent : t.outlineStrong),
+                width: 2,
+              ),
             ),
-            child: done ? Icon(Icons.check_rounded, size: 14, color: t.onAccent) : null,
+            child: done
+                ? Icon(Icons.check_rounded, size: 14, color: t.onAccent)
+                : (failed ? Icon(Icons.close_rounded, size: 14, color: t.onAccent) : null),
           ),
         ],
       ),

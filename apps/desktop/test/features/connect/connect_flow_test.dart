@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kubedesk_desktop/features/connect/connect_cards.dart';
 import 'package:kubedesk_desktop/features/connect/connect_dialogs.dart';
 import 'package:kubedesk_desktop/features/connect/connect_errors.dart';
 import 'package:kubedesk_desktop/features/connect/connect_flow.dart';
@@ -158,7 +159,7 @@ void main() {
           final info = describeConnectError(l, KdError(c.code), peerId: 'office-pc');
           expect(find.text(info.body), findsOneWidget);
           expect(find.text(info.hint), findsOneWidget);
-          expect(find.text(l.actionClose), findsOneWidget);
+          expect(find.text(l.connectTabCloseTab), findsOneWidget);
           expect(find.text(l.actionRetry), c.retry ? findsOneWidget : findsNothing);
           expect(
             find.text(l.connectOpenServerSettings),
@@ -167,9 +168,9 @@ void main() {
           expect(env.workspace.mainWindow.tabs, hasLength(2));
           expect(env.workspace.mainWindow.activeTab!.connection, isNotNull);
 
-          await tester.tap(find.text(l.actionClose));
+          await tester.tap(find.text(l.connectTabCloseTab));
           await settle(tester);
-          expect(find.byType(ConnectErrorDialog), findsNothing);
+          expect(find.byType(ConnectErrorCard), findsNothing);
           expect(env.workspace.mainWindow.tabs, hasLength(1));
           expect(ConnectFlow.running.value, isFalse);
         });
@@ -196,6 +197,8 @@ void main() {
       await createEnv(tester);
       await pumpApp(tester, const HomePage());
       await _startFlow(tester, 'server-unavailable');
+      // The sentence of the loading screen is still folding away.
+      await tester.pump(const Duration(milliseconds: 400));
 
       expect(find.text("Can't reach the server"), findsOneWidget);
       expect(find.text('Device is offline'), findsNothing);
@@ -203,7 +206,7 @@ void main() {
       // Retry, the server settings and Close are offered.
       expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
       expect(find.widgetWithText(TextButton, 'Server settings'), findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, 'Close'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, 'Close tab'), findsOneWidget);
     });
 
     testWidgets('Server settings opens the settings and ends the attempt', (tester) async {
@@ -259,7 +262,7 @@ void main() {
       ]) {
         await _startFlow(tester, peer);
         expect(find.text(title), findsOneWidget, reason: peer);
-        await tester.tap(find.text('Close'));
+        await tester.tap(find.text('Close tab'));
         await settle(tester);
       }
       expect(env.workspace.mainWindow.tabs, hasLength(1));
@@ -328,8 +331,9 @@ void main() {
       await _startFlow(tester, 'keychanged');
 
       expect(find.text('Device identity changed'), findsOneWidget);
-      final anyway = find.widgetWithText(FilledButton, 'Connect anyway');
-      expect(tester.widget<FilledButton>(anyway).onPressed, isNull);
+      // The risky way on is the quiet button, and it waits for the tick.
+      final anyway = find.widgetWithText(OutlinedButton, 'Connect anyway');
+      expect(tester.widget<OutlinedButton>(anyway).onPressed, isNull);
       // Cancel is the default action.
       expect(
         tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Cancel')).autofocus,
@@ -338,7 +342,7 @@ void main() {
 
       await tester.tap(find.text('I verified the new identity through a trusted channel'));
       await tester.pump();
-      expect(tester.widget<FilledButton>(anyway).onPressed, isNotNull);
+      expect(tester.widget<OutlinedButton>(anyway).onPressed, isNotNull);
 
       await tester.tap(anyway);
       await settle(tester);

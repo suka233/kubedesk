@@ -139,7 +139,7 @@ void main() {
       expect(find.text('Retry'), findsNothing);
       expect(env.workspace.mainWindow.tabs, hasLength(2));
 
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.text('Close tab'));
       await settle(tester);
       expect(ConnectFlow.running.value, isFalse);
       // The field keeps the link so the user can see what was tried.

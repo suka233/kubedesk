@@ -7,6 +7,20 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../session/session_loading.dart';
+import 'connect_cards.dart';
+
+/// What a card in a connecting tab asks of the user. It decides what the bricks
+/// and the steps show around the card.
+enum ConnectCardKind {
+  /// The device wants a password: the step of the secure link, waiting for it.
+  password,
+
+  /// The device has another identity than before: the same step, with a warning.
+  identity,
+
+  /// The attempt failed: the step where it stopped is marked.
+  failure,
+}
 
 /// State of a desktop tab before it owns a remote session.
 class ConnectionTab extends ChangeNotifier {
@@ -24,6 +38,7 @@ class ConnectionTab extends ChangeNotifier {
   String? _sas;
   VoidCallback? _usePassword;
   Widget? _card;
+  ConnectCardKind? _cardKind;
 
   void begin({String? notice, VoidCallback? usePassword}) {
     _stage = SessionStateKind.connecting;
@@ -32,6 +47,7 @@ class ConnectionTab extends ChangeNotifier {
     _sas = null;
     _usePassword = usePassword;
     _card = null;
+    _cardKind = null;
     notifyListeners();
   }
 
@@ -47,8 +63,9 @@ class ConnectionTab extends ChangeNotifier {
   }
 
   /// Shows a card in the tab and dismisses it if the tab is closed.
-  Future<T?> ask<T>(Widget Function(ValueChanged<T?>) build) {
+  Future<T?> ask<T>(Widget Function(ValueChanged<T?>) build, {required ConnectCardKind kind}) {
     final answer = Completer<T?>();
+    _cardKind = kind;
     _card = KeyedSubtree(
       key: ObjectKey(answer),
       child: build((value) {
@@ -64,12 +81,36 @@ class ConnectionTab extends ChangeNotifier {
   }
 }
 
-/// The loading screen or input/error card inside a pending desktop tab.
+/// The loading screen of a pending desktop tab, with the steps that need the
+/// user (password, identity check, a failure) as cards on the same ground: the
+/// bricks and the steps stay where they are, and the card comes in below them.
 class ConnectionTabPage extends StatelessWidget {
   const ConnectionTabPage({super.key, required this.connection, required this.onClose});
 
   final ConnectionTab connection;
   final VoidCallback onClose;
+
+  /// The steps as they are while [connection] shows what it shows.
+  SessionLoadProgress _progress() {
+    final reached =
+        SessionLoadProgress.of(
+          SessionState(connection._stage),
+          hasPicture: false,
+          approvalSeen: connection.approvalSeen,
+        ) ??
+        const SessionLoadProgress(stage: SessionLoadStage.connecting);
+    return switch (connection._cardKind) {
+      null => reached,
+      // Both are part of securing the link, and the other side is not asked.
+      ConnectCardKind.password ||
+      ConnectCardKind.identity => const SessionLoadProgress(stage: SessionLoadStage.authenticating),
+      ConnectCardKind.failure => SessionLoadProgress(
+        stage: reached.stage,
+        approvalSeen: reached.approvalSeen,
+        failed: true,
+      ),
+    };
+  }
 
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
@@ -80,51 +121,44 @@ class ConnectionTabPage extends StatelessWidget {
         listenable: connection,
         builder: (context, _) {
           final l = context.l10n;
-          if (connection._card case final card?) return card;
           final waiting = connection._stage == SessionStateKind.waitingApproval;
           final sas = connection._sas;
+          final notice = connection._notice;
           return SessionLoadingLayer(
             key: connection.loadingKey,
-            progress: SessionLoadProgress.of(
-              SessionState(connection._stage),
-              hasPicture: false,
-              approvalSeen: connection.approvalSeen,
-            ),
+            progress: _progress(),
             peerName: connection.label,
-            actions: Column(
-              mainAxisSize: MainAxisSize.min,
+            card: connection._card,
+            notice: notice == null
+                ? null
+                : Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 440),
+                      child: ConnectNote(text: notice, tone: KdTone.warning),
+                    ),
+                  ),
+            verification: waiting && sas != null
+                ? ConnectSasPanel(sas: sas, peerName: connection.label)
+                : null,
+            actions: Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: KdTokens.s8,
+              runSpacing: KdTokens.s8,
               children: [
-                if (connection._notice case final notice?)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: KdTokens.s12),
-                    child: KdBanner(tone: KdTone.warning, title: notice),
-                  ),
-                if (waiting && sas != null)
-                  Tooltip(
-                    message: l.sessionSasHint,
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: KdTokens.s8),
-                      child: SelectableText('${l.sessionInfoSas}: $sas'),
-                    ),
-                  ),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: KdTokens.s8,
-                  children: [
-                    OutlinedButton(
-                      key: const ValueKey('connect-cancel'),
-                      autofocus: true,
-                      onPressed: onClose,
-                      child: Text(l.actionCancel),
-                    ),
-                    if (waiting && connection._usePassword != null)
-                      TextButton(
-                        key: const ValueKey('use-password'),
-                        onPressed: connection._usePassword,
-                        child: Text(l.connectSwitchToPassword),
-                      ),
-                  ],
+                OutlinedButton(
+                  key: const ValueKey('connect-cancel'),
+                  autofocus: true,
+                  onPressed: onClose,
+                  child: Text(l.actionCancel),
                 ),
+                if (waiting && connection._usePassword != null)
+                  TextButton.icon(
+                    key: const ValueKey('use-password'),
+                    onPressed: connection._usePassword,
+                    icon: const Icon(Icons.lock_outline_rounded, size: 16),
+                    label: Text(l.connectSwitchToPassword),
+                  ),
               ],
             ),
           );

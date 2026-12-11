@@ -1915,6 +1915,68 @@ class AppLocalizationsEn extends AppLocalizations {
       'Connect with its fixed password instead, or ask them to unlock the computer, then try again.';
 
   @override
+  String connectTabPasswordWhy(String peer) {
+    return '$peer uses a password to check that you are allowed in. It is only used for that check and is never sent as plain text.';
+  }
+
+  @override
+  String get connectTabPasswordRetry =>
+      'Check for typos and try again. One-time passwords can change, so ask for the current one if you are unsure.';
+
+  @override
+  String connectTabKeyWhat(String product, String peer) {
+    return '$product keeps the security key of every device you connect to, much like an ID card. This time $peer showed a different one.';
+  }
+
+  @override
+  String get connectTabKeyReasonsTitle => 'Possible reasons';
+
+  @override
+  String connectTabKeyReasonCommon(String product) {
+    return 'Most often: the device was reinstalled, or $product was reset on it.';
+  }
+
+  @override
+  String get connectTabKeyReasonDanger =>
+      'Rarely, but serious: someone is posing as the device to watch what you do.';
+
+  @override
+  String get connectTabKeyHowTitle => 'How to tell';
+
+  @override
+  String get connectTabKeyHow =>
+      'Reach the owner by phone or in person, not through this connection, and ask whether the device was reinstalled or reset. If they cannot say for sure, do not connect.';
+
+  @override
+  String get connectTabCloseTab => 'Close tab';
+
+  @override
+  String get connectTabDetails => 'Technical details';
+
+  @override
+  String get connectTabDetailsHint => 'Useful if you ask for help.';
+
+  @override
+  String get connectTabDetailCode => 'Error code';
+
+  @override
+  String get connectTabDetailReason => 'Reason';
+
+  @override
+  String get connectTabDetailMessage => 'Message';
+
+  @override
+  String get connectTabDetailCopy => 'Copy details';
+
+  @override
+  String get connectTabSasTitle => 'Check the security code';
+
+  @override
+  String connectTabSasHint(String peer) {
+    return '$peer shows a security code in its approval window too. The two codes must match exactly. If they do not, someone may be listening in: cancel the connection.';
+  }
+
+  @override
   String get connectBoxListLabel => 'Matching devices';
 
   @override

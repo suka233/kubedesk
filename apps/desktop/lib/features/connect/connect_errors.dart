@@ -15,6 +15,8 @@ class ConnectErrorInfo {
     required this.body,
     required this.hint,
     required this.retryable,
+    this.reasonCode,
+    this.message = '',
   });
 
   /// The [KdErrorCode] (or whatever the core reported).
@@ -33,6 +35,24 @@ class ConnectErrorInfo {
 
   /// Whether running the same request again can make sense.
   final bool retryable;
+
+  /// What the core reported besides [code], for the details that can be folded
+  /// away on the error card: the more specific cause, and its own wording.
+  final String? reasonCode;
+  final String message;
+
+  /// The same description, carrying what [error] reported.
+  ConnectErrorInfo withDetail(KdError error) => ConnectErrorInfo(
+    code: code,
+    tone: tone,
+    icon: icon,
+    title: title,
+    body: body,
+    hint: hint,
+    retryable: retryable,
+    reasonCode: error.reasonCode,
+    message: error.message,
+  );
 }
 
 /// Maps a [KdError] to the texts and tone shown to the user.
@@ -44,6 +64,13 @@ ConnectErrorInfo describeConnectError(
   KdError error, {
   required String peerId,
   bool passwordSupplied = false,
+}) => _describe(l, error, peerId: peerId, passwordSupplied: passwordSupplied).withDetail(error);
+
+ConnectErrorInfo _describe(
+  AppLocalizations l,
+  KdError error, {
+  required String peerId,
+  required bool passwordSupplied,
 }) {
   switch (error.code) {
     case KdErrorCode.offline:
@@ -246,7 +273,7 @@ ConnectErrorInfo describeGuestLinkError(
       body: l.connectUnknownTitle,
       hint: l.connectGuestRejectedExtra,
       retryable: false,
-    );
+    ).withDetail(error);
   }
   final info = describeConnectError(l, error, peerId: label);
   final rejected = error.code == KdErrorCode.rejected;
@@ -258,5 +285,7 @@ ConnectErrorInfo describeGuestLinkError(
     body: rejected ? '${info.body}\n${l.connectGuestRejectedExtra}' : info.body,
     hint: info.hint,
     retryable: info.retryable && !rejected,
+    reasonCode: info.reasonCode,
+    message: info.message,
   );
 }

@@ -93,6 +93,8 @@ void main() {
       });
       env.client.requests.single.onSas?.call('123 456');
       await tester.pump();
+      // The panel with the code opens softly.
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.textContaining('123 456', findRichText: true), findsOneWidget);
 
       env.client.gate!.complete();

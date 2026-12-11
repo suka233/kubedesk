@@ -91,7 +91,7 @@ void main() {
 
       await tester.tap(find.text('I verified the new identity through a trusted channel'));
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Connect anyway'));
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Connect anyway'));
       await settle(tester);
       expect(client.lanCalls.map((c) => c.$4), [false, true]);
       expect(client.requests.map((r) => r.acceptNewPeerKey), [false, true]);
@@ -234,7 +234,7 @@ void main() {
 
       await tester.tap(find.text('I verified the new identity through a trusted channel'));
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Connect anyway'));
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Connect anyway'));
       await settle(tester);
       expect(client.requests.map((r) => r.acceptNewPeerKey), [false, true]);
       expect(env.workspace.mainWindow.tabs, hasLength(2));

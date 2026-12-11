@@ -9,6 +9,7 @@ import '../../shell/codec_memory.dart';
 import '../../util/labels.dart';
 import '../../windowing/workspace.dart';
 import '../home/home_navigation.dart';
+import 'connect_cards.dart';
 import 'connect_dialogs.dart';
 import 'connect_errors.dart';
 import 'connection_tab.dart';
@@ -351,16 +352,27 @@ abstract final class ConnectFlow {
     ConnectionTab? tab,
     String? notice,
   }) async {
-    Widget prompt(ValueChanged<PasswordEntry?>? answer) => PasswordPromptDialog(
-      peerId: label,
-      wasWrong: request.password != null,
-      canRemember: canRemember,
-      notice: notice,
-      onAnswer: answer,
-    );
-    final entry =
-        await (tab?.ask<PasswordEntry>(prompt) ??
-            showDialog<PasswordEntry>(context: context!, builder: (_) => prompt(null)));
+    final wasWrong = request.password != null;
+    final entry = await (tab != null
+        ? tab.ask<PasswordEntry>(
+            (answer) => ConnectPasswordCard(
+              peerName: label,
+              wasWrong: wasWrong,
+              canRemember: canRemember,
+              notice: notice,
+              onAnswer: answer,
+            ),
+            kind: ConnectCardKind.password,
+          )
+        : showDialog<PasswordEntry>(
+            context: context!,
+            builder: (_) => PasswordPromptDialog(
+              peerId: label,
+              wasWrong: wasWrong,
+              canRemember: canRemember,
+              notice: notice,
+            ),
+          ));
     return entry == null
         ? null
         : request.copyWith(password: entry.password, rememberPassword: entry.remember);
@@ -401,14 +413,15 @@ abstract final class ConnectFlow {
               : null,
         );
       case KdErrorCode.peerKeyChanged:
-        final accepted =
-            await (tab?.ask<bool>(
-                  (answer) => PeerKeyChangedDialog(info: info, onAnswer: answer),
-                ) ??
-                showDialog<bool>(
-                  context: context!,
-                  builder: (_) => PeerKeyChangedDialog(info: info),
-                ));
+        final accepted = await (tab != null
+            ? tab.ask<bool>(
+                (answer) => ConnectKeyChangedCard(peerName: label, onAnswer: answer),
+                kind: ConnectCardKind.identity,
+              )
+            : showDialog<bool>(
+                context: context!,
+                builder: (_) => PeerKeyChangedDialog(info: info),
+              ));
         return (accepted ?? false) ? request.copyWith(acceptNewPeerKey: true) : null;
       default:
         return _showError(
@@ -440,7 +453,7 @@ abstract final class ConnectFlow {
       final answer = tab.ask<ConnectErrorAction>(
         (choose) => ValueListenableBuilder(
           valueListenable: running,
-          builder: (context, busy, _) => ConnectErrorDialog(
+          builder: (context, busy, _) => ConnectErrorCard(
             info: info,
             retryEnabled: !busy,
             onAction: (action) {
@@ -450,6 +463,7 @@ abstract final class ConnectFlow {
             },
           ),
         ),
+        kind: ConnectCardKind.failure,
       );
       release();
       action = await answer;

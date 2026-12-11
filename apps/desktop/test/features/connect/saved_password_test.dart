@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
+import 'package:kubedesk_desktop/features/connect/connect_cards.dart';
 import 'package:kubedesk_desktop/features/connect/connect_dialogs.dart';
 import 'package:kubedesk_desktop/features/connect/connect_flow.dart';
 import 'package:kubedesk_desktop/features/connect/saved_password.dart';
@@ -112,7 +113,7 @@ Future<void> _type(WidgetTester tester, String password, {bool remember = false}
 
 /// [finder] inside the password box.
 Finder _inDialog(Finder finder) =>
-    find.descendant(of: find.byType(PasswordPromptDialog), matching: finder);
+    find.descendant(of: find.byType(ConnectPasswordCard), matching: finder);
 
 Finder get _usePassword => find.byKey(const ValueKey('use-password'));
 
@@ -133,6 +134,8 @@ void main() {
 
       await tester.tap(_usePassword);
       await settle(tester);
+      // The sentence of the loading screen folds away as the card comes in.
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(ConnectingDialog), findsNothing);
       expect(find.text('Connecting to office-pc'), findsNothing);
       expect(find.text('Password required'), findsOneWidget);
