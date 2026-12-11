@@ -70,7 +70,8 @@ class MaintenanceFake implements DesktopMaintenance {
   Future<void> setHostServicePassword(String password) async {}
 
   @override
-  Future<void> setHostServiceEnabled(bool enabled) async {}
+  Future<HostServiceChangeResult> setHostServiceEnabled(bool enabled) async =>
+      enabled ? const HostServiceChangeResult.enabled() : const HostServiceChangeResult.disabled();
   @override
   Future<void> uninstallHostService() async {
     uninstalls++;

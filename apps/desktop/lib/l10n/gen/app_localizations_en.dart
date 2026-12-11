@@ -7659,6 +7659,99 @@ class AppLocalizationsEn extends AppLocalizations {
       'Not turned on. Once this window is closed, the computer can’t be reached.';
 
   @override
+  String settingsUnattendedBackgroundNeedsApproval(String name) {
+    return 'One more step: in System Settings › General › Login Items & Extensions, turn on “$name”, then come back and turn background running on again.';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundNeedsServer =>
+      'Connect to a trusted server in Settings before turning on background running.';
+
+  @override
+  String settingsUnattendedBackgroundFailed(String detail) {
+    return 'Couldn’t turn on background running: $detail';
+  }
+
+  @override
+  String settingsUnattendedBackgroundMacMissing(String product) {
+    return 'Keeps this Mac reachable when the screen is locked or the $product window is closed. Without it, nobody can connect then.';
+  }
+
+  @override
+  String settingsUnattendedBackgroundMacMet(String product) {
+    return 'On. This Mac stays reachable when the screen is locked or the $product window is closed.';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundWorking => 'Turning on background running…';
+
+  @override
+  String get settingsUnattendedBackgroundDoneTitle => 'Background running is on';
+
+  @override
+  String settingsUnattendedBackgroundDoneBody(String product) {
+    return 'People can still connect after the screen is locked or the $product window is closed.';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundDoneNext =>
+      'Next, turn on Screen Recording and Accessibility for the background agent.';
+
+  @override
+  String get settingsUnattendedBackgroundApprovalTitle =>
+      'One more step: allow it in System Settings';
+
+  @override
+  String settingsUnattendedBackgroundApprovalLead(String product) {
+    return 'macOS needs you to approve this yourself before $product can run in the background.';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundApprovalStep1 =>
+      'Choose “Open Login Items settings” below.';
+
+  @override
+  String settingsUnattendedBackgroundApprovalStep2(String name) {
+    return 'Under General › Login Items & Extensions, turn on “$name”.';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundApprovalStep3 =>
+      'Come back here. It checks again by itself, or choose “I’ve allowed it, check again”.';
+
+  @override
+  String get settingsUnattendedBackgroundApprovalOpen => 'Open Login Items settings';
+
+  @override
+  String get settingsUnattendedBackgroundApprovalRecheck => 'I’ve allowed it, check again';
+
+  @override
+  String settingsUnattendedBackgroundApprovalStillWaiting(String name) {
+    return 'Not allowed yet. Make sure the switch for “$name” is on, then check again.';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundServerTitle => 'Connect to a trusted server first';
+
+  @override
+  String get settingsUnattendedBackgroundServerBody =>
+      'Background running needs the server you set up. In Settings, connect to the server and confirm you trust it, then come back and turn this on.';
+
+  @override
+  String get settingsUnattendedBackgroundFailedTitle => 'Couldn’t turn on background running';
+
+  @override
+  String get settingsUnattendedBackgroundFailedSystem =>
+      'macOS didn’t accept the request, so background running is still off. Try again. If it keeps failing, open the technical details and send us a screenshot.';
+
+  @override
+  String get settingsUnattendedBackgroundFailedOther =>
+      'The background agent didn’t start, so background running is still off. Try again. If it keeps failing, open the technical details and send us a screenshot.';
+
+  @override
+  String get settingsUnattendedDetails => 'Technical details';
+
+  @override
   String get settingsUnattendedBackgroundStopped =>
       'The service is installed but not running. Start it in the system’s service manager.';
 

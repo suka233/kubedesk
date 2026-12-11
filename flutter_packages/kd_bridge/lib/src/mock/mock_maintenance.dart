@@ -190,7 +190,8 @@ class MockDesktopMaintenance
   @override
   Future<void> setHostServicePassword(String password) async {}
   @override
-  Future<void> setHostServiceEnabled(bool enabled) async {}
+  Future<HostServiceChangeResult> setHostServiceEnabled(bool enabled) async =>
+      enabled ? const HostServiceChangeResult.enabled() : const HostServiceChangeResult.disabled();
   @override
   Future<void> uninstallHostService() async {}
   @override
@@ -280,11 +281,11 @@ class MockLinuxServiceMaintenance extends MockManualUpdateMaintenance {
     readOnly: readOnly,
   );
 
-  Future<void> _refused() async =>
+  Future<T> _refused<T>() async =>
       throw const KdError('unsupported', 'Manage the installed service with systemd');
 
   @override
-  Future<void> setHostServiceEnabled(bool enabled) => _refused();
+  Future<HostServiceChangeResult> setHostServiceEnabled(bool enabled) => _refused();
   @override
   Future<void> uninstallHostService() => _refused();
   @override

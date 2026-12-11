@@ -79,6 +79,44 @@ class HostServiceStatus {
   final bool readOnly;
 }
 
+/// Outcome of a request to enable or disable the desktop host service.
+enum HostServiceChangeStatus { enabled, disabled, requiresApproval, requiresTrustedServer, failed }
+
+/// The result and any information needed to continue the host service change.
+class HostServiceChangeResult {
+  const HostServiceChangeResult.enabled() : this._(HostServiceChangeStatus.enabled);
+  const HostServiceChangeResult.disabled() : this._(HostServiceChangeStatus.disabled);
+  const HostServiceChangeResult.requiresApproval(Future<void> Function() openLoginSettings)
+    : this._(HostServiceChangeStatus.requiresApproval, openLoginSettings: openLoginSettings);
+  const HostServiceChangeResult.requiresTrustedServer()
+    : this._(HostServiceChangeStatus.requiresTrustedServer);
+  const HostServiceChangeResult.failed(Object error)
+    : this._(HostServiceChangeStatus.failed, error: error);
+
+  const HostServiceChangeResult._(this.status, {this.openLoginSettings, this.error});
+
+  final HostServiceChangeStatus status;
+
+  /// Opens the Login Items pane when macOS needs approval. Retry after approval.
+  final Future<void> Function()? openLoginSettings;
+
+  /// The original error, with system diagnostics in the platform exception when available.
+  final Object? error;
+
+  bool get applied =>
+      status == HostServiceChangeStatus.enabled || status == HostServiceChangeStatus.disabled;
+}
+
+/// Carries a pending or failed host service change through an AppSettings write.
+class HostServiceChangeException implements Exception {
+  const HostServiceChangeException(this.result);
+
+  final HostServiceChangeResult result;
+
+  @override
+  String toString() => result.error?.toString() ?? result.status.name;
+}
+
 /// Optional desktop-only API, independent of viewer and file-channel contracts.
 abstract interface class DesktopMaintenance {
   String get productName;
@@ -103,7 +141,10 @@ abstract interface class DesktopMaintenance {
 
   Future<HostServiceStatus> hostServiceStatus();
   Future<void> setHostServicePassword(String password);
-  Future<void> setHostServiceEnabled(bool enabled);
+
+  /// Changes background hosting and reports whether more action is needed.
+  Future<HostServiceChangeResult> setHostServiceEnabled(bool enabled);
+
   Future<void> uninstallHostService();
   Future<void> openLoginSettings();
   Future<SystemPermissionStatus> helperPermissions();

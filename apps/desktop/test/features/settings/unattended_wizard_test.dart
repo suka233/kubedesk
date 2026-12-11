@@ -182,6 +182,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(env.settings.value.launchAtLogin, isTrue);
       expect(_action('background'), findsNothing);
+      expect(find.textContaining('On. This Mac stays reachable'), findsOneWidget);
       expect(_summary(tester), '1 to go');
 
       await tester.tap(_action('permissions'));

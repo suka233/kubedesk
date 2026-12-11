@@ -1685,10 +1685,16 @@ class NativeKubeDeskClient
       _hostApprovalMode = settings.approvalMode;
     }
     if (Platform.isMacOS && _maintenance != null && old.launchAtLogin != settings.launchAtLogin) {
-      await _maintenance!.setHostServiceEnabled(
+      final result = await _maintenance!.setHostServiceEnabled(
         settings.launchAtLogin,
         proxyOverride: () => proxy,
       );
+      if (!result.applied) {
+        if (result.error case final KdError error when error.code == KdErrorCode.settingsLocked) {
+          throw error;
+        }
+        throw HostServiceChangeException(result);
+      }
     }
     KdError? registrationError;
     if (proxyChanged ||
