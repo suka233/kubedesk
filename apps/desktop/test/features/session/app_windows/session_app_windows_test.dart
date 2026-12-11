@@ -463,6 +463,31 @@ void main() {
       expect(rig.host.remoteAppSpecs[40]!.cornerRadiusPx, 32);
     });
 
+    seamlessTest('putting back to the size it opened with resizes when the size comes late', (
+      tester,
+    ) async {
+      final rig = SeamlessRig.create();
+      await rig.open(tester);
+      await rig.list(tester, [window(1, width: 800, height: 600)]);
+      rig.host.resized(40, const Size(800, 600));
+      await tester.pump(kAppWindowResizeDebounce + const Duration(milliseconds: 10));
+      await settle(tester);
+      expect(rig.session.appViewWindowLog, isEmpty, reason: 'the echo of the size set');
+      rig.host.stateChanged(40, RemoteAppWindowState.maximized);
+      rig.host.resized(40, const Size(1920, 1040));
+      await tester.pump(kAppWindowResizeDebounce + const Duration(milliseconds: 10));
+      await settle(tester);
+      await rig.list(tester, [window(1, width: 1920, height: 1040)]);
+      // Windows reports the new size some time after the state.
+      rig.host.stateChanged(40, RemoteAppWindowState.normal);
+      await tester.pump(kAppWindowResizeDebounce + const Duration(milliseconds: 10));
+      await settle(tester);
+      rig.host.resized(40, const Size(800, 600));
+      await tester.pump(kAppWindowResizeDebounce + const Duration(milliseconds: 10));
+      await settle(tester);
+      expect(rig.session.appViewWindowLog, ['zoom 1 1920x1040', 'resize 1 800x600']);
+    });
+
     seamlessTest('minimize, restore and occlusion report presence, with focus handled separately', (
       tester,
     ) async {

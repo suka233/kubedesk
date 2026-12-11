@@ -666,6 +666,9 @@ class SessionAppWindows extends ChangeNotifier {
 
   void _onResized(AppLocalWindow window, Size size) {
     final echo = window.setSize != null && sameWindowSize(window.setSize!, size);
+    // A size this side set is echoed once. A later change to the same size is the
+    // user's: restoring a window to the size it opened with.
+    window.setSize = null;
     window.localSize = size;
     window.applied = _spec(window, size: size);
     if (echo && !window.sizing) return;
