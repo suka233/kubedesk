@@ -68,6 +68,23 @@ Future<Uint8List> _appIcon() async {
   return data!.buffer.asUint8List();
 }
 
+/// A Mac whose statistics come when the picture says so, as those of a real one do each
+/// second.
+mixin _Samples on SeamlessMac {
+  final samples = StreamController<SessionStats>.broadcast();
+
+  @override
+  Stream<SessionStats> get stats => samples.stream;
+}
+
+class _ShotMac extends SeamlessMac with _Samples {
+  _ShotMac({super.appView, super.peerId, super.peerName});
+}
+
+class _ShotBadgeMac extends BadgeMac with _Samples {
+  _ShotBadgeMac({super.appView, super.peerId, super.peerName, super.dark});
+}
+
 SeamlessMac _mac(Locale locale, {required bool dark, bool badge = false}) {
   final appView = MockAppViewOptions(
     initialWindows: const [],
@@ -79,8 +96,27 @@ SeamlessMac _mac(Locale locale, {required bool dark, bool badge = false}) {
   final peerName = locale.languageCode == 'zh' ? '设计部的 MacBook' : "Design team's MacBook";
   // A Mac that draws the sharing badge over the corner of the window, as macOS does.
   return badge
-      ? BadgeMac(appView: appView, peerId: peerId, peerName: peerName, dark: dark)
-      : SeamlessMac(appView: appView, peerId: peerId, peerName: peerName);
+      ? _ShotBadgeMac(appView: appView, peerId: peerId, peerName: peerName, dark: dark)
+      : _ShotMac(appView: appView, peerId: peerId, peerName: peerName);
+}
+
+/// The sample of a second in which [fps] pictures of window [id] came: a window whose
+/// content does not move is sent a picture when it changes, so it is few.
+Future<void> _sample(WidgetTester tester, SeamlessRig rig, {int id = 1, double fps = 3}) async {
+  final session = rig.session;
+  if (session is! _Samples) return;
+  addTearDown(session.samples.close);
+  final stream = rig.windows.windowById(id)!.info.streamId!;
+  session.samples.add(
+    SessionStats(
+      fps: fps,
+      rttMs: 12,
+      path: LinkPath.direct,
+      directRoute: DirectRoute.lan,
+      displayFps: {stream: fps},
+    ),
+  );
+  await tester.pump(const Duration(milliseconds: 50));
 }
 
 /// The stand-in for a native window: its content over a plain shadow.
@@ -600,6 +636,20 @@ void main() {
       skip: !canShoot,
     );
 
+    testWidgets('the island of a window while one picture a second comes in, $tag', (tester) async {
+      // The content of the window does not move: it is sent a picture when it changes. The
+      // island says what the window is allowed, not how few pictures it is sent.
+      final scene = await oneWindow(tester);
+      await pumpOne(tester, scene);
+      await _sample(tester, scene.rig, fps: 1);
+      await saveShot(tester, 'island-collapsed-foreground-$tag');
+      scene.rig.host.activatedBy(scene.rig.view(1), active: false);
+      await _settle(tester);
+      await _sample(tester, scene.rig, fps: 2);
+      await saveShot(tester, 'island-collapsed-background-$tag');
+      await _end(tester);
+    }, skip: !canShoot);
+
     testWidgets('the island of a window, out and with the pointer on it, $tag', (tester) async {
       final scene = await oneWindow(tester);
       await pumpOne(tester, scene);
@@ -613,6 +663,7 @@ void main() {
     testWidgets('the menu of the island, $tag', (tester) async {
       final scene = await oneWindow(tester);
       await pumpOne(tester, scene);
+      await _sample(tester, scene.rig);
       await menuOpen(tester);
       await saveShot(tester, 'island-menu-$tag');
       await _end(tester);
@@ -633,6 +684,7 @@ void main() {
       final scene = await oneWindow(tester, plate: true);
       memory.rememberIslandDock(scene.rig.session.peerId, 'com.example.Notes', AppIslandDock.left);
       await pumpOne(tester, scene);
+      await _sample(tester, scene.rig, fps: 1);
       await saveShot(tester, 'island-dock-left-$tag');
       await islandOut(tester);
       await saveShot(tester, 'island-dock-left-expanded-$tag');
@@ -675,6 +727,7 @@ void main() {
       await _settle(tester);
       final png = (await tester.runAsync(_appIcon))!;
       await pumpOne(tester, _Scene(shell.rig, png));
+      await _sample(tester, shell.rig, fps: 2);
       await menuOpen(tester);
       await tester.tap(find.byKey(const ValueKey('app-shortcut-submenu')));
       await _settle(tester);

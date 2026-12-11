@@ -1677,6 +1677,12 @@ abstract class AppLocalizations {
   /// **'Quits the app on the other computer, as Cmd+Q does there. If there is unsaved work, the app asks about it itself.'**
   String get appIslandQuitHint;
 
+  /// In the menu of the capsule, next to the path and the delay of the connection: how many pictures a second of this window really come in. A window whose content does not move is sent a picture only when it changes, so this can be small while the picture is fine
+  ///
+  /// In en, this message translates to:
+  /// **'Actual {fps} fps'**
+  String appIslandMeasuredFps(int fps);
+
   /// No description provided for @sessionPermView.
   ///
   /// In en, this message translates to:

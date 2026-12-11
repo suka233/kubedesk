@@ -264,6 +264,7 @@
   "appIslandCloseAllHint": "关闭这个应用在这台电脑上的所有窗口。应用在对方电脑上继续运行，它的窗口会回到对方的屏幕上。",
   "appIslandQuit": "退出 {app}",
   "appIslandQuitHint": "让对方电脑上的应用真正退出，和在那边按 Cmd+Q 一样。有未保存的内容时，应用会自己询问。",
+  "appIslandMeasuredFps": "实际 {fps} 帧/秒",
   "sessionPermView": "查看屏幕",
   "sessionPermInput": "键盘和鼠标",
   "sessionPermClipboardRead": "读取剪贴板",

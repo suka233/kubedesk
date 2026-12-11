@@ -54,8 +54,10 @@ const double kAppIslandClearLeft = 96;
 /// would leave it less than this much room.
 const double kAppIslandMinSpan = 132;
 
-/// The frame rate each presence is capped at: what the capsule says while it does not
-/// know the real rate.
+/// The frame rate each presence is capped at: what the capsule says. (The rate the pictures
+/// really come in at is not said there: a window whose content does not move is sent a
+/// picture only when it changes, and "1 fps" next to "Sharp" reads as a fault. It is in
+/// the menu.)
 const Map<AppWindowPresence, int> kAppIslandNominalFps = {
   AppWindowPresence.foreground: 60,
   AppWindowPresence.background: 15,
@@ -145,12 +147,14 @@ class AppWindowIsland extends StatefulWidget {
   /// How much of the window is in front of the person: it sets the status and the colour.
   final AppWindowPresence presence;
 
-  /// The rate the pictures really come in at, where it is known; the rate [presence] is
-  /// capped at where it is not.
+  /// The rate the pictures really come in at, where it is known: told in the menu, with the
+  /// connection. (The capsule says the rate [presence] is capped at.) Nothing is told where
+  /// it is null, or not a number.
   final double? framesPerSecond;
 
-  /// The window was just resized: its picture is the old one stretched, until the other
-  /// computer has laid the window out again.
+  /// The window's picture is not of the size of the window: the user has just changed the
+  /// size and the picture is the old one stretched, until the other computer has laid the
+  /// window out and its picture of the new size has come.
   final bool sizing;
 
   /// The other computer has stopped sending this window's picture.
@@ -658,10 +662,7 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
       return _Status(_Mark.spinner, t.accent, t.textPrimary, l.appViewResizing);
     }
     final presence = widget.presence;
-    final rate = widget.framesPerSecond;
-    final fps = rate == null || !rate.isFinite || rate < 0
-        ? kAppIslandNominalFps[presence]!
-        : rate.round();
+    final fps = kAppIslandNominalFps[presence]!;
     return switch (presence) {
       AppWindowPresence.foreground => _Status(
         _Mark.dot,
@@ -951,7 +952,15 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
 
     final groups = [view, input, window, quit].where((g) => g.isNotEmpty).toList();
     final device = widget.deviceName?.trim() ?? '';
-    final detail = widget.connectionDetail?.trim() ?? '';
+    final rate = widget.framesPerSecond;
+    final measured = rate == null || !rate.isFinite || rate < 0
+        ? ''
+        : l.appIslandMeasuredFps(rate.round());
+    // The connection, and what really comes in over it.
+    final detail = [
+      widget.connectionDetail?.trim() ?? '',
+      measured,
+    ].where((part) => part.isNotEmpty).join(' · ');
     return [
       // The keyboard goes here when the menu opens: it is in the menu, so Esc and the arrow
       // keys are the menu's, and no entry is chosen (a submenu would open on being reached).

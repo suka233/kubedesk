@@ -852,6 +852,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appIslandQuitHint => '让对方电脑上的应用真正退出，和在那边按 Cmd+Q 一样。有未保存的内容时，应用会自己询问。';
 
   @override
+  String appIslandMeasuredFps(int fps) {
+    return '实际 $fps 帧/秒';
+  }
+
+  @override
   String get sessionPermView => '查看屏幕';
 
   @override
