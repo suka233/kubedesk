@@ -39,3 +39,5 @@ for task_arch in $task_archs; do set -- "$@" -arch "$task_arch"; done
 xcrun --sdk macosx clang "$@" -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
   -Wall -Wextra -Werror -framework CoreFoundation -framework Security \
   "$task_root/tools/macos/update-bundle.c" -o "$task_helpers/update-bundle"
+# The linker signs arm64 output only; Xcode refuses to sign an app around unsigned code.
+codesign --force --sign - "$task_helpers/update-bundle"
