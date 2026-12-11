@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
 import '../../l10n/l10n.dart';
+import 'unattended_background.dart' show backgroundAgentName;
 
 /// A message for a failed settings operation, including any host service diagnostic.
 String settingsErrorText(AppLocalizations l, Object error) {
@@ -32,9 +33,13 @@ String hostServiceChangeText(AppLocalizations l, HostServiceChangeResult result)
     switch (result.status) {
       HostServiceChangeStatus.enabled => l.hostServiceRunning,
       HostServiceChangeStatus.disabled => l.hostServiceStopped,
-      HostServiceChangeStatus.requiresApproval => l.settingsUnattendedBackgroundNeedsApproval,
+      HostServiceChangeStatus.requiresApproval => l.settingsUnattendedBackgroundNeedsApproval(
+        backgroundAgentName(),
+      ),
       HostServiceChangeStatus.requiresTrustedServer => l.settingsUnattendedBackgroundNeedsServer,
-      HostServiceChangeStatus.failed => _hostServiceErrorText(l, result.error),
+      HostServiceChangeStatus.failed => l.settingsUnattendedBackgroundFailed(
+        _hostServiceErrorText(l, result.error),
+      ),
     };
 
 String _hostServiceErrorText(AppLocalizations l, Object? error) {

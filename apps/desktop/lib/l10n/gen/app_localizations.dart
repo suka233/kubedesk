@@ -12510,14 +12510,140 @@ abstract class AppLocalizations {
   /// No description provided for @settingsUnattendedBackgroundNeedsApproval.
   ///
   /// In en, this message translates to:
-  /// **'In System Settings › General › Login Items & Extensions, allow the background item, then return here and turn it on.'**
-  String get settingsUnattendedBackgroundNeedsApproval;
+  /// **'One more step: in System Settings › General › Login Items & Extensions, turn on “{name}”, then come back and turn background running on again.'**
+  String settingsUnattendedBackgroundNeedsApproval(String name);
 
   /// No description provided for @settingsUnattendedBackgroundNeedsServer.
   ///
   /// In en, this message translates to:
   /// **'Connect to a trusted server in Settings before turning on background running.'**
   String get settingsUnattendedBackgroundNeedsServer;
+
+  /// Toast when turning on the background item failed; {detail} is what the system or the agent said.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t turn on background running: {detail}'**
+  String settingsUnattendedBackgroundFailed(String detail);
+
+  /// What the background item does, in the wizard row on a Mac while it is off. Same words as the background agent permission note.
+  ///
+  /// In en, this message translates to:
+  /// **'Keeps this Mac reachable when the screen is locked or the {product} window is closed. Without it, nobody can connect then.'**
+  String settingsUnattendedBackgroundMacMissing(String product);
+
+  /// No description provided for @settingsUnattendedBackgroundMacMet.
+  ///
+  /// In en, this message translates to:
+  /// **'On. This Mac stays reachable when the screen is locked or the {product} window is closed.'**
+  String settingsUnattendedBackgroundMacMet(String product);
+
+  /// No description provided for @settingsUnattendedBackgroundWorking.
+  ///
+  /// In en, this message translates to:
+  /// **'Turning on background running…'**
+  String get settingsUnattendedBackgroundWorking;
+
+  /// No description provided for @settingsUnattendedBackgroundDoneTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Background running is on'**
+  String get settingsUnattendedBackgroundDoneTitle;
+
+  /// No description provided for @settingsUnattendedBackgroundDoneBody.
+  ///
+  /// In en, this message translates to:
+  /// **'People can still connect after the screen is locked or the {product} window is closed.'**
+  String settingsUnattendedBackgroundDoneBody(String product);
+
+  /// No description provided for @settingsUnattendedBackgroundDoneNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next, turn on Screen Recording and Accessibility for the background agent.'**
+  String get settingsUnattendedBackgroundDoneNext;
+
+  /// No description provided for @settingsUnattendedBackgroundApprovalTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'One more step: allow it in System Settings'**
+  String get settingsUnattendedBackgroundApprovalTitle;
+
+  /// No description provided for @settingsUnattendedBackgroundApprovalLead.
+  ///
+  /// In en, this message translates to:
+  /// **'macOS needs you to approve this yourself before {product} can run in the background.'**
+  String settingsUnattendedBackgroundApprovalLead(String product);
+
+  /// No description provided for @settingsUnattendedBackgroundApprovalStep1.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose “Open Login Items settings” below.'**
+  String get settingsUnattendedBackgroundApprovalStep1;
+
+  /// No description provided for @settingsUnattendedBackgroundApprovalStep2.
+  ///
+  /// In en, this message translates to:
+  /// **'Under General › Login Items & Extensions, turn on “{name}”.'**
+  String settingsUnattendedBackgroundApprovalStep2(String name);
+
+  /// No description provided for @settingsUnattendedBackgroundApprovalStep3.
+  ///
+  /// In en, this message translates to:
+  /// **'Come back here. It checks again by itself, or choose “I’ve allowed it, check again”.'**
+  String get settingsUnattendedBackgroundApprovalStep3;
+
+  /// No description provided for @settingsUnattendedBackgroundApprovalOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Login Items settings'**
+  String get settingsUnattendedBackgroundApprovalOpen;
+
+  /// No description provided for @settingsUnattendedBackgroundApprovalRecheck.
+  ///
+  /// In en, this message translates to:
+  /// **'I’ve allowed it, check again'**
+  String get settingsUnattendedBackgroundApprovalRecheck;
+
+  /// No description provided for @settingsUnattendedBackgroundApprovalStillWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Not allowed yet. Make sure the switch for “{name}” is on, then check again.'**
+  String settingsUnattendedBackgroundApprovalStillWaiting(String name);
+
+  /// No description provided for @settingsUnattendedBackgroundServerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to a trusted server first'**
+  String get settingsUnattendedBackgroundServerTitle;
+
+  /// No description provided for @settingsUnattendedBackgroundServerBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Background running needs the server you set up. In Settings, connect to the server and confirm you trust it, then come back and turn this on.'**
+  String get settingsUnattendedBackgroundServerBody;
+
+  /// No description provided for @settingsUnattendedBackgroundFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t turn on background running'**
+  String get settingsUnattendedBackgroundFailedTitle;
+
+  /// No description provided for @settingsUnattendedBackgroundFailedSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'macOS didn’t accept the request, so background running is still off. Try again. If it keeps failing, open the technical details and send us a screenshot.'**
+  String get settingsUnattendedBackgroundFailedSystem;
+
+  /// No description provided for @settingsUnattendedBackgroundFailedOther.
+  ///
+  /// In en, this message translates to:
+  /// **'The background agent didn’t start, so background running is still off. Try again. If it keeps failing, open the technical details and send us a screenshot.'**
+  String get settingsUnattendedBackgroundFailedOther;
+
+  /// No description provided for @settingsUnattendedDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Technical details'**
+  String get settingsUnattendedDetails;
 
   /// No description provided for @settingsUnattendedBackgroundStopped.
   ///

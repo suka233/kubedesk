@@ -87,12 +87,122 @@
     "zh": "还没有开启，关闭本窗口后就连不上了。"
   },
   "settingsUnattendedBackgroundNeedsApproval": {
-    "en": "In System Settings › General › Login Items & Extensions, allow the background item, then return here and turn it on.",
-    "zh": "请在「系统设置 › 通用 › 登录项与扩展」中允许后台运行，然后回到这里重新开启。"
+    "en": "One more step: in System Settings › General › Login Items & Extensions, turn on “{name}”, then come back and turn background running on again.",
+    "zh": "还差一步：请在「系统设置 › 通用 › 登录项与扩展」里打开「{name}」，再回来重新开启后台运行。",
+    "placeholders": {
+      "name": "String"
+    }
   },
   "settingsUnattendedBackgroundNeedsServer": {
     "en": "Connect to a trusted server in Settings before turning on background running.",
     "zh": "请先在设置中连接并信任服务器，再开启后台运行。"
+  },
+  "settingsUnattendedBackgroundFailed": {
+    "en": "Couldn’t turn on background running: {detail}",
+    "zh": "没能开启后台运行：{detail}",
+    "desc": "Toast when turning on the background item failed; {detail} is what the system or the agent said.",
+    "placeholders": {
+      "detail": "String"
+    }
+  },
+  "settingsUnattendedBackgroundMacMissing": {
+    "en": "Keeps this Mac reachable when the screen is locked or the {product} window is closed. Without it, nobody can connect then.",
+    "zh": "让这台 Mac 在锁屏、或你关掉 {product} 窗口后，对方也能连上来；不开的话，这些时候就连不上。",
+    "desc": "What the background item does, in the wizard row on a Mac while it is off. Same words as the background agent permission note.",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "settingsUnattendedBackgroundMacMet": {
+    "en": "On. This Mac stays reachable when the screen is locked or the {product} window is closed.",
+    "zh": "已开启。锁屏或关掉 {product} 窗口后，对方仍能连上来。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "settingsUnattendedBackgroundWorking": {
+    "en": "Turning on background running…",
+    "zh": "正在开启后台运行…"
+  },
+  "settingsUnattendedBackgroundDoneTitle": {
+    "en": "Background running is on",
+    "zh": "后台运行已开启"
+  },
+  "settingsUnattendedBackgroundDoneBody": {
+    "en": "People can still connect after the screen is locked or the {product} window is closed.",
+    "zh": "锁屏或关掉 {product} 窗口后，对方仍能连上来。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "settingsUnattendedBackgroundDoneNext": {
+    "en": "Next, turn on Screen Recording and Accessibility for the background agent.",
+    "zh": "接下来，请给后台代理开启屏幕录制和辅助功能。"
+  },
+  "settingsUnattendedBackgroundApprovalTitle": {
+    "en": "One more step: allow it in System Settings",
+    "zh": "还差一步：请在系统设置里允许"
+  },
+  "settingsUnattendedBackgroundApprovalLead": {
+    "en": "macOS needs you to approve this yourself before {product} can run in the background.",
+    "zh": "macOS 要你亲自批准，{product} 才能在后台运行。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "settingsUnattendedBackgroundApprovalStep1": {
+    "en": "Choose “Open Login Items settings” below.",
+    "zh": "点下面的「打开登录项设置」。"
+  },
+  "settingsUnattendedBackgroundApprovalStep2": {
+    "en": "Under General › Login Items & Extensions, turn on “{name}”.",
+    "zh": "在「通用 › 登录项与扩展」里，打开「{name}」的开关。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "settingsUnattendedBackgroundApprovalStep3": {
+    "en": "Come back here. It checks again by itself, or choose “I’ve allowed it, check again”.",
+    "zh": "回到这里。会自动重新检查，也可以点「我已允许，重新检查」。"
+  },
+  "settingsUnattendedBackgroundApprovalOpen": {
+    "en": "Open Login Items settings",
+    "zh": "打开登录项设置"
+  },
+  "settingsUnattendedBackgroundApprovalRecheck": {
+    "en": "I’ve allowed it, check again",
+    "zh": "我已允许，重新检查"
+  },
+  "settingsUnattendedBackgroundApprovalStillWaiting": {
+    "en": "Not allowed yet. Make sure the switch for “{name}” is on, then check again.",
+    "zh": "还没有检测到允许。请确认「{name}」的开关已经打开，再检查一次。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "settingsUnattendedBackgroundServerTitle": {
+    "en": "Connect to a trusted server first",
+    "zh": "先连接并信任服务器"
+  },
+  "settingsUnattendedBackgroundServerBody": {
+    "en": "Background running needs the server you set up. In Settings, connect to the server and confirm you trust it, then come back and turn this on.",
+    "zh": "后台运行要用到你设置的服务器。请先在设置里连接服务器并确认信任它，再回到这里开启。"
+  },
+  "settingsUnattendedBackgroundFailedTitle": {
+    "en": "Couldn’t turn on background running",
+    "zh": "没能开启后台运行"
+  },
+  "settingsUnattendedBackgroundFailedSystem": {
+    "en": "macOS didn’t accept the request, so background running is still off. Try again. If it keeps failing, open the technical details and send us a screenshot.",
+    "zh": "macOS 没有接受这次请求，后台运行还没有开。可以先重试；如果一直失败，请展开技术细节，截图发给我们。"
+  },
+  "settingsUnattendedBackgroundFailedOther": {
+    "en": "The background agent didn’t start, so background running is still off. Try again. If it keeps failing, open the technical details and send us a screenshot.",
+    "zh": "后台代理没有启动起来，后台运行还没有开。可以先重试；如果一直失败，请展开技术细节，截图发给我们。"
+  },
+  "settingsUnattendedDetails": {
+    "en": "Technical details",
+    "zh": "技术细节"
   },
   "settingsUnattendedBackgroundStopped": {
     "en": "The service is installed but not running. Start it in the system’s service manager.",

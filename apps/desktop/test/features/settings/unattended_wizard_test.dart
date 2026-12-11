@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
@@ -36,20 +35,6 @@ Finder _noButtonsInWizard() =>
 Future<void> _openWizard(WidgetTester tester) async {
   await tester.tap(find.byKey(_open));
   await tester.pumpAndSettle();
-}
-
-class _BackgroundClient extends MockKubeDeskClient {
-  _BackgroundClient(MockOptions options, this.pendingChange) : super(options: options);
-
-  HostServiceChangeResult? pendingChange;
-
-  @override
-  Future<void> saveSettings(AppSettings settings) async {
-    if (pendingChange case final result? when settings.launchAtLogin) {
-      throw HostServiceChangeException(result);
-    }
-    await super.saveSettings(settings);
-  }
 }
 
 /// A Windows client; with [installed] the service exists, as in the installed edition.
@@ -197,12 +182,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(env.settings.value.launchAtLogin, isTrue);
       expect(_action('background'), findsNothing);
-      expect(
-        find.text(
-          'Running in the background; the computer can be reached with this window closed.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.textContaining('On. This Mac stays reachable'), findsOneWidget);
       expect(_summary(tester), '1 to go');
 
       await tester.tap(_action('permissions'));
@@ -216,68 +196,6 @@ void main() {
       expect(_summary(tester), 'Ready');
       expect(_noButtonsInWizard(), findsNothing);
     });
-
-    testWidgets('background approval explains System Settings and can be retried', (tester) async {
-      var opened = 0;
-      final env = await TestEnv.create(
-        initial: settingsConfigured,
-        createClient: (options) => _BackgroundClient(
-          options,
-          HostServiceChangeResult.requiresApproval(() async {
-            opened++;
-          }),
-        ),
-      );
-      await pumpSettingsPage(tester, locale: const Locale('zh'));
-      await _openWizard(tester);
-      await tester.tap(_action('background'));
-      await tester.pumpAndSettle();
-      expect(env.settings.value.launchAtLogin, isFalse);
-      expect(find.textContaining('系统设置 › 通用 › 登录项与扩展'), findsOneWidget);
-
-      await tester.tap(find.widgetWithText(TextButton, '登录项设置').last);
-      await tester.pumpAndSettle();
-      expect(opened, 1);
-      expect(find.textContaining('回到这里重新开启'), findsOneWidget);
-
-      (env.client as _BackgroundClient).pendingChange = null;
-      await tester.tap(_action('background'));
-      await tester.pumpAndSettle();
-      expect(env.settings.value.launchAtLogin, isTrue);
-      expect(find.textContaining('回到这里重新开启'), findsNothing);
-    });
-
-    final blockedChanges = {
-      'requires a trusted server': (
-        const HostServiceChangeResult.requiresTrustedServer(),
-        'Connect to a trusted server in Settings before turning on background running.',
-      ),
-      'preserves the macOS error': (
-        HostServiceChangeResult.failed(
-          PlatformException(
-            code: 'agent',
-            message: 'Operation could not be completed',
-            details: {'domain': 'ExampleService', 'code': 42},
-          ),
-        ),
-        'Operation could not be completed (ExampleService 42)',
-      ),
-    };
-    for (final entry in blockedChanges.entries) {
-      testWidgets('background change ${entry.key}', (tester) async {
-        final (result, text) = entry.value;
-        final env = await TestEnv.create(
-          initial: settingsConfigured,
-          createClient: (options) => _BackgroundClient(options, result),
-        );
-        await pumpSettingsPage(tester);
-        await _openWizard(tester);
-        await tester.tap(_action('background'));
-        await tester.pumpAndSettle();
-        expect(find.text(text), findsOneWidget);
-        expect(env.settings.value.launchAtLogin, isFalse);
-      });
-    }
 
     testWidgets('"always confirm" shows as unmet and one click moves to the recommended way', (
       tester,

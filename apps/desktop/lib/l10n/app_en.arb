@@ -5054,8 +5054,87 @@
   "settingsUnattendedFixedAction": "Set password…",
   "settingsUnattendedBackgroundMet": "Running in the background; the computer can be reached with this window closed.",
   "settingsUnattendedBackgroundMissing": "Not turned on. Once this window is closed, the computer can’t be reached.",
-  "settingsUnattendedBackgroundNeedsApproval": "In System Settings › General › Login Items & Extensions, allow the background item, then return here and turn it on.",
+  "settingsUnattendedBackgroundNeedsApproval": "One more step: in System Settings › General › Login Items & Extensions, turn on “{name}”, then come back and turn background running on again.",
+  "@settingsUnattendedBackgroundNeedsApproval": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "settingsUnattendedBackgroundNeedsServer": "Connect to a trusted server in Settings before turning on background running.",
+  "settingsUnattendedBackgroundFailed": "Couldn’t turn on background running: {detail}",
+  "@settingsUnattendedBackgroundFailed": {
+    "description": "Toast when turning on the background item failed; {detail} is what the system or the agent said.",
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUnattendedBackgroundMacMissing": "Keeps this Mac reachable when the screen is locked or the {product} window is closed. Without it, nobody can connect then.",
+  "@settingsUnattendedBackgroundMacMissing": {
+    "description": "What the background item does, in the wizard row on a Mac while it is off. Same words as the background agent permission note.",
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUnattendedBackgroundMacMet": "On. This Mac stays reachable when the screen is locked or the {product} window is closed.",
+  "@settingsUnattendedBackgroundMacMet": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUnattendedBackgroundWorking": "Turning on background running…",
+  "settingsUnattendedBackgroundDoneTitle": "Background running is on",
+  "settingsUnattendedBackgroundDoneBody": "People can still connect after the screen is locked or the {product} window is closed.",
+  "@settingsUnattendedBackgroundDoneBody": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUnattendedBackgroundDoneNext": "Next, turn on Screen Recording and Accessibility for the background agent.",
+  "settingsUnattendedBackgroundApprovalTitle": "One more step: allow it in System Settings",
+  "settingsUnattendedBackgroundApprovalLead": "macOS needs you to approve this yourself before {product} can run in the background.",
+  "@settingsUnattendedBackgroundApprovalLead": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUnattendedBackgroundApprovalStep1": "Choose “Open Login Items settings” below.",
+  "settingsUnattendedBackgroundApprovalStep2": "Under General › Login Items & Extensions, turn on “{name}”.",
+  "@settingsUnattendedBackgroundApprovalStep2": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUnattendedBackgroundApprovalStep3": "Come back here. It checks again by itself, or choose “I’ve allowed it, check again”.",
+  "settingsUnattendedBackgroundApprovalOpen": "Open Login Items settings",
+  "settingsUnattendedBackgroundApprovalRecheck": "I’ve allowed it, check again",
+  "settingsUnattendedBackgroundApprovalStillWaiting": "Not allowed yet. Make sure the switch for “{name}” is on, then check again.",
+  "@settingsUnattendedBackgroundApprovalStillWaiting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUnattendedBackgroundServerTitle": "Connect to a trusted server first",
+  "settingsUnattendedBackgroundServerBody": "Background running needs the server you set up. In Settings, connect to the server and confirm you trust it, then come back and turn this on.",
+  "settingsUnattendedBackgroundFailedTitle": "Couldn’t turn on background running",
+  "settingsUnattendedBackgroundFailedSystem": "macOS didn’t accept the request, so background running is still off. Try again. If it keeps failing, open the technical details and send us a screenshot.",
+  "settingsUnattendedBackgroundFailedOther": "The background agent didn’t start, so background running is still off. Try again. If it keeps failing, open the technical details and send us a screenshot.",
+  "settingsUnattendedDetails": "Technical details",
   "settingsUnattendedBackgroundStopped": "The service is installed but not running. Start it in the system’s service manager.",
   "settingsUnattendedBackgroundAction": "Turn on",
   "settingsUnattendedPermissionsTitle": "System permissions",

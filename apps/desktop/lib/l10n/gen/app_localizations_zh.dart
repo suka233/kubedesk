@@ -6913,11 +6913,91 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsUnattendedBackgroundMissing => '还没有开启，关闭本窗口后就连不上了。';
 
   @override
-  String get settingsUnattendedBackgroundNeedsApproval =>
-      '请在「系统设置 › 通用 › 登录项与扩展」中允许后台运行，然后回到这里重新开启。';
+  String settingsUnattendedBackgroundNeedsApproval(String name) {
+    return '还差一步：请在「系统设置 › 通用 › 登录项与扩展」里打开「$name」，再回来重新开启后台运行。';
+  }
 
   @override
   String get settingsUnattendedBackgroundNeedsServer => '请先在设置中连接并信任服务器，再开启后台运行。';
+
+  @override
+  String settingsUnattendedBackgroundFailed(String detail) {
+    return '没能开启后台运行：$detail';
+  }
+
+  @override
+  String settingsUnattendedBackgroundMacMissing(String product) {
+    return '让这台 Mac 在锁屏、或你关掉 $product 窗口后，对方也能连上来；不开的话，这些时候就连不上。';
+  }
+
+  @override
+  String settingsUnattendedBackgroundMacMet(String product) {
+    return '已开启。锁屏或关掉 $product 窗口后，对方仍能连上来。';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundWorking => '正在开启后台运行…';
+
+  @override
+  String get settingsUnattendedBackgroundDoneTitle => '后台运行已开启';
+
+  @override
+  String settingsUnattendedBackgroundDoneBody(String product) {
+    return '锁屏或关掉 $product 窗口后，对方仍能连上来。';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundDoneNext => '接下来，请给后台代理开启屏幕录制和辅助功能。';
+
+  @override
+  String get settingsUnattendedBackgroundApprovalTitle => '还差一步：请在系统设置里允许';
+
+  @override
+  String settingsUnattendedBackgroundApprovalLead(String product) {
+    return 'macOS 要你亲自批准，$product 才能在后台运行。';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundApprovalStep1 => '点下面的「打开登录项设置」。';
+
+  @override
+  String settingsUnattendedBackgroundApprovalStep2(String name) {
+    return '在「通用 › 登录项与扩展」里，打开「$name」的开关。';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundApprovalStep3 => '回到这里。会自动重新检查，也可以点「我已允许，重新检查」。';
+
+  @override
+  String get settingsUnattendedBackgroundApprovalOpen => '打开登录项设置';
+
+  @override
+  String get settingsUnattendedBackgroundApprovalRecheck => '我已允许，重新检查';
+
+  @override
+  String settingsUnattendedBackgroundApprovalStillWaiting(String name) {
+    return '还没有检测到允许。请确认「$name」的开关已经打开，再检查一次。';
+  }
+
+  @override
+  String get settingsUnattendedBackgroundServerTitle => '先连接并信任服务器';
+
+  @override
+  String get settingsUnattendedBackgroundServerBody => '后台运行要用到你设置的服务器。请先在设置里连接服务器并确认信任它，再回到这里开启。';
+
+  @override
+  String get settingsUnattendedBackgroundFailedTitle => '没能开启后台运行';
+
+  @override
+  String get settingsUnattendedBackgroundFailedSystem =>
+      'macOS 没有接受这次请求，后台运行还没有开。可以先重试；如果一直失败，请展开技术细节，截图发给我们。';
+
+  @override
+  String get settingsUnattendedBackgroundFailedOther =>
+      '后台代理没有启动起来，后台运行还没有开。可以先重试；如果一直失败，请展开技术细节，截图发给我们。';
+
+  @override
+  String get settingsUnattendedDetails => '技术细节';
 
   @override
   String get settingsUnattendedBackgroundStopped => '服务已安装但没有运行，请在系统的服务管理里启动它。';
