@@ -401,6 +401,21 @@ class NativeKubeDeskClient
     if (KdRust.instance.initialized) await nativeCall(rust.stop);
   }
 
+  /// Connects update installation to the current desktop workspace.
+  void configureDesktopUpdates({
+    required Future<UpdatePresence> Function() presence,
+    required Future<void> Function() quit,
+  }) => _maintenance?.configureUpdateLifecycle(presence: presence, quit: quit);
+
+  /// Hands off a verified update during normal desktop exit.
+  Future<void> installUpdateOnExit() async => _maintenance?.installOnExit();
+
+  /// Pauses automatic restarts before the workspace begins to quit.
+  void beginDesktopExit() => _maintenance?.beginExit();
+
+  /// Restores the macOS agent after the updated desktop has started.
+  void restoreUpdateHelper() => _maintenance?.restoreHelperAfterLaunch();
+
   /// Emitted after a fixed verifier has actually been changed in the SDK.
   @override
   Stream<bool> get fixedPasswordChanges => _fixed.stream;
@@ -521,6 +536,9 @@ class NativeKubeDeskClient
         },
         prepareToExit: () async {
           await nativeCall(rust.stop);
+        },
+        closeUpdateSessions: () async {
+          await _hostSetting('close_update_sessions');
         },
         hostSetting: _hostSetting,
       );
@@ -1105,14 +1123,10 @@ class NativeKubeDeskClient
     bool? drmCapture;
     var readOnly = false;
     if (Platform.isWindows || Platform.isLinux) {
-      final state =
-          jsonDecode(await _hostSetting('background_status'))
-              as Map<String, dynamic>;
+      final state = jsonDecode(await _hostSetting('background_status')) as Map<String, dynamic>;
       available = state['available'] as bool;
       enabled = state['enabled'] as bool;
-      granted =
-          state['permissionsGranted'] as bool? ??
-          (!Platform.isLinux || !enabled);
+      granted = state['permissionsGranted'] as bool? ?? (!Platform.isLinux || !enabled);
       drmCapture = state['drmCapture'] as bool?;
       readOnly = state['readOnly'] as bool? ?? false;
     }
@@ -1120,9 +1134,7 @@ class NativeKubeDeskClient
       try {
         final maintenance = _maintenance;
         enabled =
-            _serviceMode &&
-            maintenance != null &&
-            (await maintenance.hostServiceStatus()).enabled;
+            _serviceMode && maintenance != null && (await maintenance.hostServiceStatus()).enabled;
         final permissions = enabled
             ? await maintenance.helperPermissions()
             : await _readSystemPermissions();

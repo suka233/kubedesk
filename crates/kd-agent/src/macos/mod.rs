@@ -94,6 +94,7 @@ pub fn main() -> anyhow::Result<()> {
 struct Running {
     desk: Arc<Node>,
     handle: Rc<HostHandle>,
+    update_gate: Arc<kd_core::UpdateGate>,
     events: tokio::sync::broadcast::Receiver<HostEvent>,
     panel: LocalListener,
     _state: Rc<Panel>,
@@ -259,6 +260,8 @@ async fn host(directory: &Path, config: &Config, online: bool) -> anyhow::Result
         proxy: config.proxy.as_deref().map(str::parse).transpose()?,
         ..Default::default()
     })?;
+    let update_gate = Arc::new(kd_core::UpdateGate::default());
+    desk.set_update_gate(update_gate.clone());
     let prefs = fs::read(app_data.join("desktop.json"))
         .ok()
         .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
@@ -325,6 +328,7 @@ async fn host(directory: &Path, config: &Config, online: bool) -> anyhow::Result
     Ok(Running {
         desk,
         handle,
+        update_gate,
         events,
         panel,
         _state: state,
@@ -377,6 +381,12 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
                     let method = request["method"].as_str().context("missing method")?;
                     match method {
                         "status" => {},
+                        "updateActivity" => {
+                            let (active, idle) = running.as_ref()
+                                .map(|host| host.update_gate.activity())
+                                .unwrap_or((0, Duration::from_secs(24 * 60 * 60)));
+                            return Ok(json!({"active":active,"idleMillis":idle.as_millis()}));
+                        },
                         "screenRecording" => kd_sdk::permissions::request(kd_sdk::permissions::SystemPermission::ScreenRecording)?,
                         "accessibility" => kd_sdk::permissions::request(kd_sdk::permissions::SystemPermission::Accessibility)?,
                         "configure" => {
@@ -438,6 +448,28 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
                         "prepareUpdate" => {
                             stop_running(&mut running).await?;
                             paused = true;
+                        },
+                        "prepareBundleUpdate" => {
+                            if let Some(host) = running.as_ref() {
+                                let force = request["force"].as_bool().unwrap_or(false);
+                                let quiet = if request["requireQuiet"].as_bool() == Some(true) {
+                                    Duration::from_secs(3)
+                                } else {
+                                    Duration::ZERO
+                                };
+                                if !host.update_gate.lock_for_update(force, quiet) {
+                                    return Ok(json!({"busy":true}));
+                                }
+                                if let Err(error) = host.handle.shutdown().await {
+                                    host.update_gate.unlock();
+                                    return Err(error.into());
+                                }
+                                if let Some(host) = running.take() {
+                                    host.panel.shutdown().await;
+                                }
+                            }
+                            stop_requested = true;
+                            return Ok(json!({}));
                         },
                         "shutdownForUpdate" => {
                             if !paused { bail!("prepare the host for updating first"); }

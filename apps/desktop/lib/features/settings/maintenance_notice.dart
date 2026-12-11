@@ -7,11 +7,14 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import '../home/host_support.dart' show isLinuxDesktop;
 import '../onboarding/permission_guide.dart';
-import 'maintenance_settings.dart' show ManualDownloadButton;
+import 'maintenance_settings.dart' show ManualDownloadButton, confirmForcedUpdate;
 
 /// Verified update notification and the first-run host-permission entry point.
 class MaintenanceNotice extends StatefulWidget {
-  const MaintenanceNotice({super.key});
+  const MaintenanceNotice({super.key, this.promptForPermissions = true});
+
+  /// Lets a background relaunch stay in the tray.
+  final bool promptForPermissions;
   @override
   State<MaintenanceNotice> createState() => _MaintenanceNoticeState();
 }
@@ -23,7 +26,8 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
   void initState() {
     super.initState();
     // A Linux service needs no permission from the person at the computer.
-    if (!_permissionPromptShown &&
+    if (widget.promptForPermissions &&
+        !_permissionPromptShown &&
         !isLinuxDesktop(KubeDeskClient.instance) &&
         KubeDeskClient.instance.desktopMaintenance?.hostServiceSupported == true) {
       _permissionPromptShown = true;
@@ -56,6 +60,7 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
           UpdatePhase.available,
           UpdatePhase.downloading,
           UpdatePhase.ready,
+          UpdatePhase.waitingForSessions,
           UpdatePhase.installing,
         }.contains(status.phase)) {
           return const SizedBox.shrink();
@@ -70,16 +75,18 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
                 children: [
                   Expanded(
                     child: Text(
-                      manual != null
+                      status.phase == UpdatePhase.waitingForSessions
+                          ? context.l10n.updateWaitForSessions
+                          : manual != null
                           ? context.l10n.updateManualAvailable(status.version)
                           : context.l10n.updateAvailable(status.version),
                     ),
                   ),
                   if (status.busy)
-                    const SizedBox(
+                    SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator(strokeWidth: 2, value: status.progress),
                     )
                   else if (manual != null)
                     ManualDownloadButton(
@@ -87,22 +94,22 @@ class _MaintenanceNoticeState extends State<MaintenanceNotice> {
                       download: manual,
                       compact: true,
                     )
-                  else
+                  else if (status.phase == UpdatePhase.ready)
                     TextButton(
-                      onPressed: () => unawaited(
-                        _run(
-                          context,
-                          status.phase == UpdatePhase.ready
-                              ? maintenance.installUpdate
-                              : maintenance.downloadUpdate,
-                        ),
-                      ),
-                      child: Text(
-                        status.phase == UpdatePhase.ready
-                            ? context.l10n.updateInstall
-                            : context.l10n.updateDownload,
-                      ),
+                      onPressed: () => unawaited(_run(context, maintenance.restartToUpdate)),
+                      child: Text(context.l10n.updateInstall),
+                    )
+                  else if (status.phase == UpdatePhase.waitingForSessions) ...[
+                    TextButton(
+                      onPressed: () => unawaited(_run(context, maintenance.cancelPendingUpdate)),
+                      child: Text(context.l10n.updateCancelPending),
                     ),
+                    TextButton(
+                      onPressed: () =>
+                          unawaited(_run(context, () => confirmForcedUpdate(context, maintenance))),
+                      child: Text(context.l10n.updateRestartNow),
+                    ),
+                  ],
                 ],
               ),
             ),

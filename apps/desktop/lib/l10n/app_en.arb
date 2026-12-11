@@ -2970,7 +2970,7 @@
     }
   },
   "updateDownloading": "Downloading and verifying the installer…",
-  "updateReady": "Version {version} is verified. End all sessions before installing.",
+  "updateReady": "Version {version} is ready to install.",
   "@updateReady": {
     "placeholders": {
       "version": {
@@ -2978,9 +2978,21 @@
       }
     }
   },
+  "updateWaitForSessions": "The app will update when all sessions end.",
+  "updateCancelPending": "Cancel scheduled restart",
+  "updateRestartNow": "Restart now",
+  "updateForceConfirmation": "This will disconnect {count} active sessions.",
+  "@updateForceConfirmation": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "updateAutoInstallTitle": "Install updates when idle",
+  "updateAutoInstallHint": "Restarts after 10 minutes of inactivity in the tray with no open windows or sessions.",
   "updateInstalling": "Preparing installation and restart…",
   "updateCheck": "Check for updates",
-  "updateDownload": "Download update",
   "updateDownloadNew": "Download new version",
   "updateDownloadOpenFailed": "Couldn’t open the browser. Download it from {url}",
   "@updateDownloadOpenFailed": {
@@ -2990,7 +3002,7 @@
       }
     }
   },
-  "updateInstall": "Install and restart",
+  "updateInstall": "Restart to update",
   "permissionGuideHelperHint": "Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.",
   "@permissionGuideHelperHint": {
     "placeholders": {

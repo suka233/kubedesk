@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,9 @@ import '../../kd_bridge.dart';
 import '../update_check_schedule.dart';
 import 'native_store.dart';
 import 'native_updater.dart';
+
+typedef UpdatePresence = ({bool visible, bool mainOpen, bool hasTray, Duration idle});
+typedef _SessionActivity = ({int active, Duration idle, bool known});
 
 /// Owns the signed update workflow and the host handoff to the login item.
 class NativeDesktopMaintenance
@@ -25,6 +29,7 @@ class NativeDesktopMaintenance
     required this.beginHostHandoff,
     required this.finishHostHandoff,
     required this.prepareToExit,
+    this.closeUpdateSessions,
     this.hostSetting,
   });
   final String dataDir;
@@ -38,6 +43,9 @@ class NativeDesktopMaintenance
   final Future<void> Function() beginHostHandoff;
   final Future<void> Function() finishHostHandoff;
   final Future<void> Function() prepareToExit;
+  final Future<void> Function()? closeUpdateSessions;
+  Future<UpdatePresence> Function()? _presence;
+  Future<void> Function()? _quitAfterUpdate;
   final Future<String> Function(String kind)? hostSetting;
   static const _channel = MethodChannel('kubedesk/maintenance');
   static const _installerOfferChannel = MethodChannel('kubedesk/installer-offers');
@@ -45,6 +53,7 @@ class NativeDesktopMaintenance
   final _supportsInstallerOffers = defaultTargetPlatform == TargetPlatform.windows;
   final _updates = StreamController<UpdateStatus>.broadcast();
   final _autoCheckChanges = StreamController<bool>.broadcast();
+  final _autoInstallChanges = StreamController<bool>.broadcast();
   final _installerOfferChanges = StreamController<InstallerOffer?>.broadcast();
   final _pendingInstallerOfferFailures = <KdError>[];
   late final _installerOfferFailures = StreamController<KdError>.broadcast(
@@ -58,7 +67,21 @@ class NativeDesktopMaintenance
   Future<void>? _helperStart;
   bool _disposed = false;
   bool _updatesEnabled = false;
-  bool _checking = false;
+  Future<void>? _checkWork;
+  Future<void>? _downloadWork;
+  Future<void>? _installWork;
+  Timer? _progressTimer;
+  Timer? _retryTimer;
+  Timer? _sessionTimer;
+  Timer? _quietTimer;
+  bool _samplingProgress = false;
+  bool _polling = false;
+  bool _waitedQuiet = false;
+  bool _leaving = false;
+  int _downloadFailures = 0;
+
+  static const _sessionQuiet = Duration(seconds: 3);
+  static const _idleInstallDelay = Duration(minutes: 10);
   bool _installing = false;
   bool _checkAfterOperation = false;
   Map<String, dynamic> _brand = {};
@@ -68,15 +91,31 @@ class NativeDesktopMaintenance
   InstallerOffer? _currentInstallerOffer;
   InstallOutcome? _installOutcome;
 
+  /// Connects the updater to the desktop window lifecycle after startup.
+  void configureUpdateLifecycle({
+    required Future<UpdatePresence> Function() presence,
+    required Future<void> Function() quit,
+  }) {
+    _presence = presence;
+    _quitAfterUpdate = quit;
+  }
+
   Future<void> start() {
-    if (Platform.isMacOS) {
+    if (Platform.isMacOS && !Platform.environment.containsKey('KD_UPDATE_READY_FILE')) {
+      restoreHelperAfterLaunch();
+    }
+    return _updaterSetup = _startUpdater();
+  }
+
+  /// Restores the configured login item after a replacement reaches the desktop.
+  void restoreHelperAfterLaunch() {
+    if (Platform.isMacOS && _helperSetup == null && !_disposed) {
       unawaited(
         _helperSetup = _restoreConfiguredHelper().whenComplete(() {
           _helperSetup = null;
         }),
       );
     }
-    return _updaterSetup = _startUpdater();
   }
 
   Future<void> _startUpdater() async {
@@ -90,14 +129,15 @@ class NativeDesktopMaintenance
       _publish(
         UpdateStatus(phase: _updatesEnabled ? UpdatePhase.idle : UpdatePhase.disabled),
       );
-      if (_supportsInstallerOffers) await _startInstallerOffers(updater);
+      if (_supportsInstallerOffers || Platform.isMacOS) await _readInstallOutcome(updater);
+      if (_supportsInstallerOffers) await _startInstallerOffers();
       _refreshAutoChecks();
     } catch (error) {
       _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
     }
   }
 
-  Future<void> _startInstallerOffers(NativeUpdater updater) async {
+  Future<void> _readInstallOutcome(NativeUpdater updater) async {
     try {
       final response = await updater.request(NativeUpdater.takeInstallOutcomeOperation);
       if (response['outcome'] case final Map<String, dynamic> outcome) {
@@ -111,6 +151,9 @@ class NativeDesktopMaintenance
     } on KdError catch (error) {
       debugPrint('Unable to read the previous install outcome. $error');
     }
+  }
+
+  Future<void> _startInstallerOffers() async {
     if (_disposed) return;
     _installerOfferChannel.setMethodCallHandler((call) async {
       if (call.method == 'pending') await _runOfferOperation(_takePendingInstallerOffers);
@@ -187,7 +230,7 @@ class NativeDesktopMaintenance
     if (offer == null) return;
     await _runOfferOperation(() async {
       if (!identical(offer, _currentInstallerOffer)) return;
-      await _handoffInstall(NativeUpdater.installInstallerOfferOperation);
+      await _handoffInstallerOffer();
     });
   }
 
@@ -211,17 +254,23 @@ class NativeDesktopMaintenance
   }
 
   Future<void> _restoreConfiguredHelper() async {
-    final config = File('$dataDir/agent/agent.json');
     try {
-      if (await config.exists()) {
-        if (jsonDecode(await config.readAsString()) case {'enabled': true}) {
-          await _startConfiguredHelper();
-          if (!_disposed) await finishHostHandoff();
-        }
+      if (await _configuredHelperEnabled()) {
+        await _startConfiguredHelper();
+        if (!_disposed) await finishHostHandoff();
       }
     } on Exception {
       // A running login item can reconnect through the service panel later.
     }
+  }
+
+  Future<bool> _configuredHelperEnabled() async {
+    final config = File('$dataDir/agent/agent.json');
+    if (!await config.exists()) return false;
+    return switch (jsonDecode(await config.readAsString())) {
+      {'enabled': true} => true,
+      _ => false,
+    };
   }
 
   @override
@@ -255,133 +304,464 @@ class NativeDesktopMaintenance
     await _store.save();
   }
 
+  @override
+  bool get autoInstallWhenIdle => _store.autoInstallWhenIdle;
+
+  @override
+  Stream<bool> get autoInstallWhenIdleChanges => _autoInstallChanges.stream;
+
+  @override
+  Future<void> setAutoInstallWhenIdle(bool enabled) async {
+    if (_disposed) throw StateError('Desktop maintenance is disposed');
+    if (enabled != autoInstallWhenIdle) {
+      _store.autoInstallWhenIdle = enabled;
+      _autoInstallChanges.add(enabled);
+    }
+    await _store.save();
+  }
+
   void _refreshAutoChecks() {
     if (_disposed || !_updatesEnabled || !autoCheckForUpdates) {
       _autoChecks.stop();
       _checkAfterOperation = false;
       return;
     }
-    // A check in progress already covers this request. Let downloads and installs finish first.
-    _checkAfterOperation = _installing || _current.busy && _current.phase != UpdatePhase.checking;
+    _checkAfterOperation = _downloadWork != null || _installing;
     _autoChecks.start();
   }
+
+  bool get _waiting => _current.phase == UpdatePhase.waitingForSessions;
+  bool get _ready => _current.phase == UpdatePhase.ready || _waiting;
 
   void _publish(UpdateStatus value) {
     _current = value;
     if (_disposed) return;
     _updates.add(value);
-    _runDeferredCheck();
+    if (_ready && !_leaving) {
+      _sessionTimer ??= Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_poll()));
+    } else {
+      _sessionTimer?.cancel();
+      _sessionTimer = null;
+      _resetQuiet();
+    }
+  }
+
+  void _setPhase(
+    UpdatePhase phase, {
+    UpdateStatus? release,
+    String error = '',
+    double? progress,
+    int sessions = 0,
+  }) {
+    final version = release ?? _current;
+    _publish(
+      UpdateStatus(
+        phase: phase,
+        version: version.version,
+        notes: version.notes,
+        error: error,
+        progress: progress,
+        activeSessions: sessions,
+      ),
+    );
   }
 
   void _runDeferredCheck() {
-    if (_checkAfterOperation && !_current.busy && !_installing) {
+    if (_checkAfterOperation && _checkWork == null && _downloadWork == null && !_installing) {
       _checkAfterOperation = false;
       unawaited(checkForUpdates());
     }
   }
 
   @override
-  Future<void> checkForUpdates() async {
-    if (_disposed || !_updatesEnabled || _checking || _current.busy || _installing) {
-      return;
+  Future<void> checkForUpdates() {
+    if (_disposed || _leaving || !_updatesEnabled || _installing || _waiting) {
+      return Future.value();
     }
-    _checking = true;
+    if (_downloadWork != null) return Future.value();
+    return _checkWork ??= _check().whenComplete(() {
+      _checkWork = null;
+      _runDeferredCheck();
+    });
+  }
+
+  Future<void> _check() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    final previous = _current;
     _publish(const UpdateStatus(phase: UpdatePhase.checking));
     try {
-      final response = await _updater!.request(1, proxy: proxy());
+      final response = await _updater!.request(NativeUpdater.checkOperation, proxy: proxy());
+      if (_disposed || _leaving) return;
       final available = response['available'] as Map<String, dynamic>?;
       final channel = available?['channel'] as Map<String, dynamic>?;
-      final manual = this is ManualUpdateDownload;
-      if (manual) {
-        final platforms = channel?['platforms'] as Map<String, dynamic>?;
+      if (channel == null) {
+        _verifiedDownloadUrl = '';
+        _publish(const UpdateStatus(phase: UpdatePhase.idle));
+        return;
+      }
+      final release = UpdateStatus(
+        phase: UpdatePhase.available,
+        version: channel['version'] as String,
+        notes: channel['notes'] as String,
+      );
+      if (this is ManualUpdateDownload) {
+        final platforms = channel['platforms'] as Map<String, dynamic>?;
         final artifact = platforms?[available?['platform']] as Map<String, dynamic>?;
         _verifiedDownloadUrl = artifact?['url'] as String? ?? '';
+        _publish(release);
+      } else if (response['downloaded'] == true) {
+        _setPhase(UpdatePhase.ready, release: release, sessions: activeSessions());
+      } else {
+        _downloadFailures = 0;
+        await _startDownload(release);
       }
-      _publish(
-        channel == null
-            ? const UpdateStatus(phase: UpdatePhase.idle)
-            : UpdateStatus(
-                phase: !manual && response['downloaded'] == true
-                    ? UpdatePhase.ready
-                    : UpdatePhase.available,
-                version: channel['version'] as String,
-                notes: channel['notes'] as String,
-              ),
-      );
     } catch (error) {
-      _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
-    } finally {
-      _checking = false;
+      if (previous.phase == UpdatePhase.ready) {
+        _publish(previous);
+        debugPrint('Could not refresh the ready update ($error)');
+      } else {
+        _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
+      }
     }
   }
 
-  @override
-  Future<void> downloadUpdate() async {
-    if (_disposed || _installing || _current.phase != UpdatePhase.available) return;
-    final previous = _current;
-    _publish(
-      UpdateStatus(
-        phase: UpdatePhase.downloading,
-        version: previous.version,
-        notes: previous.notes,
-      ),
-    );
+  Future<void> _startDownload(UpdateStatus release) =>
+      _downloadWork ??= _download(release).whenComplete(() {
+        _downloadWork = null;
+        _runDeferredCheck();
+      });
+
+  Future<void> _download(UpdateStatus release) async {
+    _setPhase(UpdatePhase.downloading, release: release, progress: 0);
+    _progressTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      unawaited(_sampleProgress());
+    });
     try {
-      await _updater!.request(2, proxy: proxy());
-      _publish(
-        UpdateStatus(phase: UpdatePhase.ready, version: previous.version, notes: previous.notes),
-      );
+      await _updater!.request(NativeUpdater.downloadOperation, proxy: proxy());
+      if (_leaving || _disposed) return;
+      _setPhase(UpdatePhase.ready, sessions: activeSessions());
     } catch (error) {
-      _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
+      if (_leaving || _disposed) return;
+      _setPhase(UpdatePhase.failed, error: '$error');
+      final delay = Duration(seconds: math.min(5 << math.min(_downloadFailures++, 6), 300));
+      _retryTimer = Timer(delay, () {
+        _retryTimer = null;
+        if (!_disposed && !_leaving) unawaited(_startDownload(release));
+      });
+    } finally {
+      _progressTimer?.cancel();
+      _progressTimer = null;
+    }
+  }
+
+  Future<void> _sampleProgress() async {
+    if (_samplingProgress || _disposed || _leaving) return;
+    final download = _downloadWork;
+    _samplingProgress = true;
+    try {
+      final snapshot = await _updater!.request(NativeUpdater.downloadProgressOperation);
+      final progress = (snapshot['progress'] as num?)?.toDouble();
+      if (identical(download, _downloadWork) &&
+          _current.phase == UpdatePhase.downloading &&
+          progress != null &&
+          _current.progress != progress) {
+        _setPhase(UpdatePhase.downloading, progress: progress);
+      }
+    } on Object catch (error) {
+      debugPrint('Could not read update progress ($error)');
+    } finally {
+      _samplingProgress = false;
+    }
+  }
+
+  Future<_SessionActivity> _activity() async {
+    try {
+      final local = await _updater!.request(NativeUpdater.sessionActivityOperation);
+      final service = Platform.isWindows
+          ? await _updater!.request(NativeUpdater.serviceActivityOperation)
+          : Platform.isMacOS
+          ? await _optionalMacUpdateRpc('updateActivity')
+          : null;
+      final active = (local['active'] as int) + (service?['active'] as int? ?? 0);
+      final idle = local['idleMillis'] as int;
+      return (
+        active: math.max(active, activeSessions()),
+        idle: Duration(milliseconds: math.min(idle, service?['idleMillis'] as int? ?? idle)),
+        known: true,
+      );
+    } on Object {
+      return (active: activeSessions(), idle: Duration.zero, known: false);
+    }
+  }
+
+  void _resetQuiet() {
+    _quietTimer?.cancel();
+    _quietTimer = null;
+    _waitedQuiet = false;
+  }
+
+  Future<void> _poll() async {
+    if (_polling || !_ready || _installing || _disposed || _leaving) return;
+    _polling = true;
+    try {
+      final activity = await _activity();
+      if (!_ready || _installing || _disposed || _leaving) return;
+      if (_current.activeSessions != activity.active) {
+        _setPhase(_current.phase, sessions: activity.active);
+      }
+      if (_waiting) {
+        if (activity.active != 0 || !activity.known) {
+          _resetQuiet();
+        } else if (!_waitedQuiet) {
+          _quietTimer ??= Timer(_sessionQuiet, () {
+            _quietTimer = null;
+            _waitedQuiet = true;
+            unawaited(_poll());
+          });
+        } else if (activity.idle >= _sessionQuiet) {
+          await _startInstall(quiet: true);
+        }
+      } else if (autoInstallWhenIdle &&
+          activity.known &&
+          activity.active == 0 &&
+          activity.idle >= _idleInstallDelay) {
+        final presence = await _presence?.call();
+        if (presence != null &&
+            !presence.visible &&
+            presence.hasTray &&
+            presence.idle >= _idleInstallDelay &&
+            autoInstallWhenIdle &&
+            _current.phase == UpdatePhase.ready &&
+            !_leaving) {
+          await _startInstall(quiet: true, automatic: true);
+        }
+      }
+    } on Object catch (error) {
+      debugPrint('Could not finish the pending update ($error)');
+    } finally {
+      _polling = false;
     }
   }
 
   @override
-  Future<void> installUpdate() async {
-    if (_disposed || _current.phase != UpdatePhase.ready) return;
-    await _handoffInstall(NativeUpdater.installUpdateOperation, update: _current);
+  Future<void> restartToUpdate({bool force = false}) async {
+    if (!_ready || _installing || _disposed || _leaving || _waiting && !force) return;
+    if (!force) {
+      final activity = await _activity();
+      if (_current.phase != UpdatePhase.ready || _leaving || _disposed) return;
+      if (activity.active != 0) {
+        _setPhase(UpdatePhase.waitingForSessions, sessions: activity.active);
+        return;
+      }
+    }
+    await _startInstall(force: force);
   }
 
-  Future<void> _handoffInstall(int operation, {UpdateStatus? update}) async {
+  @override
+  Future<void> cancelPendingUpdate() async {
+    if (!_waiting) return;
+    _resetQuiet();
+    _setPhase(UpdatePhase.ready, sessions: _current.activeSessions);
+  }
+
+  /// Hands off a ready update after the desktop's normal session shutdown.
+  Future<void> installOnExit() async {
+    beginExit();
+    final installing = _installWork;
+    await installing;
+    if (_ready) {
+      await _startInstall(force: true, onExit: true);
+    } else if (_downloadWork != null) {
+      await _updater!.request(NativeUpdater.cancelDownloadOperation);
+      await _downloadWork;
+    }
+  }
+
+  /// Stops scheduling restarts while normal desktop shutdown drains sessions.
+  void beginExit() {
+    _leaving = true;
+    _retryTimer?.cancel();
+    _sessionTimer?.cancel();
+    _resetQuiet();
+  }
+
+  Future<void> _startInstall({
+    bool force = false,
+    bool quiet = false,
+    bool automatic = false,
+    bool onExit = false,
+  }) {
+    if (!_ready || _installing || _disposed || _leaving && !onExit) return Future.value();
+    return _installWork ??=
+        _install(
+          force: force,
+          quiet: quiet,
+          automatic: automatic,
+          onExit: onExit,
+        ).whenComplete(() {
+          _installWork = null;
+          _runDeferredCheck();
+        });
+  }
+
+  Future<void> _install({
+    required bool force,
+    required bool quiet,
+    required bool automatic,
+    required bool onExit,
+  }) async {
+    final previous = _current;
+    _installing = true;
+    _setPhase(UpdatePhase.installing);
+    final updater = _updater!;
+    var locked = false;
+    var stoppedHelper = false;
+    var handedOff = false;
+    try {
+      locked = force
+          ? (await updater.request(NativeUpdater.lockForForcedUpdateOperation))['locked'] == true
+          : quiet
+          ? (await updater.request(NativeUpdater.lockAfterSessionsOperation))['locked'] == true
+          : await updater.lockSessions(true);
+      if (!locked) throw _sessionsBusy;
+      if (force && !onExit) {
+        await closeUpdateSessions?.call().timeout(const Duration(seconds: 10));
+        await _drainLocalSessions(updater);
+      }
+      if (Platform.isMacOS) {
+        await _helperSetup;
+        final options = {
+          'force': force,
+          'requireQuiet': quiet,
+        };
+        var state = await _optionalMacUpdateRpc('prepareBundleUpdate', options);
+        if (state == null && await _configuredHelperEnabled()) {
+          await _ensureHelper(forUpdate: true);
+          state = await _rpc('prepareBundleUpdate', options);
+        }
+        if (state?['busy'] == true) throw _sessionsBusy;
+        stoppedHelper = state != null;
+        if (stoppedHelper) {
+          _helperStart = null;
+          await _waitForHelperExit();
+        }
+      }
+      final presence = onExit ? null : await _presence?.call();
+      if (_leaving && !onExit) {
+        _publish(previous);
+        return;
+      }
+      if (automatic &&
+          (!autoInstallWhenIdle ||
+              presence == null ||
+              presence.visible ||
+              !presence.hasTray ||
+              presence.idle < _idleInstallDelay)) {
+        _setPhase(UpdatePhase.ready);
+        return;
+      }
+      final tray = presence?.mainOpen == false;
+      final operation = onExit
+          ? NativeUpdater.installOnExitOperation
+          : switch ((force, quiet, tray)) {
+              (true, _, true) => NativeUpdater.forceRestartInTrayOperation,
+              (true, _, false) => NativeUpdater.forceRestartOperation,
+              (false, true, true) => NativeUpdater.restartInTrayAfterSessionsOperation,
+              (false, true, false) => NativeUpdater.restartAfterSessionsOperation,
+              (false, false, true) => NativeUpdater.restartInTrayOperation,
+              (false, false, false) => NativeUpdater.installUpdateOperation,
+            };
+      await updater.request(operation);
+      handedOff = true;
+      if (!onExit) {
+        final quit = _quitAfterUpdate;
+        if (quit != null) {
+          unawaited(quit());
+        } else {
+          await prepareToExit();
+          exit(0);
+        }
+      }
+    } catch (error) {
+      if (error is KdError && error.code == _sessionsBusy.code && !force) {
+        _setPhase(
+          automatic ? UpdatePhase.ready : UpdatePhase.waitingForSessions,
+          sessions: math.max(previous.activeSessions, activeSessions()),
+        );
+      } else {
+        _setPhase(UpdatePhase.failed, error: '$error');
+        rethrow;
+      }
+    } finally {
+      if (!handedOff) {
+        if (locked) await updater.lockSessions(false);
+        if (stoppedHelper) await _restoreConfiguredHelper();
+      }
+      _installing = false;
+    }
+  }
+
+  Future<void> _drainLocalSessions(NativeUpdater updater) async {
+    for (var attempt = 0; attempt < 100; attempt++) {
+      final activity = await updater.request(NativeUpdater.sessionActivityOperation);
+      if (activity['active'] == 0) return;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    throw _sessionsBusy;
+  }
+
+  Future<void> _handoffInstallerOffer() async {
     if (_installing || activeSessions() != 0) throw _sessionsBusy;
     _installing = true;
-    if (update != null) {
-      _publish(
-        UpdateStatus(phase: UpdatePhase.installing, version: update.version, notes: update.notes),
-      );
-    }
-    final macUpdate = update != null && Platform.isMacOS;
     var locked = false;
     try {
       locked = await _updater!.lockSessions(true);
-      if (!locked) throw _sessionsBusy;
-      if (macUpdate) {
-        await _rpc('prepareUpdate');
-        await _rpc('shutdownForUpdate');
-        _helperStart = null;
-      }
-      final sessions = activeSessions();
-      if (sessions != 0) throw _sessionsBusy;
-      await _updater!.request(operation, activeSessions: sessions);
-      if (update == null) _publishInstallerOffer(null);
+      if (!locked || activeSessions() != 0) throw _sessionsBusy;
+      await _updater!.request(NativeUpdater.installInstallerOfferOperation);
+      _publishInstallerOffer(null);
       await prepareToExit();
       exit(0);
-    } catch (error) {
+    } catch (_) {
       if (locked) await _updater!.lockSessions(false);
-      if (update != null) _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
-      if (macUpdate) {
-        try {
-          await _ensureHelper();
-        } catch (_) {
-          /* Surface the original installation error. */
-        }
-      }
       rethrow;
     } finally {
       _installing = false;
       _runDeferredCheck();
     }
   }
+
+  Future<Map<String, dynamic>?> _optionalMacUpdateRpc(
+    String method, [
+    Map<String, dynamic> params = const {},
+  ]) async {
+    try {
+      return await _rpc(method, params, false);
+    } on SocketException catch (error) {
+      if (error.osError?.errorCode case 2 || 61) return null;
+      rethrow;
+    }
+  }
+
+  Future<void> _waitForHelperExit() async {
+    for (var attempt = 0; attempt < 40; attempt++) {
+      try {
+        final socket = await _connectMacHelper();
+        socket.destroy();
+      } on SocketException catch (error) {
+        if (error.osError?.errorCode case 2 || 61) return;
+        rethrow;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    throw const KdError('agent', 'The host helper did not exit for the update');
+  }
+
+  Future<Socket> _connectMacHelper() => Socket.connect(
+    InternetAddress('$dataDir/agent/control.sock', type: InternetAddressType.unix),
+    0,
+    timeout: const Duration(seconds: 3),
+  );
 
   Future<void> _ensureHelper({bool forUpdate = false}) {
     // A stale UI poll must not relaunch a helper already stopped for replacement.
@@ -403,23 +783,28 @@ class NativeDesktopMaintenance
     }();
   }
 
-  Future<Map<String, dynamic>> _rpc(String method, [Map<String, dynamic> params = const {}]) async {
-    final forUpdate = method == 'prepareUpdate' || method == 'shutdownForUpdate';
+  Future<Map<String, dynamic>> _rpc(
+    String method, [
+    Map<String, dynamic> params = const {},
+    bool startIfMissing = true,
+  ]) async {
+    final forUpdate = const {
+      'prepareUpdate',
+      'shutdownForUpdate',
+      'prepareBundleUpdate',
+      'updateActivity',
+    }.contains(method);
     if (_current.phase == UpdatePhase.installing && !forUpdate) {
       throw const KdError('busy', 'An update is being installed');
     }
-    Future<Socket> connect() => Socket.connect(
-      InternetAddress('$dataDir/agent/control.sock', type: InternetAddressType.unix),
-      0,
-      timeout: const Duration(seconds: 3),
-    );
     late final Socket socket;
     try {
-      socket = await connect();
+      socket = await _connectMacHelper();
     } on SocketException {
+      if (!startIfMissing) rethrow;
       _helperStart = null;
       await _ensureHelper(forUpdate: forUpdate);
-      socket = await connect();
+      socket = await _connectMacHelper();
     }
     try {
       socket.write('${jsonEncode({'method': method, ...params})}\n');
@@ -555,17 +940,22 @@ class NativeDesktopMaintenance
     _disposed = true;
     if (_supportsInstallerOffers) _installerOfferChannel.setMethodCallHandler(null);
     _autoChecks.stop();
+    _progressTimer?.cancel();
+    _retryTimer?.cancel();
+    _sessionTimer?.cancel();
+    _resetQuiet();
+    if (_downloadWork != null) await _updater!.request(NativeUpdater.cancelDownloadOperation);
     await _helperSetup;
     await _updaterSetup;
     await _offerOperations;
-    // An in-flight request owns the native pointer until it returns.
-    while (_current.busy || _installing) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    await _checkWork;
+    await _downloadWork;
+    await _installWork;
     await _updater?.dispose();
     await Future.wait([
       _updates.close(),
       _autoCheckChanges.close(),
+      _autoInstallChanges.close(),
       _installerOfferChanges.close(),
       _installerOfferFailures.close(),
     ]);
@@ -587,6 +977,7 @@ class NativeLinuxDesktopMaintenance extends NativeDesktopMaintenance
     required super.beginHostHandoff,
     required super.finishHostHandoff,
     required super.prepareToExit,
+    super.closeUpdateSessions,
     super.hostSetting,
   });
 
@@ -660,10 +1051,4 @@ class NativeLinuxDesktopMaintenance extends NativeDesktopMaintenance
     if (url.isEmpty) return;
     await NativeDesktopMaintenance._channel.invokeMethod<void>('openUrl', url);
   }
-
-  @override
-  Future<void> downloadUpdate() async {}
-
-  @override
-  Future<void> installUpdate() async {}
 }

@@ -30,6 +30,37 @@ void main() {
     await ws.init();
   }
 
+  test(
+    'normal quit installs after session shutdown and an update restart skips the quit install',
+    () async {
+      for (final restart in [false, true]) {
+        final calls = <String>[];
+        final host = FakeWindowHost();
+        final workspace = Workspace(
+          host: host,
+          beginExit: () => calls.add('begin'),
+          stopSessions: () async => calls.add('stop'),
+          installOnExit: () async {
+            expect(host.calls, isNot(contains('quit')));
+            calls.add('install');
+          },
+        );
+        await workspace.init();
+        try {
+          if (restart) {
+            await workspace.quitForUpdate();
+          } else {
+            await workspace.closeWindowNow(workspace.mainWindow.viewId);
+          }
+          expect(calls, restart ? ['stop'] : ['begin', 'stop', 'install']);
+          expect(host.calls, contains('quit'));
+        } finally {
+          workspace.dispose();
+        }
+      }
+    },
+  );
+
   group('closing a window asks first when sessions would end', () {
     testWidgets('quit dialog: cancel keeps everything', (tester) async {
       await setUpWorkspace();

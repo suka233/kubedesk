@@ -7,6 +7,10 @@ import UserNotifications
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  private static var startsInTray: Bool {
+    CommandLine.arguments.contains("--update-start-in-tray")
+  }
+
   static func main() {
     if CommandLine.arguments.dropFirst().first == GuidePermissionProbe.argument {
       GuidePermissionProbe.runAndExit()
@@ -45,6 +49,19 @@ class AppDelegate: FlutterAppDelegate {
   override func applicationWillFinishLaunching(_ notification: Notification) {
     super.applicationWillFinishLaunching(notification)
     UNUserNotificationCenter.current().delegate = DesktopShell.shared
+    if Self.startsInTray { DesktopShell.shared.showUpdateTrayIcon() }
+  }
+
+  override func applicationDidHide(_ notification: Notification) {
+    super.applicationDidHide(notification)
+    DesktopShell.shared.showUpdateTrayIcon()
+  }
+
+  override func applicationDidFinishLaunching(_ notification: Notification) {
+    super.applicationDidFinishLaunching(notification)
+    if ProcessInfo.processInfo.environment["KD_UPDATE_LAUNCH_MODE"] == "window" {
+      WindowManager.shared.showMainWindow()
+    }
   }
 
   override func application(_ application: NSApplication, open urls: [URL]) {
@@ -65,7 +82,9 @@ class AppDelegate: FlutterAppDelegate {
   // AppKit requests an untitled window for an ordinary launch. URL launches
   // go through application(_:open:) and can leave the Flutter view hidden.
   override func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
-    if !DesktopShell.shared.openedForAppLink { WindowManager.shared.showMainWindow() }
+    if !Self.startsInTray && !DesktopShell.shared.openedForAppLink {
+      WindowManager.shared.showMainWindow()
+    }
     return true
   }
 
@@ -168,6 +187,7 @@ final class DesktopShell: NSObject, UNUserNotificationCenterDelegate {
   private var methods: FlutterMethodChannel?
   private var eventChannels: [FlutterEventChannel] = []
   private var statusItem: NSStatusItem?
+  var hasTrayIcon: Bool { statusItem != nil }
   private var badges: [(viewId: Int64, label: String)] = []
   private(set) var keepInTray = false
   var openedForAppLink = false
@@ -185,6 +205,8 @@ final class DesktopShell: NSObject, UNUserNotificationCenterDelegate {
   }
 
   func receiveAppLink(_ link: String) { openAppLinks.send(link) }
+
+  func showUpdateTrayIcon() { _ = ensureStatusItem() }
 
   func forgetBadge(for viewId: Int64) {
     guard badges.contains(where: { $0.viewId == viewId }) else { return }

@@ -162,6 +162,7 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
                     : l.updateAvailable(status.version),
               UpdatePhase.downloading => l.updateDownloading,
               UpdatePhase.ready => l.updateReady(status.version),
+              UpdatePhase.waitingForSessions => l.updateWaitForSessions,
               UpdatePhase.installing => l.updateInstalling,
               UpdatePhase.failed => status.error,
             };
@@ -174,13 +175,15 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
                 children: [
                   if (status.notes.isNotEmpty) Text(status.notes),
                   if (status.busy)
-                    const LinearProgressIndicator()
+                    LinearProgressIndicator(value: status.progress)
                   else
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        if (status.phase != UpdatePhase.disabled)
+                        if ((manual != null && status.phase != UpdatePhase.disabled) ||
+                            status.phase == UpdatePhase.idle ||
+                            status.phase == UpdatePhase.failed)
                           OutlinedButton(
                             onPressed: () => unawaited(_run(maintenance.checkForUpdates)),
                             child: Text(l.updateCheck),
@@ -190,17 +193,23 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
                             key: const ValueKey('settings-update-download-manual'),
                             download: manual,
                             onError: (message) => setState(() => _error = message),
-                          )
-                        else if (status.phase == UpdatePhase.available)
-                          FilledButton(
-                            onPressed: () => unawaited(_run(maintenance.downloadUpdate)),
-                            child: Text(l.updateDownload),
                           ),
                         if (status.phase == UpdatePhase.ready && manual == null)
                           FilledButton(
-                            onPressed: () => unawaited(_run(maintenance.installUpdate)),
+                            onPressed: () => unawaited(_run(maintenance.restartToUpdate)),
                             child: Text(l.updateInstall),
                           ),
+                        if (status.phase == UpdatePhase.waitingForSessions) ...[
+                          OutlinedButton(
+                            onPressed: () => unawaited(_run(maintenance.cancelPendingUpdate)),
+                            child: Text(l.updateCancelPending),
+                          ),
+                          FilledButton(
+                            onPressed: () =>
+                                unawaited(_run(() => confirmForcedUpdate(context, maintenance))),
+                            child: Text(l.updateRestartNow),
+                          ),
+                        ],
                       ],
                     ),
                 ],
@@ -211,6 +220,23 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
         if (maintenance.automaticUpdateSettings case final settings?) ...[
           Divider(color: context.kd.outline),
           _AutoCheckTile(settings: settings),
+          if (maintenance.manualUpdateDownload == null)
+            StreamBuilder<bool>(
+              stream: settings.autoInstallWhenIdleChanges,
+              initialData: settings.autoInstallWhenIdle,
+              builder: (context, snapshot) => MergeSemantics(
+                child: SettingTile(
+                  title: l.updateAutoInstallTitle,
+                  hint: l.updateAutoInstallHint,
+                  child: Switch(
+                    key: const ValueKey('settings-auto-install-update'),
+                    value: snapshot.data ?? settings.autoInstallWhenIdle,
+                    onChanged: (enabled) =>
+                        unawaited(_run(() => settings.setAutoInstallWhenIdle(enabled))),
+                  ),
+                ),
+              ),
+            ),
         ],
         if (_busy) const LinearProgressIndicator(),
         if (_error != null)
@@ -220,6 +246,31 @@ class _MaintenanceSettingsState extends State<MaintenanceSettings> {
           ),
       ],
     );
+  }
+}
+
+Future<void> confirmForcedUpdate(BuildContext context, DesktopMaintenance maintenance) async {
+  final l = context.l10n;
+  final accepted = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(l.updateRestartNow),
+      content: Text(l.updateForceConfirmation(maintenance.currentUpdate.activeSessions)),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(l.actionCancel),
+        ),
+        FilledButton(
+          key: const ValueKey('update-confirm-restart'),
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(l.updateRestartNow),
+        ),
+      ],
+    ),
+  );
+  if (accepted == true && maintenance.currentUpdate.phase == UpdatePhase.waitingForSessions) {
+    await maintenance.restartToUpdate(force: true);
   }
 }
 

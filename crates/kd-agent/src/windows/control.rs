@@ -3,16 +3,19 @@
 use super::{
     process::{self, ConsoleLogin, Token},
     sessions::Catalog,
+    updates::{Activity, InstallRequest, Installer},
     wide,
 };
 use crate::{
     config::Names,
-    control::Panel,
+    control::{Panel, PanelPeer},
     control_client::WindowsServiceAccess,
-    control_protocol::{self as wire, ConsoleAccount, WindowsHostStatus, WindowsPanelAccess},
+    control_protocol::{
+        self as wire, ClientMessage, ConsoleAccount, Failure, WindowsHostStatus, WindowsPanelAccess,
+    },
 };
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     future::Future,
     io,
     mem::size_of,
@@ -46,7 +49,7 @@ use windows_sys::Win32::{
             GetNamedPipeClientProcessId, GetNamedPipeClientSessionId, GetNamedPipeServerProcessId,
         },
         RemoteDesktop::ProcessIdToSessionId,
-        Threading::{GetCurrentProcessId, WaitForSingleObject},
+        Threading::{GetCurrentProcessId, GetProcessId, WaitForSingleObject},
     },
 };
 
@@ -164,9 +167,10 @@ pub(super) async fn serve(
     stop: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     catalog: Arc<Catalog>,
+    installer: Rc<Installer>,
 ) {
     tokio::join!(
-        serve_control(&panel, &stop, &epoch, &catalog),
+        serve_control(&panel, &stop, &epoch, &catalog, &installer),
         serve_status(&panel, &stop, &catalog),
     );
 }
@@ -176,6 +180,7 @@ async fn serve_control(
     stop: &Arc<AtomicBool>,
     epoch: &Arc<AtomicU64>,
     catalog: &Arc<Catalog>,
+    installer: &Rc<Installer>,
 ) {
     let name = name("control");
     while !stop.load(Ordering::Acquire) {
@@ -191,13 +196,14 @@ async fn serve_control(
             listen(
                 |first| create(&name, sid, false, first),
                 || authorized_console(&console),
-                |pipe| {
-                    let (panel, console, catalog, stop, epoch) = (
+                |mut pipe| {
+                    let (panel, console, catalog, stop, epoch, installer) = (
                         panel.clone(),
                         console.clone(),
                         catalog.clone(),
                         stop.clone(),
                         epoch.clone(),
+                        installer.clone(),
                     );
                     async move {
                         let peer = Peer::query(&pipe)?;
@@ -209,16 +215,48 @@ async fn serve_control(
                             .as_ref()
                             .and_then(|user| catalog.console_login(user));
                         let handle = pipe.as_raw_handle();
-                        panel
-                            .serve_panel(pipe, Some(peer.session), console_login, move || {
-                                peer.alive()
+                        // SAFETY: the peer process handle is still owned by this connection.
+                        let pid = unsafe { GetProcessId(peer.process.as_raw_handle()) };
+                        let session = peer.session;
+                        let sid = peer.sid.clone();
+                        let authorized = move || {
+                            peer.alive()
                                 && !stop.load(Ordering::Acquire)
                                 && process::console_login().is_ok_and(|current| current == *console)
                                 && epoch.load(Ordering::Acquire) == generation
-                                // SAFETY: Panel owns the connected pipe throughout this check.
+                                // SAFETY: the connected pipe was read before checking the peer.
                                 && unsafe { peer.matches_pipe(handle) }
-                            })
-                            .await
+                        };
+                        let hello = timed(wire::read(&mut pipe)).await?;
+                        if !authorized() {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        match hello {
+                            ClientMessage::UpdateActivity => {
+                                timed(wire::write(&mut pipe, &installer.activity())).await
+                            }
+                            ClientMessage::InstallUpdate(request) => {
+                                installer
+                                    .serve(&mut pipe, request, pid, &sid, authorized)
+                                    .await
+                            }
+                            hello => {
+                                panel
+                                    .serve_peer_after_hello(
+                                        pipe,
+                                        PanelPeer {
+                                            session: Some(session),
+                                            console_login,
+                                            interactive: true,
+                                            settings_read_only: false,
+                                        },
+                                        authorized,
+                                        |_| Ok(()),
+                                        hello,
+                                    )
+                                    .await
+                            }
+                        }
                     }
                 },
             )
@@ -299,6 +337,83 @@ pub async fn connect() -> io::Result<NamedPipeClient> {
     let pipe = open_command_pipe(&name("control"))?;
     verify_server(&pipe)?;
     Ok(pipe)
+}
+
+async fn timed<T>(request: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+}
+
+/// Reads the installed service's session count and quiet time over the authenticated pipe.
+pub async fn update_activity() -> anyhow::Result<Option<(usize, u64)>> {
+    if !installed_for_update()? {
+        return Ok(None);
+    }
+    let mut pipe = connect().await?;
+    timed(wire::write(&mut pipe, &ClientMessage::UpdateActivity)).await?;
+    let activity: Activity = timed(wire::read(&mut pipe)).await?;
+    Ok(Some((activity.active, activity.idle_millis)))
+}
+
+/// Transfers an authenticated release to the installed service and returns its result-file location.
+pub async fn install_update(
+    download: &kd_core::update::DownloadedUpdate,
+    force: bool,
+    quiet: Duration,
+) -> anyhow::Result<Option<std::path::PathBuf>> {
+    use std::io::Read;
+    use tokio::io::AsyncWriteExt;
+
+    if !installed_for_update()? {
+        return Ok(None);
+    }
+    let mut file = File::open(download.path())?;
+    let mut pipe = connect().await?;
+    let (channel, signature) = download.update().signed_channel();
+    let request = ClientMessage::InstallUpdate(InstallRequest {
+        channel: std::str::from_utf8(channel)?.into(),
+        signature: signature.to_vec(),
+        force,
+        require_quiet: !quiet.is_zero(),
+    });
+    timed(wire::write(&mut pipe, &request)).await?;
+    let accepted: Result<u64, Failure> = timed(wire::read(&mut pipe)).await?;
+    let mut remaining = accepted?;
+    anyhow::ensure!(
+        remaining == download.update().artifact().size,
+        "service accepted a different installer"
+    );
+    let mut buffer = [0; 64 * 1024];
+    while remaining > 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..count])?;
+        timed(pipe.write_all(&buffer[..count])).await?;
+        remaining -= count as u64;
+    }
+    let staged: Result<std::path::PathBuf, Failure> =
+        tokio::time::timeout(Duration::from_secs(20), wire::read(&mut pipe)).await??;
+    Ok(Some(staged?))
+}
+
+fn installed_for_update() -> io::Result<bool> {
+    use windows_service::{
+        service::ServiceAccess,
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+    use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
+
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(io::Error::other)?;
+    match manager.open_service(Names::default().service, ServiceAccess::QUERY_STATUS) {
+        Ok(_) => Ok(true),
+        Err(windows_service::Error::Winapi(error))
+            if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(io::Error::other(error)),
+    }
 }
 
 fn open_command_pipe(name: &str) -> io::Result<NamedPipeClient> {

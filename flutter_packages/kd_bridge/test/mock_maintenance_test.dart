@@ -36,6 +36,33 @@ void main() {
     expect(maintenance.takeInstallOutcome(), isNull);
   });
 
+  test('mock can display every update phase and exercise the restart controls', () async {
+    final maintenance = MockDesktopMaintenance(autoCheckForUpdates: false);
+    addTearDown(maintenance.dispose);
+    for (final phase in UpdatePhase.values) {
+      final status = UpdateStatus(
+        phase: phase,
+        version: '2.0.0',
+        progress: phase == UpdatePhase.downloading ? 0.4 : null,
+        activeSessions: phase == UpdatePhase.ready || phase == UpdatePhase.waitingForSessions
+            ? 2
+            : 0,
+        error: phase == UpdatePhase.failed ? 'Download failed' : '',
+      );
+      final event = maintenance.updates.first;
+      maintenance.simulateUpdate(status);
+      expect(await event, same(status));
+      expect(maintenance.currentUpdate, same(status));
+    }
+    maintenance.simulateUpdate(const UpdateStatus(phase: UpdatePhase.ready, activeSessions: 2));
+    await maintenance.restartToUpdate();
+    expect(maintenance.currentUpdate.phase, UpdatePhase.waitingForSessions);
+    await maintenance.cancelPendingUpdate();
+    expect(maintenance.currentUpdate.phase, UpdatePhase.ready);
+    await maintenance.restartToUpdate(force: true);
+    expect(maintenance.currentUpdate.phase, UpdatePhase.installing);
+  });
+
   testWidgets('mock checks at startup and every six hours while enabled', (tester) async {
     final client = MockKubeDeskClient(
       options: const MockOptions.test(),

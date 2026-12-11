@@ -15,6 +15,7 @@ pub mod registry;
 pub mod service;
 mod sessions;
 pub mod tray;
+pub(crate) mod updates;
 pub mod upgrade;
 pub mod user;
 

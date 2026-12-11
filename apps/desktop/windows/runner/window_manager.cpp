@@ -1012,6 +1012,19 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
 
   if (method == "capabilities") {
     result->Success(Capabilities());
+  } else if (method == "updatePresence") {
+    const auto* main = FindByViewId(main_view_id_);
+    const bool visible = std::any_of(entries_.begin(), entries_.end(), [](const auto& item) {
+      return IsWindowVisible(item.second.hwnd) != FALSE;
+    });
+    LASTINPUTINFO input{sizeof(LASTINPUTINFO), 0};
+    const int64_t idle = GetLastInputInfo(&input) ? GetTickCount() - input.dwTime : 0;
+    result->Success(Value(Map{
+        {Value("visible"), Value(visible)},
+        {Value("mainOpen"), Value(main && IsWindowVisible(main->hwnd))},
+        {Value("hasTray"), Value(desktop_.has_tray_icon())},
+        {Value("idleMillis"), Value(idle)},
+    }));
   } else if (method == "createWindow") {
     CreateWindowFromArgs(args, std::move(result));
     return;

@@ -4008,17 +4008,34 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String updateReady(String version) {
-    return '版本 $version 已校验。请结束所有会话后安装。';
+    return '版本 $version 已校验，可以安装。';
   }
 
   @override
-  String get updateInstalling => '正在准备安装并重启…';
+  String get updateWaitForSessions => '所有会话结束后将自动更新。';
+
+  @override
+  String get updateCancelPending => '取消待更新';
+
+  @override
+  String get updateRestartNow => '立即重启';
+
+  @override
+  String updateForceConfirmation(int count) {
+    return '这将断开 $count 个活动会话。';
+  }
+
+  @override
+  String get updateAutoInstallTitle => '空闲时自动安装更新';
+
+  @override
+  String get updateAutoInstallHint => '没有打开的窗口和会话，且在托盘或菜单栏空闲满 10 分钟后，重启以更新。';
+
+  @override
+  String get updateInstalling => '正在准备重启以更新…';
 
   @override
   String get updateCheck => '检查更新';
-
-  @override
-  String get updateDownload => '下载更新';
 
   @override
   String get updateDownloadNew => '下载新版本';
@@ -4029,7 +4046,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get updateInstall => '安装并重启';
+  String get updateInstall => '重启以更新';
 
   @override
   String permissionGuideHelperHint(String product) {

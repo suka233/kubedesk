@@ -1077,30 +1077,47 @@ impl Panel {
     where
         S: AsyncRead + AsyncWrite + Unpin + 'static,
     {
+        let hello = tokio::time::timeout(Duration::from_secs(3), wire::read(&mut stream))
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        self.serve_peer_after_hello(stream, peer, authorized, permitted, hello)
+            .await
+    }
+
+    pub(crate) async fn serve_peer_after_hello<S>(
+        self: Rc<Self>,
+        mut stream: S,
+        peer: PanelPeer,
+        authorized: impl Fn() -> bool + 'static,
+        permitted: impl Fn(&Command) -> Result<(), Failure> + 'static,
+        hello: ClientMessage,
+    ) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + 'static,
+    {
         if !self.healthy.get() {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
-        let (live_events, host_rejections, group_chat, fraud_warnings_supported) =
-            match tokio::time::timeout(Duration::from_secs(3), wire::read(&mut stream)).await {
-                Ok(Ok(ClientMessage::Hello {
-                    version: VERSION,
-                    events,
-                    host_rejections,
-                    group_chat,
-                    fraud_warnings_supported,
-                })) => (
-                    events,
-                    host_rejections,
-                    group_chat,
-                    fraud_warnings_supported,
-                ),
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "unsupported control handshake",
-                    ));
-                }
-            };
+        let (live_events, host_rejections, group_chat, fraud_warnings_supported) = match hello {
+            ClientMessage::Hello {
+                version: VERSION,
+                events,
+                host_rejections,
+                group_chat,
+                fraud_warnings_supported,
+            } => (
+                events,
+                host_rejections,
+                group_chat,
+                fraud_warnings_supported,
+            ),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsupported control handshake",
+                ));
+            }
+        };
         if !authorized() || !self.healthy.get() {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }

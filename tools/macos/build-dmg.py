@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a branded, signed macOS app and an Applications-link DMG."""
+"""Build a signed macOS app, an Applications-link DMG and an update ZIP."""
 import os
 import pathlib
 import plistlib
@@ -18,9 +18,12 @@ version = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['package
 product, identifier = brand['product_name'], brand['application_id']
 if not product or any(c in product for c in '\n\r/\\:$#"') or not all(c.isascii() and (c.isalnum() or c in '._-') for c in identifier):
     raise SystemExit('Invalid package identity')
-for name in ['KD_DEVSIGN_CERT', 'KD_DEVSIGN_KEY']:
+release = bool(os.environ.get('KD_RELEASE_IDENTITY') or os.environ.get('KD_NOTARY_PROFILE'))
+signing_settings = (['KD_RELEASE_IDENTITY', 'KD_NOTARY_PROFILE'] if release
+                    else ['KD_DEVSIGN_CERT', 'KD_DEVSIGN_KEY'])
+for name in signing_settings:
     if not os.environ.get(name):
-        raise SystemExit(f'Set {name} to the stable development signing material')
+        raise SystemExit(f'Set {name} before packaging the app')
 target = root / os.environ.get('CARGO_TARGET_DIR', 'target')
 environment = dict(os.environ, KD_BRAND_FILE=str(brand_path), CARGO_TARGET_DIR=str(target),
                    FLUTTER_XCODE_ARCHS=' '.join(architectures), FLUTTER_XCODE_ONLY_ACTIVE_ARCH='NO')
@@ -43,15 +46,21 @@ host_rpath = '/usr/local/lib/.'
 if any(line.strip().startswith(f'path {host_rpath} (offset ') for line in engine_load_commands.splitlines()):
     subprocess.run(['install_name_tool', '-delete_rpath', host_rpath, str(engine)], check=True)
 subprocess.run([sys.executable, str(root / 'tools/macos/audit-bundle.py'), str(app), '--archs', *architectures], check=True)
-subprocess.run([str(root / 'tools/macos/sign-dev.sh'), str(app)], env=environment, check=True)
+signer = 'sign-release.sh' if release else 'sign-dev.sh'
+subprocess.run([str(root / 'tools/macos' / signer), str(app)], env=environment, check=True)
 output = target / 'macos'
 output.mkdir(parents=True, exist_ok=True)
 suffix = f'-{architectures[0]}' if len(architectures) == 1 else ''
 image = output / f'{product}-{version}{suffix}.dmg'
+archive = output / f'{product}-{version}{suffix}-app.zip'
 with tempfile.TemporaryDirectory(prefix='app-dmg-', dir=output) as staging:
     staging = pathlib.Path(staging)
     subprocess.run(['ditto', str(app), str(staging / app.name)], check=True)
     (staging / 'Applications').symlink_to('/Applications')
     subprocess.run(['hdiutil', 'create', '-ov', '-format', 'UDZO', '-volname', product,
                     '-srcfolder', str(staging), str(image)], check=True)
-print(image.relative_to(root) if image.is_relative_to(root) else image)
+    zipped = staging / archive.name
+    subprocess.run(['ditto', '-c', '-k', '--keepParent', str(app), str(zipped)], check=True)
+    zipped.replace(archive)
+for package in (image, archive):
+    print(package.relative_to(root) if package.is_relative_to(root) else package)

@@ -2,15 +2,39 @@ import 'client.dart';
 import 'models.dart';
 
 /// State of the authenticated update workflow.
-enum UpdatePhase { disabled, idle, checking, available, downloading, ready, installing, failed }
+enum UpdatePhase {
+  disabled,
+  idle,
+  checking,
+  available,
+  downloading,
+  ready,
+  waitingForSessions,
+  installing,
+  failed,
+}
 
 /// Immutable UI snapshot; release text comes only from verified channel bytes.
 class UpdateStatus {
-  const UpdateStatus({required this.phase, this.version = '', this.notes = '', this.error = ''});
+  const UpdateStatus({
+    required this.phase,
+    this.version = '',
+    this.notes = '',
+    this.error = '',
+    this.progress,
+    this.activeSessions = 0,
+  });
   final UpdatePhase phase;
   final String version;
   final String notes;
   final String error;
+
+  /// Verified size fraction received in the current download attempt.
+  final double? progress;
+
+  /// Incoming and outgoing sessions when an update is ready or waiting.
+  final int activeSessions;
+
   bool get busy =>
       const {UpdatePhase.checking, UpdatePhase.downloading, UpdatePhase.installing}.contains(phase);
 }
@@ -47,10 +71,13 @@ abstract interface class DesktopMaintenance {
   UpdateStatus get currentUpdate;
   Stream<UpdateStatus> get updates;
   Future<void> checkForUpdates();
-  Future<void> downloadUpdate();
 
-  /// Refuses active sessions, hands off to the installer and exits the desktop app.
-  Future<void> installUpdate();
+  /// Installs and restarts, waiting for sessions to finish unless [force] closes them.
+  Future<void> restartToUpdate({bool force = false});
+
+  /// Cancels a requested restart that is waiting for sessions.
+  Future<void> cancelPendingUpdate();
+
   Future<HostServiceStatus> hostServiceStatus();
   Future<void> setHostServicePassword(String password);
   Future<void> setHostServiceEnabled(bool enabled);
@@ -60,7 +87,7 @@ abstract interface class DesktopMaintenance {
   Future<void> openHelperSettings(SystemPermission permission);
 }
 
-/// Local preference for automatic update checks on desktop.
+/// Local preferences for desktop updates.
 abstract interface class AutomaticUpdateSettings {
   /// Defaults to true. Read after the client has started.
   bool get autoCheckForUpdates;
@@ -70,6 +97,12 @@ abstract interface class AutomaticUpdateSettings {
 
   /// Broadcasts changes. Read [autoCheckForUpdates] for the initial value.
   Stream<bool> get autoCheckForUpdatesChanges;
+
+  /// Defaults to true. Controls installation while the desktop is idle in the tray.
+  bool get autoInstallWhenIdle;
+
+  Future<void> setAutoInstallWhenIdle(bool enabled);
+  Stream<bool> get autoInstallWhenIdleChanges;
 }
 
 /// Exposes automatic update preferences on maintenance implementations that support them.
@@ -82,9 +115,7 @@ extension DesktopMaintenanceSettings on DesktopMaintenance {
 }
 
 /// Desktop builds that announce updates but cannot install them in place
-/// (Linux packages). For these, [UpdatePhase.available] is the last phase:
-/// [DesktopMaintenance.downloadUpdate] and [DesktopMaintenance.installUpdate]
-/// do nothing, and the user downloads the new package in the browser.
+/// (Linux packages). [UpdatePhase.available] provides the URL for the browser.
 abstract interface class ManualUpdateDownload {
   /// Address of the package for [UpdateStatus.version], taken from the
   /// verified channel. Empty unless the phase is [UpdatePhase.available].

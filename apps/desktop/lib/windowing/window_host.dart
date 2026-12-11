@@ -502,6 +502,20 @@ class NativeWindowHost implements WindowHost {
   @override
   Future<void> quit() => _call('quit');
 
+  /// Native window visibility and system input idle time for automatic updates.
+  Future<({bool visible, bool mainOpen, bool hasTray, Duration idle})> updatePresence() async {
+    final state = (await _channel.invokeMapMethod<String, Object?>('updatePresence'))!;
+    return (
+      visible: state['visible'] as bool,
+      mainOpen: state['mainOpen'] as bool,
+      hasTray: state['hasTray'] as bool,
+      idle: Duration(milliseconds: state['idleMillis'] as int),
+    );
+  }
+
+  /// Signals that a replacement app reached its first usable frame.
+  Future<void> acknowledgeUpdateLaunch() => _call('updateLaunchReady');
+
   @override
   Future<ScreenSnapshot> snapshot() async {
     final m = await _channel.invokeMapMethod<Object?, Object?>('snapshot');

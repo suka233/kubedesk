@@ -25,7 +25,7 @@ workspace = ["kd-session/workspace", "screen", "dep:kd-a11y", "dep:image"]
 
 [dependencies]
 kd-assist = { workspace = true, default-features = false }
-reqwest = { workspace = true, features = ["json"] }
+reqwest = { workspace = true, features = ["json", "socks"] }
 rustls.workspace = true
 kd-session = { workspace = true, features = ["runtime"] }
 kd-crypto.workspace = true

@@ -225,6 +225,28 @@ final class WindowManager: NSObject, NSWindowDelegate {
         "chromeHeight": chromeHeight,
         "leadingInset": trafficLightInset(),
       ])
+    case "updatePresence":
+      func isOpen(_ window: NSWindow) -> Bool { window.isVisible || window.isMiniaturized }
+      // CoreGraphics defines all input event types as the all-bits-set value.
+      let anyInput = unsafeBitCast(UInt32.max, to: CGEventType.self)
+      let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
+      let openWindow = entries.values.contains { isOpen($0.window) } ||
+        (NSApp.modalWindow.map(isOpen) ?? false)
+      result([
+        "visible": !NSApp.isHidden && openWindow,
+        "mainOpen": !NSApp.isHidden && (entries[mainViewId].map { isOpen($0.window) } ?? false),
+        "hasTray": DesktopShell.shared.hasTrayIcon,
+        "idleMillis": Int(min(idle, 86400) * 1000),
+      ])
+    case "updateLaunchReady":
+      do {
+        if let path = ProcessInfo.processInfo.environment["KD_UPDATE_READY_FILE"] {
+          try Data(String(getpid()).utf8).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        }
+        result(nil)
+      } catch {
+        result(FlutterError(code: "update", message: error.localizedDescription, details: nil))
+      }
     case "createWindow":
       createWindow(args, result: result)
     case "updateRemoteAppWindow":

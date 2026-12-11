@@ -74,23 +74,46 @@
     "zh": "正在下载并校验安装包…"
   },
   "updateReady": {
-    "en": "Version {version} is verified. End all sessions before installing.",
-    "zh": "版本 {version} 已校验。请结束所有会话后安装。",
+    "en": "Version {version} is ready to install.",
+    "zh": "版本 {version} 已校验，可以安装。",
     "placeholders": {
       "version": "String"
     }
   },
+  "updateWaitForSessions": {
+    "en": "The app will update when all sessions end.",
+    "zh": "所有会话结束后将自动更新。"
+  },
+  "updateCancelPending": {
+    "en": "Cancel scheduled restart",
+    "zh": "取消待更新"
+  },
+  "updateRestartNow": {
+    "en": "Restart now",
+    "zh": "立即重启"
+  },
+  "updateForceConfirmation": {
+    "en": "This will disconnect {count} active sessions.",
+    "zh": "这将断开 {count} 个活动会话。",
+    "placeholders": {
+      "count": "int"
+    }
+  },
+  "updateAutoInstallTitle": {
+    "en": "Install updates when idle",
+    "zh": "空闲时自动安装更新"
+  },
+  "updateAutoInstallHint": {
+    "en": "Restarts after 10 minutes of inactivity in the tray with no open windows or sessions.",
+    "zh": "没有打开的窗口和会话，且在托盘或菜单栏空闲满 10 分钟后，重启以更新。"
+  },
   "updateInstalling": {
     "en": "Preparing installation and restart…",
-    "zh": "正在准备安装并重启…"
+    "zh": "正在准备重启以更新…"
   },
   "updateCheck": {
     "en": "Check for updates",
     "zh": "检查更新"
-  },
-  "updateDownload": {
-    "en": "Download update",
-    "zh": "下载更新"
   },
   "updateDownloadNew": {
     "en": "Download new version",
@@ -104,8 +127,8 @@
     }
   },
   "updateInstall": {
-    "en": "Install and restart",
-    "zh": "安装并重启"
+    "en": "Restart to update",
+    "zh": "重启以更新"
   },
   "permissionGuideHelperHint": {
     "en": "Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.",

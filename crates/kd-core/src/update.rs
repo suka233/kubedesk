@@ -6,6 +6,7 @@ use std::{
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -28,7 +29,9 @@ pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const MANIFEST_LIMIT: usize = 256 * 1024;
 const ARTIFACT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const ARTIFACT_REDIRECT_LIMIT: usize = 5;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const CHANNEL_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
 
 /// An update-channel or artifact validation failure.
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +54,9 @@ pub enum Error {
     /// Artifact size or SHA-256 differs from the signed metadata.
     #[error("update artifact size or SHA-256 does not match the signed channel")]
     Integrity,
+    /// The download did not deliver any bytes within the inactivity limit.
+    #[error("update download stalled")]
+    Stalled,
     /// HTTP transport failure.
     #[error(transparent)]
     Http(#[from] reqwest::Error),
@@ -77,6 +83,17 @@ pub struct Artifact {
     pub sha256: String,
 }
 
+impl Artifact {
+    /// Checks a streamed artifact against the byte length and SHA-256 in the signed channel.
+    pub fn verify_digest(&self, size: u64, digest: &[u8]) -> Result<()> {
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        if size != self.size || !hex.eq_ignore_ascii_case(&self.sha256) {
+            return Err(Error::Integrity);
+        }
+        Ok(())
+    }
+}
+
 /// Channel bytes are verified before this structure is deserialized.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -87,7 +104,7 @@ pub struct Channel {
     pub released_at: String,
     /// Plain-text release notes.
     pub notes: String,
-    /// Installers indexed by operating system and architecture.
+    /// Installers and optional alternate entries indexed by platform and format.
     pub platforms: BTreeMap<String, Artifact>,
 }
 
@@ -96,6 +113,8 @@ pub struct Channel {
 pub struct AvailableUpdate {
     channel: Channel,
     platform: String,
+    #[serde(skip)]
+    signed: (Arc<[u8]>, Arc<[u8]>),
 }
 
 impl AvailableUpdate {
@@ -105,7 +124,22 @@ impl AvailableUpdate {
     }
     /// Authenticated installer for the selected platform.
     pub fn artifact(&self) -> &Artifact {
-        &self.channel.platforms[&self.platform]
+        &self.channel.platforms[self.artifact_key()]
+    }
+
+    /// Exact verified channel bytes and detached signature for an independent verifier.
+    pub fn signed_channel(&self) -> (&[u8], &[u8]) {
+        (&self.signed.0, &self.signed.1)
+    }
+
+    fn artifact_key(&self) -> &str {
+        if self.platform.starts_with("macos-") {
+            let zip = format!("{}-zip", self.platform);
+            if let Some((key, _)) = self.channel.platforms.get_key_value(&zip) {
+                return key;
+            }
+        }
+        &self.platform
     }
 }
 
@@ -142,7 +176,9 @@ impl DownloadedUpdate {
             }
             digest.update(&buffer[..count]);
         }
-        check_digest(self.update.artifact(), size, &digest.finalize())
+        self.update
+            .artifact()
+            .verify_digest(size, &digest.finalize())
     }
     /// Keeps the verified file alive for the detached installer process.
     pub fn persist(self) -> Result<PathBuf> {
@@ -203,7 +239,67 @@ pub fn verify_channel(bytes: &[u8], signature: &[u8], key: &[u8; 32]) -> Result<
             return Err(Error::Invalid("invalid artifact size or SHA-256".into()));
         }
     }
+    // Older readers accept arbitrary platform keys, but reject unknown artifact fields.
+    for (name, mirror) in &channel.platforms {
+        if let Some((base, order)) = name.rsplit_once("-mirror-") {
+            let order_ok = order
+                .parse::<u32>()
+                .is_ok_and(|number| number > 0 && number.to_string() == order);
+            let primary = channel.platforms.get(base);
+            if !order_ok
+                || base.contains("-mirror-")
+                || !primary.is_some_and(|primary| {
+                    primary.size == mirror.size
+                        && primary.sha256.eq_ignore_ascii_case(&mirror.sha256)
+                })
+            {
+                return Err(Error::Invalid(
+                    "mirror must describe the primary artifact".into(),
+                ));
+            }
+        }
+        if let Some(base) = name.strip_suffix("-zip")
+            && (!base.starts_with("macos-") || !channel.platforms.contains_key(base))
+        {
+            return Err(Error::Invalid(
+                "macOS zip requires a compatible DMG entry".into(),
+            ));
+        }
+    }
     Ok(channel)
+}
+
+/// Gets the verification key from the build configuration.
+pub fn embedded_public_key() -> Result<[u8; 32]> {
+    let encoded = crate::build_config().update_public_key;
+    if encoded.is_empty() {
+        return Err(Error::Disabled);
+    }
+    BASE64_STANDARD
+        .decode(encoded)
+        .map_err(|_| Error::Invalid("invalid channel public key".into()))?
+        .try_into()
+        .map_err(|_| Error::Invalid("invalid channel public key length".into()))
+}
+
+/// Authorizes only a newer Windows installer from an independently verified channel.
+pub fn verify_windows_installer_channel(
+    bytes: &[u8],
+    signature: &[u8],
+    key: &[u8; 32],
+    current: &str,
+) -> Result<(String, Artifact)> {
+    let mut channel = verify_channel(bytes, signature, key)?;
+    if !is_newer(&channel.version, current)? {
+        return Err(Error::Invalid(
+            "installer is not newer than the installed service".into(),
+        ));
+    }
+    let artifact = channel
+        .platforms
+        .remove("windows-x86_64")
+        .ok_or_else(|| Error::Invalid("channel has no Windows installer".into()))?;
+    Ok((channel.version, artifact))
 }
 
 /// Compares semantic version precedence, ignoring build metadata.
@@ -223,23 +319,19 @@ pub struct Updater {
     key: [u8; 32],
     current: String,
     platform: String,
+    stall: Duration,
 }
 
 impl Updater {
     /// Uses the brand configuration and the current binary's version/platform.
     pub fn from_build() -> Result<Self> {
         let config = crate::build_config();
-        if config.update_channel_url.is_empty() || config.update_public_key.is_empty() {
+        if config.update_channel_url.is_empty() {
             return Err(Error::Disabled);
         }
-        let key = BASE64_STANDARD
-            .decode(config.update_public_key)
-            .map_err(|_| Error::Invalid("invalid channel public key".into()))?
-            .try_into()
-            .map_err(|_| Error::Invalid("invalid channel public key length".into()))?;
         Self::new(
             config.update_channel_url,
-            key,
+            embedded_public_key()?,
             env!("CARGO_PKG_VERSION"),
             platform()?,
         )
@@ -253,8 +345,7 @@ impl Updater {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()?;
         Ok(Self {
             client,
@@ -262,6 +353,7 @@ impl Updater {
             key,
             current: current.into(),
             platform: platform.into(),
+            stall: DOWNLOAD_STALL,
         })
     }
 
@@ -291,6 +383,7 @@ impl Updater {
         Ok(Some(AvailableUpdate {
             channel,
             platform: self.platform.clone(),
+            signed: (bytes.into(), signature.into()),
         }))
     }
 
@@ -304,12 +397,7 @@ impl Updater {
         task.spawn(async move {
             if let Some(proxy) = proxy {
                 Ok(proxy
-                    .send_http(
-                        request.build()?,
-                        REQUEST_TIMEOUT,
-                        Duration::from_secs(15),
-                        &[],
-                    )
+                    .send_http(request.build()?, CHANNEL_TIMEOUT, CONNECT_TIMEOUT, &[])
                     .await?)
             } else {
                 Ok(request.send().await?)
@@ -328,7 +416,7 @@ impl Updater {
         proxy: Option<&crate::ProxyConfig>,
     ) -> Result<Vec<u8>> {
         let mut response = self
-            .send(self.client.get(url).timeout(Duration::from_secs(30)), proxy)
+            .send(self.client.get(url).timeout(CHANNEL_TIMEOUT), proxy)
             .await?
             .error_for_status()?;
         if !response.status().is_success() {
@@ -344,20 +432,14 @@ impl Updater {
         Ok(bytes)
     }
 
-    async fn installer_response(
-        &self,
-        mut url: Url,
-        proxy: Option<&crate::ProxyConfig>,
-    ) -> Result<reqwest::Response> {
+    async fn installer_response(&self, client: &Client, mut url: Url) -> Result<reqwest::Response> {
         use reqwest::{StatusCode, header::LOCATION};
 
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         let mut redirects = 0;
         loop {
-            let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let response = self
-                .send(self.client.get(url.clone()).timeout(timeout), proxy)
-                .await?
+            let response = tokio::time::timeout(self.stall, client.get(url.clone()).send())
+                .await
+                .map_err(|_| Error::Stalled)??
                 .error_for_status()?;
             match response.status() {
                 status if status.is_success() => return Ok(response),
@@ -406,23 +488,102 @@ impl Updater {
         &self,
         update: &AvailableUpdate,
         directory: &Path,
-        proxy: Option<&crate::ProxyConfig>,
+        proxy: Option<&str>,
     ) -> Result<DownloadedUpdate> {
+        self.download_with_progress(update, directory, proxy, |_| {})
+            .await
+    }
+
+    /// Tries the primary URL and then its numbered mirrors, reporting per-attempt progress.
+    pub async fn download_with_progress(
+        &self,
+        update: &AvailableUpdate,
+        directory: &Path,
+        proxy: Option<&str>,
+        mut progress: impl FnMut(f64),
+    ) -> Result<DownloadedUpdate> {
+        let client = self.download_client(proxy)?;
         let artifact = update.artifact();
-        let mut response = self
-            .installer_response(validate_url(&artifact.url)?, proxy)
-            .await?;
+        let suffix = if update.artifact_key().ends_with("-zip") {
+            ".zip"
+        } else if update.platform.starts_with("macos-") {
+            ".dmg"
+        } else {
+            " Setup.exe"
+        };
+        let prefix = format!("{}-mirror-", update.artifact_key());
+        let mirrors: BTreeMap<_, _> = update
+            .channel
+            .platforms
+            .iter()
+            .filter_map(|(name, entry)| {
+                Some((name.strip_prefix(&prefix)?.parse::<u32>().ok()?, &entry.url))
+            })
+            .collect();
+        let mut error = Error::Integrity;
+        for url in std::iter::once(&artifact.url).chain(mirrors.into_values()) {
+            progress(0.0);
+            match self
+                .download_from(&client, url, artifact, directory, suffix, &mut progress)
+                .await
+            {
+                Ok(staged) => {
+                    return Ok(DownloadedUpdate {
+                        staged,
+                        update: update.clone(),
+                    });
+                }
+                Err(failure @ Error::Io(_)) => return Err(failure),
+                Err(failure) => {
+                    tracing::debug!(%failure, "update download address failed");
+                    error = failure;
+                }
+            }
+        }
+        Err(error)
+    }
+
+    fn download_client(&self, proxy: Option<&str>) -> Result<Client> {
+        Ok(match proxy {
+            Some(url) => {
+                // Reuse the settings parser. SOCKS resolves the download host at the proxy.
+                url.parse::<crate::ProxyConfig>()?;
+                let (scheme, address) = url.split_once("://").expect("validated proxy URL");
+                let url = if scheme.eq_ignore_ascii_case("socks5") {
+                    format!("socks5h://{address}")
+                } else {
+                    format!("http://{address}")
+                };
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(CONNECT_TIMEOUT)
+                    .pool_max_idle_per_host(0)
+                    .proxy(
+                        reqwest::Proxy::all(url)
+                            .map_err(|_| crate::ProxyError::Invalid("invalid update proxy URL"))?,
+                    )
+                    .build()?
+            }
+            None => self.client.clone(),
+        })
+    }
+
+    async fn download_from(
+        &self,
+        client: &Client,
+        url: &str,
+        artifact: &Artifact,
+        directory: &Path,
+        suffix: &str,
+        progress: &mut impl FnMut(f64),
+    ) -> Result<StagedArtifact> {
+        let mut response = self.installer_response(client, validate_url(url)?).await?;
         if response
             .content_length()
             .is_some_and(|size| size != artifact.size)
         {
             return Err(Error::Integrity);
         }
-        let suffix = if update.platform.starts_with("macos-") {
-            ".dmg"
-        } else {
-            " Setup.exe"
-        };
         let staged = StagedArtifact::new(directory, suffix)?;
         let mut file = OpenOptions::new()
             .write(true)
@@ -430,29 +591,29 @@ impl Updater {
             .open(&staged.path)?;
         let mut digest = Sha256::new();
         let mut size = 0u64;
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = tokio::time::timeout(self.stall, async {
+            loop {
+                let chunk = response.chunk().await?;
+                if chunk.as_ref().is_none_or(|bytes| !bytes.is_empty()) {
+                    break Ok::<_, reqwest::Error>(chunk);
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::Stalled)??
+        {
             size += chunk.len() as u64;
             if size > artifact.size {
                 return Err(Error::Integrity);
             }
             digest.update(&chunk);
             file.write_all(&chunk)?;
+            progress(size as f64 / artifact.size as f64);
         }
-        check_digest(artifact, size, &digest.finalize())?;
+        artifact.verify_digest(size, &digest.finalize())?;
         file.sync_all()?;
-        Ok(DownloadedUpdate {
-            staged,
-            update: update.clone(),
-        })
+        Ok(staged)
     }
-}
-
-fn check_digest(artifact: &Artifact, size: u64, digest: &[u8]) -> Result<()> {
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    if size != artifact.size || !hex.eq_ignore_ascii_case(&artifact.sha256) {
-        return Err(Error::Integrity);
-    }
-    Ok(())
 }
 
 fn validate_url(value: &str) -> Result<Url> {

@@ -1816,6 +1816,9 @@ impl Root {
         let operation = match request.kind.as_str() {
             #[cfg(target_os = "linux")]
             "host_platform_support" => Some(Ok(host_platform::support().to_string())),
+            "close_update_sessions" => {
+                Some(self.close_update_sessions().await.map(|_| "null".into()))
+            }
             "host_handoff_begin" => Some(self.begin_macos_handoff().await.map(|_| "null".into())),
             "host_handoff_finish" => Some(self.finish_macos_handoff().await.map(|_| "null".into())),
             "windows_install_begin" => Some(self.begin_windows_handoff(&request.text).await),
@@ -3441,36 +3444,7 @@ impl Root {
             }
             Command::Stop(reply) => {
                 self.abandon_switches();
-                for (_, task) in self.attempts.borrow_mut().drain() {
-                    task.abort();
-                }
-                // Give every viewer the shutdown window, including those without a tab.
-                let mut viewer_closes = JoinSet::new();
-                for actor in self.sessions.borrow().values() {
-                    let sender = actor.commands.clone();
-                    viewer_closes.spawn_local(async move {
-                        let (reply, received) = oneshot::channel();
-                        if sender
-                            .send((
-                                SessionCommand {
-                                    kind: "close".into(),
-                                    x: 0.0,
-                                    y: 0.0,
-                                    code: 0,
-                                    down: false,
-                                    text: String::new(),
-                                    scroll_phase: None,
-                                    momentum_phase: None,
-                                },
-                                reply,
-                            ))
-                            .await
-                            .is_ok()
-                        {
-                            let _ = received.await;
-                        }
-                    });
-                }
+                let mut viewer_closes = self.close_viewers();
                 self.cancel_startup().await;
                 self.controller.shutdown().await;
                 self.server_status = None;
@@ -3500,6 +3474,52 @@ impl Root {
             }
         }
     }
+    fn close_viewers(&self) -> JoinSet<()> {
+        for (_, task) in self.attempts.borrow_mut().drain() {
+            task.abort();
+        }
+        // Close every viewer, including those without a tab.
+        let mut viewer_closes = JoinSet::new();
+        for actor in self.sessions.borrow().values() {
+            let sender = actor.commands.clone();
+            viewer_closes.spawn_local(async move {
+                let (reply, received) = oneshot::channel();
+                if sender
+                    .send((
+                        SessionCommand {
+                            kind: "close".into(),
+                            x: 0.0,
+                            y: 0.0,
+                            code: 0,
+                            down: false,
+                            text: String::new(),
+                            scroll_phase: None,
+                            momentum_phase: None,
+                        },
+                        reply,
+                    ))
+                    .await
+                    .is_ok()
+                {
+                    let _ = received.await;
+                }
+            });
+        }
+        viewer_closes
+    }
+
+    async fn close_update_sessions(&mut self) -> Result<(), BridgeError> {
+        self.abandon_switches();
+        let mut viewer_closes = self.close_viewers();
+        if let Some(host) = &self.host {
+            host.disconnect_all();
+        }
+        #[cfg(windows)]
+        self.end_elevation(false).await?;
+        while viewer_closes.join_next().await.is_some() {}
+        Ok(())
+    }
+
     fn host_event(&mut self, event: Result<HostEvent, kd_sdk::Error>) {
         match event {
             Ok(HostEvent::ControlSwitch(event)) => self.switch_event(event),

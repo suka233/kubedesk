@@ -94,6 +94,9 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = TestProxy::start(Protocol::Http, listener.local_addr().unwrap(), false).await;
     let settings = proxy.url(None).parse().unwrap();
+    let download_proxy =
+        TestProxy::start(Protocol::Socks5, listener.local_addr().unwrap(), true).await;
+    let authenticated = download_proxy.url(Some("user:pass"));
     let base = format!("http://{}", listener.local_addr().unwrap());
     let key = SigningKey::from_bytes(&[41; 32]);
     let channel = manifest(format!("{base}/download"), b"installer");
@@ -153,7 +156,7 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
         .unwrap();
     let directory = tempfile::tempdir().unwrap();
     let installer = updater
-        .download_with_proxy(&available, directory.path(), Some(&settings))
+        .download_with_proxy(&available, directory.path(), Some(&authenticated))
         .await
         .unwrap();
     let expected_name = format!("{}.dmg", kd_core::build_config().product_name);
@@ -167,9 +170,11 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
         [
             "GET /channel.json HTTP/1.1",
             "GET /channel.json.sig HTTP/1.1",
-            "GET /download HTTP/1.1",
-            "GET /update.dmg HTTP/1.1"
         ]
+    );
+    assert_eq!(
+        download_proxy.requests(),
+        ["GET /download HTTP/1.1", "GET /update.dmg HTTP/1.1"]
     );
     assert_eq!(std::fs::read(installer.path()).unwrap(), b"installer");
     std::fs::write(installer.path(), b"corrupted").unwrap();

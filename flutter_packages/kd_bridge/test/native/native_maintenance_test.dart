@@ -208,7 +208,9 @@ void main() {
             final maintenance = client.desktopMaintenance!;
             final settings = maintenance.automaticUpdateSettings!;
             await settings.setAutoCheckForUpdates(false);
-            final download = maintenance.downloadUpdate();
+            final ready = maintenance.updates.firstWhere(
+              (status) => status.phase == UpdatePhase.ready,
+            );
             try {
               expect(maintenance.currentUpdate.phase, UpdatePhase.downloading);
               await settings.setAutoCheckForUpdates(true);
@@ -216,13 +218,27 @@ void main() {
               if (!keepEnabled) await settings.setAutoCheckForUpdates(false);
             } finally {
               updater.download!.complete();
-              await download;
+              await ready;
+              await Future<void>.delayed(Duration.zero);
             }
             expect(updater.checks, keepEnabled ? 2 : 1);
           });
         },
       );
     }
+
+    test('idle installation defaults on and the opt-out is saved', () async {
+      await _withClient(directory, _TestUpdater(), (client, _) async {
+        final settings = client.desktopMaintenance!.automaticUpdateSettings!;
+        expect(settings.autoInstallWhenIdle, isTrue);
+        final changed = settings.autoInstallWhenIdleChanges.first;
+        await settings.setAutoInstallWhenIdle(false);
+        expect(await changed, isFalse);
+        final saved = NativeStore(directory);
+        await saved.load();
+        expect(saved.autoInstallWhenIdle, isFalse);
+      });
+    });
 
     test('an opt-out takes effect even when a write fails and can be saved on retry', () async {
       final temporary = await Directory('${directory.path}/.desktop.json.tmp').create();
@@ -259,6 +275,181 @@ void main() {
       });
     });
   }, skip: !Platform.isMacOS && !Platform.isWindows);
+  group('one-click update workflow', () {
+    test('the automatically started download publishes byte progress', () async {
+      await _withWorkflow((test) async {
+        final download = test.updater.waitForDownload = Completer<void>();
+        final checking = test.maintenance.checkForUpdates();
+        try {
+          await _until(() => test.updater.downloads == 1);
+          expect(test.maintenance.currentUpdate.progress, 0);
+          test.timers(const Duration(milliseconds: 250)).single.fire();
+          await _until(() => test.maintenance.currentUpdate.progress == 0.5);
+        } finally {
+          download.complete();
+          await checking;
+        }
+        expect(test.maintenance.currentUpdate.phase, UpdatePhase.ready);
+        expect(test.maintenance.currentUpdate.progress, isNull);
+      });
+    });
+
+    test('a stalled download backs off twice and eventually becomes ready', () async {
+      await _withWorkflow((test) async {
+        test.updater.failuresRemaining = 2;
+        final changes = <UpdateStatus>[];
+        final sub = test.maintenance.updates.listen(changes.add);
+        try {
+          await test.maintenance.checkForUpdates();
+          expect(test.maintenance.currentUpdate.phase, UpdatePhase.failed);
+          expect(test.timers(const Duration(seconds: 10)), isEmpty);
+          test.timers(const Duration(seconds: 5)).single.fire();
+          await _until(() => test.timers(const Duration(seconds: 10)).isNotEmpty);
+          expect(test.updater.downloads, 2);
+          test.timers(const Duration(seconds: 10)).single.fire();
+          await _until(() => test.maintenance.currentUpdate.phase == UpdatePhase.ready);
+          expect(test.updater.downloads, 3);
+          expect(changes.where((status) => status.phase == UpdatePhase.downloading), hasLength(3));
+          expect(changes.where((status) => status.error.contains('stalled')), hasLength(2));
+        } finally {
+          await sub.cancel();
+        }
+      });
+    });
+
+    test(
+      'sessions hold a requested restart, a new session restarts the wait, and cancel clears it',
+      () async {
+        await _withWorkflow((test) async {
+          await test.maintenance.checkForUpdates();
+          test.updater.sessions = 2;
+          await test.maintenance.restartToUpdate();
+          expect(test.maintenance.currentUpdate.activeSessions, 2);
+          expect(test.maintenance.currentUpdate.phase, UpdatePhase.waitingForSessions);
+          final poll = test.timers(const Duration(seconds: 1)).single;
+          Iterable<_ScheduleTimer> quietTimers() =>
+              test.timers(const Duration(seconds: 3)).where((timer) => timer.isActive);
+          expect(quietTimers(), isEmpty);
+
+          test.updater.sessions = 0;
+          poll.fire();
+          await _until(
+            () => test.maintenance.currentUpdate.activeSessions == 0 && quietTimers().isNotEmpty,
+          );
+          final first = quietTimers().single;
+          expect(first.isActive, isTrue);
+          test.updater.sessions = 1;
+          poll.fire();
+          await _until(() => !first.isActive);
+          first.fire();
+          expect(test.updater.installOperations, isEmpty);
+
+          test.updater.sessions = 0;
+          poll.fire();
+          await _until(
+            () => test.maintenance.currentUpdate.activeSessions == 0 && quietTimers().isNotEmpty,
+          );
+          final second = quietTimers().single;
+          await test.maintenance.cancelPendingUpdate();
+          expect(second.isActive, isFalse);
+          expect(test.maintenance.currentUpdate.phase, UpdatePhase.ready);
+          second.fire();
+          expect(test.updater.installOperations, isEmpty);
+
+          test.updater.sessions = 1;
+          await test.maintenance.restartToUpdate();
+          test.updater.sessions = 0;
+          test.updater.idleMillis = 3000;
+          poll.fire();
+          await _until(
+            () => test.maintenance.currentUpdate.activeSessions == 0 && quietTimers().isNotEmpty,
+          );
+          quietTimers().single.fire();
+          await _until(() => test.quits == 1);
+          expect(test.updater.installOperations, [17]);
+        });
+      },
+    );
+
+    test('force closes the local sessions and preserves the tray on relaunch', () async {
+      await _withWorkflow((test) async {
+        await test.maintenance.checkForUpdates();
+        test.visible = false;
+        test.mainOpen = false;
+        test.updater.sessions = 2;
+        await test.maintenance.restartToUpdate();
+        await test.maintenance.restartToUpdate(force: true);
+        expect(test.closedSessions, 2);
+        expect(test.updater.installOperations, [15]);
+        expect(test.quits, 1);
+      });
+    });
+
+    test('quitting hands off the verified update without requesting a relaunch', () async {
+      await _withWorkflow((test) async {
+        await test.maintenance.checkForUpdates();
+        test.maintenance.beginExit();
+        await test.maintenance.installOnExit();
+        expect(test.updater.installOperations, [9]);
+        expect(test.quits, 0);
+      });
+    });
+
+    test(
+      'idle installation requires zero sessions, hidden windows, elapsed idle and the switch',
+      () async {
+        await _withWorkflow((test) async {
+          await test.maintenance.checkForUpdates();
+          final poll = test.timers(const Duration(seconds: 1)).single;
+          Future<void> observe() async {
+            final reads = test.updater.activityReads;
+            poll.fire();
+            await _until(() => test.updater.activityReads > reads);
+            // The fake updater answers immediately; allow the auxiliary local service probe to settle.
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            expect(test.updater.installOperations, isEmpty);
+          }
+
+          test.updater.idleMillis = 600000;
+          test.updater.sessions = 1;
+          test.visible = false;
+          test.mainOpen = false;
+          test.inputIdle = const Duration(minutes: 10);
+          await observe();
+
+          test.updater.sessions = 0;
+          test.visible = true;
+          await observe();
+          test.visible = false;
+          test.hasTray = false;
+          await observe();
+          test.hasTray = true;
+          test.inputIdle = const Duration(minutes: 9, seconds: 59);
+          await observe();
+          test.inputIdle = const Duration(minutes: 10);
+          test.updater.idleMillis = 599999;
+          await observe();
+          test.updater.idleMillis = 600000;
+          await test.maintenance.setAutoInstallWhenIdle(false);
+          await observe();
+
+          await test.maintenance.setAutoInstallWhenIdle(true);
+          poll.fire();
+          await _until(() => test.quits == 1);
+          expect(test.updater.installOperations, [18]);
+        });
+      },
+    );
+
+    test('a windowed restart captures the main window at handoff', () async {
+      await _withWorkflow((test) async {
+        await test.maintenance.checkForUpdates();
+        await test.maintenance.restartToUpdate();
+        expect(test.updater.installOperations, [3]);
+        expect(test.quits, 1);
+      });
+    });
+  });
 }
 
 Future<void> _withClient(
@@ -297,6 +488,98 @@ Future<void> _withClient(
   expect(updater.isDisposed, isTrue);
 }
 
+Future<void> _until(bool Function() condition) async {
+  for (var attempt = 0; attempt < 500; attempt++) {
+    if (condition()) return;
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+  }
+  fail('The expected update state was not reached');
+}
+
+Future<void> _withWorkflow(Future<void> Function(_WorkflowFixture) test) async {
+  final directory = await Directory.systemTemp.createTemp('update-workflow-');
+  final fixture = _WorkflowFixture(directory);
+  final api = _UpdateApi(fixture.updater)..install();
+  try {
+    await runZoned(
+      () async {
+        await fixture.maintenance.start();
+        await test(fixture);
+      },
+      zoneSpecification: ZoneSpecification(
+        createPeriodicTimer: (_, parent, zone, duration, callback) {
+          if (duration == const Duration(seconds: 1) ||
+              duration == const Duration(milliseconds: 250)) {
+            final timer = _ScheduleTimer(callback);
+            fixture.record(duration, timer);
+            return timer;
+          }
+          return parent.createPeriodicTimer(zone, duration, callback);
+        },
+        createTimer: (_, parent, zone, duration, callback) {
+          if (const [3, 5, 10].contains(duration.inSeconds) &&
+              duration.inMilliseconds % 1000 == 0) {
+            late final _ScheduleTimer timer;
+            timer = _ScheduleTimer((_) {
+              timer.cancel();
+              callback();
+            });
+            fixture.record(duration, timer);
+            return timer;
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+  } finally {
+    await fixture.maintenance.dispose();
+    await api.dispose();
+    await directory.delete(recursive: true);
+  }
+}
+
+class _WorkflowFixture {
+  _WorkflowFixture(Directory directory) {
+    final store = NativeStore(directory)..autoCheckForUpdates = false;
+    maintenance = NativeDesktopMaintenance(
+      dataDir: directory.path,
+      store: store,
+      activeSessions: () => updater.sessions,
+      server: () => (address: '', pin: ''),
+      proxy: () => null,
+      hostDevice: () => throw StateError('Unexpected host request'),
+      hasFixedPassword: () => false,
+      setFixedPassword: (_) async {},
+      beginHostHandoff: () async {},
+      finishHostHandoff: () async {},
+      closeUpdateSessions: () async {
+        closedSessions += updater.sessions;
+        updater.sessions = 0;
+      },
+      prepareToExit: () async => fail('Expected the workspace to handle quitting'),
+    );
+    maintenance.configureUpdateLifecycle(
+      presence: () async =>
+          (visible: visible, mainOpen: mainOpen, hasTray: hasTray, idle: inputIdle),
+      quit: () async => quits++,
+    );
+  }
+
+  final updater = _TestUpdater(available: true);
+  late final NativeDesktopMaintenance maintenance;
+  final _timers = <Duration, List<_ScheduleTimer>>{};
+  int quits = 0;
+  int closedSessions = 0;
+  bool visible = true;
+  bool mainOpen = true;
+  bool hasTray = true;
+  Duration inputIdle = Duration.zero;
+
+  void record(Duration duration, _ScheduleTimer timer) =>
+      _timers.putIfAbsent(duration, () => []).add(timer);
+  List<_ScheduleTimer> timers(Duration duration) => _timers[duration] ?? [];
+}
+
 class _ScheduleTimer implements Timer {
   _ScheduleTimer(this._callback);
   final void Function(Timer) _callback;
@@ -321,13 +604,25 @@ class _UpdateApi extends FakeSettingsApi {
 
   @override
   Future<rust.DesktopUpdater> crateApiCreateDesktopUpdater() async => updater;
+
+  @override
+  bool crateApiLockUpdateSessions({required bool lock}) => !lock || updater.sessions == 0;
 }
 
 class _TestUpdater implements rust.DesktopUpdater {
-  _TestUpdater({this.enabled = true, this.download});
+  _TestUpdater({this.enabled = true, this.download, this.available = false});
   final bool enabled;
   final Completer<void>? download;
+  final bool available;
   int checks = 0;
+  int downloads = 0;
+  int failuresRemaining = 0;
+  int sessions = 0;
+  int idleMillis = 0;
+  int activityReads = 0;
+  bool downloaded = false;
+  Completer<void>? waitForDownload;
+  final installOperations = <int>[];
 
   @override
   bool isDisposed = false;
@@ -347,18 +642,35 @@ class _TestUpdater implements rust.DesktopUpdater {
         return jsonEncode({'enabled': enabled, 'brand': {}, 'version': '1.0.0'});
       case 1:
         checks++;
-        return download == null
+        return !available && download == null
             ? '{}'
             : jsonEncode({
                 'available': {
                   'channel': {'version': '2.0.0', 'notes': 'Example changes'},
                 },
+                'downloaded': downloaded,
               });
       case 2:
-        await download!.future;
+        downloads++;
+        if (failuresRemaining > 0) {
+          failuresRemaining--;
+          throw const rust.BridgeError(code: 'update', message: 'update download stalled');
+        }
+        await (waitForDownload ?? download)?.future;
+        downloaded = true;
         return '{}';
-      case 7:
+      case 3 || 8 || 9 || 14 || 15 || 17 || 18:
+        installOperations.add(operation);
         return '{}';
+      case 7 || 11 || 16:
+        return '{}';
+      case 10:
+        return '{"progress":0.5}';
+      case 12:
+        activityReads++;
+        return jsonEncode({'active': sessions, 'idleMillis': idleMillis});
+      case 13 || 19:
+        return jsonEncode({'locked': operation == 13 || sessions == 0});
       default:
         throw StateError('Unexpected update operation $operation');
     }

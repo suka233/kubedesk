@@ -13,6 +13,7 @@ import '../onboarding/_harness.dart';
 class MaintenanceFake implements DesktopMaintenance {
   final events = StreamController<UpdateStatus>.broadcast();
   late final Completer<void> download;
+  bool? forced;
   int helperChecks = 0;
   int uninstalls = 0;
   SystemPermission? openedHelperPermission;
@@ -26,7 +27,7 @@ class MaintenanceFake implements DesktopMaintenance {
   bool get hostServiceSupported => true;
   @override
   UpdateStatus currentUpdate = const UpdateStatus(
-    phase: UpdatePhase.available,
+    phase: UpdatePhase.ready,
     version: '0.2.0',
     notes: 'A verified release',
   );
@@ -34,10 +35,14 @@ class MaintenanceFake implements DesktopMaintenance {
   Stream<UpdateStatus> get updates => events.stream;
   @override
   Future<void> checkForUpdates() async {}
-  @override
-  Future<void> downloadUpdate() async {
+
+  Future<void> simulateDownload() async {
     download = Completer<void>();
-    currentUpdate = const UpdateStatus(phase: UpdatePhase.downloading, version: '0.2.0');
+    currentUpdate = const UpdateStatus(
+      phase: UpdatePhase.downloading,
+      version: '0.2.0',
+      progress: 0.4,
+    );
     events.add(currentUpdate);
     await download.future;
     currentUpdate = const UpdateStatus(phase: UpdatePhase.failed, error: 'Installer hash mismatch');
@@ -45,9 +50,10 @@ class MaintenanceFake implements DesktopMaintenance {
   }
 
   @override
-  Future<void> installUpdate() async {
-    throw const KdError('busy', 'End active sessions');
-  }
+  Future<void> restartToUpdate({bool force = false}) async => forced = force;
+
+  @override
+  Future<void> cancelPendingUpdate() async {}
 
   @override
   Future<HostServiceStatus> hostServiceStatus() async =>
@@ -81,7 +87,15 @@ class AutoCheckFake extends MaintenanceFake implements AutomaticUpdateSettings {
   final changes = StreamController<bool>.broadcast();
   final calls = <bool>[];
   bool value = true;
+  bool _idleEnabled = true;
   Object? failWith;
+  @override
+  bool get autoInstallWhenIdle => _idleEnabled;
+  @override
+  Stream<bool> get autoInstallWhenIdleChanges => const Stream.empty();
+  @override
+  Future<void> setAutoInstallWhenIdle(bool enabled) async => _idleEnabled = enabled;
+
   @override
   bool get autoCheckForUpdates => value;
   @override
@@ -158,18 +172,45 @@ void main() {
       harness(SingleChildScrollView(child: MaintenanceSettings(maintenance: maintenance))),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Version 0.2.0 is available'), findsOneWidget);
+    expect(find.text('Version 0.2.0 is ready to install.'), findsOneWidget);
+    expect(find.text('Restart to update'), findsOneWidget);
     // One identity: the service shows no ID or password of its own.
     expect(find.textContaining('host-example'), findsNothing);
-    await tester.tap(find.text('Download update'));
+    unawaited(maintenance.simulateDownload());
     await tester.pump();
-    expect(find.byType(LinearProgressIndicator), findsWidgets);
-    expect(find.text('Install and restart'), findsNothing);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).value,
+      0.4,
+    );
+    expect(find.text('Restart to update'), findsNothing);
     maintenance.download.complete();
+    await tester.pump();
     await tester.pumpAndSettle();
     expect(find.text('Installer hash mismatch'), findsOneWidget);
-    expect(find.text('Install and restart'), findsNothing);
+    expect(find.text('Restart to update'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('immediate restart confirms the number of active sessions', (tester) async {
+    setTestSize(tester, const Size(940, 900));
+    maintenance.currentUpdate = const UpdateStatus(
+      phase: UpdatePhase.waitingForSessions,
+      version: '0.2.0',
+      activeSessions: 2,
+    );
+    await tester.pumpWidget(
+      harness(SingleChildScrollView(child: MaintenanceSettings(maintenance: maintenance))),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Restart now'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('This will disconnect 2 active sessions.'), findsOneWidget);
+    expect(maintenance.forced, isNull);
+    await tester.tap(find.byKey(const ValueKey('update-confirm-restart')));
+    await tester.pumpAndSettle();
+    expect(maintenance.forced, isTrue);
   });
 
   testWidgets('the background block has no separate password and reads on a narrow dark layout', (
@@ -254,8 +295,8 @@ void main() {
       expect(maintenance.automaticUpdateSettings, isNull);
       expect(find.byKey(switchKey), findsNothing);
       expect(find.text('Check for updates automatically'), findsNothing);
-      // The manual actions are still there.
-      expect(find.text('Download update'), findsOneWidget);
+      // The verified update can still be installed.
+      expect(find.text('Restart to update'), findsOneWidget);
     });
 
     testWidgets('the row explains what is downloaded and shows the saved value', (tester) async {
@@ -350,7 +391,7 @@ void main() {
         find.text('Could not save this setting. It may revert the next time the app starts.'),
         findsOneWidget,
       );
-      expect(find.text('Download update'), findsOneWidget);
+      expect(find.text('Restart to update'), findsOneWidget);
       await tester.pumpAndSettle(const Duration(seconds: 4));
     });
 

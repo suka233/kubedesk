@@ -429,15 +429,54 @@ impl DesktopUpdater {
         proxy: Option<String>,
         installer_path: Option<String>,
     ) -> Result<String, BridgeError> {
-        if cfg!(target_os = "linux") && matches!(operation, 2 | 3) {
+        if cfg!(target_os = "linux")
+            && (operation == 2 || kd_sdk::updates::RestartMode::from_operation(operation).is_some())
+        {
             return Err(BridgeError::unsupported("in-place updates"));
         }
-        let proxy = parse_proxy(proxy)?;
+        #[cfg(windows)]
+        {
+            use kd_agent::windows::control;
+            use kd_sdk::updates::RestartMode;
+
+            if operation == 16 {
+                let activity = self
+                    .0
+                    .query_service(control::update_activity())
+                    .map_err(update_error)?
+                    .map_err(|error| BridgeError::new("update", error.to_string()))?;
+                return Ok(match activity {
+                    Some((active, idle)) => serde_json::json!({"active":active, "idleMillis":idle}),
+                    None => serde_json::json!({}),
+                }
+                .to_string());
+            }
+            if let Some((mode, force, quiet)) = RestartMode::from_operation(operation) {
+                return self
+                    .0
+                    .request_install(active_sessions, mode, |download, runtime| {
+                        runtime
+                            .block_on(control::install_update(download, force, quiet))
+                            .map_err(|error| {
+                                if error
+                                    .downcast_ref::<kd_agent::control_protocol::Failure>()
+                                    .is_some_and(|failure| failure.code == "busy")
+                                {
+                                    kd_sdk::Error::Operation(Box::new(kd_sdk::updates::Error::Busy))
+                                } else {
+                                    kd_sdk::Error::Connection(error.to_string())
+                                }
+                            })
+                    })
+                    .map(|value| value.to_string())
+                    .map_err(update_error);
+            }
+        }
         self.0
             .request_with_installer(
                 operation,
                 active_sessions,
-                proxy.as_ref(),
+                proxy.as_deref(),
                 installer_path.as_deref().map(std::path::Path::new),
             )
             .map(|value| value.to_string())

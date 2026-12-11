@@ -31,3 +31,11 @@ eval "$task_codec_env"
 # Input paths are passed as separate quoted arguments by Python, including when
 # the checkout path contains spaces.
 python3 "$task_root/tools/macos/embed-libraries.py" "$task_root" "$task_target_dir" "$task_profile" "$task_output" $task_archs
+
+task_helpers="$TARGET_BUILD_DIR/${CONTENTS_FOLDER_PATH:?Missing app contents destination}/Helpers"
+mkdir -p "$task_helpers"
+set --
+for task_arch in $task_archs; do set -- "$@" -arch "$task_arch"; done
+xcrun --sdk macosx clang "$@" -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
+  -Wall -Wextra -Werror -framework CoreFoundation -framework Security \
+  "$task_root/tools/macos/update-bundle.c" -o "$task_helpers/update-bundle"

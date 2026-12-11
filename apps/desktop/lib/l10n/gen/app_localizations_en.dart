@@ -4320,17 +4320,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String updateReady(String version) {
-    return 'Version $version is verified. End all sessions before installing.';
+    return 'Version $version is ready to install.';
   }
+
+  @override
+  String get updateWaitForSessions => 'The app will update when all sessions end.';
+
+  @override
+  String get updateCancelPending => 'Cancel scheduled restart';
+
+  @override
+  String get updateRestartNow => 'Restart now';
+
+  @override
+  String updateForceConfirmation(int count) {
+    return 'This will disconnect $count active sessions.';
+  }
+
+  @override
+  String get updateAutoInstallTitle => 'Install updates when idle';
+
+  @override
+  String get updateAutoInstallHint =>
+      'Restarts after 10 minutes of inactivity in the tray with no open windows or sessions.';
 
   @override
   String get updateInstalling => 'Preparing installation and restart…';
 
   @override
   String get updateCheck => 'Check for updates';
-
-  @override
-  String get updateDownload => 'Download update';
 
   @override
   String get updateDownloadNew => 'Download new version';
@@ -4341,7 +4359,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get updateInstall => 'Install and restart';
+  String get updateInstall => 'Restart to update';
 
   @override
   String permissionGuideHelperHint(String product) {

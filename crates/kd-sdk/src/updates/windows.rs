@@ -15,15 +15,39 @@ use windows_sys::Win32::{
     },
 };
 
+use super::RestartMode;
+
 pub(super) fn handoff_registered(installer: &Path, version: &str) -> crate::Result<()> {
-    let key = format!(
-        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}",
-        crate::build_config().application_id
-    );
-    let key: Vec<u16> = key.encode_utf16().chain([0]).collect();
+    let key = registration_key();
     let directory = registered_path(&key, "InstallLocation")?;
     let executable = registered_path(&key, "DesktopExecutable")?;
-    handoff(installer, &directory, &executable, version)
+    handoff(
+        installer,
+        Some(&directory),
+        &executable,
+        version,
+        RestartMode::Window,
+        None,
+        false,
+    )
+}
+
+pub(super) fn registered_directory() -> io::Result<Option<PathBuf>> {
+    match registered_path(&registration_key(), "InstallLocation") {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn registration_key() -> Vec<u16> {
+    format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}",
+        crate::build_config().application_id
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect()
 }
 
 fn registered_path(key: &[u16], value: &str) -> io::Result<PathBuf> {
@@ -61,16 +85,20 @@ fn registered_path(key: &[u16], value: &str) -> io::Result<PathBuf> {
 /// Launches the installer worker. The caller keeps the staged installer alive on success.
 pub(super) fn handoff(
     installer: &Path,
-    directory: &Path,
+    directory: Option<&Path>,
     executable: &Path,
     version: &str,
+    mode: RestartMode,
+    service_result: Option<&Path>,
+    signed_update: bool,
 ) -> crate::Result<()> {
     let script = installer.with_extension("ps1");
     std::fs::write(
         &script,
         include_bytes!("../../../../tools/release/apply-windows.ps1"),
     )?;
-    Command::new("powershell.exe")
+    let mut worker = Command::new("powershell.exe");
+    worker
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -81,8 +109,6 @@ pub(super) fn handoff(
         .arg(&script)
         .arg("-Installer")
         .arg(installer)
-        .arg("-InstallDirectory")
-        .arg(directory)
         .arg("-Application")
         .arg(executable)
         .arg("-ApplicationId")
@@ -91,6 +117,18 @@ pub(super) fn handoff(
         .arg(std::process::id().to_string())
         .arg("-Version")
         .arg(version)
+        .arg("-RestartMode")
+        .arg(mode.argument());
+    if let Some(directory) = directory {
+        worker.arg("-InstallDirectory").arg(directory);
+    }
+    if let Some(result) = service_result {
+        worker.arg("-ServiceResult").arg(result);
+    }
+    if signed_update {
+        worker.arg("-SignedUpdate");
+    }
+    worker
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

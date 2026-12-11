@@ -1,13 +1,19 @@
-//! Update checking, verified downloads and explicit platform installer handoff.
+//! Update checking, verified downloads and platform installer handoff.
 
 use std::{
     ffi::{CString, c_char},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
 };
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod install_outcome;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -36,80 +42,86 @@ pub use kd_core::update::{
     platform, verify_channel,
 };
 
+/// Desktop presentation after the installer exits.
+#[derive(Clone, Copy)]
+pub enum RestartMode {
+    /// Open the main window.
+    Window,
+    /// Run in the tray or menu bar.
+    Tray,
+    /// Leave the desktop closed.
+    Quit,
+}
+
+impl RestartMode {
+    /// Interprets the desktop install operations, including explicit session shutdown.
+    pub fn from_operation(operation: u32) -> Option<(Self, bool, Duration)> {
+        let quiet = Duration::from_secs(3);
+        Some(match operation {
+            3 => (Self::Window, false, Duration::ZERO),
+            8 => (Self::Tray, false, Duration::ZERO),
+            9 => (Self::Quit, true, Duration::ZERO),
+            14 => (Self::Window, true, Duration::ZERO),
+            15 => (Self::Tray, true, Duration::ZERO),
+            17 => (Self::Window, false, quiet),
+            18 => (Self::Tray, false, quiet),
+            _ => return None,
+        })
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn argument(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Tray => "tray",
+            Self::Quit => "quit",
+        }
+    }
+}
+
 /// Installs a verified artifact only after the caller has quiesced all session owners.
 /// Returns after starting a detached worker; the caller must then exit normally.
 pub fn install(download: DownloadedUpdate, active_sessions: usize) -> crate::Result<()> {
     if active_sessions != 0 {
-        return Err(crate::Error::Connection(
-            "end active sessions before updating".into(),
-        ));
+        return Err(crate::Error::Operation(Box::new(Error::Busy)));
     }
     download
         .verify()
-        .map_err(|e| crate::Error::Operation(Box::new(e)))?;
+        .map_err(|error| crate::Error::Operation(Box::new(error)))?;
+    handoff(&download, RestartMode::Window, None)?;
+    download
+        .persist()
+        .map_err(|error| crate::Error::Operation(Box::new(error)))?;
+    Ok(())
+}
+
+fn handoff(
+    download: &DownloadedUpdate,
+    mode: RestartMode,
+    service_result: Option<&Path>,
+) -> crate::Result<()> {
     let executable = std::env::current_exe()?;
     #[cfg(target_os = "macos")]
     {
-        use std::io::Write;
-        let app = executable
-            .ancestors()
-            .find(|path| path.extension().is_some_and(|ext| ext == "app"))
-            .ok_or_else(|| {
-                crate::Error::Connection("run the updater from an installed app bundle".into())
-            })?;
-        let parent = app
-            .parent()
-            .ok_or_else(|| crate::Error::Connection("missing installation directory".into()))?;
-        let probe = tempfile::Builder::new()
-            .prefix(".update-probe-")
-            .tempdir_in(parent)?;
-        drop(probe);
-        let version = download.update().channel().version.clone();
-        let artifact = download
-            .persist()
-            .map_err(|e| crate::Error::Operation(Box::new(e)))?;
-        let script_path = artifact.with_extension("sh");
-        let mut script = std::fs::File::create(&script_path)?;
-        script.write_all(include_bytes!("../../../tools/macos/apply-update.sh"))?;
-        script.sync_all()?;
-        let log = std::fs::File::create(artifact.with_extension("log"))?;
-        std::process::Command::new("/bin/sh")
-            .arg(&script_path)
-            .arg(&artifact)
-            .arg(app)
-            .arg(std::process::id().to_string())
-            .arg(crate::build_config().application_id)
-            .arg(version)
-            .stdin(std::process::Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .spawn()?;
-        Ok(())
+        let _ = service_result;
+        macos::handoff(download, &executable, mode)
     }
     #[cfg(target_os = "windows")]
     {
-        let directory = executable
-            .parent()
-            .ok_or_else(|| crate::Error::Connection("missing install directory".into()))?;
-        let install_directory = if directory.file_name().is_some_and(|name| name == "desktop") {
-            directory.parent().unwrap_or(directory)
-        } else {
-            directory
-        };
+        let install_directory = windows::registered_directory()?;
         windows::handoff(
             download.path(),
-            install_directory,
+            install_directory.as_deref(),
             &executable,
             &download.update().channel().version,
-        )?;
-        download
-            .persist()
-            .map_err(|e| crate::Error::Operation(Box::new(e)))?;
-        Ok(())
+            mode,
+            service_result,
+            true,
+        )
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = executable;
+        let _ = (download, executable, mode, service_result);
         Err(crate::Error::Connection(
             "installer handoff is unsupported on this platform".into(),
         ))
@@ -175,7 +187,11 @@ impl State {
 }
 
 /// Opaque, thread-safe updater. Serialize requests and destroy after all requests finish.
-pub struct KdUpdater(Mutex<State>);
+pub struct KdUpdater {
+    state: Mutex<State>,
+    progress: AtomicU32,
+    cancel_download: tokio::sync::Notify,
+}
 
 impl KdUpdater {
     /// Creates an updater without opening device identity or hosting a session.
@@ -187,18 +203,22 @@ impl KdUpdater {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
         }
-        Ok(Self(Mutex::new(State {
-            runtime: tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()?,
-            updater: Updater::from_build().ok(),
-            available: None,
-            downloaded: None,
-            #[cfg(windows)]
-            offer: None,
-            directory,
-        })))
+        Ok(Self {
+            state: Mutex::new(State {
+                runtime: tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()?,
+                updater: Updater::from_build().ok(),
+                available: None,
+                downloaded: None,
+                #[cfg(windows)]
+                offer: None,
+                directory,
+            }),
+            progress: AtomicU32::new(0),
+            cancel_download: tokio::sync::Notify::new(),
+        })
     }
 
     /// Runs 0=configuration, 1=check, 2=download, 3=install on a blocking thread.
@@ -206,7 +226,7 @@ impl KdUpdater {
         &self,
         operation: u32,
         active_sessions: u32,
-        proxy: Option<&crate::ProxyConfig>,
+        proxy: Option<&str>,
     ) -> crate::Result<Value> {
         self.request_with_installer(operation, active_sessions, proxy, None)
     }
@@ -216,19 +236,49 @@ impl KdUpdater {
         &self,
         operation: u32,
         active_sessions: u32,
-        proxy: Option<&crate::ProxyConfig>,
+        proxy: Option<&str>,
         path: Option<&Path>,
     ) -> crate::Result<Value> {
-        let mut state = self
-            .0
-            .lock()
-            .map_err(|_| crate::Error::Connection("updater lock poisoned".into()))?;
+        match operation {
+            10 => {
+                return Ok(
+                    json!({"progress":f32::from_bits(self.progress.load(Ordering::Relaxed))}),
+                );
+            }
+            11 => {
+                self.cancel_download.notify_one();
+                return Ok(json!({}));
+            }
+            12 => {
+                let (active, idle) = session_gate().activity();
+                return Ok(json!({"active":active, "idleMillis":idle.as_millis()}));
+            }
+            13 => {
+                return Ok(json!({
+                    "locked":session_gate().lock_for_update(true, Duration::ZERO)
+                }));
+            }
+            19 => {
+                return Ok(json!({
+                    "locked":session_gate().lock_for_update(false, Duration::from_secs(3))
+                }));
+            }
+            _ => {}
+        }
+        if let Some((mode, _, _)) = RestartMode::from_operation(operation) {
+            return self.request_install(active_sessions, mode, |_, _| Ok(None));
+        }
+        let mut state = self.lock_state()?;
         if operation == 0 {
             return Ok(
                 json!({"enabled":state.updater.is_some(), "brand":crate::build_config(), "version":env!("CARGO_PKG_VERSION")}),
             );
         }
         if (4..=7).contains(&operation) {
+            #[cfg(target_os = "macos")]
+            if operation == 7 {
+                return Ok(json!({"outcome":install_outcome::take(&state.directory)?}));
+            }
             return state.installer_request(operation, active_sessions, path);
         }
         let updater = state
@@ -241,9 +291,10 @@ impl KdUpdater {
         };
         match operation {
             1 => {
+                let proxy = proxy.map(str::parse).transpose()?;
                 let available = state
                     .runtime
-                    .block_on(updater.check_with_proxy(proxy))
+                    .block_on(updater.check_with_proxy(proxy.as_ref()))
                     .map_err(convert)?;
                 let retained = state.downloaded.as_ref().is_some_and(|download| {
                     available.as_ref().is_some_and(|update| {
@@ -264,28 +315,66 @@ impl KdUpdater {
                     .available
                     .as_ref()
                     .ok_or_else(|| crate::Error::Connection("check for an update first".into()))?;
-                let downloaded = state
-                    .runtime
-                    .block_on(updater.download_with_proxy(update, &state.directory, proxy))
-                    .map_err(convert)?;
+                self.progress.store(0, Ordering::Relaxed);
+                let downloaded = state.runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = self.cancel_download.notified() => Err(Error::Invalid("update download cancelled".into())),
+                        result = updater.download_with_progress(update, &state.directory, proxy, |progress| {
+                            self.progress.store((progress as f32).to_bits(), Ordering::Relaxed);
+                        }) => result,
+                    }
+                }).map_err(convert)?;
                 state.downloaded = Some(downloaded);
                 Ok(json!({"downloaded":true}))
             }
-            3 => {
-                if active_sessions != 0 {
-                    return Err(crate::Error::Connection(
-                        "end active sessions before updating".into(),
-                    ));
-                }
-                let download = state
-                    .downloaded
-                    .take()
-                    .ok_or_else(|| crate::Error::Connection("download the update first".into()))?;
-                install(download, active_sessions as usize)?;
-                Ok(json!({"installing":true}))
-            }
             _ => Err(crate::Error::Connection("unknown updater operation".into())),
         }
+    }
+
+    fn lock_state(&self) -> crate::Result<std::sync::MutexGuard<'_, State>> {
+        self.state
+            .lock()
+            .map_err(|_| crate::Error::Connection("updater lock poisoned".into()))
+    }
+
+    /// Hands off an authenticated download after any platform service has accepted it.
+    pub fn request_install(
+        &self,
+        active_sessions: u32,
+        mode: RestartMode,
+        service_handoff: impl FnOnce(
+            &DownloadedUpdate,
+            &tokio::runtime::Runtime,
+        ) -> crate::Result<Option<PathBuf>>,
+    ) -> crate::Result<Value> {
+        if active_sessions != 0 {
+            return Err(crate::Error::Operation(Box::new(Error::Busy)));
+        }
+        let mut state = self.lock_state()?;
+        let download = state
+            .downloaded
+            .as_ref()
+            .ok_or_else(|| crate::Error::Connection("download the update first".into()))?;
+        download
+            .verify()
+            .map_err(|error| crate::Error::Operation(Box::new(error)))?;
+        let service_result = service_handoff(download, &state.runtime)?;
+        handoff(download, mode, service_result.as_deref())?;
+        if let Some(download) = state.downloaded.take() {
+            download
+                .persist()
+                .map_err(|error| crate::Error::Operation(Box::new(error)))?;
+        }
+        Ok(json!({"installing":true}))
+    }
+
+    /// Runs a platform service query on the updater's I/O runtime.
+    pub fn query_service<T>(
+        &self,
+        query: impl std::future::Future<Output = T>,
+    ) -> crate::Result<T> {
+        Ok(self.lock_state()?.runtime.block_on(query))
     }
 }
 

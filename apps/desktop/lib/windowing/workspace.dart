@@ -218,9 +218,13 @@ const homeTabId = 'home';
 /// All windows live in one Flutter engine and one isolate, so a [TabState]
 /// can be handed from one [WindowState] to another directly.
 class Workspace extends ChangeNotifier {
-  Workspace({WindowHost? host, Future<void> Function()? stopSessions})
-    : host = host ?? NativeWindowHost(),
-      _stopSessions = stopSessions ?? NativeKubeDeskClient.stopForExit {
+  Workspace({
+    WindowHost? host,
+    Future<void> Function()? stopSessions,
+    this._beginExit,
+    this._installOnExit,
+  }) : host = host ?? NativeWindowHost(),
+       _stopSessions = stopSessions ?? NativeKubeDeskClient.stopForExit {
     drag = DragController(this);
   }
 
@@ -229,6 +233,8 @@ class Workspace extends ChangeNotifier {
 
   final WindowHost host;
   final Future<void> Function() _stopSessions;
+  final VoidCallback? _beginExit;
+  final Future<void> Function()? _installOnExit;
   late final DragController drag;
   final List<WindowState> windows = [];
   final Map<int, AuxWindowState> auxWindows = {};
@@ -843,7 +849,11 @@ class Workspace extends ChangeNotifier {
     }
   }
 
-  Future<void> _quitApplication() async {
+  /// Exits normally after an installer has already taken ownership of the update.
+  Future<void> quitForUpdate() => _quitting ??= _quitApplication(installUpdate: false);
+
+  Future<void> _quitApplication({bool installUpdate = true}) async {
+    if (installUpdate) _beginExit?.call();
     _endTabs([
       for (final window in windows) ...window.tabs.where((tab) => !tab.isHome),
     ]);
@@ -852,6 +862,13 @@ class Workspace extends ChangeNotifier {
       await _stopSessions().timeout(quitSessionTimeout);
     } on Object catch (error) {
       debugPrint('Could not finish session shutdown before quitting ($error)');
+    }
+    if (installUpdate) {
+      try {
+        await _installOnExit?.call();
+      } on Object catch (error) {
+        debugPrint('Could not install the update before quitting ($error)');
+      }
     }
     await host.quit();
   }

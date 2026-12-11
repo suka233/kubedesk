@@ -537,6 +537,10 @@ pub(crate) enum ClientMessage {
         id: u64,
         command: Command,
     },
+    #[cfg(windows)]
+    UpdateActivity,
+    #[cfg(windows)]
+    InstallUpdate(crate::windows::updates::InstallRequest),
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum ServerMessage {

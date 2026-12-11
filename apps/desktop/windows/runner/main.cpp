@@ -216,7 +216,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
 
-  const bool show_on_startup = has_installer_offer || (!app_link && !toast_launch);
+  const bool start_update_in_tray =
+      std::find(arguments.begin(), arguments.end(), "--update-start-in-tray") != arguments.end();
+  const bool show_on_startup =
+      has_installer_offer || (!app_link && !toast_launch && !start_update_in_tray);
   if (app_link && !show_on_startup) arguments.emplace_back("--app-link-launch");
   project.set_dart_entrypoint_arguments(std::move(arguments));
   const bool activate_on_show = handoff || has_installer_offer;
@@ -231,6 +234,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     Win32Window::Size size(1100, 720);
     if (window.Create(L"" KD_PRODUCT_NAME, origin, size)) {
       window.SetQuitOnClose(true);
+      if (start_update_in_tray && FAILED(desktop.AddTrayIcon())) window.Show();
 
       const auto& window_manager = WindowManager::Instance();
       ::MSG msg;

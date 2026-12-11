@@ -7236,8 +7236,44 @@ abstract class AppLocalizations {
   /// No description provided for @updateReady.
   ///
   /// In en, this message translates to:
-  /// **'Version {version} is verified. End all sessions before installing.'**
+  /// **'Version {version} is ready to install.'**
   String updateReady(String version);
+
+  /// No description provided for @updateWaitForSessions.
+  ///
+  /// In en, this message translates to:
+  /// **'The app will update when all sessions end.'**
+  String get updateWaitForSessions;
+
+  /// No description provided for @updateCancelPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel scheduled restart'**
+  String get updateCancelPending;
+
+  /// No description provided for @updateRestartNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart now'**
+  String get updateRestartNow;
+
+  /// No description provided for @updateForceConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'This will disconnect {count} active sessions.'**
+  String updateForceConfirmation(int count);
+
+  /// No description provided for @updateAutoInstallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Install updates when idle'**
+  String get updateAutoInstallTitle;
+
+  /// No description provided for @updateAutoInstallHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Restarts after 10 minutes of inactivity in the tray with no open windows or sessions.'**
+  String get updateAutoInstallHint;
 
   /// No description provided for @updateInstalling.
   ///
@@ -7250,12 +7286,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Check for updates'**
   String get updateCheck;
-
-  /// No description provided for @updateDownload.
-  ///
-  /// In en, this message translates to:
-  /// **'Download update'**
-  String get updateDownload;
 
   /// No description provided for @updateDownloadNew.
   ///
@@ -7272,7 +7302,7 @@ abstract class AppLocalizations {
   /// No description provided for @updateInstall.
   ///
   /// In en, this message translates to:
-  /// **'Install and restart'**
+  /// **'Restart to update'**
   String get updateInstall;
 
   /// No description provided for @permissionGuideHelperHint.

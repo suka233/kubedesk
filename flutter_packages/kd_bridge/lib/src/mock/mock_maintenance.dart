@@ -9,16 +9,22 @@ import '../update_check_schedule.dart';
 /// In-memory desktop maintenance that simulates checks without fetching updates.
 class MockDesktopMaintenance
     implements DesktopMaintenance, AutomaticUpdateSettings, InstallerOffers {
-  MockDesktopMaintenance({this.updatesEnabled = true, this._autoCheckForUpdates = true});
+  MockDesktopMaintenance({
+    this.updatesEnabled = true,
+    this._autoCheckForUpdates = true,
+    this._autoInstallWhenIdle = true,
+  });
 
   /// Whether the simulated build has an update channel.
   final bool updatesEnabled;
   final _updates = StreamController<UpdateStatus>.broadcast();
   final _autoCheckChanges = StreamController<bool>.broadcast();
+  final _autoInstallChanges = StreamController<bool>.broadcast();
   final _installerOfferChanges = StreamController<InstallerOffer?>.broadcast();
   late final _autoChecks = UpdateCheckSchedule(checkForUpdates);
   bool _started = false;
   bool _autoCheckForUpdates;
+  bool _autoInstallWhenIdle;
   UpdateStatus _current = const UpdateStatus(phase: UpdatePhase.disabled);
   InstallerOffer? _currentInstallerOffer;
   InstallOutcome? _installOutcome;
@@ -46,6 +52,16 @@ class MockDesktopMaintenance
   bool get autoCheckForUpdates => _autoCheckForUpdates;
   @override
   Stream<bool> get autoCheckForUpdatesChanges => _autoCheckChanges.stream;
+  @override
+  bool get autoInstallWhenIdle => _autoInstallWhenIdle;
+  @override
+  Stream<bool> get autoInstallWhenIdleChanges => _autoInstallChanges.stream;
+
+  /// Displays any update phase, with the supplied progress, sessions or error.
+  void simulateUpdate(UpdateStatus status) {
+    _current = status;
+    _updates.add(status);
+  }
 
   /// Simulates opening an installer. A later offer replaces the current one.
   void simulateInstallerOffer(InstallerOffer offer) => _publishInstallerOffer(offer);
@@ -91,6 +107,14 @@ class MockDesktopMaintenance
     _autoCheckChanges.add(enabled);
   }
 
+  @override
+  Future<void> setAutoInstallWhenIdle(bool enabled) async {
+    if (_autoInstallChanges.isClosed) throw StateError('Desktop maintenance is disposed');
+    if (enabled == _autoInstallWhenIdle) return;
+    _autoInstallWhenIdle = enabled;
+    _autoInstallChanges.add(enabled);
+  }
+
   void _refreshAutoChecks() {
     if (_started && updatesEnabled && _autoCheckForUpdates) {
       _autoChecks.start();
@@ -99,10 +123,7 @@ class MockDesktopMaintenance
     }
   }
 
-  void _publish(UpdatePhase phase) {
-    _current = UpdateStatus(phase: phase);
-    _updates.add(_current);
-  }
+  void _publish(UpdatePhase phase) => simulateUpdate(UpdateStatus(phase: phase));
 
   @override
   Future<void> checkForUpdates() async {
@@ -112,9 +133,35 @@ class MockDesktopMaintenance
   }
 
   @override
-  Future<void> downloadUpdate() async {}
+  Future<void> restartToUpdate({bool force = false}) async {
+    if (_current.phase != UpdatePhase.ready &&
+        !(_current.phase == UpdatePhase.waitingForSessions && force))
+      return;
+    simulateUpdate(
+      UpdateStatus(
+        phase: !force && _current.activeSessions > 0
+            ? UpdatePhase.waitingForSessions
+            : UpdatePhase.installing,
+        version: _current.version,
+        notes: _current.notes,
+        activeSessions: _current.activeSessions,
+      ),
+    );
+  }
+
   @override
-  Future<void> installUpdate() async {}
+  Future<void> cancelPendingUpdate() async {
+    if (_current.phase != UpdatePhase.waitingForSessions) return;
+    simulateUpdate(
+      UpdateStatus(
+        phase: UpdatePhase.ready,
+        version: _current.version,
+        notes: _current.notes,
+        activeSessions: _current.activeSessions,
+      ),
+    );
+  }
+
   @override
   Future<HostServiceStatus> hostServiceStatus() async => const HostServiceStatus();
   @override
@@ -138,6 +185,7 @@ class MockDesktopMaintenance
     await Future.wait([
       _updates.close(),
       _autoCheckChanges.close(),
+      _autoInstallChanges.close(),
       _installerOfferChanges.close(),
     ]);
   }
@@ -166,8 +214,7 @@ class MockManualUpdateMaintenance extends MockDesktopMaintenance implements Manu
   Future<void> checkForUpdates() async {
     await super.checkForUpdates();
     if (availableVersion.isEmpty || currentUpdate.phase != UpdatePhase.idle) return;
-    _current = UpdateStatus(phase: UpdatePhase.available, version: availableVersion);
-    _updates.add(_current);
+    simulateUpdate(UpdateStatus(phase: UpdatePhase.available, version: availableVersion));
   }
 
   @override

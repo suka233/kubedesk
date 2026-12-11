@@ -1,10 +1,13 @@
 param(
   [Parameter(Mandatory=$true)][string]$Installer,
-  [Parameter(Mandatory=$true)][string]$InstallDirectory,
+  [string]$InstallDirectory,
   [Parameter(Mandatory=$true)][string]$Application,
   [Parameter(Mandatory=$true)][string]$ApplicationId,
   [Parameter(Mandatory=$true)][int]$ParentProcess,
-  [Parameter(Mandatory=$true)][string]$Version
+  [Parameter(Mandatory=$true)][string]$Version,
+  [ValidateSet('window', 'tray', 'quit')][string]$RestartMode = 'window',
+  [string]$ServiceResult,
+  [switch]$SignedUpdate
 )
 $ErrorActionPreference = 'Stop'
 $Log = [IO.Path]::ChangeExtension($Installer, '.log')
@@ -21,40 +24,53 @@ $Outcome = @{
 try {
   Wait-Process -Id $ParentProcess -Timeout 120 -ErrorAction SilentlyContinue
   if (Get-Process -Id $ParentProcess -ErrorAction SilentlyContinue) { throw 'Application did not exit' }
-  $Arguments = '/S'
-  # The service registration is present even when the service is stopped.
-  if (-not (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\${ApplicationId}.agent")) {
-    $Arguments += ' /NOSERVICE'
-  }
-  # NSIS requires /D= last and the path without quotes, including spaces.
-  $Start = [Diagnostics.ProcessStartInfo]::new()
-  $Start.FileName = $Installer
-  $Start.Arguments = "$Arguments /D=$InstallDirectory"
-  $Start.UseShellExecute = $true
-  $Start.Verb = 'RunAs'
-  try {
-    # Preserve the Win32 error code. Windows PowerShell can wrap it as message text.
-    $Process = [Diagnostics.Process]::Start($Start)
-  } catch {
-    $Cause = $_.Exception.GetBaseException()
-    if ($Cause -is [ComponentModel.Win32Exception]) {
-      $Outcome.exit_code = $Cause.NativeErrorCode
-      $Outcome.cancelled = $Cause.NativeErrorCode -eq 1223
-      if (-not $Outcome.cancelled) {
-        throw "Unable to start installer (Windows error $($Cause.NativeErrorCode)): $($Cause.Message)"
-      }
+  if ($ServiceResult) {
+    $Deadline = [DateTime]::UtcNow.AddMinutes(30)
+    while (-not (Test-Path -LiteralPath $ServiceResult -PathType Leaf)) {
+      if ([DateTime]::UtcNow -ge $Deadline) { throw 'The update service did not report an installation result' }
+      Start-Sleep -Milliseconds 500
     }
-    throw
+    $Outcome = Get-Content -LiteralPath $ServiceResult -Raw | ConvertFrom-Json
+  } else {
+    $Arguments = '/S'
+    # The service registration is present even when the service is stopped.
+    $HasService = Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\${ApplicationId}.agent"
+    if ($SignedUpdate -and $HasService) { throw 'The installed service must authorize this update' }
+    if (-not $HasService) {
+      $Arguments += ' /NOSERVICE'
+    }
+    # NSIS requires /D= last and the path without quotes, including spaces.
+    $Start = [Diagnostics.ProcessStartInfo]::new()
+    $Start.FileName = $Installer
+    if ($InstallDirectory) { $Arguments += " /D=$InstallDirectory" }
+    $Start.Arguments = $Arguments
+    $Start.UseShellExecute = $true
+    $Start.Verb = 'RunAs'
+    try {
+      # Preserve the Win32 error code. Windows PowerShell can wrap it as message text.
+      $Process = [Diagnostics.Process]::Start($Start)
+    } catch {
+      $Cause = $_.Exception.GetBaseException()
+      if ($Cause -is [ComponentModel.Win32Exception]) {
+        $Outcome.exit_code = $Cause.NativeErrorCode
+        $Outcome.cancelled = $Cause.NativeErrorCode -eq 1223
+        if (-not $Outcome.cancelled) {
+          throw "Unable to start installer (Windows error $($Cause.NativeErrorCode)): $($Cause.Message)"
+        }
+      }
+      throw
+    }
+    try {
+      $Process.WaitForExit()
+      $Outcome.exit_code = $Process.ExitCode
+    } finally {
+      $Process.Dispose()
+    }
+    if ($Outcome.exit_code -ne 0) { throw "Installer exited with $($Outcome.exit_code)" }
+    $Outcome.succeeded = $true
   }
-  try {
-    $Process.WaitForExit()
-    $Outcome.exit_code = $Process.ExitCode
-  } finally {
-    $Process.Dispose()
-  }
-  if ($Outcome.exit_code -ne 0) { throw "Installer exited with $($Outcome.exit_code)" }
-  $Outcome.succeeded = $true
-  'Update installed' | Set-Content -LiteralPath $Log
+  if ($Outcome.succeeded) { 'Update installed' | Set-Content -LiteralPath $Log }
+  else { $Outcome.error | Set-Content -LiteralPath $Log }
 } catch {
   if (-not $Outcome.cancelled -and -not $Outcome.succeeded) {
     $Outcome.error = $_.Exception.Message
@@ -66,8 +82,18 @@ try {
     Move-Item -LiteralPath $PendingResult -Destination $Result -Force
   } finally {
     try {
-      # Ask for the foreground: Windows flashes the taskbar button if it refuses.
-      if (Test-Path -LiteralPath $Application) { Start-Process -FilePath $Application -ArgumentList '--wait-for-instance' }
+      if ($RestartMode -ne 'quit') {
+        if ($Outcome.succeeded) {
+          $Registration = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$ApplicationId"
+          $Installed = (Get-ItemProperty -LiteralPath $Registration -Name 'DesktopExecutable' -ErrorAction SilentlyContinue).DesktopExecutable
+          if ($Installed) { $Application = $Installed }
+        }
+        $LaunchArguments = @('--wait-for-instance')
+        if ($RestartMode -eq 'tray') { $LaunchArguments += '--update-start-in-tray' }
+        if (Test-Path -LiteralPath $Application) {
+          Start-Process -FilePath $Application -ArgumentList $LaunchArguments
+        }
+      }
     } finally {
       Remove-Item -LiteralPath $Installer, $PendingResult, $PSCommandPath -Force -ErrorAction SilentlyContinue
     }

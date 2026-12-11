@@ -25,6 +25,8 @@ class DesktopIntegration {
 
   void ReceiveAppLink(std::string link);
   void ReceiveNotificationClick(std::string id);
+  HRESULT AddTrayIcon();
+  bool has_tray_icon() const { return tray_added_; }
   bool keep_in_tray() const { return keep_in_tray_; }
   void set_toast_available(bool available) { toast_available_ = available; }
 
@@ -52,7 +54,6 @@ class DesktopIntegration {
   };
 
   void Handle(const flutter::MethodCall<Value>& call, Result& result);
-  HRESULT AddTrayIcon();
   void ShowTrayMenu(POINT point);
   HRESULT SetBadge(HWND hwnd, const std::wstring& label);
 

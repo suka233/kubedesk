@@ -26,8 +26,9 @@ includes `-arm64` or `-x86_64` before `.dmg`.
 The command builds the desktop app, embeds the CLI in `Contents/Helpers/` and the independent
 `<product> Agent.app` helper in `Contents/Library/LoginItems/`, checks the architectures
 and native dependencies of all bundled Mach-O files, signs all code with hardened
-runtime, and writes `<product>-<version>.dmg` with an Applications shortcut to
-`$CARGO_TARGET_DIR/macos/` (defaults to `target/macos/`).
+runtime, and writes `<product>-<version>.dmg` with an Applications shortcut and
+`<product>-<version>-app.zip` to `$CARGO_TARGET_DIR/macos/` (defaults to
+`target/macos/`). The ZIP contains the signed app.
 The codec libraries are statically linked; no external package-manager
 dynamic library is embedded or referenced. The generated Xcode brand overrides
 are removed when `flutter build macos` exits, before signing and disk image
@@ -55,18 +56,18 @@ Use **Uninstall host service** to disable it and unregister the SMAppService
 login item. User identity/configuration and system privacy grants are retained.
 
 Updates use the embedded public key and signed channel described in
-`tools/release/README.md`. Installation waits for the app to quit, verifies
-the replacement bundle identity/version and code signatures, replaces the
-bundle, then restarts it. The installation directory must be writable by the
-logged-in user. A previous bundle is retained in the sibling `.app-update.*`
-directory for manual recovery. Installer errors are recorded in the update
-data directory. The helper is paused before replacement.
+`tools/release/README.md`. The updater prepares the ZIP beside the installed
+app and checks that the replacement satisfies the installed app's designated
+code-signing requirement. When the app quits, the updater exchanges the bundles
+atomically. A failed restart restores and reopens the previous bundle. The
+installation directory must be writable by the logged-in user. The embedded
+login item moves with the app, and installation results are recorded in the
+update data directory.
 
 Official distribution additionally needs a Developer ID Application identity
-and notarization credentials. Run `tools/macos/sign-release.sh --help` for
-`KD_RELEASE_IDENTITY` and `KD_NOTARY_PROFILE`. Never place credentials in the
-repository. A self-signed development build does not pass Gatekeeper's
-public-distribution trust checks.
+and notarization credentials. Set `KD_RELEASE_IDENTITY` and `KD_NOTARY_PROFILE`
+before running `just macos-dmg` to package the notarized, stapled app.
+Run `tools/macos/sign-release.sh --help` for the credential setup.
 
 The self-signed development UI has no Apple Team ID, so its development
 signature includes the library-validation exception required to load the

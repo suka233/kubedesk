@@ -28,6 +28,7 @@ import 'shell/toolbar_memory.dart';
 import 'windowing/e2e_driver.dart';
 import 'windowing/multi_view_app.dart';
 import 'windowing/remote_app_windows.dart';
+import 'windowing/window_host.dart';
 import 'windowing/workspace.dart';
 
 Future<void> main(List<String> arguments) => launchDesktop(arguments: arguments);
@@ -39,6 +40,10 @@ Future<void> launchDesktop({
 }) async {
   final elapsed = Stopwatch()..start();
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  final updateRelaunch = Platform.environment['KD_UPDATE_READY_FILE'] != null;
+  final updateInTray =
+      arguments.contains('--update-start-in-tray') ||
+      Platform.environment['KD_UPDATE_LAUNCH_MODE'] == 'tray';
   if (Platform.isLinux) NativeCursor.instance = const _LinuxNativeCursor();
   installDartErrorReporting();
 
@@ -74,9 +79,14 @@ Future<void> launchDesktop({
     attempted = client;
     KubeDeskClient.instance = client;
     final settings = SettingsController.instance = SettingsController(client);
-    final workspace = Workspace.instance = Workspace();
+    final workspace = Workspace.instance = Workspace(
+      beginExit: client is NativeKubeDeskClient ? client.beginDesktopExit : null,
+      installOnExit: client is NativeKubeDeskClient ? client.installUpdateOnExit : null,
+    );
     try {
-      if (!useMock && Platform.isMacOS) await MacPermissionGuide.instance.restoreLaunch();
+      if (!useMock && Platform.isMacOS && !updateInTray) {
+        await MacPermissionGuide.instance.restoreLaunch();
+      }
       final dataDir =
           Platform.environment['KD_DATA_DIR'] ??
           (useMock
@@ -100,6 +110,15 @@ Future<void> launchDesktop({
       );
       await applyE2eSettings(settings);
       await workspace.init();
+      final host = workspace.host;
+      if (client is NativeKubeDeskClient &&
+          (Platform.isMacOS || Platform.isWindows) &&
+          host is NativeWindowHost) {
+        client.configureDesktopUpdates(
+          presence: host.updatePresence,
+          quit: workspace.quitForUpdate,
+        );
+      }
       final caps = workspace.capabilities;
       RemoteAppViewRegistry.instance.windows = caps.multiView && (caps.isMac || caps.isWindows)
           ? RemoteAppWindows(workspace.host)
@@ -112,6 +131,14 @@ Future<void> launchDesktop({
         workspace: workspace,
         quitOnInitialCancellation: arguments.contains('--app-link-launch'),
       );
+      if (client is NativeKubeDeskClient &&
+          Platform.isMacOS &&
+          updateRelaunch &&
+          updateInTray &&
+          host is NativeWindowHost) {
+        await host.acknowledgeUpdateLaunch();
+        client.restoreUpdateHelper();
+      }
       debugPrint('stage=dart_local elapsed_ms=${elapsed.elapsedMilliseconds}');
     } on Object catch (error) {
       final message = 'stage=dart_local_failed error=$error';
@@ -140,6 +167,10 @@ Future<void> launchDesktop({
             debugPrint('stage=flutter_first_frame elapsed_ms=${elapsed.elapsedMilliseconds}');
             startE2eIfRequested(workspace);
             if (client is NativeKubeDeskClient && Platform.isMacOS) {
+              final host = workspace.host;
+              if (updateRelaunch && !updateInTray && host is NativeWindowHost) {
+                unawaited(host.acknowledgeUpdateLaunch().then((_) => client.restoreUpdateHelper()));
+              }
               unawaited(settings.load());
             }
           });
@@ -150,7 +181,7 @@ Future<void> launchDesktop({
           bannerBuilder: (context) => Column(
             children: [
               const HostBanner(),
-              const MaintenanceNotice(),
+              MaintenanceNotice(promptForPermissions: !updateInTray),
               const AppLinkBanner(),
               // Questions about an opened installer are for the main window only.
               if (workspace.windowByView(View.of(context).viewId)?.isMain ?? false)

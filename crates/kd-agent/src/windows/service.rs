@@ -261,6 +261,8 @@ async fn run(
         tracing::info!("temporary service starting with the portable identity and route");
     }
     let node = kd_core::Node::new(node_config)?;
+    let update_gate = Arc::new(kd_core::UpdateGate::default());
+    node.set_update_gate(update_gate.clone());
     tracing::info!("Windows service starting");
     let user_epoch = sessions.user_epoch;
     let rpc = Broker::start(stop.clone(), sessions.desktop_epoch.clone())?;
@@ -428,6 +430,11 @@ async fn run(
                 stop.clone(),
                 user_epoch.clone(),
                 sessions.catalog.clone(),
+                Rc::new(super::updates::Installer::new(
+                    directory.clone(),
+                    host.clone(),
+                    update_gate.clone(),
+                )),
             ))
         });
         let mut host_events = host.subscribe();
