@@ -39,6 +39,9 @@ class FakeSettingsApi implements KdRustApi {
   rust.ClientInfo? localStart;
   rust.ClientInfo? clientBeforeStartReply;
   rust.SessionInfo? connectReply;
+  Future<void>? connectGate;
+  Future<rust.SessionInfo> Function(String, Map<String, dynamic>)? onConnectAssistance;
+  final cancelledConnects = <String>[];
   rust.BridgeError? connectError;
   String? connectPreferredVideoCodec;
   bool? connectDeferredDisplay;
@@ -162,8 +165,20 @@ class FakeSettingsApi implements KdRustApi {
   }) async {
     connectPreferredVideoCodec = preferredVideoCodec;
     connectDeferredDisplay = deferDisplaySelection;
+    if (connectGate case final gate?) await gate;
     if (connectError case final error?) throw error;
     return connectReply!;
+  }
+
+  @override
+  Future<rust.SessionInfo> crateApiConnectAssistance({
+    required String operationId,
+    required String payload,
+  }) => onConnectAssistance!(operationId, jsonDecode(payload) as Map<String, dynamic>);
+
+  @override
+  Future<void> crateApiCancelConnect({required String operationId}) async {
+    cancelledConnects.add(operationId);
   }
 
   @override
@@ -215,6 +230,7 @@ class FakeSettingsApi implements KdRustApi {
     String kind,
     String text, {
     String sessionId = '',
+    String operationId = '',
     rust.SessionInfo? session,
     rust.ClientInfo? client,
     rust.IncomingInfo? incoming,
@@ -224,7 +240,7 @@ class FakeSettingsApi implements KdRustApi {
         kind: kind,
         text: text,
         sessionId: sessionId,
-        operationId: '',
+        operationId: operationId,
         permissions: [],
         peerId: '',
         session: session,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
+import 'package:kubedesk_desktop/features/connect/connection_tab.dart';
 import 'package:kubedesk_desktop/features/session/session_displays.dart';
 import 'package:kubedesk_desktop/shell/settings_controller.dart';
 import 'package:kubedesk_desktop/windowing/window_host.dart';
@@ -88,7 +89,9 @@ void main() {
         await ws.init();
         final session = _mac('a');
         addTearDown(session.close);
-        final main = ws.openSession(session);
+        final main = ws.openConnection(ConnectionTab('Office Mac'));
+        expect(ws.mainWindow.tabs.map((tab) => tab.kind), [TabKind.home, TabKind.connecting]);
+        expect(ws.completeConnection(main, session), isTrue);
         await Future<void>.delayed(Duration.zero);
         expect(ws.mainWindow.activeTab, same(main));
         expect(ws.windows, hasLength(1));

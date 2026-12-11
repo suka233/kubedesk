@@ -478,6 +478,7 @@ pub(crate) struct Output {
     worker: JoinHandle<()>,
     metrics: Arc<Mutex<Presentation>>,
     logged_frames: u64,
+    timing: Option<VideoMeasurement>,
 }
 
 impl Output {
@@ -487,14 +488,16 @@ impl Output {
         let worker_metrics = metrics.clone();
         let started = Instant::now();
         let session_id: Arc<str> = Arc::from(session_id);
-        let worker = tokio::spawn(async move {
+        let worker_timing = timing.clone();
+        let worker = tokio::task::spawn_local(async move {
+            let mut presented_display = None;
             while received.changed().await.is_ok() {
                 let Some(frame) = received.borrow_and_update().clone() else {
                     continue;
                 };
+                let display_id = frame.display_id;
                 let metrics = worker_metrics.clone();
-                let session_id = session_id.clone();
-                let timing = timing.clone();
+                let timing = worker_timing.clone();
                 let result = tokio::task::spawn_blocking(move || {
                     let start = Instant::now();
                     let pixels = kd_sdk::frame_bgra(&frame)?;
@@ -505,20 +508,29 @@ impl Output {
                     }
                     let mut metrics = metrics.lock().expect("presentation metrics poisoned");
                     if submitted {
-                        if metrics.frames == 0 {
-                            tracing::info!(target: "kd_codec", event = "first_frame", %session_id,
-                                display_id = frame.display_id, texture_id,
-                                elapsed_ms = started.elapsed().as_millis(), "submitted first video frame to texture");
-                        }
                         metrics.frames += 1;
                     }
                     metrics.decode_ms = frame.decode_time.as_secs_f64() * 1000.0;
                     metrics.conversion_ms = (converted - start).as_secs_f64() * 1000.0;
                     metrics.submit_ms = converted.elapsed().as_secs_f64() * 1000.0;
-                    Ok::<_, kd_sdk::Error>(())
-                }).await;
-                if !matches!(result, Ok(Ok(()))) {
+                    Ok::<_, kd_sdk::Error>(submitted)
+                })
+                .await;
+                let Ok(Ok(submitted)) = result else {
                     break;
+                };
+                if submitted && presented_display != Some(display_id) {
+                    presented_display = Some(display_id);
+                    tracing::info!(target: "kd_codec", event = "first_frame", %session_id,
+                        display_id, texture_id, elapsed_ms = started.elapsed().as_millis(),
+                        "submitted first video frame to texture");
+                    emit(NativeEvent {
+                        kind: "first_frame".into(),
+                        session_id: session_id.to_string(),
+                        text: json!({"display_id": display_id, "texture_id": texture_id})
+                            .to_string(),
+                        ..Default::default()
+                    });
                 }
             }
         });
@@ -528,6 +540,7 @@ impl Output {
             worker,
             metrics,
             logged_frames: 0,
+            timing,
         }
     }
 
@@ -579,10 +592,20 @@ impl Output {
         );
     }
 
-    pub(crate) async fn close(self) {
+    async fn stop(self) -> i64 {
         drop(self.frames);
         let _ = self.worker.await;
-        texture::unregister(self.texture_id);
+        self.texture_id
+    }
+
+    /// Starts counting frames again on the same texture after reconnecting.
+    pub(crate) async fn restart(self, session_id: &str) -> Self {
+        let timing = self.timing.clone();
+        Self::new(self.stop().await, session_id, timing)
+    }
+
+    pub(crate) async fn close(self) {
+        texture::unregister(self.stop().await);
     }
 }
 

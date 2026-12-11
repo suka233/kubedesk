@@ -3671,10 +3671,11 @@ impl kd_sdk::ConnectDelegate for Stages {
             ..Default::default()
         });
     }
-    fn show_sas(&self, _: &kd_sdk::PeerInfo) {
+    fn show_sas(&self, peer: &kd_sdk::PeerInfo) {
         emit(NativeEvent {
             kind: "authenticating".into(),
             operation_id: self.0.clone(),
+            text: peer.sas.clone(),
             ..Default::default()
         });
     }
@@ -4242,6 +4243,7 @@ async fn session_loop(
                                 session = next;
                                 frames = session.frame_receiver();
                                 textures.clear().await;
+                                output = output.restart(&id).await;
                                 if let Some(actor) = sessions.borrow_mut().get_mut(&id) {
                                     actor.switch = session.switch_initiator();
                                 }
@@ -4626,14 +4628,11 @@ async fn session_loop(
                 let metrics = output.presentation();
                 let display_fps = session.app_view_display_fps();
                 emit(NativeEvent { kind: "stats".into(), session_id: id.clone(), displays: inventory,
-                    text: if display_fps.is_empty() && stats.display_frame_sizes.is_empty() {
-                        String::new()
-                    } else {
-                        serde_json::json!({
-                            "display_fps": display_fps,
-                            "display_frame_sizes": stats.display_frame_sizes,
-                        }).to_string()
-                    },
+                    text: serde_json::json!({
+                        "first_frame_events": true,
+                        "display_fps": display_fps,
+                        "display_frame_sizes": stats.display_frame_sizes,
+                    }).to_string(),
                     stats: Some(StatsInfo {
                     fps: stats.fps, bitrate_kbps: stats.bitrate_bps / 1000, rtt_ms: stats.rtt_ms, decode_ms: metrics.decode_ms,
                     codec: stats.codec.clone(),
@@ -5429,6 +5428,8 @@ mod tests {
 
     static SECOND_DISPLAY_SUBMITTED: AtomicUsize = AtomicUsize::new(0);
     static SECOND_DISPLAY_UNREGISTERED: AtomicBool = AtomicBool::new(false);
+    static SECOND_DISPLAY_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+    static ACCEPT_SECOND_DISPLAY: AtomicBool = AtomicBool::new(false);
     #[derive(Default)]
     struct RestartSystem(AtomicUsize);
     struct Guard;
@@ -5465,6 +5466,10 @@ mod tests {
         assert!(pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
         if id == 10 {
             assert_eq!((width, height), (160, 90));
+            SECOND_DISPLAY_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+            if !ACCEPT_SECOND_DISPLAY.load(Ordering::Relaxed) {
+                return false;
+            }
             SECOND_DISPLAY_SUBMITTED.fetch_add(1, Ordering::Relaxed);
             return true;
         }
@@ -5588,6 +5593,22 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(info.texture_id, 7);
+            let first_frames = |texture_id| {
+                TEST_EVENTS.with(|events| {
+                    events
+                        .borrow()
+                        .iter()
+                        .filter(|event| {
+                            event.kind == "first_frame" && event.session_id == info.session_id
+                        })
+                        .map(|event| {
+                            serde_json::from_str::<serde_json::Value>(&event.text).unwrap()
+                        })
+                        .filter(|payload| payload["texture_id"] == texture_id)
+                        .map(|payload| payload["display_id"].as_u64().unwrap())
+                        .collect::<Vec<_>>()
+                })
+            };
             assert!(info.mac_shortcut_mapping);
             assert!(!info.remote_input_method);
             #[cfg(target_os = "macos")]
@@ -5614,6 +5635,7 @@ mod tests {
             .await
             .unwrap();
             assert!(CHANGED.load(Ordering::Relaxed));
+            assert_eq!(first_frames(7), [info.displays[0].id]);
             let remote = features.borrow()[&info.session_id]
                 .handle()
                 .camera()
@@ -5670,6 +5692,15 @@ mod tests {
                 };
                 subscribe(vec![first, second]).await;
                 tokio::time::timeout(Duration::from_secs(5), async {
+                    while SECOND_DISPLAY_ATTEMPTS.load(Ordering::Relaxed) == 0 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(first_frames(10).is_empty());
+                ACCEPT_SECOND_DISPLAY.store(true, Ordering::Relaxed);
+                tokio::time::timeout(Duration::from_secs(5), async {
                     while SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed) == 0 {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
@@ -5678,6 +5709,7 @@ mod tests {
                 .unwrap();
                 subscribe(vec![first]).await;
                 assert!(SECOND_DISPLAY_UNREGISTERED.load(Ordering::Relaxed));
+                assert_eq!(first_frames(10), [second]);
                 let submitted = SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 assert_eq!(SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed), submitted);
@@ -5694,6 +5726,7 @@ mod tests {
                 request.text = r#"{"kind":"restart","reconnect":true}"#.into();
                 request
             };
+            let old_first_frames = first_frames(7).len();
             let (reply, reconnected) = oneshot::channel();
             sender.send((restart(), reply)).await.unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {
@@ -5753,6 +5786,19 @@ mod tests {
             })
             .await
             .unwrap();
+            assert_eq!(first_frames(7).len(), old_first_frames + 1);
+            TEST_EVENTS.with(|events| {
+                let events = events.borrow();
+                let reconnect = events
+                    .iter()
+                    .position(|event| event.kind == "reconnected")
+                    .unwrap();
+                let frame = events
+                    .iter()
+                    .rposition(|event| event.kind == "first_frame")
+                    .unwrap();
+                assert!(frame > reconnect);
+            });
             let (reply, cancelled) = oneshot::channel();
             sender.send((restart(), reply)).await.unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {

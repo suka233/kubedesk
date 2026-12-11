@@ -6,7 +6,7 @@ import 'package:flutter/widgets.dart';
 
 import 'connect_flow.dart';
 
-/// Routes system URLs through the main window's existing connection dialogs.
+/// Routes system URLs into connection tabs in the main window.
 class GuestLinkRoute extends StatefulWidget {
   const GuestLinkRoute({super.key, required this.arguments, required this.child});
 
@@ -21,7 +21,6 @@ class _GuestLinkRouteState extends State<GuestLinkRoute> {
   static const _channel = MethodChannel('kubedesk/guest-links');
   final _pending = Queue<String>();
   bool _ready = false;
-  bool _routing = false;
 
   @override
   void initState() {
@@ -51,18 +50,8 @@ class _GuestLinkRouteState extends State<GuestLinkRoute> {
   }
 
   void _routeNext() {
-    if (!_ready || _routing || ConnectFlow.running.value || _pending.isEmpty) return;
-    unawaited(_open(_pending.removeFirst()));
-  }
-
-  Future<void> _open(String link) async {
-    _routing = true;
-    try {
-      await ConnectFlow.runGuest(context, link);
-    } finally {
-      _routing = false;
-      if (mounted) _routeNext();
-    }
+    if (!_ready || ConnectFlow.running.value || _pending.isEmpty) return;
+    unawaited(ConnectFlow.runGuest(context, _pending.removeFirst()));
   }
 
   @override

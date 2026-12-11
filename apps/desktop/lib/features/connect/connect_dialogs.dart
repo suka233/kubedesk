@@ -138,9 +138,16 @@ enum ConnectErrorAction { close, retry, openSettings }
 
 /// Explains a failed attempt and offers the next step.
 class ConnectErrorDialog extends StatelessWidget {
-  const ConnectErrorDialog({super.key, required this.info});
+  const ConnectErrorDialog({
+    super.key,
+    required this.info,
+    this.onAction,
+    this.retryEnabled = true,
+  });
 
   final ConnectErrorInfo info;
+  final ValueChanged<ConnectErrorAction>? onAction;
+  final bool retryEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -149,6 +156,15 @@ class ConnectErrorDialog extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final isServerKey = info.code == KdErrorCode.serverKeyMismatch;
     final isServerDown = info.code == KdErrorCode.serverUnavailable;
+    void choose(ConnectErrorAction action) {
+      final handler = onAction;
+      if (handler == null) {
+        Navigator.pop(context, action);
+      } else {
+        handler(action);
+      }
+    }
+
     return KdDialog(
       title: info.title,
       icon: info.icon,
@@ -157,19 +173,19 @@ class ConnectErrorDialog extends StatelessWidget {
       actions: [
         OutlinedButton(
           autofocus: !info.retryable && !isServerKey,
-          onPressed: () => Navigator.pop(context, ConnectErrorAction.close),
+          onPressed: () => choose(ConnectErrorAction.close),
           child: Text(l.actionClose),
         ),
         if (isServerKey)
           FilledButton(
             autofocus: true,
-            onPressed: () => Navigator.pop(context, ConnectErrorAction.openSettings),
+            onPressed: () => choose(ConnectErrorAction.openSettings),
             child: Text(l.connectOpenServerSettings),
           ),
         if (info.retryable)
           FilledButton(
             autofocus: true,
-            onPressed: () => Navigator.pop(context, ConnectErrorAction.retry),
+            onPressed: retryEnabled ? () => choose(ConnectErrorAction.retry) : null,
             child: Text(l.actionRetry),
           ),
       ],
@@ -207,7 +223,7 @@ class ConnectErrorDialog extends StatelessWidget {
             const SizedBox(height: KdTokens.s8),
             TextButton.icon(
               key: const ValueKey('connect-error-server-settings'),
-              onPressed: () => Navigator.pop(context, ConnectErrorAction.openSettings),
+              onPressed: () => choose(ConnectErrorAction.openSettings),
               icon: const Icon(Icons.dns_outlined, size: 18),
               label: Text(l.homeServerSettings),
             ),
@@ -231,6 +247,7 @@ class PasswordPromptDialog extends StatefulWidget {
     required this.wasWrong,
     this.canRemember = false,
     this.notice,
+    this.onAnswer,
   });
 
   final String peerId;
@@ -243,6 +260,7 @@ class PasswordPromptDialog extends StatefulWidget {
 
   /// Something the user should know before typing, e.g. that a saved password stopped working.
   final String? notice;
+  final ValueChanged<PasswordEntry?>? onAnswer;
 
   @override
   State<PasswordPromptDialog> createState() => _PasswordPromptDialogState();
@@ -262,7 +280,16 @@ class _PasswordPromptDialogState extends State<PasswordPromptDialog> {
   void _submit() {
     if (_controller.text.isEmpty) return;
     final PasswordEntry entry = (password: _controller.text, remember: _remember);
-    Navigator.pop(context, entry);
+    _answer(entry);
+  }
+
+  void _answer(PasswordEntry? entry) {
+    final handler = widget.onAnswer;
+    if (handler == null) {
+      Navigator.pop(context, entry);
+    } else {
+      handler(entry);
+    }
   }
 
   @override
@@ -282,7 +309,7 @@ class _PasswordPromptDialogState extends State<PasswordPromptDialog> {
       tone: widget.wasWrong ? KdTone.warning : KdTone.accent,
       maxWidth: 440,
       actions: [
-        OutlinedButton(onPressed: () => Navigator.pop(context), child: Text(l.actionCancel)),
+        OutlinedButton(onPressed: () => _answer(null), child: Text(l.actionCancel)),
         ListenableBuilder(
           listenable: _controller,
           builder: (context, _) => FilledButton(
@@ -369,9 +396,10 @@ class _PasswordPromptDialogState extends State<PasswordPromptDialog> {
 /// `true` only after the user ticked the confirmation box and pressed
 /// "Connect anyway"; the default focus is on Cancel.
 class PeerKeyChangedDialog extends StatefulWidget {
-  const PeerKeyChangedDialog({super.key, required this.info});
+  const PeerKeyChangedDialog({super.key, required this.info, this.onAnswer});
 
   final ConnectErrorInfo info;
+  final ValueChanged<bool?>? onAnswer;
 
   @override
   State<PeerKeyChangedDialog> createState() => _PeerKeyChangedDialogState();
@@ -387,6 +415,15 @@ class _PeerKeyChangedDialogState extends State<PeerKeyChangedDialog> {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final info = widget.info;
+    void answer(bool accepted) {
+      final handler = widget.onAnswer;
+      if (handler == null) {
+        Navigator.pop(context, accepted);
+      } else {
+        handler(accepted);
+      }
+    }
+
     return KdDialog(
       title: info.title,
       icon: info.icon,
@@ -395,7 +432,7 @@ class _PeerKeyChangedDialogState extends State<PeerKeyChangedDialog> {
       actions: [
         FilledButton(
           autofocus: true,
-          onPressed: () => Navigator.pop(context, false),
+          onPressed: () => answer(false),
           child: Text(l.actionCancel),
         ),
         FilledButton(
@@ -405,7 +442,7 @@ class _PeerKeyChangedDialogState extends State<PeerKeyChangedDialog> {
             disabledBackgroundColor: t.surfaceSunken,
             disabledForegroundColor: t.textTertiary,
           ),
-          onPressed: _confirmed ? () => Navigator.pop(context, true) : null,
+          onPressed: _confirmed ? () => answer(true) : null,
           child: Text(l.connectPeerKeyChangedAnyway),
         ),
       ],

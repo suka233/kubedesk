@@ -43,13 +43,17 @@ class _CardHostState extends State<_CardHost> {
     super.dispose();
   }
 
-  void _connect(String id) {
+  void _connect(String id, {ResolveConnectPeer? resolvePeer}) {
     if (joinsAsGuest(id)) {
       unawaited(ConnectFlow.runGuest(context, id));
       return;
     }
     unawaited(
-      ConnectFlow.run(context, ConnectRequest(peerId: id, path: _path, viewOnly: _viewOnly)),
+      ConnectFlow.run(
+        context,
+        ConnectRequest(peerId: id, path: _path, viewOnly: _viewOnly),
+        resolvePeer: resolvePeer,
+      ),
     );
   }
 
@@ -614,7 +618,7 @@ void main() {
                 path: ConnectPath.auto,
                 onViewOnlyChanged: (_) {},
                 onPathChanged: (_) {},
-                onConnect: (_) {},
+                onConnect: (_, {resolvePeer}) {},
               ),
             ),
           ),

@@ -74,9 +74,13 @@ class SessionPage extends StatefulWidget {
     this.displayId,
     this.appView = false,
     this.appCatalogId,
+    this.loadingKey,
+    this.approvalSeen = false,
   });
 
   final RemoteSession session;
+  final Key? loadingKey;
+  final bool approvalSeen;
 
   /// Set for the window of a remote app: one application of the other computer
   /// on a screen of its own. Like a window for one display it shares the session
@@ -221,7 +225,13 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   void _attach() {
     _live = SessionLive(widget.session);
-    _load = SessionLoadWatch(widget.session, _live);
+    _load = SessionLoadWatch(
+      widget.session,
+      _live,
+      displayId: widget.displayId,
+      approvalSeen: widget.approvalSeen,
+      usePresentation: !widget.appView,
+    );
     _view = SessionViewState.of(widget.session);
     _views = SessionDisplayViews.of(widget.session)?..addListener(_onViewChanged);
     if (!_secondary) _views?.attachMain();
@@ -1538,12 +1548,16 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
           listenable: Listenable.merge([_live.state, _view, _switch, _load]),
           builder: (context, _) {
             if (_switch?.completed ?? false) return const SizedBox.shrink();
+            if (_live.connected && (_displayGone || _load.displayFailed)) {
+              return const SizedBox.shrink();
+            }
             final hasPicture = _load.pictureReceived;
             return SessionStateOverlay(
               state: _live.state.value,
               peerName: nameOrId(widget.session.peerName, widget.session.peerId),
               hasPicture: hasPicture,
               loading: SessionLoadOptions(
+                key: widget.loadingKey,
                 reconnecting: _load.reconnecting,
                 approvalSeen: _load.approvalSeen,
                 onCancel: () => unawaited(widget.session.close()),

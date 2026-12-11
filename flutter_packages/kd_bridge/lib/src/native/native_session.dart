@@ -64,6 +64,7 @@ class NativeRemoteSession
         SessionInputMethodAccess,
         SessionVideoCodecAccess,
         SessionDisplayAccess,
+        SessionFramePresentation,
         DesktopClipboardAccess,
         MatchWindowAccess,
         AppViewAccess,
@@ -307,6 +308,9 @@ class NativeRemoteSession
   late List<int> _displayIds;
   late bool _canAddVirtualDisplay;
   Map<int, int> _displayTextures = const {};
+  final _presentedDisplays = <int, int>{};
+  final _framePresentationEvents = StreamController<void>.broadcast();
+  bool? _reportsFramePresentation;
   final _displaySubscriptions = StreamController<List<int>>.broadcast();
   final _displayTextureEvents = StreamController<Map<int, int>>.broadcast();
   final _displayFailures = StreamController<DisplayStreamFailure>.broadcast();
@@ -328,6 +332,17 @@ class NativeRemoteSession
   @override
   int? textureIdForDisplay(int displayId) =>
       _displayTextures[displayId] ?? (displayId == _active ? textureId : null);
+
+  @override
+  bool? hasPresentedFrame({int? displayId}) {
+    if (_reportsFramePresentation == false) return null;
+    if (displayId == null) return _presentedDisplays.containsKey(textureId);
+    return _presentedDisplays[textureIdForDisplay(displayId)] == displayId;
+  }
+
+  @override
+  Stream<void> get framePresentationChanges => _framePresentationEvents.stream;
+
   @override
   Stream<Map<int, int>> get displayTextureChanges => _displayTextureEvents.stream;
   @override
@@ -468,8 +483,12 @@ class NativeRemoteSession
 
   void _setDisplayTextures(Map<int, int> textures) {
     if (mapEquals(textures, _displayTextures)) return;
+    for (final id in _displayTextures.values) {
+      if (!textures.containsValue(id)) _presentedDisplays.remove(id);
+    }
     _displayTextures = Map.unmodifiable(textures);
     _displayTextureEvents.add(_displayTextures);
+    _framePresentationEvents.add(null);
   }
 
   bool _viewOnly;
@@ -855,6 +874,7 @@ class NativeRemoteSession
         info = event.session!;
         _syncInputSettings();
         _syncVideoCodecs();
+        _presentedDisplays.clear();
         _setDisplayTextures(const {});
         _setVirtualDisplayAvailable(info.canAddVirtualDisplay ?? false);
         _setMatchWindowState(const MatchWindowState());
@@ -887,11 +907,18 @@ class NativeRemoteSession
         _earlyTerminal.clear();
         _state = const SessionState(SessionStateKind.connected);
         _states.add(_state);
+        _framePresentationEvents.add(null);
+      case 'first_frame':
+        final data = jsonDecode(event.text) as Map<String, dynamic>;
+        _reportsFramePresentation = true;
+        _presentedDisplays[data['texture_id'] as int] = data['display_id'] as int;
+        _framePresentationEvents.add(null);
       case 'stats':
         final stats = event.stats!;
         final displayStats = event.text.isEmpty
             ? const <String, dynamic>{}
             : jsonDecode(event.text) as Map<String, dynamic>;
+        _reportsFramePresentation ??= displayStats['first_frame_events'] == true;
         final displayFps = (displayStats['display_fps'] as Map<String, dynamic>?) ?? const {};
         final sizes = (displayStats['display_frame_sizes'] as Map<String, dynamic>?) ?? const {};
         _stats = SessionStats(
@@ -1511,6 +1538,7 @@ class NativeRemoteSession
       _states.close(),
       _statistics.close(),
       _displayEvents.close(),
+      _framePresentationEvents.close(),
       _displaySubscriptions.close(),
       _displayTextureEvents.close(),
       _displayFailures.close(),

@@ -52,6 +52,7 @@ class SessionStateOverlay extends StatelessWidget {
       // Also while there is nothing to show: the screen takes its leave softly
       // once the picture is there.
       return SessionLoadingLayer(
+        key: loading.key,
         progress: SessionLoadProgress.of(
           state,
           hasPicture: hasPicture,

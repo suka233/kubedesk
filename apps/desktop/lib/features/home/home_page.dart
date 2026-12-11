@@ -140,7 +140,7 @@ class _HomeViewState extends State<HomeView> {
     super.dispose();
   }
 
-  void _connect({String? peerId, bool? viewOnly}) {
+  void _connect({String? peerId, bool? viewOnly, ResolveConnectPeer? resolvePeer}) {
     final id = (peerId ?? _id.text).trim();
     if (id.isEmpty) return;
     if (joinsAsGuest(id)) {
@@ -151,6 +151,7 @@ class _HomeViewState extends State<HomeView> {
       ConnectFlow.run(
         context,
         ConnectRequest(peerId: id, path: _path, viewOnly: viewOnly ?? _viewOnly),
+        resolvePeer: resolvePeer,
       ),
     );
   }
@@ -198,7 +199,7 @@ class _HomeViewState extends State<HomeView> {
                 path: _path,
                 onViewOnlyChanged: (v) => setState(() => _viewOnly = v),
                 onPathChanged: (p) => setState(() => _path = p),
-                onConnect: (id) => _connect(peerId: id),
+                onConnect: (id, {resolvePeer}) => _connect(peerId: id, resolvePeer: resolvePeer),
               );
               final recent = RecentCard(
                 onFill: (r) => _fill(r.peerId),

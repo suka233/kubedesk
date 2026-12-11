@@ -123,7 +123,10 @@ void main() {
     ) async {
       final client = await _pump(tester, 'office-pc', waitForApproval: true);
       await _go(tester);
-      expect(find.text('Waiting for the other side to accept…'), findsOneWidget);
+      expect(
+        find.text('Waiting for office-pc to accept. Ask them to click Allow.'),
+        findsOneWidget,
+      );
       expect(find.text('Use a password instead'), findsOneWidget);
       // Escape and "Cancel" stay the way out; the new button does not take the focus.
       expect(find.widgetWithText(OutlinedButton, 'Cancel'), findsOneWidget);
@@ -180,7 +183,10 @@ void main() {
         waitForApproval: true,
       );
       await _go(tester);
-      expect(find.text('Waiting for the other side to accept…'), findsOneWidget);
+      expect(
+        find.text('Waiting for office-pc to accept. Ask them to click Allow.'),
+        findsOneWidget,
+      );
       expect(_usePassword, findsNothing);
     });
 
@@ -290,7 +296,10 @@ void main() {
         find.text('The saved password no longer works. Asking the other side to confirm instead.'),
         findsOneWidget,
       );
-      expect(find.text('Waiting for the other side to accept…'), findsOneWidget);
+      expect(
+        find.text('Waiting for office-pc to accept. Ask them to click Allow.'),
+        findsOneWidget,
+      );
       expect(await client.hasSavedPassword('office-pc'), isFalse);
 
       client.approval!.complete();

@@ -623,6 +623,13 @@ abstract final class TabVisual {
         color: selected ? t.accent : t.textSecondary,
       );
     }
+    if (tab.kind == TabKind.connecting) {
+      return Icon(
+        Icons.desktop_windows_outlined,
+        size: 17,
+        color: selected ? t.accent : t.textSecondary,
+      );
+    }
     if (tab.kind == TabKind.camera) return _CameraTabIcon(tab: tab, selected: selected);
     if (tab.appView) return _AppViewTabIcon(tab: tab, selected: selected);
     final session = tab.session!;

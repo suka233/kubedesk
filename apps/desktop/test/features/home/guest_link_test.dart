@@ -137,7 +137,7 @@ void main() {
       expect(find.text('Connection declined'), findsOneWidget);
       expect(find.textContaining(_extra), findsOneWidget);
       expect(find.text('Retry'), findsNothing);
-      expect(env.workspace.mainWindow.tabs, hasLength(1));
+      expect(env.workspace.mainWindow.tabs, hasLength(2));
 
       await tester.tap(find.text('Close'));
       await settle(tester);

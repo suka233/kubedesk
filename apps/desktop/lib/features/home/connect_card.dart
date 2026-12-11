@@ -33,7 +33,7 @@ class ConnectCard extends StatefulWidget {
   final ValueChanged<ConnectPath> onPathChanged;
 
   /// Starts a connection to a device ID, or to a guest link pasted into the field.
-  final ValueChanged<String> onConnect;
+  final void Function(String, {ResolveConnectPeer? resolvePeer}) onConnect;
 
   @override
   State<ConnectCard> createState() => _ConnectCardState();
@@ -122,6 +122,11 @@ class _ConnectCardState extends State<ConnectCard> {
 
   /// Connects to the device [c] and shows its ID in the field.
   void _pick(ConnectCandidate c) {
+    _fill(c);
+    widget.onConnect(c.deviceId);
+  }
+
+  void _fill(ConnectCandidate c) {
     widget.controller.value = TextEditingValue(
       text: c.deviceId,
       selection: TextSelection.collapsed(offset: c.deviceId.length),
@@ -130,7 +135,6 @@ class _ConnectCardState extends State<ConnectCard> {
       _dismissed = true;
       _choosing = false;
     });
-    widget.onConnect(c.deviceId);
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -168,28 +172,45 @@ class _ConnectCardState extends State<ConnectCard> {
       _pick(_suggest.highlighted!);
       return;
     }
+    if (looksLikeDeviceId(text) && !_suggest.isFreshFor(text)) {
+      widget.onConnect(text, resolvePeer: (closed) => _resolvePeer(text, closed: closed));
+      return;
+    }
+    final peer = await _resolvePeer(text);
+    if (peer != null && mounted) widget.onConnect(peer);
+  }
+
+  Future<String?> _resolvePeer(String text, {Future<void>? closed}) async {
     _submitting = true;
-    final List<ConnectCandidate> found;
+    final List<ConnectCandidate>? found;
     try {
-      found = await _suggest.settle(text);
+      final lookup = _suggest.settle(text);
+      found = await (closed == null ? lookup : Future.any([lookup, closed.then((_) => null)]));
     } finally {
       _submitting = false;
     }
-    if (!mounted || widget.controller.text.trim() != text) return;
+    if (found == null || !mounted || widget.controller.text.trim() != text) return null;
     final decision = decideEnter(text, found);
     switch (decision.outcome) {
       case EnterOutcome.device:
-        _pick(decision.exact!);
+        _fill(decision.exact!);
+        return decision.exact!.deviceId;
       case EnterOutcome.typedId:
-        widget.onConnect(text);
+        return text;
       case EnterOutcome.choose:
         setState(() {
           _dismissed = false;
           _choosing = true;
         });
+        if (closed != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) widget.focusNode.requestFocus();
+          });
+        }
       case EnterOutcome.notFound:
         setState(() => _notFound = text);
     }
+    return null;
   }
 
   bool get _listShown {
