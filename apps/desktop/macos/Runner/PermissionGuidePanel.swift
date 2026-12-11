@@ -27,6 +27,10 @@ private extension CGRect {
 
 /// Hosts a Flutter view on the desktop engine, with a native file drag source over it.
 final class PermissionGuidePanel: NSPanel {
+  /// Keep both in step with `PermissionGuidePanel.size` and `.cornerRadius` in the Dart widget.
+  static let size = NSSize(width: 304, height: 224)
+  static let cornerRadius: CGFloat = 14
+
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
 
@@ -37,7 +41,7 @@ final class PermissionGuidePanel: NSPanel {
     let controller = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
     viewId = controller.viewIdentifier
     dragView = PermissionGuideDragView(bundle: bundle, onDrop: onDrop)
-    super.init(contentRect: NSRect(x: 0, y: 0, width: 304, height: 180),
+    super.init(contentRect: NSRect(origin: .zero, size: Self.size),
                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     isFloatingPanel = true
     level = .floating
@@ -45,19 +49,34 @@ final class PermissionGuidePanel: NSPanel {
     isExcludedFromWindowsMenu = true
     isMovable = false
     isRestorable = false
+    // The corners are cut out of the Flutter view, so the window behind it has to be see-through.
+    // The shadow then follows the rounded shape.
+    isOpaque = false
+    backgroundColor = .clear
     hasShadow = true
     collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
     contentViewController = controller
-    setContentSize(NSSize(width: 304, height: 180))
+    setContentSize(Self.size)
+    controller.view.wantsLayer = true
+    if let layer = controller.view.layer {
+      layer.cornerRadius = Self.cornerRadius
+      layer.cornerCurve = .continuous
+      layer.masksToBounds = true
+    }
     controller.view.addSubview(dragView, positioned: .above, relativeTo: nil)
   }
 
-  func setDragRect(_ rect: NSRect?) {
+  /// Moves and shows the app icon that can be dragged, or hides it. [label] and [help] are what a
+  /// screen reader says about it, in the language of the app.
+  func setDragRect(_ rect: NSRect?, label: String? = nil, help: String? = nil) {
     if let rect, let host = dragView.superview {
       let y = host.isFlipped ? rect.minY : host.bounds.height - rect.maxY
       dragView.frame = NSRect(x: rect.minX, y: y, width: rect.width, height: rect.height)
     }
+    dragView.spokenLabel = label
+    dragView.spokenHelp = help
     dragView.isHidden = rect == nil
+    NSAccessibility.post(element: dragView, notification: .layoutChanged)
   }
 
   func follow(_ anchor: NSRect?) {
@@ -87,7 +106,13 @@ final class PermissionGuidePanel: NSPanel {
       origin = NSPoint(x: available.minX, y: y)
     }
     if frame.origin != origin { setFrameOrigin(origin) }
-    if !isVisible { orderFrontRegardless() }
+    if !isVisible {
+      orderFrontRegardless()
+      // The first frames of the Flutter view arrive after the window is shown.
+      for delay in [0.1, 0.4] {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.invalidateShadow() }
+      }
+    }
   }
 }
 
@@ -96,6 +121,10 @@ private final class PermissionGuideDragView: NSView, NSDraggingSource {
   private let icon: NSImage
   private let onDrop: (NSPoint) -> Void
   private var pressLocation: NSPoint?
+
+  /// What a screen reader says about the icon, as the Flutter side words it.
+  var spokenLabel: String?
+  var spokenHelp: String?
 
   init(bundle: URL, onDrop: @escaping (NSPoint) -> Void) {
     self.bundle = bundle
@@ -108,8 +137,41 @@ private final class PermissionGuideDragView: NSView, NSDraggingSource {
   required init?(coder: NSCoder) { nil }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-  override func mouseDown(with event: NSEvent) { pressLocation = event.locationInWindow }
-  override func mouseUp(with event: NSEvent) { pressLocation = nil }
+
+  override func mouseDown(with event: NSEvent) {
+    pressLocation = event.locationInWindow
+    NSCursor.closedHand.set()
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    pressLocation = nil
+    restoreCursor()
+  }
+
+  // The panel never becomes the key window and the app is usually not active, so a cursor rect
+  // would not be honoured; a tracking area that is always active is.
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    trackingAreas.forEach(removeTrackingArea)
+    addTrackingArea(NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeAlways, .inVisibleRect],
+                                   owner: self, userInfo: nil))
+  }
+
+  override func cursorUpdate(with event: NSEvent) { NSCursor.openHand.set() }
+
+  /// The hand while the pointer is over the icon, the arrow once the drag ended elsewhere.
+  private func restoreCursor() {
+    guard let window else { return }
+    let inside = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    (inside ? NSCursor.openHand : NSCursor.arrow).set()
+  }
+
+  override func isAccessibilityElement() -> Bool { true }
+  override func accessibilityRole() -> NSAccessibility.Role? { .image }
+  override func accessibilityLabel() -> String? {
+    spokenLabel ?? bundle.deletingPathExtension().lastPathComponent
+  }
+  override func accessibilityHelp() -> String? { spokenHelp }
 
   private var iconRect: NSRect {
     let size = min(bounds.width, bounds.height)
@@ -134,6 +196,7 @@ private final class PermissionGuideDragView: NSView, NSDraggingSource {
   }
 
   func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+    restoreCursor()
     if !operation.isEmpty { onDrop(screenPoint) }
   }
 }

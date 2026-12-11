@@ -93,7 +93,8 @@ final class PermissionGuide {
       if let value = args["rect"] as? [String: Double], let x = value["x"], let y = value["y"],
          let width = value["width"], let height = value["height"],
          [x, y, width, height].allSatisfy(\.isFinite), width > 0, height > 0 {
-        panel.setDragRect(NSRect(x: x, y: y, width: width, height: height))
+        panel.setDragRect(NSRect(x: x, y: y, width: width, height: height),
+                          label: args["label"] as? String, help: args["help"] as? String)
       } else {
         panel.setDragRect(nil)
       }

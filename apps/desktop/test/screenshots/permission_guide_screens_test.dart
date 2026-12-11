@@ -217,11 +217,14 @@ class _Scene extends StatelessWidget {
   static const double _gap = 8;
 
   static Size sizeOf({required bool settings}) => settings
-      ? const Size(
-          _margin * 2 + _FakeSettings.width + _gap + 304,
+      ? Size(
+          _margin * 2 + _FakeSettings.width + _gap + PermissionGuidePanel.size.width,
           _margin * 2 + _FakeSettings.height,
         )
-      : const Size(_margin * 2 + 304, _margin * 2 + 180);
+      : Size(
+          _margin * 2 + PermissionGuidePanel.size.width,
+          _margin * 2 + PermissionGuidePanel.size.height,
+        );
 
   @override
   Widget build(BuildContext context) {
@@ -246,9 +249,13 @@ class _Scene extends StatelessWidget {
             Positioned(
               left: panelLeft,
               top: _margin,
-              width: 304,
-              height: 180,
-              child: PermissionGuidePanel(update: update),
+              width: PermissionGuidePanel.size.width,
+              height: PermissionGuidePanel.size.height,
+              // The native side clips the panel to its corners.
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(PermissionGuidePanel.cornerRadius),
+                child: PermissionGuidePanel(update: update),
+              ),
             ),
             ValueListenableBuilder(
               valueListenable: iconRect,
@@ -473,6 +480,52 @@ void main() {
       await shoot(tester, '$name-panel-8-install-finder');
     }, skip: !canShoot);
 
+    testWidgets('panel why for Screen recording $name', (tester) async {
+      await pumpScene(tester, look, phase(PermissionGuidePhase.dragIntoList), atMs: 800);
+      await tester.tap(find.byType(TextButton));
+      await tester.pump(const Duration(milliseconds: 300));
+      await shoot(tester, '$name-panel-9-why-screen');
+    }, skip: !canShoot);
+
+    testWidgets('panel why for Accessibility $name', (tester) async {
+      await pumpScene(
+        tester,
+        look,
+        phase(PermissionGuidePhase.enableToggle, permission: SystemPermission.accessibility),
+        listed: true,
+        atMs: 800,
+      );
+      await tester.tap(find.byType(TextButton));
+      await tester.pump(const Duration(milliseconds: 300));
+      await shoot(tester, '$name-panel-10-why-accessibility');
+    }, skip: !canShoot);
+
+    testWidgets('panel drag for the agent $name', (tester) async {
+      await pumpScene(
+        tester,
+        look,
+        phase(PermissionGuidePhase.dragIntoList, page: PermissionGuidePage.agentDialog),
+        atMs: 1500,
+      );
+      await shoot(tester, '$name-panel-11-agent-drag');
+    }, skip: !canShoot);
+
+    testWidgets('panel why for the agent $name', (tester) async {
+      await pumpScene(
+        tester,
+        look,
+        phase(
+          PermissionGuidePhase.dragIntoList,
+          page: PermissionGuidePage.agentDialog,
+          permission: SystemPermission.accessibility,
+        ),
+        atMs: 800,
+      );
+      await tester.tap(find.byType(TextButton));
+      await tester.pump(const Duration(milliseconds: 300));
+      await shoot(tester, '$name-panel-12-agent-why');
+    }, skip: !canShoot);
+
     // The two animations, as frames of one loop.
     for (final (label, update, moments, period, listed) in [
       (
@@ -614,6 +667,12 @@ void main() {
 
     for (final (label, forService, status, waiting) in [
       ('agent-dialog', true, FakeNativeGuide.status(), false),
+      (
+        'agent-dialog-disk-image',
+        true,
+        FakeNativeGuide.status(location: 'mountedVolume', canInstall: true),
+        false,
+      ),
       ('agent-dialog-waiting', true, FakeNativeGuide.status(accessibility: true), true),
       (
         'desktop-dialog',
@@ -630,7 +689,7 @@ void main() {
         } else {
           native.desktop = status;
         }
-        shotSize(tester, const Size(760, 760));
+        shotSize(tester, const Size(760, 900));
         await tester.pumpWidget(
           shotApp(const SizedBox.expand(), brightness: look.$2, locale: look.$3),
         );

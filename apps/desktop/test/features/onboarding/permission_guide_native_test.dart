@@ -192,6 +192,152 @@ void main() {
     });
   });
 
+  group('what each permission is for', () {
+    testWidgets('says what Screen recording does and what is lost without it', (tester) async {
+      await pumpStep(tester);
+      expect(find.text('Lets the other person see your screen.'), findsOneWidget);
+      expect(
+        find.text('Without it, they only see a black screen or your wallpaper.'),
+        findsOneWidget,
+      );
+      await leave(tester);
+    });
+
+    testWidgets('says what Accessibility does and what is lost without it', (tester) async {
+      await pumpStep(tester);
+      expect(
+        find.text(
+          'Lets the other person use your mouse and keyboard to help you. Clicking and typing in a remote app depend on it too.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Without it, they can only watch, not control.'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('says the same in Chinese', (tester) async {
+      await pumpStep(tester, locale: const Locale('zh'));
+      expect(find.text('让对方看到你的屏幕。'), findsOneWidget);
+      expect(find.text('不开的话，对方只能看到黑屏或壁纸。'), findsOneWidget);
+      expect(find.text('让对方用鼠标、键盘帮你操作；在远程应用里点按钮、输入文字，也靠它。'), findsOneWidget);
+      expect(find.text('不开的话，对方只能看，不能操作。'), findsOneWidget);
+      expect(find.text('没有你的密码或批准，别人连不上这台 Mac。'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('stops saying what is lost for a permission that is on', (tester) async {
+      native.desktop = FakeNativeGuide.status(screenRecording: true);
+      await pumpStep(tester);
+      expect(find.text('Lets the other person see your screen.'), findsOneWidget);
+      expect(find.textContaining('black screen'), findsNothing);
+      expect(find.text('Without it, they can only watch, not control.'), findsOneWidget);
+
+      // Also while it waits for the app to reopen.
+      native.desktop = FakeNativeGuide.status(
+        screenRecording: true,
+        accessibility: true,
+        accessibilityNeedsRestart: true,
+      );
+      await tester.pump(const Duration(seconds: 2));
+      await settle(tester);
+      expect(find.textContaining('Without it'), findsNothing);
+      await leave(tester);
+    });
+
+    testWidgets('reassures that nobody gets in by these permissions alone', (tester) async {
+      await pumpStep(tester);
+      expect(
+        find.text('Nobody can connect without your password or your approval.'),
+        findsOneWidget,
+      );
+      // It stays once everything is on, as the last word of the page.
+      native.desktop = FakeNativeGuide.status(screenRecording: true, accessibility: true);
+      await tester.pump(const Duration(seconds: 2));
+      await settle(tester);
+      expect(
+        find.text('Nobody can connect without your password or your approval.'),
+        findsOneWidget,
+      );
+      await leave(tester);
+    });
+
+    testWidgets('is left out while the app has to be moved first', (tester) async {
+      native.desktop = FakeNativeGuide.status(location: 'mountedVolume', canInstall: true);
+      await pumpStep(tester);
+      expect(find.textContaining('Nobody can connect'), findsNothing);
+      await leave(tester);
+    });
+
+    Future<void> openDialog(WidgetTester tester, {required bool forService}) async {
+      setTestSize(tester, const Size(900, 1000));
+      await tester.pumpWidget(
+        harness(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showPermissionGuideDialog(context, forService: forService),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await settle(tester);
+    }
+
+    testWidgets('the app dialog does not talk about a second round of permissions', (
+      tester,
+    ) async {
+      await openDialog(tester, forService: false);
+      expect(find.text('Why ask for permissions again?'), findsNothing);
+      expect(find.textContaining('Lets the other person see your screen.'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('the agent dialog explains why it asks again and what it is for', (tester) async {
+      await openDialog(tester, forService: true);
+      expect(find.text('Why ask for permissions again?'), findsOneWidget);
+      expect(
+        find.text(
+          'The background agent is a separate small program, so the system treats it as another app and asks again. It keeps this Mac reachable when the screen is locked or the ${Brand.productName} window is closed. Without it, nobody can connect then.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text('In the System Settings list it is called “${Brand.productName} Agent”.'),
+        findsOneWidget,
+      );
+      // Each permission is explained there as well.
+      expect(find.text('Lets the other person see your screen.'), findsOneWidget);
+      expect(find.text('Without it, they can only watch, not control.'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('the agent dialog explains it in Chinese', (tester) async {
+      setTestSize(tester, const Size(900, 1000));
+      await tester.pumpWidget(
+        harness(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showPermissionGuideDialog(context, forService: true),
+              child: const Text('open'),
+            ),
+          ),
+          locale: const Locale('zh'),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await settle(tester);
+      expect(find.text('为什么要再授权一次？'), findsOneWidget);
+      expect(
+        find.text(
+          '后台代理是一个单独的小程序，系统把它当作另一个 App，所以要再授权一次。它让这台 Mac 在锁屏、或你关掉 ${Brand.productName} 窗口后，对方也能连上来；不开的话，这些时候就连不上。',
+        ),
+        findsOneWidget,
+      );
+      await leave(tester);
+    });
+  });
+
   group('reopen', () {
     testWidgets('waits behind the permission that is still missing', (tester) async {
       var pending = false;
@@ -351,6 +497,52 @@ void main() {
       await leave(tester);
     });
 
+    testWidgets('the agent dialog copies the app and comes back to the same dialog', (
+      tester,
+    ) async {
+      native.agent = FakeNativeGuide.status(location: 'mountedVolume', canInstall: true);
+      setTestSize(tester, const Size(900, 1000));
+      await tester.pumpWidget(
+        harness(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showPermissionGuideDialog(context, forService: true),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await settle(tester);
+      expect(find.text('Move ${Brand.productName} to Applications first'), findsOneWidget);
+      expect(
+        find.text('The background agent lives inside ${Brand.productName}, so it moves with it.'),
+        findsOneWidget,
+      );
+      for (final button in tester.widgetList<OutlinedButton>(
+        find.widgetWithText(OutlinedButton, 'Open System Settings'),
+      )) {
+        expect(button.onPressed, isNull);
+      }
+
+      await tester.tap(filled('Copy to Applications & Open'));
+      await settle(tester);
+      // The page that is restored after the copy is the agent dialog, not the first-run step.
+      expect(native.called('installAndRelaunch').single.arguments, {
+        'page': 'agentDialog',
+        'permission': 'screenRecording',
+      });
+      expect(native.called('start'), isEmpty);
+      await leave(tester);
+    });
+
+    testWidgets('the app itself does not mention the agent', (tester) async {
+      native.desktop = FakeNativeGuide.status(location: 'mountedVolume', canInstall: true);
+      await pumpStep(tester);
+      expect(find.textContaining('background agent'), findsNothing);
+      await leave(tester);
+    });
+
     testWidgets('fits a narrow window', (tester) async {
       native.desktop = FakeNativeGuide.status(location: 'mountedVolume', canInstall: true);
       await pumpGuide(tester, size: const Size(420, 1200));
@@ -377,7 +569,7 @@ void main() {
       await tester.tap(find.text('open'));
       await settle(tester);
       expect(find.text('Background agent permissions'), findsOneWidget);
-      expect(find.textContaining('${Brand.productName} Agent'), findsWidgets);
+      expect(find.textContaining('${Brand.productName} Agent'), findsOneWidget);
       expect(find.text('Granted'), findsOneWidget);
       expect(native.called('getStatus').first.arguments, {'target': 'agent'});
 

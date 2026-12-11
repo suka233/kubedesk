@@ -292,7 +292,6 @@ class _PermissionGuideState extends State<PermissionGuide> {
         message: l.permissionGuideNotNeededBody,
       );
     }
-    final product = widget.forService ? '${Brand.productName} Agent' : Brand.productName;
     final String? issueTitle;
     final String? issueDetail;
     if (_actionError ?? _error case final message?) {
@@ -327,18 +326,18 @@ class _PermissionGuideState extends State<PermissionGuide> {
               location: _location,
               canCopy: _canCopyIn,
               busy: _acting,
+              forAgent: widget.forService,
               onCopy: () => unawaited(_copyIn()),
             ),
           ),
-        if (showIntro)
-          Text(
-            widget.forService
-                ? l.permissionGuideHelperHint(Brand.productName)
-                : l.permissionGuideDesktopHint(Brand.productName),
-            style: text.bodyMedium,
-          ),
+        if (widget.forService) ...[
+          const _AgentNote(),
+          const SizedBox(height: KdTokens.s12),
+        ],
+        if (showIntro && !widget.forService)
+          Text(l.permissionGuideDesktopHint(Brand.productName), style: text.bodyMedium),
         if (_native != null && !_installRequired) ...[
-          if (showIntro) const SizedBox(height: 4),
+          if (showIntro && !widget.forService) const SizedBox(height: 4),
           Text(
             l.permissionGuideHowItWorks,
             style: text.bodyMedium!.copyWith(color: t.textSecondary),
@@ -348,7 +347,8 @@ class _PermissionGuideState extends State<PermissionGuide> {
         _PermissionRow(
           icon: Icons.desktop_windows_outlined,
           title: l.permissionGuideScreenTitle,
-          body: l.permissionGuideScreenBody(product),
+          body: l.permissionGuideScreenBody,
+          off: l.permissionGuideScreenOff,
           state: _rowState(SystemPermission.screenRecording, status.screenRecording),
           hint: _hint(context, SystemPermission.screenRecording, status.screenRecording),
           primary: next == null || next == SystemPermission.screenRecording,
@@ -358,13 +358,16 @@ class _PermissionGuideState extends State<PermissionGuide> {
         _PermissionRow(
           icon: Icons.accessibility_new_rounded,
           title: l.permissionGuideAccessibilityTitle,
-          body: l.permissionGuideAccessibilityBody(product),
+          body: l.permissionGuideAccessibilityBody,
+          off: l.permissionGuideAccessibilityOff,
           state: _rowState(SystemPermission.accessibility, status.accessibility),
           hint: _hint(context, SystemPermission.accessibility, status.accessibility),
           primary: next == null || next == SystemPermission.accessibility,
           onAction: _acting ? null : () => unawaited(_open(SystemPermission.accessibility)),
         ),
-        const SizedBox(height: KdTokens.s8),
+        const SizedBox(height: KdTokens.s12),
+        if (!_installRequired) const _Reassurance(),
+        const SizedBox(height: KdTokens.s4),
         Row(
           children: [
             if (status.allGranted && !(_nativeStatus?.anyNeedsRestart ?? false))
@@ -448,6 +451,7 @@ class _PermissionRow extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.body,
+    required this.off,
     required this.state,
     required this.hint,
     required this.primary,
@@ -456,7 +460,12 @@ class _PermissionRow extends StatelessWidget {
 
   final IconData icon;
   final String title;
+
+  /// What the permission is for.
   final String body;
+
+  /// What does not work while it is off.
+  final String off;
   final _RowState state;
   final String? hint;
 
@@ -528,6 +537,23 @@ class _PermissionRow extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         Text(body, style: text.bodyMedium!.copyWith(color: t.textSecondary)),
+        // Once it is on, what happens without it no longer matters.
+        if (state != _RowState.granted && state != _RowState.needsRestart) ...[
+          const SizedBox(height: 4),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(Icons.info_outline_rounded, size: 14, color: t.textTertiary),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(off, style: text.bodySmall!.copyWith(color: t.textSecondary)),
+              ),
+            ],
+          ),
+        ],
         if (hint case final hint?) ...[
           const SizedBox(height: 6),
           Text(
@@ -579,6 +605,77 @@ class _PermissionRow extends StatelessWidget {
           },
         ),
       ),
+    );
+  }
+}
+
+/// Why the background agent has to be allowed again: it is a program of its own.
+class _AgentNote extends StatelessWidget {
+  const _AgentNote();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(KdTokens.s16),
+      decoration: BoxDecoration(
+        color: t.accentSoft,
+        borderRadius: BorderRadius.circular(KdTokens.rCard),
+        border: Border.all(color: t.accent.withValues(alpha: 0.28)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.help_outline_rounded, size: 20, color: t.accent),
+          const SizedBox(width: KdTokens.s12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(l.permissionGuideAgentWhyTitle, style: text.titleSmall),
+                const SizedBox(height: 4),
+                Text(
+                  l.permissionGuideAgentWhyBody(Brand.productName),
+                  style: text.bodyMedium!.copyWith(color: t.textSecondary),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  l.permissionGuideAgentName('${Brand.productName} Agent'),
+                  style: text.bodySmall!.copyWith(color: t.textSecondary),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Turning the permissions on does not open the computer to anyone by itself.
+class _Reassurance extends StatelessWidget {
+  const _Reassurance();
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.kd;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Icon(Icons.lock_outline_rounded, size: 15, color: t.textTertiary),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            context.l10n.permissionGuideReassure,
+            style: Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textSecondary),
+          ),
+        ),
+      ],
     );
   }
 }

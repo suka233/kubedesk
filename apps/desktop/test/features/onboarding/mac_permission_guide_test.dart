@@ -80,6 +80,33 @@ void main() {
     expect(calls[3].arguments, {'guideId': 7});
   });
 
+  test(
+    'sends the spoken name of the icon along with its place, and never without a place',
+    () async {
+      final guide = MacPermissionGuide(channel: _channel);
+      addTearDown(guide.dispose);
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(_channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      await guide.setDragRect(
+        5,
+        const Rect.fromLTWH(24, 80, 52, 52),
+        label: 'Drag the app',
+        help: 'Into the list.',
+      );
+      await guide.setDragRect(5, null, label: 'Drag the app', help: 'Into the list.');
+      expect(calls[0].arguments, {
+        'viewId': 5,
+        'rect': {'x': 24.0, 'y': 80.0, 'width': 52.0, 'height': 52.0},
+        'label': 'Drag the app',
+        'help': 'Into the list.',
+      });
+      expect(calls[1].arguments, {'viewId': 5, 'rect': null});
+    },
+  );
+
   test('reports a pending desktop restart, mounted volume, and separate agent status', () async {
     final guide = MacPermissionGuide(channel: _channel);
     addTearDown(guide.dispose);

@@ -3068,14 +3068,6 @@
       }
     }
   },
-  "permissionGuideHelperHint": "Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.",
-  "@permissionGuideHelperHint": {
-    "placeholders": {
-      "product": {
-        "type": "String"
-      }
-    }
-  },
   "permissionGuideDesktopHint": "Turn on both for {product} so others can see and control this Mac. The background agent is authorised separately.",
   "@permissionGuideDesktopHint": {
     "placeholders": {
@@ -3149,22 +3141,46 @@
   "onboardingFinish": "Finish",
   "onboardingSkipForNow": "Skip for now",
   "permissionGuideScreenTitle": "Screen recording",
-  "permissionGuideScreenBody": "Lets {product} capture this screen so others can see it.",
+  "permissionGuideScreenBody": "Lets the other person see your screen.",
   "@permissionGuideScreenBody": {
+    "description": "What Screen Recording is for, under its name on the permission page and in the floating guide."
+  },
+  "permissionGuideScreenOff": "Without it, they only see a black screen or your wallpaper.",
+  "@permissionGuideScreenOff": {
+    "description": "What happens while Screen Recording is off. Shown only while it is off."
+  },
+  "permissionGuideAccessibilityTitle": "Accessibility",
+  "permissionGuideAccessibilityBody": "Lets the other person use your mouse and keyboard to help you. Clicking and typing in a remote app depend on it too.",
+  "@permissionGuideAccessibilityBody": {
+    "description": "What Accessibility is for, under its name on the permission page and in the floating guide."
+  },
+  "permissionGuideAccessibilityOff": "Without it, they can only watch, not control.",
+  "@permissionGuideAccessibilityOff": {
+    "description": "What happens while Accessibility is off. Shown only while it is off."
+  },
+  "permissionGuideAgentWhyTitle": "Why ask for permissions again?",
+  "@permissionGuideAgentWhyTitle": {
+    "description": "Heading of the note on the background agent permission page."
+  },
+  "permissionGuideAgentWhyBody": "The background agent is a separate small program, so the system treats it as another app and asks again. It keeps this Mac reachable when the screen is locked or the {product} window is closed. Without it, nobody can connect then.",
+  "@permissionGuideAgentWhyBody": {
     "placeholders": {
       "product": {
         "type": "String"
       }
     }
   },
-  "permissionGuideAccessibilityTitle": "Accessibility",
-  "permissionGuideAccessibilityBody": "Lets {product} move the pointer and press keys for the remote user.",
-  "@permissionGuideAccessibilityBody": {
+  "permissionGuideAgentName": "In the System Settings list it is called “{name}”.",
+  "@permissionGuideAgentName": {
     "placeholders": {
-      "product": {
+      "name": {
         "type": "String"
       }
     }
+  },
+  "permissionGuideReassure": "Nobody can connect without your password or your approval.",
+  "@permissionGuideReassure": {
+    "description": "Reassurance under the permission steps: turning these on does not let anyone in by itself."
   },
   "permissionGuideGranted": "Granted",
   "permissionGuideMissing": "Not granted",
@@ -3228,11 +3244,44 @@
       }
     }
   },
+  "permissionGuideInstallAgentNote": "The background agent lives inside {product}, so it moves with it.",
+  "@permissionGuideInstallAgentNote": {
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
   "permissionGuideInstallAction": "Copy to Applications & Open",
   "permissionGuideBusySessions": "End the active sessions and try again.",
   "permissionGuideErrorBusy": "System Settings is still opening. Try again in a moment.",
   "permissionGuideErrorFailed": "Could not open System Settings. Try again.",
   "permissionGuideErrorNoRestart": "Nothing needs a reopen right now.",
+  "permissionGuidePanelWhy": "What’s this for?",
+  "@permissionGuidePanelWhy": {
+    "description": "Button in the floating guide beside System Settings that shows what the permission is for."
+  },
+  "permissionGuidePanelWhyClose": "Hide",
+  "@permissionGuidePanelWhyClose": {
+    "description": "Button in the floating guide that goes back from the explanation to the steps."
+  },
+  "permissionGuidePanelAgentWhy": "The background agent is a separate small program, so the system asks again. It keeps this Mac reachable when the screen is locked or the window is closed.",
+  "@permissionGuidePanelAgentWhy": {
+    "description": "Why the background agent needs its own permissions, short enough for the floating guide."
+  },
+  "permissionGuidePanelDragLabel": "Drag {product} into the list in System Settings",
+  "@permissionGuidePanelDragLabel": {
+    "description": "Spoken name of the app icon that can be dragged out of the floating guide.",
+    "placeholders": {
+      "product": {
+        "type": "String"
+      }
+    }
+  },
+  "permissionGuidePanelDragHelp": "Drag this icon into the list of apps in System Settings.",
+  "@permissionGuidePanelDragHelp": {
+    "description": "Spoken hint of the app icon that can be dragged out of the floating guide."
+  },
   "permissionGuidePanelWaiting": "Opening System Settings…",
   "@permissionGuidePanelWaiting": {
     "description": "Floating guide beside System Settings, before the window has appeared."

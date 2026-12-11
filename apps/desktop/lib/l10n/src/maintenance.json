@@ -220,13 +220,6 @@
       "url": "String"
     }
   },
-  "permissionGuideHelperHint": {
-    "en": "Turn on both for {product} Agent. It keeps working after the app is closed. Without Accessibility, others can only watch.",
-    "zh": "为 {product} Agent 打开这两项，它在应用关闭后也会继续工作。缺少辅助功能时，对方只能查看。",
-    "placeholders": {
-      "product": "String"
-    }
-  },
   "permissionGuideDesktopHint": {
     "en": "Turn on both for {product} so others can see and control this Mac. The background agent is authorised separately.",
     "zh": "为 {product} 打开这两项，对方才能看到并控制这台 Mac。后台代理需单独授权。",

@@ -4112,11 +4112,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String permissionGuideHelperHint(String product) {
-    return '为 $product Agent 打开这两项，它在应用关闭后也会继续工作。缺少辅助功能时，对方只能查看。';
-  }
-
-  @override
   String permissionGuideDesktopHint(String product) {
     return '为 $product 打开这两项，对方才能看到并控制这台 Mac。后台代理需单独授权。';
   }
@@ -4244,17 +4239,35 @@ class AppLocalizationsZh extends AppLocalizations {
   String get permissionGuideScreenTitle => '屏幕录制';
 
   @override
-  String permissionGuideScreenBody(String product) {
-    return '允许 $product 捕获本机屏幕，对方才能看到画面。';
-  }
+  String get permissionGuideScreenBody => '让对方看到你的屏幕。';
+
+  @override
+  String get permissionGuideScreenOff => '不开的话，对方只能看到黑屏或壁纸。';
 
   @override
   String get permissionGuideAccessibilityTitle => '辅助功能';
 
   @override
-  String permissionGuideAccessibilityBody(String product) {
-    return '允许 $product 代替远程用户移动鼠标、输入按键。';
+  String get permissionGuideAccessibilityBody => '让对方用鼠标、键盘帮你操作；在远程应用里点按钮、输入文字，也靠它。';
+
+  @override
+  String get permissionGuideAccessibilityOff => '不开的话，对方只能看，不能操作。';
+
+  @override
+  String get permissionGuideAgentWhyTitle => '为什么要再授权一次？';
+
+  @override
+  String permissionGuideAgentWhyBody(String product) {
+    return '后台代理是一个单独的小程序，系统把它当作另一个 App，所以要再授权一次。它让这台 Mac 在锁屏、或你关掉 $product 窗口后，对方也能连上来；不开的话，这些时候就连不上。';
   }
+
+  @override
+  String permissionGuideAgentName(String name) {
+    return '在系统设置的列表里，它叫「$name」。';
+  }
+
+  @override
+  String get permissionGuideReassure => '没有你的密码或批准，别人连不上这台 Mac。';
 
   @override
   String get permissionGuideGranted => '已授权';
@@ -4331,6 +4344,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String permissionGuideInstallAgentNote(String product) {
+    return '后台代理装在 $product 里面，会跟着一起过去。';
+  }
+
+  @override
   String get permissionGuideInstallAction => '拷贝到应用程序并打开';
 
   @override
@@ -4344,6 +4362,23 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get permissionGuideErrorNoRestart => '现在不需要重新打开应用。';
+
+  @override
+  String get permissionGuidePanelWhy => '为什么需要？';
+
+  @override
+  String get permissionGuidePanelWhyClose => '收起';
+
+  @override
+  String get permissionGuidePanelAgentWhy => '后台代理是单独的小程序，所以要再授权一次。有了它，锁屏或关掉窗口后，对方也能连上来。';
+
+  @override
+  String permissionGuidePanelDragLabel(String product) {
+    return '拖到系统设置的列表里：$product';
+  }
+
+  @override
+  String get permissionGuidePanelDragHelp => '把这个图标拖进系统设置里的 App 列表。';
 
   @override
   String get permissionGuidePanelWaiting => '正在打开系统设置…';

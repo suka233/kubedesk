@@ -10,10 +10,19 @@ import 'settings_controller.dart';
 /// Wraps [home] in a [MaterialApp] configured with the KubeDesk theme and the
 /// language/theme from the settings. Every window (view) builds its own.
 class KdApp extends StatelessWidget {
-  const KdApp({super.key, required this.home, this.debugShowBanner = false});
+  const KdApp({
+    super.key,
+    required this.home,
+    this.debugShowBanner = false,
+    this.followSystemTheme = false,
+  });
 
   final Widget home;
   final bool debugShowBanner;
+
+  /// Ignores the theme chosen in the settings and follows the system, like the
+  /// window of another app that this one stands beside.
+  final bool followSystemTheme;
 
   static Locale? localeFor(LanguageSetting s) => switch (s) {
     LanguageSetting.system => null,
@@ -39,7 +48,7 @@ class KdApp extends StatelessWidget {
           debugShowCheckedModeBanner: debugShowBanner,
           theme: KdTheme.light(),
           darkTheme: KdTheme.dark(),
-          themeMode: themeModeFor(s.theme),
+          themeMode: followSystemTheme ? ThemeMode.system : themeModeFor(s.theme),
           locale: localeFor(s.language),
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: const [

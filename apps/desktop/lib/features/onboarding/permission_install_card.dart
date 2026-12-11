@@ -18,6 +18,7 @@ class PermissionInstallCard extends StatelessWidget {
     required this.canCopy,
     required this.busy,
     required this.onCopy,
+    this.forAgent = false,
   });
 
   final PermissionGuideLocation location;
@@ -26,6 +27,9 @@ class PermissionInstallCard extends StatelessWidget {
   final bool canCopy;
   final bool busy;
   final VoidCallback onCopy;
+
+  /// Whether this is asked for the background agent, which lives inside the app and moves with it.
+  final bool forAgent;
 
   /// Below this width the picture goes above the text.
   static const double _wideBreakpoint = 440;
@@ -50,6 +54,13 @@ class PermissionInstallCard extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         Text(body, style: text.bodyMedium!.copyWith(color: t.textSecondary)),
+        if (forAgent) ...[
+          const SizedBox(height: 4),
+          Text(
+            l.permissionGuideInstallAgentNote(product),
+            style: text.bodyMedium!.copyWith(color: t.textSecondary),
+          ),
+        ],
         if (canCopy) ...[
           const SizedBox(height: KdTokens.s12),
           FilledButton.icon(

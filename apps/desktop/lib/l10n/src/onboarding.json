@@ -163,22 +163,52 @@
     "zh": "屏幕录制"
   },
   "permissionGuideScreenBody": {
-    "en": "Lets {product} capture this screen so others can see it.",
-    "zh": "允许 {product} 捕获本机屏幕，对方才能看到画面。",
-    "placeholders": {
-      "product": "String"
-    }
+    "en": "Lets the other person see your screen.",
+    "zh": "让对方看到你的屏幕。",
+    "desc": "What Screen Recording is for, under its name on the permission page and in the floating guide."
+  },
+  "permissionGuideScreenOff": {
+    "en": "Without it, they only see a black screen or your wallpaper.",
+    "zh": "不开的话，对方只能看到黑屏或壁纸。",
+    "desc": "What happens while Screen Recording is off. Shown only while it is off."
   },
   "permissionGuideAccessibilityTitle": {
     "en": "Accessibility",
     "zh": "辅助功能"
   },
   "permissionGuideAccessibilityBody": {
-    "en": "Lets {product} move the pointer and press keys for the remote user.",
-    "zh": "允许 {product} 代替远程用户移动鼠标、输入按键。",
+    "en": "Lets the other person use your mouse and keyboard to help you. Clicking and typing in a remote app depend on it too.",
+    "zh": "让对方用鼠标、键盘帮你操作；在远程应用里点按钮、输入文字，也靠它。",
+    "desc": "What Accessibility is for, under its name on the permission page and in the floating guide."
+  },
+  "permissionGuideAccessibilityOff": {
+    "en": "Without it, they can only watch, not control.",
+    "zh": "不开的话，对方只能看，不能操作。",
+    "desc": "What happens while Accessibility is off. Shown only while it is off."
+  },
+  "permissionGuideAgentWhyTitle": {
+    "en": "Why ask for permissions again?",
+    "zh": "为什么要再授权一次？",
+    "desc": "Heading of the note on the background agent permission page."
+  },
+  "permissionGuideAgentWhyBody": {
+    "en": "The background agent is a separate small program, so the system treats it as another app and asks again. It keeps this Mac reachable when the screen is locked or the {product} window is closed. Without it, nobody can connect then.",
+    "zh": "后台代理是一个单独的小程序，系统把它当作另一个 App，所以要再授权一次。它让这台 Mac 在锁屏、或你关掉 {product} 窗口后，对方也能连上来；不开的话，这些时候就连不上。",
     "placeholders": {
       "product": "String"
     }
+  },
+  "permissionGuideAgentName": {
+    "en": "In the System Settings list it is called “{name}”.",
+    "zh": "在系统设置的列表里，它叫「{name}」。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "permissionGuideReassure": {
+    "en": "Nobody can connect without your password or your approval.",
+    "zh": "没有你的密码或批准，别人连不上这台 Mac。",
+    "desc": "Reassurance under the permission steps: turning these on does not let anyone in by itself."
   },
   "permissionGuideGranted": {
     "en": "Granted",
@@ -284,6 +314,13 @@
       "product": "String"
     }
   },
+  "permissionGuideInstallAgentNote": {
+    "en": "The background agent lives inside {product}, so it moves with it.",
+    "zh": "后台代理装在 {product} 里面，会跟着一起过去。",
+    "placeholders": {
+      "product": "String"
+    }
+  },
   "permissionGuideInstallAction": {
     "en": "Copy to Applications & Open",
     "zh": "拷贝到应用程序并打开"
@@ -303,6 +340,34 @@
   "permissionGuideErrorNoRestart": {
     "en": "Nothing needs a reopen right now.",
     "zh": "现在不需要重新打开应用。"
+  },
+  "permissionGuidePanelWhy": {
+    "en": "What’s this for?",
+    "zh": "为什么需要？",
+    "desc": "Button in the floating guide beside System Settings that shows what the permission is for."
+  },
+  "permissionGuidePanelWhyClose": {
+    "en": "Hide",
+    "zh": "收起",
+    "desc": "Button in the floating guide that goes back from the explanation to the steps."
+  },
+  "permissionGuidePanelAgentWhy": {
+    "en": "The background agent is a separate small program, so the system asks again. It keeps this Mac reachable when the screen is locked or the window is closed.",
+    "zh": "后台代理是单独的小程序，所以要再授权一次。有了它，锁屏或关掉窗口后，对方也能连上来。",
+    "desc": "Why the background agent needs its own permissions, short enough for the floating guide."
+  },
+  "permissionGuidePanelDragLabel": {
+    "en": "Drag {product} into the list in System Settings",
+    "zh": "拖到系统设置的列表里：{product}",
+    "desc": "Spoken name of the app icon that can be dragged out of the floating guide.",
+    "placeholders": {
+      "product": "String"
+    }
+  },
+  "permissionGuidePanelDragHelp": {
+    "en": "Drag this icon into the list of apps in System Settings.",
+    "zh": "把这个图标拖进系统设置里的 App 列表。",
+    "desc": "Spoken hint of the app icon that can be dragged out of the floating guide."
   },
   "permissionGuidePanelWaiting": {
     "en": "Opening System Settings…",
