@@ -10,6 +10,7 @@ import 'package:kd_bridge/kd_bridge.dart'
 
 import '../../shell/mobile_prefs.dart' show TouchMode;
 import 'scroll_bar_controller.dart';
+import 'scroll_stick_controller.dart';
 import 'view_controller.dart';
 
 /// Where the engine sends mouse input. Positions are remote display pixels.
@@ -92,6 +93,27 @@ enum TouchHaptic {
   /// right click itself).
   longPress,
   rightClick,
+
+  /// Direct mode: a tap clicked, and the second of two quick taps double clicked.
+  tap,
+  doubleTap,
+
+  /// The scroll stick has gone a whole line further.
+  scrollLine,
+}
+
+/// What a [TouchEcho] says happened.
+enum TouchEchoKind { tap, doubleTap, longPress, rightClick }
+
+/// A click of the direct mode, for the phone to show where it landed. [at] is a
+/// place in view space; [id] tells one echo from the next.
+@immutable
+class TouchEcho {
+  const TouchEcho(this.id, this.kind, this.at);
+
+  final int id;
+  final TouchEchoKind kind;
+  final Offset at;
 }
 
 /// What the magnifier of a long press is doing.
@@ -135,6 +157,15 @@ class TouchConfig {
     this.momentumDrag = 0.1,
     this.momentumStopVelocity = 30,
     this.restBeforeLift = const Duration(milliseconds: 60),
+    this.doubleTapWindow = const Duration(milliseconds: 400),
+    this.doubleTapSlop = 24,
+    this.stickRadius = 44,
+    this.stickDeadZone = 8,
+    this.stickMinSpeed = 100,
+    this.stickMaxSpeed = 3000,
+    this.stickCurve = 2.5,
+    this.stickTickGap = const Duration(milliseconds: 80),
+    this.stickEdgeGap = 6,
   });
 
   /// Finger travel (logical pixels) that turns a touch into a movement: a touch
@@ -213,6 +244,29 @@ class TouchConfig {
 
   /// A finger that stays still this long before it lifts does not flick.
   final Duration restBeforeLift;
+
+  /// Direct mode: a tap that follows another one within [doubleTapWindow] and
+  /// [doubleTapSlop] logical pixels of it is shown as a double click.
+  final Duration doubleTapWindow;
+  final double doubleTapSlop;
+
+  /// The scroll stick: the finger can go [stickRadius] logical pixels from where it
+  /// touched, nothing happens within [stickDeadZone] of that place, and just past
+  /// it the scroll goes at [stickMinSpeed] (remote pixels per second), growing to
+  /// [stickMaxSpeed] at the rim as the share of the way to it raised to
+  /// [stickCurve]. A tap on the finger for a line scrolled comes at most once in
+  /// [stickTickGap].
+  final double stickRadius;
+  final double stickDeadZone;
+  final double stickMinSpeed;
+  final double stickMaxSpeed;
+  final double stickCurve;
+  final Duration stickTickGap;
+
+  /// A stick held near the bottom of the screen has less room to go down: its
+  /// downward reach is what is left of the screen less [stickEdgeGap], and the
+  /// speed grows over that, so that the rim is as easy to reach there.
+  final double stickEdgeGap;
 }
 
 enum _Phase {
@@ -224,8 +278,8 @@ enum _Phase {
   /// Touchpad: one finger moves the cursor.
   moving,
 
-  /// Direct: a mouse button is held and the finger moves it.
-  drag,
+  /// Direct: one finger moves the picture.
+  panning,
 
   /// Touchpad: a long press brought up the magnifier. Lifting the finger right
   /// clicks; sliding it holds the left button and drags.
@@ -234,7 +288,7 @@ enum _Phase {
   /// Two fingers down, nothing decided yet.
   pendingTwo,
 
-  /// Direct: two fingers scroll.
+  /// Direct: two fingers scroll the other computer.
   scrolling,
 
   /// Two fingers move and zoom the picture.
@@ -264,9 +318,11 @@ enum _Phase {
 /// itself is followed only when the phone has been left alone for a while.
 ///
 /// Direct mode (the cursor goes where the finger is): a tap is a left click
-/// there, a stroke drags with the left button, a long press is a right click,
+/// there, a long press is a right click, one finger sliding moves the picture,
 /// two fingers tapping are a right click and two fingers sliding scroll the
-/// other computer (a zoomed-in picture moves first), or pinch to zoom.
+/// other computer (a zoomed-in picture moves first), or pinch to zoom. Each
+/// click is shown at the finger as a [TouchEcho]. The scroll bar at the right
+/// edge works as in the touchpad mode.
 ///
 /// While a zoomed-in picture is steered by the touchpad cursor it moves on by
 /// itself when the cursor comes near the edge of the view, up to the edge of
@@ -291,12 +347,23 @@ class TouchEngine extends ChangeNotifier {
       view: view,
       sink: sink,
       config: config,
-      enabled: () => !viewOnly && _mode == TouchMode.touchpad,
+      // The stick and the bar do not scroll at the same time: whichever has a
+      // finger on it first has the wheel.
+      enabled: () => !viewOnly && !scrollStick.pressed,
+      onBegin: _beginScroll,
+      onEnd: _noteOperation,
+    );
+    scrollStick = ScrollStickController(
+      sink: sink,
+      config: config,
+      enabled: () => !viewOnly && !scrollBar.holdsFinger,
       onBegin: () {
-        _noteOperation();
-        _ensureRemoteAtCursor();
+        // What the bar was still gliding or easing through is over.
+        scrollBar.settle();
+        _beginScroll();
       },
       onEnd: _noteOperation,
+      onLine: () => onHaptic?.call(TouchHaptic.scrollLine),
     );
   }
 
@@ -308,6 +375,18 @@ class TouchEngine extends ChangeNotifier {
   /// The scroll bar at the right edge of the picture; it scrolls where the
   /// cursor is.
   late final ScrollBarController scrollBar;
+
+  /// The scroll stick of the toolbar: a finger held on it and slid scrolls the
+  /// window under the cursor, faster the further it goes.
+  late final ScrollStickController scrollStick;
+
+  /// The last click of the direct mode, for the phone to show at the finger.
+  final ValueNotifier<TouchEcho?> echo = ValueNotifier(null);
+  int _echoes = 0;
+
+  /// Where the last tap was, until the time for a double click is over.
+  Offset? _lastTap;
+  Timer? _lastTapTimer;
 
   TouchMode _mode;
 
@@ -334,6 +413,10 @@ class TouchEngine extends ChangeNotifier {
   /// A finger moved the cursor: from now on the other side's own movements are
   /// the only reports that count.
   bool _placed = false;
+
+  /// A finger put the cursor somewhere since the other computer last said that
+  /// its pointer is hidden.
+  bool _woken = false;
 
   _Phase _phase = _Phase.idle;
   final Map<int, Offset> _pos = {};
@@ -419,6 +502,20 @@ class TouchEngine extends ChangeNotifier {
   /// pointer.
   bool get isFollowing => _follow.isActive;
 
+  /// Whether the cursor is drawn although the other computer says its pointer is
+  /// hidden (it hides it while somebody types): the phone's cursor is the one the
+  /// finger moves, and where it is matters as soon as the finger has put it
+  /// somewhere.
+  bool get shownDespiteHidden => _woken;
+
+  /// The other computer reports that its pointer is hidden: the cursor goes
+  /// with it until a finger moves it again.
+  void remoteCursorHidden() {
+    if (!_woken) return;
+    _woken = false;
+    notifyListeners();
+  }
+
   /// The magnifier of a long press, or null when there is none. [finger] and
   /// [pointer] are places in view space: the finger, and the cursor.
   ({MagnifierStage stage, Offset finger, Offset pointer})? get magnifier {
@@ -462,7 +559,7 @@ class TouchEngine extends ChangeNotifier {
     if (_target == null && (_cursor == remote || (cursor - remote).distance < 0.5)) return;
     _target = remote;
     _inSync = false;
-    if (_quiet && !isTouching && !scrollBar.active) _startFollow();
+    if (_quiet && !isTouching && !scrollBar.active && !scrollStick.pressed) _startFollow();
   }
 
   /// Something is being done on the phone: the other side's moves wait for a
@@ -480,7 +577,7 @@ class TouchEngine extends ChangeNotifier {
   }
 
   void _onQuiet() {
-    if (isTouching || scrollBar.active) {
+    if (isTouching || scrollBar.active || scrollStick.pressed) {
       _quietTimer = Timer(config.followQuiet, _onQuiet);
       return;
     }
@@ -560,9 +657,12 @@ class TouchEngine extends ChangeNotifier {
         );
       case 2:
         if (_holdsOneFinger) return;
+        // A finger that joins one that moves the picture is the start of a pinch,
+        // not of a tap.
+        final wasPanning = _phase == _Phase.panning;
         _timer?.cancel();
         _phase = _Phase.pendingTwo;
-        _tapEligible = true;
+        _tapEligible = !wasPanning;
         final (a, b) = _firstTwo();
         for (final id in _pos.keys) {
           _start[id] = _pos[id]!;
@@ -577,9 +677,8 @@ class TouchEngine extends ChangeNotifier {
   }
 
   /// A gesture of one finger is under way that a second finger does not join: a
-  /// drag, or a cursor that is being moved (a second finger only touches by
-  /// accident then).
-  bool get _holdsOneFinger => _phase == _Phase.drag || (_phase == _Phase.moving && !viewOnly);
+  /// cursor that is being moved (a second finger only touches by accident then).
+  bool get _holdsOneFinger => _phase == _Phase.moving && !viewOnly;
 
   void pointerMove(int id, Offset position, [Duration time = Duration.zero]) {
     final old = _pos[id];
@@ -595,7 +694,9 @@ class TouchEngine extends ChangeNotifier {
           _lastMoveTime = time;
           _relative(position - _start[id]!);
         } else {
-          _startDirectDrag(_start[id]!, position);
+          // The picture goes with the finger from where it touched.
+          _phase = _Phase.panning;
+          view.panBy(position - _start[id]!);
         }
       case _Phase.moving:
         if (id != _primary) return;
@@ -616,9 +717,9 @@ class TouchEngine extends ChangeNotifier {
           _lastMoveTime = time;
         }
         notifyListeners();
-      case _Phase.drag:
+      case _Phase.panning:
         if (id != _primary) return;
-        _moveTo(view.toRemote(position));
+        view.panBy(position - old);
       case _Phase.pendingTwo:
         _classifyTwo();
       case _Phase.scrolling:
@@ -659,12 +760,8 @@ class TouchEngine extends ChangeNotifier {
           _clearMagnifier();
           _phase = _pos.isEmpty ? _Phase.idle : _Phase.ignored;
         }
-      case _Phase.drag:
-        if (id == _primary) {
-          _moveTo(view.toRemote(position));
-          _releaseLeft();
-          _phase = _pos.isEmpty ? _Phase.idle : _Phase.ignored;
-        }
+      case _Phase.panning:
+        if (id == _primary) _phase = _pos.isEmpty ? _Phase.idle : _Phase.ignored;
       case _Phase.pendingTwo:
         _timer?.cancel();
         if (_tapEligible) _twoFingerTap();
@@ -693,10 +790,13 @@ class TouchEngine extends ChangeNotifier {
     _abandon();
     _finish();
     scrollBar.cancel();
+    scrollStick.cancel();
     _dropFollow();
     _quietTimer?.cancel();
     _quietTimer = null;
     _quiet = true;
+    _lastTapTimer?.cancel();
+    _lastTap = null;
   }
 
   @override
@@ -707,6 +807,8 @@ class TouchEngine extends ChangeNotifier {
     _edge.dispose();
     _follow.dispose();
     scrollBar.dispose();
+    scrollStick.dispose();
+    echo.dispose();
     super.dispose();
   }
 
@@ -729,6 +831,7 @@ class TouchEngine extends ChangeNotifier {
       sink
         ..button(MouseButton.right, true)
         ..button(MouseButton.right, false);
+      _show(TouchEchoKind.longPress, p);
     }
     _phase = _Phase.ignored;
   }
@@ -738,11 +841,34 @@ class TouchEngine extends ChangeNotifier {
     if (_pointerFollowsFinger) {
       if (!view.hits(at)) return;
       _moveTo(view.toRemote(at), force: true);
-    } else {
-      _ensureRemoteAtCursor();
+      _clickLeft();
+      _echoTap(at);
+      return;
     }
+    _ensureRemoteAtCursor();
     _clickLeft();
   }
+
+  /// Shows a tap of the direct mode; the second of two quick taps close to each
+  /// other is shown as a double click, which is what the other computer makes
+  /// of them.
+  void _echoTap(Offset at) {
+    final first = _lastTap;
+    _lastTapTimer?.cancel();
+    if (first != null && (at - first).distance <= config.doubleTapSlop) {
+      _lastTap = null;
+      onHaptic?.call(TouchHaptic.doubleTap);
+      _show(TouchEchoKind.doubleTap, at);
+      return;
+    }
+    _lastTap = at;
+    _lastTapTimer = Timer(config.doubleTapWindow, () => _lastTap = null);
+    onHaptic?.call(TouchHaptic.tap);
+    _show(TouchEchoKind.tap, at);
+  }
+
+  /// Tells the phone to show a click at [at] (view space).
+  void _show(TouchEchoKind kind, Offset at) => echo.value = TouchEcho(++_echoes, kind, at);
 
   /// A right click at the cursor, after a long press.
   void _rightClick() {
@@ -764,10 +890,12 @@ class TouchEngine extends ChangeNotifier {
     if (viewOnly) return;
     onHaptic?.call(TouchHaptic.rightClick);
     final (a, b) = _lastTwo;
-    _moveTo(view.toRemote((a + b) / 2), force: true);
+    final middle = (a + b) / 2;
+    _moveTo(view.toRemote(middle), force: true);
     sink
       ..button(MouseButton.right, true)
       ..button(MouseButton.right, false);
+    _show(TouchEchoKind.rightClick, middle);
   }
 
   void _clickLeft() {
@@ -776,15 +904,17 @@ class TouchEngine extends ChangeNotifier {
       ..button(MouseButton.left, false);
   }
 
-  void _startDirectDrag(Offset from, Offset to) {
-    if (!view.hits(from)) {
-      _phase = _Phase.ignored;
+  /// The scroll bar is about to scroll: the wheel acts where the other
+  /// computer's pointer is, so the pointer goes to the cursor. In the direct
+  /// mode the cursor is where the last tap was; when the picture was moved so
+  /// that it is out of sight, the middle of the screen is what scrolls.
+  void _beginScroll() {
+    _noteOperation();
+    if (_pointerFollowsFinger && view.hasPicture && !view.visible.contains(view.toView(cursor))) {
+      _moveTo(view.toRemote(view.visible.center), force: true);
       return;
     }
-    _phase = _Phase.drag;
-    _moveTo(view.toRemote(from), force: true);
-    _pressLeft();
-    _moveTo(view.toRemote(to));
+    _ensureRemoteAtCursor();
   }
 
   /// Positions of the two fingers; falls back to the last known pair when one
@@ -903,22 +1033,26 @@ class TouchEngine extends ChangeNotifier {
 
   /// How deep into the edge band of the view [p] is, per axis: -1 right at the
   /// left or top edge, 1 right at the right or bottom edge, 0 outside the band.
+  /// The band lies inside the part of the view where the whole cursor can be
+  /// seen, so it starts before the cursor runs into the toolbar or the edge.
   Offset _edgePush(Offset p) {
-    double along(double v, double size) {
-      final band = math.min(config.edgeBand, size / 2);
-      if (v < band) return -math.min(1.0, (band - v) / band);
-      if (v > size - band) return math.min(1.0, (v - (size - band)) / band);
+    double along(double v, double low, double high) {
+      final band = math.min(config.edgeBand, (high - low) / 2);
+      if (band <= 0) return 0;
+      if (v < low + band) return -math.min(1.0, (low + band - v) / band);
+      if (v > high - band) return math.min(1.0, (v - (high - band)) / band);
       return 0;
     }
 
-    final size = view.viewport;
-    return Offset(along(p.dx, size.width), along(p.dy, size.height));
+    final area = view.cursorArea;
+    return Offset(along(p.dx, area.left, area.right), along(p.dy, area.top, area.bottom));
   }
 
   /// Starts or stops the walk of the picture, after the cursor moved.
   void _edgeFollow() {
     final p = _steered;
-    final near = p != null && view.isZoomed && _edgePush(p) != Offset.zero;
+    final push = p == null ? Offset.zero : _edgePush(p);
+    final near = push != Offset.zero && view.canPanBy(-push);
     if (!near) {
       _edge.stop();
     } else if (!_edge.isActive) {
@@ -938,7 +1072,7 @@ class TouchEngine extends ChangeNotifier {
     );
     _edgeLast = elapsed;
     final p = _steered;
-    final push = p == null || !view.isZoomed ? Offset.zero : _edgePush(p);
+    final push = p == null ? Offset.zero : _edgePush(p);
     if (push == Offset.zero) {
       _edge.stop();
       return;
@@ -1017,10 +1151,9 @@ class TouchEngine extends ChangeNotifier {
   void _pinCursor() {
     if (viewOnly || !view.hasPicture) return;
     final at = view.toView(cursor);
-    if ((Offset.zero & view.viewport).contains(at)) return;
-    final inner = (Offset.zero & view.viewport).deflate(
-      math.min(config.cursorMargin, view.viewport.shortestSide / 4),
-    );
+    final seen = view.visible;
+    if (seen.contains(at)) return;
+    final inner = seen.deflate(math.min(config.cursorMargin, seen.shortestSide / 4));
     final area = inner.intersect(view.picture);
     if (area.width < 0 || area.height < 0) return;
     final pinned = Offset(
@@ -1028,6 +1161,15 @@ class TouchEngine extends ChangeNotifier {
       at.dy.clamp(area.top, area.bottom).toDouble(),
     );
     _moveTo(view.toRemote(pinned));
+  }
+
+  /// Brings the cursor back into view after the room for it changed under it (a
+  /// keyboard came up, the screen turned, the toolbar grew): the picture moves
+  /// on where it can, and what is still out of sight is pulled in.
+  void keepInView() {
+    if (_disposed || viewOnly || !view.hasPicture || _pointerFollowsFinger) return;
+    view.ensureVisible(cursor, margin: config.cursorMargin);
+    _pinCursor();
   }
 
   /// Sends a pointer move. A move to where the pointer is believed to be is
@@ -1038,6 +1180,7 @@ class TouchEngine extends ChangeNotifier {
     _cursor = remote;
     _inSync = true;
     _placed = true;
+    _woken = true;
     _target = null;
     sink.moveTo(remote);
     notifyListeners();

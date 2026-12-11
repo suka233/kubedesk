@@ -124,6 +124,29 @@ void main() {
     expect(draw().images, hasLength(1));
   });
 
+  testWidgets('is drawn once a finger moved it, whatever the other computer says of its pointer', (
+    tester,
+  ) async {
+    remote.add(RemoteCursor(shape: arrow, visible: false));
+    await tester.pump();
+    expect(draw().images, isEmpty);
+    engine
+      ..pointerDown(1, const Offset(100, 100))
+      ..pointerMove(1, const Offset(140, 100));
+    expect(draw().images, hasLength(1));
+    // It hides again when the other computer says so, until the next move.
+    engine.remoteCursorHidden();
+    expect(draw().images, isEmpty);
+    engine.pointerMove(1, const Offset(150, 100));
+    expect(draw().images, hasLength(1));
+    // Not while the phone's own pointer is apart from it: what is drawn is theirs.
+    engine.independentPointer = true;
+    remote.add(RemoteCursor(shape: arrow, visible: false, position: const Offset(10, 10)));
+    await tester.pump();
+    expect(draw().images, isEmpty);
+    engine.cancelAll();
+  });
+
   testWidgets('has the shape the other computer reports', (tester) async {
     expect(draw().images.single.src, const Rect.fromLTWH(0, 0, 24, 28));
     remote.add(RemoteCursor(shape: _shape(10, 20), hotspot: const Offset(5, 10)));

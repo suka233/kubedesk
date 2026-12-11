@@ -212,8 +212,9 @@ void main() {
       final view = tester.widget<RemoteSurface>(find.byType(RemoteSurface)).view;
       expect(view.picture.left, greaterThan(0), reason: 'the picture was pulled aside');
       final at = view.toView(engine.cursor);
-      expect(at.dx, lessThan(390));
-      expect(at.dx, greaterThan(380));
+      // At the edge of the screen, far enough in for the whole of it to show.
+      expect(at.dx, lessThanOrEqualTo(view.cursorArea.right));
+      expect(at.dx, greaterThan(360));
       // The other computer's pointer went with it.
       expect(s.debugMousePosition, engine.cursor);
     });

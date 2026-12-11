@@ -5388,7 +5388,7 @@ abstract class AppLocalizations {
   /// No description provided for @sessionModeDirectHint.
   ///
   /// In en, this message translates to:
-  /// **'The cursor jumps to where your finger touches the screen.'**
+  /// **'The cursor jumps to where your finger touches. Slide one finger to move the picture. Scroll with the bar on the right.'**
   String get sessionModeDirectHint;
 
   /// No description provided for @sessionToolbarMode.
@@ -5708,12 +5708,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Right click'**
   String get sessionActionRightClick;
-
-  /// No description provided for @sessionActionDragHere.
-  ///
-  /// In en, this message translates to:
-  /// **'Drag from where you touched'**
-  String get sessionActionDragHere;
 
   /// No description provided for @sessionActionScrollOrMove.
   ///
@@ -6864,7 +6858,7 @@ abstract class AppLocalizations {
   /// No description provided for @sessionCoachBodyDirect.
   ///
   /// In en, this message translates to:
-  /// **'Tap to click where you touch, slide to drag, touch and hold to right-click. Slide with two fingers to scroll, pinch to zoom.'**
+  /// **'Tap to click where you touch, tap twice to double-click, touch and hold to right-click. Slide one finger to move the picture. Scroll with two fingers or the bar on the right; pinch to zoom.'**
   String get sessionCoachBodyDirect;
 
   /// Title of the one-time hint after the touch modes were merged
@@ -6914,6 +6908,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Scroll down'**
   String get sessionScrollDown;
+
+  /// No description provided for @sessionActionPanPicture.
+  ///
+  /// In en, this message translates to:
+  /// **'Move the picture'**
+  String get sessionActionPanPicture;
+
+  /// No description provided for @sessionActionDoubleClickHere.
+  ///
+  /// In en, this message translates to:
+  /// **'Double click where you touch'**
+  String get sessionActionDoubleClickHere;
+
+  /// Opens the list of what each touch gesture does, from the touch mode picker and the settings
+  ///
+  /// In en, this message translates to:
+  /// **'Gesture guide'**
+  String get sessionGuideEntry;
+
+  /// Accessibility label of the button in the toolbar that scrolls when held and slid
+  ///
+  /// In en, this message translates to:
+  /// **'Scroll stick'**
+  String get sessionToolbarStick;
+
+  /// No description provided for @sessionStickHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Press and hold, then slide up, down, left or right to scroll. The further you slide, the faster it goes; lift to stop.'**
+  String get sessionStickHint;
+
+  /// No description provided for @sessionGestureStick.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold the scroll stick, then slide'**
+  String get sessionGestureStick;
+
+  /// No description provided for @sessionActionStick.
+  ///
+  /// In en, this message translates to:
+  /// **'Scroll that way, faster the further you slide; a slight slide goes a line at a time'**
+  String get sessionActionStick;
 
   /// Switch in the session options that draws or hides the cursor
   ///

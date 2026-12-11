@@ -3,11 +3,13 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shell/mobile_prefs.dart';
+import 'scroll_stick.dart';
+import 'scroll_stick_controller.dart';
 import 'touch_mode_choices.dart';
 
 /// The floating bar at the bottom of the session: touch mode (its button opens
-/// the picker), keyboard,
-/// special keys, zoom reset, the phone's clipboard and the options sheet. It can
+/// the picker), keyboard, special keys, the scroll stick, zoom reset, the phone's
+/// clipboard and the options sheet. It can
 /// fold into a single round button so that it never hides the picture.
 class SessionToolbar extends StatelessWidget {
   const SessionToolbar({
@@ -29,6 +31,9 @@ class SessionToolbar extends StatelessWidget {
     this.onSendClipboard,
     this.clipboardReady = true,
     this.clipboardBusy = false,
+    this.scrollStick,
+    this.scrollStickEnabled = true,
+    this.onScrollStickHint,
   });
 
   final TouchMode mode;
@@ -65,11 +70,32 @@ class SessionToolbar extends StatelessWidget {
   /// The clipboard is on its way; the button shows progress.
   final bool clipboardBusy;
 
+  /// The scroll stick in the middle of the bar; null where there is none (the
+  /// button is not there).
+  final ScrollStickController? scrollStick;
+
+  /// False where nothing can be scrolled (the phone only watches): the stick is
+  /// dimmed and takes no finger.
+  final bool scrollStickEnabled;
+
+  /// The stick was only tapped: say how it is used.
+  final VoidCallback? onScrollStickHint;
+
   @override
   Widget build(BuildContext context) {
     final t = context.kd;
     final l = context.l10n;
     final modeLabel = touchModeTitle(l, mode);
+    // The bar keeps the height of a bar of full-size buttons, also when it is shown
+    // smaller to fit a narrow phone (and when a button comes or goes and that
+    // changes), so that what lies above it does not move.
+    return SizedBox(
+      height: _kBarHeight,
+      child: _bar(context, t, l, modeLabel),
+    );
+  }
+
+  Widget _bar(BuildContext context, KdTokens t, AppLocalizations l, String modeLabel) {
     return AnimatedSwitcher(
       duration: KdTokens.medium,
       switchInCurve: KdTokens.curve,
@@ -132,6 +158,13 @@ class SessionToolbar extends StatelessWidget {
                         enabled: inputEnabled,
                         onTap: onToggleKeys,
                       ),
+                      if (scrollStick case final stick?)
+                        ScrollStickButton(
+                          key: const ValueKey('toolbar-scroll-stick'),
+                          controller: stick,
+                          enabled: scrollStickEnabled && inputEnabled,
+                          onTap: onScrollStickHint ?? () {},
+                        ),
                       if (zoomed)
                         _ToolButton(
                           icon: Icons.fit_screen_outlined,
@@ -173,6 +206,9 @@ class SessionToolbar extends StatelessWidget {
     );
   }
 }
+
+/// Height of the bar with its buttons at full size.
+const double _kBarHeight = 48 + 2 * KdTokens.s4;
 
 class _Pill extends StatelessWidget {
   const _Pill({required this.child});

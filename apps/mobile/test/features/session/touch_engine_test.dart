@@ -1,7 +1,6 @@
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kubedesk_mobile/features/session/scroll_bar_controller.dart';
 import 'package:kubedesk_mobile/features/session/touch_engine.dart';
 import 'package:kubedesk_mobile/features/session/view_controller.dart';
 import 'package:kubedesk_mobile/shell/mobile_prefs.dart';
@@ -255,24 +254,15 @@ void main() {
       expect(sink.log, ['move 200,400', 'left down', 'left up']);
     });
 
-    testEngine('a stroke drags: press at the start, follow the finger, release at the end', (
-      tester,
-    ) async {
-      final e = direct()
-        ..pointerDown(1, const Offset(100, 100))
-        ..pointerMove(1, const Offset(100, 120));
-      expect(sink.log, ['move 200,200', 'left down', 'move 200,240']);
-      e.pointerMove(1, const Offset(150, 120));
-      expect(sink.log.last, 'move 300,240');
-      e.pointerUp(1);
-      expect(sink.log.sublist(sink.log.length - 2), ['move 300,240', 'left up']);
-    });
-
-    testEngine('a stroke that starts outside the picture does not press anything', (tester) async {
+    testEngine('a stroke does not press anything, wherever it starts', (tester) async {
       view = newView(viewport: const Size(400, 800));
       direct()
         ..pointerDown(1, const Offset(100, 50))
         ..pointerMove(1, const Offset(100, 200));
+      final e = direct()
+        ..pointerDown(2, const Offset(100, 400))
+        ..pointerMove(2, const Offset(100, 500));
+      e.pointerUp(2);
       expect(sink.log, isEmpty);
     });
 
@@ -302,23 +292,6 @@ void main() {
         ..pointerUp(2);
       expect(sink.log, ['move 240,200', 'right down', 'right up']);
       expect(view.zoom, 1, reason: 'it does not fit the picture there');
-    });
-
-    testEngine('a drag does not break when the finger leaves the picture', (tester) async {
-      final e = direct()
-        ..pointerDown(1, const Offset(300, 300))
-        ..pointerMove(1, const Offset(300, 340))
-        ..pointerMove(1, const Offset(500, 500));
-      expect(sink.log.last, 'move 799,799');
-      e.pointerUp(1);
-      expect(sink.log.last, 'left up');
-    });
-
-    testEngine('has no scroll bar to use', (tester) async {
-      final e = direct();
-      e.scrollBar.tap(ScrollArrow.down);
-      await tester.pump(const Duration(seconds: 1));
-      expect(sink.log, isEmpty);
     });
   });
 

@@ -2127,7 +2127,7 @@
   "sessionModeTouchpad": "Touchpad mode",
   "sessionModeDirect": "Direct tap",
   "sessionModeTouchpadHint": "Slide to move the cursor like on a laptop touchpad, tap to click. Hold still and lift for a right click, or hold and slide to drag. Scroll with the bar on the right.",
-  "sessionModeDirectHint": "The cursor jumps to where your finger touches the screen.",
+  "sessionModeDirectHint": "The cursor jumps to where your finger touches. Slide one finger to move the picture. Scroll with the bar on the right.",
   "sessionToolbarMode": "Touch mode: {mode}. Tap to change.",
   "@sessionToolbarMode": {
     "placeholders": {
@@ -2202,7 +2202,6 @@
   "sessionGesturePinch": "Pinch",
   "sessionActionLeftClickHere": "Left click where you touch",
   "sessionActionRightClick": "Right click",
-  "sessionActionDragHere": "Drag from where you touched",
   "sessionActionScrollOrMove": "Scroll; a zoomed-in picture moves first, then scrolls at its edge",
   "sessionActionZoom": "Zoom and move the picture",
   "sessionCoachMore": "All gestures",
@@ -2562,7 +2561,7 @@
   "sessionActionBarTap": "Scroll about three lines",
   "sessionActionBarHold": "Keep scrolling, faster and faster",
   "sessionCoachBodyTouchpad": "Slide to move the cursor, tap to click. Hold still, then lift for a right click. Two fingers move and zoom the picture; tapping with two fingers fits it. Scroll with the bar on the right.",
-  "sessionCoachBodyDirect": "Tap to click where you touch, slide to drag, touch and hold to right-click. Slide with two fingers to scroll, pinch to zoom.",
+  "sessionCoachBodyDirect": "Tap to click where you touch, tap twice to double-click, touch and hold to right-click. Slide one finger to move the picture. Scroll with two fingers or the bar on the right; pinch to zoom.",
   "sessionCoachChangedTitle": "Touch gestures have changed",
   "@sessionCoachChangedTitle": {
     "description": "Title of the one-time hint after the touch modes were merged"
@@ -2583,6 +2582,19 @@
   },
   "sessionScrollUp": "Scroll up",
   "sessionScrollDown": "Scroll down",
+  "sessionActionPanPicture": "Move the picture",
+  "sessionActionDoubleClickHere": "Double click where you touch",
+  "sessionGuideEntry": "Gesture guide",
+  "@sessionGuideEntry": {
+    "description": "Opens the list of what each touch gesture does, from the touch mode picker and the settings"
+  },
+  "sessionToolbarStick": "Scroll stick",
+  "@sessionToolbarStick": {
+    "description": "Accessibility label of the button in the toolbar that scrolls when held and slid"
+  },
+  "sessionStickHint": "Press and hold, then slide up, down, left or right to scroll. The further you slide, the faster it goes; lift to stop.",
+  "sessionGestureStick": "Hold the scroll stick, then slide",
+  "sessionActionStick": "Scroll that way, faster the further you slide; a slight slide goes a line at a time",
   "sessionPrefShowCursor": "Show cursor",
   "@sessionPrefShowCursor": {
     "description": "Switch in the session options that draws or hides the cursor"

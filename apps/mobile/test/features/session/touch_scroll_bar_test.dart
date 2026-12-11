@@ -496,13 +496,18 @@ void main() {
       expect(e.scrollBar.active, isFalse);
     });
 
-    testEngine('in direct mode there is nothing to press', (tester) async {
+    testEngine('in direct mode the arrows work as well', (tester) async {
       final e = engine(mode: TouchMode.direct);
       e.scrollBar
         ..arrowDown(ScrollArrow.down)
         ..arrowUp();
       await tester.pump(const Duration(seconds: 1));
-      expect(sink.log, isEmpty);
+      expect(sink.log.first, 'scroll 0,0 began');
+      expect(sink.log.last, 'scroll 0,0 ended');
+      expect(
+        ys(sink.log.where((l) => l.endsWith('changed'))).reduce((a, b) => a + b),
+        closeTo(120, 1e-6),
+      );
     });
   });
 

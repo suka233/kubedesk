@@ -26,8 +26,10 @@ import '../workspace/workspace_screenshot.dart';
 import '../workspace/workspace_switcher.dart';
 import '../workspace/workspace_viewport.dart';
 import '../workspace/workspace_zoom.dart';
+import 'gesture_help.dart';
 import 'keys_panel.dart';
 import 'remote_keys.dart';
+import 'remote_picture.dart';
 import 'remote_surface.dart';
 import 'remote_text_input.dart';
 import 'scroll_bar.dart';
@@ -66,17 +68,18 @@ class SessionPage extends StatefulWidget {
   State<SessionPage> createState() => _SessionPageState();
 }
 
-/// The gesture hint is shown once per app run.
-bool _coachShown = false;
+/// Tests where something else covers the place the gesture hint would be tapped
+/// away from switch it off.
+bool _coachOff = false;
 
-/// Shows the gesture hint again on the next session page (tests).
+/// Lets the gesture hint come up again on the next session pages (tests): it
+/// still shows once for each touch mode with the preferences that were given.
 @visibleForTesting
-void resetSessionCoach() => _coachShown = false;
+void resetSessionCoach() => _coachOff = false;
 
-/// Does not show the gesture hint on the next session pages (tests where
-/// something else covers the place it would be tapped away from).
+/// Does not show the gesture hint on the next session pages (tests).
 @visibleForTesting
-void skipSessionCoach() => _coachShown = true;
+void skipSessionCoach() => _coachOff = true;
 
 class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   late final SessionLive _live;
@@ -129,9 +132,13 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   bool _sawKeyboardInset = false;
   bool _keysOpen = false;
   bool _collapsed = false;
-  bool _coach = !_coachShown;
 
-  /// The hint of this run says how the touch gestures changed (once, ever).
+  /// The touch mode whose gesture hint is on screen; null when none is. Each
+  /// mode's hint comes up once, the first time it is in use, and is not shown
+  /// again by itself (the preferences remember it).
+  TouchMode? _coach;
+
+  /// The hint says how the touch gestures changed (once, ever).
   late final bool _coachChanged;
   bool _leaving = false;
   String? _hud;
@@ -221,7 +228,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       canSee: () => !_inWorkspace,
     );
     _syncPointer();
-    _coachChanged = _coach && _touchMode == TouchMode.touchpad && !_prefs.gestureNoticeSeen;
+    _coach = _coachDue(_touchMode) ? _touchMode : null;
+    if (_coach != null) unawaited(_prefs.markCoachSeen(_coach!));
+    _coachChanged = _coach == TouchMode.touchpad && !_prefs.gestureNoticeSeen;
     if (_coachChanged) unawaited(_prefs.markGestureNoticeSeen());
 
     _prefs.addListener(_onPrefs);
@@ -286,6 +295,50 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  // Room for the cursor --------------------------------------------------------
+
+  final GlobalKey _surfaceKey = GlobalKey(debugLabel: 'remote surface');
+  final GlobalKey _controlsKey = GlobalKey(debugLabel: 'session controls');
+  bool _insetsScheduled = false;
+  Size? _insetsViewport;
+
+  /// The toolbar and the keys panel lie over the bottom of the picture: the cursor
+  /// has to stay out of them, and the picture has to be movable far enough to
+  /// bring its bottom edge out from under them. They are measured after each
+  /// layout.
+  void _scheduleInsets() {
+    if (_insetsScheduled) return;
+    _insetsScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _insetsScheduled = false;
+      if (mounted) _syncInsets();
+    });
+  }
+
+  void _syncInsets() {
+    final surface = _surfaceKey.currentContext?.findRenderObject();
+    final controls = _controlsKey.currentContext?.findRenderObject();
+    var below = 0.0;
+    if (!_collapsed &&
+        surface is RenderBox &&
+        controls is RenderBox &&
+        surface.attached &&
+        controls.attached &&
+        surface.hasSize) {
+      final top = controls.localToGlobal(Offset.zero).dy;
+      final bottom = surface.localToGlobal(Offset.zero).dy + surface.size.height;
+      below = (bottom - top).clamp(0.0, surface.size.height / 2).toDouble();
+    }
+    final reach = cursorReach(_live.cursor.value, cursorDrawScale(_view));
+    final before = (_view.covered, _view.reach, _insetsViewport);
+    _view.setInsets(
+      covered: EdgeInsets.only(bottom: below),
+      reach: reach,
+    );
+    _insetsViewport = _view.viewport;
+    if (before != (_view.covered, _view.reach, _insetsViewport)) _engine.keepInView();
+  }
+
   // Live updates ------------------------------------------------------------
 
   void _onWindowsChanged() {
@@ -297,7 +350,19 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       ..mode = _touchMode
       ..speed = _prefs.pointerSpeed
       ..naturalScroll = _prefs.naturalScroll;
+    _coachForMode();
     if (mounted) setState(() {});
+  }
+
+  /// The hint of [mode] has not been shown yet.
+  bool _coachDue(TouchMode mode) => !_coachOff && !_prefs.coachSeen(mode);
+
+  /// Another touch mode was chosen: its hint comes up if it never did, and the
+  /// hint of the old one, which says what the old gestures do, goes.
+  void _coachForMode() {
+    if (_coach == _touchMode) return;
+    _coach = _coachDue(_touchMode) ? _touchMode : null;
+    if (_coach != null) unawaited(_prefs.markCoachSeen(_coach!));
   }
 
   /// The other side allows no input, or is restarting. (A computer that says
@@ -394,8 +459,13 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   /// that computer reached for the mouse), or while this phone can only watch.
   /// In a window the position is that of the display and means nothing.
   void _onRemoteCursor() {
+    // The cursor may be another size now, and needs room for it.
+    _scheduleInsets();
     if (_inWorkspace) return;
     final c = _live.cursor.value;
+    // A hidden pointer (it hides while somebody types) takes the cursor with it
+    // until a finger moves it again.
+    if (!c.visible) _engine.remoteCursorHidden();
     final external = c.movedExternally || _inputBlocked;
     // A report of the shape alone carries no position yet.
     if (c.position == Offset.zero && !external) return;
@@ -464,6 +534,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     unawaited(switch (h) {
       TouchHaptic.longPress => HapticFeedback.mediumImpact(),
       TouchHaptic.rightClick => HapticFeedback.lightImpact(),
+      TouchHaptic.tap => HapticFeedback.selectionClick(),
+      TouchHaptic.doubleTap => HapticFeedback.lightImpact(),
+      TouchHaptic.scrollLine => HapticFeedback.selectionClick(),
     });
   }
 
@@ -757,8 +830,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   }
 
   void _dismissCoach() {
-    _coachShown = true;
-    if (_coach) setState(() => _coach = false);
+    if (_coach != null) setState(() => _coach = null);
   }
 
   Future<void> _openOptions() async {
@@ -773,7 +845,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       actions: SessionActions(
         openFiles: () => unawaited(AppRoutes.openFiles(context, _session)),
         openChat: () => unawaited(showChatSheet(context, _session, unread: _unread)),
-        showHelp: () => unawaited(showGestureHelp(context)),
+        showHelp: () => unawaited(showGestureHelp(context, first: _touchMode)),
         ctrlAltDel: () async {
           await _keys.ctrlAltDel();
           if (mounted) _showHud(context.l10n.sessionCtrlAltDelSent);
@@ -847,10 +919,10 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final inWorkspace = ws != null && ws.active;
     final target = inWorkspace ? ws.target : null;
     final zoom = inWorkspace ? ws.zoomState : null;
-    // Scrolling is done with a bar at the right edge, while the phone can send
-    // anything and uses the touchpad gestures.
-    final showBar =
-        _touchMode == TouchMode.touchpad && _live.connected && !_inputBlocked && !closed;
+    // Scrolling is done with a bar at the right edge (in both touch modes), while
+    // the phone can send anything.
+    final showBar = _live.connected && !_inputBlocked && !closed;
+    _scheduleInsets();
     return PopScope(
       canPop: closed,
       onPopInvokedWithResult: (didPop, _) {
@@ -876,6 +948,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                     behavior: HitTestBehavior.translucent,
                     onPointerDown: _onTouchDown,
                     child: RemoteSurface(
+                      key: _surfaceKey,
                       session: _session,
                       live: _live,
                       view: _view,
@@ -1007,6 +1080,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                         ),
                       ),
                       Padding(
+                        key: _controlsKey,
                         padding: const EdgeInsets.fromLTRB(
                           KdTokens.s8,
                           0,
@@ -1035,6 +1109,12 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                                   : () => unawaited(clip.sendNow()),
                               clipboardReady: clip?.blocked == null,
                               clipboardBusy: clip?.busy ?? false,
+                              scrollStick: _engine.scrollStick,
+                              scrollStickEnabled: !_inputBlocked,
+                              onScrollStickHint: () => _showHud(
+                                context.l10n.sessionStickHint,
+                                const Duration(seconds: 3),
+                              ),
                               onPickMode: () => unawaited(_pickMode()),
                               onToggleKeyboard: _toggleKeyboard,
                               onToggleKeys: () => setState(() => _keysOpen = !_keysOpen),
@@ -1052,17 +1132,18 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-                if (_coach && !closed)
+                if (_coach case final coach? when !closed)
                   Positioned(
                     left: KdTokens.s16,
-                    right: KdTokens.s16,
+                    // The card keeps clear of the scroll bar it may be telling about.
+                    right: KdTokens.s16 + (showBar ? kScrollBarWidth : 0),
                     bottom: 88,
                     child: CoachCard(
-                      mode: _prefs.touchMode,
+                      mode: coach,
                       changed: _coachChanged,
                       onMore: () {
                         _dismissCoach();
-                        unawaited(showGestureHelp(context));
+                        unawaited(showGestureHelp(context, first: coach));
                       },
                       onDismiss: _dismissCoach,
                     ),

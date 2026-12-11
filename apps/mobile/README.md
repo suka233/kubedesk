@@ -50,19 +50,56 @@ click. Touch and hold (0.35 seconds) buzzes and brings up a magnifier round the
 cursor: lifting without sliding is a right click, sliding holds the left button
 from that moment and lifting lets go. Two fingers move the picture anywhere (a
 quarter of it stays on screen) and pinch zooms it; a tap with two fingers fits
-it to the screen again. While the cursor is within 40 pixels of the edge of a
-zoomed-in picture, the picture walks on by itself, up to the other screen's edge;
-a picture pulled from under the cursor leaves it at the edge of the screen. A
-bar along the right edge of the screen scrolls the window under the cursor: drag
+it to the screen again. The cursor is kept where all of it can be seen: out of the
+toolbar that lies over the bottom of the picture, and its whole shape (not only
+its tip) on the screen. While it is within 40 pixels of that edge of the screen,
+the picture walks on by itself, up to the other screen's edge (the picture can go
+far enough to bring its bottom out from under the toolbar); a picture pulled
+from under the cursor, or a toolbar or keyboard that takes room from it, leaves
+it at the edge of the screen. The cursor is shown as soon as a finger has moved
+it, also while the other computer says its pointer is hidden (it hides it while
+somebody types). A bar along the right edge of the screen scrolls the window under the cursor: drag
 it (sideways to scroll sideways, with a glide after a flick), tap an arrow for
 about three lines, hold an arrow to keep scrolling, faster and faster.
 
-Direct tap mode: the cursor goes where the finger is; a tap clicks, a stroke
-drags, a long press is a right click, two fingers tapping are a right click, two
-fingers sliding scroll (a zoomed-in picture moves first, and scrolling takes over
-once it reaches its edge) and pinching zooms. There is no scroll bar in this
-mode.
+Direct tap mode: the cursor goes where the finger is; a tap clicks, two quick
+taps double click, a long press (half a second) is a right click, one finger
+sliding moves the picture (it follows the finger from where it touched, within
+the picture's edges; nothing is sent to the other computer, so nothing is
+dragged there), two fingers tapping are a right click, two fingers sliding
+scroll (a zoomed-in picture moves first, and scrolling takes over once it
+reaches its edge) and pinching zooms. The scroll bar of the touchpad mode is
+there too, and scrolls the window under the cursor (the last place that was
+tapped; the middle of the screen when the picture was moved so that this is out
+of sight). A tap, a double tap, a long press and a right click with two fingers
+are shown as a ring at the finger and buzz briefly; the buzz follows the
+haptics setting, and with animations switched off the ring is a dot that only
+fades.
 
+The scroll stick: a round button in the middle of the toolbar, in both modes, for
+scrolling in every direction and for fine adjustment. Press and hold it, then
+slide the finger up, down, left or right (or across, both ways at once): the
+direction is that of the scroll and the distance from where the finger touched
+is its speed, up to 44 pixels. Within 8 pixels nothing happens; just past that
+it crawls at about two lines a second, so that it can be stopped on a single
+line (a light tap on the finger marks each line, spaced out when it goes
+fast), and the speed rises steeply towards the rim. A slide that is mostly along
+one axis scrolls along it only. Lifting the finger stops it. The finger is the stick
+(it moves where it touched); what it does is shown in an indicator that opens
+above the toolbar while it is down, where the hand does not hide it and always
+entirely on the screen: a knob that goes the way the finger goes, in proportion,
+the arrow of the direction that scrolls, and an arc on the rim that widens with the
+speed. Near the bottom of the screen, where there is less room to slide down, the
+rim of that direction is nearer, and the knob reaches its rim there too. A tap
+only says how it is used. It sends the
+same phased pixel scrolling as the scroll bar, on both axes, and the two do not
+scroll at the same time: whichever has a finger on it first has the wheel. The
+logic lives in `lib/features/session/scroll_stick_controller.dart`.
+
+Each mode's hint on how it works comes up once, the first time the mode is in
+use, and is remembered (also across runs of the app; a hint that was shown and
+not dismissed does not come back). The touch mode picker and the settings have
+a gesture guide that lists every gesture of both modes whenever it is wanted.
 Phones that saved the workspace or touchpad mode of earlier versions start in
 the touchpad mode; a saved direct mode is kept. The first session after the
 change shows a hint that says what is different. The gesture logic lives in
