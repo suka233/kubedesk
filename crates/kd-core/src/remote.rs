@@ -1499,17 +1499,22 @@ impl RemoteSession {
     pub fn take_diagnostics(&self) -> Option<kd_session::runtime::SessionDiagnostics> {
         self.viewer.take_diagnostics()
     }
-    /// Sends encrypted Close, waits for the echo, and joins the video driver.
+    /// Closes the session and joins the viewer driver. A live link exchanges a Close echo.
     pub async fn close(&mut self) -> Result<()> {
         self.rendezvous_id = self.server_session_id();
-        let _paths = self._paths.take();
-        if let Some(task) = self.task.take() {
+        let mut paths = self._paths.take();
+        if let Some(task) = &mut self.task {
             if !task.is_finished() {
                 let _ = self.viewer.close(wire::CloseReason::Normal).await;
             }
-            let end = task
-                .await
-                .map_err(|error| Error::Connection(error.to_string()))??;
+            // An offline close ends immediately. Stop any outstanding path probes
+            // while the driver joins its local workers.
+            if self.viewer.end() != kd_session::runtime::SessionEnd::Open {
+                drop(paths.take());
+            }
+            let result = task.await;
+            self.task = None;
+            let end = result.map_err(|error| Error::Connection(error.to_string()))??;
             if let kd_session::runtime::SessionEnd::Disconnected(reason) = end {
                 return Err(Error::Connection(reason));
             }

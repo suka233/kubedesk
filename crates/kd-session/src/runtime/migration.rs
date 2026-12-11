@@ -254,9 +254,6 @@ impl Inner {
         // Close rejects new recovery attempts at admission. An admitted attempt
         // must still install after proving the session, since the peer may
         // already have committed to this path and retired the previous link.
-        if *self.stopped.borrow() {
-            return Err(Error::Closed);
-        }
         if generation <= self.path.borrow().generation {
             return Err(Error::Protocol("replayed path generation"));
         }
@@ -269,7 +266,10 @@ impl Inner {
             confirm_by: (preference == PathPreference::Overlay)
                 .then(|| Instant::now() + OVERLAY_CONFIRM_TIMEOUT),
         };
-        self.path.send_modify(|path| {
+        if !self.path.send_if_modified(|path| {
+            if *self.stopped.borrow() {
+                return false;
+            }
             // Publish the generation before flow drivers can retire old video.
             // Readers must recognize those stream failures as a replacement.
             self.status.send_replace(MigrationStatus {
@@ -280,7 +280,10 @@ impl Inner {
                 metrics,
             });
             std::mem::swap(path, &mut previous);
-        });
+            true
+        }) {
+            return Err(Error::Closed);
+        }
         tracing::info!(role = ?self.role, from_generation = previous.generation, generation, ?preference, ?peer_addr, "session path installed");
         previous.link.close("session migrated");
         Ok(())
@@ -423,14 +426,15 @@ impl RecoveryHandle {
         let inner = self.0.upgrade().ok_or(Error::Closed)?;
         let link: Arc<dyn Link> = Arc::from(link);
         let mut guard = super::secure::CancellationGuard::new(link.clone());
+        let mut stopped = inner.stopped.subscribe();
         let _recovery = inner.recovery.lock().await;
-        if *inner.stopped.borrow() || !inner.recoverable.load(Ordering::SeqCst) {
+        if *stopped.borrow() || !inner.recoverable.load(Ordering::SeqCst) {
             return Err(Error::Closed);
         }
-        let mut stopped = inner.stopped.subscribe();
         let result = tokio::select! {
-            result = tokio::time::timeout(HANDSHAKE_TIMEOUT, recovery(&inner, link.clone(), preference, check_rtt)) => result.map_err(|_| Error::Timeout)?,
+            biased;
             _ = stopped.changed() => Err(Error::Closed),
+            result = tokio::time::timeout(HANDSHAKE_TIMEOUT, recovery(&inner, link.clone(), preference, check_rtt)) => result.map_err(|_| Error::Timeout)?,
         };
         if matches!(result, Ok(true)) {
             guard.disarm();
@@ -674,6 +678,9 @@ impl MigratingLink {
     }
     pub(super) fn disable_recovery(&self) {
         self.inner.recoverable.store(false, Ordering::SeqCst);
+    }
+    pub(super) fn is_disconnected(&self) -> bool {
+        !self.inner.path.borrow().connected
     }
     pub(super) async fn wait_for_recovery(&self) {
         drop(self.inner.recovery.lock().await);

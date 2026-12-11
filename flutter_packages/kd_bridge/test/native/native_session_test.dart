@@ -1119,6 +1119,34 @@ void main() {
   );
 
   test(
+    'close reaches native once while earlier input is pending',
+    () async {
+      final remote = session();
+      addTearDown(remote.disposeStreams);
+      final input = Completer<void>();
+      final close = Completer<void>();
+      api.handle = (command) => command.kind == 'close' ? close.future : input.future;
+      remote.sendKey(0x70004, true);
+      remote.sendKey(0x70004, false);
+      final release = remote.releaseAllKeys();
+      await Future<void>.delayed(Duration.zero);
+      expect(api.commands.map((command) => command.kind), ['key']);
+
+      final closing = remote.close();
+      expect(remote.close(), same(closing));
+      expect(api.commands.map((command) => command.kind), ['key', 'close']);
+      expect(remote.currentState.isClosed, isFalse);
+      close.complete();
+      await closing;
+      expect(remote.currentState.isClosed, isTrue);
+
+      input.completeError(const rust.BridgeError(code: 'network', message: 'Input cancelled'));
+      await release;
+      expect(api.commands.map((command) => command.kind), ['key', 'close']);
+    },
+  );
+
+  test(
     'focus release is idempotent when native teardown wins the race',
     () async {
       final remote = session();

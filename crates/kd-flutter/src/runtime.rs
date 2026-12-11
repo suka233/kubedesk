@@ -57,12 +57,14 @@ type Attempts = Rc<RefCell<HashMap<String, AbortHandle>>>;
 struct ViewerActor {
     commands: SessionSender,
     display_commands: mpsc::Sender<(display_controls::Request, Reply<String>)>,
+    closes: mpsc::UnboundedSender<Reply<()>>,
     switch: Option<SwitchInitiator>,
 }
 
 struct ViewerCommands {
     commands: mpsc::Receiver<(SessionCommand, Reply<()>)>,
     display_requests: mpsc::Receiver<(display_controls::Request, Reply<String>)>,
+    closes: mpsc::UnboundedReceiver<Reply<()>>,
 }
 
 static COMMANDS: OnceLock<Mutex<Option<mpsc::Sender<Command>>>> = OnceLock::new();
@@ -208,19 +210,22 @@ fn event_sink_ready() -> bool {
         .is_some()
 }
 
-fn dispatch(command: Command) -> Result<(), BridgeError> {
-    let sender = COMMANDS
+fn command_sender() -> Result<mpsc::Sender<Command>, BridgeError> {
+    COMMANDS
         .get_or_init(|| Mutex::new(None))
         .lock()
-        .expect("command registry poisoned");
-    sender
-        .as_ref()
+        .expect("command registry poisoned")
+        .clone()
         .ok_or_else(|| {
             BridgeError::new(
                 "unsupported",
                 "Initialize the texture plugin on the platform thread first",
             )
-        })?
+        })
+}
+
+fn dispatch(command: Command) -> Result<(), BridgeError> {
+    command_sender()?
         .try_send(command)
         .map_err(|_| BridgeError::new("rate_limited", "The native command queue is full or closed"))
 }
@@ -356,7 +361,14 @@ pub(crate) async fn session_command(
     command: SessionCommand,
 ) -> Result<(), BridgeError> {
     let (reply, received) = oneshot::channel();
-    dispatch(Command::Session(id, command, reply))?;
+    if command.kind == "close" {
+        command_sender()?
+            .send(Command::Session(id, command, reply))
+            .await
+            .map_err(|_| BridgeError::new("closed", "The native command queue has closed"))?;
+    } else {
+        dispatch(Command::Session(id, command, reply))?;
+    }
     receive(received).await
 }
 pub(crate) async fn approve(
@@ -794,7 +806,8 @@ impl Root {
                             {
                                 control_switch::emit_switch(&event, Some(info));
                             } else {
-                                close_viewer(&sessions, &info.session_id).await;
+                                let (reply, _) = oneshot::channel();
+                                close_viewer(&sessions, &info.session_id, reply);
                             }
                         }
                     });
@@ -3082,23 +3095,9 @@ impl Root {
             )
             .await
             .unwrap_or_else(|_| Err(BridgeError::new("timeout", "Connection timed out")));
-            if let Err(Ok(info)) = reply.send(result)
-                && let Some(actor) = sessions.borrow().get(&info.session_id)
-            {
+            if let Err(Ok(info)) = reply.send(result) {
                 let (reply, _) = oneshot::channel();
-                let _ = actor.commands.try_send((
-                    SessionCommand {
-                        kind: "close".into(),
-                        x: 0.0,
-                        y: 0.0,
-                        code: 0,
-                        down: false,
-                        text: String::new(),
-                        scroll_phase: None,
-                        momentum_phase: None,
-                    },
-                    reply,
-                ));
+                close_viewer(&sessions, &info.session_id, reply);
             }
             attempts.borrow_mut().remove(&operation);
         });
@@ -3243,6 +3242,9 @@ impl Root {
                     task.abort();
                 }
                 let _ = reply.send(Ok(()));
+            }
+            Command::Session(id, command, reply) if command.kind == "close" => {
+                close_viewer(&self.sessions, &id, reply);
             }
             Command::Session(id, command, reply) => {
                 let sender = self
@@ -3481,29 +3483,12 @@ impl Root {
         // Close every viewer, including those without a tab.
         let mut viewer_closes = JoinSet::new();
         for actor in self.sessions.borrow().values() {
-            let sender = actor.commands.clone();
-            viewer_closes.spawn_local(async move {
-                let (reply, received) = oneshot::channel();
-                if sender
-                    .send((
-                        SessionCommand {
-                            kind: "close".into(),
-                            x: 0.0,
-                            y: 0.0,
-                            code: 0,
-                            down: false,
-                            text: String::new(),
-                            scroll_phase: None,
-                            momentum_phase: None,
-                        },
-                        reply,
-                    ))
-                    .await
-                    .is_ok()
-                {
+            let (reply, received) = oneshot::channel();
+            if actor.closes.send(reply).is_ok() {
+                viewer_closes.spawn_local(async move {
                     let _ = received.await;
-                }
-            });
+                });
+            }
         }
         viewer_closes
     }
@@ -4018,11 +4003,13 @@ async fn register_viewer(
     }
     let (sender, receiver) = mpsc::channel(128);
     let (display_commands, display_requests) = mpsc::channel(16);
+    let (close, closes) = mpsc::unbounded_channel();
     sessions.borrow_mut().insert(
         id.clone(),
         ViewerActor {
             commands: sender,
             display_commands,
+            closes: close,
             switch: session.switch_initiator(),
         },
     );
@@ -4033,6 +4020,7 @@ async fn register_viewer(
         ViewerCommands {
             commands: receiver,
             display_requests,
+            closes,
         },
         sessions,
         features,
@@ -4044,28 +4032,11 @@ async fn register_viewer(
     Ok(info)
 }
 
-async fn close_viewer(sessions: &Sessions, id: &str) {
-    let commands = sessions
-        .borrow()
-        .get(id)
-        .map(|actor| actor.commands.clone());
-    if let Some(commands) = commands {
-        let (reply, _) = oneshot::channel();
-        let _ = commands
-            .send((
-                SessionCommand {
-                    kind: "close".into(),
-                    x: 0.0,
-                    y: 0.0,
-                    code: 0,
-                    down: false,
-                    text: String::new(),
-                    scroll_phase: None,
-                    momentum_phase: None,
-                },
-                reply,
-            ))
-            .await;
+fn close_viewer(sessions: &Sessions, id: &str, reply: Reply<()>) {
+    if let Some(actor) = sessions.borrow().get(id) {
+        let _ = actor.closes.send(reply);
+    } else {
+        let _ = reply.send(Ok(()));
     }
 }
 
@@ -4087,6 +4058,7 @@ async fn session_loop(
     ViewerCommands {
         mut commands,
         mut display_requests,
+        mut closes,
     }: ViewerCommands,
     sessions: Sessions,
     features: FeatureRegistry,
@@ -4144,18 +4116,33 @@ async fn session_loop(
     let mut buttons = BTreeSet::new();
     let mut view_only =
         session.view_only() || !session.permissions().contains(&kd_sdk::Permission::Input);
-    if view_only && !session.view_only() {
-        let _ = session.set_view_only(true).await;
-    }
+    let mut set_initial_view_only = view_only && !session.view_only();
     let mut assistance = assistance::State::default();
-    let mut close_reply = None;
     let mut reason = "remote".to_owned();
+    let mut close_reply = None;
     'session: loop {
+        // A network wait can outlive the close request. Let local texture
+        // changes finish so that every registration is released on this thread.
+        macro_rules! until_close {
+            ($operation:expr) => {
+                tokio::select! {
+                    biased;
+                    close = closes.recv() => {
+                        close_reply = close;
+                        break 'session;
+                    }
+                    result = $operation => result,
+                }
+            };
+        }
+        if std::mem::take(&mut set_initial_view_only) {
+            let _ = until_close!(session.set_view_only(true));
+        }
         let chat_allowed = session.permissions().contains(&kd_sdk::Permission::Chat);
         tokio::select! {
+            close = closes.recv() => { close_reply = close; break; }
             command = commands.recv() => {
                 let Some((command, reply)) = command else { break; };
-                if command.kind == "close" { close_reply = Some(reply); reason = "local".into(); break; }
                 if command.kind == "assistance" {
                     let request = match assistance::request(&command.text) {
                         Ok(request) => request,
@@ -4168,7 +4155,7 @@ async fn session_loop(
                             let _ = reply.send(Err(BridgeError::new("permission_denied", message)));
                             continue;
                         };
-                        if let Err(error) = release(&session, &mut keys, &mut buttons).await {
+                        if let Err(error) = until_close!(release(&session, &mut keys, &mut buttons)) {
                             let _ = reply.send(Err(error)); continue;
                         }
                         reconnect.options.view_only = view_only;
@@ -4215,11 +4202,10 @@ async fn session_loop(
                             tokio::pin!(pending);
                             loop {
                                 tokio::select! {
+                                    biased;
+                                    close = closes.recv() => { close_reply = close; break None; }
                                     result = &mut pending => break Some(result),
                                     command = commands.recv() => match command {
-                                        Some((command, close)) if command.kind == "close" => {
-                                            close_reply = Some(close); reason = "local".into(); break None;
-                                        }
                                         Some((_, reply)) => { let _ = reply.send(Err(BridgeError::new("busy", "A host change is in progress"))); }
                                         None => break None,
                                     }
@@ -4233,22 +4219,22 @@ async fn session_loop(
                         match result {
                             Ok(Some(mut next)) => {
                                 if !next.permissions().contains(&kd_sdk::Permission::View) {
-                                    let _ = next.close().await;
+                                    let _ = until_close!(next.close());
                                     let _ = reply.send(Err(BridgeError::new("permission_denied", "View permission was not granted after reconnect")));
                                     reason = "permission_denied".into(); break 'session;
                                 }
-                                let inventory = match session_displays(&next).await {
+                                let inventory = match until_close!(session_displays(&next)) {
                                     Ok(inventory) => inventory,
                                     Err(error) => {
                                         reason = error.code.clone();
-                                        let _ = next.close().await;
+                                        let _ = until_close!(next.close());
                                         let _ = reply.send(Err(error)); break 'session;
                                     }
                                 };
                                 if let (Some(previous), Some(current)) = (session.collaboration(), next.collaboration()) {
                                     current.set_follow_operator(previous.follow_operator());
                                 }
-                                let _ = session.close().await;
+                                let _ = until_close!(session.close());
                                 session = next;
                                 frames = session.frame_receiver();
                                 textures.clear().await;
@@ -4291,7 +4277,7 @@ async fn session_loop(
                             }
                         }
                     } else {
-                        let result = assistance.apply(&session, request).await;
+                        let result = until_close!(assistance.apply(&session, request));
                         // An earlier part of an operation may have succeeded even
                         // when its later step returned an error.
                         assistance.emit(&id);
@@ -4300,7 +4286,7 @@ async fn session_loop(
                     continue;
                 }
                 let selects_display = command.kind == "display";
-                let result = execute(&session, command, &mut active_display, &mut keys, &mut buttons, &mut view_only).await;
+                let result = until_close!(execute(&session, command, &mut active_display, &mut keys, &mut buttons, &mut view_only));
                 if selects_display && result.is_ok() {
                     textures.reconcile(&session, &id).await;
                 }
@@ -4308,14 +4294,15 @@ async fn session_loop(
             }
             Some((request, reply)) = display_requests.recv() => {
                 use display_controls::Request;
-                let result: Result<String, BridgeError> = async {
+                let mut reconcile = false;
+                let result: Result<String, BridgeError> = until_close!(async {
                     match request {
                         Request::SubscribeDisplays { ids } => {
                             release(&session, &mut keys, &mut buttons).await?;
                             session.subscribe_displays(ids).await?;
                             if session.supports_multiple_displays() { textures.enable(); }
                             active_display = session.subscribed_displays().first().copied().unwrap_or_default();
-                            textures.reconcile(&session, &id).await;
+                            reconcile = true;
                             Ok("null".into())
                         }
                         Request::AddVirtualDisplay { width, height } =>
@@ -4404,7 +4391,7 @@ async fn session_loop(
                             session.set_app_view_windows_subscribed(kd_sdk::AppViewWindowSubscription {
                                 app_view_id: app_view_id.unwrap_or_default(), window_ids, subscribed,
                             }).await?;
-                            textures.reconcile(&session, &id).await;
+                            reconcile = true;
                             Ok("null".into())
                         }
                         Request::RefreshAppViewWindow { stream_id } => {
@@ -4441,7 +4428,10 @@ async fn session_loop(
                             Ok(serde_json::json!(outcome).to_string())
                         }
                     }
-                }.await;
+                });
+                if reconcile {
+                    textures.reconcile(&session, &id).await;
+                }
                 let _ = reply.send(result);
             }
             event = session_events.recv() => {
@@ -4478,7 +4468,7 @@ async fn session_loop(
                             keys.clear();
                             buttons.clear();
                             view_only = true;
-                            let _ = session.set_view_only(true).await;
+                            let _ = until_close!(session.set_view_only(true));
                         }
                         assistance.revoke(&grants);
                         assistance.emit(&id);
@@ -4651,10 +4641,27 @@ async fn session_loop(
             }
         }
     }
-    if reason == "remote" {
+    drop(commands);
+    drop(display_requests);
+    if close_reply.is_some() {
+        reason = "local".into();
+    } else if reason == "remote" {
         reason = session.close_reason().unwrap_or("remote").into();
     }
-    let _ = release(&session, &mut keys, &mut buttons).await;
+    let link_lost = async {
+        while session.link_status().health != kd_sdk::LinkHealth::Reconnecting {
+            if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
+                session_events.recv().await
+            {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        () = link_lost => {},
+        _ = release(&session, &mut keys, &mut buttons) => {},
+    }
     let result = session.close().await.map_err(BridgeError::from);
     if app_view_display.is_some() {
         let mut state = app_view.borrow().clone();
@@ -4704,8 +4711,12 @@ async fn session_loop(
         text: reason,
         ..Default::default()
     });
+    closes.close();
     if let Some(reply) = close_reply {
-        let _ = reply.send(result);
+        let _ = reply.send(result.clone());
+    }
+    while let Some(reply) = closes.recv().await {
+        let _ = reply.send(result.clone());
     }
 }
 
@@ -5748,11 +5759,25 @@ mod tests {
             .unwrap();
             assert_eq!(system.0.load(Ordering::SeqCst), 2);
             host.stop().await.unwrap();
+            let mut root = Root {
+                sessions: sessions.clone(),
+                ..Default::default()
+            };
             let (reply, received) = oneshot::channel();
-            sender.send((command("close"), reply)).await.unwrap();
-            received.await.unwrap().unwrap();
+            root.command(Command::Session(
+                info.session_id.clone(),
+                command("close"),
+                reply,
+            ))
+            .await;
+            tokio::time::timeout(Duration::from_secs(1), received)
+                .await
+                .expect("close must cancel the restart wait")
+                .unwrap()
+                .unwrap();
             assert_eq!(cancelled.await.unwrap().unwrap_err().code, "cancelled");
             assert!(sessions.borrow().is_empty());
+            assert!(features.borrow().is_empty());
             assert_eq!(UNREGISTERED.load(Ordering::Relaxed), 1);
             let count = SUBMITTED.load(Ordering::Relaxed);
             tokio::time::sleep(Duration::from_millis(100)).await;

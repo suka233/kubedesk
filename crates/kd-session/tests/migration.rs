@@ -394,6 +394,39 @@ async fn viewer_reports_real_recovery_rounds_and_returns_to_good() {
     b.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn viewer_close_cancels_an_in_flight_recovery() {
+    let _serial = SERIAL.lock().await;
+    let (pair, old) = authenticated(Default::default()).await;
+    let recovery = pair.viewer.recovery_handle().unwrap();
+    let mut path = recovery.subscribe().unwrap();
+    let (viewer, handle, _) = ViewerSession::new(pair.viewer).unwrap();
+    let exercise = async {
+        let _input = pair.host.accept_channel().await.unwrap();
+        old.close("test path outage");
+        path.wait_for(|status| !status.connected).await.unwrap();
+        let (candidate, peer) = memory_link_pair(Default::default()).unwrap();
+        let request = recovery.initiate(candidate, PathPreference::Lan);
+        let close = async {
+            let (_send, mut recv) = peer.accept_stream().await.unwrap();
+            // Let the recovery start, then leave it waiting for a response.
+            recv.read_u8().await.unwrap();
+            handle.close(wire::CloseReason::Normal).await.unwrap();
+            peer.closed().await;
+        };
+        let (attempt, ()) = tokio::join!(request, close);
+        assert!(matches!(attempt, Err(kd_session::Error::Closed)));
+        assert!(recovery.status().is_none());
+    };
+    let (end, ()) = tokio::time::timeout(Duration::from_millis(500), async {
+        tokio::join!(viewer.run(), exercise)
+    })
+    .await
+    .expect("closing cannot wait for the input barrier or the recovery window");
+    assert_eq!(end.unwrap(), SessionEnd::Closed(wire::CloseReason::Normal));
+    pair.host.shutdown().await;
+}
+
 fn message(payload: Payload) -> SessionMessage {
     SessionMessage {
         payload: Some(payload),

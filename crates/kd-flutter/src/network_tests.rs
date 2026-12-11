@@ -57,13 +57,15 @@ fn stop_requests_all_viewer_closes_before_waiting_for_replies() {
         let mut root = Root::default();
         let mut viewers = Vec::new();
         for id in ["viewer-one", "viewer-two"] {
-            let (commands, requests) = mpsc::channel(1);
+            let (commands, _commands) = mpsc::channel(1);
             let (display_commands, _) = mpsc::channel(1);
+            let (closes, requests) = mpsc::unbounded_channel();
             root.sessions.borrow_mut().insert(
                 id.into(),
                 ViewerActor {
                     commands,
                     display_commands,
+                    closes,
                     switch: None,
                 },
             );
@@ -72,9 +74,7 @@ fn stop_requests_all_viewer_closes_before_waiting_for_replies() {
         let receive_closes = async {
             let mut replies = Vec::new();
             for requests in &mut viewers {
-                let (command, reply) = requests.recv().await.unwrap();
-                assert_eq!(command.kind, "close");
-                replies.push(reply);
+                replies.push(requests.recv().await.unwrap());
             }
             for reply in replies {
                 reply.send(Ok(())).unwrap();

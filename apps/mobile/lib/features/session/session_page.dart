@@ -282,8 +282,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _view.dispose();
     _focus.dispose();
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
-    // Leaving the page ends the session; closing twice is harmless.
-    unawaited(_session.close());
+    if (!_leaving) _closeSession();
     super.dispose();
   }
 
@@ -621,17 +620,23 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   /// Pops the page. `pop` rather than `maybePop`: the page's own back
   /// handler asks for confirmation, which is not wanted here.
   void _leave() {
-    if (!mounted) return;
+    if (!mounted || _leaving) return;
     _leaving = true;
     Navigator.of(context).pop();
+    _closeSession();
+  }
+
+  void _closeSession() {
+    unawaited(
+      _session.close().catchError((Object error) {
+        debugPrint('Could not close the remote session: $error');
+      }),
+    );
   }
 
   Future<void> _askDisconnect() async {
     if (_leaving) return;
-    if (!await confirmDisconnect(context, _session.peerName) || !mounted) return;
-    _leaving = true;
-    await _session.close();
-    _leave();
+    if (await confirmDisconnect(context, _session.peerName)) _leave();
   }
 
   Future<void> _pickMode() async {
@@ -699,7 +704,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         await assistance.power(action, reconnect: reconnect);
       }
     } on Object catch (e) {
-      if (mounted) _showHud(assistErrorText(l, e), const Duration(seconds: 3));
+      if (mounted && !_leaving) _showHud(assistErrorText(l, e), const Duration(seconds: 3));
       return;
     }
     if (!mounted || (action == RemotePowerAction.restart && reconnect)) return;
@@ -749,14 +754,6 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         builder: (_) => CameraPage(live: camera, session: _session),
       ),
     );
-  }
-
-  /// Gives up waiting for a restart: ends the session and goes back.
-  Future<void> _cancelRestartWait() async {
-    if (_leaving) return;
-    _leaving = true;
-    await _session.close();
-    _leave();
   }
 
   void _dismissCoach() {
@@ -1071,7 +1068,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                     ),
                   ),
                 if (_live.assistState.waitingRestart && !closed)
-                  RestartWaitOverlay(onCancel: () => unawaited(_cancelRestartWait())),
+                  RestartWaitOverlay(onCancel: _leave),
                 // Which Windows session to look at: the first choice, or switching.
                 if (_windows case final windows? when windows.pickerShown && !closed)
                   Positioned.fill(

@@ -1847,6 +1847,22 @@ impl SecureSession {
         Ok(())
     }
 
+    /// Ends a viewer session locally when its physical link is already down.
+    pub(super) fn close_if_reconnecting(&self, reason: CloseReason) -> bool {
+        if reason == CloseReason::Unspecified
+            || !self
+                .lifetime
+                .migration
+                .as_ref()
+                .is_some_and(|migration| migration.is_disconnected())
+        {
+            return false;
+        }
+        self.lifetime.end(SessionEnd::Closed(reason));
+        self.lifetime.link.close("session closed during recovery");
+        true
+    }
+
     /// Exchanges encrypted Close/ack before closing the link. Timeout is an abnormal close.
     pub async fn close(&self, reason: CloseReason) -> Result<()> {
         let reason = super::health::compatible_close(

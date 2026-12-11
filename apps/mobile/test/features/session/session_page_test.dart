@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +8,7 @@ import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_mobile/features/session/hid_keys.dart';
 import 'package:kubedesk_mobile/features/session/session_page.dart';
 import 'package:kubedesk_mobile/shell/mobile_prefs.dart';
+import 'package:kubedesk_mobile/shell/routes.dart';
 
 import '../../support/harness.dart';
 
@@ -64,6 +67,45 @@ Future<void> tapAt(WidgetTester tester, Offset p) async {
 Future<void> scrollTo(WidgetTester tester, Finder item) async {
   await tester.dragUntilVisible(item, find.byType(ListView).first, const Offset(0, -80));
   await tester.pumpAndSettle();
+}
+
+class _DelayedCloseSession extends MockRemoteSession {
+  _DelayedCloseSession()
+    : super(
+        options: const MockOptions.test(platform: DevicePlatform.android),
+        sessionId: 's1',
+        peerId: 'device-one',
+        peerName: 'Office PC',
+      );
+
+  final closeGate = Completer<void>();
+  int closeCalls = 0;
+
+  @override
+  Future<void> close() async {
+    closeCalls++;
+    try {
+      await closeGate.future;
+    } finally {
+      await super.close();
+    }
+  }
+}
+
+const _homeKey = ValueKey('home');
+
+Future<void> _pushSession(WidgetTester tester, RemoteSession session) async {
+  skipSessionCoach();
+  await pumpMobileApp(tester, const Scaffold(key: _homeKey));
+  unawaited(AppRoutes.openSession(tester.element(find.byKey(_homeKey)), session));
+  await tester.pumpAndSettle();
+}
+
+// Wait for route animations while the reconnect indicator keeps animating.
+Future<void> _pumpRouteTransition(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pump();
 }
 
 void main() {
@@ -541,14 +583,74 @@ void main() {
       expect((s as dynamic).isClosed, isFalse);
     });
 
-    testWidgets('the system back button asks for confirmation', (tester) async {
-      final s = await pumpSession(tester);
-      await tester.binding.handlePopRoute();
+    for (final fromToolbar in [false, true]) {
+      final action = fromToolbar ? 'toolbar disconnect' : 'system back';
+      testWidgets('$action returns home during reconnect while close is pending', (tester) async {
+        final session = _DelayedCloseSession();
+        await _pushSession(tester, session);
+        session.simulateLinkReconnecting(attempt: 2);
+        await _pumpRouteTransition(tester);
+        expect(find.text('Network unstable, reconnecting… (attempt 2)'), findsOneWidget);
+
+        if (fromToolbar) {
+          await tester.tap(find.byTooltip('More'));
+          await _pumpRouteTransition(tester);
+          await tester.dragUntilVisible(
+            find.text('Disconnect'),
+            find.byType(ListView).first,
+            const Offset(0, -120),
+          );
+          await tester.ensureVisible(find.text('Disconnect'));
+          await _pumpRouteTransition(tester);
+          await tester.tap(find.text('Disconnect'));
+        } else {
+          await tester.binding.handlePopRoute();
+        }
+        await _pumpRouteTransition(tester);
+        expect(find.text('Disconnect from Office PC?'), findsOneWidget);
+        expect(session.closeCalls, 0);
+        await tester.tap(find.widgetWithText(FilledButton, 'Disconnect'));
+        await _pumpRouteTransition(tester);
+
+        expect(find.byKey(_homeKey), findsOneWidget);
+        expect(session.closeCalls, 1);
+        expect(session.isClosed, isFalse);
+        await tester.pumpAndSettle(
+          const Duration(milliseconds: 100),
+          EnginePhase.sendSemanticsUpdate,
+          const Duration(seconds: 2),
+        );
+        expect(find.byType(SessionPage, skipOffstage: false), findsNothing);
+        expect(session.closeCalls, 1);
+
+        session.closeGate.complete();
+        await tester.pumpAndSettle();
+        expect(session.isClosed, isTrue);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('cancelling a restart returns home even if background close fails', (tester) async {
+      final session = _DelayedCloseSession();
+      await _pushSession(tester, session);
+      final restart = Completer<void>();
+      session.mockRestartGate = restart.future;
+      final power = session.power(RemotePowerAction.restart, reconnect: true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.tap(find.text('Cancel and disconnect'));
+      await _pumpRouteTransition(tester);
+      expect(find.byKey(_homeKey), findsOneWidget);
+      expect(session.closeCalls, 1);
+      expect(session.isClosed, isFalse);
+
+      session.closeGate.completeError(const KdError('network', 'No close acknowledgement'));
       await tester.pumpAndSettle();
-      expect(find.text('Disconnect from Office PC?'), findsOneWidget);
-      await tester.tap(find.text('Disconnect').last);
-      await tester.pumpAndSettle();
-      expect(s.isClosed, isTrue);
+      expect(session.isClosed, isTrue);
+      expect(tester.takeException(), isNull);
+      restart.complete();
+      await power;
     });
 
     testWidgets('when the other side ends the session the reason is shown', (tester) async {

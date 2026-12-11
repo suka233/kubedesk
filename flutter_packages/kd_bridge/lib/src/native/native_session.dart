@@ -684,28 +684,29 @@ class NativeRemoteSession
     int? momentumPhase,
     String? windowsEpoch,
   }) {
-    if (_state.isClosed) {
-      return Future.error(
-        const KdError('closed', 'The remote session has closed'),
-      );
-    }
-    final next = _ordered.then((_) async {
-      if (windowsEpoch != null && windowsEpoch != _windowsEpoch) return;
-      await nativeCall(
-        () => rust.sessionCommand(
-          sessionId: sessionId,
-          command: rust.SessionCommand(
-            kind: kind,
-            x: x,
-            y: y,
-            code: code,
-            down: down,
-            text: text,
-            scrollPhase: scrollPhase,
-            momentumPhase: momentumPhase,
-          ),
+    const closed = KdError('closed', 'The remote session has closed');
+    if (_state.isClosed) return Future.error(closed);
+    Future<void> send() => nativeCall(
+      () => rust.sessionCommand(
+        sessionId: sessionId,
+        command: rust.SessionCommand(
+          kind: kind,
+          x: x,
+          y: y,
+          code: code,
+          down: down,
+          text: text,
+          scrollPhase: scrollPhase,
+          momentumPhase: momentumPhase,
         ),
-      );
+      ),
+    );
+    // A pending input can be waiting for the same link that close must stop.
+    if (kind == 'close') return send();
+    final next = _ordered.then((_) async {
+      if (_closing != null || _state.isClosed) throw closed;
+      if (windowsEpoch != null && windowsEpoch != _windowsEpoch) return;
+      await send();
     });
     _ordered = next.catchError((Object _) {});
     return next;
@@ -722,6 +723,7 @@ class NativeRemoteSession
     int? momentumPhase,
   }) {
     if (_viewOnly ||
+        _closing != null ||
         _state.isClosed ||
         _assistanceState.waitingRestart ||
         _requestingElevation ||
@@ -740,6 +742,7 @@ class NativeRemoteSession
         momentumPhase: momentumPhase,
         windowsEpoch: _windowsEpoch,
       ).catchError((Object error) async {
+        if (_closing != null || _state.isClosed) return;
         // A failed key-up must never be silently ignored while the link stays live.
         if (error is KdError &&
             (error.code == 'unsupported' ||
@@ -1401,12 +1404,15 @@ class NativeRemoteSession
   Future<void> releaseAllKeys() async {
     _translatedKeys.clear();
     _modifiers.clear();
-    if (_state.isClosed || !_windowsDesktopReady) return;
+    if (_closing != null || _state.isClosed || !_windowsDesktopReady) return;
     try {
       await command('release');
     } on KdError catch (error) {
       // Focus changes can race with native teardown, which already releases input.
-      if (error.code != 'closed' && !(error.code == 'unavailable' && windowsSessions.supported)) {
+      if (_closing == null &&
+          !_state.isClosed &&
+          error.code != 'closed' &&
+          !(error.code == 'unavailable' && windowsSessions.supported)) {
         rethrow;
       }
     }

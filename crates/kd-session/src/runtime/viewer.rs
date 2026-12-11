@@ -605,8 +605,15 @@ impl ViewerHandle {
             .await
             .map_err(|_| Error::Closed)
     }
-    /// Initiates encrypted Close.
+    /// Initiates encrypted Close, or ends locally if the physical link is down.
     pub async fn close(&self, reason: CloseReason) -> Result<()> {
+        if self
+            .session
+            .upgrade()
+            .is_some_and(|session| session.close_if_reconnecting(reason))
+        {
+            return Ok(());
+        }
         self.commands
             .send(Command::Close(reason))
             .await
@@ -1878,6 +1885,7 @@ impl ViewerSession {
                             let _ = reply.send(result);
                         }
                         Some(Command::Close(reason)) => {
+                            if self.session.close_if_reconnecting(reason) { return Ok(()); }
                             if self.session.migration_status().is_some() && let Some((input, _)) = &input {
                                 // The empty Input envelope is an ordered barrier
                                 // in native recovery mode. The host acknowledges
