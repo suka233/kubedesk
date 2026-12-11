@@ -66,6 +66,7 @@ pub use migration::{MigrationStatus, PathPreference, RecoveryHandle, overlay_is_
 #[cfg(feature = "recording")]
 mod recording;
 mod secure;
+mod video_timing;
 mod viewer;
 mod windows_sessions;
 #[cfg(feature = "recording")]
@@ -104,6 +105,10 @@ pub use secure::{
     Channel, ControllerHandoff, ExpectedPeer, MessageReceiver, MessageSender, SecureSession,
     SessionEnd, SessionEvent, SessionIdentity, SessionInfo, SessionReady, SessionTraffic,
     SwitchChannel,
+};
+pub use video_timing::{
+    NetworkTiming, ReceivedVideoTiming, VideoFramePoint, VideoMeasurement, VideoTimingEvent,
+    with_video_timing,
 };
 pub use viewer::{
     AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,

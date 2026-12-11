@@ -52,6 +52,38 @@ fn a_legacy_auth_result_reader_ignores_the_desktop_detail() {
     );
 }
 
+#[test]
+fn a_legacy_video_reader_preserves_the_access_unit_with_timing_present() {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct LegacyFrame {
+        #[prost(uint64, tag = "4")]
+        pts_us: u64,
+        #[prost(bytes = "vec", tag = "7")]
+        data: Vec<u8>,
+    }
+
+    let measured = VideoFrame {
+        pts_us: 31,
+        data: vec![4, 5, 6],
+        timing: Some(VideoFrameTiming {
+            capture_ready_us: 18,
+            encode_started_us: 20,
+            encoded_us: 27,
+            send_started_us: Some(30),
+            sequence: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let legacy = LegacyFrame::decode(measured.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(legacy.pts_us, measured.pts_us);
+    assert_eq!(legacy.data, measured.data);
+    let restored = VideoFrame::decode(legacy.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(restored.pts_us, measured.pts_us);
+    assert_eq!(restored.data, measured.data);
+    assert!(restored.timing.is_none());
+}
+
 fn capabilities() -> Capabilities {
     Capabilities {
         codecs: vec![Codec::Av1 as i32, Codec::Vp9 as i32],
@@ -414,6 +446,7 @@ fn session_samples() -> Vec<(&'static str, SessionMessage)> {
                 height: 1080,
                 data: b"encoded-frame".to_vec(),
                 workspace_input_id: 0,
+                timing: None,
             }
         ),
         session!(

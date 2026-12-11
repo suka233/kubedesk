@@ -363,6 +363,7 @@ pub fn host_hello(factory: &dyn EncoderFactory) -> Hello {
 
 fn host_hello_for(platform: Platform, codecs: &[CodecKind]) -> Hello {
     let mut hello = hello(platform, codecs, &[]);
+    hello.video_timing = cfg!(feature = "screen") && !codecs.is_empty();
     if matches!(platform, Platform::Macos | Platform::Windows) {
         advertise_cursor_follow(&mut hello);
     }

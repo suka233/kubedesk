@@ -570,7 +570,104 @@ struct VideoOutput {
     sender: MessageSender,
     _receiver: MessageReceiver,
     last_pts: i64,
+    desktop_pacer: DesktopPacer,
     is_virtual: bool,
+    measurement: Option<StreamTiming>,
+}
+
+#[derive(Default)]
+struct DesktopPacer {
+    fps: u32,
+    next: i128,
+}
+
+impl DesktopPacer {
+    fn admit(&mut self, pts: i64, fps: u32, restart: bool) -> bool {
+        // Scale PTS by fps so a period is exact even at fractional microseconds.
+        const PERIOD: i128 = 1_000_000;
+        // A quarter period covers 2 ms of relative capture jitter at up to 120 fps.
+        const EARLY_TOLERANCE: i128 = PERIOD / 4;
+        let now = i128::from(pts) * i128::from(fps);
+        if restart || self.fps != fps || now >= self.next + PERIOD {
+            // Once a full period is overdue, discard the missed slots.
+            self.fps = fps;
+            self.next = now + PERIOD;
+        } else if now + EARLY_TOLERANCE >= self.next {
+            self.next += PERIOD;
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+struct StreamTiming {
+    origin: Instant,
+    sequence: u64,
+    capture_overwrites: u64,
+    paced_out: u64,
+    pending: VecDeque<(i64, wire::VideoFrameTiming)>,
+}
+
+impl StreamTiming {
+    fn new(origin: Instant) -> Self {
+        Self {
+            origin,
+            sequence: 0,
+            capture_overwrites: 0,
+            paced_out: 0,
+            pending: VecDeque::new(),
+        }
+    }
+
+    fn capture(
+        &mut self,
+        frames: &mut kd_capture::FrameReceiver,
+        timestamp: Instant,
+        paced: bool,
+    ) -> Option<(Instant, wire::VideoFrameTiming)> {
+        let (ready, overwritten) = frames.take_timing(timestamp)?;
+        self.capture_overwrites += overwritten;
+        if paced {
+            self.paced_out += 1;
+            return None;
+        }
+        self.sequence += 1;
+        Some((
+            self.origin,
+            wire::VideoFrameTiming {
+                capture_ready_us: super::video_timing::clock_us(self.origin, ready),
+                capture_work_us: ready.saturating_duration_since(timestamp).as_micros() as u64,
+                // Reserve the fixed-width field before message size validation.
+                send_started_us: Some(0),
+                sequence: self.sequence,
+                capture_overwrites: self.capture_overwrites,
+                paced_out: self.paced_out,
+                ..Default::default()
+            },
+        ))
+    }
+
+    fn record_input(&mut self, pts: i64, timing: wire::VideoFrameTiming) {
+        // Codec drops may leave inputs without output. Keep a bounded history.
+        if self.pending.len() == 128 {
+            self.pending.pop_front();
+        }
+        self.pending.push_back((pts, timing));
+    }
+
+    fn finish_packet(&mut self, pts: i64, completed: Instant) -> Option<wire::VideoFrameTiming> {
+        while self.pending.front().is_some_and(|(input, _)| *input < pts) {
+            self.pending.pop_front();
+        }
+        let (input, _) = self.pending.front()?;
+        if *input != pts {
+            return None;
+        }
+        let (_, mut timing) = self.pending.pop_front().expect("matching video input");
+        timing.encoded_us = super::video_timing::clock_us(self.origin, completed);
+        Some(timing)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -661,7 +758,7 @@ impl Capture {
 
     async fn next_video(
         &mut self,
-        output: &MessageSender,
+        output: &VideoOutput,
         timing: &super::diagnostics::Timing,
         capture_frames: bool,
     ) -> (u64, VideoEvent) {
@@ -671,6 +768,10 @@ impl Capture {
         if self.ended || !capture_frames {
             return std::future::pending().await;
         }
+        if output.measurement.is_some() {
+            self.frames.enable_timing();
+        }
+        let output = &output.sender;
         let receive = async {
             if let Some(window) = &mut self.window_video {
                 return window
@@ -1224,6 +1325,7 @@ impl HostSession {
         target: &CongestionSample,
         pts: i64,
         generation: u64,
+        measurement: Option<(Instant, wire::VideoFrameTiming)>,
     ) -> Result<()> {
         let dimensions = (frame.width, frame.height);
         if dimensions != active.dimensions {
@@ -1254,7 +1356,7 @@ impl HostSession {
             force,
             generation,
             force && active.window_video.is_some(),
-            popup,
+            (popup, measurement),
         );
         Ok(())
     }
@@ -1418,6 +1520,14 @@ impl HostSession {
                 sender,
                 _receiver: receiver,
                 last_pts: -1,
+                desktop_pacer: DesktopPacer::default(),
+                measurement: self
+                    .session
+                    .video_timing()
+                    .filter(|_| {
+                        !self.displays.is_app_view(id) && !self.displays.is_window_match(id)
+                    })
+                    .map(|timing| StreamTiming::new(timing.origin)),
                 is_virtual: self
                     .displays
                     .get(id)
@@ -2439,18 +2549,25 @@ impl HostSession {
                                 continue;
                             }
                             if retain_capture || active.shared.is_some() { active.last_frame = Some(frame.clone()); }
-                            let output = &outputs[&display_id];
+                            let output = outputs.get_mut(&display_id).expect("active video output");
                             let pts = frame.timestamp.saturating_duration_since(started).as_micros().min(i64::MAX as u128) as i64;
                             let target = active.rate(allocation);
-                            if active.window_video.is_none()
-                                && active.last_pts >= 0 && pts - active.last_pts < i64::from(1_000_000 / target.fps)
-                                && !active.need_keyframe { continue; }
+                            let paced = active.window_video.is_none()
+                                && !output.desktop_pacer.admit(
+                                    pts,
+                                    target.fps,
+                                    active.need_keyframe || (frame.width, frame.height) != active.dimensions,
+                                );
+                            let measurement = output.measurement.as_mut().and_then(|measurement| {
+                                measurement.capture(&mut active.frames, frame.timestamp, paced)
+                            });
+                            if paced { continue; }
                             if output.sender.queue_depth() >= 3 || (active.need_keyframe && output.sender.queue_depth() > 1) {
                                 active.record_drop(&mut congestion); active.need_keyframe = true; continue;
                             }
                             let pts = pts.max(active.last_pts + 1).max(output.last_pts + 1);
                             active.need_keyframe |= refresh;
-                            let queued = self.encode_display_frame(active, frame, &target, pts, video_generation).await;
+                            let queued = self.encode_display_frame(active, frame, &target, pts, video_generation, measurement).await;
                             (queued.map(|()| None), false)
                         }
                         VideoEvent::Encoded(_) if index.is_some_and(|index| concurrent[index].app_window_state.is_some()) => continue,
@@ -2521,6 +2638,9 @@ impl HostSession {
                         continue;
                     }
                     let output = outputs.get_mut(&display_id).expect("active video output");
+                    if let (Some(measurement), Some(timing)) = (&mut output.measurement, encoded.timing) {
+                        measurement.record_input(encoded.pts, timing);
+                    }
                     let (width, height) = active.dimensions;
                     #[cfg(feature = "recording")]
                     let record = index.is_none_or(|index| index == 0);
@@ -2528,10 +2648,12 @@ impl HostSession {
                         if active.need_keyframe && !packet.keyframe { active.record_drop(&mut congestion); continue; }
                         let keyframe = packet.keyframe;
                         let pts = packet.pts;
+                        let timing = output.measurement.as_mut()
+                            .and_then(|measurement| measurement.finish_packet(pts, encoded.completed));
                         let video = wire::VideoFrame { display_id: active.id,
                             codec: active.codec as i32,
                             keyframe, pts_us: pts as u64, width, height, data: packet.data,
-                            workspace_input_id: active.workspace_input_id };
+                            workspace_input_id: active.workspace_input_id, timing };
                         #[cfg(feature = "recording")]
                         if record { self.recording.video(&video, encoded.timestamp)?; }
                         let popup = encoded.popup.filter(|_| pts == encoded.pts);
@@ -3140,6 +3262,119 @@ fn has_display_access(grants: &[Permission]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_desktop_pacing_rate(
+        pacer: &mut DesktopPacer,
+        capture_fps: u32,
+        target_fps: u32,
+        seconds: std::ops::Range<u32>,
+    ) {
+        const JITTER_US: [i64; 7] = [1_000, -1_000, -500, 0, 500, -700, 800];
+        let expected = (seconds.end - seconds.start) * capture_fps.min(target_fps);
+        let admitted = (seconds.start * capture_fps..seconds.end * capture_fps)
+            .filter(|&index| {
+                let pts = i64::from(index) * 1_000_000 / i64::from(capture_fps);
+                let jitter = JITTER_US[index as usize % JITTER_US.len()];
+                pacer.admit(pts + jitter, target_fps, false)
+            })
+            .count() as u32;
+        assert!(
+            admitted.abs_diff(expected) <= 1,
+            "{capture_fps} Hz capture, {target_fps} fps target, admitted {admitted}, expected {expected}",
+        );
+    }
+
+    #[test]
+    fn desktop_pacing_matches_the_lower_of_capture_and_target() {
+        for (capture_fps, target_fps) in [
+            (60, 60),
+            (60, 50),
+            (60, 45),
+            (60, 30),
+            (60, 24),
+            (120, 120),
+            (30, 60),
+        ] {
+            assert_desktop_pacing_rate(
+                &mut DesktopPacer::default(),
+                capture_fps,
+                target_fps,
+                0..10,
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_pacing_discards_missed_slots_after_a_pause() {
+        let mut pacer = DesktopPacer::default();
+        assert!(pacer.admit(0, 60, false));
+        assert!(pacer.admit(16_000, 60, false));
+        assert!(pacer.admit(500_000, 60, false));
+        assert!(!pacer.admit(501_000, 60, false));
+        assert!(!pacer.admit(512_000, 60, false));
+        let admitted = (1..=60)
+            .filter(|frame| pacer.admit(500_000 + frame * 1_000_000 / 60, 60, false))
+            .count();
+        assert_eq!(admitted, 60);
+    }
+
+    #[test]
+    fn desktop_pacing_restarts_when_the_target_changes() {
+        let mut pacer = DesktopPacer::default();
+        assert_desktop_pacing_rate(&mut pacer, 60, 60, 0..10);
+        assert_desktop_pacing_rate(&mut pacer, 60, 45, 10..20);
+        assert_desktop_pacing_rate(&mut pacer, 60, 50, 20..30);
+    }
+
+    #[test]
+    fn desktop_pacing_admits_a_keyframe_and_restarts_from_its_pts() {
+        let mut pacer = DesktopPacer::default();
+        assert!(pacer.admit(0, 60, false));
+        assert!(!pacer.admit(4_000, 60, false));
+        assert!(pacer.admit(4_000, 60, true));
+        assert!(!pacer.admit(16_000, 60, false));
+        assert!(pacer.admit(20_500, 60, false));
+    }
+
+    #[test]
+    fn video_timing_matches_delayed_encoder_output_by_pts() {
+        let origin = Instant::now();
+        let mut timing = StreamTiming::new(origin);
+        timing.record_input(
+            10,
+            wire::VideoFrameTiming {
+                capture_ready_us: 100,
+                encode_started_us: 200,
+                sequence: 1,
+                ..Default::default()
+            },
+        );
+        timing.record_input(
+            20,
+            wire::VideoFrameTiming {
+                capture_ready_us: 300,
+                encode_started_us: 400,
+                sequence: 2,
+                ..Default::default()
+            },
+        );
+        let first = timing
+            .finish_packet(10, origin + Duration::from_micros(500))
+            .unwrap();
+        assert_eq!(
+            (first.sequence, first.capture_ready_us, first.encoded_us),
+            (1, 100, 500)
+        );
+        assert!(timing.finish_packet(15, origin).is_none());
+        let second = timing
+            .finish_packet(20, origin + Duration::from_micros(600))
+            .unwrap();
+        assert_eq!(
+            (second.sequence, second.encode_started_us, second.encoded_us),
+            (2, 400, 600)
+        );
+        assert!(timing.pending.is_empty());
+    }
 
     #[test]
     fn window_congestion_reduces_fps_while_preserving_bits_per_frame() {

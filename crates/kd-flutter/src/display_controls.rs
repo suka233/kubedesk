@@ -6,7 +6,9 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures::FutureExt;
-use kd_sdk::unstable_internal::SessionDiagnostics;
+use kd_sdk::unstable_internal::{
+    SessionDiagnostics, internal::kd_session::runtime::VideoMeasurement,
+};
 use kd_sdk::{
     AppViewDisplay, AppViewEndReason, AppViewKeyMapping, AppViewNotice, AppViewState,
     AppViewStatus, DisplayFrameReceiver, MatchWindowSize, MatchWindowState, MatchedDisplay,
@@ -479,7 +481,7 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    pub(crate) fn new(texture_id: i64, session_id: &str) -> Self {
+    pub(crate) fn new(texture_id: i64, session_id: &str, timing: Option<VideoMeasurement>) -> Self {
         let (frames, mut received) = watch::channel::<Option<Arc<VideoFrame>>>(None);
         let metrics = Arc::new(Mutex::new(Presentation::default()));
         let worker_metrics = metrics.clone();
@@ -492,11 +494,15 @@ impl Output {
                 };
                 let metrics = worker_metrics.clone();
                 let session_id = session_id.clone();
+                let timing = timing.clone();
                 let result = tokio::task::spawn_blocking(move || {
                     let start = Instant::now();
                     let pixels = kd_sdk::frame_bgra(&frame)?;
                     let converted = Instant::now();
                     let submitted = texture::submit(texture_id, &pixels, frame.width, frame.height);
+                    if submitted && let Some(timing) = timing {
+                        timing.presented(frame.display_id, frame.pts_us, frame.decoded_at());
+                    }
                     let mut metrics = metrics.lock().expect("presentation metrics poisoned");
                     if submitted {
                         if metrics.frames == 0 {
@@ -535,7 +541,7 @@ impl Output {
         display_id: Option<u64>,
         elapsed: Duration,
         stats: &Statistics,
-        diagnostics: Option<SessionDiagnostics>,
+        diagnostics: Option<&SessionDiagnostics>,
     ) {
         let metrics = self.presentation();
         let native_fps = (metrics.frames - self.logged_frames) as f64 / elapsed.as_secs_f64();
@@ -614,7 +620,7 @@ impl Textures {
                         Ok(texture_id) => {
                             entry.insert((
                                 session.frames_for_display(id),
-                                Output::new(texture_id, session_id),
+                                Output::new(texture_id, session_id, None),
                             ));
                         }
                         Err(error) => {
@@ -674,7 +680,7 @@ impl Textures {
         session_id: &str,
         elapsed: Duration,
         stats: &Statistics,
-        diagnostics: Option<SessionDiagnostics>,
+        diagnostics: Option<&SessionDiagnostics>,
     ) -> bool {
         for (&id, (_, output)) in &mut self.streams {
             output.log_presentation(session_id, Some(id), elapsed, stats, diagnostics);

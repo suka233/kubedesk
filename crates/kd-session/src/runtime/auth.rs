@@ -377,6 +377,7 @@ impl SecureSession {
         if self.info.role != Role::Controller || self.ready.is_some() {
             return Err(Error::Protocol("invalid authentication role or state"));
         }
+        hello.video_timing |= super::video_timing::requested();
         let mut guard = self.cancellation_guard();
         let result = tokio::time::timeout(Duration::from_secs(60), async {
             delegate.show_sas(&self.info).await;

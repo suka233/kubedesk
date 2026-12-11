@@ -25,6 +25,7 @@ message SessionMessage {
     Pong pong = 13;
     Close close = 14;
     AuthChoice auth_choice = 15;
+    VideoClockReply video_clock_reply = 16;
 
     VideoFrame video_frame = 20;
     VideoFeedback video_feedback = 21;
@@ -178,6 +179,8 @@ message Hello {
   bool app_view_quit = 878;
   // Supports changing subscriptions by application window ID.
   bool app_view_window_subscription = 879;
+  // The device supports video timing. The controller explicitly requests it.
+  bool video_timing = 880;
 }
 
 message Presence {
@@ -1159,6 +1162,13 @@ message Pong {
   uint64 timestamp_us = 1;
 }
 
+// Replaces Pong in the device-to-controller direction during video measurement.
+message VideoClockReply {
+  uint64 timestamp_us = 1;
+  fixed64 received_us = 2;
+  fixed64 send_started_us = 3;
+}
+
 // Machine-readable session termination reason.
 enum CloseReason {
   CLOSE_REASON_UNSPECIFIED = 0;
@@ -1205,6 +1215,20 @@ message VideoFrame {
   bytes data = 7;
   // Nonzero only on the negotiated window stream. Also the target's pointer ID.
   uint64 workspace_input_id = 8;
+  VideoFrameTiming timing = 9;
+}
+
+// Present on measured desktop frames only. Times are local to the device clock.
+message VideoFrameTiming {
+  fixed64 capture_ready_us = 1;
+  fixed64 encode_started_us = 2;
+  fixed64 encoded_us = 3;
+  optional fixed64 send_started_us = 4;
+  uint64 capture_work_us = 5;
+  // Counts eligible frames on this stream, including drops before writing.
+  uint64 sequence = 6;
+  uint64 capture_overwrites = 7;
+  uint64 paced_out = 8;
 }
 
 // Video feedback for this display. Statistics cover the interval since the

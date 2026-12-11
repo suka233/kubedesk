@@ -17,6 +17,7 @@ path = "src/mcp_main.rs"
 [dependencies]
 kd-capture.workspace = true
 kd-sdk = { workspace = true, features = ["unstable-internal"] }
+kd-testkit.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
@@ -39,7 +40,6 @@ nix.workspace = true
 
 [dev-dependencies]
 kd-server = { path = "../kd-server" }
-kd-testkit.workspace = true
 axum.workspace = true
 tower.workspace = true
 portable-pty.workspace = true

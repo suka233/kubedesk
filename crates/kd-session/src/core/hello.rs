@@ -102,6 +102,10 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
         controller.capabilities.as_ref().expect("validated Hello"),
         device.capabilities.as_ref().expect("validated Hello"),
     );
+    negotiated.video_timing = controller.video_timing
+        && device.video_timing
+        && negotiated.codec.is_some()
+        && negotiated.channels.contains(&ChannelKind::Video);
     if controller.app_view && device.app_view && negotiated.channels.contains(&ChannelKind::Video) {
         negotiated.features.push(Feature::AppView);
         negotiated.app_view_multi = controller.app_view_multi
@@ -137,6 +141,43 @@ mod tests {
     use super::*;
     use kd_proto::v1::Capabilities;
     use prost::Message;
+
+    #[test]
+    fn desktop_video_timing_requires_both_hellos_and_a_shared_codec() {
+        let legacy = Hello {
+            protocol_version: kd_proto::PROTOCOL_VERSION,
+            capabilities: Some(Capabilities {
+                channels: vec![ChannelKind::Control as i32, ChannelKind::Video as i32],
+                codecs: vec![kd_proto::v1::Codec::H264 as i32],
+                // Keep within the limit enforced by an older peer.
+                features: vec![Feature::TextInput as i32; 32],
+            }),
+            ..Default::default()
+        };
+        let old = Hello::decode(legacy.encode_to_vec().as_slice()).unwrap();
+        let new = Hello {
+            video_timing: true,
+            ..legacy
+        };
+        for (controller, device, expected) in
+            [(&old, &new, false), (&new, &old, false), (&new, &new, true)]
+        {
+            let viewer = negotiate_hello(Role::Controller, controller, device).unwrap();
+            assert_eq!(
+                viewer,
+                negotiate_hello(Role::Device, device, controller).unwrap()
+            );
+            assert_eq!(viewer.video_timing, expected);
+            assert_eq!(viewer.codec, Some(kd_proto::v1::Codec::H264));
+        }
+        let mut no_codec = new.clone();
+        no_codec.capabilities.as_mut().unwrap().codecs.clear();
+        assert!(
+            !negotiate_hello(Role::Controller, &no_codec, &new)
+                .unwrap()
+                .video_timing
+        );
+    }
 
     #[test]
     fn application_notifications_require_both_hello_flags_and_app_view() {

@@ -66,6 +66,8 @@ async fn headless_json_echo_and_sdk_only_example() {
             "--approve",
             "auto",
             "--pattern",
+            "--pattern-size",
+            "320x180",
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -142,6 +144,66 @@ async fn headless_json_echo_and_sdk_only_example() {
     }
     assert!(advancing_samples >= 2, "{rows:?}");
     println!("CLI JSON: {summary}");
+
+    let measured = tokio::time::timeout(
+        Duration::from_secs(30),
+        Command::new(binary)
+            .arg("--data-dir")
+            .arg(directory.path().join("measure"))
+            .args([
+                "measure",
+                "device-cli",
+                "--server",
+                &address,
+                "--password",
+                "example password",
+                "--path",
+                "direct",
+                "--resolution",
+                "320x180",
+                "--fps",
+                "30",
+                "--bitrate-kbps",
+                "1800",
+                "--duration",
+                "2",
+                "--warmup",
+                "1",
+            ])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        measured.status.success(),
+        "{}",
+        String::from_utf8_lossy(&measured.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&measured.stdout).unwrap();
+    assert_eq!(report["path"], "direct");
+    assert_eq!(report["width"], 320);
+    assert_eq!(report["height"], 180);
+    assert_eq!(report["requested_fps"], 30);
+    assert_eq!(report["requested_bitrate_bps"], 1_800_000);
+    assert!(report["decoded_frames"].as_u64().unwrap() > 0, "{report}");
+    assert!(
+        report["latency_ms"]["estimated_network"]["samples"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{report}"
+    );
+    assert!(
+        report["latency_ms"]["receive_to_decode"]["p99"].is_number(),
+        "{report}"
+    );
+    assert!(
+        report["latency_ms"]["decode_to_present"].is_null(),
+        "{report}"
+    );
+    println!("CLI video timing: {report}");
 
     let result = tokio::time::timeout(
         Duration::from_secs(25),

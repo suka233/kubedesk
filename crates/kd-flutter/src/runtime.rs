@@ -4067,7 +4067,11 @@ async fn session_loop(
         mut reconnect,
     }: ViewerOptions,
 ) {
-    let mut output = display_controls::Output::new(texture_id, &id);
+    let timing = std::env::var_os("KD_VIDEO_TIMING")
+        .filter(|value| value == "1")
+        .and_then(|_| session.take_diagnostics())
+        .and_then(|diagnostics| diagnostics.video_measurement);
+    let mut output = display_controls::Output::new(texture_id, &id, timing);
     let mut textures = display_controls::Textures::default();
     let mut frames = session.frame_receiver();
     let mut session_events = session.events();
@@ -4640,6 +4644,7 @@ async fn session_loop(
                 let elapsed = last_log.elapsed();
                 if elapsed >= Duration::from_secs(2) {
                     let diagnostics = session.take_diagnostics();
+                    let diagnostics = diagnostics.as_ref();
                     if !textures.enabled || !textures.log_presentation(&id, elapsed, &stats, diagnostics) {
                         output.log_presentation(&id, None, elapsed, &stats, diagnostics);
                     }

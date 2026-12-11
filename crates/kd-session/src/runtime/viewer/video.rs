@@ -515,6 +515,12 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
 ) -> Result<()> {
     let control = session.control_sender();
     let generation = receiver.video_generation();
+    let measurement = session.video_timing().and_then(|timing| {
+        timing
+            .measurement
+            .as_ref()
+            .map(|observer| (observer, timing.origin))
+    });
     let migration = session.migration_status();
     let mut decode_pending = session.timings().decode_pending.stream(channel);
     let mut decoder: Option<StreamDecoder> = None;
@@ -561,6 +567,9 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 }
                 display = Some(frame.display_id);
                 last_pts = Some(frame.pts_us);
+                if let Some((observer, origin)) = measurement {
+                    observer.received(origin, channel, generation, &frame, received_at);
+                }
                 if hidden.borrow().contains(&frame.display_id) {
                     decode_pending.record(0);
                     decoder = None;
@@ -634,6 +643,9 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 }) = output
                 {
                     can_retry = true;
+                    if let Some((observer, _)) = measurement {
+                        observer.decoded(display_id, pixels.pts, decoded_at, received_at);
+                    }
                     if !traced_popup
                         && popup_trace::enabled()
                         && popup_trace::in_i420(

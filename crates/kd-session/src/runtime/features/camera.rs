@@ -815,6 +815,7 @@ async fn send_video(
                 height,
                 data: packet.data,
                 workspace_input_id: 0,
+                timing: None,
             };
             timeout(
                 IO_TIMEOUT,

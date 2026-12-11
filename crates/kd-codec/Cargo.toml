@@ -47,5 +47,9 @@ required-features = ["libvpx"]
 name = "record_videotoolbox"
 required-features = ["platform"]
 
+[[example]]
+name = "bench_videotoolbox"
+required-features = ["platform"]
+
 [lints]
 workspace = true

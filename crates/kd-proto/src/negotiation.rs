@@ -25,6 +25,8 @@ pub struct NegotiatedCapabilities {
     pub app_view_window_subscription: bool,
     /// Whether both peers can address multiple application views.
     pub app_view_multi: bool,
+    /// The controller requested video timing and the device supports it.
+    pub video_timing: bool,
 }
 
 /// Intersects capabilities using the controller's codec preference order.
@@ -73,6 +75,7 @@ pub fn negotiate_capabilities(
         app_view_quit: false,
         app_view_window_subscription: false,
         app_view_multi: false,
+        video_timing: false,
     }
 }
 
@@ -111,6 +114,7 @@ mod tests {
                 app_view_quit: false,
                 app_view_window_subscription: false,
                 app_view_multi: false,
+                video_timing: false,
             }
         );
     }
@@ -147,6 +151,7 @@ mod tests {
                 app_view_quit: false,
                 app_view_window_subscription: false,
                 app_view_multi: false,
+                video_timing: false,
             }
         );
     }

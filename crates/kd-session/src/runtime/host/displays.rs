@@ -253,7 +253,7 @@ pub(super) async fn next_video(
 ) -> (u64, VideoEvent) {
     if let Some(active) = single {
         return active
-            .next_video(&outputs[&active.id].sender, timing, capture_frames)
+            .next_video(&outputs[&active.id], timing, capture_frames)
             .await;
     }
     if captures.is_empty() {
@@ -262,7 +262,7 @@ pub(super) async fn next_video(
     let index = next % captures.len();
     let (before, after) = captures.split_at_mut(index);
     let futures = after.iter_mut().chain(before).map(|capture| {
-        let output = &outputs[&capture.id].sender;
+        let output = &outputs[&capture.id];
         Box::pin(capture.next_video(output, timing, capture_frames))
     });
     futures::future::select_all(futures).await.0
