@@ -1487,6 +1487,7 @@ impl RemoteSession {
             decoded_frames: stats.decoded_frames,
             dropped_frames: stats.dropped_frames,
             fps: stats.fps,
+            display_frame_sizes: stats.display_frame_sizes,
             bitrate_bps: stats.bitrate_bps,
             sas: self.peer.sas.clone(),
             codec: stats

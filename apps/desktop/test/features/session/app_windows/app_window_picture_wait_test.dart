@@ -17,7 +17,7 @@ void main() {
     wait.dispose();
   });
 
-  testWidgets('another size is waited for until a sample has pictures of the window in it', (
+  testWidgets('an old decoded size keeps the wait until the expected frame arrives', (
     tester,
   ) async {
     final wait = AppWindowPictureWait()..sizeIs(small);
@@ -26,20 +26,32 @@ void main() {
     wait.sizeIs(large);
     expect(wait.waiting, isTrue);
     expect(told, 1);
-    // Samples with none of its pictures in them, or none told of.
+    // Repeated full-rate samples can still describe the old picture.
     wait
       ..sampled(null)
-      ..sampled(0);
+      ..sampled(small)
+      ..sampled(const Size(1599, 1000));
     expect(wait.waiting, isTrue);
     await tester.pump(const Duration(seconds: 2));
-    wait.sampled(1);
+    wait.sampled(large);
     expect(wait.waiting, isFalse);
     expect(told, 2);
     // Said once: more samples change nothing.
-    wait.sampled(5);
+    wait.sampled(large);
     expect(told, 2);
     wait.dispose();
     await tester.pump(const Duration(seconds: 10));
+  });
+
+  testWidgets('the expected decoded size includes the announced capture region', (tester) async {
+    final wait = AppWindowPictureWait()..sizeIs(small);
+    final capture = Size(large.width + 42, large.height + 6);
+    wait.sizeIs(large, pictureSize: capture);
+    wait.sampled(large);
+    expect(wait.waiting, isTrue);
+    wait.sampled(capture);
+    expect(wait.waiting, isFalse);
+    wait.dispose();
   });
 
   testWidgets('a size that changes again while it waits is waited for from then on', (

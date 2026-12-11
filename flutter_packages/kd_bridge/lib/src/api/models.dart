@@ -721,6 +721,7 @@ class SessionStats {
   const SessionStats({
     this.fps = 0,
     this.displayFps = const {},
+    this.displayFrameSizes = const {},
     this.bitrateKbps = 0,
     this.rttMs = 0,
     this.path = LinkPath.direct,
@@ -735,6 +736,9 @@ class SessionStats {
 
   /// Decoded frames per second by app window stream ID.
   final Map<int, double> displayFps;
+
+  /// Actual dimensions in pixels of the latest decoded picture per display ID.
+  final Map<int, ui.Size> displayFrameSizes;
   final int bitrateKbps;
   final int rttMs;
   final LinkPath path;

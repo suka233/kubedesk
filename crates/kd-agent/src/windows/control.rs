@@ -368,7 +368,7 @@ pub async fn install_update(
     if !installed_for_update()? {
         return Ok(None);
     }
-    let mut file = File::open(download.path())?;
+    let mut file = File::open(download.path()).map_err(kd_core::update::Error::Io)?;
     let mut pipe = connect().await?;
     let (channel, signature) = download.update().signed_channel();
     let request = ClientMessage::InstallUpdate(InstallRequest {
@@ -382,12 +382,13 @@ pub async fn install_update(
     let mut remaining = accepted?;
     anyhow::ensure!(
         remaining == download.update().artifact().size,
-        "service accepted a different installer"
+        kd_core::update::Error::Integrity
     );
     let mut buffer = [0; 64 * 1024];
     while remaining > 0 {
         let count = remaining.min(buffer.len() as u64) as usize;
-        file.read_exact(&mut buffer[..count])?;
+        file.read_exact(&mut buffer[..count])
+            .map_err(kd_core::update::Error::Io)?;
         timed(pipe.write_all(&buffer[..count])).await?;
         remaining -= count as u64;
     }

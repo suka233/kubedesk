@@ -888,14 +888,21 @@ class NativeRemoteSession
         _states.add(_state);
       case 'stats':
         final stats = event.stats!;
-        final displayFps = event.text.isEmpty
+        final displayStats = event.text.isEmpty
             ? const <String, dynamic>{}
             : jsonDecode(event.text) as Map<String, dynamic>;
+        final displayFps = (displayStats['display_fps'] as Map<String, dynamic>?) ?? const {};
+        final sizes = (displayStats['display_frame_sizes'] as Map<String, dynamic>?) ?? const {};
         _stats = SessionStats(
           fps: stats.fps,
           displayFps: Map.unmodifiable({
             for (final entry in displayFps.entries)
               int.parse(entry.key): (entry.value as num).toDouble(),
+          }),
+          displayFrameSizes: Map.unmodifiable({
+            for (final entry in sizes.entries)
+              if (entry.value case [final int width, final int height])
+                int.parse(entry.key): ui.Size(width.toDouble(), height.toDouble()),
           }),
           bitrateKbps: stats.bitrateKbps,
           rttMs: stats.rttMs.round(),
@@ -1214,10 +1221,22 @@ class NativeRemoteSession
 
   @override
   Future<void> subscribeDisplays(List<int> displayIds) async {
-    if (displayIds.length > 4 || displayIds.toSet().length != displayIds.length) {
+    final windowStreams = {
+      for (final display in _displays)
+        if (display.kind == RemoteDisplayKind.appViewWindow) display.id,
+      for (final list in _appWindows.lists.values)
+        for (final window in list.windows)
+          if (window.isTopLevel && window.streamId != null) window.streamId!,
+    };
+    final windows = displayIds.where(windowStreams.contains).length;
+    if (windows > 8 ||
+        displayIds.length - windows > 4 ||
+        displayIds.toSet().length != displayIds.length) {
       throw const KdError('invalid_argument', 'Select up to four distinct displays');
     }
-    if (displayIds.any((id) => !_displays.any((display) => display.id == id))) {
+    if (displayIds.any(
+      (id) => !windowStreams.contains(id) && !_displays.any((display) => display.id == id),
+    )) {
       throw const KdError(KdErrorCode.notFound, 'Unknown display');
     }
     if (!supportsMultipleDisplays) {

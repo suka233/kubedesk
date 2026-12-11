@@ -31,6 +31,15 @@ class _StatMac extends SeamlessMac {
   Stream<SessionStats> get stats => samples.stream;
 }
 
+class _LegacySubscriptionMac extends SeamlessMac {
+  @override
+  Future<void> setAppViewWindowsSubscribed(
+    List<int> windowIds, {
+    int? appViewId,
+    required bool subscribed,
+  }) async {}
+}
+
 void main() {
   group('opening the app as windows', () {
     seamlessTest('asks the other computer for windows, and makes none before it lists them', (
@@ -604,6 +613,22 @@ void main() {
       expect(rig.app.active, isFalse);
       expect(rig.host.emptyQuitChecks, 1);
       expect(rig.session.appViewWindowLog, isEmpty);
+    });
+
+    seamlessTest('a native close stays closed when a legacy host keeps the stream', (tester) async {
+      final rig = SeamlessRig.create(session: _LegacySubscriptionMac());
+      await rig.open(tester);
+      await rig.list(tester, [window(1), window(2)]);
+      final oldView = rig.view(1);
+      final stream = rig.windows.windowById(1)!.info.streamId!;
+      await rig.host.closeWindow(oldView);
+      await settle(tester);
+      await rig.list(tester, [window(1, title: 'Still open', stream: stream), window(2)]);
+      expect(rig.session.subscribedDisplayIds, contains(stream));
+      expect(rig.windows.windowById(1), isNull);
+      expect(rig.windows.windowById(2), isNotNull);
+      await rig.open(tester);
+      expect(rig.view(1), isNot(oldView));
     });
 
     seamlessTest('reopening the last local window cancels the pending end', (tester) async {

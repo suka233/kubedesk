@@ -125,9 +125,10 @@ void main() {
 
         expect(settings.autoCheckForUpdates, isTrue);
         expect(updater.checks, 1);
+        await _until(() => maintenance.currentUpdate.phase == UpdatePhase.idle);
         final first = timers.single;
         first.fire();
-        await Future<void>.delayed(Duration.zero);
+        await _until(() => maintenance.currentUpdate.phase == UpdatePhase.idle);
         expect(updater.checks, 2);
 
         final disable = settings.setAutoCheckForUpdates(false);
@@ -206,6 +207,7 @@ void main() {
           final updater = _TestUpdater(download: Completer<void>());
           await _withClient(directory, updater, (client, _) async {
             final maintenance = client.desktopMaintenance!;
+            await _until(() => maintenance.currentUpdate.phase == UpdatePhase.downloading);
             final settings = maintenance.automaticUpdateSettings!;
             await settings.setAutoCheckForUpdates(false);
             final ready = maintenance.updates.firstWhere(
@@ -274,6 +276,89 @@ void main() {
         expect(saved.autoCheckForUpdates, isFalse);
       });
     });
+
+    test('only verified checks advance the time and it survives an offline restart', () async {
+      final store = NativeStore(directory)..autoCheckForUpdates = false;
+      await store.save();
+      final updater = _TestUpdater();
+      late DateTime checked;
+      await _withClient(directory, updater, (client, _) async {
+        final maintenance = client.desktopMaintenance!;
+        expect(maintenance.currentUpdate.lastCheckedAt, isNull);
+        final before = DateTime.now().toUtc();
+        await maintenance.checkForUpdates();
+        checked = maintenance.currentUpdate.lastCheckedAt!;
+        expect(checked.isUtc, isTrue);
+        expect(checked.isBefore(before), isFalse);
+        expect(checked.isAfter(DateTime.now().toUtc()), isFalse);
+        for (final (code, kind) in [
+          ('update_network', UpdateErrorKind.network),
+          ('update_verification', UpdateErrorKind.verification),
+          ('update_disk', UpdateErrorKind.disk),
+          ('update_denied', UpdateErrorKind.denied),
+          ('update_service_unavailable', UpdateErrorKind.serviceUnavailable),
+          ('update_other', UpdateErrorKind.other),
+        ]) {
+          updater.checkError = rust.BridgeError(code: code, message: 'original diagnostic');
+          await maintenance.checkForUpdates();
+          expect(maintenance.currentUpdate.phase, UpdatePhase.failed);
+          expect(maintenance.currentUpdate.errorKind, kind);
+          expect(maintenance.currentUpdate.error, 'original diagnostic');
+          expect(maintenance.currentUpdate.lastCheckedAt, checked);
+        }
+      });
+      final offline = _TestUpdater();
+      await _withClient(directory, offline, (client, _) async {
+        expect(client.desktopMaintenance!.currentUpdate.lastCheckedAt, checked);
+        expect(offline.checks, 0);
+      });
+    });
+
+    test('notes staged for installation take priority and dismissal survives restart', () async {
+      final initial = _TestUpdater(available: true);
+      await _withClient(directory, initial, (client, _) async {
+        final maintenance = client.desktopMaintenance! as NativeDesktopMaintenance;
+        await _until(() => maintenance.currentUpdate.phase == UpdatePhase.ready);
+        expect(maintenance.currentUpdate.notes, 'Example changes');
+        expect(maintenance.whatsNew, isNull);
+        await maintenance.installOnExit();
+        expect(initial.installOperations, [9]);
+      });
+      Future<void> launch(String version, Future<void> Function(DesktopMaintenance) check) =>
+          _withClient(directory, _TestUpdater(version: version, currentNotes: 'Startup notes'), (
+            client,
+            _,
+          ) async {
+            final maintenance = client.desktopMaintenance!;
+            await _until(() => maintenance.currentUpdate.phase == UpdatePhase.idle);
+            await check(maintenance);
+          });
+      await launch('2.0.0', (maintenance) async {
+        expect(maintenance.whatsNew?.version, '2.0.0');
+        expect(maintenance.whatsNew?.notes, 'Example changes');
+        await maintenance.dismissWhatsNew();
+        expect(maintenance.whatsNew, isNull);
+      });
+      await launch('2.0.0', (maintenance) async => expect(maintenance.whatsNew, isNull));
+      await launch('3.0.0', (maintenance) async {
+        expect(maintenance.whatsNew?.version, '3.0.0');
+        expect(maintenance.whatsNew?.notes, 'Startup notes');
+        await maintenance.dismissWhatsNew();
+      });
+      await launch('2.0.0', (maintenance) async => expect(maintenance.whatsNew, isNull));
+    });
+
+    test('a manual check after a startup without notes offers no release notes', () async {
+      final updater = _TestUpdater(currentNotes: '');
+      await _withClient(directory, updater, (client, _) async {
+        final maintenance = client.desktopMaintenance!;
+        await _until(() => maintenance.currentUpdate.phase == UpdatePhase.idle);
+        expect(maintenance.whatsNew, isNull);
+        updater.currentNotes = 'Later channel notes';
+        await maintenance.checkForUpdates();
+        expect(maintenance.whatsNew, isNull);
+      });
+    });
   }, skip: !Platform.isMacOS && !Platform.isWindows);
   group('one-click update workflow', () {
     test('the automatically started download publishes byte progress', () async {
@@ -323,7 +408,9 @@ void main() {
         await _withWorkflow((test) async {
           await test.maintenance.checkForUpdates();
           test.updater.sessions = 2;
+          expect(test.maintenance.currentUpdate.notes, 'Example changes');
           await test.maintenance.restartToUpdate();
+          expect(test.maintenance.currentUpdate.notes, 'Example changes');
           expect(test.maintenance.currentUpdate.activeSessions, 2);
           expect(test.maintenance.currentUpdate.phase, UpdatePhase.waitingForSessions);
           final poll = test.timers(const Duration(seconds: 1)).single;
@@ -610,10 +697,19 @@ class _UpdateApi extends FakeSettingsApi {
 }
 
 class _TestUpdater implements rust.DesktopUpdater {
-  _TestUpdater({this.enabled = true, this.download, this.available = false});
+  _TestUpdater({
+    this.enabled = true,
+    this.download,
+    this.available = false,
+    this.version = '1.0.0',
+    this.currentNotes,
+  });
   final bool enabled;
   final Completer<void>? download;
   final bool available;
+  final String version;
+  String? currentNotes;
+  rust.BridgeError? checkError;
   int checks = 0;
   int downloads = 0;
   int failuresRemaining = 0;
@@ -639,11 +735,12 @@ class _TestUpdater implements rust.DesktopUpdater {
   }) async {
     switch (operation) {
       case 0:
-        return jsonEncode({'enabled': enabled, 'brand': {}, 'version': '1.0.0'});
+        return jsonEncode({'enabled': enabled, 'brand': {}, 'version': version});
       case 1:
         checks++;
+        if (checkError case final error?) throw error;
         return !available && download == null
-            ? '{}'
+            ? jsonEncode({'currentNotes': currentNotes})
             : jsonEncode({
                 'available': {
                   'channel': {'version': '2.0.0', 'notes': 'Example changes'},
@@ -654,7 +751,7 @@ class _TestUpdater implements rust.DesktopUpdater {
         downloads++;
         if (failuresRemaining > 0) {
           failuresRemaining--;
-          throw const rust.BridgeError(code: 'update', message: 'update download stalled');
+          throw const rust.BridgeError(code: 'update_network', message: 'update download stalled');
         }
         await (waitForDownload ?? download)?.future;
         downloaded = true;

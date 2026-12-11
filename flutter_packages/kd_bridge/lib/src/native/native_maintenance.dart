@@ -126,14 +126,12 @@ class NativeDesktopMaintenance
       _brand = config['brand'] as Map<String, dynamic>;
       _version = config['version'] as String;
       _updatesEnabled = config['enabled'] == true;
-      _publish(
-        UpdateStatus(phase: _updatesEnabled ? UpdatePhase.idle : UpdatePhase.disabled),
-      );
+      _setPhase(_updatesEnabled ? UpdatePhase.idle : UpdatePhase.disabled);
       if (_supportsInstallerOffers || Platform.isMacOS) await _readInstallOutcome(updater);
       if (_supportsInstallerOffers) await _startInstallerOffers();
-      _refreshAutoChecks();
+      _refreshAutoChecks(startup: true);
     } catch (error) {
-      _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
+      _setPhase(UpdatePhase.failed, failure: error);
     }
   }
 
@@ -287,6 +285,21 @@ class NativeDesktopMaintenance
   Stream<UpdateStatus> get updates => _updates.stream;
 
   @override
+  WhatsNew? get whatsNew {
+    if (_store.dismissedReleaseNotes.contains(_version)) return null;
+    final notes = _store.updateReleaseNotes[_version];
+    return notes == null ? null : WhatsNew(version: _version, notes: notes);
+  }
+
+  @override
+  Future<void> dismissWhatsNew() async {
+    if (whatsNew == null && !_store.dismissedReleaseNotes.contains(_version)) return;
+    _store.dismissedReleaseNotes.add(_version);
+    _store.updateReleaseNotes.remove(_version);
+    await _store.save();
+  }
+
+  @override
   bool get autoCheckForUpdates => _store.autoCheckForUpdates;
 
   @override
@@ -320,14 +333,14 @@ class NativeDesktopMaintenance
     await _store.save();
   }
 
-  void _refreshAutoChecks() {
+  void _refreshAutoChecks({bool startup = false}) {
     if (_disposed || !_updatesEnabled || !autoCheckForUpdates) {
       _autoChecks.stop();
       _checkAfterOperation = false;
       return;
     }
     _checkAfterOperation = _downloadWork != null || _installing;
-    _autoChecks.start();
+    _autoChecks.start(initialCheck: startup ? () => _checkForUpdates(startup: true) : null);
   }
 
   bool get _waiting => _current.phase == UpdatePhase.waitingForSessions;
@@ -349,7 +362,7 @@ class NativeDesktopMaintenance
   void _setPhase(
     UpdatePhase phase, {
     UpdateStatus? release,
-    String error = '',
+    Object? failure,
     double? progress,
     int sessions = 0,
   }) {
@@ -359,7 +372,9 @@ class NativeDesktopMaintenance
         phase: phase,
         version: version.version,
         notes: version.notes,
-        error: error,
+        error: failure is KdError ? failure.message : failure?.toString() ?? '',
+        errorKind: failure == null ? null : _updateErrorKind(failure),
+        lastCheckedAt: _store.lastCheckedAt,
         progress: progress,
         activeSessions: sessions,
       ),
@@ -374,36 +389,44 @@ class NativeDesktopMaintenance
   }
 
   @override
-  Future<void> checkForUpdates() {
+  Future<void> checkForUpdates() => _checkForUpdates();
+
+  Future<void> _checkForUpdates({bool startup = false}) {
     if (_disposed || _leaving || !_updatesEnabled || _installing || _waiting) {
       return Future.value();
     }
     if (_downloadWork != null) return Future.value();
-    return _checkWork ??= _check().whenComplete(() {
+    return _checkWork ??= _check(startup: startup).whenComplete(() {
       _checkWork = null;
       _runDeferredCheck();
     });
   }
 
-  Future<void> _check() async {
+  Future<void> _check({required bool startup}) async {
     _retryTimer?.cancel();
     _retryTimer = null;
     final previous = _current;
-    _publish(const UpdateStatus(phase: UpdatePhase.checking));
+    _publish(UpdateStatus(phase: UpdatePhase.checking, lastCheckedAt: _store.lastCheckedAt));
     try {
       final response = await _updater!.request(NativeUpdater.checkOperation, proxy: proxy());
+      _store.lastCheckedAt = DateTime.now().toUtc();
+      if (response['currentNotes'] case final String notes when startup && whatsNew == null) {
+        _rememberReleaseNotes(_version, notes);
+      }
+      await _saveUpdateMetadata();
       if (_disposed || _leaving) return;
       final available = response['available'] as Map<String, dynamic>?;
       final channel = available?['channel'] as Map<String, dynamic>?;
       if (channel == null) {
         _verifiedDownloadUrl = '';
-        _publish(const UpdateStatus(phase: UpdatePhase.idle));
+        _setPhase(UpdatePhase.idle);
         return;
       }
       final release = UpdateStatus(
         phase: UpdatePhase.available,
         version: channel['version'] as String,
         notes: channel['notes'] as String,
+        lastCheckedAt: _store.lastCheckedAt,
       );
       if (this is ManualUpdateDownload) {
         final platforms = channel['platforms'] as Map<String, dynamic>?;
@@ -418,11 +441,25 @@ class NativeDesktopMaintenance
       }
     } catch (error) {
       if (previous.phase == UpdatePhase.ready) {
-        _publish(previous);
+        _setPhase(UpdatePhase.ready, release: previous, sessions: previous.activeSessions);
         debugPrint('Could not refresh the ready update ($error)');
       } else {
-        _publish(UpdateStatus(phase: UpdatePhase.failed, error: '$error'));
+        _setPhase(UpdatePhase.failed, failure: error);
       }
+    }
+  }
+
+  void _rememberReleaseNotes(String version, String notes) {
+    if (notes.trim().isNotEmpty && !_store.dismissedReleaseNotes.contains(version)) {
+      _store.updateReleaseNotes[version] = notes;
+    }
+  }
+
+  Future<void> _saveUpdateMetadata() async {
+    try {
+      await _store.save();
+    } on FileSystemException catch (error) {
+      debugPrint('Could not save update check time or release notes ($error)');
     }
   }
 
@@ -443,7 +480,7 @@ class NativeDesktopMaintenance
       _setPhase(UpdatePhase.ready, sessions: activeSessions());
     } catch (error) {
       if (_leaving || _disposed) return;
-      _setPhase(UpdatePhase.failed, error: '$error');
+      _setPhase(UpdatePhase.failed, failure: error);
       final delay = Duration(seconds: math.min(5 << math.min(_downloadFailures++, 6), 300));
       _retryTimer = Timer(delay, () {
         _retryTimer = null;
@@ -647,6 +684,10 @@ class NativeDesktopMaintenance
           await _waitForHelperExit();
         }
       }
+      if (previous.notes.trim().isNotEmpty) {
+        _rememberReleaseNotes(previous.version, previous.notes);
+        await _saveUpdateMetadata();
+      }
       final presence = onExit ? null : await _presence?.call();
       if (_leaving && !onExit) {
         _publish(previous);
@@ -690,7 +731,7 @@ class NativeDesktopMaintenance
           sessions: math.max(previous.activeSessions, activeSessions()),
         );
       } else {
-        _setPhase(UpdatePhase.failed, error: '$error');
+        _setPhase(UpdatePhase.failed, failure: error);
         rethrow;
       }
     } finally {
@@ -961,6 +1002,20 @@ class NativeDesktopMaintenance
     ]);
   }
 }
+
+UpdateErrorKind _updateErrorKind(Object error) => switch (error) {
+  KdError(:final code) => switch (code) {
+    'update_network' => UpdateErrorKind.network,
+    'update_verification' => UpdateErrorKind.verification,
+    'update_disk' => UpdateErrorKind.disk,
+    'update_denied' || KdErrorCode.permissionDenied => UpdateErrorKind.denied,
+    'update_service_unavailable' || 'agent' => UpdateErrorKind.serviceUnavailable,
+    _ => UpdateErrorKind.other,
+  },
+  PlatformException(code: 'agent' || 'unavailable') ||
+  SocketException() => UpdateErrorKind.serviceUnavailable,
+  _ => UpdateErrorKind.other,
+};
 
 /// Opens authenticated package links in the Linux desktop browser.
 class NativeLinuxDesktopMaintenance extends NativeDesktopMaintenance

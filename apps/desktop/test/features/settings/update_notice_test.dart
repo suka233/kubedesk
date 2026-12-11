@@ -161,7 +161,11 @@ void main() {
 
     testWidgets('a restart that fails says why in a toast', (tester) async {
       final maintenance = await pumpNotice(tester, status: readyUpdate);
-      maintenance.restartError = StateError('update download stalled');
+      maintenance.restartError = StateError('the worker returned an error');
+      maintenance.restartFailure = const UpdateStatus(
+        phase: UpdatePhase.failed,
+        errorKind: UpdateErrorKind.network,
+      );
       await tester.tap(find.byKey(_restart));
       await flush(tester);
       expect(

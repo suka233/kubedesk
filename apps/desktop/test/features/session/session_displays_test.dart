@@ -128,6 +128,23 @@ class _FakeDisplays extends FakeRemoteSession implements SessionDisplayAccess {
       log.add('move $displayId $x,$y');
 }
 
+class _MatchedDisplays extends _FakeDisplays implements MatchWindowAccess {
+  _MatchedDisplays() : super(3);
+
+  @override
+  final matchWindowState = const MatchWindowState(
+    supported: true,
+    multiDisplay: true,
+    display: MatchedDisplay(id: 3, width: 800, height: 600, hiDpi: false),
+  );
+
+  @override
+  Stream<MatchWindowState> get matchWindowChanges => const Stream.empty();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 Future<(_MacSession, FakeWindowControls)> _pumpMac(
   WidgetTester tester, {
   _MacSession? session,
@@ -587,6 +604,32 @@ void main() {
       // The tab is on display 3 now, and the window's display is still there.
       expect(s.subscribed, [3, 2]);
     });
+
+    for (final kind in [RemoteDisplayKind.appView, RemoteDisplayKind.appViewWindow]) {
+      test('desktop selection keeps $kind while its inventory is pending', () async {
+        final s = _MatchedDisplays();
+        s.subscribed = [3];
+        await s.selectDisplay(3);
+        final views = SessionDisplayViews.of(s)!..attachMain();
+        await Future<void>.delayed(Duration.zero);
+
+        s.subscribed = [3, 21];
+        s.announce(s.subscribed);
+        await Future<void>.delayed(Duration.zero);
+        expect(s.subscriptions, isEmpty);
+        await views.selectMain(2);
+        expect(s.subscriptions, isEmpty);
+        s.emitDisplays([
+          ...s.currentDisplays,
+          RemoteDisplay(id: 21, name: 'Application', width: 800, height: 600, kind: kind),
+        ]);
+        await Future<void>.delayed(Duration.zero);
+        expect(s.subscriptions, [
+          [2, 21],
+        ]);
+        expect(s.subscribed, [2, 21]);
+      });
+    }
 
     test('tiling shows the first four, and fits when the windows are among them', () async {
       final s = _FakeDisplays(5);

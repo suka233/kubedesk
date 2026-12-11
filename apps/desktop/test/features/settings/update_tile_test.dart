@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kubedesk_desktop/features/settings/maintenance_settings.dart';
-import 'package:kubedesk_desktop/features/settings/update_check_log.dart';
 import 'package:kubedesk_desktop/features/settings/update_tile.dart';
 import 'package:kubedesk_desktop/util/second_clock.dart';
 
@@ -78,33 +77,19 @@ void main() {
       await flush(tester);
       expect(maintenance.calls, ['check']);
       expect(find.textContaining('Version 0.1.0 · Last checked '), findsOneWidget);
+    });
+
+    testWidgets('shows a saved check on first render and names the day', (tester) async {
+      final maintenance = await pumpRow(
+        tester,
+        status: UpdateStatus(
+          phase: UpdatePhase.idle,
+          lastCheckedAt: DateTime(2026, 12, 10, 14, 36).toUtc(),
+        ),
+      );
+      expect(maintenance.calls, isEmpty);
+      expect(find.textContaining('Dec 10'), findsOneWidget);
       expect(find.textContaining('2:36'), findsOneWidget);
-    });
-
-    testWidgets('names the day when the check was not today', (tester) async {
-      final maintenance = await pumpRow(tester);
-      await maintenance.checkForUpdates();
-      await flush(tester);
-      SecondClock.source = () => DateTime(2026, 12, 12, 9, 0);
-      await maintenance.checkForUpdates();
-      // The second check is the one that counts, and it was today.
-      await flush(tester);
-      expect(find.textContaining('Dec'), findsNothing);
-      SecondClock.source = () => DateTime(2026, 12, 14, 9, 0);
-      // Rebuilds with the clock moved on.
-      maintenance.simulateUpdate(const UpdateStatus(phase: UpdatePhase.idle));
-      await flush(tester);
-      expect(find.textContaining('Dec 12'), findsOneWidget);
-    });
-
-    testWidgets('a check that fails is not a check that was made', (tester) async {
-      final maintenance = await pumpRow(tester);
-      final log = UpdateCheckLog.of(maintenance);
-      maintenance
-        ..simulateUpdate(const UpdateStatus(phase: UpdatePhase.checking))
-        ..simulateUpdate(const UpdateStatus(phase: UpdatePhase.failed, error: 'x'));
-      await flush(tester);
-      expect(log.lastChecked, isNull);
     });
 
     testWidgets('while checking it only says so', (tester) async {
@@ -264,7 +249,7 @@ void main() {
       await flush(tester);
       expect(
         find.text(
-          'Couldn’t get the update from the server. Check your network or proxy and try again.',
+          'Something went wrong while updating. Try again in a moment.',
         ),
         findsOneWidget,
       );
@@ -375,7 +360,8 @@ void main() {
         status: const UpdateStatus(
           phase: UpdatePhase.failed,
           version: '0.2.0',
-          error: 'KdError(update: update download stalled)',
+          error: 'update download stalled',
+          errorKind: UpdateErrorKind.network,
         ),
       );
       expect(
@@ -503,6 +489,7 @@ void main() {
         const UpdateStatus(
           phase: UpdatePhase.failed,
           error: 'update artifact size or SHA-256 does not match the signed channel',
+          errorKind: UpdateErrorKind.verification,
         ),
       );
       expect(find.text('下载的更新没有通过校验，因此没有安装。'), findsOneWidget);
@@ -523,7 +510,8 @@ void main() {
         const UpdateStatus(phase: UpdatePhase.installing, version: '0.2.0'),
         const UpdateStatus(
           phase: UpdatePhase.failed,
-          error: 'KdError(update: update download stalled)',
+          error: 'update download stalled',
+          errorKind: UpdateErrorKind.network,
         ),
         const UpdateStatus(phase: UpdatePhase.idle),
       ]) {

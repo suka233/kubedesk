@@ -58,6 +58,76 @@ pub(super) async fn wait_for_editor_text(path: &Path, text: &str) -> Result<()> 
     }
 }
 
+pub(super) fn event_cursor(path: &Path) -> Result<usize> {
+    let events = std::fs::read(path).context("read app view layout events")?;
+    Ok(events
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |index| index + 1))
+}
+
+pub(super) async fn wait_for_drag_restore(path: &Path, cursor: usize) -> Result<[[f64; 2]; 3]> {
+    loop {
+        let events = std::fs::read(path).context("read app view layout events")?;
+        let recent = events
+            .get(cursor..)
+            .context("app view layout log was reset")?;
+        if let Some(origins) = drag_origins(recent)? {
+            return Ok(origins);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn drag_origins(events: &[u8]) -> Result<Option<[[f64; 2]; 3]>> {
+    let mut press = None;
+    let mut movement = None;
+    let mut released = false;
+    let near = |a: [f64; 2], b: [f64; 2]| a.into_iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0);
+    for line in events
+        .split_inclusive(|&byte| byte == b'\n')
+        .take_while(|line| line.ends_with(b"\n"))
+    {
+        let record: serde_json::Value = serde_json::from_slice(line)?;
+        let Some(window) = record["window"]
+            .as_str()
+            .filter(|window| !window.is_empty())
+        else {
+            continue;
+        };
+        let origin = |x: &str, y: &str| Some([record[x].as_f64()?, record[y].as_f64()?]);
+        match (record["event"].as_str(), record["type"].as_u64(), &press) {
+            (Some("mouse"), Some(1), _) => {
+                press = origin("window_x", "window_y").map(|point| (window.to_owned(), point));
+                movement = None;
+                released = false;
+            }
+            (Some("mouse"), Some(2), Some((target, start))) if window == target => {
+                released = true;
+                if let (Some(moved), Some(end)) = (movement, origin("window_x", "window_y"))
+                    && near(*start, end)
+                {
+                    return Ok(Some([*start, moved, end]));
+                }
+            }
+            (Some("window_moved"), _, Some((target, start))) if window == target => {
+                if let Some(point) = origin("x", "y") {
+                    if !released && !near(*start, point) {
+                        movement = Some(point);
+                    } else if released
+                        && let Some(moved) = movement
+                        && near(*start, point)
+                    {
+                        return Ok(Some([*start, moved, point]));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
 fn latest_point(
     events: &[u8],
     control: &str,
@@ -100,6 +170,30 @@ fn latest_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_requires_native_movement_and_a_return_to_the_press_origin() {
+        let mut events = br#"{"event":"window_moved","window":"custom","x":9,"y":12}
+{"event":"mouse","window":"custom","type":1,"window_x":9,"window_y":12}
+{"event":"window_moved","window":"other","x":33,"y":44}
+{"event":"mouse","window":"custom","type":2,"window_x":9,"window_y":12}
+"#
+        .to_vec();
+        assert_eq!(drag_origins(&events).unwrap(), None);
+        events.extend_from_slice(
+            br#"{"event":"mouse","window":"custom","type":1,"window_x":9,"window_y":12}
+{"event":"window_moved","window":"custom","x":33,"y":44}
+{"event":"mouse","window":"custom","type":2,"window_x":33,"window_y":44}
+{"event":"window_moved","window":"other","x":9,"y":12}
+{"event":"window_moved","window":"custom","x":9.5,"y":12}"#,
+        );
+        assert_eq!(drag_origins(&events).unwrap(), None);
+        events.push(b'\n');
+        assert_eq!(
+            drag_origins(&events).unwrap(),
+            Some([[9., 12.], [33., 44.], [9.5, 12.]])
+        );
+    }
 
     #[test]
     fn reads_new_control_centers_and_ignores_an_incomplete_append() {

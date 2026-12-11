@@ -17,6 +17,9 @@ class NativeStore {
   bool lanDiscovery = false;
   bool autoCheckForUpdates = true;
   bool autoInstallWhenIdle = true;
+  DateTime? lastCheckedAt;
+  final Map<String, String> updateReleaseNotes = {};
+  final Set<String> dismissedReleaseNotes = {};
   Future<void> _writes = Future.value();
 
   Future<void> load() async {
@@ -37,6 +40,15 @@ class NativeStore {
     lanDiscovery = value['lanDiscovery'] as bool? ?? false;
     autoCheckForUpdates = value['autoCheckForUpdates'] as bool? ?? true;
     autoInstallWhenIdle = value['autoInstallWhenIdle'] as bool? ?? true;
+    if (value['lastCheckedAt'] case final String at) {
+      lastCheckedAt = DateTime.tryParse(at)?.toUtc();
+    }
+    updateReleaseNotes.addAll(
+      ((value['updateReleaseNotes'] as Map<String, dynamic>?) ?? {}).cast<String, String>(),
+    );
+    dismissedReleaseNotes.addAll(
+      ((value['dismissedReleaseNotes'] as List<dynamic>?) ?? []).cast<String>(),
+    );
     for (final item in (value['recent'] as List<dynamic>?) ?? <dynamic>[]) {
       final entry = item as Map<String, dynamic>;
       final id = entry['id'] as String;
@@ -65,6 +77,9 @@ class NativeStore {
       'lanDiscovery': lanDiscovery,
       'autoCheckForUpdates': autoCheckForUpdates,
       'autoInstallWhenIdle': autoInstallWhenIdle,
+      if (lastCheckedAt case final at?) 'lastCheckedAt': at.toIso8601String(),
+      if (updateReleaseNotes.isNotEmpty) 'updateReleaseNotes': updateReleaseNotes,
+      if (dismissedReleaseNotes.isNotEmpty) 'dismissedReleaseNotes': dismissedReleaseNotes.toList(),
       'recent': recent
           .map(
             (entry) => {

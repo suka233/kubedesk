@@ -627,10 +627,7 @@ class SessionAppWindows extends ChangeNotifier {
       case RemoteAppWindowCloseRequested():
         unawaited(closeLocal(window));
       case RemoteAppWindowClosed():
-        if (_host case final host?) {
-          unawaited(_closeWindow(host, window, nativeClosed: true));
-          notifyListeners();
-        }
+        unawaited(_closeLocal(window, nativeClosed: true));
     }
   }
 
@@ -777,11 +774,13 @@ class SessionAppWindows extends ChangeNotifier {
   }
 
   /// Closes this native window and removes its stream from the subscription.
-  Future<void> closeLocal(AppLocalWindow window) async {
+  Future<void> closeLocal(AppLocalWindow window) => _closeLocal(window, nativeClosed: false);
+
+  Future<void> _closeLocal(AppLocalWindow window, {required bool nativeClosed}) async {
     final host = _host;
     if (host == null || window._closing) return;
     _locallyClosed.add(window.id);
-    final closing = _closeWindow(host, window);
+    final closing = _closeWindow(host, window, nativeClosed: nativeClosed);
     final unsubscribe = _safe(
       access.setAppViewWindowsSubscribed(
         [window.id],

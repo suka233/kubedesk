@@ -57,6 +57,9 @@ pub enum Error {
     /// The download did not deliver any bytes within the inactivity limit.
     #[error("update download stalled")]
     Stalled,
+    /// The caller stopped the download.
+    #[error("update download cancelled")]
+    Cancelled,
     /// HTTP transport failure.
     #[error(transparent)]
     Http(#[from] reqwest::Error),
@@ -66,6 +69,43 @@ pub enum Error {
     /// Local artifact I/O failure.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+impl Error {
+    /// Stable update failure code for the desktop and installer service.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Invalid(_) | Self::Signature | Self::Integrity => "update_verification",
+            Self::Http(error)
+                if error
+                    .status()
+                    .is_some_and(|status| status.is_server_error()) =>
+            {
+                "update_service_unavailable"
+            }
+            Self::Http(_) | Self::Proxy(_) | Self::Stalled => "update_network",
+            Self::Cancelled => "update_denied",
+            Self::Io(error) => file_error_code(error),
+            Self::UnrecognizedInstaller => "unrecognized_installer",
+            Self::Busy => "busy",
+            Self::Disabled => "update_other",
+        }
+    }
+}
+
+/// Maps a local updater file error without relying on the OS diagnostic text.
+pub fn file_error_code(error: &std::io::Error) -> &'static str {
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(1223) {
+        // ERROR_CANCELLED
+        return "update_denied";
+    }
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
+            "update_denied"
+        }
+        _ => "update_disk",
+    }
 }
 
 /// Result of checking or downloading an update.
@@ -115,6 +155,14 @@ pub struct AvailableUpdate {
     platform: String,
     #[serde(skip)]
     signed: (Arc<[u8]>, Arc<[u8]>),
+}
+
+/// Information from a successfully authenticated and validated channel check.
+pub struct UpdateCheck {
+    /// A newer release when it has an installer for this platform.
+    pub available: Option<AvailableUpdate>,
+    /// Signed notes when the channel describes the installed version exactly.
+    pub current_notes: Option<String>,
 }
 
 impl AvailableUpdate {
@@ -367,6 +415,14 @@ impl Updater {
         &self,
         proxy: Option<&crate::ProxyConfig>,
     ) -> Result<Option<AvailableUpdate>> {
+        Ok(self.check_with_details(proxy).await?.available)
+    }
+
+    /// Checks the channel, also returning notes for an exact installed-version match.
+    pub async fn check_with_details(
+        &self,
+        proxy: Option<&crate::ProxyConfig>,
+    ) -> Result<UpdateCheck> {
         let bytes = self
             .small_file(self.channel_url.clone(), MANIFEST_LIMIT, proxy)
             .await?;
@@ -374,17 +430,18 @@ impl Updater {
         signature_url.set_path(&format!("{}.sig", signature_url.path()));
         let signature = self.small_file(signature_url, 64, proxy).await?;
         let channel = verify_channel(&bytes, &signature, &self.key)?;
-        if !is_newer(&channel.version, &self.current)? {
-            return Ok(None);
-        }
-        if !channel.platforms.contains_key(&self.platform) {
-            return Ok(None);
-        }
-        Ok(Some(AvailableUpdate {
+        let current_notes = (channel.version == self.current).then(|| channel.notes.clone());
+        let available = (is_newer(&channel.version, &self.current)?
+            && channel.platforms.contains_key(&self.platform))
+        .then(|| AvailableUpdate {
             channel,
             platform: self.platform.clone(),
             signed: (bytes.into(), signature.into()),
-        }))
+        });
+        Ok(UpdateCheck {
+            available,
+            current_notes,
+        })
     }
 
     async fn send(

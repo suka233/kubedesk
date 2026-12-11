@@ -127,6 +127,10 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
             get(|State(files): State<Files>| async move { Bytes::from(files.signature) }),
         )
         .route(
+            "/unavailable.json",
+            get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+        )
+        .route(
             "/download",
             get(|| async { axum::response::Redirect::temporary("/update.dmg") }),
         )
@@ -194,6 +198,37 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
     )
     .unwrap();
     assert!(installed.check().await.unwrap().is_none());
+    let details = installed.check_with_details(None).await.unwrap();
+    assert!(details.available.is_none());
+    assert_eq!(details.current_notes.as_deref(), Some("An update"));
+    for current in ["0.1.0", "0.2.0+other", "0.3.0"] {
+        let different = Updater::new(
+            &format!("{base}/channel.json"),
+            key.verifying_key().to_bytes(),
+            current,
+            "macos-aarch64",
+        )
+        .unwrap();
+        assert!(
+            different
+                .check_with_details(None)
+                .await
+                .unwrap()
+                .current_notes
+                .is_none()
+        );
+    }
+    let unavailable = Updater::new(
+        &format!("{base}/unavailable.json"),
+        key.verifying_key().to_bytes(),
+        "0.2.0",
+        "macos-aarch64",
+    )
+    .unwrap();
+    assert_eq!(
+        unavailable.check().await.unwrap_err().code(),
+        "update_service_unavailable"
+    );
     for route in ["/redirect.json", "/redirect-signature.json"] {
         let redirect = Updater::new(
             &format!("{base}{route}"),
@@ -211,11 +246,14 @@ async fn local_channel_download_is_verified_and_corruption_is_removed() {
     let wrong = Updater::new(
         &format!("{base}/channel.json"),
         SigningKey::from_bytes(&[42; 32]).verifying_key().to_bytes(),
-        "0.1.0",
+        "0.2.0",
         "macos-aarch64",
     )
     .unwrap();
-    assert!(matches!(wrong.check().await, Err(Error::Signature)));
+    assert!(matches!(
+        wrong.check_with_details(None).await,
+        Err(Error::Signature)
+    ));
     server.abort();
 }
 

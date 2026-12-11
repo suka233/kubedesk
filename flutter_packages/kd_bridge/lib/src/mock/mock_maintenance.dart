@@ -26,6 +26,8 @@ class MockDesktopMaintenance
   bool _autoCheckForUpdates;
   bool _autoInstallWhenIdle;
   UpdateStatus _current = const UpdateStatus(phase: UpdatePhase.disabled);
+  final _dismissedNotes = <String>{};
+  WhatsNew? _whatsNew;
   InstallerOffer? _currentInstallerOffer;
   InstallOutcome? _installOutcome;
 
@@ -61,6 +63,23 @@ class MockDesktopMaintenance
   void simulateUpdate(UpdateStatus status) {
     _current = status;
     _updates.add(status);
+  }
+
+  /// Offers release notes for a simulated installed version.
+  void simulateWhatsNew(WhatsNew? offer) {
+    _whatsNew = _dismissedNotes.contains(offer?.version) ? null : offer;
+    _updates.add(_current);
+  }
+
+  @override
+  WhatsNew? get whatsNew => _whatsNew;
+
+  @override
+  Future<void> dismissWhatsNew() async {
+    if (_whatsNew case final offer?) {
+      _dismissedNotes.add(offer.version);
+      simulateWhatsNew(null);
+    }
   }
 
   /// Simulates opening an installer. A later offer replaces the current one.
@@ -123,13 +142,14 @@ class MockDesktopMaintenance
     }
   }
 
-  void _publish(UpdatePhase phase) => simulateUpdate(UpdateStatus(phase: phase));
+  void _publish(UpdatePhase phase) =>
+      simulateUpdate(UpdateStatus(phase: phase, lastCheckedAt: _current.lastCheckedAt));
 
   @override
   Future<void> checkForUpdates() async {
     if (!_started || !updatesEnabled) return;
     _publish(UpdatePhase.checking);
-    _publish(UpdatePhase.idle);
+    simulateUpdate(UpdateStatus(phase: UpdatePhase.idle, lastCheckedAt: DateTime.now().toUtc()));
   }
 
   @override
@@ -145,6 +165,7 @@ class MockDesktopMaintenance
             : UpdatePhase.installing,
         version: _current.version,
         notes: _current.notes,
+        lastCheckedAt: _current.lastCheckedAt,
         activeSessions: _current.activeSessions,
       ),
     );
@@ -158,6 +179,7 @@ class MockDesktopMaintenance
         phase: UpdatePhase.ready,
         version: _current.version,
         notes: _current.notes,
+        lastCheckedAt: _current.lastCheckedAt,
         activeSessions: _current.activeSessions,
       ),
     );
@@ -215,7 +237,13 @@ class MockManualUpdateMaintenance extends MockDesktopMaintenance implements Manu
   Future<void> checkForUpdates() async {
     await super.checkForUpdates();
     if (availableVersion.isEmpty || currentUpdate.phase != UpdatePhase.idle) return;
-    simulateUpdate(UpdateStatus(phase: UpdatePhase.available, version: availableVersion));
+    simulateUpdate(
+      UpdateStatus(
+        phase: UpdatePhase.available,
+        version: availableVersion,
+        lastCheckedAt: currentUpdate.lastCheckedAt,
+      ),
+    );
   }
 
   @override

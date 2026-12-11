@@ -444,7 +444,9 @@ impl DesktopUpdater {
                     .0
                     .query_service(control::update_activity())
                     .map_err(update_error)?
-                    .map_err(|error| BridgeError::new("update", error.to_string()))?;
+                    .map_err(|error| {
+                        BridgeError::new("update_service_unavailable", error.to_string())
+                    })?;
                 return Ok(match activity {
                     Some((active, idle)) => serde_json::json!({"active":active, "idleMillis":idle}),
                     None => serde_json::json!({}),
@@ -458,14 +460,25 @@ impl DesktopUpdater {
                         runtime
                             .block_on(control::install_update(download, force, quiet))
                             .map_err(|error| {
-                                if error
-                                    .downcast_ref::<kd_agent::control_protocol::Failure>()
-                                    .is_some_and(|failure| failure.code == "busy")
+                                let code = if let Some(failure) =
+                                    error.downcast_ref::<kd_agent::control_protocol::Failure>()
                                 {
-                                    kd_sdk::Error::Operation(Box::new(kd_sdk::updates::Error::Busy))
+                                    &failure.code
+                                } else if let Some(error) =
+                                    error.downcast_ref::<kd_sdk::updates::Error>()
+                                {
+                                    error.code()
+                                } else if error.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                                    io.kind() == std::io::ErrorKind::PermissionDenied
+                                }) {
+                                    "update_denied"
                                 } else {
-                                    kd_sdk::Error::Connection(error.to_string())
-                                }
+                                    "update_service_unavailable"
+                                };
+                                kd_sdk::Error::Operation(Box::new(BridgeError::new(
+                                    code,
+                                    error.to_string(),
+                                )))
                             })
                     })
                     .map(|value| value.to_string())
@@ -486,13 +499,22 @@ impl DesktopUpdater {
 
 fn update_error(error: kd_sdk::Error) -> BridgeError {
     let code = match &error {
-        kd_sdk::Error::Proxy(_) | kd_sdk::Error::Unsupported(_) => return error.into(),
-        kd_sdk::Error::Operation(inner) => match inner.downcast_ref::<kd_sdk::updates::Error>() {
-            Some(kd_sdk::updates::Error::UnrecognizedInstaller) => "unrecognized_installer",
-            Some(kd_sdk::updates::Error::Busy) => "busy",
-            _ => "update",
-        },
-        _ => "update",
+        kd_sdk::Error::Unsupported(_) => return error.into(),
+        kd_sdk::Error::Proxy(_) => "update_network",
+        kd_sdk::Error::PermissionDenied => "update_denied",
+        kd_sdk::Error::Operation(inner) => {
+            if let Some(error) = inner.downcast_ref::<BridgeError>() {
+                return error.clone();
+            }
+            if let Some(error) = inner.downcast_ref::<kd_sdk::updates::Error>() {
+                error.code()
+            } else if let Some(error) = inner.downcast_ref::<std::io::Error>() {
+                kd_sdk::updates::file_error_code(error)
+            } else {
+                "update_other"
+            }
+        }
+        _ => "update_other",
     };
     BridgeError::new(code, error.to_string())
 }
@@ -697,6 +719,35 @@ pub async fn connect_assistance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_failures_preserve_diagnostics_and_stable_codes() {
+        use kd_sdk::updates::Error;
+        use std::io::{Error as IoError, ErrorKind};
+
+        for (error, code) in [
+            (Error::Stalled, "update_network"),
+            (Error::Signature, "update_verification"),
+            (Error::Integrity, "update_verification"),
+            (
+                Error::Io(IoError::from(ErrorKind::StorageFull)),
+                "update_disk",
+            ),
+            (
+                Error::Io(IoError::from(ErrorKind::PermissionDenied)),
+                "update_denied",
+            ),
+            (Error::Cancelled, "update_denied"),
+            (Error::Disabled, "update_other"),
+            (Error::Busy, "busy"),
+            (Error::UnrecognizedInstaller, "unrecognized_installer"),
+        ] {
+            let detail = error.to_string();
+            let bridged = update_error(kd_sdk::Error::Operation(Box::new(error)));
+            assert_eq!(bridged.code, code);
+            assert_eq!(bridged.message, detail);
+        }
+    }
 
     #[test]
     fn account_cooldown_keeps_its_retry_after() {

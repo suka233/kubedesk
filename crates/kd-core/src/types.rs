@@ -207,6 +207,9 @@ pub struct Statistics {
     pub dropped_frames: u64,
     /// Recently decoded frames per second.
     pub fps: f64,
+    /// Latest decoded picture dimensions in pixels by display ID.
+    #[serde(skip)]
+    pub display_frame_sizes: std::collections::BTreeMap<u64, (u32, u32)>,
     /// Recent received video bits per second.
     pub bitrate_bps: u64,
     /// SAS for human comparison.

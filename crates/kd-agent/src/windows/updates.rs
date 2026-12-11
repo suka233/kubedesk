@@ -112,7 +112,7 @@ impl Installer {
         })();
         let (version, artifact) = match verified {
             Ok(verified) => verified,
-            Err(error) => return reply(pipe, Err::<u64, _>(failure(error))).await,
+            Err(error) => return reply(pipe, Err::<u64, _>(failure(error.into()))).await,
         };
         let lease = match self.install.clone().try_lock_owned() {
             Ok(lease) => lease,
@@ -130,7 +130,10 @@ impl Installer {
             Err(_) => {
                 return reply(
                     pipe,
-                    Err::<PathBuf, _>(failure("installer transfer timed out")),
+                    Err::<PathBuf, _>(Failure::new(
+                        "update_service_unavailable",
+                        "installer transfer timed out",
+                    )),
                 )
                 .await;
             }
@@ -233,8 +236,17 @@ impl Drop for Admission {
     }
 }
 
-fn failure(error: impl std::fmt::Display) -> Failure {
-    Failure::new("update", &error.to_string())
+fn failure(error: anyhow::Error) -> Failure {
+    let code = if let Some(error) = error.downcast_ref::<update::Error>() {
+        error.code()
+    } else if let Some(failure) = error.downcast_ref::<Failure>() {
+        return failure.clone();
+    } else if let Some(error) = error.downcast_ref::<io::Error>() {
+        update::file_error_code(error)
+    } else {
+        "update_other"
+    };
+    Failure::new(code, &error.to_string())
 }
 
 fn busy() -> Failure {
@@ -434,7 +446,10 @@ async fn copy_installer(
     let mut digest = Sha256::new();
     while size < artifact.size {
         let limit = (artifact.size - size).min(buffer.len() as u64) as usize;
-        let count = source.read(&mut buffer[..limit]).await?;
+        let count = source
+            .read(&mut buffer[..limit])
+            .await
+            .map_err(|error| Failure::new("update_service_unavailable", &error.to_string()))?;
         if count == 0 {
             break;
         }
