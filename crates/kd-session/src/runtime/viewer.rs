@@ -1460,9 +1460,7 @@ impl ViewerSession {
                             }
                         }
                         Some(Payload::AppViewWindows(snapshot)) if ready.negotiated.app_view_windows => {
-                            if let Some(display_ids) = self.update_app_windows(snapshot)? {
-                                sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids, ..Default::default() }))).await?;
-                            }
+                            self.update_app_windows(snapshot, &sender).await?;
                             self.refresh_legacy_closed_windows(&mut legacy_closed_windows, &hidden_video).await?;
                         }
                         Some(Payload::AppViewDrag(_)) => {}
