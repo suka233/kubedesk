@@ -135,8 +135,9 @@ class MockDesktopMaintenance
   @override
   Future<void> restartToUpdate({bool force = false}) async {
     if (_current.phase != UpdatePhase.ready &&
-        !(_current.phase == UpdatePhase.waitingForSessions && force))
+        !(_current.phase == UpdatePhase.waitingForSessions && force)) {
       return;
+    }
     simulateUpdate(
       UpdateStatus(
         phase: !force && _current.activeSessions > 0
