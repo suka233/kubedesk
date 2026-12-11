@@ -10,6 +10,7 @@ import 'package:kd_bridge/kd_bridge.dart'
 
 import '../../shell/mobile_prefs.dart' show TouchMode;
 import 'scroll_bar_controller.dart';
+import 'scroll_stick_controller.dart';
 import 'view_controller.dart';
 
 /// Where the engine sends mouse input. Positions are remote display pixels.
@@ -96,6 +97,9 @@ enum TouchHaptic {
   /// Direct mode: a tap clicked, and the second of two quick taps double clicked.
   tap,
   doubleTap,
+
+  /// The scroll stick has gone a whole line further.
+  scrollLine,
 }
 
 /// What a [TouchEcho] says happened.
@@ -155,6 +159,13 @@ class TouchConfig {
     this.restBeforeLift = const Duration(milliseconds: 60),
     this.doubleTapWindow = const Duration(milliseconds: 400),
     this.doubleTapSlop = 24,
+    this.stickRadius = 44,
+    this.stickDeadZone = 8,
+    this.stickMinSpeed = 100,
+    this.stickMaxSpeed = 3000,
+    this.stickCurve = 2.5,
+    this.stickTickGap = const Duration(milliseconds: 80),
+    this.stickEdgeGap = 6,
   });
 
   /// Finger travel (logical pixels) that turns a touch into a movement: a touch
@@ -238,6 +249,24 @@ class TouchConfig {
   /// [doubleTapSlop] logical pixels of it is shown as a double click.
   final Duration doubleTapWindow;
   final double doubleTapSlop;
+
+  /// The scroll stick: the finger can go [stickRadius] logical pixels from where it
+  /// touched, nothing happens within [stickDeadZone] of that place, and just past
+  /// it the scroll goes at [stickMinSpeed] (remote pixels per second), growing to
+  /// [stickMaxSpeed] at the rim as the share of the way to it raised to
+  /// [stickCurve]. A tap on the finger for a line scrolled comes at most once in
+  /// [stickTickGap].
+  final double stickRadius;
+  final double stickDeadZone;
+  final double stickMinSpeed;
+  final double stickMaxSpeed;
+  final double stickCurve;
+  final Duration stickTickGap;
+
+  /// A stick held near the bottom of the screen has less room to go down: its
+  /// downward reach is what is left of the screen less [stickEdgeGap], and the
+  /// speed grows over that, so that the rim is as easy to reach there.
+  final double stickEdgeGap;
 }
 
 enum _Phase {
@@ -318,9 +347,23 @@ class TouchEngine extends ChangeNotifier {
       view: view,
       sink: sink,
       config: config,
-      enabled: () => !viewOnly,
+      // The stick and the bar do not scroll at the same time: whichever has a
+      // finger on it first has the wheel.
+      enabled: () => !viewOnly && !scrollStick.pressed,
       onBegin: _beginScroll,
       onEnd: _noteOperation,
+    );
+    scrollStick = ScrollStickController(
+      sink: sink,
+      config: config,
+      enabled: () => !viewOnly && !scrollBar.holdsFinger,
+      onBegin: () {
+        // What the bar was still gliding or easing through is over.
+        scrollBar.settle();
+        _beginScroll();
+      },
+      onEnd: _noteOperation,
+      onLine: () => onHaptic?.call(TouchHaptic.scrollLine),
     );
   }
 
@@ -332,6 +375,10 @@ class TouchEngine extends ChangeNotifier {
   /// The scroll bar at the right edge of the picture; it scrolls where the
   /// cursor is.
   late final ScrollBarController scrollBar;
+
+  /// The scroll stick of the toolbar: a finger held on it and slid scrolls the
+  /// window under the cursor, faster the further it goes.
+  late final ScrollStickController scrollStick;
 
   /// The last click of the direct mode, for the phone to show at the finger.
   final ValueNotifier<TouchEcho?> echo = ValueNotifier(null);
@@ -512,7 +559,7 @@ class TouchEngine extends ChangeNotifier {
     if (_target == null && (_cursor == remote || (cursor - remote).distance < 0.5)) return;
     _target = remote;
     _inSync = false;
-    if (_quiet && !isTouching && !scrollBar.active) _startFollow();
+    if (_quiet && !isTouching && !scrollBar.active && !scrollStick.pressed) _startFollow();
   }
 
   /// Something is being done on the phone: the other side's moves wait for a
@@ -530,7 +577,7 @@ class TouchEngine extends ChangeNotifier {
   }
 
   void _onQuiet() {
-    if (isTouching || scrollBar.active) {
+    if (isTouching || scrollBar.active || scrollStick.pressed) {
       _quietTimer = Timer(config.followQuiet, _onQuiet);
       return;
     }
@@ -743,6 +790,7 @@ class TouchEngine extends ChangeNotifier {
     _abandon();
     _finish();
     scrollBar.cancel();
+    scrollStick.cancel();
     _dropFollow();
     _quietTimer?.cancel();
     _quietTimer = null;
@@ -759,6 +807,7 @@ class TouchEngine extends ChangeNotifier {
     _edge.dispose();
     _follow.dispose();
     scrollBar.dispose();
+    scrollStick.dispose();
     echo.dispose();
     super.dispose();
   }

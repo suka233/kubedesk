@@ -6927,6 +6927,30 @@ abstract class AppLocalizations {
   /// **'Gesture guide'**
   String get sessionGuideEntry;
 
+  /// Accessibility label of the button in the toolbar that scrolls when held and slid
+  ///
+  /// In en, this message translates to:
+  /// **'Scroll stick'**
+  String get sessionToolbarStick;
+
+  /// No description provided for @sessionStickHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Press and hold, then slide up, down, left or right to scroll. The further you slide, the faster it goes; lift to stop.'**
+  String get sessionStickHint;
+
+  /// No description provided for @sessionGestureStick.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold the scroll stick, then slide'**
+  String get sessionGestureStick;
+
+  /// No description provided for @sessionActionStick.
+  ///
+  /// In en, this message translates to:
+  /// **'Scroll that way, faster the further you slide; a slight slide goes a line at a time'**
+  String get sessionActionStick;
+
   /// Switch in the session options that draws or hides the cursor
   ///
   /// In en, this message translates to:

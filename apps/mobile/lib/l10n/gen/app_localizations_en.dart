@@ -4027,6 +4027,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionGuideEntry => 'Gesture guide';
 
   @override
+  String get sessionToolbarStick => 'Scroll stick';
+
+  @override
+  String get sessionStickHint =>
+      'Press and hold, then slide up, down, left or right to scroll. The further you slide, the faster it goes; lift to stop.';
+
+  @override
+  String get sessionGestureStick => 'Hold the scroll stick, then slide';
+
+  @override
+  String get sessionActionStick =>
+      'Scroll that way, faster the further you slide; a slight slide goes a line at a time';
+
+  @override
   String get sessionPrefShowCursor => 'Show cursor';
 
   @override

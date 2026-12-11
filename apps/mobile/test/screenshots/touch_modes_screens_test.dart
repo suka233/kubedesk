@@ -1,7 +1,8 @@
 // Renders reference images of the touch modes on a phone with the mock session: the touchpad mode with
 // its cursor and scroll bar, the bar lit by a finger, the magnifier of a long press, the cursor speed
 // in the settings, the gesture help and the first hint; and the direct mode with its first hint, its
-// scroll bar, the picture moved by one finger and the rings of a tap, two taps and a long press. It
+// scroll bar, the picture moved by one finger and the rings of a tap, two taps and a long press; and the
+// scroll stick of the toolbar at rest and held. It
 // only runs when KD_SHOT_DIR names a folder to write them to, and needs a system font with Chinese
 // glyphs (KD_SHOT_FONT, default: a macOS one).
 import 'dart:io';
@@ -425,6 +426,48 @@ void main() {
       await g.up();
       _finger.value = null;
       await tester.pump(ms(1500));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(ms(1500));
+    }, skip: !canShoot);
+
+    testWidgets('scroll stick at rest and tapped $look', (tester) async {
+      await start(tester, language: language, theme: theme);
+      cursorAt(tester, const Offset(520, 330));
+      await tester.pump();
+      await _save(tester, 'stick-rest-$look');
+      await tester.tap(find.byKey(const ValueKey('toolbar-scroll-stick')));
+      await tester.pump(ms(300));
+      await _save(tester, 'stick-hint-$look');
+      await tester.pump(ms(4000));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(ms(1500));
+    }, skip: !canShoot);
+
+    testWidgets('scroll stick held and slid $look', (tester) async {
+      await start(tester, language: language, theme: theme);
+      cursorAt(tester, const Offset(520, 330));
+      await tester.pump();
+      final at = tester.getCenter(find.byKey(const ValueKey('toolbar-scroll-stick')));
+      Future<void> hold(String name, Offset move) async {
+        final g = await tester.startGesture(at);
+        await tester.pump(ms(200));
+        if (move != Offset.zero) {
+          await g.moveBy(move);
+          await tester.pump(ms(250));
+        }
+        await _save(tester, 'stick-$name-$look');
+        // A touch that did not slide and was lifted would only say how it is used.
+        await g.cancel();
+        await tester.pump(ms(400));
+      }
+
+      await hold('pressed', Offset.zero);
+      await hold('slight-up', const Offset(0, -14));
+      await hold('up', const Offset(0, -34));
+      await hold('down', const Offset(0, 30));
+      await hold('left', const Offset(-34, 0));
+      await hold('down-right', const Offset(24, 24));
+      await hold('rim', const Offset(0, -80));
       await tester.pumpWidget(const SizedBox());
       await tester.pump(ms(1500));
     }, skip: !canShoot);

@@ -55,6 +55,7 @@ Future<void> showGestureHelp(BuildContext context, {TouchMode first = TouchMode.
         (l.sessionGestureBarDrag, l.sessionActionBarDrag),
         (l.sessionGestureBarTap, l.sessionActionBarTap),
         (l.sessionGestureBarHold, l.sessionActionBarHold),
+        (l.sessionGestureStick, l.sessionActionStick),
       ];
       final groups = {
         TouchMode.touchpad: group(l.sessionModeTouchpad, [

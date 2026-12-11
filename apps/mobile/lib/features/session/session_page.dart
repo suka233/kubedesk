@@ -537,6 +537,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       TouchHaptic.rightClick => HapticFeedback.lightImpact(),
       TouchHaptic.tap => HapticFeedback.selectionClick(),
       TouchHaptic.doubleTap => HapticFeedback.lightImpact(),
+      TouchHaptic.scrollLine => HapticFeedback.selectionClick(),
     });
   }
 
@@ -1111,6 +1112,12 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                                   : () => unawaited(clip.sendNow()),
                               clipboardReady: clip?.blocked == null,
                               clipboardBusy: clip?.busy ?? false,
+                              scrollStick: _engine.scrollStick,
+                              scrollStickEnabled: !_inputBlocked,
+                              onScrollStickHint: () => _showHud(
+                                context.l10n.sessionStickHint,
+                                const Duration(seconds: 3),
+                              ),
                               onPickMode: () => unawaited(_pickMode()),
                               onToggleKeyboard: _toggleKeyboard,
                               onToggleKeys: () => setState(() => _keysOpen = !_keysOpen),

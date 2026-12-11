@@ -3795,6 +3795,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionGuideEntry => '查看手势说明';
 
   @override
+  String get sessionToolbarStick => '滚轮摇杆';
+
+  @override
+  String get sessionStickHint => '按住后向上下左右滑动即可滚动，滑得越远越快，松手即停。';
+
+  @override
+  String get sessionGestureStick => '按住滚轮摇杆后滑动';
+
+  @override
+  String get sessionActionStick => '向滑动的方向滚动，滑得越远越快；轻轻一滑可以一行一行地滚';
+
+  @override
   String get sessionPrefShowCursor => '显示光标';
 
   @override

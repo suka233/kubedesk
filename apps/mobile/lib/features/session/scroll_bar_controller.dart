@@ -82,6 +82,9 @@ class ScrollBarController extends ChangeNotifier {
   bool get active =>
       _dragging || _gliding || _arrow != null || _holdTimer != null || _chaseTimer != null;
 
+  /// A finger is on the bar or on one of its arrows.
+  bool get holdsFinger => _dragging || _arrow != null;
+
   /// Whether the content is gliding after a flick.
   bool get isGliding => _gliding;
 
@@ -181,6 +184,10 @@ class ScrollBarController extends ChangeNotifier {
     }
     if (wasGliding) onEnd();
   }
+
+  /// Brings a glide or the motion of a tap to an end before something else
+  /// scrolls.
+  void settle() => _stopMotion();
 
   /// Stops a glide that is running and tells the other side. Returns whether
   /// there was one: the touch that stopped it is no click.

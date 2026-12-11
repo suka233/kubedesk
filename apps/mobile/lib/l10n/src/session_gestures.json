@@ -131,5 +131,22 @@
     "en": "Gesture guide",
     "zh": "查看手势说明",
     "desc": "Opens the list of what each touch gesture does, from the touch mode picker and the settings"
+  },
+  "sessionToolbarStick": {
+    "en": "Scroll stick",
+    "zh": "滚轮摇杆",
+    "desc": "Accessibility label of the button in the toolbar that scrolls when held and slid"
+  },
+  "sessionStickHint": {
+    "en": "Press and hold, then slide up, down, left or right to scroll. The further you slide, the faster it goes; lift to stop.",
+    "zh": "按住后向上下左右滑动即可滚动，滑得越远越快，松手即停。"
+  },
+  "sessionGestureStick": {
+    "en": "Hold the scroll stick, then slide",
+    "zh": "按住滚轮摇杆后滑动"
+  },
+  "sessionActionStick": {
+    "en": "Scroll that way, faster the further you slide; a slight slide goes a line at a time",
+    "zh": "向滑动的方向滚动，滑得越远越快；轻轻一滑可以一行一行地滚"
   }
 }
