@@ -76,6 +76,15 @@ pub(crate) enum Request {
         window_id: u64,
         stream_id: u64,
         visible: bool,
+        presence: Option<WindowPresence>,
+    },
+    SetAppViewWindowsSubscribed {
+        app_view_id: Option<u64>,
+        window_ids: Vec<u64>,
+        subscribed: bool,
+    },
+    RefreshAppViewWindow {
+        stream_id: u64,
     },
     ProbeAppViewDrag {
         stream_id: u64,
@@ -101,6 +110,7 @@ pub(crate) enum WindowOperation {
     Close,
     Zoom,
     Minimize,
+    QuitApplication,
 }
 
 impl From<WindowOperation> for kd_sdk::AppViewWindowAction {
@@ -111,6 +121,25 @@ impl From<WindowOperation> for kd_sdk::AppViewWindowAction {
             WindowOperation::Close => Self::Close,
             WindowOperation::Zoom => Self::Zoom,
             WindowOperation::Minimize => Self::Minimize,
+            WindowOperation::QuitApplication => Self::QuitApplication,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WindowPresence {
+    Foreground,
+    Background,
+    Hidden,
+}
+
+impl From<WindowPresence> for kd_sdk::AppViewWindowPresence {
+    fn from(presence: WindowPresence) -> Self {
+        match presence {
+            WindowPresence::Foreground => Self::Foreground,
+            WindowPresence::Background => Self::Background,
+            WindowPresence::Hidden => Self::Hidden,
         }
     }
 }
@@ -325,24 +354,6 @@ pub(crate) fn emit_app_view_window_lists(
     });
 }
 
-pub(crate) fn emit_app_view_drag(id: &str, drag: kd_sdk::AppViewDrag) {
-    let phase = drag
-        .phase()
-        .as_str_name()
-        .trim_start_matches("APP_VIEW_DRAG_PHASE_")
-        .to_ascii_lowercase();
-    emit(NativeEvent {
-        kind: "app_view_drag".into(),
-        session_id: id.into(),
-        text: json!({
-            "app_view_id": drag.app_view_id, "window_id": drag.window_id, "stream_id": drag.stream_id, "phase": phase,
-            "dx_points": drag.dx_points, "dy_points": drag.dy_points,
-        })
-        .to_string(),
-        ..Default::default()
-    });
-}
-
 pub(crate) fn emit_app_view_notification(id: &str, notification: kd_sdk::AppViewNotification) {
     emit(NativeEvent {
         kind: "app_view_notification".into(),
@@ -419,6 +430,7 @@ pub(crate) fn emit_app_view_notice(
         session_id: id.into(),
         text: json!({
             "supported": state.supported, "windows_supported": state.windows_supported,
+            "quit_application_supported": state.quit_application_supported,
             "multi_supported": state.multi_supported, "views": views,
             "available": available, "display": state.display,
             "unavailable_code": unavailable, "failure_code": state.failure.map(app_view_code),

@@ -251,30 +251,6 @@ void main() {
       expect(window.captureRect, window.contentRect, reason: 'no rectangle: the window itself');
     });
 
-    test('takes the drag the other computer carries out', () async {
-      final windows = NativeAppViewWindows((_) async => null);
-      final drags = <AppViewDrag>[];
-      windows.drags.listen(drags.add);
-      windows.receiveDrag(
-        jsonEncode({
-          'window_id': 41,
-          'stream_id': 6,
-          'phase': 'move',
-          'dx_points': 35.0,
-          'dy_points': 15.0,
-        }),
-      );
-      windows.receiveDrag(
-        jsonEncode({'window_id': 41, 'stream_id': 6, 'phase': 'sideways', 'dx_points': 1.0}),
-      );
-      await Future<void>.value();
-      expect(drags.single.phase, AppViewDragPhase.move);
-      expect(drags.single.dxPoints, 35);
-      expect(drags.single.dyPoints, 15);
-      expect(drags.single.windowId, 41);
-      expect(drags.single.streamId, 6);
-    });
-
     test('sends the requests the way the host reads them', () async {
       final sent = <Map<String, Object?>>[];
       final windows = NativeAppViewWindows((request) async {
@@ -309,6 +285,8 @@ void main() {
         const AppViewPointerButton(MouseButton.right, down: true),
       );
       await windows.sendPointer(6, 42, 10, const AppViewPointerWheel(0, 12));
+      await windows.reportVisibility(41, 6, true, presence: AppViewWindowPresence.background);
+      await windows.operate(0, AppViewWindowAction.quitApplication, appViewId: 3);
       expect(sent[0], {
         'kind': 'app_view_window_operation',
         'window_id': 41,
@@ -332,6 +310,19 @@ void main() {
       expect(sent[5]['event'], {'kind': 'button', 'button': 1, 'down': true});
       expect(sent[5]['x'], -3);
       expect(sent[6]['event'], {'kind': 'wheel', 'dx': 0.0, 'dy': 12.0, 'pixels': true});
+      expect(sent[7], {
+        'kind': 'report_app_view_window_visibility',
+        'window_id': 41,
+        'stream_id': 6,
+        'visible': true,
+        'presence': 'background',
+      });
+      expect(sent[8], {
+        'kind': 'app_view_window_operation',
+        'window_id': 0,
+        'app_view_id': 3,
+        'action': 'quit_application',
+      });
     });
 
     test('starts the app as windows only when asked to', () async {

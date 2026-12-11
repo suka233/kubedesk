@@ -268,6 +268,7 @@ abstract class WindowHost {
   /// Creates a window hosting a new Flutter view and returns the view id.
   Future<int> createWindow(CreateWindowSpec spec);
   Future<void> closeWindow(int viewId);
+  Future<void> quitIfNoWindows();
   Future<void> focusWindow(int viewId);
   Future<void> setTitle(int viewId, String title);
 
@@ -296,7 +297,6 @@ abstract class WindowHost {
   Future<void> updateRemoteAppWindow(int viewId, CreateWindowSpec spec);
 
   /// Moves a remote app view by [deltaPx] in physical pixels.
-  Future<void> moveRemoteAppWindowBy(int viewId, Offset deltaPx);
 
   /// Sets the native presentation state of a remote app window.
   Future<void> setRemoteAppWindowState(int viewId, RemoteAppWindowState state);
@@ -456,6 +456,8 @@ class NativeWindowHost implements WindowHost {
   @override
   Future<void> closeWindow(int viewId) => _call('closeWindow', {'viewId': viewId});
   @override
+  Future<void> quitIfNoWindows() => _call('quitIfNoWindows', {});
+  @override
   Future<void> focusWindow(int viewId) => _call('focusWindow', {'viewId': viewId});
   @override
   Future<void> setTitle(int viewId, String title) =>
@@ -488,13 +490,6 @@ class NativeWindowHost implements WindowHost {
   @override
   Future<void> updateRemoteAppWindow(int viewId, CreateWindowSpec spec) => _channel
       .invokeMethod<void>('updateRemoteAppWindow', {'viewId': viewId, ..._windowArgs(spec)});
-  @override
-  Future<void> moveRemoteAppWindowBy(int viewId, Offset deltaPx) =>
-      _channel.invokeMethod<void>('moveRemoteAppWindowBy', {
-        'viewId': viewId,
-        'dx': deltaPx.dx,
-        'dy': deltaPx.dy,
-      });
   @override
   Future<void> setRemoteAppWindowState(int viewId, RemoteAppWindowState state) => _channel
       .invokeMethod<void>('setRemoteAppWindowState', {'viewId': viewId, 'state': state.name});

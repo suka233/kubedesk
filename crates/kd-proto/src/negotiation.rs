@@ -17,6 +17,12 @@ pub struct NegotiatedCapabilities {
     pub app_view_input_details: bool,
     /// Whether both peers understand native app window visibility on Control.
     pub app_view_window_visibility: bool,
+    /// Whether both peers understand the three window presence states.
+    pub app_view_window_presence: bool,
+    /// Whether the controller can ask the host to quit an app normally.
+    pub app_view_quit: bool,
+    /// Whether both peers can update subscriptions by app window ID.
+    pub app_view_window_subscription: bool,
     /// Whether both peers can address multiple application views.
     pub app_view_multi: bool,
 }
@@ -63,6 +69,9 @@ pub fn negotiate_capabilities(
         app_view_notifications: false,
         app_view_input_details: false,
         app_view_window_visibility: false,
+        app_view_window_presence: false,
+        app_view_quit: false,
+        app_view_window_subscription: false,
         app_view_multi: false,
     }
 }
@@ -98,6 +107,9 @@ mod tests {
                 app_view_notifications: false,
                 app_view_input_details: false,
                 app_view_window_visibility: false,
+                app_view_window_presence: false,
+                app_view_quit: false,
+                app_view_window_subscription: false,
                 app_view_multi: false,
             }
         );
@@ -131,6 +143,9 @@ mod tests {
                 app_view_notifications: false,
                 app_view_input_details: false,
                 app_view_window_visibility: false,
+                app_view_window_presence: false,
+                app_view_quit: false,
+                app_view_window_subscription: false,
                 app_view_multi: false,
             }
         );

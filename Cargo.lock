@@ -3248,6 +3248,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "image",
+ "kd-a11y",
  "kd-assist",
  "kd-capture",
  "kd-clipboard",

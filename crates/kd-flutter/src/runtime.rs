@@ -4372,8 +4372,23 @@ async fn session_loop(
                             };
                             Ok(serde_json::json!(window.as_ref().map(display_controls::app_view_window)).to_string())
                         }
-                        Request::ReportAppViewWindowVisibility { window_id, stream_id, visible } => {
-                            session.report_app_view_window_visibility(window_id, stream_id, visible).await?;
+                        Request::ReportAppViewWindowVisibility { window_id, stream_id, visible, presence } => {
+                            if let Some(presence) = presence {
+                                session.report_app_view_window_presence(window_id, stream_id, presence.into()).await?;
+                            } else {
+                                session.report_app_view_window_visibility(window_id, stream_id, visible).await?;
+                            }
+                            Ok("null".into())
+                        }
+                        Request::SetAppViewWindowsSubscribed { app_view_id, window_ids, subscribed } => {
+                            session.set_app_view_windows_subscribed(kd_sdk::AppViewWindowSubscription {
+                                app_view_id: app_view_id.unwrap_or_default(), window_ids, subscribed,
+                            }).await?;
+                            textures.reconcile(&session, &id).await;
+                            Ok("null".into())
+                        }
+                        Request::RefreshAppViewWindow { stream_id } => {
+                            session.request_app_view_keyframe(stream_id).await?;
                             Ok("null".into())
                         }
                         Request::ProbeAppViewDrag { stream_id, x, y } => {
@@ -4415,7 +4430,6 @@ async fn session_loop(
                     Ok(SessionEvent::AppViewNotice(notice)) => {
                         display_controls::emit_app_view_notice(&id, &app_view.borrow(), session.subscribed_displays(), Some(notice));
                     }
-                    Ok(SessionEvent::AppViewDrag(drag)) => display_controls::emit_app_view_drag(&id, drag),
                     Ok(SessionEvent::AppViewNotification(notification))
                         if app_view_event_is_current(&app_view.borrow(), notification.app_view_id) =>
                     {
@@ -4596,7 +4610,10 @@ async fn session_loop(
                 let inventory = session.displays().now_or_never().and_then(Result::ok).map(displays);
                 let stats = session.statistics();
                 let metrics = output.presentation();
-                emit(NativeEvent { kind: "stats".into(), session_id: id.clone(), displays: inventory, stats: Some(StatsInfo {
+                let display_fps = session.app_view_display_fps();
+                emit(NativeEvent { kind: "stats".into(), session_id: id.clone(), displays: inventory,
+                    text: if display_fps.is_empty() { String::new() } else { serde_json::json!(display_fps).to_string() },
+                    stats: Some(StatsInfo {
                     fps: stats.fps, bitrate_kbps: stats.bitrate_bps / 1000, rtt_ms: stats.rtt_ms, decode_ms: metrics.decode_ms,
                     codec: stats.codec.clone(),
                     submitted_frames: metrics.frames, conversion_ms: metrics.conversion_ms, submit_ms: metrics.submit_ms,
@@ -5198,22 +5215,6 @@ mod tests {
             assert_eq!(json["windows"][0]["window_buttons"]["x"], 8.0);
             assert_eq!(json.get("icon_png").is_some(), first);
         }
-        display_controls::emit_app_view_drag(
-            "session-one",
-            kd_sdk::AppViewDrag {
-                app_view_id: 0,
-                window_id: 12,
-                stream_id: 6,
-                phase: kd_sdk::AppViewDragPhase::End as i32,
-                dx_points: 24.0,
-                dy_points: 1.5,
-            },
-        );
-        let native = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
-        assert_eq!(native.kind, "app_view_drag");
-        let json: serde_json::Value = serde_json::from_str(&native.text).unwrap();
-        assert_eq!(json["phase"], "end");
-        assert_eq!(json["dy_points"], 1.5);
     }
 
     #[test]

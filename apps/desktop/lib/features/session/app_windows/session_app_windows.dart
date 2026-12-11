@@ -11,6 +11,7 @@ import '../app_shell/remote_app_shell.dart';
 import '../session_app_view.dart';
 import 'app_pointer_sender.dart';
 import 'app_window_geometry.dart';
+import 'app_window_presence.dart';
 import 'app_window_registry.dart';
 import 'app_window_view.dart';
 
@@ -64,17 +65,27 @@ class AppLocalWindow extends ChangeNotifier {
   /// The size this side last set the native window to, which it reports back.
   Size? setSize;
 
-  /// How far a drag the other computer carries out has moved the window so far.
-  Offset dragShift = Offset.zero;
-
   /// The user is changing the size: a request is waiting or on its way.
   bool sizing = false;
   Timer? _resizeTimer;
   bool _closing = false;
   bool _nativeDragging = false;
   bool? _visible;
+  (int, AppWindowPresence)? _reportedPresence;
+  double? _framesPerSecond;
 
   AppViewWindow get info => _info;
+
+  /// How much of this window is visible and whether it has keyboard focus.
+  AppWindowPresence get presence {
+    if (state == RemoteAppWindowState.minimized || _visible == false) {
+      return AppWindowPresence.hidden;
+    }
+    return focused ? AppWindowPresence.foreground : AppWindowPresence.background;
+  }
+
+  /// Decoded frame rate of this window's video stream, when available.
+  double? get framesPerSecond => _framesPerSecond;
 
   /// The menus and sheets that belong to the window.
   List<AppViewWindow> get children => _children;
@@ -127,9 +138,8 @@ class AppLocalPopup extends ChangeNotifier {
 /// It follows the list of windows the other computer sends: a window that is new gets
 /// a native window of its size, one that is gone has its window closed, and a menu that
 /// reaches out of its window gets a window of its own where it belongs on the screen.
-/// What the user does to those windows is handed to the other computer: a new size, a
-/// maximised window, a closed one, the keyboard moving to another. And what the other
-/// computer does (it drags a window by its own title bar) is done to the windows here.
+/// Size and keyboard focus follow the user's local window. A window closed here
+/// stays out of the local window list until the application is opened again.
 ///
 /// Like [SessionAppView], which owns it, one is kept per session.
 class SessionAppWindows extends ChangeNotifier {
@@ -137,7 +147,7 @@ class SessionAppWindows extends ChangeNotifier {
     _sender = AppPointerSender(access.sendAppViewPointer);
     _subscriptions
       ..add(access.appViewWindowListChanges.listen(_onSnapshots))
-      ..add(access.appViewDrags.listen(_onDrag));
+      ..add(session.stats.listen(_onStats));
     _latest = access.appViewWindowLists[appView.appViewId ?? 0];
     appView.addListener(_onAppView);
   }
@@ -150,6 +160,7 @@ class SessionAppWindows extends ChangeNotifier {
   late final AppPointerSender _sender;
   AppViewWindows? _latest;
   final Map<int, AppLocalWindow> _windows = {};
+  final Set<int> _locallyClosed = {};
   final Map<int, AppLocalWindow> _byView = {};
   final Map<int, AppLocalPopup> _popups = {};
   final Map<int, AppLocalPopup> _popupsByView = {};
@@ -158,6 +169,7 @@ class SessionAppWindows extends ChangeNotifier {
   List<RemoteAppWindowEvent>? _openingEvents;
   bool _syncing = false;
   bool _again = false;
+  bool _raiseAfterSync = false;
   bool _disposed = false;
   bool _hadWindows = false;
   Timer? _emptyTimer;
@@ -215,6 +227,7 @@ class SessionAppWindows extends ChangeNotifier {
       _firstTimer = Timer(kAppWindowsFirstWait, _noWindowCame);
     } else {
       _firstTimer?.cancel();
+      _locallyClosed.clear();
     }
     _requestSync();
   }
@@ -246,6 +259,10 @@ class SessionAppWindows extends ChangeNotifier {
       while (_again && !_disposed) {
         _again = false;
         await _syncOnce();
+      }
+      if (_raiseAfterSync && !_disposed) {
+        _raiseAfterSync = false;
+        _raiseWindows();
       }
     } finally {
       _syncing = false;
@@ -282,6 +299,7 @@ class SessionAppWindows extends ChangeNotifier {
     }
     // The one in front is opened last, so that it is in front.
     for (final top in tops.reversed) {
+      if (_locallyClosed.contains(top.windowId)) continue;
       final children = snapshot.childrenOf(top.windowId);
       final known = _windows[top.windowId];
       if (known == null) {
@@ -291,29 +309,35 @@ class SessionAppWindows extends ChangeNotifier {
       }
     }
     await _syncPopups(host);
-    _watchEmpty(tops.isEmpty);
+    _watchEmpty();
     notifyListeners();
   }
 
   Future<void> _closeAll(RemoteAppWindows host) async {
     _emptyTimer?.cancel();
+    _emptyTimer = null;
     for (final window in _windows.values.toList()) {
       await _closeWindow(host, window);
     }
-    _hadWindows = false;
+    if (!on && _hadWindows) {
+      _hadWindows = false;
+      unawaited(_safe(host.quitIfNoWindows()));
+    }
     notifyListeners();
   }
 
-  void _watchEmpty(bool empty) {
-    if (!empty || !_hadWindows) {
+  bool get _hasUnclosedWindows =>
+      _latest?.topLevel.any((top) => !_locallyClosed.contains(top.windowId)) ?? false;
+
+  void _watchEmpty() {
+    if (_hasUnclosedWindows || !_hadWindows) {
       _emptyTimer?.cancel();
       _emptyTimer = null;
       return;
     }
     _emptyTimer ??= Timer(kAppWindowsEmptyEnd, () {
       _emptyTimer = null;
-      if (_disposed || !on || _windows.isNotEmpty) return;
-      // The last window was closed: the application is not there to use any more.
+      if (_disposed || !on || _windows.isNotEmpty || _hasUnclosedWindows) return;
       unawaited(appView.endNow());
     });
   }
@@ -340,7 +364,8 @@ class SessionAppWindows extends ChangeNotifier {
   ) async {
     final window = AppLocalWindow(top.windowId, top, children)
       ..icon = snapshot.iconPng ?? appView.launch?.icon
-      ..hostSize = appWindowSizePx(top);
+      ..hostSize = appWindowSizePx(top)
+      .._framesPerSecond = session.currentStats.displayFps[top.streamId];
     window.localSize = window.hostSize;
     final spec = _spec(window);
     window.applied = spec;
@@ -375,6 +400,7 @@ class SessionAppWindows extends ChangeNotifier {
     for (final event in openingEvents) {
       if (event.viewId == viewId) _onHostEvent(event);
     }
+    _reportPresence(window);
     if (!window._closing && window.info.active) unawaited(_safe(host.activate(viewId)));
   }
 
@@ -414,6 +440,7 @@ class SessionAppWindows extends ChangeNotifier {
     AppViewWindows snapshot,
   ) {
     final before = window.info;
+    if (before.streamId != top.streamId) window._framesPerSecond = null;
     window.setInfo(top, children);
     window.icon = snapshot.iconPng ?? window.icon;
     final viewId = window.viewId;
@@ -421,7 +448,7 @@ class SessionAppWindows extends ChangeNotifier {
     final hostChanged = window.hostSize == null || !sameWindowSize(window.hostSize!, hostSize);
     window.hostSize = hostSize;
     if (before.streamId != top.streamId) {
-      _reportVisibility(window);
+      _reportPresence(window);
       if (window.focused) {
         // Its picture came from another stream: the keyboard is to follow it.
         appView.reportFocus(window, focused: true, displayId: top.streamId);
@@ -583,14 +610,14 @@ class SessionAppWindows extends ChangeNotifier {
       case RemoteAppWindowStateChanged(:final state):
         _onState(window, state);
       case RemoteAppWindowVisibilityChanged(:final visible):
-        if (window._visible != visible) {
-          window._visible = visible;
-          _reportVisibility(window);
-        }
+        final before = window.presence;
+        window._visible = visible;
+        if (window.presence != before) window.touch();
+        _reportPresence(window);
       case RemoteAppWindowActivated(:final active):
         _setFocused(window, active);
       case RemoteAppWindowCloseRequested():
-        unawaited(closeRemote(window));
+        unawaited(closeLocal(window));
       case RemoteAppWindowClosed():
         if (_host case final host?) {
           unawaited(_closeWindow(host, window, nativeClosed: true));
@@ -599,11 +626,33 @@ class SessionAppWindows extends ChangeNotifier {
     }
   }
 
-  void _reportVisibility(AppLocalWindow window) {
+  void _reportPresence(AppLocalWindow window) {
+    if (window._closing) return;
     final streamId = window.info.streamId;
-    final visible = window._visible;
-    if (streamId != null && visible != null && !window._closing) {
-      unawaited(_safe(access.reportAppViewWindowVisibility(window.id, streamId, visible)));
+    final presence = window.presence;
+    final report = streamId == null ? null : (streamId, presence);
+    if (window._reportedPresence == report) return;
+    window._reportedPresence = report;
+    if (streamId != null) {
+      unawaited(
+        _safe(
+          access.reportAppViewWindowVisibility(
+            window.id,
+            streamId,
+            presence != AppWindowPresence.hidden,
+            presence: AppViewWindowPresence.values.byName(presence.name),
+          ),
+        ),
+      );
+    }
+  }
+
+  void _onStats(SessionStats stats) {
+    for (final window in _windows.values) {
+      final fps = stats.displayFps[window.info.streamId];
+      if (window._framesPerSecond == fps) continue;
+      window._framesPerSecond = fps;
+      window.touch();
     }
   }
 
@@ -686,21 +735,10 @@ class SessionAppWindows extends ChangeNotifier {
   }
 
   void _onState(AppLocalWindow window, RemoteAppWindowState state) {
-    final before = window.state;
-    if (before == state) return;
+    if (window.state == state) return;
     window.state = state;
     window.touch();
-    switch (state) {
-      case RemoteAppWindowState.minimized:
-        unawaited(_operate(window, AppViewWindowAction.minimize));
-      case RemoteAppWindowState.normal:
-        // Back from being minimised: it is the window in use again.
-        if (before == RemoteAppWindowState.minimized) {
-          unawaited(_operate(window, AppViewWindowAction.activate));
-        }
-      case RemoteAppWindowState.maximized || RemoteAppWindowState.fullscreen:
-        break;
-    }
+    _reportPresence(window);
     // The size that goes with the new state follows in a moment; asked for even where
     // it does not.
     window._resizeTimer?.cancel();
@@ -727,16 +765,50 @@ class SessionAppWindows extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The user closed the window (Alt+F4, the task bar): the application is asked to,
-  /// and the window goes when it is gone from the list. It may stay (the application
-  /// asks to save first).
-  Future<void> closeRemote(AppLocalWindow window) => _operate(window, AppViewWindowAction.close);
+  /// Closes this native window and removes its stream from the subscription.
+  Future<void> closeLocal(AppLocalWindow window) async {
+    final host = _host;
+    if (host == null || window._closing) return;
+    _locallyClosed.add(window.id);
+    final closing = _closeWindow(host, window);
+    final unsubscribe = _safe(
+      access.setAppViewWindowsSubscribed(
+        [window.id],
+        appViewId: appView.appViewId,
+        subscribed: false,
+      ),
+    );
+    _watchEmpty();
+    notifyListeners();
+    await Future.wait([closing, unsubscribe]);
+  }
+
+  /// Whether the host negotiated normal termination of the remote application.
+  bool get canQuitApplication => appView.state.quitApplicationSupported;
+
+  /// Asks the application to quit and leaves any confirmation to the application.
+  Future<void> quitApplication() async {
+    if (!on || !canQuitApplication) return;
+    await access.operateAppViewWindow(
+      0,
+      AppViewWindowAction.quitApplication,
+      appViewId: appView.appViewId,
+    );
+  }
+
+  /// Requests a fresh keyframe for this window's video stream.
+  void refreshPicture(AppLocalWindow window) {
+    final streamId = window.info.streamId;
+    if (streamId == null || window._closing) return;
+    unawaited(_safe(access.refreshAppViewWindow(streamId)));
+  }
 
   /// The keyboard went into [window] (it was activated), or left it.
   void _setFocused(AppLocalWindow window, bool focused) {
     if (window.focused == focused) return;
     window.focused = focused;
     if (focused) _lastFocused = window.id;
+    _reportPresence(window);
     appView.reportFocus(window, focused: focused, displayId: window.info.streamId);
     if (focused) _bringRemoteForward(window);
     window.touch();
@@ -763,9 +835,29 @@ class SessionAppWindows extends ChangeNotifier {
     );
   }
 
-  /// Brings the windows of the application to the front, the one the user was in
-  /// last the foremost.
+  /// Reopens locally closed windows and brings the application to the front.
   void bringForward() {
+    if (_locallyClosed.isNotEmpty && on) {
+      final ids = _locallyClosed.toList();
+      _locallyClosed.clear();
+      _watchEmpty();
+      unawaited(
+        _safe(
+          access.setAppViewWindowsSubscribed(
+            ids,
+            appViewId: appView.appViewId,
+            subscribed: true,
+          ),
+        ),
+      );
+      _raiseAfterSync = true;
+      _requestSync();
+      return;
+    }
+    _raiseWindows();
+  }
+
+  void _raiseWindows() {
     final host = _host;
     if (host == null) return;
     final last = focusedWindow;
@@ -827,26 +919,6 @@ class SessionAppWindows extends ChangeNotifier {
     final viewId = window.viewId;
     final host = _host;
     if (viewId != null && host != null) await _safe(host.setState(viewId, state));
-  }
-
-  // Drags the other computer carries out -------------------------------------------
-
-  void _onDrag(AppViewDrag drag) {
-    if (drag.appViewId != (appView.appViewId ?? 0)) return;
-    final window = _windows[drag.windowId];
-    final host = _host;
-    final viewId = window?.viewId;
-    if (window == null || host == null || viewId == null) return;
-    if (drag.phase == AppViewDragPhase.start) window.dragShift = Offset.zero;
-    final target = dragShiftPx(drag, window.info.pixelsPerPoint);
-    final delta = target - window.dragShift;
-    if (delta != Offset.zero) {
-      window.dragShift = target;
-      unawaited(_safe(host.moveBy(viewId, delta)));
-    }
-    // The pointer goes back to being told in the window's own place when the drag is over.
-    // (What was moved stays moved; the shift is only what the pointer has to add.)
-    if (drag.phase == AppViewDragPhase.end) window.dragShift = Offset.zero;
   }
 
   // The end ----------------------------------------------------------------------

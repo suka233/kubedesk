@@ -720,6 +720,16 @@ void WindowManager::Send(const char* method, Map args) {
   channel_->InvokeMethod(method, std::make_unique<Value>(std::move(args)));
 }
 
+void WindowManager::RequestQuitIfNoWindows() {
+  if (!desktop_.keep_in_tray() && FindByViewId(main_view_id_) &&
+      std::none_of(entries_.begin(), entries_.end(), [](const auto& item) {
+        return item.second.kind != WindowKind::kRemoteAppPopup &&
+               IsWindowVisible(item.second.hwnd);
+      })) {
+    Send("quitRequested", {});
+  }
+}
+
 bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
                                   LPARAM lparam, LRESULT* result) {
   if (message == WM_ENDSESSION && wparam) {
@@ -825,18 +835,12 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
         entries_.erase(entry->view_id);
       } else {
         const int64_t id = entry->view_id;
-        const bool was_popup = entry->kind == WindowKind::kRemoteAppPopup;
         if (entry->window) zombies_.push_back(std::move(entry->window));
         entries_.erase(id);
         Send("windowClosed", {{Value("viewId"), Value(id)},
                               {Value("remoteApp"), Value(remote)}});
-        // A direct launch can have a hidden main view and a single app window.
-        if (!was_popup && !desktop_.keep_in_tray() && FindByViewId(main_view_id_) &&
-            std::none_of(entries_.begin(), entries_.end(), [](const auto& item) {
-              return item.second.kind != WindowKind::kRemoteAppPopup && IsWindowVisible(item.second.hwnd);
-            })) {
-          Send("quitRequested", {});
-        }
+        // Remote app views allow another window to open before their session ends.
+        if (!remote) RequestQuitIfNoWindows();
       }
       return false;
   }
@@ -1014,22 +1018,6 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
   } else if (method == "updateRemoteAppWindow") {
     if (entry) UpdateRemoteWindow(args, *entry, *result);
     else result->Success();
-  } else if (method == "moveRemoteAppWindowBy") {
-    const auto delta = PixelPoint(args, "dx", "dy");
-    if (!delta || (entry && !IsRemoteApp(entry->kind))) {
-      result->Error("bad_arguments", "Expected a remote app view and pixel displacement.");
-      return;
-    }
-    if (entry && !entry->fullscreen && !IsIconic(entry->hwnd) && !IsZoomed(entry->hwnd)) {
-      RECT frame;
-      if (GetWindowRect(entry->hwnd, &frame) &&
-          !SetRemoteBounds(*entry, {frame.left + delta->x, frame.top + delta->y},
-                           {}, SWP_NOSIZE)) {
-        result->Error("window_bounds", "Could not move the remote app window.");
-        return;
-      }
-    }
-    result->Success();
   } else if (method == "setRemoteAppWindowState") {
     const std::string state = Str(args, "state");
     if ((state != "normal" && state != "minimized" && state != "maximized" &&
@@ -1038,6 +1026,9 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
       return;
     }
     if (entry && entry->kind == WindowKind::kRemoteApp) SetRemoteWindowState(*entry, state);
+    result->Success();
+  } else if (method == "quitIfNoWindows") {
+    RequestQuitIfNoWindows();
     result->Success();
   } else if (method == "closeWindow") {
     if (entry && entry->window) {

@@ -185,6 +185,7 @@ class AppViewState {
   const AppViewState({
     this.supported = false,
     this.windowsSupported = false,
+    this.quitApplicationSupported = false,
     this.multiSupported = false,
     this.views = const {},
     this.available = false,
@@ -204,6 +205,9 @@ class AppViewState {
   /// Both computers can also show each window of the application as a window of
   /// its own ([AppViewDisplay.seamless]), not only the application on one screen.
   final bool windowsSupported;
+
+  /// The host accepts a normal quit request for a seamless application.
+  final bool quitApplicationSupported;
 
   /// Multiple views can use this connection concurrently.
   final bool multiSupported;
@@ -248,6 +252,7 @@ class AppViewState {
     return AppViewState(
       supported: supported,
       windowsSupported: windowsSupported,
+      quitApplicationSupported: quitApplicationSupported,
       multiSupported: multiSupported,
       available: available,
       unavailableCode: unavailableCode,

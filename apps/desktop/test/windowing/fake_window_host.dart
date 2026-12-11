@@ -21,6 +21,7 @@ class FakeWindowHost implements WindowHost {
   int _nextViewId;
 
   final List<String> calls = [];
+  int emptyQuitChecks = 0;
   bool ghostVisible = false;
   final Map<int, String> titles = {};
   final Map<int, Uint8List?> icons = {};
@@ -92,6 +93,11 @@ class FakeWindowHost implements WindowHost {
       );
     }
     return id;
+  }
+
+  @override
+  Future<void> quitIfNoWindows() async {
+    emptyQuitChecks++;
   }
 
   @override
@@ -219,15 +225,6 @@ class FakeWindowHost implements WindowHost {
             : (contentSizePx: contentSize, scale: ratio),
       ),
     );
-  }
-
-  @override
-  Future<void> moveRemoteAppWindowBy(int viewId, Offset deltaPx) async {
-    if (remoteAppStates[viewId] != RemoteAppWindowState.normal) return;
-    final window = windows.firstWhere((w) => w.viewId == viewId);
-    final position = window.content.topLeft + deltaPx;
-    calls.add('moveBy:$viewId:${deltaPx.dx.round()},${deltaPx.dy.round()}');
-    moved(viewId, position);
   }
 
   @override

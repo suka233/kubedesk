@@ -167,6 +167,33 @@ pub trait AppViewLease: Send {
     fn operate_window(&mut self, _operation: wire::AppViewWindowOperation) -> Outcome<()> {
         Err(Status::Unsupported)
     }
+    /// Asks the original application process to quit through its normal lifecycle.
+    fn quit_application(&mut self) -> Outcome<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let target = self.target();
+            let started = target.process_started.ok_or(Status::AppNotFound)?;
+            kd_capture::with_platform_context(|| {
+                use kd_a11y::workspace::{Process, quit};
+                quit(
+                    Process {
+                        pid: target.pid,
+                        started,
+                    },
+                    &[],
+                )
+                .map_err(|error| match error {
+                    kd_a11y::Error::WindowNotFound => Status::AppNotFound,
+                    kd_a11y::Error::PermissionDenied(_) => Status::AccessibilityDenied,
+                    _ => Status::NotActive,
+                })
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(Status::Unsupported)
+        }
+    }
     /// Restores the windows and releases the screen. Drop must also restore on cancellation.
     fn restore(&mut self) -> Outcome<()>;
 }
@@ -913,7 +940,7 @@ impl HostSession {
     ) -> Vec<watch::Receiver<()>> {
         let stops = if let Some(published) = self.owned_app_view(target) {
             if self.app_view_has_focus(&published) {
-                self.observe_window_drag(true);
+                self.observe_window_move(true);
                 if let Err(error) = self.release_input() {
                     tracing::warn!(%error, "could not release input for app view");
                 }
@@ -966,7 +993,7 @@ impl HostSession {
             return;
         };
         if active.lease.restoring() {
-            self.clear_window_drag(target);
+            self.clear_window_move(target);
         }
         let mut removed = self
             .owned_app_view(target)
@@ -1092,7 +1119,6 @@ impl HostSession {
         grants: &[Permission],
         mut video: MatchWindowVideo<'_>,
     ) -> Result<()> {
-        self.send_window_drags().await?;
         let (active, status, takeover, prepared) = match effect {
             AppViewEffect::Listed(result) => {
                 let result = if grants.contains(&Permission::View) {
@@ -1586,7 +1612,10 @@ impl HostSession {
                 .and_then(|active| active.display.clone())
                 .map(Into::into),
             app_view_id: self.app_view_wire_id(target.unwrap_or_default()),
-            subscription: selection.map(|display_ids| wire::SubscribeDisplays { display_ids }),
+            subscription: selection.map(|display_ids| wire::SubscribeDisplays {
+                display_ids,
+                ..Default::default()
+            }),
             occupant_participant_id: (end.status == Status::Occupied)
                 .then(|| self.app_view_availability(grants).occupant)
                 .flatten(),

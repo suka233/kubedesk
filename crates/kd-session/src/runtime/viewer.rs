@@ -109,6 +109,8 @@ pub struct SessionStats {
     pub decoded_frames: u64,
     pub dropped_frames: u64,
     pub fps: f64,
+    /// Decoded frames per second for each application window with a received frame.
+    pub display_fps: BTreeMap<u64, f64>,
     pub bitrate_bps: u64,
     pub rtt: Duration,
     pub mean_decode_time: Duration,
@@ -130,6 +132,7 @@ enum Command {
     WindowsSession(WindowsSessionCandidate, oneshot::Sender<Selection>),
     Select(u64, oneshot::Sender<Result<()>>),
     Subscribe(Vec<u64>, oneshot::Sender<Result<()>>),
+    AppWindowSubscription(wire::AppViewWindowSubscription, oneshot::Sender<Result<()>>),
     VirtualDisplay(VirtualDisplayAction, oneshot::Sender<Result<u64>>),
     MatchWindow(
         wire::MatchWindowAction,
@@ -875,6 +878,9 @@ impl ViewerSession {
             windows_supported: app_view_supported
                 && ready.negotiated.app_view_windows
                 && !ready.recording_required,
+            quit_application_supported: app_view_supported
+                && ready.negotiated.app_view_quit
+                && !ready.recording_required,
             availability: if !app_view_supported {
                 wire::AppViewStatus::Unsupported
             } else if !ready.permissions.contains(&Permission::View) {
@@ -888,12 +894,6 @@ impl ViewerSession {
         });
         let (app_windows, observed_windows) = watch::channel(None);
         let (app_window_lists, observed_window_lists) = watch::channel(BTreeMap::new());
-        let app_view_control = AppViewControl {
-            commands: commands.downgrade(),
-            supported: app_view_supported,
-            windows: observed_windows,
-            all_windows: observed_window_lists,
-        };
         let (cursor, observed_cursor) = watch::channel(CursorSnapshot::default());
         let cursor_follow = ready
             .negotiated
@@ -903,6 +903,13 @@ impl ViewerSession {
             codec: ready.negotiated.codec,
             ..Default::default()
         });
+        let app_view_control = AppViewControl {
+            commands: commands.downgrade(),
+            supported: app_view_supported,
+            windows: observed_windows,
+            all_windows: observed_window_lists,
+            stats: observed_stats.clone(),
+        };
         let (preferred_video_codec, observed_preferred_codec) = watch::channel(None);
         let supports_video_codec_switch = ready.supports_video_codec_switch();
         let (link_status, observed_link) =
@@ -1219,7 +1226,9 @@ impl ViewerSession {
         #[cfg(feature = "workspace")]
         let mut window_video = WorkspaceVideo::default();
         let mut sampled = Instant::now();
+        let mut displays_sampled = sampled;
         let mut count = 0_u64;
+        let mut display_counts = HashMap::<u64, u64>::new();
         let mut bytes = 0_u64;
         let mut decode_us = 0_u128;
         let mut stats = self.stats.borrow().clone();
@@ -1377,8 +1386,7 @@ impl ViewerSession {
                                 let selected = self.selected.borrow().clone().unwrap_or_default();
                                 if selected != subscription.display_ids {
                                     sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays {
-                                        display_ids: selected.clone(),
-                                    }))).await?;
+                                        display_ids: selected.clone(), ..Default::default() }))).await?;
                                 }
                                 // The first keyframe can arrive on Video before this control reply.
                                 for display_id in selected {
@@ -1438,20 +1446,10 @@ impl ViewerSession {
                         }
                         Some(Payload::AppViewWindows(snapshot)) if ready.negotiated.app_view_windows => {
                             if let Some(display_ids) = self.update_app_windows(snapshot)? {
-                                sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids }))).await?;
+                                sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids, ..Default::default() }))).await?;
                             }
                         }
-                        Some(Payload::AppViewDrag(drag)) if ready.negotiated.app_view_windows => {
-                            if drag.window_id == 0 || drag.stream_id == 0
-                                || drag.phase() == wire::AppViewDragPhase::Unspecified
-                                || !drag.dx_points.is_finite() || !drag.dy_points.is_finite()
-                            {
-                                return Err(Error::Protocol("invalid app view drag"));
-                            }
-                            if !app_view_multi || self.app_view_display(drag.app_view_id).is_some() {
-                                let _ = self.session.events.send(SessionEvent::AppViewDrag(drag));
-                            }
-                        }
+                        Some(Payload::AppViewDrag(_)) => {}
                         Some(Payload::AppViewNotification(notification)) if ready.negotiated.app_view_notifications => {
                             if notification.sequence != 0
                                 && notification.app_name.len() <= super::MAX_APP_NAME_BYTES
@@ -1754,7 +1752,37 @@ impl ViewerSession {
                             }
                             self.video_codecs.retry_displays(&ids);
                             self.set_selected(ids.clone());
-                            sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids: ids }))).await?;
+                            sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids: ids, ..Default::default() }))).await?;
+                            let _ = reply.send(Ok(()));
+                        }
+                        Some(Command::AppWindowSubscription(update, reply)) => {
+                            if !self.grants.borrow().contains(&Permission::View) {
+                                let _ = reply.send(Err(Error::PermissionDenied));
+                                continue;
+                            }
+                            let request = if ready.negotiated.app_view_window_subscription {
+                                wire::SubscribeDisplays {
+                                    app_view_windows: Some(update),
+                                    ..Default::default()
+                                }
+                            } else {
+                                let mut selected = self.selected.borrow().clone().unwrap_or_default();
+                                if let Some(snapshot) = self.app_window_lists.borrow().get(&update.app_view_id) {
+                                    for id in snapshot.windows.iter().filter_map(|window| {
+                                        (window.parent_window_id.is_none() && update.window_ids.contains(&window.window_id))
+                                            .then_some(window.stream_id).flatten()
+                                    }) {
+                                        if update.subscribed {
+                                            if !selected.contains(&id) { selected.push(id); }
+                                        } else {
+                                            selected.retain(|&selected| selected != id);
+                                        }
+                                    }
+                                }
+                                self.set_selected(selected.clone());
+                                wire::SubscribeDisplays { display_ids: selected, ..Default::default() }
+                            };
+                            sender.send(message(Payload::SubscribeDisplays(request))).await?;
                             let _ = reply.send(Ok(()));
                         }
                         Some(Command::VirtualDisplay(action, reply)) => {
@@ -1913,6 +1941,9 @@ impl ViewerSession {
                                 }
                                 stats.decoded_frames += 1; count += 1; bytes += frame.encoded_bytes as u64; decode_us += frame.decode_time.as_micros();
                                 let display_id = frame.display_id;
+                                if is_window_display(self.displays.borrow().as_ref(), display_id) {
+                                    *display_counts.entry(display_id).or_default() += 1;
+                                }
                                 let frame = Arc::new(frame);
                                 if self.decoded_frames.receiver_count() > 0 {
                                     let _ = self.decoded_frames.send(frame.clone());
@@ -1960,6 +1991,18 @@ impl ViewerSession {
                     self.recording.checkpoint()?;
                     let elapsed = sampled.elapsed().as_secs_f64().max(0.001);
                     stats.fps = count as f64 / elapsed;
+                    let display_elapsed = displays_sampled.elapsed().as_secs_f64();
+                    if display_elapsed >= 0.95 {
+                        let frames = self.display_frames.borrow();
+                        stats.display_fps.retain(|id, fps| {
+                            *fps = display_counts.remove(id).unwrap_or_default() as f64 / display_elapsed;
+                            frames.contains_key(id)
+                        });
+                        stats.display_fps.extend(display_counts.drain().filter_map(|(id, count)| {
+                            frames.contains_key(&id).then_some((id, count as f64 / display_elapsed))
+                        }));
+                        displays_sampled = Instant::now();
+                    }
                     stats.bitrate_bps = (bytes as f64 * 8.0 / elapsed) as u64;
                     stats.mean_decode_time = Duration::from_micros((decode_us / u128::from(count.max(1))).min(u128::from(u64::MAX)) as u64);
                     if let Some(rtt) = take_rtt(rtt, video_generation) { stats.rtt = rtt; }

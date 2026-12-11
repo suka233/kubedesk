@@ -172,6 +172,12 @@ message Hello {
   bool app_view_multi = 875;
   // Supports reporting whether the controller's native window is visible.
   bool app_view_window_visibility = 876;
+  // Supports reporting the foreground, background and hidden states.
+  bool app_view_window_presence = 877;
+  // Supports requesting a normal quit of the application in a seamless view.
+  bool app_view_quit = 878;
+  // Supports changing subscriptions by application window ID.
+  bool app_view_window_subscription = 879;
 }
 
 message Presence {
@@ -702,6 +708,15 @@ message SelectDisplay {
 // up to eight additional application window streams.
 message SubscribeDisplays {
   repeated uint64 display_ids = 850;
+  // If present, changes only these application windows in the current selection.
+  // Sent without display_ids and only with app_view_window_subscription.
+  AppViewWindowSubscription app_view_windows = 851;
+}
+
+message AppViewWindowSubscription {
+  uint64 app_view_id = 1;
+  repeated uint64 window_ids = 2;
+  bool subscribed = 3;
 }
 
 enum DisplayStreamStatus {
@@ -972,6 +987,14 @@ message AppViewWindowVisibility {
   uint64 window_id = 1;
   uint64 stream_id = 2;
   bool visible = 3;
+  AppViewWindowPresence presence = 4;
+}
+
+enum AppViewWindowPresence {
+  APP_VIEW_WINDOW_PRESENCE_UNSPECIFIED = 0;
+  APP_VIEW_WINDOW_PRESENCE_FOREGROUND = 1;
+  APP_VIEW_WINDOW_PRESENCE_BACKGROUND = 2;
+  APP_VIEW_WINDOW_PRESENCE_HIDDEN = 3;
 }
 
 message AppViewWindows {
@@ -993,9 +1016,11 @@ enum AppViewWindowAction {
   APP_VIEW_WINDOW_ACTION_CLOSE = 3;
   APP_VIEW_WINDOW_ACTION_ZOOM = 4;
   APP_VIEW_WINDOW_ACTION_MINIMIZE = 5;
+  APP_VIEW_WINDOW_ACTION_QUIT_APPLICATION = 6;
 }
 
 message AppViewWindowOperation {
+  // Zero for QuitApplication, which addresses the application view itself.
   uint64 window_id = 1;
   AppViewWindowAction action = 2;
   // Resize and Zoom use the controller's desired physical content size.
@@ -1003,6 +1028,7 @@ message AppViewWindowOperation {
   uint32 height_px = 4;
 }
 
+// Legacy wire values. Current hosts do not send window movement.
 enum AppViewDragPhase {
   APP_VIEW_DRAG_PHASE_UNSPECIFIED = 0;
   APP_VIEW_DRAG_PHASE_START = 1;
@@ -1022,7 +1048,7 @@ message AppViewDrag {
 
 message AppViewPointer {
   // The display ID is the window stream ID. Coordinates are relative to the
-  // top-level window, including signed offsets for its popups and drag motion.
+  // top-level window, including signed offsets for its popups.
   MouseMove position = 1;
   oneof action {
     MouseButton button = 2;

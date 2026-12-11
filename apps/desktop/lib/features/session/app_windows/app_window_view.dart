@@ -310,7 +310,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
 
   // The pointer -------------------------------------------------------------
 
-  (int, int) _point(Offset local) => hostPoint(local, _ratio, shift: _window.dragShift);
+  (int, int) _point(Offset local) => hostPoint(local, _ratio);
 
   (int, int)? _fileDropPoint(Offset viewPoint) {
     final box = _surface.currentContext?.findRenderObject();
@@ -418,9 +418,6 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   void _buttons(PointerEvent e) {
     final mask = _maskOf(e);
     final changed = mask ^ _held;
-    // A new gesture is told in the window as it is now: what a drag of the other computer
-    // left of the last one (its end never came) is forgotten.
-    if (changed & mask & kPrimaryButton != 0) _window.dragShift = Offset.zero;
     final at = _at(e.localPosition);
     final onPlate = _onPlate(e.localPosition);
     _held = mask;
@@ -574,7 +571,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
                     layout: buttons,
                     active: focused,
                     maximized: _window.maximized,
-                    onClose: () => unawaited(_windows.closeRemote(_window)),
+                    onClose: () => unawaited(_windows.closeLocal(_window)),
                     onMinimize: () => unawaited(_windows.minimize(_window)),
                     onZoom: () => _windows.toggleMaximized(_window),
                     cover: stream == null

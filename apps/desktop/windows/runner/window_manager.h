@@ -142,6 +142,7 @@ class WindowManager {
   bool SetFullscreenBounds(Entry& entry, HMONITOR monitor,
                            bool frame_changed = false);
   void Send(const char* method, Map args);
+  void RequestQuitIfNoWindows();
   Entry* FindByViewId(int64_t view_id);
   Entry* FindByHwnd(HWND hwnd);
 

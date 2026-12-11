@@ -287,13 +287,13 @@ void main() {
       await tester.tapAt(_disc(1));
       await settle(tester);
       expect(rig.host.remoteAppStates[view], RemoteAppWindowState.minimized);
-      expect(rig.session.appViewWindowLog, contains('minimize 1'));
+      expect(rig.session.appViewWindowLog, isNot(contains('minimize 1')));
       expect(rig.windows.windowById(1), isNotNull, reason: 'minimizing keeps the window');
 
       await tester.tapAt(_disc(0));
       await settle(tester);
-      expect(rig.session.appViewWindowLog, contains('close 1'));
       expect(rig.windows.windowById(1), isNull);
+      expect(rig.session.appViewWindowLog, isNot(contains('close 1')));
       expect(rig.windows.windowById(2), isNotNull, reason: 'only this window is closed');
     });
 
@@ -332,7 +332,8 @@ void main() {
       await mouse.moveTo(_disc(0) + const Offset(2, 2));
       await mouse.up();
       await settle(tester);
-      expect(rig.session.appViewWindowLog, contains('close 1'));
+      expect(rig.windows.windowById(1), isNull);
+      expect(rig.session.appViewWindowLog, isNot(contains('close 1')));
     });
 
     seamlessTest('are spoken as what they do', (tester) async {
@@ -495,7 +496,8 @@ void main() {
       expect(find.byKey(const ValueKey('app-window-close')), findsOneWidget);
       await tester.tapAt(_disc(0));
       await settle(tester);
-      expect(rig.session.appViewWindowLog, contains('close 1'));
+      expect(rig.windows.windowById(1), isNull);
+      expect(rig.session.appViewWindowLog, isNot(contains('close 1')));
     });
   });
 

@@ -74,30 +74,20 @@ Offset popupScreenPosition(Offset parentScreenPx, AppViewWindow parent, AppViewW
 /// The position of the other computer's pointer for a position [local] in a view:
 /// physical pixels from the top-left corner of the window's content. [origin] is where
 /// the view's own corner is in that space (zero for the window, the place of the menu
-/// for a menu's window), [shift] how far the window was moved by a drag the other
-/// computer carries out, which the pointer has to be told in the window's place from
-/// before the drag.
+/// for a menu's window).
 (int, int) hostPoint(
   Offset local,
   double pixelRatio, {
   Offset origin = Offset.zero,
-  Offset shift = Offset.zero,
 }) => (
-  (local.dx * pixelRatio + origin.dx + shift.dx).round(),
-  (local.dy * pixelRatio + origin.dy + shift.dy).round(),
+  (local.dx * pixelRatio + origin.dx).round(),
+  (local.dy * pixelRatio + origin.dy).round(),
 );
 
 /// Whether a press at [y] (physical pixels from the top of the window) may be on the
 /// system's title bar.
 bool mayBeTitleBar(AppViewWindow window, int y) =>
     y >= 0 && y < kAppTitleBandPoints * window.pixelsPerPoint;
-
-/// How far a drag the other computer reported has moved the window, in physical
-/// pixels, rounded to whole pixels as the window is.
-Offset dragShiftPx(AppViewDrag drag, double pixelsPerPoint) => Offset(
-  (drag.dxPoints * pixelsPerPoint).roundToDouble(),
-  (drag.dyPoints * pixelsPerPoint).roundToDouble(),
-);
 
 /// Whether two sizes are the same size as far as windows go (to a pixel and a half).
 bool sameWindowSize(Size a, Size b) =>

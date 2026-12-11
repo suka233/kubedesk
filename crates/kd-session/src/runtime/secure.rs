@@ -217,6 +217,7 @@ pub enum SessionEvent {
     /// A remote application input or system-window notification from the host.
     AppViewNotice(super::AppViewNotice),
     /// Cumulative position of a window being dragged through remote input.
+    /// Legacy event retained for API compatibility. It is no longer emitted.
     AppViewDrag(kd_proto::v1::AppViewDrag),
     /// A visible notification from the remote application owned by this session.
     AppViewNotification(kd_proto::v1::AppViewNotification),

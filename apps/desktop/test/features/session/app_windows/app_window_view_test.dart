@@ -369,52 +369,25 @@ void main() {
       await settle(tester);
       expect(session.probes, 0);
       expect(_input(rig), isEmpty);
-      expect(rig.session.appViewWindowLog, contains('close 1'));
+      expect(rig.windows.windowById(1), isNull);
+      expect(rig.session.appViewWindowLog, isNot(contains('close 1')));
     });
 
-    seamlessTest('a title bar drawn by the app: the window follows, the pointer keeps its place', (
+    seamlessTest('a title bar drawn by the app forwards pointer coordinates without local motion', (
       tester,
     ) async {
       final rig = await _rig(tester, [window(1, active: true)]);
       await _pump(tester, rig, 1);
-      final stream = rig.windows.windowById(1)!.info.streamId!;
       final mouse = await _mouse(tester, const Offset(100, 10));
       await mouse.down(const Offset(100, 10));
       await settle(tester);
-      await mouse.moveTo(const Offset(110, 10));
-      await settle(tester);
-      // The other computer drags its window, and tells how far it went (in points).
-      rig.session
-        ..simulateAppViewDrag(
-          AppViewDrag(
-            windowId: 1,
-            streamId: stream,
-            phase: AppViewDragPhase.start,
-            dxPoints: 0,
-            dyPoints: 0,
-          ),
-        )
-        ..simulateAppViewDrag(
-          AppViewDrag(
-            windowId: 1,
-            streamId: stream,
-            phase: AppViewDragPhase.move,
-            dxPoints: 10,
-            dyPoints: 0,
-          ),
-        );
-      await settle(tester);
-      expect(rig.host.calls, contains('moveBy:${rig.view(1)}:20,0'));
-      // The window is under the pointer again, so the pointer is at the same place in it;
-      // the other computer is told where it is by where the window was when it began.
-      rig.session.appViewPointerLog.clear();
-      await mouse.moveTo(const Offset(110, 10));
       await mouse.moveTo(const Offset(112, 10));
       await settle(tester);
-      expect(_input(rig).last, 'move ${112 * 2 + 20},20');
+      expect(_input(rig).last, 'move 224,20');
+      expect(rig.host.calls, isNot(contains('drag:${rig.view(1)}')));
       await mouse.up();
       await settle(tester);
-      expect(_input(rig).last, 'left up ${112 * 2 + 20},20');
+      expect(_input(rig).last, 'left up 224,20');
     });
 
     seamlessTest('a window that sends nothing sends nothing', (tester) async {

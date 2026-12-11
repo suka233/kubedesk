@@ -104,28 +104,12 @@ void main() {
       expect(hostPoint(const Offset(10, 10), 2, origin: const Offset(-50, 250)), (-30, 270));
     });
 
-    test('a window the other computer drags is told as it was before', () {
-      expect(hostPoint(const Offset(50, 40), 2, shift: const Offset(70, 30)), (170, 110));
-    });
-
     test('only the top of the window may be a title bar', () {
       final w = window(1);
       expect(mayBeTitleBar(w, 0), isTrue);
       expect(mayBeTitleBar(w, 127), isTrue);
       expect(mayBeTitleBar(w, 128), isFalse);
       expect(mayBeTitleBar(w, -3), isFalse);
-    });
-
-    test('a drag of the other computer is whole pixels', () {
-      const drag = AppViewDrag(
-        windowId: 1,
-        streamId: 2,
-        phase: AppViewDragPhase.move,
-        dxPoints: 10.26,
-        dyPoints: -4.9,
-      );
-      expect(dragShiftPx(drag, 2), const Offset(21, -10));
-      expect(dragShiftPx(drag, 1), const Offset(10, -5));
     });
   });
 

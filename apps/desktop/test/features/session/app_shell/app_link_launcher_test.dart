@@ -242,6 +242,20 @@ void main() {
     expect(r.presenter.shown, 1);
     final fronted = r.shell.host.calls.skip(calls).where((c) => c.startsWith('focus:')).toList();
     expect(fronted, containsAll(['focus:${r.shell.rig.view(1)}', 'focus:${r.shell.rig.view(2)}']));
+
+    final windows = r.shell.rig.windows;
+    final closed = windows.windowById(2)!;
+    final stream = closed.info.streamId!;
+    await windows.closeLocal(closed);
+    await settle(tester);
+    expect(windows.windowById(2), isNull);
+    expect(r.shell.rig.session.subscribedDisplayIds, isNot(contains(stream)));
+
+    expect(await r.launcher.open(_chrome), AppLinkResult.activated);
+    await settle(tester);
+    expect(r.connects, hasLength(1));
+    expect(windows.windowById(2)!.viewId, isNot(closed.viewId));
+    expect(r.shell.rig.session.subscribedDisplayIds, contains(stream));
   });
 
   seamlessTest('two app links use one connection and keep windows and activity scoped', (
@@ -280,7 +294,7 @@ void main() {
     expect(await r.launcher.open(safariLink), AppLinkResult.activated);
     expect(session.started, hasLength(2));
 
-    await chrome.windows!.closeRemote(chromeWindow);
+    await chrome.windows!.closeLocal(chromeWindow);
     await settle(tester);
     await tester.pump(kAppWindowsEmptyEnd);
     await settle(tester);
@@ -290,7 +304,7 @@ void main() {
     expect(session.isClosed, isFalse);
     expect(r.shell.desktop.badges, {safariWindow.viewId: '7'});
 
-    await safari.windows!.closeRemote(safariWindow);
+    await safari.windows!.closeLocal(safariWindow);
     await settle(tester);
     await tester.pump(kAppWindowsEmptyEnd);
     await settle(tester);

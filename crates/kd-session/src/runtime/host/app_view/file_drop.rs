@@ -238,7 +238,7 @@ impl HostSession {
         }
         input.take_file_press(&mut **self.resources.input.borrow_mut(), app.target.pid)?;
         drop(input);
-        self.observe_window_drag(true);
+        self.observe_window_move(true);
         features.ready_host_drag(id, display_id)?;
         drag.handed_off = true;
         Ok(())

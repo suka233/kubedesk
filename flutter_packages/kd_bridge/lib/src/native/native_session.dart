@@ -387,8 +387,6 @@ class NativeRemoteSession
   @override
   Stream<Map<int, AppViewWindows>> get appViewWindowListChanges => _appWindows.listChanges;
   @override
-  Stream<AppViewDrag> get appViewDrags => _appWindows.drags;
-  @override
   Future<AppViewWindow?> operateAppViewWindow(
     int windowId,
     AppViewWindowAction action, {
@@ -403,8 +401,31 @@ class NativeRemoteSession
     appViewId: appViewId,
   );
   @override
-  Future<void> reportAppViewWindowVisibility(int windowId, int streamId, bool visible) =>
-      _appWindows.reportVisibility(windowId, streamId, visible);
+  Future<void> reportAppViewWindowVisibility(
+    int windowId,
+    int streamId,
+    bool visible, {
+    AppViewWindowPresence? presence,
+  }) => _appWindows.reportVisibility(windowId, streamId, visible, presence: presence);
+  @override
+  Future<void> setAppViewWindowsSubscribed(
+    List<int> windowIds, {
+    int? appViewId,
+    required bool subscribed,
+  }) async {
+    await _feature({
+      'kind': 'set_app_view_windows_subscribed',
+      'app_view_id': ?appViewId,
+      'window_ids': windowIds,
+      'subscribed': subscribed,
+    });
+  }
+
+  @override
+  Future<void> refreshAppViewWindow(int streamId) async {
+    await _feature({'kind': 'refresh_app_view_window', 'stream_id': streamId});
+  }
+
   @override
   Future<bool> probeAppViewDrag(int streamId, int x, int y) =>
       _appWindows.probeDrag(streamId, x, y);
@@ -864,8 +885,15 @@ class NativeRemoteSession
         _states.add(_state);
       case 'stats':
         final stats = event.stats!;
+        final displayFps = event.text.isEmpty
+            ? const <String, dynamic>{}
+            : jsonDecode(event.text) as Map<String, dynamic>;
         _stats = SessionStats(
           fps: stats.fps,
+          displayFps: Map.unmodifiable({
+            for (final entry in displayFps.entries)
+              int.parse(entry.key): (entry.value as num).toDouble(),
+          }),
           bitrateKbps: stats.bitrateKbps,
           rttMs: stats.rttMs.round(),
           path: nativeLinkPath(stats.path) ?? _stats.path,
@@ -927,8 +955,9 @@ class NativeRemoteSession
         }
       case 'app_view_windows':
         _appWindows.receive(event.text);
-      case 'app_view_drag':
-        _appWindows.receiveDrag(event.text);
+        if (_appWindows.current case final snapshot?) {
+          _setDisplaySubscriptions(snapshot.subscribedDisplayIds);
+        }
       case 'app_view_notification':
         _appActivity.receiveNotification(event.text);
       case 'app_view_badge':

@@ -96,6 +96,8 @@ pub struct AppViewState {
     pub supported: bool,
     /// Whether this connection can start separate application window streams.
     pub windows_supported: bool,
+    /// Whether the host accepts a normal quit request for a seamless application.
+    pub quit_application_supported: bool,
     /// Whether this connection can open several application views at once.
     pub multi_supported: bool,
     /// Active views and recent end states, keyed by stable view ID when negotiated.
@@ -122,9 +124,67 @@ pub(crate) struct AppViewControl {
     pub(super) supported: bool,
     pub(super) windows: watch::Receiver<Option<wire::AppViewWindows>>,
     pub(super) all_windows: watch::Receiver<BTreeMap<u64, wire::AppViewWindows>>,
+    pub(super) stats: watch::Receiver<SessionStats>,
 }
 
 impl AppViewControl {
+    pub(crate) fn display_fps(&self) -> BTreeMap<u64, f64> {
+        self.stats.borrow().display_fps.clone()
+    }
+
+    pub(crate) async fn set_window_subscription(
+        &self,
+        update: wire::AppViewWindowSubscription,
+    ) -> Result<()> {
+        let commands = self.commands.upgrade().ok_or(Error::Closed)?;
+        let (reply, received) = oneshot::channel();
+        commands
+            .send(Command::AppWindowSubscription(update, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        received.await.map_err(|_| Error::Closed)?
+    }
+
+    pub(crate) async fn report_window_presence(
+        &self,
+        session: &SecureSession,
+        window_id: u64,
+        stream_id: u64,
+        visible: bool,
+        presence: wire::AppViewWindowPresence,
+    ) -> Result<()> {
+        let Some(ready) = session
+            .ready()
+            .filter(|ready| ready.negotiated.app_view_window_visibility)
+        else {
+            return Ok(());
+        };
+        if !self.all_windows.borrow().values().any(|snapshot| {
+            snapshot.windows.iter().any(|window| {
+                window.window_id == window_id
+                    && window.parent_window_id.is_none()
+                    && window.stream_id == Some(stream_id)
+            })
+        }) {
+            return Ok(());
+        }
+        session
+            .control_sender()
+            .send(message(Payload::AppViewWindowVisibility(
+                wire::AppViewWindowVisibility {
+                    window_id,
+                    stream_id,
+                    visible,
+                    presence: if ready.negotiated.app_view_window_presence {
+                        presence as i32
+                    } else {
+                        0
+                    },
+                },
+            )))
+            .await
+    }
+
     async fn request(
         &self,
         action: Action,
@@ -372,9 +432,14 @@ impl ViewerHandle {
         app_view_id: u64,
         operation: wire::AppViewWindowOperation,
     ) -> Result<Option<wire::AppViewWindow>> {
-        if !self.app_view.borrow().windows_supported {
+        let state = self.app_view.borrow();
+        if !state.windows_supported
+            || operation.action() == wire::AppViewWindowAction::QuitApplication
+                && !state.quit_application_supported
+        {
             return Err(Error::AppView(Status::Unsupported));
         }
+        drop(state);
         Ok(self
             .app_view_control
             .send_request(wire::AppViewRequest {
@@ -441,33 +506,14 @@ impl ViewerHandle {
         visible: bool,
     ) -> Result<()> {
         let session = self.session.upgrade().ok_or(Error::Closed)?;
-        if !session
-            .ready()
-            .is_some_and(|ready| ready.negotiated.app_view_window_visibility)
-            || !self
-                .app_view_control
-                .all_windows
-                .borrow()
-                .values()
-                .any(|snapshot| {
-                    snapshot.windows.iter().any(|window| {
-                        window.window_id == window_id
-                            && window.parent_window_id.is_none()
-                            && window.stream_id == Some(stream_id)
-                    })
-                })
-        {
-            return Ok(());
-        }
-        session
-            .control_sender()
-            .send(message(Payload::AppViewWindowVisibility(
-                wire::AppViewWindowVisibility {
-                    window_id,
-                    stream_id,
-                    visible,
-                },
-            )))
+        self.app_view_control
+            .report_window_presence(
+                &session,
+                window_id,
+                stream_id,
+                visible,
+                wire::AppViewWindowPresence::Unspecified,
+            )
             .await
     }
 }
@@ -637,6 +683,7 @@ impl ViewerSession {
                         .send(message(Payload::SubscribeDisplays(
                             wire::SubscribeDisplays {
                                 display_ids: selected.clone(),
+                                ..Default::default()
                             },
                         )))
                         .await?;

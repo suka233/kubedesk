@@ -58,6 +58,7 @@ pub use app_view::{
     AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewTarget,
 };
 use cursor::CursorFeedback;
+use displays::DisplayRateAllocation;
 use latency::LatencyReferences;
 use match_window::{
     MatchWindowAvailability, MatchWindowOperation, MatchWindowVideo, OwnedMatchWindow,
@@ -608,8 +609,12 @@ impl Capture {
         u64::from(self.dimensions.0) * u64::from(self.dimensions.1)
     }
 
-    fn rate(&self, total_area: u64) -> CongestionSample {
-        displays::display_rate(&self.congestion.sample, self.area(), total_area)
+    fn rate(&self, allocation: DisplayRateAllocation) -> CongestionSample {
+        allocation.rate(
+            &self.congestion.sample,
+            self.area(),
+            self.window_video.as_ref().map(|window| window.presence),
+        )
     }
 
     fn record_drop(&mut self, session: &mut CongestionController) {
@@ -630,10 +635,10 @@ impl Capture {
                 ((u64::from(sample.fps) * bitrate / sample.bitrate_bps) as u32)
                     .max(sample.fps.min(5))
             };
-            let fps = window.set_rate(hinted_fps);
+            window.set_rate(hinted_fps);
             (
-                sample.bitrate_bps * u64::from(fps) / u64::from(sample.fps),
-                fps,
+                sample.bitrate_bps * u64::from(hinted_fps) / u64::from(sample.fps),
+                hinted_fps,
             )
         } else {
             (bitrate, sample.fps)
@@ -922,7 +927,7 @@ impl HostSession {
             .app_view_input
             .borrow_mut()
             .release(&mut **self.resources.input.borrow_mut());
-        self.observe_window_drag(true);
+        self.observe_window_move(true);
         released
     }
 
@@ -1350,7 +1355,7 @@ impl HostSession {
             return;
         };
 
-        let area = concurrent.iter().map(Capture::area).sum();
+        let allocation = DisplayRateAllocation::new(concurrent);
         let changing = capture
             .iter_mut()
             .chain(concurrent.iter_mut())
@@ -1359,7 +1364,7 @@ impl HostSession {
         // Prepare all replacement encoders before changing any active stream.
         let mut encoders = Vec::with_capacity(changing.len());
         for active in &changing {
-            let rate = active.rate(area);
+            let rate = active.rate(allocation);
             match self
                 .create_encoder_for(
                     codec,
@@ -1782,7 +1787,7 @@ impl HostSession {
             } else {
                 Vec::new()
             };
-            let window_drag_deadline = self.window_drag_deadline();
+            let window_move_deadline = self.window_move_deadline();
             if !desktop_ready {
                 concurrent.clear();
             }
@@ -1877,13 +1882,12 @@ impl HostSession {
                     self.refresh_app_windows(&grants, &mut match_video!()).await?;
                 }
                 _ = async move {
-                    match window_drag_deadline {
+                    match window_move_deadline {
                         Some(deadline) => tokio::time::sleep_until(deadline).await,
                         None => std::future::pending().await,
                     }
                 } => {
-                    self.observe_window_drag(true);
-                    self.send_window_drags().await?;
+                    self.observe_window_move(true);
                 }
                 (target, end) = Self::next_app_view_exit(app_ends) => {
                     self.begin_app_view_end(0, target, end, &mut match_video!());
@@ -1975,9 +1979,21 @@ impl HostSession {
                                 Err(error) => self.desktop_error(error, &mut capture, &mut outputs).await?,
                             }
                         }
-                        Some(Payload::SubscribeDisplays(request)) if multi_display => {
+                        Some(Payload::SubscribeDisplays(wire::SubscribeDisplays {
+                            display_ids, app_view_windows: Some(update),
+                        })) if self.session.ready().expect("authenticated").negotiated.app_view_window_subscription => {
+                            if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
+                            if !display_ids.is_empty() || update.window_ids.len() > 256 {
+                                return Err(Error::Protocol("invalid app window subscription"));
+                            }
+                            if desktop_ready && !desktop_paused {
+                                self.update_app_window_subscription(update, &grants, match_video!()).await?;
+                            }
+                        }
+                        Some(Payload::SubscribeDisplays(mut request)) if multi_display => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
                             if !multi_match && (matching || self.matched_display.is_some()) { continue; }
+                            request.display_ids.retain(|&id| !self.app_window_excluded(id));
                             if !super::media::valid_display_subscription(&request.display_ids, |id| self.displays.is_app_view_window(id))
                                 || self.session.ready().expect("authenticated").recording_required && request.display_ids.len() > 1 {
                                 return Err(Error::Protocol("invalid display subscription"));
@@ -2039,16 +2055,16 @@ impl HostSession {
                             app_view_requests.push_back((request, Instant::now()));
                         }
                         Some(Payload::AppViewWindowVisibility(update)) => {
-                            let area = concurrent.iter().map(Capture::area).sum();
-                            if app_view_window_visibility && grants.contains(&Permission::View) && self.update_app_window_visibility(&update)
+                            let negotiated = self.session.ready().expect("authenticated").negotiated.app_view_window_presence;
+                            let presence = window_video::presence_from_report(&update, negotiated);
+                            if app_view_window_visibility && grants.contains(&Permission::View) && self.update_app_window_presence(&update, presence)
                                 && let Some(active) = concurrent.iter_mut().find(|active| active.id == update.stream_id)
                                 && let Some(window) = &mut active.window_video
                             {
-                                if window.set_visible(update.visible) {
+                                if window.set_presence(presence) {
                                     active.request_keyframe();
                                 }
-                                let rate = active.rate(area);
-                                active.set_rate(&rate);
+                                displays::apply_display_rates(&mut concurrent);
                             }
                         }
                         Some(Payload::AppViewFiles(selection)) if app_view_input_details => {
@@ -2067,11 +2083,13 @@ impl HostSession {
                         Some(Payload::QualityRequest(request)) => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
                             congestion.quality(&request)?;
-                            let area = concurrent.iter().map(Capture::area).sum();
                             for active in capture.iter_mut().chain(&mut concurrent) {
                                 active.congestion.copy_quality(&congestion);
-                                active.set_rate(&active.rate(area));
                             }
+                            if let Some(active) = &mut capture {
+                                active.set_rate(&active.rate(DisplayRateAllocation::default()));
+                            }
+                            displays::apply_display_rates(&mut concurrent);
                         }
                         Some(Payload::VideoFeedback(feedback)) => {
                             if grants.contains(&Permission::View) && !agent_session {
@@ -2089,11 +2107,11 @@ impl HostSession {
                                     }
                                     continue;
                                 }
-                                let area: u64 = concurrent.iter().map(Capture::area).sum();
+                                let allocation = DisplayRateAllocation::new(&concurrent);
                                 if let Some(active) = capture.iter_mut().chain(&mut concurrent).find(|capture| {
                                     capture.id == feedback.display_id || !multi_display && !supports_video_codec_switch
                                 }) {
-                                    let target = active.rate(area);
+                                    let target = active.rate(allocation);
                                     if let Some(rejected) = feedback.rejected_codec.and_then(|codec| wire::Codec::try_from(codec).ok()) {
                                         self.fallback_video_codec(rejected, active, &target).await;
                                     } else if active.id == feedback.display_id {
@@ -2200,7 +2218,6 @@ impl HostSession {
                                 caret.text_injected();
                             }
                             self.send_app_view_notices().await?;
-                            self.send_window_drags().await?;
                             input_monitor.injected(result.is_ok());
                             match result {
                                 Err(error @ Error::Protocol(_)) => return Err(error),
@@ -2405,7 +2422,7 @@ impl HostSession {
                             if index.is_none() {
                                 self.workspace_frame(&frame).await?;
                             }
-                            let total_area = concurrent.iter().map(Capture::area).sum();
+                            let allocation = DisplayRateAllocation::new(&concurrent);
                             let active = match index {
                                 Some(index) => {
                                     next_frame = index + 1;
@@ -2424,7 +2441,7 @@ impl HostSession {
                             if retain_capture || active.shared.is_some() { active.last_frame = Some(frame.clone()); }
                             let output = &outputs[&display_id];
                             let pts = frame.timestamp.saturating_duration_since(started).as_micros().min(i64::MAX as u128) as i64;
-                            let target = active.rate(total_area);
+                            let target = active.rate(allocation);
                             if active.window_video.is_none()
                                 && active.last_pts >= 0 && pts - active.last_pts < i64::from(1_000_000 / target.fps)
                                 && !active.need_keyframe { continue; }
@@ -2555,16 +2572,20 @@ impl HostSession {
                     if let Some(rtt) = path_rtt { congestion.sample.rtt = rtt; }
                     let bandwidth = self.session.metrics().estimated_bandwidth;
                     let quic = self.session.quic_path_stats();
-                    let area = concurrent.iter().map(Capture::area).sum();
-                    let mut sample = congestion.sample();
-                    let mut first = true;
+                    let mut timings = Vec::with_capacity(concurrent.len() + usize::from(capture.is_some()));
                     for active in capture.iter_mut().chain(&mut concurrent) {
                         let queue = outputs[&active.id].sender.queue_depth();
                         let encode_time = active.encoder.sustained_time(now);
                         let frame_interval = Duration::from_secs(1) / active.congestion.sample.fps;
                         active.congestion.observe_sample(queue, path_rtt, bandwidth, quic, encode_time);
-                        let target = active.rate(area);
-                        if automatic_codec && capture_frames && !active.tried_overload_switch && encode_time > frame_interval {
+                        timings.push((queue, encode_time > frame_interval));
+                    }
+                    let allocation = DisplayRateAllocation::new(&concurrent);
+                    let mut sample = congestion.sample();
+                    let mut first = true;
+                    for (active, (queue, overloaded)) in capture.iter_mut().chain(&mut concurrent).zip(timings) {
+                        let target = active.rate(allocation);
+                        if automatic_codec && capture_frames && !active.tried_overload_switch && overloaded {
                             self.switch_overloaded_encoder(active, &target).await;
                         }
                         active.set_rate(&target);
@@ -2950,7 +2971,7 @@ impl HostSession {
         }
         if let Some(Payload::InputRelease(release)) = &input.payload {
             self.app_view_input.borrow_mut().release(injector)?;
-            self.observe_window_drag(true);
+            self.observe_window_move(true);
             if release.refresh_cursor
                 && let Some(cursor) = cursor
             {

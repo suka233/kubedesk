@@ -37,6 +37,7 @@ class MockAppViewOptions {
     this.keyMappingApplies = true,
     this.keyMappingDefault = true,
     this.windowsSupported = true,
+    this.quitApplicationSupported = true,
     this.multiSupported = false,
     this.initialWindows,
     this.nativeTitleBarPx = 0,
@@ -75,6 +76,9 @@ class MockAppViewOptions {
   /// Whether the host can show each window of the application as a window of its
   /// own, as a host of this version does; off, it only has the one screen.
   final bool windowsSupported;
+
+  /// Whether a seamless view can ask the simulated application to quit.
+  final bool quitApplicationSupported;
 
   /// Simulates a host that can open several application views on the connection.
   final bool multiSupported;

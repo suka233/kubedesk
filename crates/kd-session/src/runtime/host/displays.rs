@@ -31,6 +31,11 @@ impl HostSession {
         outputs: &mut HashMap<u64, VideoOutput>,
         congestion: &CongestionController,
     ) -> Result<()> {
+        let requested: Vec<_> = requested
+            .iter()
+            .copied()
+            .filter(|&id| !self.app_window_excluded(id))
+            .collect();
         captures.retain(|active| {
             requested.contains(&active.id)
                 && (self.app_view_paused(active.id)
@@ -66,7 +71,7 @@ impl HostSession {
             .filter_map(|&id| self.displays.get(id))
             .map(|display| u64::from(display.width) * u64::from(display.height))
             .sum();
-        for &id in requested {
+        for &id in &requested {
             if captures.iter().any(|capture| capture.id == id) {
                 continue;
             }
@@ -149,7 +154,7 @@ impl HostSession {
                 shared,
                 _app_view: app_view,
                 app_window_state: app_window.then_some(AppWindowCaptureState::Starting),
-                window_video: text.then(|| WindowVideo::new(self.app_window_visible(id))),
+                window_video: text.then(|| WindowVideo::new(self.app_window_presence(id))),
                 latency_references: app_window
                     .then(LatencyReferences::from_environment)
                     .flatten(),
@@ -164,10 +169,65 @@ impl HostSession {
 }
 
 pub(super) fn apply_display_rates(captures: &mut [Capture]) {
-    let total_area = captures.iter().map(Capture::area).sum();
+    let allocation = DisplayRateAllocation::new(captures);
     for capture in captures {
-        capture.set_rate(&capture.rate(total_area));
+        capture.set_rate(&capture.rate(allocation));
     }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct DisplayRateAllocation {
+    total_area: u64,
+    foreground_area: u64,
+    released_bps: u64,
+}
+
+impl DisplayRateAllocation {
+    pub(super) fn new(captures: &[Capture]) -> Self {
+        let mut allocation = Self {
+            total_area: captures.iter().map(Capture::area).sum(),
+            ..Self::default()
+        };
+        for capture in captures {
+            let area = capture.area();
+            if let Some(window) = &capture.window_video {
+                if window.presence == wire::AppViewWindowPresence::Foreground {
+                    allocation.foreground_area += area;
+                } else {
+                    let baseline =
+                        display_rate(&capture.congestion.sample, area, allocation.total_area);
+                    let fps = window_video::limit_fps(window.presence, baseline.fps);
+                    allocation.released_bps +=
+                        baseline.bitrate_bps - bitrate_at_fps(&baseline, fps);
+                }
+            }
+        }
+        allocation
+    }
+
+    pub(super) fn rate(
+        self,
+        sample: &CongestionSample,
+        area: u64,
+        presence: Option<wire::AppViewWindowPresence>,
+    ) -> CongestionSample {
+        let mut rate = display_rate(sample, area, self.total_area);
+        if let Some(presence) = presence {
+            let fps = window_video::limit_fps(presence, rate.fps);
+            rate.bitrate_bps = bitrate_at_fps(&rate, fps);
+            rate.fps = fps;
+            if presence == wire::AppViewWindowPresence::Foreground && self.foreground_area != 0 {
+                // Redistribute only the share released by the window frame caps.
+                let extra = self.released_bps * area / self.foreground_area;
+                rate.bitrate_bps = (rate.bitrate_bps + extra).min(sample.bitrate_bps);
+            }
+        }
+        rate
+    }
+}
+
+fn bitrate_at_fps(sample: &CongestionSample, fps: u32) -> u64 {
+    sample.bitrate_bps * u64::from(fps) / u64::from(sample.fps)
 }
 
 pub(super) fn display_rate(
@@ -206,4 +266,43 @@ pub(super) async fn next_video(
         Box::pin(capture.next_video(output, timing, capture_frames))
     });
     futures::future::select_all(futures).await.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wire::AppViewWindowPresence::{Background, Foreground, Hidden};
+
+    #[test]
+    fn foreground_receives_the_bitrate_released_by_slower_windows() {
+        let sample = CongestionSample {
+            bitrate_bps: 8_000_000,
+            fps: 60,
+            ..CongestionController::default().sample
+        };
+        let area = 100;
+        let equal_share = display_rate(&sample, area, 4 * area);
+        let released = 2 * equal_share.bitrate_bps
+            - bitrate_at_fps(&equal_share, 15)
+            - bitrate_at_fps(&equal_share, 1);
+        let allocation = DisplayRateAllocation {
+            total_area: 4 * area,
+            foreground_area: area,
+            released_bps: released,
+        };
+        let foreground = allocation.rate(&sample, area, Some(Foreground));
+        let background = allocation.rate(&sample, area, Some(Background));
+        let hidden = allocation.rate(&sample, area, Some(Hidden));
+        let desktop = allocation.rate(&sample, area, None);
+        assert_eq!((foreground.fps, background.fps, hidden.fps), (60, 15, 1));
+        assert_eq!(foreground.bitrate_bps, 5_466_667);
+        assert_eq!(desktop.bitrate_bps, equal_share.bitrate_bps);
+        assert_eq!(
+            foreground.bitrate_bps
+                + background.bitrate_bps
+                + hidden.bitrate_bps
+                + desktop.bitrate_bps,
+            sample.bitrate_bps
+        );
+    }
 }

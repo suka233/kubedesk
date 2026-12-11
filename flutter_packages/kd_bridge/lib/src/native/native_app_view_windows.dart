@@ -13,14 +13,12 @@ class NativeAppViewWindows {
   final FeatureCall _call;
   final _changes = StreamController<AppViewWindows?>.broadcast();
   final _listChanges = StreamController<Map<int, AppViewWindows>>.broadcast();
-  final _drags = StreamController<AppViewDrag>.broadcast();
   Map<int, AppViewWindows> _lists = const {};
 
   AppViewWindows? get current => _lists.values.firstOrNull;
   Map<int, AppViewWindows> get lists => _lists;
   Stream<Map<int, AppViewWindows>> get listChanges => _listChanges.stream;
   Stream<AppViewWindows?> get changes => _changes.stream;
-  Stream<AppViewDrag> get drags => _drags.stream;
 
   /// Takes the `app_view_windows` event: the whole list each time, `null` when the
   /// application ended. The icon comes with the first list only; it is kept.
@@ -54,23 +52,6 @@ class NativeAppViewWindows {
     _set(next);
   }
 
-  /// Takes the `app_view_drag` event.
-  void receiveDrag(String text) {
-    final value = jsonDecode(text) as Map<String, dynamic>;
-    final phase = AppViewDragPhase.fromWire(value['phase']);
-    if (phase == null || _drags.isClosed) return;
-    _drags.add(
-      AppViewDrag(
-        appViewId: value['app_view_id'] as int? ?? 0,
-        windowId: value['window_id'] as int,
-        streamId: value['stream_id'] as int,
-        phase: phase,
-        dxPoints: (value['dx_points'] as num?)?.toDouble() ?? 0,
-        dyPoints: (value['dy_points'] as num?)?.toDouble() ?? 0,
-      ),
-    );
-  }
-
   /// No application any more: it ended, or the session reconnected.
   void reset() {
     if (_lists.isNotEmpty) _set({});
@@ -94,19 +75,25 @@ class NativeAppViewWindows {
       'kind': 'app_view_window_operation',
       'window_id': windowId,
       'app_view_id': ?appViewId,
-      'action': action.name,
+      'action': action == AppViewWindowAction.quitApplication ? 'quit_application' : action.name,
       'width_px': ?widthPx,
       'height_px': ?heightPx,
     });
     return reply is Map<String, dynamic> ? AppViewWindow.fromJson(reply) : null;
   }
 
-  Future<void> reportVisibility(int windowId, int streamId, bool visible) async {
+  Future<void> reportVisibility(
+    int windowId,
+    int streamId,
+    bool visible, {
+    AppViewWindowPresence? presence,
+  }) async {
     await _call({
       'kind': 'report_app_view_window_visibility',
       'window_id': windowId,
       'stream_id': streamId,
       'visible': visible,
+      'presence': ?presence?.name,
     });
   }
 
@@ -145,7 +132,6 @@ class NativeAppViewWindows {
 
   Future<void> dispose() async {
     await _changes.close();
-    await _drags.close();
     await _listChanges.close();
   }
 }

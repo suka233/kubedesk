@@ -1242,8 +1242,10 @@ impl HostSession {
                     request_id,
                     status: status as i32,
                     display: self.matched_display.as_ref().map(|state| state.display),
-                    subscription: selection
-                        .map(|display_ids| wire::SubscribeDisplays { display_ids }),
+                    subscription: selection.map(|display_ids| wire::SubscribeDisplays {
+                        display_ids,
+                        ..Default::default()
+                    }),
                     occupant_participant_id: (status == Status::Occupied)
                         .then(|| self.match_window_occupant())
                         .flatten(),

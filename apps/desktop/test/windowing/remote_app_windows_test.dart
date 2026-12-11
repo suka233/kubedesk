@@ -101,7 +101,7 @@ void main() {
     });
   });
 
-  test('sends displacement, state changes, drag, activation and close', () async {
+  test('sends state changes, drag, activation and close', () async {
     final calls = <(String, Object?)>[];
     messenger.setMockMethodCallHandler(_channel, (call) async {
       calls.add((call.method, call.arguments));
@@ -109,25 +109,25 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(_channel, null));
     final windows = RemoteAppWindows(NativeWindowHost());
-    await windows.moveBy(26, const Offset(-11.5, 31));
     for (final state in RemoteAppWindowState.values) {
       await windows.setState(26, state);
     }
     await windows.startNativeDrag(26);
     await windows.activate(26);
     await windows.close(26);
+    await windows.quitIfNoWindows();
     expect(calls.map((call) => call.$1), [
-      'moveRemoteAppWindowBy',
       ...List.filled(4, 'setRemoteAppWindowState'),
       'startWindowDrag',
       'focusWindow',
       'closeWindow',
+      'quitIfNoWindows',
     ]);
     expect(calls.map((call) => call.$2), [
-      {'viewId': 26, 'dx': -11.5, 'dy': 31.0},
       for (final state in ['normal', 'minimized', 'maximized', 'fullscreen'])
         {'viewId': 26, 'state': state},
       ...List.filled(3, {'viewId': 26}),
+      <String, Object>{},
     ]);
   });
 

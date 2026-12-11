@@ -124,7 +124,10 @@ abstract class RemoteAppWindows {
   Future<void> update(int viewId, RemoteAppWindowSpec spec);
 
   Future<void> close(int viewId);
-  Future<void> moveBy(int viewId, Offset deltaPx);
+
+  /// Checks whether the controller can quit after the remote app view ends.
+  Future<void> quitIfNoWindows();
+
   Future<void> setState(int viewId, RemoteAppWindowState state);
 
   /// Hands the current primary-button gesture to the native window manager.
@@ -153,7 +156,7 @@ class _HostedRemoteAppWindows implements RemoteAppWindows {
   Future<void> close(int viewId) => _host.closeWindow(viewId);
 
   @override
-  Future<void> moveBy(int viewId, Offset deltaPx) => _host.moveRemoteAppWindowBy(viewId, deltaPx);
+  Future<void> quitIfNoWindows() => _host.quitIfNoWindows();
 
   @override
   Future<void> setState(int viewId, RemoteAppWindowState state) =>

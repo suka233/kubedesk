@@ -344,54 +344,8 @@ class AppViewWindows {
 }
 
 /// How far a drag of a window that the other computer carries out has come.
-enum AppViewDragPhase {
-  start,
-  move,
-  end;
-
-  static AppViewDragPhase? fromWire(Object? value) => switch (value) {
-    'start' => start,
-    'move' => move,
-    'end' => end,
-    _ => null,
-  };
-}
-
-/// News that a window of the remote application is being dragged by the other
-/// computer (it is the application's own title bar that was pressed): the window
-/// there moves, and this side is to move its window the same way. The distance is
-/// the total since the button went down, in the points of the other computer.
-@immutable
-class AppViewDrag {
-  const AppViewDrag({
-    required this.windowId,
-    required this.streamId,
-    required this.phase,
-    required this.dxPoints,
-    required this.dyPoints,
-    this.appViewId = 0,
-  });
-
-  final int appViewId;
-  final int windowId;
-  final int streamId;
-  final AppViewDragPhase phase;
-  final double dxPoints;
-  final double dyPoints;
-
-  @override
-  bool operator ==(Object other) =>
-      other is AppViewDrag &&
-      other.appViewId == appViewId &&
-      other.windowId == windowId &&
-      other.streamId == streamId &&
-      other.phase == phase &&
-      other.dxPoints == dxPoints &&
-      other.dyPoints == dyPoints;
-
-  @override
-  int get hashCode => Object.hash(windowId, streamId, phase, dxPoints, dyPoints, appViewId);
-}
+/// Presentation tier of a controller window.
+enum AppViewWindowPresence { foreground, background, hidden }
 
 /// What can be asked of a window of the remote application.
 enum AppViewWindowAction {
@@ -409,6 +363,9 @@ enum AppViewWindowAction {
 
   /// Tells that the window was minimised here. It stays where it is there.
   minimize,
+
+  /// Requests normal termination of the application view. Use window ID zero.
+  quitApplication,
 }
 
 /// One input at a position in a window: a move, a button or the wheel.
@@ -452,9 +409,6 @@ abstract interface class AppViewWindowsAccess {
   /// Replacement lists for all current views.
   Stream<Map<int, AppViewWindows>> get appViewWindowListChanges;
 
-  /// Windows the other computer drags (see [AppViewDrag]).
-  Stream<AppViewDrag> get appViewDrags;
-
   /// Asks for [action] on a window. The answer is the window as it is afterwards,
   /// null where it is gone. For [AppViewWindowAction.resize] and
   /// [AppViewWindowAction.zoom] the size is [widthPx] by [heightPx] in physical
@@ -473,7 +427,22 @@ abstract interface class AppViewWindowsAccess {
   Future<bool> probeAppViewDrag(int streamId, int x, int y);
 
   /// Reports whether a native top-level window has any visible content.
-  Future<void> reportAppViewWindowVisibility(int windowId, int streamId, bool visible);
+  Future<void> reportAppViewWindowVisibility(
+    int windowId,
+    int streamId,
+    bool visible, {
+    AppViewWindowPresence? presence,
+  });
+
+  /// Changes video subscriptions for windows in one view.
+  Future<void> setAppViewWindowsSubscribed(
+    List<int> windowIds, {
+    int? appViewId,
+    required bool subscribed,
+  });
+
+  /// Requests a fresh keyframe for this window stream.
+  Future<void> refreshAppViewWindow(int streamId);
 
   /// Sends [event] at ([x], [y]) of the window of stream [streamId]: physical
   /// pixels from the top-left corner of the window's content. A menu is part of the

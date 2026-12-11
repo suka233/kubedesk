@@ -99,13 +99,12 @@ class SeamlessMac extends MockRemoteSession {
   final startedSeamless = <bool>[];
   final started = <MatchWindowSize>[];
   final focus = <int?>[];
-  final windowVisibility = <(int, int, bool)>[];
+  final windowVisibility = <(int, int, bool, AppViewWindowPresence?)>[];
+  final refreshedWindows = <int>[];
   int ended = 0;
   KdError? startError;
   bool answerAsSingleScreen = false;
 
-  /// A window the app keeps when it is asked to close (it asks whether to save).
-  bool keepOnClose = false;
   final keys = <(int, bool)>[];
 
   /// The start waits for this, once it is set.
@@ -126,30 +125,17 @@ class SeamlessMac extends MockRemoteSession {
   }
 
   @override
-  Future<AppViewWindow?> operateAppViewWindow(
+  Future<void> reportAppViewWindowVisibility(
     int windowId,
-    AppViewWindowAction action, {
-    int? widthPx,
-    int? heightPx,
-    int? appViewId,
-  }) {
-    if (action == AppViewWindowAction.close && keepOnClose) {
-      appViewWindowLog.add('close $windowId');
-      return Future.value(appViewWindows?.byId(windowId));
-    }
-    return super.operateAppViewWindow(
-      windowId,
-      action,
-      widthPx: widthPx,
-      heightPx: heightPx,
-      appViewId: appViewId,
-    );
+    int streamId,
+    bool visible, {
+    AppViewWindowPresence? presence,
+  }) async {
+    windowVisibility.add((windowId, streamId, visible, presence));
   }
 
   @override
-  Future<void> reportAppViewWindowVisibility(int windowId, int streamId, bool visible) async {
-    windowVisibility.add((windowId, streamId, visible));
-  }
+  Future<void> refreshAppViewWindow(int streamId) async => refreshedWindows.add(streamId);
 
   @override
   Future<void> endAppView({int? appViewId}) {

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart' show MockAppViewOptions;
+import 'package:kubedesk_desktop/features/session/app_windows/app_window_presence.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/session_app_windows.dart';
 import 'package:kubedesk_desktop/features/session/session_app_view.dart';
 import 'package:kubedesk_desktop/features/session/session_displays.dart';
@@ -20,6 +22,13 @@ class _FailingWindowHost extends FakeWindowHost {
   Future<int> createWindow(CreateWindowSpec spec) async {
     throw PlatformException(code: 'create_failed', details: {'stage': 'create_view_controller'});
   }
+}
+
+class _StatMac extends SeamlessMac {
+  final samples = StreamController<SessionStats>.broadcast();
+
+  @override
+  Stream<SessionStats> get stats => samples.stream;
 }
 
 void main() {
@@ -124,12 +133,16 @@ void main() {
       await rig.list(tester, [window(1, stream: 71)]);
       rig.host.emit(WindowVisibilityChanged(view, false));
       await settle(tester);
-      expect(rig.session.windowVisibility, [(1, 71, false)]);
+      expect(rig.session.windowVisibility, [(1, 71, false, AppViewWindowPresence.hidden)]);
 
       await rig.list(tester, [window(1, stream: 92)]);
       rig.host.emit(WindowVisibilityChanged(view, true));
       await settle(tester);
-      expect(rig.session.windowVisibility, [(1, 71, false), (1, 92, false), (1, 92, true)]);
+      expect(rig.session.windowVisibility, [
+        (1, 71, false, AppViewWindowPresence.hidden),
+        (1, 92, false, AppViewWindowPresence.hidden),
+        (1, 92, true, AppViewWindowPresence.background),
+      ]);
     });
 
     seamlessTest('what each native window shows is known to the shell, for as long as it is up', (
@@ -450,19 +463,55 @@ void main() {
       expect(rig.host.remoteAppSpecs[40]!.cornerRadiusPx, 32);
     });
 
-    seamlessTest('minimising tells the other computer, and coming back brings the window up', (
+    seamlessTest('minimize, restore and occlusion report presence, with focus handled separately', (
       tester,
     ) async {
       final rig = SeamlessRig.create();
       await rig.open(tester);
-      await rig.list(tester, [window(1, z: 1), window(2, z: 0)]);
-      rig.host.stateChanged(40, RemoteAppWindowState.minimized);
+      await rig.list(tester, [window(1), window(2)]);
+      final local = rig.windows.windowById(1)!;
+      final view = local.viewId!;
+      final stream = local.info.streamId!;
+      final changes = <AppWindowPresence>[];
+      local.addListener(() => changes.add(local.presence));
+      expect(local.presence, AppWindowPresence.background);
+      rig.host.activatedBy(view);
       await settle(tester);
-      expect(rig.session.appViewWindowLog, ['minimize 1']);
-      expect(rig.host.remoteAppSpecs.length, 2, reason: 'the window is still there');
-      rig.host.stateChanged(40, RemoteAppWindowState.normal);
+      expect(local.presence, AppWindowPresence.foreground);
+      expect(rig.session.appViewWindowLog, ['activate 1']);
+      rig.session.appViewWindowLog.clear();
+      rig.session.windowVisibility.clear();
+
+      rig.host.activatedBy(view, active: false);
+      rig.host.emit(WindowVisibilityChanged(view, false));
       await settle(tester);
-      expect(rig.session.appViewWindowLog, ['minimize 1', 'activate 1']);
+      expect(local.presence, AppWindowPresence.hidden);
+      rig.host.emit(WindowVisibilityChanged(view, true));
+      await settle(tester);
+      expect(local.presence, AppWindowPresence.background);
+
+      await rig.windows.minimize(local);
+      await settle(tester);
+      expect(local.presence, AppWindowPresence.hidden);
+      expect(rig.session.appViewWindowLog, isEmpty);
+      rig.host.stateChanged(view, RemoteAppWindowState.normal);
+      await settle(tester);
+      expect(local.presence, AppWindowPresence.background);
+      expect(rig.session.appViewWindowLog, isEmpty);
+      rig.host.activatedBy(view);
+      await settle(tester);
+      expect(local.presence, AppWindowPresence.foreground);
+      expect(rig.session.appViewWindowLog, ['activate 1']);
+
+      expect(changes.toSet(), AppWindowPresence.values.toSet());
+      expect(rig.session.windowVisibility, [
+        (1, stream, true, AppViewWindowPresence.background),
+        (1, stream, false, AppViewWindowPresence.hidden),
+        (1, stream, true, AppViewWindowPresence.background),
+        (1, stream, false, AppViewWindowPresence.hidden),
+        (1, stream, true, AppViewWindowPresence.background),
+        (1, stream, true, AppViewWindowPresence.foreground),
+      ]);
     });
 
     seamlessTest('the window controls can minimize, maximize, restore, and close', (tester) async {
@@ -481,32 +530,121 @@ void main() {
       await settle(tester);
       expect(rig.host.remoteAppStates[viewId], RemoteAppWindowState.minimized);
       expect(rig.windows.windowById(1), isNotNull);
-      await rig.windows.closeRemote(local);
+      await rig.windows.closeLocal(local);
       await settle(tester);
       expect(rig.windows.windowById(1), isNull);
       expect(rig.windows.windowById(2), isNotNull);
     });
 
-    seamlessTest('closing asks the app, and the window goes when the app has closed it', (
+    seamlessTest('native close unsubscribes locally and a repeated launch restores the window', (
       tester,
     ) async {
       final rig = SeamlessRig.create();
       await rig.open(tester);
-      await rig.list(tester, [window(1, z: 1), window(2, z: 0)]);
-      rig.host.closeRequested(40);
+      await rig.list(tester, [window(1), window(2)]);
+      final oldView = rig.view(1);
+      final stream = rig.windows.windowById(1)!.info.streamId!;
+      rig.host.closeRequested(oldView);
       await settle(tester);
-      // The mock host closes it at once; the list that follows is what closes ours.
-      expect(rig.session.appViewWindowLog, ['close 1']);
-      expect(rig.host.remoteAppSpecs.keys, [41]);
+
+      expect(rig.session.appViewWindowLog, isEmpty);
+      expect(rig.session.appViewWindows!.byId(1), isNotNull);
+      expect(rig.session.subscribedDisplayIds, isNot(contains(stream)));
+      expect(rig.host.remoteAppSpecs, isNot(contains(oldView)));
+      await rig.list(tester, [window(1, title: 'Still open'), window(2), window(3)]);
+      expect(rig.windows.windowById(1), isNull);
+      expect(rig.windows.windowById(3), isNotNull);
+      expect(rig.session.subscribedDisplayIds, isNot(contains(stream)));
+
+      await rig.open(tester);
+      expect(rig.session.started, hasLength(1));
+      expect(rig.view(1), isNot(oldView));
+      expect(rig.session.subscribedDisplayIds, contains(stream));
     });
 
-    seamlessTest('a window the app keeps (to ask to save) stays', (tester) async {
-      final rig = SeamlessRig.create(session: SeamlessMac()..keepOnClose = true);
+    seamlessTest('closing the last local window ends the view after the empty delay', (
+      tester,
+    ) async {
+      final rig = SeamlessRig.create();
       await rig.open(tester);
       await rig.list(tester, [window(1)]);
-      rig.host.closeRequested(40);
+      await rig.windows.closeLocal(rig.windows.windowById(1)!);
+      expect(rig.session.appViewWindows!.byId(1), isNotNull);
+      expect(rig.session.subscribedDisplayIds, isEmpty);
+      expect(rig.session.ended, 0);
+      expect(rig.host.emptyQuitChecks, 0);
+      await tester.pump(kAppWindowsEmptyEnd);
       await settle(tester);
-      expect(rig.host.remoteAppSpecs.keys, [40]);
+      expect(rig.session.ended, 1);
+      expect(rig.app.active, isFalse);
+      expect(rig.host.emptyQuitChecks, 1);
+      expect(rig.session.appViewWindowLog, isEmpty);
+    });
+
+    seamlessTest('reopening the last local window cancels the pending end', (tester) async {
+      final rig = SeamlessRig.create();
+      await rig.open(tester);
+      await rig.list(tester, [window(1)]);
+      await rig.windows.closeLocal(rig.windows.windowById(1)!);
+      await rig.open(tester);
+      await tester.pump(kAppWindowsEmptyEnd);
+      expect(rig.windows.windowById(1), isNotNull);
+      expect(rig.session.ended, 0);
+      expect(rig.host.emptyQuitChecks, 0);
+    });
+
+    seamlessTest('quit targets the current app when supported', (tester) async {
+      final rig = SeamlessRig.create();
+      await rig.open(tester);
+      await rig.list(tester, [window(1)]);
+      expect(rig.windows.canQuitApplication, isTrue);
+      await rig.windows.quitApplication();
+      await settle(tester);
+      expect(rig.session.appViewWindowLog, ['quitApplication 0']);
+      expect(rig.app.active, isFalse);
+    });
+
+    seamlessTest('quit is unavailable on an older host', (tester) async {
+      final rig = SeamlessRig.create(
+        session: SeamlessMac(
+          appView: const MockAppViewOptions(
+            initialWindows: [],
+            quitApplicationSupported: false,
+          ),
+        ),
+      );
+      await rig.open(tester);
+      await rig.list(tester, [window(1)]);
+      expect(rig.windows.canQuitApplication, isFalse);
+      await rig.windows.quitApplication();
+      expect(rig.session.appViewWindowLog, isEmpty);
+      expect(rig.app.active, isTrue);
+    });
+
+    seamlessTest('picture refresh and frame rate address the current stream', (tester) async {
+      final session = _StatMac();
+      addTearDown(session.samples.close);
+      final rig = SeamlessRig.create(session: session);
+      await rig.open(tester);
+      await rig.list(tester, [window(1, stream: 71), window(2, stream: 72)]);
+      final first = rig.windows.windowById(1)!;
+      final second = rig.windows.windowById(2)!;
+      expect(first.framesPerSecond, isNull);
+      var changes = 0;
+      first.addListener(() => changes++);
+      session.samples.add(const SessionStats(fps: 75, displayFps: {71: 60, 72: 15}));
+      await settle(tester);
+      expect(first.framesPerSecond, 60);
+      expect(second.framesPerSecond, 15);
+      expect(changes, 1);
+      rig.windows.refreshPicture(second);
+      expect(session.refreshedWindows, [72]);
+      await rig.list(tester, [window(1, stream: 91), window(2, stream: null)]);
+      expect(first.framesPerSecond, isNull);
+      expect(second.framesPerSecond, isNull);
+      rig.windows.refreshPicture(second);
+      rig.windows.refreshPicture(first);
+      expect(session.refreshedWindows, [72, 91]);
     });
 
     seamlessTest('the window the user goes to is the one the keyboard and the app go to', (
@@ -529,48 +667,14 @@ void main() {
     });
   });
 
-  group('a window the other computer drags', () {
-    seamlessTest('the window here moves by what the drag has moved, a step at a time', (
-      tester,
-    ) async {
-      final rig = SeamlessRig.create();
-      await rig.open(tester);
-      await rig.list(tester, [window(1)]);
-      final stream = rig.windows.windowById(1)!.info.streamId!;
-      AppViewDrag drag(AppViewDragPhase phase, double dx, double dy) =>
-          AppViewDrag(windowId: 1, streamId: stream, phase: phase, dxPoints: dx, dyPoints: dy);
-      rig.session.simulateAppViewDrag(drag(AppViewDragPhase.start, 0, 0));
-      rig.session.simulateAppViewDrag(drag(AppViewDragPhase.move, 10, 5));
-      await settle(tester);
-      expect(rig.host.calls, contains('moveBy:40:20,10'));
-      expect(rig.windows.windowById(1)!.dragShift, const Offset(20, 10));
-      rig.session.simulateAppViewDrag(drag(AppViewDragPhase.move, 35, 15));
-      await settle(tester);
-      // Cumulative: the step is the difference.
-      expect(rig.host.calls.last, 'moveBy:40:50,20');
-      expect(rig.windows.windowById(1)!.dragShift, const Offset(70, 30));
-      rig.session.simulateAppViewDrag(drag(AppViewDragPhase.end, 35, 15));
-      await settle(tester);
-      expect(rig.host.calls.where((e) => e.startsWith('moveBy:')), hasLength(2));
-      // It is over: the pointer is told its place in the window as it is now.
-      expect(rig.windows.windowById(1)!.dragShift, Offset.zero);
-    });
-
-    seamlessTest('a drag of a window that is not there is nothing', (tester) async {
-      final rig = SeamlessRig.create();
-      await rig.open(tester);
-      await rig.list(tester, [window(1)]);
-      rig.session.simulateAppViewDrag(
-        const AppViewDrag(
-          windowId: 99,
-          streamId: 9,
-          phase: AppViewDragPhase.move,
-          dxPoints: 5,
-          dyPoints: 5,
-        ),
-      );
-      await settle(tester);
-      expect(rig.host.calls, ['create:40:quiet']);
-    });
+  seamlessTest('host position changes leave the native top-level window in place', (tester) async {
+    final rig = SeamlessRig.create();
+    await rig.open(tester);
+    await rig.list(tester, [window(1)]);
+    final local = rig.windows.windowById(1)!;
+    final origin = local.screenPosition;
+    await rig.list(tester, [window(1, x: 90, y: 40)]);
+    expect(local.screenPosition, origin);
+    expect(rig.host.calls, ['create:40:quiet']);
   });
 }

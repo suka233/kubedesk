@@ -387,6 +387,59 @@ pub struct FeatureHandle {
     pub(super) app_view: Option<super::viewer::AppViewControl>,
 }
 impl FeatureHandle {
+    /// Reports the local presentation tier of an application window.
+    pub async fn report_app_view_window_presence(
+        &self,
+        window_id: u64,
+        stream_id: u64,
+        presence: wire::AppViewWindowPresence,
+    ) -> Result<()> {
+        self.app_view
+            .as_ref()
+            .ok_or(Error::AppView(wire::AppViewStatus::Unsupported))?
+            .report_window_presence(
+                &self.context.session,
+                window_id,
+                stream_id,
+                presence != wire::AppViewWindowPresence::Hidden,
+                presence,
+            )
+            .await
+    }
+
+    /// Subscribes or unsubscribes specific windows in one application view.
+    pub async fn set_app_view_windows_subscribed(
+        &self,
+        update: wire::AppViewWindowSubscription,
+    ) -> Result<()> {
+        self.app_view
+            .as_ref()
+            .ok_or(Error::AppView(wire::AppViewStatus::Unsupported))?
+            .set_window_subscription(update)
+            .await
+    }
+
+    /// Requests a fresh keyframe for the addressed application window stream.
+    pub async fn request_app_view_keyframe(&self, stream_id: u64) -> Result<()> {
+        if !self.permissions().contains(&Permission::View) {
+            return Err(Error::PermissionDenied);
+        }
+        self.context
+            .session
+            .control_sender()
+            .send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
+                display_id: stream_id,
+            })))
+            .await
+    }
+
+    /// Returns the latest decoded frame rate sample for each application window.
+    pub fn app_view_display_fps(&self) -> std::collections::BTreeMap<u64, f64> {
+        self.app_view
+            .as_ref()
+            .map_or_else(Default::default, |view| view.display_fps())
+    }
+
     /// Takes over the host's remote application slot using a local catalog ID.
     pub async fn take_over_app_view(
         &self,

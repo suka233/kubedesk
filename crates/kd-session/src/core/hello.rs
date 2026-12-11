@@ -120,6 +120,14 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
         negotiated.app_view_window_visibility = negotiated.app_view_windows
             && controller.app_view_window_visibility
             && device.app_view_window_visibility;
+        negotiated.app_view_window_presence = negotiated.app_view_window_visibility
+            && controller.app_view_window_presence
+            && device.app_view_window_presence;
+        negotiated.app_view_quit =
+            negotiated.app_view_windows && controller.app_view_quit && device.app_view_quit;
+        negotiated.app_view_window_subscription = negotiated.app_view_windows
+            && controller.app_view_window_subscription
+            && device.app_view_window_subscription;
     }
     Ok(negotiated)
 }
@@ -232,14 +240,25 @@ mod tests {
             app_view: true,
             app_view_windows: true,
             app_view_window_visibility: true,
+            app_view_window_presence: true,
+            app_view_quit: true,
+            app_view_window_subscription: true,
             ..Default::default()
         };
         let mut host = controller.clone();
-        assert!(
-            negotiate_hello(Role::Controller, &controller, &host)
-                .unwrap()
-                .app_view_window_visibility
-        );
+        let caps = negotiate_hello(Role::Controller, &controller, &host).unwrap();
+        assert!(caps.app_view_window_visibility);
+        assert!(caps.app_view_window_presence);
+        assert!(caps.app_view_quit);
+        assert!(caps.app_view_window_subscription);
+        host.app_view_window_presence = false;
+        host.app_view_window_subscription = false;
+        host.app_view_quit = false;
+        let caps = negotiate_hello(Role::Controller, &controller, &host).unwrap();
+        assert!(caps.app_view_window_visibility);
+        assert!(!caps.app_view_window_presence);
+        assert!(!caps.app_view_quit);
+        assert!(!caps.app_view_window_subscription);
         host.app_view_window_visibility = false;
         for (controller, host) in [(&controller, &host), (&host, &controller)] {
             let caps = negotiate_hello(Role::Controller, controller, host).unwrap();

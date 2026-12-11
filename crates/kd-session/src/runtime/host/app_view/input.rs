@@ -439,7 +439,7 @@ impl HostSession {
             tracing::warn!(%error, "could not release input on app view focus change");
             return;
         }
-        self.observe_window_drag(true);
+        self.observe_window_move(true);
         // Require a fresh position if the next window sends a click before it sends motion.
         if next.app_view
             && !matches!(&input.pointer, Pointer::App(mouse, _) if Some(mouse.display_id) == display_id)
@@ -672,7 +672,7 @@ impl HostSession {
         }
         let window_id = display_id
             .and_then(|id| self.window_for_stream(id))
-            .map(|(_, id)| id);
+            .map(|(app, id)| app.window_for_activation(id));
         let deadline = Instant::now() + ACTIVATION_BUDGET;
         let mut attempts = 0;
         while attempts < ACTIVATION_ATTEMPTS {
@@ -777,7 +777,7 @@ impl HostSession {
                     input_blocked("motion", display_id, "unavailable_pointer_position");
                 }
             }
-            self.observe_window_drag(false);
+            self.observe_window_move(false);
             return Ok(true);
         }
         if self.displays.get(mouse.display_id).is_some() {
@@ -810,7 +810,7 @@ impl HostSession {
                     || self.app_view_input.borrow().focus.display == Some(mouse.display_id))
             {
                 self.app_view_input.borrow_mut().release(injector)?;
-                self.observe_window_drag(true);
+                self.observe_window_move(true);
             }
             return Ok(());
         };
@@ -972,7 +972,7 @@ impl HostSession {
                             );
                         }
                         if event.button() == wire::MouseButtonKind::Left {
-                            self.begin_window_drag(mouse.display_id);
+                            self.begin_window_move(mouse.display_id);
                         }
                         #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
                         let file_baseline = (button == MouseButton::Left
@@ -1014,7 +1014,7 @@ impl HostSession {
                             injector.mouse_button(button, false)?;
                             input.buttons.remove(&event.button());
                             if event.button() == wire::MouseButtonKind::Left {
-                                self.schedule_window_drag_end();
+                                self.schedule_window_move_end();
                             }
                         } else {
                             input_blocked(action, display, "button_already_down");
@@ -1042,7 +1042,7 @@ impl HostSession {
                         } else {
                             input.buttons.remove(&event.button());
                             if event.button() == wire::MouseButtonKind::Left {
-                                self.observe_window_drag(true);
+                                self.observe_window_move(true);
                             }
                         }
                         Ok(true)

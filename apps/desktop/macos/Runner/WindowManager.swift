@@ -231,23 +231,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
       if let id = viewId(), let e = entries[id], !e.closing {
         updateRemoteWindow(e, args: args, result: result)
       } else { result(nil) }
-    case "moveRemoteAppWindowBy":
-      guard let delta = pixelPoint(args, x: "dx", y: "dy") else {
-        result(badArguments("Expected a pixel displacement."))
-        return
-      }
-      if let id = viewId(), let e = entries[id], !e.closing {
-        guard e.kind.isRemoteApp else {
-          result(badArguments("Expected a remote app view."))
-          return
-        }
-        if e.allowsRemotePlacement {
-          let scale = e.window.backingScaleFactor
-          let origin = e.window.frame.origin
-          e.window.setFrameOrigin(NSPoint(x: origin.x + delta.x / scale, y: origin.y - delta.y / scale))
-        }
-      }
-      result(nil)
     case "setRemoteAppWindowState":
       guard let name = args["state"] as? String, let state = RemoteState(rawValue: name) else {
         result(badArguments("Expected a remote app window state."))
@@ -260,6 +243,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
         }
         if e.kind == .remoteApp { setRemoteState(state, entry: e) }
       }
+      result(nil)
+    case "quitIfNoWindows":
+      DispatchQueue.main.async { [weak self] in self?.requestQuitIfNoWindows() }
       result(nil)
     case "closeWindow":
       if let id = viewId(), let e = entries[id], !e.closing {
@@ -846,14 +832,17 @@ final class WindowManager: NSObject, NSWindowDelegate {
       guard let self else { return }
       self.entries.removeValue(forKey: id)
       window.contentViewController = nil
-      // A link can open an app window while leaving the main view hidden.
-      if entry.kind != .main && entry.kind != .remoteAppPopup && !DesktopShell.shared.keepInTray,
-         self.entries[self.mainViewId] != nil,
-         !self.entries.values.contains(where: {
-           $0.kind != .remoteAppPopup && ($0.closing || $0.window.isVisible || $0.window.isMiniaturized)
-         }) {
-        self.send("quitRequested", [:])
-      }
+      // Remote app views allow another window to open before their session ends.
+      if entry.kind != .main && !entry.kind.isRemoteApp { self.requestQuitIfNoWindows() }
+    }
+  }
+
+  private func requestQuitIfNoWindows() {
+    if !DesktopShell.shared.keepInTray, entries[mainViewId] != nil,
+       !entries.values.contains(where: {
+         $0.kind != .remoteAppPopup && ($0.closing || $0.window.isVisible || $0.window.isMiniaturized)
+       }) {
+      send("quitRequested", [:])
     }
   }
 

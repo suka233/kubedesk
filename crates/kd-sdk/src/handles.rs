@@ -750,6 +750,40 @@ impl RemoteSession {
             .await?)
     }
 
+    /// Reports the local presentation tier of a remote application window.
+    pub async fn report_app_view_window_presence(
+        &self,
+        window_id: u64,
+        stream_id: u64,
+        presence: crate::AppViewWindowPresence,
+    ) -> Result<()> {
+        Ok(self
+            .features()
+            .report_app_view_window_presence(window_id, stream_id, presence)
+            .await?)
+    }
+
+    /// Updates which of the addressed application's windows carry video.
+    pub async fn set_app_view_windows_subscribed(
+        &self,
+        update: crate::AppViewWindowSubscription,
+    ) -> Result<()> {
+        Ok(self
+            .features()
+            .set_app_view_windows_subscribed(update)
+            .await?)
+    }
+
+    /// Requests a keyframe for an application window stream.
+    pub async fn request_app_view_keyframe(&self, stream_id: u64) -> Result<()> {
+        Ok(self.features().request_app_view_keyframe(stream_id).await?)
+    }
+
+    /// Returns the latest decoded frame rate for each application window stream.
+    pub fn app_view_display_fps(&self) -> std::collections::BTreeMap<u64, f64> {
+        self.features().app_view_display_fps()
+    }
+
     /// Watches the window inventories by application view ID.
     pub fn app_view_window_lists(
         &self,

@@ -28,7 +28,7 @@ void main() {
     );
     final rig = SeamlessRig.create(
       host: host,
-      session: SeamlessMac(titleBar: 100)..keepOnClose = true,
+      session: SeamlessMac(titleBar: 100),
     );
     final workspace = Workspace(host: host);
     final settings = SettingsController.instance = SettingsController(
@@ -116,9 +116,9 @@ void main() {
 
     host.closeRequested(id);
     await settle(tester);
-    expect(rig.session.appViewWindowLog.last, 'close 1');
-    expect(find.byType(AppWindowView), findsOneWidget);
-    await rig.list(tester, []);
+    expect(rig.session.appViewWindowLog, isNot(contains('close 1')));
+    expect(rig.session.appViewWindows!.byId(1), isNotNull);
+    expect(rig.session.subscribedDisplayIds, isEmpty);
     expect(host.remoteAppSpecs, isEmpty);
     expect(rig.registry.builderFor(menu), isNull);
     expect(find.byType(AppWindowView), findsNothing);

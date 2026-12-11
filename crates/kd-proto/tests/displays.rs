@@ -41,6 +41,7 @@ fn display_extensions_keep_their_control_tags() {
     let messages = [
         Payload::SubscribeDisplays(wire::SubscribeDisplays {
             display_ids: vec![1, 3],
+            ..Default::default()
         }),
         Payload::DisplayStreamFailure(wire::DisplayStreamFailure {
             display_id: 3,
@@ -169,6 +170,7 @@ fn window_match_fields_use_new_control_tags() {
                 display: None,
                 subscription: Some(wire::SubscribeDisplays {
                     display_ids: vec![2, 1],
+                    ..Default::default()
                 }),
                 ..Default::default()
             }),
@@ -353,9 +355,46 @@ fn app_window_visibility_keeps_its_hello_and_control_tags() {
                 window_id: 14,
                 stream_id: 80,
                 visible,
+                ..Default::default()
             }),
         );
     }
+}
+
+#[test]
+fn window_presence_and_subscription_are_additive_control_fields() {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct OlderVisibility {
+        #[prost(uint64, tag = "1")]
+        window_id: u64,
+        #[prost(uint64, tag = "2")]
+        stream_id: u64,
+        #[prost(bool, tag = "3")]
+        visible: bool,
+    }
+    let update = wire::AppViewWindowVisibility {
+        window_id: 14,
+        stream_id: 80,
+        visible: true,
+        presence: wire::AppViewWindowPresence::Background as i32,
+    };
+    let legacy = OlderVisibility::decode(update.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(
+        (legacy.window_id, legacy.stream_id, legacy.visible),
+        (14, 80, true)
+    );
+    app_view_round_trip(873, Payload::AppViewWindowVisibility(update));
+    app_view_round_trip(
+        850,
+        Payload::SubscribeDisplays(wire::SubscribeDisplays {
+            app_view_windows: Some(wire::AppViewWindowSubscription {
+                app_view_id: 3,
+                window_ids: vec![14],
+                subscribed: false,
+            }),
+            ..Default::default()
+        }),
+    );
 }
 
 #[test]
@@ -429,6 +468,7 @@ fn seamless_windows_wire_round_trips() {
             icon_png: vec![137, 80, 78, 71],
             subscription: Some(wire::SubscribeDisplays {
                 display_ids: vec![1, 5],
+                ..Default::default()
             }),
         }),
     );
@@ -522,6 +562,7 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
             }),
             subscription: Some(wire::SubscribeDisplays {
                 display_ids: vec![1, 4],
+                ..Default::default()
             }),
             input_controls: true,
             key_mapping: Some(wire::AppViewKeyMapping {
@@ -555,6 +596,7 @@ fn app_view_protocol_has_stable_tags_and_preserves_catalog_and_end_updates() {
             taken_over_by_participant_id: Some(315),
             subscription: Some(wire::SubscribeDisplays {
                 display_ids: vec![1],
+                ..Default::default()
             }),
             ..Default::default()
         },

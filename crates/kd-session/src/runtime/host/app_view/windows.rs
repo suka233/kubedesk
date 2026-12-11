@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use kd_capture::{AppWindowCapture, Point, WindowTarget, popup_trace};
 use wire::{
-    AppViewDragPhase as Phase, AppViewWindow as Window, AppViewWindowAction as Operation,
-    AppViewWindowKind as Kind,
+    AppViewWindow as Window, AppViewWindowAction as Operation, AppViewWindowKind as Kind,
+    AppViewWindowPresence as Presence,
 };
 
 use super::*;
@@ -16,6 +16,7 @@ const DRAG_RELEASE_SETTLE: Duration = Duration::from_millis(24);
 struct Layout {
     windows: Vec<Window>,
     regions: BTreeMap<u64, AppWindowCapture>,
+    sheet_owners: HashMap<u64, u64>,
     ranked: Vec<u64>,
     recent: HashMap<u64, u64>,
     front: Option<u64>,
@@ -30,11 +31,33 @@ pub(super) enum LayoutChange {
 }
 
 impl Layout {
-    fn refresh(&mut self, mut windows: Vec<Window>, stage: &DisplayInfo) -> LayoutChange {
+    fn refresh(
+        &mut self,
+        mut windows: Vec<Window>,
+        stage: &DisplayInfo,
+        excluded: &HashSet<u64>,
+    ) -> LayoutChange {
         windows.truncate(MAX_WINDOWS);
+        let focused = windows
+            .iter()
+            .find(|window| window.active)
+            .map(|window| window.window_id);
+        let mut sheet_owners = HashMap::new();
+        for window in &mut windows {
+            if window.kind() == Kind::Sheet
+                && let Some(parent) = window.parent_window_id
+                && excluded.contains(&parent)
+            {
+                // A save sheet must remain usable even if its owner was closed locally.
+                sheet_owners.insert(window.window_id, parent);
+                window.kind = Kind::Dialog as i32;
+                window.active = Some(parent) == focused;
+                window.parent_window_id = None;
+            }
+        }
         let front = windows
             .iter()
-            .find(|w| w.active && w.parent_window_id.is_none())
+            .find(|w| w.active && w.parent_window_id.is_none() && !excluded.contains(&w.window_id))
             .map(|w| w.window_id);
         if front != self.front {
             if let Some(id) = front {
@@ -47,7 +70,7 @@ impl Layout {
             .retain(|id, _| windows.iter().any(|w| w.window_id == *id));
         let mut ranked: Vec<_> = windows
             .iter()
-            .filter(|w| w.parent_window_id.is_none())
+            .filter(|w| w.parent_window_id.is_none() && !excluded.contains(&w.window_id))
             .collect();
         ranked.sort_by_key(|window| {
             (
@@ -83,7 +106,11 @@ impl Layout {
                 (window.capture_width_px, window.capture_height_px) = size;
             }
         }
-        if self.windows == windows && self.regions == regions && self.ranked == ranked {
+        if self.windows == windows
+            && self.regions == regions
+            && self.ranked == ranked
+            && self.sheet_owners == sheet_owners
+        {
             return LayoutChange::Unchanged;
         }
         let change = if self.regions == regions
@@ -97,6 +124,7 @@ impl Layout {
         self.windows = windows;
         self.regions = regions;
         self.ranked = ranked;
+        self.sheet_owners = sheet_owners;
         change
     }
 }
@@ -158,19 +186,17 @@ pub(super) struct SeamlessHost {
     streams: RefCell<HashMap<u64, WindowStream>>,
     budget: Cell<usize>,
     icon_png: RefCell<Vec<u8>>,
-    hidden: RefCell<HashSet<u64>>,
-    drag: RefCell<Option<Drag>>,
-    drag_events: RefCell<Vec<wire::AppViewDrag>>,
+    presence: RefCell<HashMap<u64, Presence>>,
+    excluded: RefCell<HashSet<u64>>,
+    retired_streams: RefCell<HashSet<u64>>,
+    window_move: RefCell<Option<WindowMove>>,
     last_click: Cell<Option<(u64, Instant)>>,
 }
 
-struct Drag {
+struct WindowMove {
     window_id: u64,
-    stream_id: u64,
     origin: LogicalPoint,
     size: (f64, f64),
-    last: LogicalPoint,
-    moving: bool,
     resizing: bool,
     finish: Option<tokio::time::Instant>,
 }
@@ -194,11 +220,16 @@ impl SeamlessHost {
             streams: RefCell::default(),
             budget: Cell::new(MAX_APP_VIEW_STREAMS),
             icon_png: RefCell::new(icon),
-            hidden: RefCell::new(
-                previous.map_or_else(HashSet::new, |app| app.hidden.borrow().clone()),
+            presence: RefCell::new(
+                previous.map_or_else(HashMap::new, |app| app.presence.borrow().clone()),
             ),
-            drag: RefCell::default(),
-            drag_events: RefCell::default(),
+            excluded: RefCell::new(
+                previous.map_or_else(HashSet::new, |app| app.excluded.borrow().clone()),
+            ),
+            retired_streams: RefCell::new(
+                previous.map_or_else(HashSet::new, |app| app.retired_streams.borrow().clone()),
+            ),
+            window_move: RefCell::default(),
             last_click: Cell::default(),
         }
     }
@@ -224,7 +255,7 @@ impl SeamlessHost {
                 .map(|r| (r.origin, r.size, r.pixels));
             Some((id, click, popup.window_id, previous))
         });
-        let change = layout.refresh(windows, stage);
+        let change = layout.refresh(windows, stage, &self.excluded.borrow());
         if let Some((window_id, injected_at, popup_id, previous)) = popup {
             let current = layout
                 .regions
@@ -241,7 +272,7 @@ impl SeamlessHost {
             self.last_click.set(None);
         }
         if change == LayoutChange::Capture {
-            self.hidden.borrow_mut().retain(|id| {
+            self.presence.borrow_mut().retain(|id, _| {
                 layout
                     .windows
                     .iter()
@@ -304,6 +335,13 @@ impl SeamlessHost {
 impl PublishedAppView {
     fn window_native_id(&self, id: u64) -> String {
         format!("app-window-{}-{}-{id}", self.owner, self.id)
+    }
+
+    pub(super) fn window_for_activation(&self, id: u64) -> u64 {
+        self.seamless
+            .as_ref()
+            .and_then(|seamless| seamless.layout.borrow().sheet_owners.get(&id).copied())
+            .unwrap_or(id)
     }
 }
 
@@ -407,20 +445,16 @@ impl HostSession {
             .collect()
     }
 
-    pub(in crate::runtime::host) fn app_window_visible(&self, stream: u64) -> bool {
-        self.window_for_stream(stream).is_none_or(|(app, id)| {
-            !app.seamless
-                .as_ref()
-                .expect("window mode")
-                .hidden
-                .borrow()
-                .contains(&id)
-        })
+    pub(in crate::runtime::host) fn app_window_presence(&self, stream: u64) -> Presence {
+        self.window_for_stream(stream)
+            .and_then(|(app, id)| app.seamless.as_ref()?.presence.borrow().get(&id).copied())
+            .unwrap_or(Presence::Foreground)
     }
 
-    pub(in crate::runtime::host) fn update_app_window_visibility(
+    pub(in crate::runtime::host) fn update_app_window_presence(
         &self,
         update: &wire::AppViewWindowVisibility,
+        presence: Presence,
     ) -> bool {
         let Some((app, window_id)) = self.window_app_for_stream(update.stream_id) else {
             return false;
@@ -429,12 +463,77 @@ impl HostSession {
             return false;
         }
         let seamless = app.seamless.as_ref().expect("window mode");
-        let mut hidden = seamless.hidden.borrow_mut();
-        if update.visible {
-            hidden.remove(&update.window_id)
+        seamless.presence.borrow_mut().insert(window_id, presence) != Some(presence)
+    }
+
+    pub(in crate::runtime::host) fn app_window_excluded(&self, stream: u64) -> bool {
+        self.displays.get(stream).is_none()
+            && self.owned_window_apps().any(|app| {
+                app.seamless
+                    .as_ref()
+                    .expect("window mode")
+                    .retired_streams
+                    .borrow()
+                    .contains(&stream)
+            })
+    }
+
+    pub(in crate::runtime::host) async fn update_app_window_subscription(
+        &mut self,
+        update: wire::AppViewWindowSubscription,
+        grants: &[Permission],
+        mut video: MatchWindowVideo<'_>,
+    ) -> Result<()> {
+        let Some(app) = self
+            .owned_window_apps()
+            .find(|app| app.scoped_id == update.app_view_id)
+        else {
+            return Ok(());
+        };
+        let seamless = app.seamless.as_ref().expect("window mode");
+        let mut previous = self.app_window_selections();
+        let mut selected = video.selection();
+        if update.subscribed {
+            seamless
+                .excluded
+                .borrow_mut()
+                .retain(|id| !update.window_ids.contains(id));
+            // Treat newly eligible streams as additions even if the last window was closed.
+            previous.remove(&app.id);
         } else {
-            hidden.insert(update.window_id)
+            let layout = seamless.layout.borrow();
+            let mut excluded = seamless.excluded.borrow_mut();
+            let mut retired_streams = seamless.retired_streams.borrow_mut();
+            for id in update.window_ids {
+                if layout
+                    .windows
+                    .iter()
+                    .any(|window| window.window_id == id && window.parent_window_id.is_none())
+                {
+                    excluded.insert(id);
+                    if let Some(stream) = self.displays.id(&app.window_native_id(id)) {
+                        retired_streams.insert(stream);
+                    }
+                }
+            }
         }
+        let stage = app
+            .live_info(&*self.resources.capturer)
+            .unwrap_or_else(|_| app.snapshot.clone());
+        seamless.refresh(&stage);
+        self.apply_window_budgets();
+        let inventory_changed = self.refresh_display_inventory()?;
+        selected.retain(|&id| self.displays.get(id).is_some());
+        self.extend_app_window_selection(&previous, &mut selected);
+        self.prune_app_window_streams(&mut video);
+        if inventory_changed {
+            self.session
+                .control_sender()
+                .send(message(Payload::DisplayList(self.display_list(grants))))
+                .await?;
+        }
+        self.select_app_view_video(&selected, &mut video).await?;
+        self.publish_app_windows(Some(video.selection())).await
     }
 
     pub(super) fn extend_app_window_selection(
@@ -446,12 +545,19 @@ impl HostSession {
         // that were being viewed or had no streams available yet.
         for app in self.owned_window_apps() {
             let before = previous.get(&app.id).map(Vec::as_slice).unwrap_or_default();
-            if before.is_empty() || before.iter().any(|id| selected.contains(id)) {
-                selected.extend(
-                    self.window_stream_ids_for(&app)
-                        .into_iter()
-                        .filter(|id| !before.contains(id)),
-                );
+            let had_selection = before.iter().any(|id| selected.contains(id));
+            let excluded = app
+                .seamless
+                .as_ref()
+                .expect("window mode")
+                .excluded
+                .borrow();
+            if before.is_empty() || had_selection || !excluded.is_empty() {
+                for id in self.window_stream_ids_for(&app) {
+                    if !before.contains(&id) && !selected.contains(&id) {
+                        selected.push(id);
+                    }
+                }
             }
         }
     }
@@ -598,8 +704,7 @@ impl HostSession {
                 .unwrap_or_else(|_| app.snapshot.clone());
             change = change.max(seamless.refresh(&stage));
         }
-        self.observe_window_drag(false);
-        self.send_window_drags().await?;
+        self.observe_window_move(false);
         match change {
             LayoutChange::Unchanged => return Ok(()),
             LayoutChange::PopupMetadata => return self.publish_app_windows(None).await,
@@ -651,9 +756,10 @@ impl HostSession {
                 display_id,
                 windows,
                 icon_png: seamless.icon_png.take(),
-                subscription: selection
-                    .take()
-                    .map(|display_ids| wire::SubscribeDisplays { display_ids }),
+                subscription: selection.take().map(|display_ids| wire::SubscribeDisplays {
+                    display_ids,
+                    ..Default::default()
+                }),
                 app_view_id: app.scoped_id,
                 stream_limit_reached: app.scoped_id != 0 && limited,
             };
@@ -674,7 +780,7 @@ impl HostSession {
         app_id: Option<u64>,
         operation: Option<wire::AppViewWindowOperation>,
     ) -> Result<()> {
-        let Some(operation) = operation.filter(|operation| {
+        let Some(mut operation) = operation.filter(|operation| {
             operation.action() != Operation::Unspecified
                 && (!matches!(operation.action(), Operation::Zoom | Operation::Resize)
                     || (1..=16383).contains(&operation.width_px)
@@ -691,24 +797,63 @@ impl HostSession {
                 .send_window_result(id, None, Status::NotActive, None, false)
                 .await;
         };
-        let Some(window) = self
-            .app_window_metadata(target, operation.window_id)
-            .filter(|window| window.parent_window_id.is_none())
-        else {
-            return self
-                .send_window_result(id, app_id, Status::WindowNotFound, None, false)
-                .await;
-        };
-        if operation.action() == Operation::Minimize {
-            // Keep the host window mapped so its title and popups remain observable.
-            return self
-                .send_window_result(id, app_id, Status::Success, Some(window), false)
-                .await;
+        let quit = operation.action() == Operation::QuitApplication;
+        if quit {
+            let negotiated = self
+                .session
+                .ready()
+                .expect("authenticated")
+                .negotiated
+                .app_view_quit;
+            if !negotiated
+                || self
+                    .owned_app_view(target)
+                    .is_none_or(|app| app.seamless.is_none())
+            {
+                return self
+                    .send_window_result(id, app_id, Status::Unsupported, None, false)
+                    .await;
+            }
+            if operation.window_id != 0 {
+                return self
+                    .send_window_result(id, app_id, Status::InvalidRequest, None, false)
+                    .await;
+            }
+        } else {
+            let Some(window) = self
+                .app_window_metadata(target, operation.window_id)
+                .filter(|window| window.parent_window_id.is_none())
+            else {
+                return self
+                    .send_window_result(id, app_id, Status::WindowNotFound, None, false)
+                    .await;
+            };
+            let owner = self
+                .owned_app_view(target)
+                .map_or(operation.window_id, |app| {
+                    app.window_for_activation(operation.window_id)
+                });
+            if operation.action() == Operation::Minimize
+                || owner != operation.window_id
+                    && matches!(operation.action(), Operation::Resize | Operation::Zoom)
+            {
+                // Keep the host window mapped so its title and popups remain observable.
+                return self
+                    .send_window_result(id, app_id, Status::Success, Some(window), false)
+                    .await;
+            }
+            if operation.action() == Operation::Activate {
+                operation.window_id = owner;
+            }
         }
         let mut active = self.app_views.remove(&target).expect("active app view");
         self.run_app_view_job(id, async move {
             let (active, status) = tokio::task::spawn_blocking(move || {
-                let status = active.lease.operate_window(operation);
+                let status = if quit {
+                    active.lease.quit_application()
+                } else {
+                    active.lease.operate_window(operation)
+                };
                 (active, status)
             })
             .await
@@ -748,10 +893,8 @@ impl HostSession {
         let seamless = app.seamless.as_ref()?;
         let layout = seamless.layout.borrow();
         let window = layout.windows.iter().find(|w| w.window_id == id)?;
-        let drag = seamless.drag.borrow();
-        let dragging = drag
-            .as_ref()
-            .filter(|drag| drag.stream_id == mouse.display_id);
+        let drag = seamless.window_move.borrow();
+        let dragging = drag.as_ref().filter(|drag| drag.window_id == id);
         let (window_origin, _) = self
             .app_view_backend
             .as_ref()?
@@ -807,7 +950,7 @@ impl HostSession {
             return false;
         };
         if seamless
-            .drag
+            .window_move
             .borrow()
             .as_ref()
             .is_some_and(|drag| drag.window_id == id)
@@ -834,11 +977,11 @@ impl HostSession {
             })
     }
 
-    pub(super) fn begin_window_drag(&self, stream_id: u64) {
+    pub(super) fn begin_window_move(&self, stream_id: u64) {
         let Some((app, window_id)) = self.window_for_stream(stream_id) else {
             return;
         };
-        self.observe_window_drag(true);
+        self.observe_window_move(true);
         let Some((origin, size)) = self
             .app_view_backend
             .as_ref()
@@ -856,14 +999,11 @@ impl HostSession {
         app.seamless
             .as_ref()
             .expect("window mode")
-            .drag
-            .replace(Some(Drag {
+            .window_move
+            .replace(Some(WindowMove {
                 window_id,
-                stream_id,
                 origin,
                 size,
-                last: LogicalPoint { x: 0.0, y: 0.0 },
-                moving: false,
                 resizing: false,
                 finish: None,
             }));
@@ -887,13 +1027,13 @@ impl HostSession {
         Some(id)
     }
 
-    pub(super) fn schedule_window_drag_end(&self) {
+    pub(super) fn schedule_window_move_end(&self) {
         for app in self.owned_window_apps() {
             if let Some(drag) = app
                 .seamless
                 .as_ref()
                 .expect("window mode")
-                .drag
+                .window_move
                 .borrow_mut()
                 .as_mut()
             {
@@ -902,29 +1042,29 @@ impl HostSession {
         }
     }
 
-    pub(in crate::runtime::host) fn window_drag_deadline(&self) -> Option<tokio::time::Instant> {
+    pub(in crate::runtime::host) fn window_move_deadline(&self) -> Option<tokio::time::Instant> {
         self.owned_window_apps()
-            .filter_map(|app| app.seamless.as_ref()?.drag.borrow().as_ref()?.finish)
+            .filter_map(|app| app.seamless.as_ref()?.window_move.borrow().as_ref()?.finish)
             .min()
     }
 
-    pub(super) fn clear_window_drag(&self, target: u64) {
+    pub(super) fn clear_window_move(&self, target: u64) {
         if let Some(app) = self.owned_app_view(target)
             && let Some(seamless) = &app.seamless
         {
-            seamless.drag.take();
+            seamless.window_move.take();
         }
     }
 
-    pub(in crate::runtime::host) fn observe_window_drag(&self, end: bool) {
+    pub(in crate::runtime::host) fn observe_window_move(&self, end: bool) {
         for app in self.owned_window_apps() {
-            self.observe_app_window_drag(&app, end);
+            self.observe_app_window_move(&app, end);
         }
     }
 
-    fn observe_app_window_drag(&self, app: &PublishedAppView, end: bool) {
+    fn observe_app_window_move(&self, app: &PublishedAppView, end: bool) {
         let seamless = app.seamless.as_ref().expect("window mode");
-        let mut state = seamless.drag.borrow_mut();
+        let mut state = seamless.window_move.borrow_mut();
         let Some(drag) = state.as_mut() else { return };
         let Some(backend) = &self.app_view_backend else {
             return;
@@ -935,66 +1075,23 @@ impl HostSession {
             }
             return;
         };
-        let mut events = seamless.drag_events.borrow_mut();
-        let event = |phase, dx, dy| wire::AppViewDrag {
-            app_view_id: app.scoped_id,
-            window_id: drag.window_id,
-            stream_id: drag.stream_id,
-            phase: phase as i32,
-            dx_points: dx,
-            dy_points: dy,
-        };
         if let Some((origin, size)) = backend.window_frame(&app.target, drag.window_id) {
-            let dx = origin.x - stage.position_points.x - drag.origin.x;
-            let dy = origin.y - stage.position_points.y - drag.origin.y;
-            if (size.0 - drag.size.0).abs() > 0.25 || (size.1 - drag.size.1).abs() > 0.25 {
-                drag.resizing = true;
-            }
-            if !drag.resizing
-                && ((dx - drag.last.x).abs() > 0.25 || (dy - drag.last.y).abs() > 0.25)
+            drag.resizing |=
+                (size.0 - drag.size.0).abs() > 0.25 || (size.1 - drag.size.1).abs() > 0.25;
+            let anchor = LogicalPoint {
+                x: stage.position_points.x + drag.origin.x,
+                y: stage.position_points.y + drag.origin.y,
+            };
+            if end
+                && !drag.resizing
+                && ((origin.x - anchor.x).abs() > 0.25 || (origin.y - anchor.y).abs() > 0.25)
             {
-                if !drag.moving {
-                    events.push(event(Phase::Start, 0.0, 0.0));
-                    drag.moving = true;
-                }
-                events.push(event(Phase::Move, dx, dy));
-                drag.last = LogicalPoint { x: dx, y: dy };
+                backend.restore_window_origin(&app.target, drag.window_id, anchor);
             }
         }
         if end {
-            if drag.moving {
-                events.push(event(Phase::End, drag.last.x, drag.last.y));
-                if !drag.resizing {
-                    backend.restore_window_origin(
-                        &app.target,
-                        drag.window_id,
-                        LogicalPoint {
-                            x: stage.position_points.x + drag.origin.x,
-                            y: stage.position_points.y + drag.origin.y,
-                        },
-                    );
-                }
-            }
             state.take();
         }
-    }
-
-    pub(in crate::runtime::host) async fn send_window_drags(&self) -> Result<()> {
-        for app in self.owned_window_apps() {
-            let events = app
-                .seamless
-                .as_ref()
-                .expect("window mode")
-                .drag_events
-                .take();
-            for event in events {
-                self.session
-                    .control_sender()
-                    .send(message(Payload::AppViewDrag(event)))
-                    .await?;
-            }
-        }
-        Ok(())
     }
 }
 
@@ -1025,11 +1122,11 @@ mod tests {
             height_points: 40.0,
             ..Default::default()
         };
-        layout.refresh(vec![root.clone()], &stage);
+        layout.refresh(vec![root.clone()], &stage, &HashSet::new());
         let initial = layout.regions[&root.window_id].clone();
         root.z_order = 1;
         assert_eq!(
-            layout.refresh(vec![root.clone(), popup.clone()], &stage),
+            layout.refresh(vec![root.clone(), popup.clone()], &stage, &HashSet::new()),
             LayoutChange::PopupMetadata
         );
         assert_eq!(layout.regions[&root.window_id], initial);
@@ -1037,7 +1134,7 @@ mod tests {
 
         popup.x_points = 100.0;
         assert_eq!(
-            layout.refresh(vec![root, popup], &stage),
+            layout.refresh(vec![root, popup], &stage, &HashSet::new()),
             LayoutChange::Capture
         );
         assert_eq!(layout.regions[&51].pixels, (140, 90));
@@ -1063,16 +1160,22 @@ mod tests {
         };
         let mut layout = Layout::default();
         assert_eq!(
-            layout.refresh(vec![root.clone()], &stage),
+            layout.refresh(vec![root.clone()], &stage, &HashSet::new()),
             LayoutChange::Capture
         );
         let region = layout.regions[&root.window_id].clone();
 
         stage.width = 80;
-        assert_eq!(layout.refresh(vec![root], &stage), LayoutChange::Unchanged);
+        assert_eq!(
+            layout.refresh(vec![root], &stage, &HashSet::new()),
+            LayoutChange::Unchanged
+        );
         assert_eq!(layout.regions[&51], region);
 
-        assert_eq!(layout.refresh(Vec::new(), &stage), LayoutChange::Capture);
+        assert_eq!(
+            layout.refresh(Vec::new(), &stage, &HashSet::new()),
+            LayoutChange::Capture
+        );
         assert!(layout.regions.is_empty());
     }
 }

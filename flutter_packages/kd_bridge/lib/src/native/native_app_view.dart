@@ -25,6 +25,7 @@ class NativeAppView {
       AppViewState(
         supported: value['supported'] as bool? ?? false,
         windowsSupported: value['windows_supported'] as bool? ?? false,
+        quitApplicationSupported: value['quit_application_supported'] == true,
         multiSupported: value['multi_supported'] as bool? ?? false,
         views: Map.unmodifiable({
           for (final entry in (value['views'] as Map<String, dynamic>? ?? const {}).entries)

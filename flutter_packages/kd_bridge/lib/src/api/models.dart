@@ -720,6 +720,7 @@ class HostInputStatus {
 class SessionStats {
   const SessionStats({
     this.fps = 0,
+    this.displayFps = const {},
     this.bitrateKbps = 0,
     this.rttMs = 0,
     this.path = LinkPath.direct,
@@ -731,6 +732,9 @@ class SessionStats {
   }) : directRoute = path == LinkPath.direct ? directRoute : null;
 
   final double fps;
+
+  /// Decoded frames per second by app window stream ID.
+  final Map<int, double> displayFps;
   final int bitrateKbps;
   final int rttMs;
   final LinkPath path;
