@@ -462,6 +462,62 @@ void main() {
     }
   });
 
+  test(
+    'desktop maintenance counts connections, viewers and incoming sessions',
+    () async {
+      api.connectReply = const rust.SessionInfo(
+        sessionId: 'viewer',
+        peerId: 'example-device',
+        peerName: 'Example',
+        sas: '123456',
+        textureId: 1,
+        displays: [],
+        inputAllowed: false,
+        passwordSaved: false,
+        cursorFollow: false,
+        macShortcutMapping: true,
+        remoteInputMethod: false,
+        permissions: ['view'],
+        path: 'direct',
+        workspaceCapabilities: [],
+        supportsMultipleDisplays: false,
+      );
+      await client.start(dataDir: directory.path);
+      final maintenance = client.desktopMaintenance!;
+      final counts = <int>[];
+      final subscription = maintenance.activeSessionCountChanges.listen(counts.add);
+      addTearDown(subscription.cancel);
+      expect(maintenance.activeSessionCount, 0);
+
+      final attempt = client.beginConnect(const ConnectRequest(peerId: 'example-device'));
+      expect(maintenance.activeSessionCount, 1);
+      final viewer = await attempt.result;
+      expect(maintenance.activeSessionCount, 1);
+      api.emit(
+        'host_started',
+        jsonEncode({
+          'peer_name': 'Example controller',
+          'session_permissions': ['view'],
+          'max_permissions': ['view', 'input'],
+        }),
+        sessionId: 'incoming',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(maintenance.activeSessionCount, 2);
+
+      api.emit('closed', '', sessionId: viewer.sessionId);
+      await Future<void>.delayed(Duration.zero);
+      expect(maintenance.activeSessionCount, 1);
+      api.emit('host_ended', '', sessionId: 'incoming');
+      await Future<void>.delayed(Duration.zero);
+      expect(maintenance.activeSessionCount, 0);
+      api.emit('host_reset', '');
+      await Future<void>.delayed(Duration.zero);
+      expect(counts, [1, 2, 1, 2, 1, 0]);
+    },
+    skip: Platform.isAndroid || Platform.isIOS,
+  );
+
   test('native display events reach the connected viewer', () async {
     api.connectReply = const rust.SessionInfo(
       sessionId: 'viewer',

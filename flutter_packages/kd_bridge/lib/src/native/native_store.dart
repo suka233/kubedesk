@@ -18,6 +18,9 @@ class NativeStore {
   bool autoCheckForUpdates = true;
   bool autoInstallWhenIdle = true;
   DateTime? lastCheckedAt;
+  String? lastRunVersion;
+  bool upgradeNotesPending = false;
+  bool hadInstallationData = false;
   final Map<String, String> updateReleaseNotes = {};
   final Set<String> dismissedReleaseNotes = {};
   Future<void> _writes = Future.value();
@@ -25,7 +28,17 @@ class NativeStore {
   Future<void> load() async {
     await directory.create(recursive: true);
     final file = File('${directory.path}/desktop.json');
-    if (!await file.exists()) return;
+    if (!await file.exists()) {
+      // The core creates its identity later in startup.
+      final core = '${directory.path}/core';
+      hadInstallationData =
+          await File('$core/identity.key').exists() ||
+          await File('$core/settings.toml').exists() ||
+          await File('$core/embedding/identity.key').exists() ||
+          await File('$core/embedding/settings.toml').exists();
+      return;
+    }
+    hadInstallationData = true;
     final value = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
     final storedSettings = (value['settings'] as Map<String, dynamic>?) ?? {};
     settings = decodeSettings(storedSettings);
@@ -43,6 +56,8 @@ class NativeStore {
     if (value['lastCheckedAt'] case final String at) {
       lastCheckedAt = DateTime.tryParse(at)?.toUtc();
     }
+    lastRunVersion = value['lastRunVersion'] as String?;
+    upgradeNotesPending = value['upgradeNotesPending'] as bool? ?? false;
     updateReleaseNotes.addAll(
       ((value['updateReleaseNotes'] as Map<String, dynamic>?) ?? {}).cast<String, String>(),
     );
@@ -78,6 +93,8 @@ class NativeStore {
       'autoCheckForUpdates': autoCheckForUpdates,
       'autoInstallWhenIdle': autoInstallWhenIdle,
       if (lastCheckedAt case final at?) 'lastCheckedAt': at.toIso8601String(),
+      'lastRunVersion': ?lastRunVersion,
+      if (upgradeNotesPending) 'upgradeNotesPending': true,
       if (updateReleaseNotes.isNotEmpty) 'updateReleaseNotes': updateReleaseNotes,
       if (dismissedReleaseNotes.isNotEmpty) 'dismissedReleaseNotes': dismissedReleaseNotes.toList(),
       'recent': recent

@@ -14,8 +14,8 @@ import 'whats_new_dialog.dart';
 /// window only.
 ///
 /// It waits for a moment when it is no trouble: the home page is in front of the
-/// main window, no connection is being made, no other window of a session is
-/// being used, no other dialog is open, and the main window is not hidden in the
+/// main window, no connection or session is active, no session window has
+/// focus, no other dialog is open, and the main window is not hidden in the
 /// tray (an update that installed itself while idle leaves it there). It
 /// does not take the person's place in anything; once things are quiet, it
 /// shows the card after a short pause, and not again for this version: closing
@@ -53,6 +53,7 @@ class _WhatsNewHostState extends State<WhatsNewHost> {
   late final Workspace _workspace = widget.workspace ?? Workspace.instance;
   DesktopMaintenance? _maintenance;
   StreamSubscription<UpdateStatus>? _updates;
+  StreamSubscription<int>? _sessionCounts;
   Timer? _timer;
 
   /// The windows whose focus is being watched.
@@ -76,6 +77,7 @@ class _WhatsNewHostState extends State<WhatsNewHost> {
     _maintenance = KubeDeskClient.instance.desktopMaintenance;
     if (_maintenance == null) return;
     _updates = _maintenance!.updates.listen((_) => _evaluate());
+    _sessionCounts = _maintenance!.activeSessionCountChanges.listen((_) => _evaluate());
     _quiet.addListener(_onChange);
     _watchWindows();
   }
@@ -93,6 +95,7 @@ class _WhatsNewHostState extends State<WhatsNewHost> {
   void dispose() {
     _timer?.cancel();
     unawaited(_updates?.cancel());
+    unawaited(_sessionCounts?.cancel());
     if (_maintenance != null) _quiet.removeListener(_onChange);
     for (final focus in _watched) {
       focus.removeListener(_evaluate);
@@ -131,6 +134,7 @@ class _WhatsNewHostState extends State<WhatsNewHost> {
 
   /// Whether nothing the person is doing would be broken into.
   bool _calm() {
+    if (_maintenance!.activeSessionCount > 0) return false;
     final main = _workspace.windows.where((window) => window.isMain).firstOrNull;
     if (main == null || main.activeTab?.isHome != true) return false;
     // A window of a session that is being used: the person is controlling something there.
@@ -149,6 +153,7 @@ class _WhatsNewHostState extends State<WhatsNewHost> {
   void _evaluate() {
     if (!mounted || _showing) return;
     _timer?.cancel();
+    _timer = null;
     if (_pending() == null || !_calm()) return;
     _timer = Timer(widget.pause, () => unawaited(_present()));
   }
@@ -159,6 +164,7 @@ class _WhatsNewHostState extends State<WhatsNewHost> {
     if (news == null || !_calm()) return;
     final open = widget.mainWindowOpen;
     if (open != null) {
+      final scheduled = _timer;
       bool shown;
       try {
         shown = await open();
@@ -166,7 +172,7 @@ class _WhatsNewHostState extends State<WhatsNewHost> {
         // Without an answer the window is taken to be there.
         shown = true;
       }
-      if (!mounted) return;
+      if (!mounted || _timer != scheduled) return;
       if (!shown) {
         _timer = Timer(widget.recheck, () => unawaited(_present()));
         return;

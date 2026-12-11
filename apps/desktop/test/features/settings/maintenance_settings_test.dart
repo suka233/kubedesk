@@ -34,6 +34,10 @@ class MaintenanceFake implements DesktopMaintenance {
   @override
   Stream<UpdateStatus> get updates => events.stream;
   @override
+  int get activeSessionCount => 0;
+  @override
+  Stream<int> get activeSessionCountChanges => const Stream.empty();
+  @override
   WhatsNew? get whatsNew => null;
   @override
   Future<void> dismissWhatsNew() async {}

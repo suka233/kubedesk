@@ -31,10 +31,11 @@ class NativeDesktopMaintenance
     required this.prepareToExit,
     this.closeUpdateSessions,
     this.hostSetting,
-  });
+  }) : _lastActiveSessionCount = activeSessions();
   final String dataDir;
   final NativeStore _store;
   final int Function() activeSessions;
+  int _lastActiveSessionCount;
   final ({String address, String pin}) Function() server;
   final String? Function() proxy;
   final LocalDevice Function() hostDevice;
@@ -52,6 +53,7 @@ class NativeDesktopMaintenance
   static const _sessionsBusy = KdError('busy', 'End active sessions before updating');
   final _supportsInstallerOffers = defaultTargetPlatform == TargetPlatform.windows;
   final _updates = StreamController<UpdateStatus>.broadcast();
+  final _activeSessionCountChanges = StreamController<int>.broadcast();
   final _autoCheckChanges = StreamController<bool>.broadcast();
   final _autoInstallChanges = StreamController<bool>.broadcast();
   final _installerOfferChanges = StreamController<InstallerOffer?>.broadcast();
@@ -126,6 +128,7 @@ class NativeDesktopMaintenance
       _brand = config['brand'] as Map<String, dynamic>;
       _version = config['version'] as String;
       _updatesEnabled = config['enabled'] == true;
+      await _recordRunVersion();
       _setPhase(_updatesEnabled ? UpdatePhase.idle : UpdatePhase.disabled);
       if (_supportsInstallerOffers || Platform.isMacOS) await _readInstallOutcome(updater);
       if (_supportsInstallerOffers) await _startInstallerOffers();
@@ -133,6 +136,19 @@ class NativeDesktopMaintenance
     } catch (error) {
       _setPhase(UpdatePhase.failed, failure: error);
     }
+  }
+
+  Future<void> _recordRunVersion() async {
+    final previous = _store.lastRunVersion;
+    // Keep an upgrade pending even if its first launch could not fetch the notes.
+    if (previous == _version) return;
+    // A version change is a new release to read about; without a record, data left by
+    // an earlier version tells an upgrade from a fresh installation.
+    final upgraded = previous != null || _store.hadInstallationData;
+    _store.lastRunVersion = _version;
+    _store.upgradeNotesPending = upgraded;
+    if (previous == null && !upgraded) _store.dismissedReleaseNotes.add(_version);
+    await _saveUpdateMetadata();
   }
 
   Future<void> _readInstallOutcome(NativeUpdater updater) async {
@@ -285,8 +301,22 @@ class NativeDesktopMaintenance
   Stream<UpdateStatus> get updates => _updates.stream;
 
   @override
+  int get activeSessionCount => activeSessions();
+
+  @override
+  Stream<int> get activeSessionCountChanges => _activeSessionCountChanges.stream;
+
+  /// Publishes the count after the client changes its session or connection lists.
+  void notifyActiveSessionCountChanged() {
+    final count = activeSessionCount;
+    if (_disposed || count == _lastActiveSessionCount) return;
+    _lastActiveSessionCount = count;
+    _activeSessionCountChanges.add(count);
+  }
+
+  @override
   WhatsNew? get whatsNew {
-    if (_store.dismissedReleaseNotes.contains(_version)) return null;
+    if (!_store.upgradeNotesPending || _store.dismissedReleaseNotes.contains(_version)) return null;
     final notes = _store.updateReleaseNotes[_version];
     return notes == null ? null : WhatsNew(version: _version, notes: notes);
   }
@@ -294,6 +324,7 @@ class NativeDesktopMaintenance
   @override
   Future<void> dismissWhatsNew() async {
     if (whatsNew == null && !_store.dismissedReleaseNotes.contains(_version)) return;
+    _store.upgradeNotesPending = false;
     _store.dismissedReleaseNotes.add(_version);
     _store.updateReleaseNotes.remove(_version);
     await _store.save();
@@ -410,7 +441,8 @@ class NativeDesktopMaintenance
     try {
       final response = await _updater!.request(NativeUpdater.checkOperation, proxy: proxy());
       _store.lastCheckedAt = DateTime.now().toUtc();
-      if (response['currentNotes'] case final String notes when startup && whatsNew == null) {
+      if (response['currentNotes'] case final String notes
+          when startup && _store.upgradeNotesPending && whatsNew == null) {
         _rememberReleaseNotes(_version, notes);
       }
       await _saveUpdateMetadata();
@@ -459,7 +491,7 @@ class NativeDesktopMaintenance
     try {
       await _store.save();
     } on FileSystemException catch (error) {
-      debugPrint('Could not save update check time or release notes ($error)');
+      debugPrint('Could not save update metadata ($error)');
     }
   }
 
@@ -995,6 +1027,7 @@ class NativeDesktopMaintenance
     await _updater?.dispose();
     await Future.wait([
       _updates.close(),
+      _activeSessionCountChanges.close(),
       _autoCheckChanges.close(),
       _autoInstallChanges.close(),
       _installerOfferChanges.close(),

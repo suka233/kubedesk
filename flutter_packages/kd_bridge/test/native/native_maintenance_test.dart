@@ -314,6 +314,40 @@ void main() {
       });
     });
 
+    test('a fresh installation marks the current release as seen', () async {
+      await File('${directory.path}/core/state.lock').create(recursive: true);
+      for (var run = 0; run < 2; run++) {
+        final updater = _TestUpdater(currentNotes: 'Startup notes');
+        await _withClient(directory, updater, (client, _) async {
+          final maintenance = client.desktopMaintenance!;
+          await _until(() => maintenance.currentUpdate.phase == UpdatePhase.idle);
+          expect(updater.checks, 1);
+          expect(maintenance.whatsNew, isNull);
+        });
+        final saved = NativeStore(directory);
+        await saved.load();
+        expect(saved.lastRunVersion, '1.0.0');
+        expect(saved.dismissedReleaseNotes, {'1.0.0'});
+        expect(saved.updateReleaseNotes, isEmpty);
+      }
+    });
+
+    for (final marker in ['desktop.json', 'core/identity.key', 'core/embedding/settings.toml']) {
+      test('existing $marker qualifies for upgrade notes without a version record', () async {
+        final file = await File('${directory.path}/$marker').create(recursive: true);
+        if (marker == 'desktop.json') await file.writeAsString('{"settings":{}}');
+        await _withClient(directory, _TestUpdater(currentNotes: 'Startup notes'), (
+          client,
+          _,
+        ) async {
+          final maintenance = client.desktopMaintenance!;
+          await _until(() => maintenance.currentUpdate.phase == UpdatePhase.idle);
+          expect(maintenance.whatsNew?.version, '1.0.0');
+          expect(maintenance.whatsNew?.notes, 'Startup notes');
+        });
+      });
+    }
+
     test('notes staged for installation take priority and dismissal survives restart', () async {
       final initial = _TestUpdater(available: true);
       await _withClient(directory, initial, (client, _) async {
@@ -336,6 +370,9 @@ void main() {
       await launch('2.0.0', (maintenance) async {
         expect(maintenance.whatsNew?.version, '2.0.0');
         expect(maintenance.whatsNew?.notes, 'Example changes');
+      });
+      await launch('2.0.0', (maintenance) async {
+        expect(maintenance.whatsNew?.notes, 'Example changes');
         await maintenance.dismissWhatsNew();
         expect(maintenance.whatsNew, isNull);
       });
@@ -348,7 +385,28 @@ void main() {
       await launch('2.0.0', (maintenance) async => expect(maintenance.whatsNew, isNull));
     });
 
+    test('a prerelease upgrade can fetch missing notes on a later launch', () async {
+      final store = NativeStore(directory)..lastRunVersion = '1.0.0-rc.2';
+      await store.save();
+      const version = '1.0.0-rc.10';
+      final offline = _TestUpdater(version: version)
+        ..checkError = const rust.BridgeError(code: 'update_network', message: 'Offline');
+      await _withClient(directory, offline, (client, _) async {
+        final maintenance = client.desktopMaintenance!;
+        await _until(() => maintenance.currentUpdate.phase == UpdatePhase.failed);
+        expect(maintenance.whatsNew, isNull);
+      });
+      final online = _TestUpdater(version: version, currentNotes: 'Startup notes');
+      await _withClient(directory, online, (client, _) async {
+        final maintenance = client.desktopMaintenance!;
+        await _until(() => maintenance.currentUpdate.phase == UpdatePhase.idle);
+        expect(maintenance.whatsNew?.notes, 'Startup notes');
+      });
+    });
+
     test('a manual check after a startup without notes offers no release notes', () async {
+      final store = NativeStore(directory)..lastRunVersion = '0.9.0';
+      await store.save();
       final updater = _TestUpdater(currentNotes: '');
       await _withClient(directory, updater, (client, _) async {
         final maintenance = client.desktopMaintenance!;

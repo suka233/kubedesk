@@ -40,6 +40,7 @@ void main() {
   Future<void> pumpHost(
     WidgetTester tester, {
     WhatsNew? news = _news,
+    int activeSessions = 0,
     Future<bool> Function()? mainWindowOpen,
     AppSettings settings = const AppSettings(serverAddress: 'https://example.com'),
     Locale locale = const Locale('en'),
@@ -48,6 +49,7 @@ void main() {
   }) async {
     maintenance = RecordingMaintenance();
     addTearDown(maintenance.dispose);
+    maintenance.simulateActiveSessions(activeSessions);
     await TestEnv.create(
       initial: settings,
       createClient: (options) => MockKubeDeskClient(options: options, maintenance: maintenance),
@@ -248,20 +250,35 @@ void main() {
       expect(find.byKey(_dialog), findsOneWidget);
     });
 
-    testWidgets('while a session is what the main window shows; back at home it comes', (
-      tester,
-    ) async {
-      await pumpHost(tester);
-      final session = TestSession('a');
-      ws.openSession(session);
+    testWidgets('while the main window still shows a session tab', (tester) async {
+      await pumpHost(tester, activeSessions: 1);
+      ws.openSession(TestSession('a'));
+      maintenance.simulateActiveSessions(0);
       await wait(tester, const Duration(seconds: 4));
       expect(find.byKey(_dialog), findsNothing);
-      // The session goes on in its tab; the person is back on the home page.
       ws.activateTab(homeTabId);
       await wait(tester, pause);
       await tester.pumpAndSettle();
       expect(find.byKey(_dialog), findsOneWidget);
-      expect(session.closed, isFalse);
+    });
+
+    testWidgets('while a remote app session exists outside the workspace', (tester) async {
+      await pumpHost(tester, activeSessions: 2);
+      expect(ws.windows.single.activeTab?.isHome, isTrue);
+      await wait(tester, const Duration(seconds: 4));
+      expect(find.byKey(_dialog), findsNothing);
+
+      maintenance.simulateActiveSessions(1);
+      await wait(tester, const Duration(seconds: 4));
+      expect(find.byKey(_dialog), findsNothing);
+
+      maintenance.simulateActiveSessions(0);
+      await tester.pump();
+      await wait(tester, const Duration(milliseconds: 800));
+      expect(find.byKey(_dialog), findsNothing);
+      await wait(tester, const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_dialog), findsOneWidget);
     });
 
     testWidgets('while a window of a session has the focus', (tester) async {
@@ -378,6 +395,28 @@ void main() {
       answer.complete(true);
       await wait(tester, const Duration(seconds: 2));
       expect(find.byKey(_dialog), findsNothing);
+    });
+
+    testWidgets('a session starting during the window check restarts the pause', (tester) async {
+      final answer = Completer<bool>();
+      var asked = 0;
+      await pumpHost(
+        tester,
+        mainWindowOpen: () => asked++ == 0 ? answer.future : Future.value(true),
+      );
+      await wait(tester, pause);
+      expect(asked, 1);
+      maintenance.simulateActiveSessions(1);
+      await tester.pump();
+      maintenance.simulateActiveSessions(0);
+      await tester.pump();
+      answer.complete(true);
+      await wait(tester, const Duration(milliseconds: 800));
+      expect(find.byKey(_dialog), findsNothing);
+      await wait(tester, const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_dialog), findsOneWidget);
+      expect(asked, 2);
     });
 
     testWidgets('leaving before the pause is over leaves nothing behind', (tester) async {
