@@ -9,7 +9,10 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use kd_sdk::{InputEvent, MouseButtonKind, WheelUnit};
+use kd_sdk::{
+    InputEvent, MouseButtonKind, WheelUnit,
+    unstable_internal::internal::kd_session::runtime::VideoMeasurement,
+};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -26,6 +29,7 @@ struct Image {
     width: u32,
     height: u32,
     bgra: Vec<u8>,
+    timing: Option<(VideoMeasurement, i64, Instant)>,
 }
 #[derive(Default)]
 struct Shared {
@@ -34,7 +38,52 @@ struct Shared {
     title: String,
 }
 
-pub(super) fn run(config: crate::ClientConfig, connect: Connect) -> Result<()> {
+pub(super) fn run(config: crate::ClientConfig, connect: Box<Connect>) -> Result<()> {
+    run_view(config, Request::Connect(connect))
+}
+
+pub(super) fn run_measurement(
+    config: crate::ClientConfig,
+    args: crate::measure::Args,
+) -> Result<()> {
+    run_view(config, Request::Measure(Box::new(args)))
+}
+
+enum Request {
+    Connect(Box<Connect>),
+    Measure(Box<crate::measure::Args>),
+}
+
+pub(super) struct MeasurementView {
+    shared: Arc<Mutex<Shared>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl MeasurementView {
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn submit(
+        &self,
+        frame: &kd_sdk::VideoFrame,
+        observer: &VideoMeasurement,
+    ) -> Result<()> {
+        let bgra = kd_sdk::frame_bgra(frame)?;
+        let mut state = self.shared.lock().expect("view state poisoned");
+        state.generation += 1;
+        state.image = Some(Image {
+            display: frame.display_id,
+            width: frame.width,
+            height: frame.height,
+            bgra,
+            timing: Some((observer.clone(), frame.pts_us, frame.decoded_at())),
+        });
+        Ok(())
+    }
+}
+
+fn run_view(config: crate::ClientConfig, request: Request) -> Result<()> {
     let shared = Arc::new(Mutex::new(Shared {
         title: format!("{} — Connecting…", kd_sdk::build_config().product_name),
         ..Default::default()
@@ -45,17 +94,28 @@ pub(super) fn run(config: crate::ClientConfig, connect: Connect) -> Result<()> {
     let worker_shared = shared.clone();
     let worker_closed = closed.clone();
     let worker_pointer = pointer.clone();
+    let interactive = matches!(&request, Request::Connect(_));
     let worker = std::thread::Builder::new()
         .name("viewer.network".into())
         .spawn(move || {
-            let result = kd_sdk::run(network(
-                config,
-                connect,
-                worker_shared,
-                worker_closed.clone(),
-                worker_pointer,
-                received,
-            ))
+            let result = match request {
+                Request::Connect(connect) => kd_sdk::run(network(
+                    config,
+                    *connect,
+                    worker_shared,
+                    worker_closed.clone(),
+                    worker_pointer,
+                    received,
+                )),
+                Request::Measure(args) => kd_sdk::run(crate::measure::run(
+                    config,
+                    *args,
+                    Some(MeasurementView {
+                        shared: worker_shared,
+                        closed: worker_closed.clone(),
+                    }),
+                )),
+            }
             .and_then(|result| {
                 result.map_err(|error| kd_sdk::Error::Connection(error.to_string()))
             });
@@ -69,7 +129,7 @@ pub(super) fn run(config: crate::ClientConfig, connect: Connect) -> Result<()> {
         shared,
         closed: closed.clone(),
         pointer,
-        commands,
+        commands: interactive.then_some(commands),
         keys: BTreeSet::new(),
         buttons: Vec::new(),
         composing: false,
@@ -139,7 +199,7 @@ async fn network(
                 Some(frame) => {
                     let bgra = kd_sdk::frame_bgra(&frame)?;
                     let mut state = shared.lock().expect("view state poisoned");
-                    state.image = Some(Image { display: frame.display_id, width: frame.width, height: frame.height, bgra });
+                    state.image = Some(Image { display: frame.display_id, width: frame.width, height: frame.height, bgra, timing: None });
                     state.generation += 1;
                 }
                 None if session.close_reason() == Some("windows_session_ended") => anyhow::bail!("windows_session_ended"),
@@ -184,7 +244,7 @@ struct App {
     shared: Arc<Mutex<Shared>>,
     closed: Arc<AtomicBool>,
     pointer: Arc<Mutex<Option<InputEvent>>>,
-    commands: tokio::sync::mpsc::Sender<InputEvent>,
+    commands: Option<tokio::sync::mpsc::Sender<InputEvent>>,
     keys: BTreeSet<String>,
     buttons: Vec<MouseButtonKind>,
     composing: bool,
@@ -196,7 +256,11 @@ struct App {
 
 impl App {
     fn send(&self, event: InputEvent) {
-        if self.commands.try_send(event).is_err() {
+        if self
+            .commands
+            .as_ref()
+            .is_some_and(|commands| commands.try_send(event).is_err())
+        {
             // An overloaded ordered input queue ends the session so the host
             // releases its input ledger instead of losing a key-up event.
             self.closed.store(true, Ordering::SeqCst);
@@ -249,6 +313,7 @@ impl App {
             .map_err(|error| anyhow::anyhow!("map surface: {error}"))?;
         buffer.fill(0x101216);
         let state = self.shared.lock().expect("view state poisoned");
+        let mut presentation = None;
         if let Some(image) = &state.image
             && let Some(viewport) =
                 Viewport::fit(size.width, size.height, image.width, image.height)
@@ -264,12 +329,20 @@ impl App {
                         u32::from(pixel[0]) | u32::from(pixel[1]) << 8 | u32::from(pixel[2]) << 16;
                 }
             }
+            if self.generation != state.generation
+                && let Some((observer, pts, decoded_at)) = &image.timing
+            {
+                presentation = Some((observer.clone(), image.display, *pts, *decoded_at));
+            }
         }
         self.generation = state.generation;
         drop(state);
         buffer
             .present()
             .map_err(|error| anyhow::anyhow!("present frame: {error}"))?;
+        if let Some((observer, display, pts, decoded_at)) = presentation {
+            observer.presented(display, pts, decoded_at);
+        }
         Ok(())
     }
 }

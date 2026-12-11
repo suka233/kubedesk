@@ -1,7 +1,7 @@
 use std::{
     future::Future,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -17,7 +17,7 @@ use kd_proto::{
     NegotiatedCapabilities,
     v1::{
         Close, CloseReason, ControlSwitch, Feature, Permission, Ping, Pong, SessionMessage,
-        session_message::Payload,
+        VideoClockReply, session_message::Payload,
     },
 };
 use kd_transport::{BoxRecvStream, BoxSendStream, Link, LinkMetrics, QuicPathStats};
@@ -33,6 +33,7 @@ use super::message;
 use super::migration::{
     BoundStream, MigratingLink, MigrationStatus, PathPreference, RecoveryHandle,
 };
+use super::video_timing::{SessionVideoTiming, clock_us};
 use crate::{
     Error, Result, Role,
     core::{self, ChannelKind, Channels, MessageDecoder, MessageEncoder, PeerLabel},
@@ -276,6 +277,7 @@ struct Lifetime {
     events: broadcast::Sender<SessionEvent>,
     traffic: SessionTraffic,
     timings: Timings,
+    video_timing: OnceLock<SessionVideoTiming>,
     received: Mutex<tokio::time::Instant>,
     grants: watch::Sender<Vec<Permission>>,
     #[cfg(feature = "audio")]
@@ -856,7 +858,7 @@ fn make_channel(
         let run = async {
         loop {
             if *end.borrow() != SessionEnd::Open { return; }
-            let outgoing = tokio::select! {
+            let mut outgoing = tokio::select! {
                 message = messages.recv() => match message { Some(message) => message, None => { let _ = writer.shutdown().await; return; } },
                 _ = end.changed() => return,
                 _ = lifetime.link.closed() => {
@@ -867,6 +869,21 @@ fn make_channel(
             writing.active.store(true, Ordering::Relaxed);
             let write_start = outgoing.popup.as_ref().map(|_| Instant::now());
             let write = async {
+                if let Some(timing) = lifetime.video_timing.get()
+                    && let Some(payload) = outgoing.message.as_mut().and_then(|m| m.payload.as_mut())
+                {
+                    match payload {
+                        Payload::VideoFrame(frame) => {
+                            if let Some(field) = &mut frame.timing {
+                                field.send_started_us = Some(clock_us(timing.origin, Instant::now()));
+                            }
+                        }
+                        Payload::VideoClockReply(reply) => {
+                            reply.send_started_us = clock_us(timing.origin, Instant::now());
+                        }
+                        _ => {}
+                    }
+                }
                 let records = match (&outgoing.message, &outgoing.raw) {
                     (Some(message), _) => encoder.encode(message)?,
                     (_, Some(bytes)) => encoder.encode_raw(bytes)?,
@@ -1037,19 +1054,40 @@ async fn drive_control(
                 match envelope.payload {
                     Some(Payload::Ping(ping)) => {
                         if !lifetime.close_sent.load(Ordering::SeqCst) {
-                            sender.send(message(Payload::Pong(Pong { timestamp_us: ping.timestamp_us }))).await?;
+                            let payload = match lifetime.video_timing.get() {
+                                Some(timing) if lifetime.role == Role::Device => {
+                                    Payload::VideoClockReply(VideoClockReply {
+                                        timestamp_us: ping.timestamp_us,
+                                        received_us: clock_us(timing.origin, Instant::now()),
+                                        send_started_us: 0,
+                                    })
+                                }
+                                _ => Payload::Pong(Pong { timestamp_us: ping.timestamp_us }),
+                            };
+                            sender.send(message(payload)).await?;
                         }
                     }
-                    Some(Payload::Pong(pong)) if ping.as_ref().is_some_and(|pending| pending.nonce == pong.timestamp_us) => {
+                    Some(payload @ (Payload::Pong(Pong { timestamp_us }) | Payload::VideoClockReply(VideoClockReply { timestamp_us, .. })))
+                        if ping.as_ref().is_some_and(|pending| pending.nonce == timestamp_us)
+                            && (matches!(payload, Payload::Pong(_)) || (lifetime.role == Role::Controller && lifetime.video_timing.get().is_some())) =>
+                    {
                         let pending = ping.take().expect("matching heartbeat");
                         if path.as_ref().is_none_or(|status| status.borrow().generation == generation) {
-                            let elapsed = pending.sent.elapsed();
+                            let received = Instant::now();
+                            let elapsed = received.duration_since(pending.sent);
+                            if let Payload::VideoClockReply(reply) = payload
+                                && let Some(timing) = lifetime.video_timing.get()
+                                && let Some(measurement) = &timing.measurement
+                            {
+                                measurement.clock_reply(timing.origin, generation, pending.sent, received, reply);
+                            }
                             if lifetime.role == Role::Controller && let Some(migration) = &lifetime.migration {
                                 migration.record_rtt(generation, elapsed);
                             }
                             rtt.send_replace(Some(RttSample { generation, rtt: elapsed }));
                         }
                     }
+                    Some(Payload::VideoClockReply(_)) => {}
                     _ => {
                         let closing = matches!(envelope.payload, Some(Payload::Close(_)));
                         tokio::select! {
@@ -1380,6 +1418,7 @@ impl SecureSession {
             events: events.clone(),
             traffic: SessionTraffic(Arc::new(counters)),
             timings: Timings::default(),
+            video_timing: OnceLock::new(),
             received: Mutex::new(tokio::time::Instant::now()),
             grants: watch::channel(Vec::new()).0,
             #[cfg(feature = "audio")]
@@ -1519,6 +1558,10 @@ impl SecureSession {
         &self.lifetime.timings
     }
 
+    pub(super) fn video_timing(&self) -> Option<&SessionVideoTiming> {
+        self.lifetime.video_timing.get()
+    }
+
     pub(super) fn take_diagnostics(&self) -> SessionDiagnostics {
         let path_generation = self
             .migration_status()
@@ -1537,6 +1580,9 @@ impl SecureSession {
             encode_max: timings.encode.take_max(),
             video_write_max: timings.video_write.take_max(),
             control_write_max: timings.control_write.take_max(),
+            video_measurement: self
+                .video_timing()
+                .and_then(|timing| timing.measurement.clone()),
         }
     }
     /// Control sender; authentication messages are driven by the authentication methods.
@@ -1997,6 +2043,12 @@ impl SecureSession {
                     end: self.ended(),
                 },
             ));
+        }
+        if ready.negotiated.video_timing && ready.permissions.contains(&Permission::View) {
+            let _ = self
+                .lifetime
+                .video_timing
+                .set(SessionVideoTiming::new(self.info.role == Role::Controller));
         }
         self.lifetime.mark_active();
         self.update_permissions(ready.permissions.clone());

@@ -16,7 +16,7 @@ use kd_sdk::{
             kd_input::{self as input, HidUsage, InputInjector, MouseButton, ScrollUnit},
             kd_session::{
                 Error as SessionError,
-                runtime::{DisplayMap, EncoderFactory, RegistryEncoderFactory},
+                runtime::{DisplayMap, EncoderFactory, RegistryEncoderFactory, codec_kind},
             },
         },
         pattern_resources, two_display_pattern_resources,
@@ -37,6 +37,18 @@ pub(crate) fn two_displays() -> ResourceFactory {
         resources.rebuild_input = Box::new(move |_| Ok(Box::new(PatternInput(position.clone()))));
         Ok(resources)
     })
+}
+
+pub(crate) fn sized(width: u32, height: u32) -> Result<ResourceFactory> {
+    use kd_testkit::pattern::PatternCapturer;
+
+    PatternCapturer::new(width, height)?;
+    Ok(Rc::new(move || {
+        let mut resources = pattern_resources()?;
+        resources.capturer =
+            Box::new(PatternCapturer::new(width, height).map_err(SessionError::from)?);
+        Ok(resources)
+    }))
 }
 
 struct PatternCursor {
@@ -103,6 +115,18 @@ pub(crate) enum VideoCodec {
     H265,
 }
 
+impl VideoCodec {
+    pub(crate) fn wire(self) -> kd_sdk::VideoCodec {
+        match self {
+            Self::Vp8 => kd_sdk::VideoCodec::Vp8,
+            Self::Vp9 => kd_sdk::VideoCodec::Vp9,
+            Self::Av1 => kd_sdk::VideoCodec::Av1,
+            Self::H264 => kd_sdk::VideoCodec::H264,
+            Self::H265 => kd_sdk::VideoCodec::H265,
+        }
+    }
+}
+
 struct Encoder([CodecKind; 1]);
 impl EncoderFactory for Encoder {
     fn available(&self) -> &[CodecKind] {
@@ -124,13 +148,7 @@ pub(crate) fn resources(
     resize_after: Option<u64>,
     burst: bool,
 ) -> Result<ResourceFactory> {
-    let codec = codec.map(|codec| match codec {
-        VideoCodec::Vp8 => CodecKind::Vp8,
-        VideoCodec::Vp9 => CodecKind::Vp9,
-        VideoCodec::Av1 => CodecKind::Av1,
-        VideoCodec::H264 => CodecKind::H264,
-        VideoCodec::H265 => CodecKind::H265,
-    });
+    let codec = codec.map(|codec| codec_kind(codec.wire())).transpose()?;
     if let Some(codec) = codec {
         anyhow::ensure!(
             RegistryEncoderFactory.available().contains(&codec),

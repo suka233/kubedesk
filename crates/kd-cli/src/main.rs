@@ -24,6 +24,7 @@ mod collaboration;
 mod control_switch;
 mod display_check;
 mod isolated;
+mod measure;
 mod record_input;
 mod recording_pattern;
 mod validation;
@@ -78,6 +79,8 @@ enum Command {
     },
     /// Host a desktop, or a synthetic display for headless use.
     Serve(Serve),
+    /// Measure video pipeline timings for one display.
+    Measure(measure::Args),
     /// Exercise a role switch between two local pattern desktops.
     SwitchTest(control_switch::SwitchTest),
     /// Connect to a device ID, optionally opening a display window.
@@ -182,6 +185,9 @@ struct Serve {
     listen: Option<SocketAddr>,
     #[arg(long)]
     pattern: bool,
+    /// Set the synthetic display size in pixels (WIDTHxHEIGHT).
+    #[arg(long, requires = "pattern", conflicts_with_all = ["pattern_two_displays", "record_input", "pattern_burst", "pattern_resize_after"])]
+    pattern_size: Option<measure::Resolution>,
     /// Add a second synthetic display.
     #[arg(long, requires = "pattern", conflicts_with = "record_input")]
     pattern_two_displays: bool,
@@ -476,9 +482,15 @@ fn main() -> Result<()> {
     }
     if let Command::Connect(connect) = command {
         if connect.view {
-            return view::run(config, *connect);
+            return view::run(config, connect);
         }
         return kd_sdk::run(connect_headless(config, *connect))?;
+    }
+    if let Command::Measure(args) = command {
+        if args.view {
+            return view::run_measurement(config, args);
+        }
+        return kd_sdk::run(measure::run(config, args, None))?;
     }
     if let Command::Term(term) = command {
         let code = kd_sdk::run(channels::term(config, term))??;
@@ -574,7 +586,9 @@ fn main() -> Result<()> {
             Command::Forward(forward) => channels::forward(config, forward).await,
             Command::Chat(chat) => channels::chat(config, chat).await,
             Command::Clip(clip) => channels::clip(config, clip).await,
-            Command::Connect(_) | Command::Term(_) => unreachable!("handled before local executor"),
+            Command::Connect(_) | Command::Measure(_) | Command::Term(_) => {
+                unreachable!("handled before local executor")
+            }
         }
     })?
 }
@@ -641,9 +655,12 @@ async fn serve_host(config: ClientConfig, serve: Serve) -> Result<()> {
         || serve.pattern_codec.is_some()
         || serve.pattern_resize_after.is_some()
         || serve.pattern_burst
+        || serve.pattern_size.is_some()
     {
         let resources = if serve.pattern_two_displays {
             Some(recording_pattern::two_displays())
+        } else if let Some(size) = serve.pattern_size {
+            Some(recording_pattern::sized(size.width, size.height)?)
         } else {
             serve
                 .record_input

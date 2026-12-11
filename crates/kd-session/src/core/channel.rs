@@ -306,6 +306,7 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | KeyframeRequest(_)
             | Ping(_)
             | Pong(_)
+            | VideoClockReply(_)
             | Close(_)
             | VideoFeedback(_)
             | HostInputStatus(_)

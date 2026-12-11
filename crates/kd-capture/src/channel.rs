@@ -1,11 +1,18 @@
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Instant,
+};
+
 use crate::{CaptureError, Frame};
 use tokio::sync::watch;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Packet {
     sequence: u64,
     frame: Option<Frame>,
     error: Option<CaptureError>,
+    timing_readers: AtomicUsize,
+    ready_at: Option<Instant>,
 }
 
 /// Producer for a single retained frame. Publishing replaces the previous frame.
@@ -15,6 +22,13 @@ pub struct FrameSender(watch::Sender<Packet>);
 pub struct FrameReceiver {
     inner: watch::Receiver<Packet>,
     sequence: u64,
+    timing: Option<ReadTiming>,
+}
+
+#[derive(Default)]
+struct ReadTiming {
+    last: Option<(Instant, Instant)>,
+    overwritten: u64,
 }
 
 /// Makes a bounded latest-frame channel, also usable by synthetic capturers.
@@ -25,6 +39,7 @@ pub fn frame_channel() -> (FrameSender, FrameReceiver) {
         FrameReceiver {
             inner: receiver,
             sequence: 0,
+            timing: None,
         },
     )
 }
@@ -36,6 +51,7 @@ impl FrameSender {
             return false;
         }
         self.0.send_modify(|packet| {
+            packet.ready_at = (*packet.timing_readers.get_mut() != 0).then(Instant::now);
             packet.sequence = packet.sequence.wrapping_add(1);
             packet.frame = Some(frame);
         });
@@ -63,7 +79,33 @@ impl FrameReceiver {
         if inner.borrow().frame.is_some() {
             inner.mark_changed();
         }
-        Self { inner, sequence: 0 }
+        Self {
+            inner,
+            sequence: 0,
+            timing: None,
+        }
+    }
+
+    /// Enables publication timestamps and overwrite counts for this subscription.
+    pub fn enable_timing(&mut self) {
+        if self.timing.is_none() {
+            self.inner
+                .borrow()
+                .timing_readers
+                .fetch_add(1, Ordering::Relaxed);
+            self.timing = Some(ReadTiming::default());
+        }
+    }
+
+    /// Takes the publication time and intervening overwrite count for the last frame.
+    pub fn take_timing(&mut self, frame_timestamp: Instant) -> Option<(Instant, u64)> {
+        let timing = self.timing.as_mut()?;
+        let (timestamp, ready_at) = timing.last?;
+        if timestamp != frame_timestamp {
+            return None;
+        }
+        timing.last = None;
+        Some((ready_at, std::mem::take(&mut timing.overwritten)))
     }
 
     /// Whether the producer has stopped publishing.
@@ -85,9 +127,31 @@ impl FrameReceiver {
         let mut frame = packet.frame.clone()?;
         if self.sequence == 0 || packet.sequence != self.sequence.wrapping_add(1) {
             frame.dirty_rects = None;
+            if self.sequence != 0
+                && let Some(timing) = &mut self.timing
+            {
+                timing.overwritten += packet
+                    .sequence
+                    .wrapping_sub(self.sequence)
+                    .saturating_sub(1);
+            }
+        }
+        if let Some(timing) = &mut self.timing {
+            timing.last = packet.ready_at.map(|at| (frame.timestamp, at));
         }
         self.sequence = packet.sequence;
         Some(frame)
+    }
+}
+
+impl Drop for FrameReceiver {
+    fn drop(&mut self) {
+        if self.timing.is_some() {
+            self.inner
+                .borrow()
+                .timing_readers
+                .fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -113,6 +177,30 @@ mod tests {
                 height: 1,
             }]),
         }
+    }
+
+    #[tokio::test]
+    async fn publication_timing_counts_only_overwrites_for_that_subscription() {
+        let (sender, mut measured) = frame_channel();
+        let mut normal = measured.subscribe();
+        measured.enable_timing();
+        sender.send(frame(1));
+        let first = measured.recv().await.unwrap();
+        let (ready, skipped) = measured.take_timing(first.timestamp).unwrap();
+        assert!(ready >= first.timestamp);
+        assert_eq!(skipped, 0);
+        sender.send(frame(2));
+        sender.send(frame(3));
+        sender.send(frame(4));
+        let newest = measured.recv().await.unwrap();
+        assert_eq!(newest.data[0], 4);
+        assert_eq!(measured.take_timing(newest.timestamp).unwrap().1, 2);
+        assert!(measured.take_timing(newest.timestamp).is_none());
+        let normal_frame = normal.recv().await.unwrap();
+        assert!(normal.take_timing(normal_frame.timestamp).is_none());
+        drop(measured);
+        sender.send(frame(5));
+        assert!(normal.inner.borrow().ready_at.is_none());
     }
 
     #[tokio::test]

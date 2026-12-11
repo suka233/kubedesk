@@ -7,8 +7,10 @@ use std::{
 
 use kd_transport::QuicPathStats;
 
+use super::VideoMeasurement;
+
 /// Transport and media measurements for the current session.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SessionDiagnostics {
     /// Logical session's physical path generation.
     pub path_generation: u64,
@@ -32,6 +34,8 @@ pub struct SessionDiagnostics {
     pub video_write_max: Duration,
     /// Longest control write through the session stream.
     pub control_write_max: Duration,
+    /// Frame observations when the controller requested and negotiated video timing.
+    pub video_measurement: Option<VideoMeasurement>,
 }
 
 #[derive(Default)]

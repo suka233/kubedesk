@@ -3,9 +3,11 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use kd_capture::Frame;
 use kd_codec::{EncodedPacket, VideoEncoder};
+use kd_proto::v1::VideoFrameTiming;
 
 use super::super::{
     capture_frame, codec_worker::SessionCodec, diagnostics::Timing, secure::PopupVideoTiming,
+    video_timing::clock_us,
 };
 use super::CONGESTION_INTERVAL;
 use crate::{Error, Result};
@@ -34,6 +36,8 @@ pub(super) struct EncodedFrame {
     pub(super) timestamp: Instant,
     pub(super) packets: Vec<EncodedPacket>,
     pub(super) popup: Option<PopupVideoTiming>,
+    pub(super) timing: Option<VideoFrameTiming>,
+    pub(super) completed: Instant,
 }
 
 pub(super) struct CaptureEncoder {
@@ -67,14 +71,14 @@ impl CaptureEncoder {
         force: bool,
         generation: u64,
         boost: bool,
-        popup_sample: Option<Instant>,
+        (popup_sample, measurement): (Option<Instant>, Option<(Instant, VideoFrameTiming)>),
     ) {
         debug_assert!(self.pending.is_none());
         let queued = Instant::now();
         let bitrate = self.rate.0;
         let reply = self.codec.submit("encode video", move |encoder| {
             let started = Instant::now();
-            let encoded = (|| {
+            let packets = (|| -> Result<_> {
                 let raw = capture_frame(&frame, pts)?;
                 if force {
                     encoder.request_keyframe();
@@ -87,21 +91,28 @@ impl CaptureEncoder {
                 if boosted.is_some() {
                     encoder.set_bitrate(bitrate)?;
                 }
-                Ok(EncodedFrame {
-                    generation,
-                    pts,
-                    #[cfg(feature = "recording")]
-                    timestamp: frame.timestamp,
-                    packets: packets?,
-                    popup: popup_sample.map(|sample| PopupVideoTiming {
-                        sample,
-                        encode_queued: queued,
-                        encode_started: started,
-                        encoded: Instant::now(),
-                    }),
-                })
+                packets.map_err(Error::from)
             })();
-            (started.elapsed(), encoded)
+            let completed = Instant::now();
+            let encoded = packets.map(|packets| EncodedFrame {
+                generation,
+                pts,
+                #[cfg(feature = "recording")]
+                timestamp: frame.timestamp,
+                packets,
+                popup: popup_sample.map(|sample| PopupVideoTiming {
+                    sample,
+                    encode_queued: queued,
+                    encode_started: started,
+                    encoded: completed,
+                }),
+                timing: measurement.map(|(origin, mut timing)| {
+                    timing.encode_started_us = clock_us(origin, started);
+                    timing
+                }),
+                completed,
+            });
+            (completed.duration_since(started), encoded)
         });
         self.pending = Some(EncoderWork::Frame {
             started: queued,
