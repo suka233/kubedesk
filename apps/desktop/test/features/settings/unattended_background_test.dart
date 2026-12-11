@@ -40,6 +40,8 @@ void main() {
       createClient: (options) => BackgroundClient(options, item),
     );
     await pumpSettingsPage(tester, locale: locale, brightness: brightness, size: size);
+    await tester.ensureVisible(_key('settings-unattended-open'));
+    await tester.pumpAndSettle();
     await tester.tap(_key('settings-unattended-open'));
     await tester.pumpAndSettle();
   }
