@@ -570,8 +570,35 @@ struct VideoOutput {
     sender: MessageSender,
     _receiver: MessageReceiver,
     last_pts: i64,
+    desktop_pacer: DesktopPacer,
     is_virtual: bool,
     measurement: Option<StreamTiming>,
+}
+
+#[derive(Default)]
+struct DesktopPacer {
+    fps: u32,
+    next: i128,
+}
+
+impl DesktopPacer {
+    fn admit(&mut self, pts: i64, fps: u32, restart: bool) -> bool {
+        // Scale PTS by fps so a period is exact even at fractional microseconds.
+        const PERIOD: i128 = 1_000_000;
+        // A quarter period covers 2 ms of relative capture jitter at up to 120 fps.
+        const EARLY_TOLERANCE: i128 = PERIOD / 4;
+        let now = i128::from(pts) * i128::from(fps);
+        if restart || self.fps != fps || now >= self.next + PERIOD {
+            // Once a full period is overdue, discard the missed slots.
+            self.fps = fps;
+            self.next = now + PERIOD;
+        } else if now + EARLY_TOLERANCE >= self.next {
+            self.next += PERIOD;
+        } else {
+            return false;
+        }
+        true
+    }
 }
 
 struct StreamTiming {
@@ -1493,6 +1520,7 @@ impl HostSession {
                 sender,
                 _receiver: receiver,
                 last_pts: -1,
+                desktop_pacer: DesktopPacer::default(),
                 measurement: self
                     .session
                     .video_timing()
@@ -2525,8 +2553,11 @@ impl HostSession {
                             let pts = frame.timestamp.saturating_duration_since(started).as_micros().min(i64::MAX as u128) as i64;
                             let target = active.rate(allocation);
                             let paced = active.window_video.is_none()
-                                && active.last_pts >= 0 && pts - active.last_pts < i64::from(1_000_000 / target.fps)
-                                && !active.need_keyframe;
+                                && !output.desktop_pacer.admit(
+                                    pts,
+                                    target.fps,
+                                    active.need_keyframe || (frame.width, frame.height) != active.dimensions,
+                                );
                             let measurement = output.measurement.as_mut().and_then(|measurement| {
                                 measurement.capture(&mut active.frames, frame.timestamp, paced)
                             });
@@ -3231,6 +3262,79 @@ fn has_display_access(grants: &[Permission]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_desktop_pacing_rate(
+        pacer: &mut DesktopPacer,
+        capture_fps: u32,
+        target_fps: u32,
+        seconds: std::ops::Range<u32>,
+    ) {
+        const JITTER_US: [i64; 7] = [1_000, -1_000, -500, 0, 500, -700, 800];
+        let expected = (seconds.end - seconds.start) * capture_fps.min(target_fps);
+        let admitted = (seconds.start * capture_fps..seconds.end * capture_fps)
+            .filter(|&index| {
+                let pts = i64::from(index) * 1_000_000 / i64::from(capture_fps);
+                let jitter = JITTER_US[index as usize % JITTER_US.len()];
+                pacer.admit(pts + jitter, target_fps, false)
+            })
+            .count() as u32;
+        assert!(
+            admitted.abs_diff(expected) <= 1,
+            "{capture_fps} Hz capture, {target_fps} fps target, admitted {admitted}, expected {expected}",
+        );
+    }
+
+    #[test]
+    fn desktop_pacing_matches_the_lower_of_capture_and_target() {
+        for (capture_fps, target_fps) in [
+            (60, 60),
+            (60, 50),
+            (60, 45),
+            (60, 30),
+            (60, 24),
+            (120, 120),
+            (30, 60),
+        ] {
+            assert_desktop_pacing_rate(
+                &mut DesktopPacer::default(),
+                capture_fps,
+                target_fps,
+                0..10,
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_pacing_discards_missed_slots_after_a_pause() {
+        let mut pacer = DesktopPacer::default();
+        assert!(pacer.admit(0, 60, false));
+        assert!(pacer.admit(16_000, 60, false));
+        assert!(pacer.admit(500_000, 60, false));
+        assert!(!pacer.admit(501_000, 60, false));
+        assert!(!pacer.admit(512_000, 60, false));
+        let admitted = (1..=60)
+            .filter(|frame| pacer.admit(500_000 + frame * 1_000_000 / 60, 60, false))
+            .count();
+        assert_eq!(admitted, 60);
+    }
+
+    #[test]
+    fn desktop_pacing_restarts_when_the_target_changes() {
+        let mut pacer = DesktopPacer::default();
+        assert_desktop_pacing_rate(&mut pacer, 60, 60, 0..10);
+        assert_desktop_pacing_rate(&mut pacer, 60, 45, 10..20);
+        assert_desktop_pacing_rate(&mut pacer, 60, 50, 20..30);
+    }
+
+    #[test]
+    fn desktop_pacing_admits_a_keyframe_and_restarts_from_its_pts() {
+        let mut pacer = DesktopPacer::default();
+        assert!(pacer.admit(0, 60, false));
+        assert!(!pacer.admit(4_000, 60, false));
+        assert!(pacer.admit(4_000, 60, true));
+        assert!(!pacer.admit(16_000, 60, false));
+        assert!(pacer.admit(20_500, 60, false));
+    }
 
     #[test]
     fn video_timing_matches_delayed_encoder_output_by_pts() {
