@@ -1054,6 +1054,13 @@ impl Node {
         if config.password.is_some() {
             self.set_password(config.password.take())?;
         }
+        #[cfg(all(windows, feature = "screen"))]
+        tokio::task::spawn_blocking(|| {
+            use kd_session::runtime::{EncoderFactory, RegistryEncoderFactory};
+            RegistryEncoderFactory.available();
+        })
+        .await
+        .map_err(|_| kd_session::Error::Closed)?;
         tracing::info!(
             stage = "host_local",
             camera_ms,
@@ -2478,9 +2485,7 @@ async fn run_host(
     } else {
         Some(resource_factory()?)
     };
-    if cfg!(all(windows, feature = "screen"))
-        || (cfg!(all(target_os = "macos", feature = "screen")) && prepared.is_none())
-    {
+    if cfg!(all(target_os = "macos", feature = "screen")) && prepared.is_none() {
         // Fill the registry cache before any local factory advertises its codecs.
         tokio::task::spawn_blocking(|| {
             use kd_session::runtime::{EncoderFactory, RegistryEncoderFactory};

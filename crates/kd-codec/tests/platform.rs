@@ -96,7 +96,7 @@ fn capabilities_and_unavailable_backends() -> kd_codec::Result<()> {
 #[test]
 fn native_roundtrips_keyframes_and_framerate() -> kd_codec::Result<()> {
     #[cfg(all(target_os = "windows", feature = "platform"))]
-    windows_warnings::init();
+    windows_logs::init();
     let decoders = available_decoders();
     let encoders = available_encoders();
     for kind in [CodecKind::H264, CodecKind::H265, CodecKind::Av1] {
@@ -197,6 +197,37 @@ fn native_roundtrips_keyframes_and_framerate() -> kd_codec::Result<()> {
 
 #[cfg(all(target_os = "windows", feature = "platform"))]
 #[test]
+fn windows_preferred_h264_starts_consecutive_streams() -> kd_codec::Result<()> {
+    windows_logs::init();
+    if !available_encoders()
+        .iter()
+        .any(|info| info.kind == CodecKind::H264)
+    {
+        println!("SKIP H.264 startup: encoder unavailable");
+        return Ok(());
+    }
+    for bitrate_kbps in [8000, 30000] {
+        let mut encoder = create_encoder(
+            CodecKind::H264,
+            EncoderConfig {
+                width: 640,
+                height: 360,
+                framerate: 60,
+                bitrate_kbps,
+                ..EncoderConfig::default()
+            },
+        )?;
+        let screen = support::Screen::new(640, 360, 0);
+        let packets = encoder.encode(&screen.as_raw(), false)?;
+        assert_eq!(packets.len(), 1, "{bitrate_kbps} kbps");
+        assert!(packets[0].keyframe);
+        assert_eq!(packets[0].pts, screen.pts);
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "windows", feature = "platform"))]
+#[test]
 fn windows_software_h264_decodes_fresh_keyframe_and_delta() -> kd_codec::Result<()> {
     use std::{
         hint::spin_loop,
@@ -215,7 +246,7 @@ fn windows_software_h264_decodes_fresh_keyframe_and_delta() -> kd_codec::Result<
         }
     }
 
-    windows_warnings::init();
+    windows_logs::init();
     let info = CodecInfo {
         kind: CodecKind::H264,
         hardware: false,
@@ -289,7 +320,7 @@ fn windows_software_h264_decodes_fresh_keyframe_and_delta() -> kd_codec::Result<
 }
 
 #[cfg(all(target_os = "windows", feature = "platform"))]
-mod windows_warnings {
+mod windows_logs {
     use std::{
         fmt::{Debug, Write},
         sync::Once,
@@ -302,24 +333,24 @@ mod windows_warnings {
 
     pub(super) fn init() {
         static INIT: Once = Once::new();
-        // Decode warnings originate on the Media Foundation worker thread.
+        // Encoder configuration and decoder diagnostics come from the worker thread.
         INIT.call_once(|| {
-            let _ = tracing::subscriber::set_global_default(Warnings);
+            let _ = tracing::subscriber::set_global_default(CodecLogs);
         });
     }
 
-    struct Warnings;
+    struct CodecLogs;
 
-    impl Subscriber for Warnings {
+    impl Subscriber for CodecLogs {
         fn enabled(&self, metadata: &Metadata<'_>) -> bool {
             // The Windows backend is compiled as `kd_codec::platform`.
-            metadata.is_event()
-                && *metadata.level() <= Level::WARN
+            !metadata.is_span()
+                && *metadata.level() <= Level::INFO
                 && metadata.target().starts_with("kd_codec")
         }
 
         fn event(&self, event: &Event<'_>) {
-            let mut line = format!("WARN {}", event.metadata().target());
+            let mut line = format!("{} {}", event.metadata().level(), event.metadata().target());
             event.record(&mut |field: &Field, value: &dyn Debug| {
                 let _ = write!(line, " {}={value:?}", field.name());
             });
@@ -357,6 +388,8 @@ fn texture(index: u32) -> kd_codec::Result<DecodedFrame> {
 
 #[test]
 fn native_bitrate_changes_affect_output() -> kd_codec::Result<()> {
+    #[cfg(all(target_os = "windows", feature = "platform"))]
+    windows_logs::init();
     for info in available_encoders().into_iter().filter(|info| {
         matches!(
             info.kind,
@@ -382,9 +415,25 @@ fn native_bitrate_changes_affect_output() -> kd_codec::Result<()> {
             let mut bytes = 0;
             let mut dropped = 0;
             for step in 0..120 {
-                let packets =
-                    encoder.encode(&texture(phase as u32 * 120 + step)?.as_raw(), false)?;
+                let frame = texture(phase as u32 * 120 + step)?;
+                let (packets, stages) = encoder.encode_timed(&frame.as_raw(), false)?;
                 assert!(packets.len() <= 1);
+                if cfg!(any(
+                    target_os = "windows",
+                    target_os = "macos",
+                    target_os = "ios"
+                )) {
+                    assert_eq!(
+                        stages.is_some(),
+                        packets.iter().any(|packet| packet.pts == frame.pts)
+                    );
+                }
+                if phase == 0
+                    && step == 0
+                    && let Some(stages) = stages
+                {
+                    println!("{info:?}: first encode stages {stages:?}");
+                }
                 if step >= 60 {
                     bytes += packets
                         .iter()

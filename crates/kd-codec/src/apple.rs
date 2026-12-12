@@ -5,12 +5,12 @@ use std::{
     ptr::{self, NonNull},
     slice,
     sync::Mutex,
+    time::{Duration, Instant},
 };
 #[cfg(target_os = "macos")]
 use std::{
     sync::{OnceLock, mpsc},
     thread,
-    time::Duration,
 };
 
 use objc2_core_foundation::{
@@ -21,8 +21,8 @@ use objc2_core_video::*;
 use objc2_video_toolbox::*;
 
 use crate::{
-    CodecInfo, CodecKind, DecodedFrame, EncodedPacket, EncoderConfig, Error, PixelFormat, Plane,
-    RawFrame, Result, VideoDecoder, VideoEncoder,
+    CodecInfo, CodecKind, DecodedFrame, EncodeStageTiming, EncodedPacket, EncoderConfig, Error,
+    PixelFormat, Plane, RawFrame, Result, VideoDecoder, VideoEncoder,
     native::{self, EncoderState},
     to_i420,
 };
@@ -394,13 +394,17 @@ impl Encoder {
         }
         Ok(encoder)
     }
-}
 
-impl VideoEncoder for Encoder {
-    fn encode(&mut self, frame: &RawFrame<'_>, force_keyframe: bool) -> Result<Vec<EncodedPacket>> {
+    fn encode_frame(
+        &mut self,
+        frame: &RawFrame<'_>,
+        force_keyframe: bool,
+        measured: bool,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
         let (relative, force) = self.state.prepare(frame, force_keyframe)?;
         let width = frame.width as usize;
         let height = frame.height as usize;
+        let converting = (measured && frame.format != PixelFormat::Nv12).then(Instant::now);
         let converted;
         let source = if frame.format == PixelFormat::Nv12 {
             [frame.planes[0], frame.planes[1]]
@@ -418,6 +422,8 @@ impl VideoEncoder for Encoder {
                 },
             ]
         };
+        let color_conversion = converting.map_or(Duration::ZERO, |start| start.elapsed());
+        let preparing = measured.then(Instant::now);
         let mut image = ptr::null_mut();
         // SAFETY: the output pointer is writable; dimensions and NV12 data were
         // validated. Pixel storage is allocated by CoreVideo and copied under a lock.
@@ -457,6 +463,8 @@ impl VideoEncoder for Encoder {
             }
         }
         drop(locked);
+        let input_sample = preparing.map_or(Duration::ZERO, |start| start.elapsed());
+        let processing;
         // SAFETY: the session retains pixels as necessary, dictionary is copied
         // during submission, and callbacks write only into the stable mutex.
         unsafe {
@@ -464,6 +472,7 @@ impl VideoEncoder for Encoder {
                 kVTEncodeFrameOptionKey_ForceKeyFrame,
                 CFBoolean::new(force).as_ref(),
             )]);
+            processing = measured.then(Instant::now);
             status(
                 "encode",
                 self.session.encode_frame(
@@ -481,6 +490,7 @@ impl VideoEncoder for Encoder {
                 self.session.complete_frames(kCMTimeInvalid),
             )?;
         }
+        let codec_processing = processing.map_or(Duration::ZERO, |start| start.elapsed());
         let mut packets = self
             .output
             .packets
@@ -496,7 +506,29 @@ impl VideoEncoder for Encoder {
                 .checked_add(self.state.first_pts.expect("submitted timestamp"))
                 .ok_or(Error::InvalidPacket("encoded timestamp overflow"))?;
         }
-        Ok(output)
+        let timing = (measured && output.iter().any(|packet| packet.pts == frame.pts)).then_some(
+            EncodeStageTiming {
+                color_conversion,
+                input_sample,
+                codec_processing,
+            },
+        );
+        Ok((output, timing))
+    }
+}
+
+impl VideoEncoder for Encoder {
+    fn encode(&mut self, frame: &RawFrame<'_>, force_keyframe: bool) -> Result<Vec<EncodedPacket>> {
+        self.encode_frame(frame, force_keyframe, false)
+            .map(|(packets, _)| packets)
+    }
+
+    fn encode_timed(
+        &mut self,
+        frame: &RawFrame<'_>,
+        force_keyframe: bool,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
+        self.encode_frame(frame, force_keyframe, true)
     }
 
     fn set_bitrate(&mut self, bitrate_kbps: u32) -> Result<()> {

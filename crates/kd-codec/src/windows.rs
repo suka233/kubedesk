@@ -3,7 +3,7 @@
 use std::{
     mem::ManuallyDrop,
     ptr, slice,
-    sync::mpsc,
+    sync::{Mutex, MutexGuard, PoisonError, TryLockError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -21,13 +21,21 @@ use windows::{
 };
 
 use crate::{
-    CodecInfo, CodecKind, DecodedFrame, EncodedPacket, EncoderConfig, Error, RawFrame, Result,
-    VideoDecoder, VideoEncoder,
+    CodecInfo, CodecKind, DecodedFrame, EncodeStageTiming, EncodedPacket, EncoderConfig, Error,
+    RawFrame, Result, VideoDecoder, VideoEncoder,
     native::{self, EncoderState},
 };
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
+const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const SOFTWARE_H264_BURST_US: i64 = 1_000_000;
+const CBR: u32 = eAVEncCommonRateControlMode_CBR.0 as u32;
+const PEAK_CONSTRAINED_VBR: u32 = eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32;
+const SYSTEM_H264_ENCODER: GUID = GUID::from_u128(0x6ca50344_051a_4ded_9779_a43305165e35);
+
+// The owner MTA holds this through native setup or teardown, even when the
+// caller has stopped waiting. Regular frame encoding can run concurrently.
+static ENCODER_LIFECYCLE: Mutex<()> = Mutex::new(());
 
 // A synchronous MFT can ask for input while a frame is still being decoded.
 const DECODE_OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(1);
@@ -42,6 +50,84 @@ fn error(operation: &'static str, value: impl std::fmt::Display) -> Error {
 
 fn mf<T>(operation: &'static str, result: windows::core::Result<T>) -> Result<T> {
     result.map_err(|value| error(operation, value))
+}
+
+fn rate_control_name(mode: u32) -> &'static str {
+    if mode == PEAK_CONSTRAINED_VBR {
+        "PeakConstrainedVBR"
+    } else {
+        "CBR"
+    }
+}
+
+fn initial_rate_control(info: CodecInfo, vbr_rejected: Option<&Error>) -> u32 {
+    if info.hardware && vbr_rejected.is_none() {
+        PEAK_CONSTRAINED_VBR
+    } else {
+        CBR
+    }
+}
+
+fn encoder_lifecycle_until(
+    encoding: bool,
+    deadline: Instant,
+) -> Result<Option<MutexGuard<'static, ()>>> {
+    if !encoding {
+        return Ok(None);
+    }
+    loop {
+        let guard = match ENCODER_LIFECYCLE.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::WorkerTimedOut {
+                operation: "wait for Media Foundation encoder lifecycle",
+            });
+        }
+        if guard.is_some() {
+            return Ok(guard);
+        }
+        thread::sleep(remaining.min(STARTUP_POLL_INTERVAL));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SetupTrace {
+    info: CodecInfo,
+    rate_control: u32,
+}
+
+fn setup_step<T>(trace: Option<SetupTrace>, step: &'static str, run: impl FnOnce() -> T) -> T {
+    let Some(trace) = trace.filter(|_| tracing::enabled!(tracing::Level::DEBUG)) else {
+        return run();
+    };
+    let worker = thread::current().id();
+    let codec = trace.info.kind;
+    let hardware = trace.info.hardware;
+    let rate_control = rate_control_name(trace.rate_control);
+    tracing::debug!(
+        ?worker,
+        ?codec,
+        hardware,
+        rate_control,
+        step,
+        "starting Media Foundation encoder setup step"
+    );
+    let started = Instant::now();
+    let result = run();
+    tracing::debug!(
+        ?worker,
+        ?codec,
+        hardware,
+        rate_control,
+        step,
+        elapsed_us = started.elapsed().as_micros(),
+        "finished Media Foundation encoder setup step"
+    );
+    result
 }
 
 struct Runtime;
@@ -157,65 +243,122 @@ pub(crate) fn decoders() -> Vec<CodecInfo> {
 }
 
 fn probe(encoding: bool) -> Vec<CodecInfo> {
-    let (sender, receiver) = mpsc::channel();
-    let Ok(_probe) = thread::Builder::new()
-        .name("video-codec-probe".into())
-        .spawn(move || {
-            let Ok(_runtime) = Runtime::new() else {
-                return;
+    probe_candidates(encoding, WORKER_TIMEOUT, move |info| {
+        let trace = encoding.then_some(SetupTrace {
+            info,
+            rate_control: initial_rate_control(info, None),
+        });
+        let Ok(_runtime) = setup_step(trace, "initialize Media Foundation", Runtime::new) else {
+            return false;
+        };
+        let Ok(mut transform) = Transform::new(info, encoding.then(EncoderConfig::default)) else {
+            return false;
+        };
+        !encoding
+            || setup_step(
+                transform.setup_trace(),
+                "encode capability probe frame",
+                || {
+                    let mut pixels = vec![128; 1280 * 720 * 3 / 2];
+                    pixels[..1280 * 720].fill(16);
+                    transform
+                        .encode(&pixels, 0, true, None)
+                        .is_ok_and(|(packets, _)| !packets.is_empty())
+                },
+            )
+    })
+}
+
+fn probe_candidates(
+    encoding: bool,
+    timeout: Duration,
+    probe_one: impl Fn(CodecInfo) -> bool + Clone + Send + 'static,
+) -> Vec<CodecInfo> {
+    let mut codecs = Vec::new();
+    for kind in [CodecKind::H264, CodecKind::H265, CodecKind::Av1] {
+        for hardware in if encoding {
+            [false, true]
+        } else {
+            [true, false]
+        } {
+            // Only the system H.264 encoder is offered as a software fallback.
+            // AV1 software decoding belongs to dav1d, never an enumerated MFT.
+            if !hardware && (kind == CodecKind::Av1 || (encoding && kind != CodecKind::H264)) {
+                continue;
+            }
+            let info = CodecInfo { kind, hardware };
+            let (sender, receiver) = mpsc::channel();
+            let probe_one = probe_one.clone();
+            let deadline = Instant::now() + timeout;
+            let worker = match thread::Builder::new()
+                .name("video-codec-probe".into())
+                .spawn(move || {
+                    // Keep the lock through the probe frame and its COM releases.
+                    let usable = encoder_lifecycle_until(encoding, deadline)
+                        .is_ok_and(|_lifecycle| probe_one(info));
+                    let _ = sender.send((Instant::now(), usable));
+                }) {
+                Ok(worker) => worker.thread().id(),
+                Err(error) => {
+                    tracing::warn!(codec = ?kind, hardware, encoding, %error, "could not start Media Foundation codec probe");
+                    continue;
+                }
             };
-            for kind in [CodecKind::H264, CodecKind::H265, CodecKind::Av1] {
-                for hardware in [true, false] {
-                    // Only the system H.264 encoder is offered as a software fallback.
-                    // AV1 software decoding belongs to dav1d, never an enumerated MFT.
-                    if !hardware
-                        && (kind == CodecKind::Av1 || (encoding && kind != CodecKind::H264))
-                    {
-                        continue;
-                    }
-                    let info = CodecInfo { kind, hardware };
-                    let config = encoding.then(EncoderConfig::default);
-                    if let Ok(mut transform) = Transform::new(info, config) {
-                        let usable = if encoding {
-                            let mut pixels = vec![128; 1280 * 720 * 3 / 2];
-                            pixels[..1280 * 720].fill(16);
-                            transform
-                                .encode(&pixels, 0, true)
-                                .is_ok_and(|packets| !packets.is_empty())
-                        } else {
-                            true
-                        };
-                        if usable && sender.send(info).is_err() {
-                            return;
-                        }
+            // Wait for each candidate before starting the next. A stalled MFT
+            // keeps its lock and later encoder candidates can wait up to their own deadline.
+            match receive_during_startup(&receiver, deadline) {
+                Ok((finished, usable)) if finished <= deadline => {
+                    if usable {
+                        codecs.push(info);
                     }
                 }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                    tracing::warn!(?worker, codec = ?kind, hardware, encoding, "Media Foundation codec probe timed out");
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {}
             }
-        })
-    else {
-        return Vec::new();
-    };
-    let deadline = Instant::now() + WORKER_TIMEOUT;
-    let mut codecs = Vec::new();
-    while let Ok(info) = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        codecs.push(info);
+        }
     }
     codecs
 }
 
+fn receive_during_startup<T>(
+    receiver: &mpsc::Receiver<T>,
+    deadline: Instant,
+) -> std::result::Result<T, mpsc::RecvTimeoutError> {
+    // Check the clock even when a stalled transform never signals its channel.
+    // Startup runs off the session executor, so this wait cannot stall network I/O.
+    loop {
+        match receiver.try_recv() {
+            Ok(value) => return Ok(value),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err(mpsc::RecvTimeoutError::Disconnected);
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(mpsc::RecvTimeoutError::Timeout);
+        }
+        thread::sleep(remaining.min(STARTUP_POLL_INTERVAL));
+    }
+}
+
 enum Command {
-    Encode(Vec<u8>, i64, bool),
+    Encode(Vec<u8>, i64, bool, Option<Duration>),
     Decode(EncodedPacket),
     Bitrate(u32),
     Framerate(u32),
 }
 enum Response {
-    Packets(Vec<EncodedPacket>),
+    Packets(Vec<EncodedPacket>, Option<EncodeStageTiming>),
     Frame(Option<DecodedFrame>),
     Changed,
+    RecreatedEncoder,
 }
 struct Request {
     command: Command,
+    deadline: Instant,
     result: mpsc::SyncSender<Result<Response>>,
 }
 
@@ -225,72 +368,174 @@ struct Worker {
     sender: mpsc::Sender<Request>,
 }
 impl Worker {
-    fn new(info: CodecInfo, config: Option<EncoderConfig>) -> Result<Self> {
-        let (sender, receiver) = mpsc::channel::<Request>();
-        let (ready, initialized) = mpsc::sync_channel(1);
-        thread::Builder::new()
+    fn new(
+        info: CodecInfo,
+        config: Option<EncoderConfig>,
+        vbr_rejected: Option<Error>,
+    ) -> Result<Self> {
+        let encoding = config.is_some();
+        let trace = encoding.then_some(SetupTrace {
+            info,
+            rate_control: initial_rate_control(info, vbr_rejected.as_ref()),
+        });
+        Self::start(
+            info,
+            encoding,
+            WORKER_TIMEOUT,
+            move || {
+                let runtime = setup_step(trace, "initialize Media Foundation", Runtime::new)
+                    .map_err(|value| error("codec runtime", value))?;
+                let transform = Transform::with_cbr_fallback(info, config, vbr_rejected)?;
+                transform.log_encoder();
+                Ok(RunningCodec {
+                    native: Some((transform, runtime)),
+                })
+            },
+            RunningCodec::run,
+        )
+    }
+
+    fn start<T>(
+        info: CodecInfo,
+        encoding: bool,
+        timeout: Duration,
+        initialize: impl FnOnce() -> Result<T> + Send + 'static,
+        run: impl FnOnce(T, mpsc::Receiver<Request>) + Send + 'static,
+    ) -> Result<Self> {
+        let (sender, receiver) = mpsc::channel();
+        let (ready, initialized) = mpsc::channel();
+        let started = Instant::now();
+        let deadline = started + timeout;
+        let worker = thread::Builder::new()
             .name("video-codec".into())
             .spawn(move || {
-                let runtime = Runtime::new();
-                let mut transform = match runtime
-                    .as_ref()
-                    .map_err(|value| error("codec runtime", value))
-                    .and_then(|_| Transform::new(info, config))
-                {
-                    Ok(value) => {
-                        if ready.send(Ok(())).is_err() {
-                            return;
+                let state =
+                    encoder_lifecycle_until(encoding, deadline).and_then(|_lifecycle| initialize());
+                match state {
+                    Ok(state) => {
+                        if ready.send(Ok(())).is_ok() {
+                            run(state, receiver);
                         }
-                        value
                     }
-                    Err(value) => {
-                        let _ = ready.send(Err(value));
-                        return;
-                    }
-                };
-                for request in receiver {
-                    let response = match request.command {
-                        Command::Encode(bytes, pts, force) => {
-                            transform.encode(&bytes, pts, force).map(Response::Packets)
-                        }
-                        Command::Decode(packet) => transform.decode(&packet).map(Response::Frame),
-                        Command::Bitrate(bitrate) => {
-                            transform.bitrate(bitrate).map(|()| Response::Changed)
-                        }
-                        Command::Framerate(framerate) => {
-                            let config = EncoderConfig {
-                                framerate,
-                                ..transform.config.as_ref().expect("encoder worker").clone()
-                            };
-                            Transform::new(info, Some(config)).map(|updated| {
-                                transform = updated;
-                                Response::Changed
-                            })
-                        }
-                    };
-                    if request.result.send(response).is_err() {
-                        break;
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
                     }
                 }
-                drop(transform);
-                drop(runtime);
             })
             .map_err(|value| error("spawn codec worker", value))?;
-        worker_reply(initialized, "start codec worker")?;
+        // Media Foundation calls into the vendor MFT synchronously during
+        // setup. The caller can stop waiting while the owner MTA keeps the lock.
+        let initialized =
+            receive_during_startup(&initialized, deadline).unwrap_or_else(|value| match value {
+                mpsc::RecvTimeoutError::Timeout => Err(Error::WorkerTimedOut {
+                    operation: "start codec worker",
+                }),
+                mpsc::RecvTimeoutError::Disconnected => Err(error("start codec worker", value)),
+            });
+        if encoding
+            && let Err(error) = &initialized
+            && !matches!(error, Error::UnsupportedCodec(_))
+        {
+            tracing::warn!(worker = ?worker.thread().id(), codec = ?info.kind, hardware = info.hardware, elapsed_us = started.elapsed().as_micros(), %error, "Media Foundation encoder worker failed to start");
+        }
+        initialized?;
         Ok(Self { sender })
     }
 
     fn call(&self, command: Command) -> Result<Response> {
         let (result, receiver) = mpsc::sync_channel(1);
+        let deadline = Instant::now() + WORKER_TIMEOUT;
         self.sender
-            .send(Request { command, result })
+            .send(Request {
+                command,
+                deadline,
+                result,
+            })
             .map_err(|value| error("codec worker", value))?;
-        worker_reply(receiver, "codec worker call")
+        worker_reply(receiver, "codec worker call", deadline)
     }
 }
 
-fn worker_reply<T>(receiver: mpsc::Receiver<Result<T>>, operation: &'static str) -> Result<T> {
-    match receiver.recv_timeout(WORKER_TIMEOUT) {
+struct RunningCodec {
+    native: Option<(Transform, Runtime)>,
+}
+
+impl RunningCodec {
+    fn run(mut self, receiver: mpsc::Receiver<Request>) {
+        for request in receiver {
+            let response = self.request(request.command, request.deadline);
+            if request.result.send(response).is_err() || self.native.is_none() {
+                break;
+            }
+        }
+    }
+
+    fn request(&mut self, command: Command, deadline: Instant) -> Result<Response> {
+        let (transform, _) = self.native.as_mut().expect("initialized codec worker");
+        match command {
+            Command::Encode(bytes, pts, force, conversion) => transform
+                .encode(&bytes, pts, force, conversion)
+                .map(|(packets, timing)| Response::Packets(packets, timing)),
+            Command::Decode(packet) => transform.decode(&packet).map(Response::Frame),
+            Command::Bitrate(bitrate) => {
+                let _lifecycle = encoder_lifecycle_until(true, deadline)?;
+                match transform.bitrate(bitrate) {
+                    Ok(()) => Ok(Response::Changed),
+                    Err(reason) if transform.rate_control == PEAK_CONSTRAINED_VBR => {
+                        let info = transform.info;
+                        let config = EncoderConfig {
+                            bitrate_kbps: bitrate,
+                            ..transform.config.as_ref().expect("encoder worker").clone()
+                        };
+                        // A driver can reject one property after applying another.
+                        // Release this stream before configuring the CBR replacement.
+                        let (previous, runtime) = self.native.take().expect("encoder worker");
+                        drop(previous);
+                        let updated =
+                            Transform::with_cbr_fallback(info, Some(config), Some(reason))?;
+                        updated.log_encoder();
+                        self.native = Some((updated, runtime));
+                        Ok(Response::RecreatedEncoder)
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Command::Framerate(framerate) => {
+                let _lifecycle = encoder_lifecycle_until(true, deadline)?;
+                let config = EncoderConfig {
+                    framerate,
+                    ..transform.config.as_ref().expect("encoder worker").clone()
+                };
+                let updated = Transform::new(transform.info, Some(config))?;
+                updated.log_encoder();
+                *transform = updated;
+                Ok(Response::Changed)
+            }
+        }
+    }
+}
+
+impl Drop for RunningCodec {
+    fn drop(&mut self) {
+        if let Some(native) = self.native.take() {
+            let (transform, _) = &native;
+            let _lifecycle = transform.config.is_some().then(|| {
+                ENCODER_LIFECYCLE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            });
+            // The tuple releases the transform and its COM fields before the runtime.
+            drop(native);
+        }
+    }
+}
+
+fn worker_reply<T>(
+    receiver: mpsc::Receiver<Result<T>>,
+    operation: &'static str,
+    deadline: Instant,
+) -> Result<T> {
+    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::WorkerTimedOut { operation }),
         Err(value) => Err(error(operation, value)),
@@ -324,6 +569,23 @@ impl BitrateBudget {
 
 impl Encoder {
     pub(crate) fn new(info: CodecInfo, config: EncoderConfig) -> Result<Self> {
+        Self::open(info, config, false)
+    }
+
+    pub(crate) fn preferred(kind: CodecKind, config: EncoderConfig) -> Result<Self> {
+        // Capabilities were probed separately. Creating a stream only needs
+        // its selected format and the actual stream settings.
+        Self::open(
+            CodecInfo {
+                kind,
+                hardware: true,
+            },
+            config,
+            kind == CodecKind::H264,
+        )
+    }
+
+    fn open(info: CodecInfo, config: EncoderConfig, allow_software: bool) -> Result<Self> {
         if !matches!(
             info.kind,
             CodecKind::H264 | CodecKind::H265 | CodecKind::Av1
@@ -332,7 +594,9 @@ impl Encoder {
             return Err(Error::UnsupportedCodec(info.kind));
         }
         let state = EncoderState::new(config)?;
-        let worker = Worker::new(info, Some(state.config.clone()))?;
+        let (worker, info) = open_encoder_worker(info, allow_software, |backend, rejection| {
+            Worker::new(backend, Some(state.config.clone()), rejection)
+        })?;
         let bitrate_budget =
             (!info.hardware && info.kind == CodecKind::H264).then_some(BitrateBudget {
                 pts: 0,
@@ -344,26 +608,33 @@ impl Encoder {
             bitrate_budget,
         })
     }
-}
-impl VideoEncoder for Encoder {
-    fn encode(&mut self, frame: &RawFrame<'_>, force_keyframe: bool) -> Result<Vec<EncodedPacket>> {
+
+    fn encode_frame(
+        &mut self,
+        frame: &RawFrame<'_>,
+        force_keyframe: bool,
+        measured: bool,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
         let (relative, force) = self.state.prepare(frame, force_keyframe)?;
         let mut budget = self.bitrate_budget;
         // CBR can exceed its target at the H.264 QP limit. Skip input when
         // previous packets spent the budget, while allowing requested keyframes.
-        let mut packets = if budget.as_mut().is_none_or(|budget| {
+        let (mut packets, timing) = if budget.as_mut().is_none_or(|budget| {
             budget.replenish(relative, self.state.config.bitrate_kbps);
             budget.credit_millibits >= 0 || force
         }) {
+            let converting = measured.then(Instant::now);
             let bytes = native::nv12(frame)?;
-            let Response::Packets(packets) =
-                self.worker.call(Command::Encode(bytes, relative, force))?
+            let conversion = converting.map(|start| start.elapsed());
+            let Response::Packets(packets, timing) = self
+                .worker
+                .call(Command::Encode(bytes, relative, force, conversion))?
             else {
                 unreachable!("encoder response")
             };
-            packets
+            (packets, timing)
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
         if let Some(budget) = &mut budget {
             let bytes = packets
@@ -385,8 +656,57 @@ impl VideoEncoder for Encoder {
                 .checked_add(self.state.first_pts.expect("submitted timestamp"))
                 .ok_or(Error::InvalidPacket("encoded timestamp overflow"))?;
         }
-        Ok(packets)
+        Ok((packets, timing))
     }
+}
+
+fn open_encoder_worker<T>(
+    info: CodecInfo,
+    allow_software: bool,
+    mut start: impl FnMut(CodecInfo, Option<Error>) -> Result<T>,
+) -> Result<(T, CodecInfo)> {
+    let started = Instant::now();
+    let reason = match start(info, None) {
+        Ok(worker) => return Ok((worker, info)),
+        Err(reason) => reason,
+    };
+    let retry = if allow_software {
+        // If the hardware worker is still inside the driver, the retry also
+        // waits for the lifecycle lock within its own startup window.
+        CodecInfo {
+            hardware: false,
+            ..info
+        }
+    } else if info.hardware && matches!(reason, Error::WorkerTimedOut { .. }) {
+        info
+    } else {
+        return Err(reason);
+    };
+    tracing::debug!(codec = ?info.kind, hardware = retry.hardware, elapsed_us = started.elapsed().as_micros(), %reason, "retrying Media Foundation encoder with CBR on a new worker");
+    setup_step(
+        Some(SetupTrace {
+            info: retry,
+            rate_control: CBR,
+        }),
+        "retry CBR on a new worker",
+        || start(retry, Some(reason)),
+    )
+    .map(|worker| (worker, retry))
+}
+impl VideoEncoder for Encoder {
+    fn encode(&mut self, frame: &RawFrame<'_>, force_keyframe: bool) -> Result<Vec<EncodedPacket>> {
+        self.encode_frame(frame, force_keyframe, false)
+            .map(|(packets, _)| packets)
+    }
+
+    fn encode_timed(
+        &mut self,
+        frame: &RawFrame<'_>,
+        force_keyframe: bool,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
+        self.encode_frame(frame, force_keyframe, true)
+    }
+
     fn set_bitrate(&mut self, bitrate_kbps: u32) -> Result<()> {
         if self.state.config.bitrate_kbps == bitrate_kbps {
             return Ok(());
@@ -396,8 +716,11 @@ impl VideoEncoder for Encoder {
             ..self.state.config.clone()
         };
         config.validate()?;
-        self.worker.call(Command::Bitrate(bitrate_kbps))?;
+        let response = self.worker.call(Command::Bitrate(bitrate_kbps))?;
         self.state.config = config;
+        if matches!(response, Response::RecreatedEncoder) {
+            self.state.requested = true;
+        }
         Ok(())
     }
     fn set_framerate(&mut self, framerate: u32) -> Result<()> {
@@ -432,7 +755,7 @@ impl Decoder {
             return Err(Error::UnsupportedCodec(info.kind));
         }
         Ok(Self {
-            worker: Worker::new(info, None)?,
+            worker: Worker::new(info, None, None)?,
         })
     }
 }
@@ -458,8 +781,33 @@ struct Transform {
     have_output: u32,
     info: CodecInfo,
     config: Option<EncoderConfig>,
+    rate_control: u32,
+    vbr_fallback: Option<Error>,
+    identity: Option<MftIdentity>,
+    b_frames_set: Option<u32>,
+    gop_set: Option<u32>,
+    streaming: bool,
     base_pts: Option<i64>,
     parameters: Vec<Vec<u8>>,
+}
+
+struct MftIdentity {
+    name: Option<String>,
+    vendor: Option<String>,
+    clsid: Option<GUID>,
+}
+
+impl MftIdentity {
+    fn read(activation: &IMFActivate, attributes: &IMFAttributes) -> Self {
+        let attribute =
+            |key| attribute_string(activation, key).or_else(|| attribute_string(attributes, key));
+        Self {
+            name: attribute(&MFT_FRIENDLY_NAME_Attribute),
+            vendor: attribute(&MFT_ENUM_HARDWARE_VENDOR_ID_Attribute),
+            // SAFETY: CLSID is a typed attribute on the live activation object.
+            clsid: unsafe { activation.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) }.ok(),
+        }
+    }
 }
 
 enum TransformOutput {
@@ -558,115 +906,220 @@ impl TransformEvents {
 
 impl Transform {
     fn new(info: CodecInfo, config: Option<EncoderConfig>) -> Result<Self> {
-        let activations = Activations::new(info, config.is_some())?;
+        Self::with_cbr_fallback(info, config, None)
+    }
+
+    fn with_cbr_fallback(
+        info: CodecInfo,
+        config: Option<EncoderConfig>,
+        vbr_rejected: Option<Error>,
+    ) -> Result<Self> {
+        let encoding = config.is_some();
+        let rate_control = if encoding {
+            initial_rate_control(info, vbr_rejected.as_ref())
+        } else {
+            CBR
+        };
+        let trace = encoding.then_some(SetupTrace { info, rate_control });
+        let activations = setup_step(trace, "enumerate transforms", || {
+            Activations::new(info, encoding)
+        })?;
+        let mut last_error = Error::UnsupportedCodec(info.kind);
         for activation in activations.values().iter().flatten() {
-            // SAFETY: activation is a live enumerated COM object on this MTA.
-            let Ok(transform) = (unsafe { activation.ActivateObject::<IMFTransform>() }) else {
-                continue;
-            };
-            let mut instance = Self {
-                activation: activation.clone(),
-                transform,
-                events: None,
-                input: 0,
-                output: 0,
-                need_input: 0,
-                have_output: 0,
-                info,
-                config: config.clone(),
-                base_pts: None,
-                parameters: Vec::new(),
-            };
-            if instance.configure().is_ok() {
-                return Ok(instance);
+            let result = Self::activate(activation, info, config.clone(), rate_control)
+                .and_then(|mut instance| match instance.configure() {
+                    Ok(()) => Ok(instance),
+                    Err(reason) if rate_control == PEAK_CONSTRAINED_VBR => {
+                        tracing::warn!(codec = ?info.kind, hardware = info.hardware, %reason, "Media Foundation encoder rejected peak-constrained VBR; retrying with CBR");
+                        // Shutdown releases the rejected transform. Use the same
+                        // activation to create a clean instance for CBR.
+                        let cbr_trace = Some(SetupTrace { info, rate_control: CBR });
+                        setup_step(cbr_trace, "retry CBR", || {
+                            drop(instance);
+                            let mut fallback = Self::activate(activation, info, config.clone(), CBR)?;
+                            fallback.configure()?;
+                            fallback.vbr_fallback = Some(reason);
+                            Ok(fallback)
+                        })
+                    }
+                    Err(error) => Err(error),
+                });
+            match result {
+                Ok(mut instance) => {
+                    instance.vbr_fallback = instance.vbr_fallback.take().or(vbr_rejected);
+                    return Ok(instance);
+                }
+                Err(error) if encoding => {
+                    tracing::warn!(codec = ?info.kind, hardware = info.hardware, %error, "could not configure Media Foundation encoder candidate");
+                    last_error = error;
+                }
+                Err(_) => {}
             }
         }
-        Err(Error::UnsupportedCodec(info.kind))
+        Err(last_error)
+    }
+
+    fn activate(
+        activation: &IMFActivate,
+        info: CodecInfo,
+        config: Option<EncoderConfig>,
+        rate_control: u32,
+    ) -> Result<Self> {
+        let trace = config
+            .is_some()
+            .then_some(SetupTrace { info, rate_control });
+        let transform = setup_step(trace, "activate transform", || {
+            // SAFETY: activation is a live enumerated COM object on this MTA.
+            mf("activate transform", unsafe { activation.ActivateObject() })
+        })?;
+        Ok(Self {
+            activation: activation.clone(),
+            transform,
+            events: None,
+            input: 0,
+            output: 0,
+            need_input: 0,
+            have_output: 0,
+            info,
+            config,
+            rate_control,
+            vbr_fallback: None,
+            identity: None,
+            b_frames_set: None,
+            gop_set: None,
+            streaming: false,
+            base_pts: None,
+            parameters: Vec::new(),
+        })
+    }
+
+    fn setup_trace(&self) -> Option<SetupTrace> {
+        self.config.is_some().then_some(SetupTrace {
+            info: self.info,
+            rate_control: self.rate_control,
+        })
     }
 
     fn configure(&mut self) -> Result<()> {
+        let trace = self.setup_trace();
         // SAFETY: all COM calls are confined to the initialized worker thread;
         // pointers reference live typed objects and writable local outputs.
         unsafe {
-            let attributes = mf("transform attributes", self.transform.GetAttributes())?;
-            if attributes.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
+            let attributes = setup_step(trace, "configure transform streams and events", || {
+                let attributes = mf("transform attributes", self.transform.GetAttributes())?;
+                if attributes.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
+                    mf(
+                        "unlock asynchronous transform",
+                        attributes.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1),
+                    )?;
+                    self.events = Some(TransformEvents::new(mf(
+                        "transform event source",
+                        self.transform.cast(),
+                    )?));
+                }
+                let mut input_count = 0;
+                let mut output_count = 0;
                 mf(
-                    "unlock asynchronous transform",
-                    attributes.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1),
-                )?;
-                self.events = Some(TransformEvents::new(mf(
-                    "transform event source",
-                    self.transform.cast(),
-                )?));
-            }
-            let mut input_count = 0;
-            let mut output_count = 0;
-            mf(
-                "transform streams",
-                self.transform
-                    .GetStreamCount(&mut input_count, &mut output_count),
-            )?;
-            if (input_count, output_count) != (1, 1) {
-                return Err(error(
                     "transform streams",
-                    "one input and one output required",
-                ));
-            }
-            let mut inputs = [0];
-            let mut outputs = [0];
-            if self
-                .transform
-                .GetStreamIDs(&mut inputs, &mut outputs)
-                .is_ok()
-            {
-                self.input = inputs[0];
-                self.output = outputs[0];
-            }
-            if let Some(config) = &self.config {
-                let codec: ICodecAPI = mf("encoder controls", self.transform.cast())?;
-                set_control(&codec, &CODECAPI_AVLowLatencyMode, &VARIANT::from(true))?;
-                set_control(
-                    &codec,
-                    &CODECAPI_AVEncCommonRateControlMode,
-                    &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
+                    self.transform
+                        .GetStreamCount(&mut input_count, &mut output_count),
                 )?;
-                set_control(
-                    &codec,
-                    &CODECAPI_AVEncCommonMeanBitRate,
-                    &VARIANT::from(config.bitrate_kbps * 1000),
-                )?;
-                set_control(
-                    &codec,
-                    &CODECAPI_AVEncVideoForceKeyFrame,
-                    &VARIANT::from(1u32),
-                )?;
-                if supports_control(&codec, &CODECAPI_AVEncMPVDefaultBPictureCount) {
+                if (input_count, output_count) != (1, 1) {
+                    return Err(error(
+                        "transform streams",
+                        "one input and one output required",
+                    ));
+                }
+                let mut inputs = [0];
+                let mut outputs = [0];
+                if self
+                    .transform
+                    .GetStreamIDs(&mut inputs, &mut outputs)
+                    .is_ok()
+                {
+                    self.input = inputs[0];
+                    self.output = outputs[0];
+                }
+                Ok(attributes)
+            })?;
+            let verify = if let Some(config) = &self.config {
+                let codec: ICodecAPI = setup_step(trace, "get encoder controls", || {
+                    mf("encoder controls", self.transform.cast())
+                })?;
+                setup_step(trace, "set low latency", || {
+                    set_control(&codec, &CODECAPI_AVLowLatencyMode, &VARIANT::from(true))
+                })?;
+                setup_step(trace, "set rate control", || {
                     set_control(
                         &codec,
-                        &CODECAPI_AVEncMPVDefaultBPictureCount,
-                        &VARIANT::from(0u32),
-                    )?;
+                        &CODECAPI_AVEncCommonRateControlMode,
+                        &VARIANT::from(self.rate_control),
+                    )
+                })?;
+                let peak = (self.rate_control == PEAK_CONSTRAINED_VBR)
+                    .then(|| PeakVbrRates::new(config.bitrate_kbps));
+                if let Some(rates) = peak {
+                    let previous = setup_step(trace, "read default mean bitrate", || {
+                        read_control(&codec, &CODECAPI_AVEncCommonMeanBitRate)
+                    });
+                    rates.set(&codec, previous, trace)?;
+                } else {
+                    setup_step(trace, "set mean bitrate", || {
+                        set_control(
+                            &codec,
+                            &CODECAPI_AVEncCommonMeanBitRate,
+                            &VARIANT::from(config.bitrate_kbps * 1000),
+                        )
+                    })?;
                 }
-                if supports_control(&codec, &CODECAPI_AVEncMPVGOPSize) {
+                setup_step(trace, "set keyframe controls", || -> Result<()> {
                     set_control(
                         &codec,
-                        &CODECAPI_AVEncMPVGOPSize,
-                        &VARIANT::from(config.keyframe_interval),
+                        &CODECAPI_AVEncVideoForceKeyFrame,
+                        &VARIANT::from(1u32),
                     )?;
+                    if supports_control(&codec, &CODECAPI_AVEncMPVDefaultBPictureCount) {
+                        set_control(
+                            &codec,
+                            &CODECAPI_AVEncMPVDefaultBPictureCount,
+                            &VARIANT::from(0u32),
+                        )?;
+                        self.b_frames_set = Some(0);
+                    }
+                    if supports_control(&codec, &CODECAPI_AVEncMPVGOPSize) {
+                        set_control(
+                            &codec,
+                            &CODECAPI_AVEncMPVGOPSize,
+                            &VARIANT::from(config.keyframe_interval),
+                        )?;
+                        self.gop_set = Some(config.keyframe_interval);
+                    }
+                    Ok(())
+                })?;
+                setup_step(trace, "set encoder output type", || {
+                    let output = media_type(subtype(self.info.kind), Some(config))?;
+                    mf(
+                        "bitrate media type",
+                        output.SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate_kbps * 1000),
+                    )?;
+                    mf(
+                        "encoder output type",
+                        self.transform.SetOutputType(self.output, &output, 0),
+                    )
+                })?;
+                setup_step(trace, "set encoder input type", || {
+                    let input = media_type(MFVideoFormat_NV12, Some(config))?;
+                    mf(
+                        "encoder NV12 input",
+                        self.transform.SetInputType(self.input, &input, 0),
+                    )
+                })?;
+                if tracing::enabled!(tracing::Level::INFO) {
+                    self.identity = Some(setup_step(trace, "read encoder identity", || {
+                        MftIdentity::read(&self.activation, &attributes)
+                    }));
                 }
-                let output = media_type(subtype(self.info.kind), Some(config))?;
-                output
-                    .SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate_kbps * 1000)
-                    .map_err(|value| error("bitrate media type", value))?;
-                let input = media_type(MFVideoFormat_NV12, Some(config))?;
-                mf(
-                    "encoder output type",
-                    self.transform.SetOutputType(self.output, &output, 0),
-                )?;
-                mf(
-                    "encoder NV12 input",
-                    self.transform.SetInputType(self.input, &input, 0),
-                )?;
+                peak.map(|rates| (codec, rates))
             } else {
                 // Some system decoders expose low latency as an attribute only.
                 let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
@@ -691,19 +1144,57 @@ impl Transform {
                     self.transform.SetInputType(self.input, &input, 0),
                 )?;
                 self.output_type()?;
+                None
+            };
+            self.streaming = true;
+            setup_step(trace, "begin streaming", || {
+                mf(
+                    "begin codec stream",
+                    self.transform
+                        .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0),
+                )
+            })?;
+            setup_step(trace, "start stream", || {
+                mf(
+                    "start codec stream",
+                    self.transform
+                        .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0),
+                )
+            })?;
+            if let Some((codec, rates)) = verify {
+                rates.verify(&codec, trace)?;
             }
-            mf(
-                "begin codec stream",
-                self.transform
-                    .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0),
-            )?;
-            mf(
-                "start codec stream",
-                self.transform
-                    .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0),
-            )?;
         }
         Ok(())
+    }
+
+    fn log_encoder(&self) {
+        let (Some(config), Some(identity)) = (&self.config, &self.identity) else {
+            return;
+        };
+        let clsid = identity.clsid;
+        let system_h264 = clsid == Some(SYSTEM_H264_ENCODER);
+        // A VBR instance reaches this point only if every readback matched.
+        let peak = (self.rate_control == PEAK_CONSTRAINED_VBR)
+            .then(|| PeakVbrRates::new(config.bitrate_kbps));
+        tracing::info!(
+            mft = identity.name.as_deref().unwrap_or(if system_h264 { "H264 Encoder MFT" } else { "unavailable" }),
+            vendor = identity.vendor.as_deref().unwrap_or(if system_h264 { "Microsoft" } else { "unavailable" }),
+            ?clsid,
+            hardware = self.info.hardware,
+            codec = ?self.info.kind,
+            rate_control_set = rate_control_name(self.rate_control),
+            rate_control_readback = ?peak.map(|_| PEAK_CONSTRAINED_VBR),
+            vbr_fallback = ?self.vbr_fallback.as_ref().map(ToString::to_string),
+            mean_bps_set = config.bitrate_kbps * 1000,
+            mean_bps_readback = ?peak.map(|rates| rates.mean_bps),
+            peak_bps_set = ?peak.map(|rates| rates.peak_bps),
+            peak_bps_readback = ?peak.map(|rates| rates.peak_bps),
+            low_latency_set = true,
+            b_frames_set = ?self.b_frames_set,
+            gop_set = ?self.gop_set,
+            "Media Foundation video encoder configured"
+        );
     }
 
     fn output_type(&self) -> Result<()> {
@@ -860,7 +1351,13 @@ impl Transform {
         }
     }
 
-    fn encode(&mut self, bytes: &[u8], pts: i64, force: bool) -> Result<Vec<EncodedPacket>> {
+    fn encode(
+        &mut self,
+        bytes: &[u8],
+        pts: i64,
+        force: bool,
+        conversion: Option<Duration>,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
         let config = self.config.as_ref().expect("encoder transform");
         // SAFETY: encoder supports this control, verified during configuration.
         if force {
@@ -871,14 +1368,17 @@ impl Transform {
                 &VARIANT::from(1u32),
             )?;
         }
+        let preparing = conversion.map(|_| Instant::now());
         let sample = input_sample(bytes, pts * 10, 10_000_000 / i64::from(config.framerate))?;
+        let processing = preparing.map(|_| Instant::now());
         self.submit(&sample)?;
         let TransformOutput::Produced(Some(sample)) = self.process_output(None)? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
+        let codec_processing = processing.map(|start| start.elapsed());
         let mut data = sample_bytes(&sample)?;
         // SAFETY: native output sample stores its timestamp and clean-point flag.
-        let (pts, mut keyframe) = unsafe {
+        let (output_pts, mut keyframe) = unsafe {
             (
                 mf("encoded timestamp", sample.GetSampleTime())? / 10,
                 sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0,
@@ -971,25 +1471,44 @@ impl Transform {
                 data = prefix;
             }
         }
-        Ok(vec![EncodedPacket {
-            data,
-            keyframe,
-            pts,
-        }])
+        let timing = match (conversion, preparing, processing, codec_processing) {
+            (Some(color_conversion), Some(preparing), Some(processing), Some(codec_processing))
+                if pts == output_pts =>
+            {
+                Some(EncodeStageTiming {
+                    color_conversion,
+                    input_sample: processing.duration_since(preparing),
+                    codec_processing,
+                })
+            }
+            _ => None,
+        };
+        Ok((
+            vec![EncodedPacket {
+                data,
+                keyframe,
+                pts: output_pts,
+            }],
+            timing,
+        ))
     }
 
     fn bitrate(&mut self, bitrate: u32) -> Result<()> {
         // SAFETY: runtime encoder controls were verified at configuration.
         let codec = mf("encoder controls", self.transform.cast::<ICodecAPI>())?;
-        set_control(
-            &codec,
-            &CODECAPI_AVEncCommonMeanBitRate,
-            &VARIANT::from(bitrate * 1000),
-        )?;
-        self.config
-            .as_mut()
-            .expect("encoder transform")
-            .bitrate_kbps = bitrate;
+        let config = self.config.as_mut().expect("encoder transform");
+        if self.rate_control == PEAK_CONSTRAINED_VBR {
+            let rates = PeakVbrRates::new(bitrate);
+            rates.set(&codec, Some(config.bitrate_kbps * 1000), None)?;
+            rates.verify(&codec, None)?;
+        } else {
+            set_control(
+                &codec,
+                &CODECAPI_AVEncCommonMeanBitRate,
+                &VARIANT::from(bitrate * 1000),
+            )?;
+        }
+        config.bitrate_kbps = bitrate;
         Ok(())
     }
 
@@ -1100,13 +1619,15 @@ impl Transform {
 impl Drop for Transform {
     fn drop(&mut self) {
         // SAFETY: teardown stays on the owner MTA, before MFShutdown/CoUninitialize.
-        unsafe {
-            let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-            let _ = self
-                .transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        setup_step(self.setup_trace(), "shut down transform", || unsafe {
+            if self.streaming {
+                let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+                let _ = self
+                    .transform
+                    .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            }
             let _ = self.activation.ShutdownObject();
-        }
+        });
     }
 }
 
@@ -1157,6 +1678,100 @@ fn supports_control(codec: &ICodecAPI, key: &GUID) -> bool {
 fn set_control(codec: &ICodecAPI, key: &GUID, value: &VARIANT) -> Result<()> {
     // SAFETY: each call passes the property's documented VARIANT scalar type.
     unsafe { mf("encoder control", codec.SetValue(key, value)) }
+}
+
+fn read_control<T: for<'a> TryFrom<&'a VARIANT>>(codec: &ICodecAPI, key: &GUID) -> Option<T> {
+    // SAFETY: CodecAPI owns the call; the returned VARIANT clears on drop.
+    let value = unsafe { codec.GetValue(key) }.ok()?;
+    if value.is_empty() {
+        return None;
+    }
+    T::try_from(&value).ok()
+}
+
+fn attribute_string(attributes: &IMFAttributes, key: &GUID) -> Option<String> {
+    // SAFETY: GetString receives a writable buffer including space for the NUL.
+    unsafe {
+        let length = attributes.GetStringLength(key).ok()? as usize;
+        let mut value = vec![0; length + 1];
+        attributes.GetString(key, &mut value, None).ok()?;
+        (length != 0).then(|| String::from_utf16_lossy(&value[..length]))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PeakVbrRates {
+    mean_bps: u32,
+    peak_bps: u32,
+}
+
+impl PeakVbrRates {
+    fn new(bitrate_kbps: u32) -> Self {
+        let mean_bps = bitrate_kbps * 1000;
+        Self {
+            mean_bps,
+            peak_bps: mean_bps * 2,
+        }
+    }
+
+    fn set(
+        self,
+        codec: &ICodecAPI,
+        previous_mean: Option<u32>,
+        trace: Option<SetupTrace>,
+    ) -> Result<()> {
+        let mut rates = [
+            (
+                "set mean bitrate",
+                &CODECAPI_AVEncCommonMeanBitRate,
+                self.mean_bps,
+            ),
+            (
+                "set peak bitrate",
+                &CODECAPI_AVEncCommonMaxBitRate,
+                self.peak_bps,
+            ),
+        ];
+        // Maintain peak >= mean even between the two writes.
+        if previous_mean.is_some_and(|previous| previous < self.mean_bps) {
+            rates.swap(0, 1);
+        }
+        for (step, key, value) in rates {
+            setup_step(trace, step, || {
+                set_control(codec, key, &VARIANT::from(value))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn verify(self, codec: &ICodecAPI, trace: Option<SetupTrace>) -> Result<()> {
+        for (name, key, expected) in [
+            (
+                "read rate control",
+                &CODECAPI_AVEncCommonRateControlMode,
+                PEAK_CONSTRAINED_VBR,
+            ),
+            (
+                "read mean bitrate",
+                &CODECAPI_AVEncCommonMeanBitRate,
+                self.mean_bps,
+            ),
+            (
+                "read peak bitrate",
+                &CODECAPI_AVEncCommonMaxBitRate,
+                self.peak_bps,
+            ),
+        ] {
+            let readback = setup_step(trace, name, || read_control::<u32>(codec, key));
+            if readback != Some(expected) {
+                return Err(error(
+                    "verify peak-constrained VBR",
+                    format_args!("{name}: set {expected}, read {readback:?}"),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn media_type(format: GUID, config: Option<&EncoderConfig>) -> Result<IMFMediaType> {
@@ -1280,5 +1895,167 @@ fn sample_bytes(sample: &IMFSample) -> Result<Vec<u8>> {
         let buffer = mf("contiguous sample", sample.ConvertToContiguousBuffer())?;
         let lock = BufferLock::new(&buffer)?;
         Ok(slice::from_raw_parts(lock.pointer, lock.length as usize).to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    // These tests deliberately hold the process-wide lock while another worker starts.
+    static STARTUP_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn concurrent_encoder_startups_do_not_overlap() {
+        let _test = STARTUP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let active = Arc::new(AtomicUsize::new(0));
+        let (entered, starts) = mpsc::channel();
+        thread::scope(|scope| {
+            let mut workers = Vec::new();
+            let mut releases = Vec::new();
+            for (index, kind) in [CodecKind::H264, CodecKind::Av1].into_iter().enumerate() {
+                let entered = entered.clone();
+                let active = active.clone();
+                let (release, blocked) = mpsc::channel();
+                releases.push(release);
+                workers.push(scope.spawn(move || {
+                    Worker::start(
+                        CodecInfo {
+                            kind,
+                            hardware: true,
+                        },
+                        true,
+                        WORKER_TIMEOUT,
+                        move || {
+                            let previous = active.fetch_add(1, Ordering::SeqCst);
+                            entered.send((index, previous)).unwrap();
+                            blocked.recv_timeout(WORKER_TIMEOUT).unwrap();
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                        |(), _| {},
+                    )
+                }));
+            }
+            let (first, previous) = starts.recv_timeout(WORKER_TIMEOUT).unwrap();
+            assert_eq!(previous, 0);
+            assert!(matches!(
+                ENCODER_LIFECYCLE.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
+            assert!(matches!(
+                starts.recv_timeout(Duration::from_millis(50)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            releases[first].send(()).unwrap();
+            let (second, previous) = starts.recv_timeout(WORKER_TIMEOUT).unwrap();
+            assert_ne!(first, second);
+            assert_eq!(previous, 0);
+            releases[second].send(()).unwrap();
+            for worker in workers {
+                worker.join().unwrap().unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn stalled_encoder_probe_keeps_later_candidates_out_of_driver() {
+        let _test = STARTUP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (release, blocked) = mpsc::channel();
+        let blocked = Arc::new(Mutex::new(blocked));
+        let (entered, starts) = mpsc::channel();
+        let codecs = probe_candidates(true, Duration::from_millis(200), move |info| {
+            entered.send(info).unwrap();
+            if info.kind == CodecKind::H264 && info.hardware {
+                return blocked.lock().unwrap().recv_timeout(WORKER_TIMEOUT).is_ok();
+            }
+            true
+        });
+        release.send(()).unwrap();
+        let software = CodecInfo {
+            kind: CodecKind::H264,
+            hardware: false,
+        };
+        assert_eq!(codecs, [software]);
+        assert_eq!(starts.recv_timeout(WORKER_TIMEOUT).unwrap(), software);
+        assert_eq!(
+            starts.recv_timeout(WORKER_TIMEOUT).unwrap(),
+            CodecInfo {
+                hardware: true,
+                ..software
+            }
+        );
+        assert!(matches!(
+            starts.recv_timeout(WORKER_TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn encoder_start_timeout_retries_with_cbr() {
+        let _test = STARTUP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        struct LateStartup {
+            ran: bool,
+            discarded: mpsc::Sender<bool>,
+        }
+        impl Drop for LateStartup {
+            fn drop(&mut self) {
+                let _ = self.discarded.send(!self.ran);
+            }
+        }
+
+        let hardware = CodecInfo {
+            kind: CodecKind::H264,
+            hardware: true,
+        };
+        for allow_software in [false, true] {
+            let mut attempts = Vec::new();
+            let (release, stalled) = mpsc::channel();
+            let (entered, started) = mpsc::channel();
+            let (late, discarded) = mpsc::channel();
+            let mut stall = Some((stalled, entered, late));
+            let (worker, backend) =
+                open_encoder_worker(hardware, allow_software, |info, reason| {
+                    attempts.push((info.hardware, initial_rate_control(info, reason.as_ref())));
+                    if reason.is_none() {
+                        let (stalled, entered, late) = stall.take().unwrap();
+                        return Worker::start(
+                            info,
+                            true,
+                            Duration::from_millis(100),
+                            move || {
+                                entered.send(()).unwrap();
+                                stalled.recv_timeout(WORKER_TIMEOUT).unwrap();
+                                Ok(LateStartup {
+                                    ran: false,
+                                    discarded: late,
+                                })
+                            },
+                            |mut state, _| state.ran = true,
+                        );
+                    }
+                    assert!(matches!(
+                        reason,
+                        Some(Error::WorkerTimedOut {
+                            operation: "start codec worker",
+                        })
+                    ));
+                    started.recv_timeout(WORKER_TIMEOUT).unwrap();
+                    release.send(()).unwrap();
+                    Worker::start(info, true, WORKER_TIMEOUT, || Ok(()), |(), _| {})
+                })
+                .unwrap();
+            assert_eq!(
+                attempts,
+                [(true, PEAK_CONSTRAINED_VBR), (!allow_software, CBR)]
+            );
+            assert_eq!(backend.hardware, !allow_software);
+            drop(worker);
+            assert!(discarded.recv_timeout(WORKER_TIMEOUT).unwrap());
+        }
     }
 }

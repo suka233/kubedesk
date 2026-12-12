@@ -418,10 +418,10 @@ fn run(
         match duplication
             .as_mut()
             .expect("duplication was created above")
-            .next(options.show_cursor)
+            .next(options.show_cursor, sender.timing_enabled())
         {
-            Ok(Some(frame)) => {
-                sender.send(frame);
+            Ok(Some((frame, timing))) => {
+                sender.send_with_timing(frame, timing);
             }
             Ok(None) => {}
             Err(error)
@@ -517,9 +517,14 @@ impl Duplication {
         })
     }
 
-    fn next(&mut self, show_cursor: bool) -> ::windows::core::Result<Option<Frame>> {
+    fn next(
+        &mut self,
+        show_cursor: bool,
+        measured: bool,
+    ) -> ::windows::core::Result<Option<(Frame, Option<DxgiCaptureTiming>)>> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
+        let acquiring = measured.then(Instant::now);
         // SAFETY: Both outputs are valid; the finite timeout keeps stop responsive.
         match unsafe {
             self.duplication
@@ -528,6 +533,7 @@ impl Duplication {
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
             result => result?,
         }
+        let acquire_wait_us = acquiring.map_or(0, |start| start.elapsed().as_micros() as u64);
         let _acquired = Acquired(&self.duplication);
         if info.LastMouseUpdateTime != 0 {
             self.pointer_separate = info.PointerPosition.Visible.as_bool();
@@ -566,18 +572,22 @@ impl Duplication {
             .staging
             .as_ref()
             .ok_or_else(::windows::core::Error::from_thread)?;
+        let copying = (measured && has_image).then(Instant::now);
         if has_image {
             // SAFETY: Source and staging have matching descriptions; neither is mapped.
             unsafe {
                 self.context.CopyResource(staging, &texture);
             }
         }
+        let staging_copy_us = copying.map_or(0, |start| start.elapsed().as_micros() as u64);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let mapping_started = measured.then(Instant::now);
         // SAFETY: The staging texture permits CPU reads; mapped is a valid output.
         unsafe {
             self.context
                 .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         }
+        let cpu_started = measured.then(Instant::now);
         let mapping = Mapped {
             context: &self.context,
             texture: staging,
@@ -653,7 +663,7 @@ impl Duplication {
             Some(merge_dirty_rects(dirty, width, height))
         };
         self.first = false;
-        Ok(Some(Frame {
+        let frame = Frame {
             width,
             height,
             stride: width as usize * 4,
@@ -661,7 +671,16 @@ impl Duplication {
             data: pixels.into(),
             timestamp,
             dirty_rects,
-        }))
+        };
+        let timing = mapping_started
+            .zip(cpu_started)
+            .map(|(mapping, cpu)| DxgiCaptureTiming {
+                acquire_wait_us,
+                staging_copy_us,
+                map_us: cpu.duration_since(mapping).as_micros() as u64,
+                cpu_and_pointer_us: cpu.elapsed().as_micros() as u64,
+            });
+        Ok(Some((frame, timing)))
     }
 }
 

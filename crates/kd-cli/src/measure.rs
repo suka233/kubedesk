@@ -315,6 +315,10 @@ fn summarize(samples: &BTreeMap<i64, Sample>, duration: u64, view: bool) -> Resu
     }
     let unpresented = view.then_some(decoded.saturating_sub(presented));
     let decoder_missing = received - decoded;
+    let encode_stages = samples.values().filter_map(|s| s.received.encode_stages);
+    let dxgi_stages = samples
+        .values()
+        .filter_map(|s| s.received.dxgi_capture_stages);
     Ok(json!({
         "width": first.width, "height": first.height, "codecs": codecs,
         "path_generations": path_generations,
@@ -334,8 +338,16 @@ fn summarize(samples: &BTreeMap<i64, Sample>, duration: u64, view: bool) -> Resu
         "missing_present": unpresented,
         "latency_ms": {
             "capture_work": distribution(samples.values().map(|s| s.received.capture_work_us as f64 / 1_000.0)),
+            "capture_dxgi_acquire_wait": distribution(dxgi_stages.clone().map(|s| s.acquire_wait_us as f64 / 1_000.0)),
+            "capture_dxgi_staging_copy": distribution(dxgi_stages.clone().map(|s| s.staging_copy_us as f64 / 1_000.0)),
+            "capture_dxgi_map": distribution(dxgi_stages.clone().map(|s| s.map_us as f64 / 1_000.0)),
+            "capture_dxgi_cpu_and_pointer": distribution(dxgi_stages.map(|s| s.cpu_and_pointer_us as f64 / 1_000.0)),
             "capture_ready_to_encode": distribution(samples.values().map(|s| s.received.capture_to_encode_us as f64 / 1_000.0)),
             "encode": distribution(samples.values().map(|s| s.received.encode_us as f64 / 1_000.0)),
+            "encode_color_conversion": distribution(encode_stages.clone().map(|s| s.color_conversion_us as f64 / 1_000.0)),
+            "encode_input_sample": distribution(encode_stages.clone().map(|s| s.input_sample_us as f64 / 1_000.0)),
+            "encode_codec_processing": distribution(encode_stages.clone().map(|s| s.codec_processing_us as f64 / 1_000.0)),
+            "encode_other": distribution(encode_stages.map(|s| s.other_us as f64 / 1_000.0)),
             "encode_done_to_send": distribution(samples.values().map(|s| s.received.encode_to_send_us as f64 / 1_000.0)),
             "estimated_network": distribution(samples.values().filter_map(|s| Some(s.received.network?.elapsed_us as f64 / 1_000.0))),
             "clock_uncertainty": distribution(samples.values().filter_map(|s| Some(s.received.network?.uncertainty_us as f64 / 1_000.0))),

@@ -86,6 +86,15 @@ fn render(width: u32, height: u32, index: u64) -> Frame {
     }
 }
 
+fn next_deadline(deadline: Instant, published: Instant, interval: Duration) -> Instant {
+    let next = deadline + interval;
+    if published >= next {
+        published + interval
+    } else {
+        next
+    }
+}
+
 impl Capturer for PatternCapturer {
     fn display_capture_factory(&self) -> Option<kd_capture::DisplayCaptureFactory> {
         let source = Self {
@@ -157,21 +166,23 @@ impl Capturer for PatternCapturer {
             .name("capture.pattern".into())
             .spawn(move || {
                 let mut index = 0;
+                let mut deadline = Instant::now();
                 loop {
-                    let started = Instant::now();
-                    match render(width, height, index).converted(options.preferred_format) {
-                        Ok(frame) => {
-                            if !sender.send(frame) {
-                                break;
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                    index = index.wrapping_add(1);
-                    match stopped.recv_timeout(interval.saturating_sub(started.elapsed())) {
+                    let Ok(mut frame) =
+                        render(width, height, index).converted(options.preferred_format)
+                    else {
+                        break;
+                    };
+                    match stopped.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                         Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
+                    frame.timestamp = Instant::now();
+                    deadline = next_deadline(deadline, frame.timestamp, interval);
+                    if !sender.send(frame) {
+                        break;
+                    }
+                    index = index.wrapping_add(1);
                 }
             })
             .map_err(|error| CaptureError::Platform(error.to_string()))?;
@@ -199,6 +210,17 @@ impl Drop for PatternCapturer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_the_schedule_through_jitter_and_restarts_after_a_missed_slot() {
+        let origin = Instant::now();
+        let interval = Duration::from_millis(16);
+        let jitter = Duration::from_millis(2);
+        let second = next_deadline(origin, origin + jitter, interval);
+        assert_eq!(second, origin + interval);
+        let late = second + interval * 3 + jitter;
+        assert_eq!(next_deadline(second, late, interval), late + interval);
+    }
 
     #[test]
     fn dirty_regions_cover_every_changed_pixel_including_wraparound() {

@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kd_proto::v1::{Codec, VideoClockReply, VideoFrame};
+use kd_proto::v1::{Codec, DxgiCaptureStages, VideoClockReply, VideoEncodeStages, VideoFrame};
 use tokio::sync::broadcast;
 
 tokio::task_local! {
@@ -48,6 +48,10 @@ pub struct ReceivedVideoTiming {
     pub encode_us: u64,
     pub encode_to_send_us: u64,
     pub network: Option<NetworkTiming>,
+    /// Native encoder timings for this PTS when returned by one encode call.
+    pub encode_stages: Option<VideoEncodeStages>,
+    /// Native desktop duplication timings when available for this frame.
+    pub dxgi_capture_stages: Option<DxgiCaptureStages>,
     /// Counts encoder candidates including frames discarded before being written.
     pub sequence: u64,
     /// Captures overwritten in the host's latest-frame slot on this stream.
@@ -221,6 +225,8 @@ impl VideoMeasurement {
             encode_us: encode,
             encode_to_send_us: writer,
             network,
+            encode_stages: timing.encode_stages,
+            dxgi_capture_stages: timing.dxgi_capture_stages,
             sequence: timing.sequence,
             capture_overwrites: timing.capture_overwrites,
             paced_out: timing.paced_out,

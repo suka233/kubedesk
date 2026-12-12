@@ -6,6 +6,19 @@ use std::{
 use crate::{CaptureError, Frame};
 use tokio::sync::watch;
 
+/// Per-frame desktop duplication timings in microseconds.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DxgiCaptureTiming {
+    /// Time spent acquiring a desktop update.
+    pub acquire_wait_us: u64,
+    /// Time issuing the staging texture copy, zero for a pointer-only update.
+    pub staging_copy_us: u64,
+    /// Time mapping the staging texture, including any wait for the copy.
+    pub map_us: u64,
+    /// Time copying pixels and processing rotation, dirty regions and the cursor.
+    pub cpu_and_pointer_us: u64,
+}
+
 #[derive(Default)]
 struct Packet {
     sequence: u64,
@@ -13,6 +26,7 @@ struct Packet {
     error: Option<CaptureError>,
     timing_readers: AtomicUsize,
     ready_at: Option<Instant>,
+    dxgi: Option<DxgiCaptureTiming>,
 }
 
 /// Producer for a single retained frame. Publishing replaces the previous frame.
@@ -27,7 +41,7 @@ pub struct FrameReceiver {
 
 #[derive(Default)]
 struct ReadTiming {
-    last: Option<(Instant, Instant)>,
+    last: Option<(Instant, Instant, Option<DxgiCaptureTiming>)>,
     overwritten: u64,
 }
 
@@ -47,15 +61,26 @@ pub fn frame_channel() -> (FrameSender, FrameReceiver) {
 impl FrameSender {
     /// Publishes a frame. Returns false when the consumer has gone away.
     pub fn send(&self, frame: Frame) -> bool {
+        self.send_with_timing(frame, None)
+    }
+
+    /// Publishes a frame with any source timing observed for that frame.
+    pub fn send_with_timing(&self, frame: Frame, dxgi: Option<DxgiCaptureTiming>) -> bool {
         if self.is_closed() {
             return false;
         }
         self.0.send_modify(|packet| {
             packet.ready_at = (*packet.timing_readers.get_mut() != 0).then(Instant::now);
+            packet.dxgi = packet.ready_at.and(dxgi);
             packet.sequence = packet.sequence.wrapping_add(1);
             packet.frame = Some(frame);
         });
         true
+    }
+
+    /// Whether any subscription requests per-frame timing.
+    pub fn timing_enabled(&self) -> bool {
+        self.0.borrow().timing_readers.load(Ordering::Relaxed) != 0
     }
 
     /// Whether the receiving end was dropped.
@@ -88,24 +113,48 @@ impl FrameReceiver {
 
     /// Enables publication timestamps and overwrite counts for this subscription.
     pub fn enable_timing(&mut self) {
-        if self.timing.is_none() {
-            self.inner
-                .borrow()
-                .timing_readers
-                .fetch_add(1, Ordering::Relaxed);
-            self.timing = Some(ReadTiming::default());
+        self.set_timing_enabled(true);
+    }
+
+    /// Changes timing collection for this subscription, including forwarded frames.
+    pub fn set_timing_enabled(&mut self, enabled: bool) {
+        match (enabled, self.timing.is_some()) {
+            (true, false) => {
+                self.inner
+                    .borrow()
+                    .timing_readers
+                    .fetch_add(1, Ordering::Relaxed);
+                self.timing = Some(ReadTiming::default());
+            }
+            (false, true) => {
+                self.inner
+                    .borrow()
+                    .timing_readers
+                    .fetch_sub(1, Ordering::Relaxed);
+                self.timing = None;
+            }
+            _ => {}
         }
     }
 
     /// Takes the publication time and intervening overwrite count for the last frame.
     pub fn take_timing(&mut self, frame_timestamp: Instant) -> Option<(Instant, u64)> {
+        self.take_timing_with_stages(frame_timestamp)
+            .map(|(ready_at, overwritten, _)| (ready_at, overwritten))
+    }
+
+    /// Takes publication timing and any source-stage timings for the last frame.
+    pub fn take_timing_with_stages(
+        &mut self,
+        frame_timestamp: Instant,
+    ) -> Option<(Instant, u64, Option<DxgiCaptureTiming>)> {
         let timing = self.timing.as_mut()?;
-        let (timestamp, ready_at) = timing.last?;
+        let (timestamp, ready_at, dxgi) = timing.last?;
         if timestamp != frame_timestamp {
             return None;
         }
         timing.last = None;
-        Some((ready_at, std::mem::take(&mut timing.overwritten)))
+        Some((ready_at, std::mem::take(&mut timing.overwritten), dxgi))
     }
 
     /// Whether the producer has stopped publishing.
@@ -137,7 +186,7 @@ impl FrameReceiver {
             }
         }
         if let Some(timing) = &mut self.timing {
-            timing.last = packet.ready_at.map(|at| (frame.timestamp, at));
+            timing.last = packet.ready_at.map(|at| (frame.timestamp, at, packet.dxgi));
         }
         self.sequence = packet.sequence;
         Some(frame)
@@ -146,12 +195,7 @@ impl FrameReceiver {
 
 impl Drop for FrameReceiver {
     fn drop(&mut self) {
-        if self.timing.is_some() {
-            self.inner
-                .borrow()
-                .timing_readers
-                .fetch_sub(1, Ordering::Relaxed);
-        }
+        self.set_timing_enabled(false);
     }
 }
 
@@ -184,6 +228,7 @@ mod tests {
         let (sender, mut measured) = frame_channel();
         let mut normal = measured.subscribe();
         measured.enable_timing();
+        assert!(sender.timing_enabled());
         sender.send(frame(1));
         let first = measured.recv().await.unwrap();
         let (ready, skipped) = measured.take_timing(first.timestamp).unwrap();
@@ -191,16 +236,24 @@ mod tests {
         assert_eq!(skipped, 0);
         sender.send(frame(2));
         sender.send(frame(3));
-        sender.send(frame(4));
+        let stages = DxgiCaptureTiming {
+            map_us: 17,
+            ..Default::default()
+        };
+        sender.send_with_timing(frame(4), Some(stages));
         let newest = measured.recv().await.unwrap();
         assert_eq!(newest.data[0], 4);
-        assert_eq!(measured.take_timing(newest.timestamp).unwrap().1, 2);
+        let (_, skipped, dxgi) = measured.take_timing_with_stages(newest.timestamp).unwrap();
+        assert_eq!(skipped, 2);
+        assert_eq!(dxgi, Some(stages));
         assert!(measured.take_timing(newest.timestamp).is_none());
         let normal_frame = normal.recv().await.unwrap();
         assert!(normal.take_timing(normal_frame.timestamp).is_none());
         drop(measured);
-        sender.send(frame(5));
+        assert!(!sender.timing_enabled());
+        sender.send_with_timing(frame(5), Some(stages));
         assert!(normal.inner.borrow().ready_at.is_none());
+        assert!(normal.inner.borrow().dxgi.is_none());
     }
 
     #[tokio::test]

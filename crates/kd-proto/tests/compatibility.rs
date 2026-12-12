@@ -62,6 +62,26 @@ fn a_legacy_video_reader_preserves_the_access_unit_with_timing_present() {
         data: Vec<u8>,
     }
 
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct PreviouslyMeasuredFrame {
+        #[prost(message, optional, tag = "9")]
+        timing: Option<LegacyTiming>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct LegacyTiming {
+        #[prost(fixed64, tag = "1")]
+        capture_ready_us: u64,
+        #[prost(fixed64, tag = "2")]
+        encode_started_us: u64,
+        #[prost(fixed64, tag = "3")]
+        encoded_us: u64,
+        #[prost(fixed64, optional, tag = "4")]
+        send_started_us: Option<u64>,
+        #[prost(uint64, tag = "6")]
+        sequence: u64,
+    }
+
     let measured = VideoFrame {
         pts_us: 31,
         data: vec![4, 5, 6],
@@ -71,6 +91,18 @@ fn a_legacy_video_reader_preserves_the_access_unit_with_timing_present() {
             encoded_us: 27,
             send_started_us: Some(30),
             sequence: 1,
+            encode_stages: Some(VideoEncodeStages {
+                color_conversion_us: 1,
+                input_sample_us: 2,
+                codec_processing_us: 3,
+                other_us: 1,
+            }),
+            dxgi_capture_stages: Some(DxgiCaptureStages {
+                acquire_wait_us: 7,
+                staging_copy_us: 0,
+                map_us: 4,
+                cpu_and_pointer_us: 5,
+            }),
             ..Default::default()
         }),
         ..Default::default()
@@ -82,6 +114,17 @@ fn a_legacy_video_reader_preserves_the_access_unit_with_timing_present() {
     assert_eq!(restored.pts_us, measured.pts_us);
     assert_eq!(restored.data, measured.data);
     assert!(restored.timing.is_none());
+
+    let bytes = measured.encode_to_vec();
+    assert_eq!(VideoFrame::decode(bytes.as_slice()).unwrap(), measured);
+    let previous = PreviouslyMeasuredFrame::decode(bytes.as_slice()).unwrap();
+    assert_eq!(previous.timing.as_ref().unwrap().encoded_us, 27);
+    assert_eq!(previous.timing.as_ref().unwrap().send_started_us, Some(30));
+    let restored = VideoFrame::decode(previous.encode_to_vec().as_slice()).unwrap();
+    let mut timing = measured.timing.unwrap();
+    timing.encode_stages = None;
+    timing.dxgi_capture_stages = None;
+    assert_eq!(restored.timing, Some(timing));
 }
 
 fn capabilities() -> Capabilities {
