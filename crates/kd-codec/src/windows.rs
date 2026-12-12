@@ -39,6 +39,9 @@ use crate::{
     native::{self, EncoderState},
 };
 
+#[cfg(test)]
+#[path = "windows/decode_diagnostics.rs"]
+mod decode_diagnostics;
 #[path = "windows_decode_gpu.rs"]
 mod decode_gpu;
 #[path = "windows/decoder.rs"]
@@ -64,6 +67,7 @@ static ENCODER_LIFECYCLE: Mutex<()> = Mutex::new(());
 // A synchronous MFT can ask for input while a frame is still being decoded.
 const DECODE_OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(1);
 const DECODE_OUTPUT_WAIT_LIMIT: Duration = Duration::from_millis(100);
+static REPORTED_D3D11_FALLBACKS: Mutex<Vec<(CodecInfo, u64)>> = Mutex::new(Vec::new());
 
 fn error(operation: &'static str, value: impl std::fmt::Display) -> Error {
     Error::Codec {
@@ -266,7 +270,7 @@ impl Activations {
         } else {
             MFT_CATEGORY_VIDEO_DECODER
         };
-        let sized_decoder = !encoding && decoder::probe_access_units(info.kind).is_some();
+        let sized_decoder = !encoding && matches!(info.kind, CodecKind::H265 | CodecKind::Av1);
         let flags = (if info.hardware {
             MFT_ENUM_FLAG_HARDWARE
         } else if sized_decoder {
@@ -380,6 +384,10 @@ fn probe_candidates(
 ) -> Vec<CodecInfo> {
     let mut codecs = Vec::new();
     for kind in [CodecKind::H264, CodecKind::H265, CodecKind::Av1] {
+        // The session must pass its visible size to the decoder before offering AV1.
+        if !encoding && kind == CodecKind::Av1 {
+            continue;
+        }
         for hardware in if encoding {
             [false, true]
         } else {
@@ -584,13 +592,13 @@ impl RunningCodec {
             if let Err(reason) = transform.configure(None, Some(&input)) {
                 let activation = transform.activation.clone();
                 let device = transform.decode_device.clone();
+                let visible_size = transform.visible_size;
                 let (previous, runtime) = self.native.take().expect("decoder worker");
                 drop(previous);
                 // A failed setup can leave partially applied media types.
-                self.native = Some((
-                    Transform::activate_decoder(&activation, info, device)?,
-                    runtime,
-                ));
+                let mut replacement = Transform::activate_decoder(&activation, info, device)?;
+                replacement.visible_size = visible_size;
+                self.native = Some((replacement, runtime));
                 return Err(reason);
             }
         }
@@ -1007,30 +1015,43 @@ pub(crate) struct Decoder {
     polls: bool,
 }
 impl Decoder {
-    pub(crate) fn for_presentation(info: CodecInfo, target: DecodeTarget) -> Result<Self> {
+    pub(crate) fn for_presentation(
+        info: CodecInfo,
+        target: DecodeTarget,
+        visible_size: Option<(u32, u32)>,
+    ) -> Result<Self> {
         if !matches!(
             info.kind,
             CodecKind::H264 | CodecKind::H265 | CodecKind::Av1
         ) {
             return Err(Error::UnsupportedCodec(info.kind));
         }
-        // System HEVC and AV1 extensions can expose D3D11 output while
-        // enumerating as software MFTs.
-        if let DecodeTarget::D3d11(adapter) = target
-            && (info.hardware || matches!(info.kind, CodecKind::H265 | CodecKind::Av1))
-        {
-            match Self::start(info, Some(adapter)) {
+        // Software-registered system decoders can also expose DXVA surfaces.
+        if let DecodeTarget::D3d11(adapter) = target {
+            match Self::start(info, Some(adapter), visible_size) {
                 Ok(decoder) => return Ok(decoder),
                 Err(error) => {
-                    tracing::info!(codec = ?info.kind, hardware = info.hardware, path = "cpu", %error,
-                        "Media Foundation native output unavailable");
+                    let key = (info, adapter);
+                    let mut reported = REPORTED_D3D11_FALLBACKS
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if !reported.contains(&key) {
+                        reported.push(key);
+                        drop(reported);
+                        tracing::info!(codec = ?info.kind, hardware = info.hardware, adapter, path = "cpu", %error,
+                            "Media Foundation native output unavailable");
+                    }
                 }
             }
         }
-        Self::start(info, None)
+        Self::start(info, None, visible_size)
     }
 
-    fn start(info: CodecInfo, adapter: Option<u64>) -> Result<Self> {
+    fn start(
+        info: CodecInfo,
+        adapter: Option<u64>,
+        visible_size: Option<(u32, u32)>,
+    ) -> Result<Self> {
         let worker = Worker::start(
             info,
             false,
@@ -1038,7 +1059,8 @@ impl Decoder {
             move || {
                 let runtime = Runtime::new()?;
                 let device = adapter.map(DecodeDevice::new).transpose()?;
-                let transform = Transform::open_decoder(info, device)?;
+                let mut transform = Transform::open_decoder(info, device)?;
+                transform.visible_size = visible_size;
                 Ok(RunningCodec {
                     native: Some((transform, runtime)),
                 })
@@ -1107,6 +1129,10 @@ struct Transform {
     base_pts: Option<i64>,
     parameters: Vec<Vec<u8>>,
     decode_device: Option<DecodeDevice>,
+    decoder_manager_attached: bool,
+    visible_size: Option<(u32, u32)>,
+    #[cfg(test)]
+    diagnose_decoder: bool,
 }
 
 struct MftIdentity {
@@ -1363,6 +1389,10 @@ impl Transform {
             base_pts: None,
             parameters: Vec::new(),
             decode_device: None,
+            decoder_manager_attached: false,
+            visible_size: None,
+            #[cfg(test)]
+            diagnose_decoder: false,
         };
         // SAFETY: this is the class identifier on the live activation object.
         if encoding
@@ -1548,7 +1578,41 @@ impl Transform {
                     result
                 });
                 if let Some(device) = &self.decode_device {
-                    device.attach(&self.transform, &attributes)?;
+                    let aware = attributes.GetUINT32(&MF_SA_D3D11_AWARE);
+                    #[cfg(test)]
+                    if self.diagnose_decoder {
+                        println!("  MF_SA_D3D11_AWARE={aware:?}");
+                        decode_diagnostics::print_output_types(
+                            self,
+                            "before manager, before input type",
+                        );
+                    }
+                    if aware.unwrap_or(0) == 0 {
+                        #[cfg(test)]
+                        if self.diagnose_decoder {
+                            println!(
+                                "  MFT_MESSAGE_SET_D3D_MANAGER skipped (MFT lacks D3D11 awareness)"
+                            );
+                        }
+                        return Err(error(
+                            "configure decoder D3D11 manager",
+                            "MFT is not D3D11-aware",
+                        ));
+                    }
+                    let status = device.set_manager(&self.transform);
+                    #[cfg(test)]
+                    if self.diagnose_decoder {
+                        println!("  MFT_MESSAGE_SET_D3D_MANAGER HRESULT={status}");
+                    }
+                    mf("configure decoder D3D11 manager", status.ok())?;
+                    self.decoder_manager_attached = true;
+                    #[cfg(test)]
+                    if self.diagnose_decoder {
+                        decode_diagnostics::print_output_types(
+                            self,
+                            "after manager, before input type",
+                        );
+                    }
                 }
                 let input = match decoder_input {
                     Some(format) => format.media_type(self.info.kind)?,
@@ -1641,6 +1705,25 @@ impl Transform {
     }
 
     fn output_type(&self, initial_size: Option<(u32, u32)>) -> Result<()> {
+        let needs_allocation_hints = self.decode_device.is_some()
+            && !DecodeDevice::set_output_allocation(&self.transform, self.output);
+        #[cfg(test)]
+        if self.diagnose_decoder {
+            decode_diagnostics::print_output_types(self, "after input type or stream change");
+        }
+        self.select_nv12_type(initial_size)?;
+        if needs_allocation_hints {
+            // Some MFTs expose their output attributes only once both types are set.
+            DecodeDevice::set_output_allocation(&self.transform, self.output);
+        }
+        #[cfg(test)]
+        if self.diagnose_decoder {
+            decode_diagnostics::print_selected_output(self);
+        }
+        Ok(())
+    }
+
+    fn select_nv12_type(&self, initial_size: Option<(u32, u32)>) -> Result<()> {
         // SAFETY: available types are owned COM results; NV12 is the only layout
         // accepted here, and dimensions/strides are checked before pixel reads.
         unsafe {
@@ -1742,7 +1825,10 @@ impl Transform {
                 if self.decode_device.is_some() {
                     return Err(error(
                         "decoder DXGI output",
-                        "MFT requires caller-provided samples",
+                        format_args!(
+                            "MFT requires caller-provided samples (flags={:#010x})",
+                            info.dwFlags
+                        ),
                     ));
                 }
                 // SAFETY: returned owning sample and aligned buffer use the
@@ -1797,9 +1883,15 @@ impl Transform {
                 value if value.is_ok() => {
                     self.have_output = self.have_output.saturating_sub(1);
                     // If we supplied the sample, the MFT can leave it untouched.
-                    return Ok(TransformOutput::Produced(sample.filter(|_| {
-                        output.dwStatus != MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32
-                    })));
+                    let sample = sample
+                        .filter(|_| output.dwStatus != MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32);
+                    #[cfg(test)]
+                    if self.diagnose_decoder
+                        && let Some(sample) = &sample
+                    {
+                        decode_diagnostics::print_sample(sample, info.dwFlags);
+                    }
+                    return Ok(TransformOutput::Produced(sample));
                 }
                 MF_E_TRANSFORM_NEED_MORE_INPUT => {
                     return Ok(TransformOutput::NeedInput);
@@ -1809,9 +1901,7 @@ impl Transform {
                     if let Some(diagnostics) = diagnostics.as_deref_mut() {
                         diagnostics.renegotiated = true;
                     }
-                    if self.events.is_some()
-                        && decoder::probe_access_units(self.info.kind).is_some()
-                    {
+                    if self.events.is_some() {
                         self.have_output = self.have_output.saturating_sub(1);
                         if self.decode_device.is_none() {
                             self.wait(false)?;
@@ -2191,8 +2281,14 @@ impl Transform {
             let pts = (mf("decoded timestamp", sample.GetSampleTime())? / 10)
                 .checked_add(base)
                 .ok_or(Error::InvalidPacket("decoded timestamp overflow"))?;
+            let (x, y, visible_width, visible_height) = display_aperture(&media, width, height)?;
+            let (visible_width, visible_height) = crate::decode_output::crop_decoder_padding(
+                (visible_width, visible_height),
+                self.visible_size,
+            );
+            let rect = (x, y, visible_width, visible_height);
             if let Some(device) = &self.decode_device {
-                return device.frame(sample, &media, width, height, pts);
+                return device.frame(&sample, rect, pts);
             }
             let stride = media.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width) as i32;
             if stride < width as i32 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
@@ -2201,7 +2297,6 @@ impl Transform {
                 ));
             }
             let bytes = sample_bytes(&sample)?;
-            let rect = display_aperture(&media, width, height)?;
             native::visible_nv12(&bytes, (width, height), stride as usize, rect, pts)
                 .map(DecoderOutput::Cpu)
         }
@@ -2218,7 +2313,7 @@ impl Drop for Transform {
                     .transform
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
             }
-            if self.decode_device.is_some() {
+            if self.decoder_manager_attached {
                 let _ = self
                     .transform
                     .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
@@ -2255,12 +2350,18 @@ fn display_aperture(media: &IMFMediaType, width: u32, height: u32) -> Result<(u3
             {
                 return Err(Error::InvalidFrame("unsupported display aperture"));
             }
-            return Ok((
+            let rect = (
                 area.OffsetX.value as u32,
                 area.OffsetY.value as u32,
                 area.Area.cx as u32,
                 area.Area.cy as u32,
-            ));
+            );
+            if rect.0 + rect.2 > width || rect.1 + rect.3 > height {
+                return Err(Error::InvalidFrame(
+                    "display aperture exceeds decoded frame",
+                ));
+            }
+            return Ok(rect);
         }
     }
     Ok((0, 0, width, height))
@@ -2578,68 +2679,55 @@ mod tests {
     }
 
     fn verify_windows_decoder(kind: CodecKind) -> Result<()> {
-        // Use the MF probe and constructor directly so linked software codecs
-        // cannot satisfy a test for a Windows extension.
-        let usable: Vec<_> = decoders()
-            .into_iter()
-            .filter(|info| info.kind == kind)
-            .collect();
-        assert!(
-            !usable.is_empty(),
-            "{kind:?} absent from the Media Foundation decoder probe. Hardware: {:?}. Software: {:?}.",
-            Decoder::for_presentation(
-                CodecInfo {
-                    kind,
-                    hardware: true
-                },
-                DecodeTarget::Cpu
-            )
-            .err(),
-            Decoder::for_presentation(
-                CodecInfo {
-                    kind,
-                    hardware: false
-                },
-                DecodeTarget::Cpu
-            )
-            .err(),
-        );
+        // Test the installed MF decoders directly, independently of negotiation.
         let packets = decoder::probe_packets(kind).expect("decoder fixture");
-        let advertised = crate::available_decoders();
-        for info in usable {
-            assert!(advertised.contains(&info));
-            let mut decoder = Decoder::for_presentation(info, DecodeTarget::Cpu)?;
+        let mut passed = false;
+        for hardware in [true, false] {
+            let info = CodecInfo { kind, hardware };
+            let mut decoder = match Decoder::for_presentation(info, DecodeTarget::Cpu, None) {
+                Ok(decoder) => decoder,
+                Err(error) => {
+                    println!("{info:?}: {error}");
+                    continue;
+                }
+            };
             decoder::verify_probe_frames(&packets, false, |packet| {
                 decoder.decode_for_presentation(packet)
             })?;
             let (width, height) = decoder::PROBE_DIMENSIONS;
             println!("{info:?} decoded all three {width}x{height} frames before the next input");
+            passed = true;
         }
+        assert!(passed, "no usable {kind:?} Media Foundation decoder");
         Ok(())
+    }
+
+    #[test]
+    fn windows_decoder_capabilities_exclude_av1() {
+        let decoders = crate::available_decoders();
+        assert!(decoders.iter().all(|info| info.kind != CodecKind::Av1));
+    }
+
+    #[test]
+    #[ignore = "requires the Windows H.264 decoder and a D3D11 video adapter"]
+    fn h264_system_d3d11_three_frames() -> Result<()> {
+        verify_d3d11_decoder(CodecKind::H264)
     }
 
     #[test]
     #[ignore = "requires the Windows HEVC extension and a D3D11 video adapter"]
     fn hevc_extension_d3d11_three_frames() -> Result<()> {
-        verify_d3d11_extension(CodecKind::H265)
+        verify_d3d11_decoder(CodecKind::H265)
     }
 
     #[test]
     #[ignore = "requires the Windows AV1 extension and a D3D11 video adapter"]
     fn av1_extension_d3d11_three_frames() -> Result<()> {
-        verify_d3d11_extension(CodecKind::Av1)
+        verify_d3d11_decoder(CodecKind::Av1)
     }
 
-    fn verify_d3d11_extension(kind: CodecKind) -> Result<()> {
-        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
-
-        // SAFETY: DXGI returns owning references to the factory and primary adapter.
-        let luid = unsafe {
-            let factory: IDXGIFactory1 = mf("create DXGI test factory", CreateDXGIFactory1())?;
-            let adapter = mf("enumerate primary DXGI adapter", factory.EnumAdapters1(0))?;
-            mf("read primary DXGI adapter", adapter.GetDesc1())?.AdapterLuid
-        };
-        let adapter = (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart);
+    fn verify_d3d11_decoder(kind: CodecKind) -> Result<()> {
+        let adapter = decode_diagnostics::primary_adapter()?;
         println!("Testing software-registered {kind:?} on DXGI adapter {adapter:#018x}");
         let info = CodecInfo {
             kind,

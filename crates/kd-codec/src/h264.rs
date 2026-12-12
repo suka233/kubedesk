@@ -51,13 +51,13 @@ impl VideoDecoder for Decoder {
 }
 
 #[derive(Default)]
-struct SpsCache {
+pub(crate) struct SpsCache {
     original: Vec<u8>,
     rewritten: Option<Vec<u8>>,
 }
 
 impl SpsCache {
-    fn rewrite_packet(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+    pub(crate) fn rewrite_packet(&mut self, data: &[u8]) -> Option<Vec<u8>> {
         let mut rewritten = None;
         let mut copied_until = 0;
         for range in nal_ranges(data).ok()? {

@@ -1,10 +1,13 @@
-use super::{display_aperture, error, mf};
-use crate::{DecodedFrame, DecodedSurface, DecoderOutput, Error, NativeDecodedFrame, Result};
+use super::{error, mf};
+use crate::{
+    DecodedFrame, DecodedSurface, DecoderOutput, Error, NativeDecodedFrame, PixelFormat, Plane,
+    RawFrame, Result,
+};
 use std::{
     ffi::c_void,
     mem::ManuallyDrop,
     slice,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -21,7 +24,7 @@ use windows::{
         },
         Media::MediaFoundation::*,
     },
-    core::{AgileReference, BOOL, Interface},
+    core::{BOOL, HRESULT, Interface},
 };
 
 #[derive(Clone)]
@@ -99,40 +102,50 @@ impl DecodeDevice {
         }
     }
 
-    pub(super) fn attach(
-        &self,
-        transform: &IMFTransform,
-        attributes: &IMFAttributes,
-    ) -> Result<()> {
-        // SAFETY: live manager and MFT interfaces on the owner MTA.
+    pub(super) fn set_manager(&self, transform: &IMFTransform) -> HRESULT {
+        // SAFETY: both COM interfaces are live on the owner MTA. The manager
+        // interface pointer has the required IUnknown base.
         unsafe {
-            if attributes.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
-                return Err(error(
-                    "configure decoder D3D11 manager",
-                    "MFT is not D3D11-aware",
-                ));
-            }
-            mf(
-                "configure decoder D3D11 manager",
-                transform
-                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, self.manager.as_raw() as usize),
+            (transform.vtable().ProcessMessage)(
+                transform.as_raw(),
+                MFT_MESSAGE_SET_D3D_MANAGER,
+                self.manager.as_raw() as usize,
             )
+        }
+    }
+
+    pub(super) fn set_output_allocation(transform: &IMFTransform, stream: u32) -> bool {
+        // SAFETY: the MFT and its output stream attributes are used on the owner MTA.
+        unsafe {
+            let attributes = transform.GetOutputStreamAttributes(stream);
+            let Ok(attributes) = attributes else {
+                tracing::trace!(
+                    ?attributes,
+                    "D3D11 decoder output stream attributes unavailable"
+                );
+                return false;
+            };
+            let flags = attributes.GetUINT32(&MF_SA_D3D11_BINDFLAGS).unwrap_or(0);
+            let bind_flags =
+                attributes.SetUINT32(&MF_SA_D3D11_BINDFLAGS, flags | D3D11_BIND_DECODER.0 as u32);
+            let usage = attributes.SetUINT32(&MF_SA_D3D11_USAGE, D3D11_USAGE_DEFAULT.0 as u32);
+            // The video processor reads the NV12 slice on this device. Only
+            // the processor's separate BGRA output needs a shared handle.
+            tracing::trace!(?bind_flags, ?usage, "D3D11 decoder output allocation hints");
+            bind_flags.is_ok() && usage.is_ok()
         }
     }
 
     pub(super) fn frame(
         &self,
-        sample: IMFSample,
-        media: &IMFMediaType,
-        width: u32,
-        height: u32,
+        sample: &IMFSample,
+        aperture: (u32, u32, u32, u32),
         pts: i64,
     ) -> Result<DecoderOutput> {
-        let aperture = display_aperture(media, width, height)?;
         let (x, y, width, height) = aperture;
         crate::frame::validate_dimensions(width, height)?;
-        // SAFETY: sample index zero is checked by the API. The sample owns its
-        // allocator slot, which remains leased even if the MFT decodes again.
+        // SAFETY: sample index zero is checked by the API. Keep the sample on
+        // the decoder MTA while the processor reads its allocator slot.
         unsafe {
             let buffer = mf("decoder DXGI buffer", sample.GetBufferByIndex(0))?;
             let buffer: IMFDXGIBuffer = mf("decoder DXGI buffer", buffer.cast())?;
@@ -168,36 +181,45 @@ impl DecodeDevice {
                     "unsupported decoder DXGI texture layout",
                 ));
             }
+            let graphics = &self.graphics;
+            let mut converter = graphics.converter.lock().expect("video processor poisoned");
+            let geometry = (desc.Width, desc.Height, aperture);
+            if converter
+                .as_ref()
+                .is_none_or(|converter| converter.geometry != geometry)
+            {
+                *converter = Some(Converter::new(graphics, geometry)?);
+            }
+            let texture = converter
+                .as_ref()
+                .expect("configured video processor")
+                .convert(graphics, &texture, subresource)?;
+            // Prepare the share handle on the owner MTA. Keep the converted
+            // texture readable even if obtaining its handle fails.
+            let shared = SharedBgra::new(&texture, graphics.adapter);
             Ok(DecoderOutput::Native(NativeDecodedFrame {
                 width,
                 height,
                 pts,
                 surface: DecodedSurface::D3d11(D3dDecodedSurface {
-                    _sample: mf(
-                        "retain decoded sample across apartments",
-                        AgileReference::new(&sample),
-                    )?,
                     texture,
-                    subresource,
-                    desc,
-                    aperture,
+                    width,
+                    height,
                     graphics: self.graphics.clone(),
-                    converted: OnceLock::new(),
+                    shared,
                 }),
             }))
         }
     }
 }
 
-/// A decoded NV12 texture and its Media Foundation output-sample lease.
+/// An immutable BGRA texture independent of the decoder's sample pool.
 pub struct D3dDecodedSurface {
-    _sample: AgileReference<IMFSample>,
     texture: ID3D11Texture2D,
-    subresource: u32,
-    desc: D3D11_TEXTURE2D_DESC,
-    aperture: (u32, u32, u32, u32),
+    width: u32,
+    height: u32,
     graphics: Arc<Graphics>,
-    converted: OnceLock<Result<SharedBgra>>,
+    shared: Result<SharedBgra>,
 }
 
 /// An immutable BGRA texture opened by Flutter using a legacy DXGI share handle.
@@ -208,6 +230,19 @@ pub struct SharedBgra {
 }
 
 impl SharedBgra {
+    fn new(texture: &ID3D11Texture2D, adapter: u64) -> Result<Self> {
+        let resource: IDXGIResource = mf("query shared decoder texture", texture.cast())?;
+        // SAFETY: the live BGRA texture was created with D3D11_RESOURCE_MISC_SHARED.
+        let handle = mf("get decoder DXGI handle", unsafe {
+            resource.GetSharedHandle()
+        })?;
+        Ok(Self {
+            texture: texture.clone(),
+            handle: handle.0 as usize,
+            adapter,
+        })
+    }
+
     /// Borrow the D3D11 texture. The receiver must AddRef before saving it.
     pub fn texture_ptr(&self) -> *const c_void {
         self.texture.as_raw()
@@ -225,55 +260,48 @@ impl SharedBgra {
 }
 
 impl D3dDecodedSurface {
-    /// Convert on the decoder's GPU when a renderer first needs this frame.
+    /// Get the converted texture and its renderer share handle.
     pub fn shared_bgra(&self) -> std::result::Result<&SharedBgra, &Error> {
-        self.converted
-            .get_or_init(|| {
-                let mut converter = self
-                    .graphics
-                    .converter
-                    .lock()
-                    .expect("video processor poisoned");
-                let geometry = (self.desc.Width, self.desc.Height, self.aperture);
-                if converter
-                    .as_ref()
-                    .is_none_or(|converter| converter.geometry != geometry)
-                {
-                    *converter = Some(Converter::new(&self.graphics, geometry)?);
-                }
-                converter
-                    .as_ref()
-                    .expect("configured video processor")
-                    .convert(self)
-            })
-            .as_ref()
+        self.shared.as_ref()
     }
 
     pub(crate) fn read_i420(&self, pts: i64) -> Result<DecodedFrame> {
+        let pixels = self.read_bgra()?;
+        crate::to_i420(&RawFrame {
+            width: self.width,
+            height: self.height,
+            format: PixelFormat::Bgra,
+            planes: [
+                Plane {
+                    data: &pixels,
+                    stride: self.width as usize * 4,
+                },
+                Plane::default(),
+                Plane::default(),
+            ],
+            pts,
+        })
+    }
+
+    pub(crate) fn read_bgra(&self) -> Result<Vec<u8>> {
         let graphics = &self.graphics;
-        let desc = D3D11_TEXTURE2D_DESC {
+        let staging = graphics.texture(&D3D11_TEXTURE2D_DESC {
+            Width: self.width,
+            Height: self.height,
+            MipLevels: 1,
             ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
-            ..self.desc
-        };
-        let staging = graphics.texture(&desc)?;
-        // SAFETY: the source lease is still live. The staging texture has the
-        // same coded size and format, and has exactly one readable subresource.
-        unsafe {
-            graphics.context.CopySubresourceRegion(
-                &staging,
-                0,
-                0,
-                0,
-                0,
-                &self.texture,
-                self.subresource,
-                None,
-            )
-        };
+            ..Default::default()
+        })?;
+        // SAFETY: both BGRA textures have the same size and format and are on
+        // the same device. D3D11 synchronizes this immediate context.
+        unsafe { graphics.context.CopyResource(&staging, &self.texture) };
         graphics.wait_for_gpu()?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: the GPU has finished writing to this CPU-readable staging texture.
@@ -294,14 +322,20 @@ impl D3dDecodedSurface {
         }
         let _mapped = Mapping(&graphics.context, &staging);
         let stride = mapped.RowPitch as usize;
-        if mapped.pData.is_null() || stride < desc.Width as usize {
+        let row_bytes = self.width as usize * 4;
+        let rows = self.height as usize;
+        if mapped.pData.is_null() || stride < row_bytes {
             return Err(Error::InvalidFrame("invalid decoder staging stride"));
         }
-        let length = stride * (desc.Height + desc.Height.div_ceil(2)) as usize;
-        // SAFETY: D3D11 maps NV12 as luma followed by interleaved chroma with
-        // the same row pitch. The slice is read only while Map is live.
-        let bytes = unsafe { slice::from_raw_parts(mapped.pData.cast::<u8>(), length) };
-        crate::native::visible_nv12(bytes, (desc.Width, desc.Height), stride, self.aperture, pts)
+        let mut pixels = Vec::with_capacity(row_bytes * rows);
+        for row in 0..rows {
+            // SAFETY: each row lies inside the live mapped BGRA texture.
+            let bytes = unsafe {
+                slice::from_raw_parts(mapped.pData.cast::<u8>().add(row * stride), row_bytes)
+            };
+            pixels.extend_from_slice(bytes);
+        }
+        Ok(pixels)
     }
 }
 
@@ -336,16 +370,22 @@ impl Converter {
                 mf("decoder video processor device", graphics.device.cast())?;
             let context: ID3D11VideoContext1 =
                 mf("decoder video processor context", graphics.context.cast())?;
+            // Equal nominal rates describe the one-to-one, progressive blit.
+            let rate = DXGI_RATIONAL {
+                Numerator: 60,
+                Denominator: 1,
+            };
             let enumerator = mf(
                 "enumerate decoder video processor",
                 device.CreateVideoProcessorEnumerator(&D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                     InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                    InputFrameRate: rate,
                     InputWidth: input_width,
                     InputHeight: input_height,
+                    OutputFrameRate: rate,
                     OutputWidth: width,
                     OutputHeight: height,
                     Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
-                    ..Default::default()
                 }),
             )?;
             let formats: ID3D11VideoProcessorEnumerator1 =
@@ -370,6 +410,11 @@ impl Converter {
                 "create decoder video processor",
                 device.CreateVideoProcessor(&enumerator, 0),
             )?;
+            context.VideoProcessorSetStreamFrameFormat(
+                &processor,
+                0,
+                D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            );
             context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&source));
             context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dest));
             context.VideoProcessorSetOutputTargetRect(&processor, true, Some(&dest));
@@ -398,8 +443,12 @@ impl Converter {
         }
     }
 
-    fn convert(&self, source: &D3dDecodedSurface) -> Result<SharedBgra> {
-        let graphics = &source.graphics;
+    fn convert(
+        &self,
+        graphics: &Graphics,
+        source: &ID3D11Texture2D,
+        subresource: u32,
+    ) -> Result<ID3D11Texture2D> {
         let (_, _, (_, _, width, height)) = self.geometry;
         let texture = graphics.texture(&D3D11_TEXTURE2D_DESC {
             Width: width,
@@ -424,7 +473,7 @@ impl Converter {
             mf(
                 "create decoder processor input",
                 self.device.CreateVideoProcessorInputView(
-                    &source.texture,
+                    source,
                     &self.enumerator,
                     &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                         FourCC: 0,
@@ -432,7 +481,7 @@ impl Converter {
                         Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
                             Texture2D: D3D11_TEX2D_VPIV {
                                 MipSlice: 0,
-                                ArraySlice: source.subresource,
+                                ArraySlice: subresource,
                             },
                         },
                     },
@@ -470,14 +519,9 @@ impl Converter {
             );
             ManuallyDrop::drop(&mut stream.pInputSurface);
             mf("convert decoder texture to BGRA", result)?;
+            // Complete the read before the owner MTA returns the sample to the MFT.
             graphics.wait_for_gpu()?;
-            let resource: IDXGIResource = mf("query shared decoder texture", texture.cast())?;
-            let handle = mf("get decoder DXGI handle", resource.GetSharedHandle())?;
-            Ok(SharedBgra {
-                texture,
-                handle: handle.0 as usize,
-                adapter: graphics.adapter,
-            })
+            Ok(texture)
         }
     }
 }
