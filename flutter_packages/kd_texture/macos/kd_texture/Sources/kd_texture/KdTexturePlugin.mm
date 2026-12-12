@@ -10,14 +10,25 @@
   CVPixelBufferRef _latest;
   uint32_t _width;
   uint32_t _height;
+  BOOL _notificationPending;
 }
 @property(nonatomic) uint64_t submitted;
 @property(nonatomic) uint64_t consumed;
 - (BOOL)submit:(const uint8_t*)bytes width:(uint32_t)width height:(uint32_t)height stride:(size_t)stride;
+- (BOOL)submit:(const uint8_t*)bytes width:(uint32_t)width height:(uint32_t)height
+        stride:(size_t)stride guard:(KdTextureSubmissionGuard)guard;
+- (BOOL)submitPixelBuffer:(CVPixelBufferRef)buffer;
+- (BOOL)submitPixelBuffer:(CVPixelBufferRef)buffer guard:(KdTextureSubmissionGuard)guard;
+- (BOOL)queueNotification;
+- (void)clearNotification;
 @end
 
 @implementation KdPixelTexture
 - (BOOL)submit:(const uint8_t*)bytes width:(uint32_t)width height:(uint32_t)height stride:(size_t)stride {
+  return [self submit:bytes width:width height:height stride:stride guard:KdTextureSubmissionGuard{}];
+}
+- (BOOL)submit:(const uint8_t*)bytes width:(uint32_t)width height:(uint32_t)height
+        stride:(size_t)stride guard:(KdTextureSubmissionGuard)guard {
   @synchronized(self) {
     if (!_pool || _width != width || _height != height) {
       if (_pool) CVPixelBufferPoolRelease(_pool);
@@ -42,11 +53,40 @@
     const size_t targetStride = CVPixelBufferGetBytesPerRow(next);
     for (uint32_t row = 0; row < height; ++row) memcpy(target + row * targetStride, bytes + row * stride, size_t(width) * 4);
     CVPixelBufferUnlockBaseAddress(next, 0);
+    if (guard.is_current && !guard.is_current(guard.context)) {
+      CVPixelBufferRelease(next);
+      return NO;
+    }
     if (_latest) CVPixelBufferRelease(_latest);
     _latest = next;
     self.submitted++;
     return YES;
   }
+}
+- (BOOL)submitPixelBuffer:(CVPixelBufferRef)buffer {
+  return [self submitPixelBuffer:buffer guard:KdTextureSubmissionGuard{}];
+}
+- (BOOL)submitPixelBuffer:(CVPixelBufferRef)buffer guard:(KdTextureSubmissionGuard)guard {
+  if (!buffer || CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA ||
+      !CVPixelBufferGetIOSurface(buffer)) return NO;
+  @synchronized(self) {
+    if (guard.is_current && !guard.is_current(guard.context)) return NO;
+    CVPixelBufferRef next = CVPixelBufferRetain(buffer);
+    if (_latest) CVPixelBufferRelease(_latest);
+    _latest = next;
+    self.submitted++;
+    return YES;
+  }
+}
+- (BOOL)queueNotification {
+  @synchronized(self) {
+    if (_notificationPending) return NO;
+    _notificationPending = YES;
+    return YES;
+  }
+}
+- (void)clearNotification {
+  @synchronized(self) { _notificationPending = NO; }
 }
 - (CVPixelBufferRef)copyPixelBuffer {
   @synchronized(self) {
@@ -76,6 +116,37 @@
 
 static __weak KdTexturePlugin* currentPlugin;
 
+static void NotifyFrame(KdTexturePlugin* plugin, KdPixelTexture* texture, int64_t identifier) {
+  if (![texture queueNotification]) return;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [texture clearNotification];
+    @synchronized(plugin.textures) {
+      if (plugin.textures[@(identifier)] == texture) [plugin.registry textureFrameAvailable:identifier];
+    }
+  });
+}
+
+static uint32_t TextureBackend(int64_t identifier, uint64_t*) {
+  KdTexturePlugin* plugin = currentPlugin;
+  if (!plugin) return KD_TEXTURE_CPU;
+  @synchronized(plugin.textures) {
+    return plugin.textures[@(identifier)] ? KD_TEXTURE_MACOS : KD_TEXTURE_CPU;
+  }
+}
+
+static bool SubmitPixelBuffer(int64_t identifier, const void* buffer, KdTextureSubmissionGuard guard) {
+  @autoreleasepool {
+    KdTexturePlugin* plugin = currentPlugin;
+    if (!plugin) return false;
+    KdPixelTexture* texture;
+    @synchronized(plugin.textures) { texture = plugin.textures[@(identifier)]; }
+    if (!texture || ![texture submitPixelBuffer:static_cast<CVPixelBufferRef>(const_cast<void*>(buffer))
+                                           guard:guard]) return false;
+    NotifyFrame(plugin, texture, identifier);
+    return true;
+  }
+}
+
 int64_t kd_texture_register(void) {
   KdTexturePlugin* plugin = currentPlugin;
   if (!plugin || !NSThread.isMainThread) return -1;
@@ -85,8 +156,8 @@ int64_t kd_texture_register(void) {
   @synchronized(plugin.textures) { plugin.textures[@(identifier)] = texture; }
   return identifier;
 }
-bool kd_texture_submit_bgra(int64_t identifier, const uint8_t* bytes, size_t length,
-                            uint32_t width, uint32_t height, size_t stride) {
+static bool SubmitBgra(int64_t identifier, const uint8_t* bytes, size_t length,
+                       uint32_t width, uint32_t height, size_t stride, KdTextureSubmissionGuard guard) {
   @autoreleasepool {
   if (!bytes || width == 0 || height == 0 || width > 16384 || height > 16384 ||
       stride < size_t(width) * 4 || stride > SIZE_MAX / height || length < stride * height) return false;
@@ -94,14 +165,14 @@ bool kd_texture_submit_bgra(int64_t identifier, const uint8_t* bytes, size_t len
   if (!plugin) return false;
   KdPixelTexture* texture;
   @synchronized(plugin.textures) { texture = plugin.textures[@(identifier)]; }
-  if (!texture || ![texture submit:bytes width:width height:height stride:stride]) return false;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    @synchronized(plugin.textures) {
-      if (plugin.textures[@(identifier)] == texture) [plugin.registry textureFrameAvailable:identifier];
-    }
-  });
+  if (!texture || ![texture submit:bytes width:width height:height stride:stride guard:guard]) return false;
+  NotifyFrame(plugin, texture, identifier);
   return true;
   }
+}
+bool kd_texture_submit_bgra(int64_t identifier, const uint8_t* bytes, size_t length,
+                            uint32_t width, uint32_t height, size_t stride) {
+  return SubmitBgra(identifier, bytes, length, width, height, stride, {});
 }
 void kd_texture_unregister(int64_t identifier) {
   KdTexturePlugin* plugin = currentPlugin;
@@ -228,6 +299,14 @@ void kd_texture_unregister(int64_t identifier) {
       const KdTextureCallbacks callbacks = {1, sizeof(KdTextureCallbacks), kd_texture_register, kd_texture_submit_bgra, kd_texture_unregister};
       if (!initialize || !self.poll || !self.shutdown || !initialize(&callbacks)) {
         result([FlutterError errorWithCode:@"native_abi" message:@"The native texture ABI is incompatible" details:nil]); return;
+      }
+      const auto setSurfaces = reinterpret_cast<KdFlutterSetTextureSurfaceCallbacks>(
+          dlsym(self.library, "kd_flutter_set_texture_surface_callbacks"));
+      if (setSurfaces) {
+        const KdTextureSurfaceCallbacks surfaces = {
+          1, sizeof(KdTextureSurfaceCallbacks), nullptr, TextureBackend, SubmitBgra, SubmitPixelBuffer, nullptr,
+        };
+        setSurfaces(&surfaces);
       }
       __weak KdTexturePlugin* weakSelf = self;
       self.timer = [NSTimer timerWithTimeInterval:0.004 repeats:YES block:^(NSTimer*) { KdTexturePlugin* owner = weakSelf; if (owner.poll) owner.poll(); }];

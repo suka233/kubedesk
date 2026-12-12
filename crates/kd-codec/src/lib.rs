@@ -11,6 +11,7 @@ mod annex_b;
 mod convert;
 #[cfg(kd_dav1d)]
 mod dav1d;
+mod decode_output;
 mod frame;
 #[cfg(any(feature = "platform", test))]
 mod h264;
@@ -29,6 +30,7 @@ mod platform;
 mod vpx;
 
 pub use convert::{i420_to_bgra, to_i420};
+pub use decode_output::{DecodeTarget, DecodedSurface, DecoderOutput, NativeDecodedFrame};
 pub use frame::{DecodedFrame, PixelFormat, Plane, RawFrame};
 
 /// A video bitstream format, independent of its software or hardware backend.
@@ -53,6 +55,8 @@ pub enum Error {
     UnsupportedCodec(CodecKind),
     #[error("encoder does not support this native frame")]
     UnsupportedNativeFrame,
+    #[error("native video decode failed: {0}")]
+    NativeDecode(#[source] Box<Error>),
     #[error("invalid encoder configuration: {0}")]
     InvalidConfig(&'static str),
     #[error("invalid frame: {0}")]
@@ -245,6 +249,11 @@ pub trait VideoDecoder: Send {
     /// `None` means that no new frame is ready yet.
     fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>>;
 
+    /// Submit an access unit with the option of returning a native surface.
+    fn decode_for_presentation(&mut self, packet: &EncodedPacket) -> Result<Option<DecoderOutput>> {
+        Ok(self.decode(packet)?.map(DecoderOutput::Cpu))
+    }
+
     /// Whether the decoder can deliver a frame after `decode` returns.
     fn buffers_frames(&self) -> bool {
         false
@@ -253,6 +262,11 @@ pub trait VideoDecoder: Send {
     /// Poll buffered work without submitting another packet.
     fn poll(&mut self) -> Result<Option<DecodedFrame>> {
         Ok(None)
+    }
+
+    /// Poll pending output with the option of returning a native surface.
+    fn poll_for_presentation(&mut self) -> Result<Option<DecoderOutput>> {
+        Ok(self.poll()?.map(DecoderOutput::Cpu))
     }
 }
 
@@ -411,7 +425,15 @@ pub fn create_decoder(kind: CodecKind) -> Result<Box<dyn VideoDecoder>> {
 
 /// Select an exact decoder backend; software AV1 uses dav1d when linked.
 pub fn create_decoder_with_info(info: CodecInfo) -> Result<Box<dyn VideoDecoder>> {
-    let decoder = create_decoder_backend(info)?;
+    create_presentation_decoder(info, DecodeTarget::Cpu)
+}
+
+/// Select an exact decoder and allow native output compatible with the renderer.
+pub fn create_presentation_decoder(
+    info: CodecInfo,
+    target: DecodeTarget,
+) -> Result<Box<dyn VideoDecoder>> {
+    let decoder = create_decoder_backend(info, target)?;
     #[cfg(feature = "platform")]
     if info.kind == CodecKind::H264 {
         return Ok(Box::new(h264::Decoder::new(decoder)));
@@ -419,7 +441,7 @@ pub fn create_decoder_with_info(info: CodecInfo) -> Result<Box<dyn VideoDecoder>
     Ok(decoder)
 }
 
-fn create_decoder_backend(info: CodecInfo) -> Result<Box<dyn VideoDecoder>> {
+fn create_decoder_backend(info: CodecInfo, _target: DecodeTarget) -> Result<Box<dyn VideoDecoder>> {
     let kind = info.kind;
     #[cfg(all(feature = "platform", target_os = "android"))]
     if !info.hardware {
@@ -438,7 +460,9 @@ fn create_decoder_backend(info: CodecInfo) -> Result<Box<dyn VideoDecoder>> {
         any(target_os = "macos", target_os = "ios", target_os = "windows")
     ))]
     if matches!(kind, CodecKind::H264 | CodecKind::H265 | CodecKind::Av1) {
-        return Ok(Box::new(platform::Decoder::new(info)?));
+        return Ok(Box::new(platform::Decoder::for_presentation(
+            info, _target,
+        )?));
     }
     Err(Error::UnsupportedCodec(kind))
 }

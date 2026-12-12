@@ -33,13 +33,18 @@ use windows::{
 };
 
 use crate::{
-    CodecInfo, CodecKind, DecodedFrame, EncodeStageTiming, EncodedPacket, EncoderConfig, Error,
-    NativeFrame, NativeSurface, PixelFormat, RawFrame, Result, VideoDecoder, VideoEncoder,
+    CodecInfo, CodecKind, DecodeTarget, DecodedFrame, DecoderOutput, EncodeStageTiming,
+    EncodedPacket, EncoderConfig, Error, NativeFrame, NativeSurface, PixelFormat, RawFrame, Result,
+    VideoDecoder, VideoEncoder,
     native::{self, EncoderState},
 };
 
+#[path = "windows_decode_gpu.rs"]
+mod decode_gpu;
 #[path = "windows_gpu.rs"]
 mod gpu;
+pub use decode_gpu::D3dDecodedSurface;
+use decode_gpu::DecodeDevice;
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -437,14 +442,14 @@ enum Command {
     Encode(Vec<u8>, i64, bool, Option<Duration>),
     EncodeD3d11(ID3D11Texture2D, i64, bool),
     NativeSupport,
-    Decode(EncodedPacket),
+    Decode(Option<EncodedPacket>),
     Bitrate(u32),
     Framerate(u32),
 }
 enum Response {
     Packets(Vec<EncodedPacket>, Option<EncodeStageTiming>),
     NativeSupport(bool),
-    Frame(Option<DecodedFrame>),
+    Frame(Option<DecoderOutput>),
     Changed,
     RecreatedEncoder { d3d11_rejected: bool },
 }
@@ -607,7 +612,18 @@ impl RunningCodec {
                     .encode_d3d11(&texture, pts, force || changed)
                     .map(|(packets, timing)| Response::Packets(packets, timing))
             }
-            Command::Decode(packet) => transform.decode(&packet).map(Response::Frame),
+            Command::Decode(packet) => match packet {
+                Some(packet) => transform.decode(&packet),
+                None => transform.poll_decoder(Duration::ZERO),
+            }
+            .map(Response::Frame)
+            .map_err(|error| {
+                if transform.decode_device.is_some() && !matches!(error, Error::InvalidPacket(_)) {
+                    Error::NativeDecode(Box::new(error))
+                } else {
+                    error
+                }
+            }),
             Command::Bitrate(bitrate) => {
                 let _lifecycle = encoder_lifecycle_until(true, deadline)?;
                 match transform.bitrate(bitrate) {
@@ -955,9 +971,10 @@ impl VideoEncoder for Encoder {
 
 pub(crate) struct Decoder {
     worker: Worker,
+    polls: bool,
 }
 impl Decoder {
-    pub(crate) fn new(info: CodecInfo) -> Result<Self> {
+    pub(crate) fn for_presentation(info: CodecInfo, target: DecodeTarget) -> Result<Self> {
         if !matches!(
             info.kind,
             CodecKind::H264 | CodecKind::H265 | CodecKind::Av1
@@ -965,20 +982,67 @@ impl Decoder {
         {
             return Err(Error::UnsupportedCodec(info.kind));
         }
-        Ok(Self {
-            worker: Worker::new(info, None, None)?,
-        })
+        let polls = info.hardware && matches!(target, DecodeTarget::D3d11(_));
+        let worker = if let DecodeTarget::D3d11(adapter) = target
+            && info.hardware
+        {
+            Worker::start(
+                info,
+                false,
+                WORKER_TIMEOUT,
+                move || {
+                    let runtime = Runtime::new()?;
+                    let transform = match DecodeDevice::open(info, adapter) {
+                        Ok(transform) => transform,
+                        Err(error) => {
+                            tracing::info!(target: "kd_codec", codec = ?info.kind, path = "cpu", %error,
+                            "Media Foundation native output unavailable");
+                            Transform::new(info, None)?
+                        }
+                    };
+                    Ok(RunningCodec {
+                        native: Some((transform, runtime)),
+                    })
+                },
+                RunningCodec::run,
+            )?
+        } else {
+            Worker::new(info, None, None)?
+        };
+        Ok(Self { worker, polls })
+    }
+
+    fn output(&self, packet: Option<EncodedPacket>) -> Result<Option<DecoderOutput>> {
+        let Response::Frame(frame) = self.worker.call(Command::Decode(packet))? else {
+            unreachable!("decoder response")
+        };
+        Ok(frame)
     }
 }
 impl VideoDecoder for Decoder {
     fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
+        crate::decode_output::decode_cpu(self, packet)
+    }
+
+    fn decode_for_presentation(&mut self, packet: &EncodedPacket) -> Result<Option<DecoderOutput>> {
         if packet.data.is_empty() {
             return Err(Error::InvalidPacket("empty compressed data"));
         }
-        let Response::Frame(frame) = self.worker.call(Command::Decode(packet.clone()))? else {
-            unreachable!("decoder response")
-        };
-        Ok(frame)
+        self.output(Some(packet.clone()))
+    }
+
+    fn buffers_frames(&self) -> bool {
+        self.polls
+    }
+
+    fn poll_for_presentation(&mut self) -> Result<Option<DecoderOutput>> {
+        self.output(None)
+    }
+
+    fn poll(&mut self) -> Result<Option<DecodedFrame>> {
+        self.poll_for_presentation()?
+            .map(DecoderOutput::into_cpu)
+            .transpose()
     }
 }
 
@@ -1002,6 +1066,7 @@ struct Transform {
     streaming: bool,
     base_pts: Option<i64>,
     parameters: Vec<Vec<u8>>,
+    decode_device: Option<DecodeDevice>,
 }
 
 struct MftIdentity {
@@ -1256,6 +1321,7 @@ impl Transform {
             streaming: false,
             base_pts: None,
             parameters: Vec::new(),
+            decode_device: None,
         };
         // SAFETY: this is the class identifier on the live activation object.
         if encoding
@@ -1436,6 +1502,9 @@ impl Transform {
                             set_control(&codec, &CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
                     }
                 }
+                if let Some(device) = &self.decode_device {
+                    device.attach(&self.transform, &attributes)?;
+                }
                 let input = media_type(subtype(self.info.kind), None)?;
                 mf(
                     "decoder input type",
@@ -1588,7 +1657,19 @@ impl Transform {
                     self.transform.GetOutputStreamInfo(self.output),
                 )?
             };
-            let sample = if info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 == 0 {
+            let provided = MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32
+                | if self.decode_device.is_some() {
+                    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32
+                } else {
+                    0
+                };
+            let sample = if info.dwFlags & provided == 0 {
+                if self.decode_device.is_some() {
+                    return Err(error(
+                        "decoder DXGI output",
+                        "MFT requires caller-provided samples",
+                    ));
+                }
                 // SAFETY: returned owning sample and aligned buffer use the
                 // transform's exact requested capacity and alignment mask.
                 unsafe {
@@ -1866,7 +1947,7 @@ impl Transform {
         Ok(())
     }
 
-    fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
+    fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecoderOutput>> {
         let nals = if self.info.kind == CodecKind::Av1 {
             Vec::new()
         } else {
@@ -1889,6 +1970,11 @@ impl Transform {
         }
         self.submit(&sample)?;
         self.base_pts = Some(base);
+        if self.decode_device.is_some() {
+            // Give the GPU a short head start. Drivers that request additional
+            // inputs can keep receiving ordered packets while output is pending.
+            return self.poll_decoder(Duration::from_millis(1));
+        }
 
         let mut diagnostics = OutputDiagnostics::default();
         let mut frame = None;
@@ -1896,7 +1982,7 @@ impl Transform {
             self.process_output(first_keyframe.then_some(&mut diagnostics))?
         {
             if let Some(sample) = sample {
-                frame = Some(self.decoded_frame(&sample, base)?);
+                frame = Some(sample);
             }
             // An asynchronous MFT permits one call per HaveOutput event.
             // Synchronous MFTs can be pulled until they report NeedMoreInput.
@@ -1912,7 +1998,7 @@ impl Transform {
         {
             thread::sleep(DECODE_OUTPUT_POLL_INTERVAL);
             if let TransformOutput::Produced(Some(sample)) = self.process_output(None)? {
-                frame = Some(self.decoded_frame(&sample, base)?);
+                frame = Some(sample);
             }
         }
         let waited = started.elapsed();
@@ -1939,10 +2025,61 @@ impl Transform {
                 "Media Foundation decoder returned no frame for its first keyframe"
             );
         }
-        Ok(frame)
+        frame
+            .map(|sample| self.decoded_frame(sample, base))
+            .transpose()
     }
 
-    fn decoded_frame(&self, sample: &IMFSample, base: i64) -> Result<DecodedFrame> {
+    fn poll_decoder(&mut self, wait: Duration) -> Result<Option<DecoderOutput>> {
+        let Some(base) = self.base_pts.filter(|_| self.decode_device.is_some()) else {
+            return Ok(None);
+        };
+        if let Some(events) = &mut self.events {
+            let deadline = Instant::now() + wait;
+            loop {
+                let timeout = if self.have_output > 0 {
+                    Duration::ZERO
+                } else {
+                    deadline.saturating_duration_since(Instant::now())
+                };
+                let event = match events.next(timeout) {
+                    Ok(event) => event,
+                    Err(Error::WorkerTimedOut { .. }) => break,
+                    Err(error) => return Err(error),
+                };
+                // SAFETY: this COM event belongs to the transform on its owner MTA.
+                let kind = unsafe {
+                    mf(
+                        "decode event status",
+                        mf("decode event status", event.GetStatus())?.ok(),
+                    )?;
+                    mf("decode event type", event.GetType())? as i32
+                };
+                if kind == METransformNeedInput.0 {
+                    self.need_input += 1;
+                }
+                if kind == METransformHaveOutput.0 {
+                    self.have_output += 1;
+                }
+            }
+        }
+        let mut latest = None;
+        while self.events.is_none() || self.have_output > 0 {
+            match self.process_output(None)? {
+                TransformOutput::Produced(Some(sample)) => {
+                    latest = Some(self.decoded_frame(sample, base)?);
+                }
+                TransformOutput::Produced(None) => {}
+                TransformOutput::NeedInput => {
+                    self.have_output = 0;
+                    break;
+                }
+            }
+        }
+        Ok(latest)
+    }
+
+    fn decoded_frame(&self, sample: IMFSample, base: i64) -> Result<DecoderOutput> {
         // SAFETY: the selected output is NV12. All reported geometry is checked
         // before indexing the copied buffer, including padded row strides.
         unsafe {
@@ -1954,18 +2091,22 @@ impl Transform {
             let width = (dimensions >> 32) as u32;
             let height = dimensions as u32;
             crate::frame::validate_dimensions(width, height)?;
+            let pts = (mf("decoded timestamp", sample.GetSampleTime())? / 10)
+                .checked_add(base)
+                .ok_or(Error::InvalidPacket("decoded timestamp overflow"))?;
+            if let Some(device) = &self.decode_device {
+                return device.frame(sample, &media, width, height, pts);
+            }
             let stride = media.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width) as i32;
             if stride < width as i32 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
                 return Err(Error::InvalidFrame(
                     "decoder returned unsupported NV12 stride or dimensions",
                 ));
             }
-            let bytes = sample_bytes(sample)?;
-            let pts = (mf("decoded timestamp", sample.GetSampleTime())? / 10)
-                .checked_add(base)
-                .ok_or(Error::InvalidPacket("decoded timestamp overflow"))?;
+            let bytes = sample_bytes(&sample)?;
             let rect = display_aperture(&media, width, height)?;
             native::visible_nv12(&bytes, (width, height), stride as usize, rect, pts)
+                .map(DecoderOutput::Cpu)
         }
     }
 }
@@ -1979,6 +2120,11 @@ impl Drop for Transform {
                 let _ = self
                     .transform
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            }
+            if self.decode_device.is_some() {
+                let _ = self
+                    .transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
             }
             let _ = self.activation.ShutdownObject();
         });

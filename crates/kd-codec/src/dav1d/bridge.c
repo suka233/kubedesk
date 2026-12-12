@@ -40,6 +40,7 @@ void *kd_dav1d_new(unsigned threads, int *status) {
     Dav1dSettings settings;
     dav1d_default_settings(&settings);
     settings.n_threads = (int)threads;
+    /* Keep intra-frame workers without buffering frames for frame threading. */
     settings.max_frame_delay = 1;
     settings.all_layers = 0;
     settings.frame_size_limit = 16383u * 16383u;

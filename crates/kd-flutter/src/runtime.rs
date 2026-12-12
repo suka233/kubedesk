@@ -16,10 +16,13 @@ use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use kd_agent::control_client::WindowsServiceAccess;
 use kd_sdk::account::DeviceClaimResult;
 use kd_sdk::unstable_internal::{
-    HostServerStatus, SwitchError, SwitchEvent, SwitchInitiator, SwitchState,
+    HostServerStatus, SessionDiagnostics, SwitchError, SwitchEvent, SwitchInitiator, SwitchState,
     internal::{
         kd_overlay,
-        kd_session::runtime::{GameModeControl, GameModeStatus, VideoMeasurement},
+        kd_session::runtime::{
+            DisplayPresentationReceiver, GameModeControl, GameModeStatus, PresentationFrame,
+            VideoMeasurement, VideoPresentation,
+        },
         start_runtime_watchdog,
     },
 };
@@ -3819,6 +3822,7 @@ struct ViewerOptions {
     game_control: Option<GameModeControl>,
     mouse_route: Option<crate::game_input::Route>,
     timing: Option<VideoMeasurement>,
+    presentation: VideoPresentation,
 }
 #[allow(clippy::too_many_arguments)]
 fn connect_options(
@@ -4061,22 +4065,32 @@ async fn register_viewer(
             return Err(error);
         }
     };
-    let texture_id = match texture::register().await {
+    let texture_id = match texture::register_video().await {
         Ok(id) => id,
         Err(error) => {
             let _ = session.close().await;
             return Err(error);
         }
     };
+    let mut diagnostics = session.take_diagnostics();
+    let Some(presentation) = diagnostics
+        .as_mut()
+        .and_then(|state| state.video_presentation.take())
+    else {
+        texture::unregister(texture_id);
+        let _ = session.close().await;
+        return Err(BridgeError::new(
+            "network",
+            "The video session closed before texture registration",
+        ));
+    };
+    presentation.set_decode_target(texture::target(texture_id));
     let id = session.session_id().to_owned();
     features.borrow_mut().insert(
         id.clone(),
         crate::features::Features::new(id.clone(), &session, local_root.clone()),
     );
-    let diagnostics = session.take_diagnostics();
-    let timing = std::env::var_os("KD_VIDEO_TIMING")
-        .filter(|value| value == "1")
-        .and_then(|_| diagnostics.as_ref()?.video_measurement.clone());
+    let timing = viewer_video_timing(diagnostics.as_ref());
     let game_control = diagnostics.and_then(|diagnostics| diagnostics.game_mode_control);
     let mouse_route = game_control.clone().map(crate::game_input::Route::register);
     let info = session_info(
@@ -4122,9 +4136,16 @@ async fn register_viewer(
             game_control,
             mouse_route,
             timing,
+            presentation,
         },
     ));
     Ok(info)
+}
+
+fn viewer_video_timing(diagnostics: Option<&SessionDiagnostics>) -> Option<VideoMeasurement> {
+    std::env::var_os("KD_VIDEO_TIMING")
+        .filter(|value| value == "1")
+        .and_then(|_| diagnostics?.video_measurement.clone())
 }
 
 fn close_viewer(sessions: &Sessions, id: &str, reply: Reply<()>) {
@@ -4155,7 +4176,7 @@ struct MatchTransition {
 
 struct MatchPresentation {
     target: (u64, u32, u32),
-    frames: kd_sdk::DisplayFrameReceiver,
+    frames: DisplayPresentationReceiver,
     outcome: Result<Option<kd_sdk::MatchedDisplay>, BridgeError>,
     reply: Reply<String>,
 }
@@ -4163,7 +4184,7 @@ struct MatchPresentation {
 impl MatchTransition {
     fn present(
         &self,
-        frame: Arc<kd_sdk::VideoFrame>,
+        frame: Arc<PresentationFrame>,
         output: &display_controls::Output,
         gate: &MatchGate,
     ) {
@@ -4172,7 +4193,7 @@ impl MatchTransition {
             return;
         }
         if let Some(presentation) = &self.presentation {
-            if presentation.target == geometry && frame.decoded_at() >= self.started {
+            if presentation.target == geometry && frame.decoded_at >= self.started {
                 output.present_match(frame, self.generation, gate.generation.clone());
             }
         } else if self.previous == Some(geometry) {
@@ -4252,6 +4273,7 @@ async fn session_loop(
         mut game_control,
         mut mouse_route,
         timing,
+        mut presentation,
     }: ViewerOptions,
 ) {
     let mut session = Rc::new(session);
@@ -4262,7 +4284,6 @@ async fn session_loop(
     let mut output = display_controls::Output::new(texture_id, &id, timing);
     let mut match_frames = output.match_frames.clone();
     let mut textures = display_controls::Textures::default();
-    let mut frames = session.frame_receiver();
     let mut session_events = session.events();
     let watch_game_mode = |game: Option<&GameModeControl>| {
         game.map(GameModeControl::changes)
@@ -4444,14 +4465,23 @@ async fn session_loop(
                                 if let (Some(previous), Some(current)) = (session.collaboration(), next.collaboration()) {
                                     current.set_follow_operator(previous.follow_operator());
                                 }
+                                let mut diagnostics = next.take_diagnostics();
+                                let Some(next_presentation) = diagnostics.as_mut().and_then(|state| state.video_presentation.take()) else {
+                                    let error = BridgeError::new("network", "The replacement video session closed before texture registration");
+                                    reason = error.code.clone();
+                                    let _ = until_close!(next.close());
+                                    let _ = reply.send(Err(error)); break 'session;
+                                };
+                                next_presentation.set_decode_target(texture::target(texture_id));
+                                let timing = viewer_video_timing(diagnostics.as_ref());
                                 let _ = until_close!(Rc::get_mut(&mut session).expect("exclusive viewer during reconnect").close());
                                 session = Rc::new(next);
-                                game_control = session.take_diagnostics().and_then(|diagnostics| diagnostics.game_mode_control);
+                                game_control = diagnostics.and_then(|diagnostics| diagnostics.game_mode_control);
                                 mouse_route = game_control.clone().map(crate::game_input::Route::register);
                                 game_mode = watch_game_mode(game_control.as_ref());
-                                frames = session.frame_receiver();
+                                presentation = next_presentation;
                                 textures.clear().await;
-                                output = output.restart(&id).await;
+                                output = output.restart(&id, timing).await;
                                 match_frames = output.match_frames.clone();
                                 if let Some(actor) = sessions.borrow_mut().get_mut(&id) {
                                     actor.switch = session.switch_initiator();
@@ -4511,7 +4541,7 @@ async fn session_loop(
                 let selects_display = command.kind == "display";
                 let result = until_close!(execute(&session, command, &mut active_display, &mut keys, &mut buttons, &mut view_only));
                 if selects_display && result.is_ok() && !match_gate.blocked.get() {
-                    textures.reconcile(&session, &id, match_gate.current()).await;
+                    textures.reconcile(&session, &presentation, &id, match_gate.current()).await;
                 }
                 let _ = reply.send(result);
             }
@@ -4693,7 +4723,7 @@ async fn session_loop(
                     }
                 });
                 if reconcile && !match_gate.blocked.get() {
-                    textures.reconcile(&session, &id, match_gate.current()).await;
+                    textures.reconcile(&session, &presentation, &id, match_gate.current()).await;
                 }
                 let _ = reply.send(result);
             }
@@ -4723,7 +4753,7 @@ async fn session_loop(
                     && session.permissions().contains(&kd_sdk::Permission::View)
                     && let Some(transition) = &mut match_transition
                 {
-                    let frames = session.frames_for_display(target.0);
+                    let frames = presentation.for_display(target.0);
                     let latest = frames.latest();
                     transition.presentation = Some(MatchPresentation { target, frames, outcome, reply });
                     if let Some(frame) = latest {
@@ -4745,12 +4775,12 @@ async fn session_loop(
             Ok(()) = match_frames.changed() => {
                 let generation = *match_frames.borrow_and_update();
                 if generation == match_gate.current() && let Some(transition) = match_transition.take()
-                    && let Some(presentation) = transition.presentation {
+                    && let Some(matched) = transition.presentation {
                     let selected = session.subscribed_displays();
                     active_display = selected.first().copied().unwrap_or_default();
-                    textures.reconcile(&session, &id, match_gate.current()).await;
+                    textures.reconcile(&session, &presentation, &id, match_gate.current()).await;
                     match_gate.finish(generation);
-                    reply_match(presentation.reply, generation, presentation.outcome, selected);
+                    reply_match(matched.reply, generation, matched.outcome, selected);
                 }
             }
             event = session_events.recv() => {
@@ -4812,7 +4842,7 @@ async fn session_loop(
                                 .unwrap_or_default();
                         }
                         let available = display_controls::virtual_display_available(list.virtual_display_status());
-                        if !match_gate.blocked.get() { textures.reconcile(&session, &id, match_gate.current()).await; }
+                        if !match_gate.blocked.get() { textures.reconcile(&session, &presentation, &id, match_gate.current()).await; }
                         emit(NativeEvent { kind: "displays".into(), session_id: id.clone(), displays: Some(displays(list)), text: serde_json::json!({"can_add_virtual_display": available}).to_string(), ..Default::default() });
                     },
                     _ => {},
@@ -4838,7 +4868,7 @@ async fn session_loop(
                     keys.clear();
                     buttons.clear();
                     active_display = session.subscribed_displays().first().copied().unwrap_or_default();
-                    if !match_gate.blocked.get() { textures.reconcile(&session, &id, match_gate.current()).await; }
+                    if !match_gate.blocked.get() { textures.reconcile(&session, &presentation, &id, match_gate.current()).await; }
                 }
                 display_controls::emit_match_window(&id, state);
             },
@@ -4858,7 +4888,7 @@ async fn session_loop(
                     buttons.clear();
                     active_display = subscribed.first().copied().unwrap_or_default();
                 }
-                if !match_gate.blocked.get() { textures.reconcile(&session, &id, match_gate.current()).await; }
+                if !match_gate.blocked.get() { textures.reconcile(&session, &presentation, &id, match_gate.current()).await; }
                 display_controls::emit_app_view(&id, &state, subscribed);
             },
             snapshot = async {
@@ -4867,7 +4897,7 @@ async fn session_loop(
                 }
                 std::future::pending().await
             } => {
-                if !match_gate.blocked.get() { textures.reconcile(&session, &id, match_gate.current()).await; }
+                if !match_gate.blocked.get() { textures.reconcile(&session, &presentation, &id, match_gate.current()).await; }
                 display_controls::emit_app_view_window_lists(&id, &snapshot, &mut app_icons_sent, session.subscribed_displays(), app_view.borrow().multi_supported);
             },
             windows = crate::windows_sessions::next(&mut windows_sessions) => {
@@ -4924,14 +4954,14 @@ async fn session_loop(
                 kind: "workspace_target".into(), session_id: id.clone(),
                 text: crate::workspace::target(target).to_string(), ..Default::default()
             }),
-            frame = frames.recv() => {
+            frame = presentation.recv() => {
                 let Some(frame) = frame else { break; };
                 if match_gate.blocked.get() && !presenting_match {
                     if let Some(transition) = &match_transition {
                         transition.present(frame, &output, &match_gate);
                     }
                 } else if !match_gate.blocked.get() {
-                    textures.reconcile(&session, &id, match_gate.current()).await;
+                    textures.reconcile(&session, &presentation, &id, match_gate.current()).await;
                     if !textures.enabled || frame.display_id >= 1 << 40 {
                         output.present(frame);
                     }

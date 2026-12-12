@@ -20,6 +20,34 @@ typedef struct KdTextureCallbacks {
   void (*unregister_texture)(int64_t texture_id);
 } KdTextureCallbacks;
 
+enum {
+  KD_TEXTURE_CPU = 0,
+  KD_TEXTURE_MACOS = 1,
+  KD_TEXTURE_D3D11 = 2,
+};
+
+// Borrowed for the synchronous submission call. Check after preparing the
+// frame, immediately before replacing the texture's latest frame.
+typedef struct KdTextureSubmissionGuard {
+  bool (*is_current)(const void* context);
+  const void* context;
+} KdTextureSubmissionGuard;
+
+// Optional desktop capabilities. A successful submission retains the native
+// resource before return. A DXGI share handle is owned by its texture.
+typedef struct KdTextureSurfaceCallbacks {
+  uint32_t abi_version;
+  size_t struct_size;
+  int64_t (*register_video)(void);
+  uint32_t (*backend)(int64_t texture_id, uint64_t* adapter);
+  bool (*submit_bgra)(int64_t texture_id, const uint8_t* bytes, size_t length,
+                      uint32_t width, uint32_t height, size_t stride, KdTextureSubmissionGuard guard);
+  bool (*submit_macos)(int64_t texture_id, const void* pixel_buffer, KdTextureSubmissionGuard guard);
+  bool (*submit_dxgi)(int64_t texture_id, const void* texture, uintptr_t handle,
+                      uint64_t adapter, uint32_t width, uint32_t height, KdTextureSubmissionGuard guard);
+} KdTextureSurfaceCallbacks;
+typedef bool (*KdFlutterSetTextureSurfaceCallbacks)(const KdTextureSurfaceCallbacks*);
+
 typedef bool (*KdFlutterInitialize)(const KdTextureCallbacks* callbacks);
 typedef void (*KdFlutterPoll)(void);
 typedef void (*KdFlutterShutdown)(void);

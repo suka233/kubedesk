@@ -10,12 +10,15 @@ use std::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures::FutureExt;
 use kd_sdk::unstable_internal::{
-    SessionDiagnostics, internal::kd_session::runtime::VideoMeasurement,
+    SessionDiagnostics,
+    internal::kd_session::runtime::{
+        DisplayPresentationReceiver, PresentationFrame, VideoMeasurement, VideoPresentation,
+    },
 };
 use kd_sdk::{
     AppViewDisplay, AppViewEndReason, AppViewKeyMapping, AppViewNotice, AppViewState,
-    AppViewStatus, DisplayFrameReceiver, MatchWindowSize, MatchWindowState, MatchedDisplay,
-    RemoteSession, Statistics, VideoCodec, VideoFrame, VirtualDisplayStatus,
+    AppViewStatus, MatchWindowSize, MatchWindowState, MatchedDisplay, RemoteSession, Statistics,
+    VideoCodec, VirtualDisplayStatus,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -557,12 +560,108 @@ pub(crate) struct Output {
     worker: JoinHandle<()>,
     metrics: Arc<Mutex<Presentation>>,
     logged_frames: u64,
-    timing: Option<VideoMeasurement>,
 }
 
 struct TextureFrame {
-    frame: Arc<VideoFrame>,
+    frame: Arc<PresentationFrame>,
     match_generation: Option<(u64, Arc<AtomicU64>)>,
+}
+
+impl TextureFrame {
+    fn current(&self, received: &watch::Receiver<Option<Arc<Self>>>) -> bool {
+        matches!(received.has_changed(), Ok(false))
+            && self.frame.is_latest()
+            && self
+                .match_generation
+                .as_ref()
+                .is_none_or(|(generation, latest)| latest.load(Ordering::Acquire) == *generation)
+    }
+}
+
+struct Submission {
+    path: &'static str,
+    conversion_ms: f64,
+    submit_ms: f64,
+}
+
+fn mark_submitted(frame: &PresentationFrame, timing: Option<&VideoMeasurement>) {
+    if let Some(timing) = timing {
+        timing.presented(frame.display_id, frame.pts_us, frame.decoded_at);
+    }
+}
+
+async fn submit_cpu(
+    texture_id: i64,
+    next: Arc<TextureFrame>,
+    received: watch::Receiver<Option<Arc<TextureFrame>>>,
+    timing: Option<VideoMeasurement>,
+) -> Option<Submission> {
+    tokio::task::spawn_blocking(move || {
+        if !next.current(&received) {
+            return None;
+        }
+        let frame = &next.frame;
+        let start = Instant::now();
+        let pixels = match frame.bgra() {
+            Ok(pixels) => pixels,
+            Err(error) => {
+                if frame.native().is_some() {
+                    frame.request_cpu_output();
+                } else {
+                    tracing::debug!(%error, "could not convert decoded video frame");
+                }
+                return None;
+            }
+        };
+        let converted = Instant::now();
+        if !texture::submit_current(texture_id, &pixels, frame.width, frame.height, || {
+            next.current(&received)
+        }) {
+            return None;
+        }
+        mark_submitted(frame, timing.as_ref());
+        Some(Submission {
+            path: "cpu",
+            conversion_ms: (converted - start).as_secs_f64() * 1000.0,
+            submit_ms: converted.elapsed().as_secs_f64() * 1000.0,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn submit_native(
+    texture_id: i64,
+    next: Arc<TextureFrame>,
+    received: watch::Receiver<Option<Arc<TextureFrame>>>,
+    timing: Option<VideoMeasurement>,
+) -> Result<Option<Submission>, String> {
+    let submit = move || {
+        let start = Instant::now();
+        let frame = &next.frame;
+        let surface = frame.native().expect("native decoded frame");
+        if !texture::submit_native(texture_id, surface, || next.current(&received))? {
+            return Ok(None);
+        }
+        mark_submitted(frame, timing.as_ref());
+        Ok(Some(Submission {
+            path: if cfg!(target_os = "macos") {
+                "iosurface"
+            } else {
+                "dxgi_shared"
+            },
+            conversion_ms: 0.0,
+            submit_ms: start.elapsed().as_secs_f64() * 1000.0,
+        }))
+    };
+    #[cfg(target_os = "macos")]
+    return submit();
+    #[cfg(target_os = "windows")]
+    tokio::task::spawn_blocking(submit)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 impl Output {
@@ -573,15 +672,17 @@ impl Output {
         let worker_metrics = metrics.clone();
         let started = Instant::now();
         let session_id: Arc<str> = Arc::from(session_id);
-        let worker_timing = timing.clone();
         let worker = tokio::task::spawn_local(async move {
             let mut presented_display = None;
             let mut presented_match = 0;
+            let mut presented_path = None;
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let mut cpu_fallback = false;
             while received.changed().await.is_ok() {
                 let Some(next) = received.borrow_and_update().clone() else {
                     continue;
                 };
-                let VideoFrame {
+                let PresentationFrame {
                     display_id,
                     width,
                     height,
@@ -591,39 +692,55 @@ impl Output {
                     .match_generation
                     .as_ref()
                     .map(|(generation, _)| *generation);
-                let metrics = worker_metrics.clone();
-                let timing = worker_timing.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    let frame = &next.frame;
-                    let start = Instant::now();
-                    let pixels = kd_sdk::frame_bgra(frame)?;
-                    let converted = Instant::now();
-                    let current =
-                        next.match_generation
-                            .as_ref()
-                            .is_none_or(|(generation, latest)| {
-                                latest.load(Ordering::Acquire) == *generation
-                            });
-                    let submitted =
-                        current && texture::submit(texture_id, &pixels, frame.width, frame.height);
-                    if submitted && let Some(timing) = timing {
-                        timing.presented(frame.display_id, frame.pts_us, frame.decoded_at());
+                if !next.current(&received) {
+                    continue;
+                }
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                let native = if !cpu_fallback && next.frame.native().is_some() {
+                    match submit_native(texture_id, next.clone(), received.clone(), timing.clone())
+                        .await
+                    {
+                        Ok(Some(submission)) => Some(submission),
+                        Ok(None) => continue,
+                        Err(error) => {
+                            cpu_fallback = true;
+                            next.frame.request_cpu_output();
+                            presented_path = Some("cpu");
+                            tracing::info!(target: "kd_codec", %session_id, display_id, texture_id, path = "cpu", %error,
+                                "native texture submission switched to CPU pixels");
+                            None
+                        }
                     }
-                    let mut metrics = metrics.lock().expect("presentation metrics poisoned");
-                    if submitted {
-                        metrics.frames += 1;
-                    }
-                    metrics.decode_ms = frame.decode_time.as_secs_f64() * 1000.0;
-                    metrics.conversion_ms = (converted - start).as_secs_f64() * 1000.0;
-                    metrics.submit_ms = converted.elapsed().as_secs_f64() * 1000.0;
-                    Ok::<_, kd_sdk::Error>(submitted)
-                })
-                .await;
-                let Ok(Ok(submitted)) = result else {
-                    break;
+                } else {
+                    None
                 };
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                let native = None;
+                let submission = match native {
+                    Some(submission) => Some(submission),
+                    None => {
+                        submit_cpu(texture_id, next.clone(), received.clone(), timing.clone()).await
+                    }
+                };
+                let Some(submission) = submission else {
+                    continue;
+                };
+                {
+                    let mut metrics = worker_metrics
+                        .lock()
+                        .expect("presentation metrics poisoned");
+                    metrics.frames += 1;
+                    metrics.decode_ms = next.frame.decode_time.as_secs_f64() * 1000.0;
+                    metrics.conversion_ms = submission.conversion_ms;
+                    metrics.submit_ms = submission.submit_ms;
+                }
+                if presented_path != Some(submission.path) {
+                    presented_path = Some(submission.path);
+                    tracing::info!(target: "kd_codec", %session_id, display_id, texture_id, path = submission.path,
+                        "video texture presentation path");
+                }
                 let new_match = generation.is_some_and(|generation| generation != presented_match);
-                if submitted && (presented_display != Some(display_id) || new_match) {
+                if presented_display != Some(display_id) || new_match {
                     presented_display = Some(display_id);
                     tracing::info!(target: "kd_codec", event = "first_frame", %session_id,
                         display_id, texture_id, elapsed_ms = started.elapsed().as_millis(),
@@ -637,7 +754,7 @@ impl Output {
                         ..Default::default()
                     });
                 }
-                if submitted && new_match {
+                if new_match {
                     presented_match = generation.expect("match frame generation");
                     match_presented.send_replace(presented_match);
                 }
@@ -650,11 +767,10 @@ impl Output {
             worker,
             metrics,
             logged_frames: 0,
-            timing,
         }
     }
 
-    pub(crate) fn present(&self, frame: Arc<VideoFrame>) {
+    pub(crate) fn present(&self, frame: Arc<PresentationFrame>) {
         self.frames.send_replace(Some(Arc::new(TextureFrame {
             frame,
             match_generation: None,
@@ -663,7 +779,7 @@ impl Output {
 
     pub(crate) fn present_match(
         &self,
-        frame: Arc<VideoFrame>,
+        frame: Arc<PresentationFrame>,
         generation: u64,
         latest: Arc<AtomicU64>,
     ) {
@@ -728,8 +844,7 @@ impl Output {
     }
 
     /// Starts counting frames again on the same texture after reconnecting.
-    pub(crate) async fn restart(self, session_id: &str) -> Self {
-        let timing = self.timing.clone();
+    pub(crate) async fn restart(self, session_id: &str, timing: Option<VideoMeasurement>) -> Self {
         Self::new(self.stop().await, session_id, timing)
     }
 
@@ -742,13 +857,14 @@ impl Output {
 pub(crate) struct Textures {
     pub(crate) enabled: bool,
     ids: Vec<u64>,
-    streams: BTreeMap<u64, (DisplayFrameReceiver, Output)>,
+    streams: BTreeMap<u64, (DisplayPresentationReceiver, Output)>,
 }
 
 impl Textures {
     pub(crate) async fn reconcile(
         &mut self,
         session: &RemoteSession,
+        presentation: &VideoPresentation,
         session_id: &str,
         generation: u64,
     ) {
@@ -773,10 +889,10 @@ impl Textures {
             }
             for &id in &self.ids {
                 if let std::collections::btree_map::Entry::Vacant(entry) = self.streams.entry(id) {
-                    match texture::register().await {
+                    match texture::register_video().await {
                         Ok(texture_id) => {
                             entry.insert((
-                                session.frames_for_display(id),
+                                presentation.for_display(id),
                                 Output::new(texture_id, session_id, None),
                             ));
                         }

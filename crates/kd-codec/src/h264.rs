@@ -1,7 +1,7 @@
 use crate::annex_b::nal_ranges;
 
 #[cfg(feature = "platform")]
-use crate::{DecodedFrame, EncodedPacket, Result, VideoDecoder};
+use crate::{DecodedFrame, DecoderOutput, EncodedPacket, Result, VideoDecoder};
 
 #[cfg(feature = "platform")]
 pub(crate) struct Decoder {
@@ -22,14 +22,18 @@ impl Decoder {
 #[cfg(feature = "platform")]
 impl VideoDecoder for Decoder {
     fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
+        crate::decode_output::decode_cpu(self, packet)
+    }
+
+    fn decode_for_presentation(&mut self, packet: &EncodedPacket) -> Result<Option<DecoderOutput>> {
         if let Some(data) = self.sps.rewrite_packet(&packet.data) {
-            self.inner.decode(&EncodedPacket {
+            self.inner.decode_for_presentation(&EncodedPacket {
                 data,
                 keyframe: packet.keyframe,
                 pts: packet.pts,
             })
         } else {
-            self.inner.decode(packet)
+            self.inner.decode_for_presentation(packet)
         }
     }
 
@@ -39,6 +43,10 @@ impl VideoDecoder for Decoder {
 
     fn poll(&mut self) -> Result<Option<DecodedFrame>> {
         self.inner.poll()
+    }
+
+    fn poll_for_presentation(&mut self) -> Result<Option<DecoderOutput>> {
+        self.inner.poll_for_presentation()
     }
 }
 
