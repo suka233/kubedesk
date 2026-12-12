@@ -797,8 +797,11 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
             decode_pending.record(0);
             let stopped = decoder.take();
             let synchronous = stopped.as_ref().is_some_and(|decoder| !decoder.polls);
-            let tried_native = active_target != DecodeTarget::Cpu
-                && stopped.as_ref().is_none_or(|decoder| decoder.hardware);
+            let tried_native = match active_target {
+                DecodeTarget::Cpu => false,
+                DecodeTarget::Macos => stopped.as_ref().is_none_or(|decoder| decoder.hardware),
+                DecodeTarget::D3d11(_) => stopped.as_ref().is_none_or(|decoder| decoder.polls),
+            };
             drop(stopped);
             if !session.permissions().contains(&Permission::View) {
                 continue;

@@ -1,7 +1,5 @@
-use super::{Activations, Transform, display_aperture, error, mf};
-use crate::{
-    CodecInfo, DecodedFrame, DecodedSurface, DecoderOutput, Error, NativeDecodedFrame, Result,
-};
+use super::{display_aperture, error, mf};
+use crate::{DecodedFrame, DecodedSurface, DecoderOutput, Error, NativeDecodedFrame, Result};
 use std::{
     ffi::c_void,
     mem::ManuallyDrop,
@@ -26,6 +24,7 @@ use windows::{
     core::{AgileReference, BOOL, Interface},
 };
 
+#[derive(Clone)]
 pub(super) struct DecodeDevice {
     manager: IMFDXGIDeviceManager,
     graphics: Arc<Graphics>,
@@ -39,32 +38,7 @@ struct Graphics {
 }
 
 impl DecodeDevice {
-    pub(super) fn open(info: CodecInfo, adapter: u64) -> Result<Transform> {
-        let mut last = Error::UnsupportedCodec(info.kind);
-        let device = Self::new(adapter)?;
-        for activation in Activations::new(info, false, None)?
-            .values()
-            .iter()
-            .flatten()
-        {
-            let result =
-                Transform::activate(activation, info, None, super::CBR).and_then(|mut instance| {
-                    instance.decode_device = Some(Self {
-                        manager: device.manager.clone(),
-                        graphics: device.graphics.clone(),
-                    });
-                    instance.configure(None)?;
-                    Ok(instance)
-                });
-            match result {
-                Ok(instance) => return Ok(instance),
-                Err(error) => last = error,
-            }
-        }
-        Err(last)
-    }
-
-    fn new(adapter: u64) -> Result<Self> {
+    pub(super) fn new(adapter: u64) -> Result<Self> {
         let luid = LUID {
             LowPart: adapter as u32,
             HighPart: (adapter >> 32) as i32,
