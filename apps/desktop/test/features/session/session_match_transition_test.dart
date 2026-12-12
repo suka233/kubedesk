@@ -20,7 +20,11 @@ import 'package:kubedesk_desktop/features/session/session_page.dart';
 import 'package:kubedesk_desktop/features/session/session_view_state.dart';
 import 'package:kubedesk_desktop/features/session/video_geometry.dart';
 import 'package:kubedesk_desktop/shell/match_window_memory.dart';
+import 'package:kubedesk_desktop/windowing/window_host.dart';
+import 'package:kubedesk_desktop/windowing/workspace.dart';
 
+import '../../windowing/fake_window_host.dart';
+import '../../windowing/pump.dart';
 import '_harness.dart';
 import '_held_pictures.dart';
 
@@ -224,6 +228,57 @@ void main() {
       expect(notices, isEmpty);
       expect(s.ended, 0);
     });
+
+    for (final (action, tooltip) in [
+      ('toolbar disconnect', 'Disconnect'),
+      ('tab close', 'Close'),
+    ]) {
+      testWidgets('$action suppresses a network error before the session closes', (tester) async {
+        final s = _ClosingMac()..startAnswer = Completer<void>();
+        final host = FakeWindowHost()
+          ..addWindow(0, const Rect.fromLTWH(0, 0, 1000, 600), kind: WindowKind.main);
+        final workspace = Workspace.instance = Workspace(host: host);
+        await workspace.init();
+        addTearDown(workspace.dispose);
+        workspace.openSession(s);
+        s.show(solidPicture(_old, 1920, 1080));
+        SessionViewState.of(s).toolbarPinned = true;
+        await pumpShell(
+          tester,
+          workspace,
+          workspace.mainWindow,
+          tabBuilder: (_, tab) =>
+              tab.isHome ? const Text('Home content') : SessionPage(session: tab.session!),
+        );
+        final match = _match(s);
+        final notices = <MatchWindowNotice>[];
+        addTearDown(match.notices.listen(notices.add).cancel);
+        try {
+          final start = match.setOn(true);
+          await tester.pump();
+          expect(match.phase, MatchWindowPhase.opening);
+          expect(match.starting, isTrue);
+
+          await tester.tap(find.byTooltip(tooltip));
+          expect(s.closeRequested, isTrue);
+          s.startAnswer!.completeError(const KdError('network', 'Session is closing'));
+          await start;
+          await tester.pump();
+          expect(s.currentState.kind, SessionStateKind.connected);
+          expect(notices.map((notice) => notice.code), isEmpty);
+          expect(find.byType(SnackBar), findsNothing);
+        } finally {
+          s.closeAnswer.complete();
+          await s.close();
+          await tester.pumpAndSettle();
+        }
+
+        expect(s.currentState.isClosed, isTrue);
+        expect(find.text('Home content'), findsOneWidget);
+        expect(notices, isEmpty);
+        expect(find.byType(SnackBar), findsNothing);
+      });
+    }
 
     testWidgets('a start success after timeout and cancellation is restored again', (tester) async {
       final s = _LateMatchMac();
@@ -1132,6 +1187,18 @@ class _LateMatchMac extends HeldPictureMac {
   Future<MatchedDisplay> startMatchWindow(MatchWindowSize size) async {
     await create.future;
     return super.startMatchWindow(size);
+  }
+}
+
+class _ClosingMac extends HeldPictureMac {
+  final closeAnswer = Completer<void>();
+  bool closeRequested = false;
+
+  @override
+  Future<void> close() async {
+    closeRequested = true;
+    await closeAnswer.future;
+    await super.close();
   }
 }
 

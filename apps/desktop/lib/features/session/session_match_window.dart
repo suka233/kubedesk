@@ -215,6 +215,7 @@ class SessionMatchWindow extends ChangeNotifier {
   }
 
   static final Expando<SessionMatchWindow> _all = Expando('SessionMatchWindow');
+  static final _locallyClosing = Expando<bool>();
 
   /// The matching of [session], or null where the session has no such thing.
   static SessionMatchWindow? of(RemoteSession session) {
@@ -222,6 +223,17 @@ class SessionMatchWindow extends ChangeNotifier {
     final views = SessionDisplayViews.of(session);
     if (access == null || views == null) return null;
     return _all[session] ??= SessionMatchWindow._(session, access, views);
+  }
+
+  /// Suppresses matching notices as soon as a local session close begins.
+  static void beginSessionClose(RemoteSession session) {
+    _locallyClosing[session] = true;
+  }
+
+  /// Closes [session] locally, suppressing notices before the native call.
+  static Future<void> closeSession(RemoteSession session) {
+    beginSessionClose(session);
+    return session.close();
   }
 
   final RemoteSession session;
@@ -318,7 +330,10 @@ class SessionMatchWindow extends ChangeNotifier {
   CollaborationParticipant? get occupant => participantOf(state.occupantParticipantId);
   bool get canTakeOver => !(CollaborationLive.of(session)?.restricted ?? false);
   MatchHiDpi get hiDpi => _choice.hiDpi;
-  Stream<MatchWindowNotice> get notices => _notices.stream;
+
+  /// Filters notices at delivery, including those already queued when closing began.
+  Stream<MatchWindowNotice> get notices =>
+      _notices.stream.where((_) => _locallyClosing[session] != true);
 
   MatchWindowSize? get _size => _area == null ? null : matchWindowSizeFor(_area!, hiDpi);
 

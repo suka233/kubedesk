@@ -1040,6 +1040,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     return () => controls.closeTab(tab.id);
   }
 
+  Future<void> _closeSession() => SessionMatchWindow.closeSession(widget.session);
+
   Future<void> _disconnect(BuildContext context) async {
     final closeTab = _closeTabAction(context);
     final active = widget.session.files.currentJobs.where((j) => j.isActive).length;
@@ -1076,7 +1078,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         return;
       }
     }
-    await widget.session.close();
+    await _closeSession();
     closeTab?.call();
   }
 
@@ -1582,7 +1584,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                 key: widget.loadingKey,
                 reconnecting: _load.reconnecting,
                 approvalSeen: _load.approvalSeen,
-                onCancel: () => unawaited(widget.session.close()),
+                onCancel: () => unawaited(_closeSession()),
               ),
               onCloseTab: _closeTabAction(context),
               onReconnect: _secondary ? null : () => unawaited(_reconnect(context)),
@@ -1598,12 +1600,12 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                 ? SessionLinkOverlay(
                     status: _health!.link.value,
                     peerName: nameOrId(widget.session.peerName, widget.session.peerId),
-                    onCancel: () => unawaited(widget.session.close()),
+                    onCancel: () => unawaited(_closeSession()),
                   )
                 : const SizedBox.shrink(),
           ),
         if (_waitingRestart && !_live.state.value.isClosed)
-          SessionRestartOverlay(onCancel: () => unawaited(widget.session.close())),
+          SessionRestartOverlay(onCancel: () => unawaited(_closeSession())),
         // The screen of the other computer is being made, resized or put back
         // to match the window: the picture from before stays, darkened, under a
         // card that says what goes on. Nothing is sent to the other computer
