@@ -13,6 +13,9 @@ use kd_proto::{
 
 use crate::{Error, Result};
 
+#[cfg(windows)]
+use super::codec_worker::{initialize_on_worker, uses_media_foundation};
+
 /// Codec registry injection point, exposing only encoders available to this host.
 #[async_trait::async_trait(?Send)]
 pub trait EncoderFactory {
@@ -58,6 +61,25 @@ impl EncoderFactory for RegistryEncoderFactory {
         kind: CodecKind,
         config: EncoderConfig,
     ) -> kd_codec::Result<Box<dyn VideoEncoder>> {
+        #[cfg(windows)]
+        if uses_media_foundation(kind) {
+            const OPERATION: &str = "initialize video encoder";
+            // Allow both five-second MFT attempts and time for the worker to start.
+            const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+            let result = initialize_on_worker(OPERATION, TIMEOUT, move || {
+                kd_codec::create_encoder(kind, config)
+            })
+            .await;
+            if matches!(
+                result,
+                Err(kd_codec::Error::WorkerTimedOut {
+                    operation: OPERATION,
+                })
+            ) {
+                tracing::warn!(codec = ?kind, timeout_secs = TIMEOUT.as_secs(), "video encoder initialization timed out");
+            }
+            return result;
+        }
         tokio::task::spawn_blocking(move || kd_codec::create_encoder(kind, config))
             .await
             .map_err(|error| kd_codec::Error::Codec {

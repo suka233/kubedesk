@@ -164,11 +164,32 @@ pub struct EncodedPacket {
     pub pts: i64,
 }
 
+/// Timings for a native encoder call that returned the input frame's packet.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EncodeStageTiming {
+    /// Converts and packs the input into the native pixel format.
+    pub color_conversion: std::time::Duration,
+    /// Allocates and fills the native input buffer.
+    pub input_sample: std::time::Duration,
+    /// Submits the sample and obtains output from the native codec.
+    pub codec_processing: std::time::Duration,
+}
+
 /// Stateful video encoder; each instance is used exclusively by one caller.
 pub trait VideoEncoder: Send {
     /// Encode a frame with the configured dimensions, optionally forcing a keyframe.
     /// Input timestamps must strictly increase during the encoder's lifetime.
     fn encode(&mut self, frame: &RawFrame<'_>, force_keyframe: bool) -> Result<Vec<EncodedPacket>>;
+    /// Encodes as in `encode`, collecting stages when the backend supports them
+    /// and returns a packet with the input PTS in the same call.
+    fn encode_timed(
+        &mut self,
+        frame: &RawFrame<'_>,
+        force_keyframe: bool,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
+        self.encode(frame, force_keyframe)
+            .map(|packets| (packets, None))
+    }
     /// Change the target bitrate without recreating the codec.
     fn set_bitrate(&mut self, bitrate_kbps: u32) -> Result<()>;
     /// Change the frame duration without changing the microsecond timestamp unit.
@@ -280,10 +301,11 @@ pub fn preferred_codec(encoders: &[CodecInfo], decoders: &[CodecInfo]) -> Option
 
 /// Create an encoder for an available format.
 pub fn create_encoder(kind: CodecKind, config: EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
-    #[cfg(all(
-        feature = "platform",
-        any(target_os = "macos", target_os = "ios", target_os = "windows")
-    ))]
+    #[cfg(all(feature = "platform", target_os = "windows"))]
+    if matches!(kind, CodecKind::H264 | CodecKind::H265 | CodecKind::Av1) {
+        return Ok(Box::new(platform::Encoder::preferred(kind, config)?));
+    }
+    #[cfg(all(feature = "platform", any(target_os = "macos", target_os = "ios")))]
     if matches!(kind, CodecKind::H264 | CodecKind::H265 | CodecKind::Av1) {
         let info = platform::encoders()
             .into_iter()

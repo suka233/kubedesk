@@ -54,7 +54,7 @@ pub mod windows;
 ))]
 mod worker;
 
-pub use channel::{FrameReceiver, FrameSender, frame_channel};
+pub use channel::{DxgiCaptureTiming, FrameReceiver, FrameSender, frame_channel};
 pub use frame::{Frame, PixelFormat};
 pub use geometry::{LogicalPoint, MoveRect, Point, Rect, merge_dirty_rects, move_rects_to_dirty};
 

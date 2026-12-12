@@ -25,6 +25,28 @@ pub(super) fn codec_timeout(kind: CodecKind) -> Duration {
     }
 }
 
+#[cfg(any(windows, test))]
+pub(super) async fn initialize_on_worker<T: Send + 'static>(
+    operation: &'static str,
+    timeout: Duration,
+    initialize: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let deadline = Instant::now() + timeout;
+    let (ready, initialized) = oneshot::channel();
+    // A driver can keep the initializer blocked even after the caller times out.
+    // The detached thread is independent of the runtime and its shutdown.
+    thread::Builder::new()
+        .name("initialize-video-encoder".into())
+        .spawn(move || {
+            let _ = ready.send(initialize());
+        })
+        .map_err(|error| Error::Codec {
+            operation,
+            message: error.to_string(),
+        })?;
+    reply(operation, deadline, initialized).await?
+}
+
 type Job<T> = Box<dyn FnOnce(&mut T) + Send>;
 
 pub(super) enum SessionCodec<T> {
@@ -122,6 +144,40 @@ fn disconnected(operation: &'static str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stalled_encoder_start_does_not_block_other_work() {
+        let (started, entered) = oneshot::channel();
+        let (release, stalled) = std::sync::mpsc::channel();
+        let mut first = Box::pin(initialize_on_worker(
+            "initialize first encoder",
+            CODEC_TIMEOUT,
+            move || {
+                let _ = started.send(());
+                let _ = stalled.recv();
+                Ok(1)
+            },
+        ));
+        assert!(futures::poll!(&mut first).is_pending());
+        entered.await.unwrap();
+
+        assert_eq!(
+            initialize_on_worker("initialize second encoder", CODEC_TIMEOUT, || Ok(2))
+                .await
+                .unwrap(),
+            2,
+        );
+        assert!(futures::poll!(&mut first).is_pending());
+        tokio::time::pause();
+        tokio::time::advance(CODEC_TIMEOUT).await;
+        assert!(matches!(
+            first.await,
+            Err(Error::WorkerTimedOut {
+                operation: "initialize first encoder"
+            })
+        ));
+        release.send(()).unwrap();
+    }
 
     #[tokio::test]
     async fn pending_call_keeps_its_deadline_and_does_not_join_on_drop() {

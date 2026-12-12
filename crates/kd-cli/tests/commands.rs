@@ -203,6 +203,15 @@ async fn headless_json_echo_and_sdk_only_example() {
         report["latency_ms"]["decode_to_present"].is_null(),
         "{report}"
     );
+    assert_eq!(
+        report["latency_ms"].get("capture_dxgi_acquire_wait"),
+        Some(&serde_json::Value::Null)
+    );
+    assert!(
+        report["latency_ms"]
+            .get("encode_codec_processing")
+            .is_some()
+    );
     println!("CLI video timing: {report}");
 
     let result = tokio::time::timeout(

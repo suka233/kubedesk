@@ -1229,6 +1229,25 @@ message VideoFrameTiming {
   uint64 sequence = 6;
   uint64 capture_overwrites = 7;
   uint64 paced_out = 8;
+  VideoEncodeStages encode_stages = 9;
+  DxgiCaptureStages dxgi_capture_stages = 10;
+}
+
+// Included when the encoder measured a complete turn for this PTS.
+message VideoEncodeStages {
+  uint64 color_conversion_us = 1;
+  uint64 input_sample_us = 2;
+  uint64 codec_processing_us = 3;
+  uint64 other_us = 4;
+}
+
+// Includes the wait before the capture timestamp used by capture_work_us.
+message DxgiCaptureStages {
+  uint64 acquire_wait_us = 1;
+  // CPU time issuing CopyResource. GPU completion can contribute to map_us.
+  uint64 staging_copy_us = 2;
+  uint64 map_us = 3;
+  uint64 cpu_and_pointer_us = 4;
 }
 
 // Video feedback for this display. Statistics cover the interval since the

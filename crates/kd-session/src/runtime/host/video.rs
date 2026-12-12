@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use kd_capture::Frame;
 use kd_codec::{EncodedPacket, VideoEncoder};
-use kd_proto::v1::VideoFrameTiming;
+use kd_proto::v1::{VideoEncodeStages, VideoFrameTiming};
 
 use super::super::{
     capture_frame, codec_worker::SessionCodec, diagnostics::Timing, secure::PopupVideoTiming,
@@ -78,7 +78,7 @@ impl CaptureEncoder {
         let bitrate = self.rate.0;
         let reply = self.codec.submit("encode video", move |encoder| {
             let started = Instant::now();
-            let packets = (|| -> Result<_> {
+            let result = (|| -> Result<_> {
                 let raw = capture_frame(&frame, pts)?;
                 if force {
                     encoder.request_keyframe();
@@ -87,14 +87,18 @@ impl CaptureEncoder {
                 if let Some(boosted) = boosted {
                     encoder.set_bitrate(boosted)?;
                 }
-                let packets = encoder.encode(&raw, force);
+                let result = if measurement.is_some() {
+                    encoder.encode_timed(&raw, force)
+                } else {
+                    encoder.encode(&raw, force).map(|packets| (packets, None))
+                };
                 if boosted.is_some() {
                     encoder.set_bitrate(bitrate)?;
                 }
-                packets.map_err(Error::from)
+                result.map_err(Error::from)
             })();
             let completed = Instant::now();
-            let encoded = packets.map(|packets| EncodedFrame {
+            let encoded = result.map(|(packets, stages)| EncodedFrame {
                 generation,
                 pts,
                 #[cfg(feature = "recording")]
@@ -108,6 +112,20 @@ impl CaptureEncoder {
                 }),
                 timing: measurement.map(|(origin, mut timing)| {
                     timing.encode_started_us = clock_us(origin, started);
+                    timing.encode_stages = stages.map(|stages| {
+                        let color_conversion_us = stages.color_conversion.as_micros() as u64;
+                        let input_sample_us = stages.input_sample.as_micros() as u64;
+                        let codec_processing_us = stages.codec_processing.as_micros() as u64;
+                        let total = clock_us(origin, completed) - timing.encode_started_us;
+                        VideoEncodeStages {
+                            color_conversion_us,
+                            input_sample_us,
+                            codec_processing_us,
+                            other_us: total.saturating_sub(
+                                color_conversion_us + input_sample_us + codec_processing_us,
+                            ),
+                        }
+                    });
                     timing
                 }),
                 completed,

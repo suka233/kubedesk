@@ -626,7 +626,7 @@ impl StreamTiming {
         timestamp: Instant,
         paced: bool,
     ) -> Option<(Instant, wire::VideoFrameTiming)> {
-        let (ready, overwritten) = frames.take_timing(timestamp)?;
+        let (ready, overwritten, dxgi) = frames.take_timing_with_stages(timestamp)?;
         self.capture_overwrites += overwritten;
         if paced {
             self.paced_out += 1;
@@ -643,6 +643,12 @@ impl StreamTiming {
                 sequence: self.sequence,
                 capture_overwrites: self.capture_overwrites,
                 paced_out: self.paced_out,
+                dxgi_capture_stages: dxgi.map(|timing| wire::DxgiCaptureStages {
+                    acquire_wait_us: timing.acquire_wait_us,
+                    staging_copy_us: timing.staging_copy_us,
+                    map_us: timing.map_us,
+                    cpu_and_pointer_us: timing.cpu_and_pointer_us,
+                }),
                 ..Default::default()
             },
         ))
@@ -3367,6 +3373,10 @@ mod tests {
                 capture_ready_us: 100,
                 encode_started_us: 200,
                 sequence: 1,
+                encode_stages: Some(wire::VideoEncodeStages {
+                    color_conversion_us: 25,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         );
@@ -3386,6 +3396,7 @@ mod tests {
             (first.sequence, first.capture_ready_us, first.encoded_us),
             (1, 100, 500)
         );
+        assert_eq!(first.encode_stages.unwrap().color_conversion_us, 25);
         assert!(timing.finish_packet(15, origin).is_none());
         let second = timing
             .finish_packet(20, origin + Duration::from_micros(600))

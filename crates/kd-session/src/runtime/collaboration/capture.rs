@@ -143,6 +143,7 @@ impl SharedCaptures {
                         tracing::info!(desktop, display = %native_id, "shared display capture started");
                         runtime.block_on(async {
                             loop {
+                                incoming.set_timing_enabled(send.timing_enabled());
                                 tokio::select! {
                                     biased;
                                     _ = &mut cancelled => break,
@@ -155,7 +156,11 @@ impl SharedCaptures {
                                         }
                                     }
                                     frame = incoming.recv() => match frame {
-                                        Some(frame) => { send.send(frame); }
+                                        Some(frame) => {
+                                            let dxgi = incoming.take_timing_with_stages(frame.timestamp)
+                                                .and_then(|(_, _, stages)| stages);
+                                            send.send_with_timing(frame, dxgi);
+                                        }
                                         None => break,
                                     }
                                 }
@@ -199,7 +204,7 @@ impl SharedCaptures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kd_capture::{Frame, FrameSender, PixelFormat, Rect};
+    use kd_capture::{DxgiCaptureTiming, Frame, FrameSender, PixelFormat, Rect};
     use std::{
         sync::{
             Arc, Mutex,
@@ -317,5 +322,41 @@ mod tests {
         assert_eq!(probe.stops.load(Ordering::Acquire), 1);
         drop(replacement);
         count(&probe.stops, 2).await;
+    }
+
+    #[tokio::test]
+    async fn shared_capture_forwards_source_timing_only_to_measuring_subscribers() {
+        let probe = Arc::new(Probe::default());
+        let source = Source(probe.clone());
+        let mut registry = SharedCaptures::default();
+        let (mut measured, lease) = registry.subscribe(0, &display(), &source, false).unwrap();
+        let mut normal = lease.subscribe();
+        measured.enable_timing();
+        count(&probe.starts, 1).await;
+        let stages = DxgiCaptureTiming {
+            acquire_wait_us: 23,
+            ..Default::default()
+        };
+        let received = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                probe
+                    .sender
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .send_with_timing(frame(1), Some(stages));
+                let frame = measured.recv().await.unwrap();
+                if let Some((_, _, Some(dxgi))) = measured.take_timing_with_stages(frame.timestamp)
+                {
+                    break dxgi;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(received, stages);
+        let frame = normal.recv().await.unwrap();
+        assert!(normal.take_timing_with_stages(frame.timestamp).is_none());
     }
 }

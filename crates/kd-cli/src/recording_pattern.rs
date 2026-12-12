@@ -128,6 +128,7 @@ impl VideoCodec {
 }
 
 struct Encoder([CodecKind; 1]);
+#[async_trait::async_trait(?Send)]
 impl EncoderFactory for Encoder {
     fn available(&self) -> &[CodecKind] {
         &self.0
@@ -139,6 +140,14 @@ impl EncoderFactory for Encoder {
         config: EncoderConfig,
     ) -> kd_codec::Result<Box<dyn VideoEncoder>> {
         RegistryEncoderFactory.create(codec, config)
+    }
+
+    async fn create_async(
+        &self,
+        codec: CodecKind,
+        config: EncoderConfig,
+    ) -> kd_codec::Result<Box<dyn VideoEncoder>> {
+        RegistryEncoderFactory.create_async(codec, config).await
     }
 }
 
