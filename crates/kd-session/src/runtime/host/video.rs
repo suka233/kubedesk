@@ -103,6 +103,8 @@ pub(super) struct CaptureEncoder {
     desktop_id: Option<u64>,
     #[cfg(windows)]
     pub(super) native_rejected: bool,
+    #[cfg(target_os = "macos")]
+    game_mode: bool,
 }
 
 impl CaptureEncoder {
@@ -122,6 +124,8 @@ impl CaptureEncoder {
             desktop_id,
             #[cfg(windows)]
             native_rejected: false,
+            #[cfg(target_os = "macos")]
+            game_mode: false,
         }
     }
 
@@ -251,13 +255,24 @@ impl CaptureEncoder {
         });
     }
 
-    pub(super) async fn next_work(&mut self, timing: &Timing) -> Option<VideoEvent> {
+    pub(super) async fn next_work(
+        &mut self,
+        timing: &Timing,
+        #[cfg(target_os = "macos")] game_mode: bool,
+    ) -> Option<VideoEvent> {
+        #[cfg(target_os = "macos")]
+        let profile_changed = game_mode != self.game_mode;
+        #[cfg(not(target_os = "macos"))]
+        let profile_changed = false;
         // While an encoder is busy, retain only the most recent requested rate.
-        if self.pending.is_none()
-            && let Some((bitrate, fps)) = self.next_rate.take()
-        {
+        if self.pending.is_none() && (self.next_rate.is_some() || profile_changed) {
+            let (bitrate, fps) = self.next_rate.take().unwrap_or(self.rate);
             let (previous_bitrate, previous_fps) =
                 std::mem::replace(&mut self.rate, (bitrate, fps));
+            #[cfg(target_os = "macos")]
+            {
+                self.game_mode = game_mode;
+            }
             let reply = self
                 .codec
                 .submit("update video encoder rate", move |encoder| {
@@ -266,6 +281,10 @@ impl CaptureEncoder {
                     }
                     if fps != previous_fps {
                         encoder.control().set_framerate(fps)?;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if profile_changed {
+                        encoder.control().set_game_mode(game_mode)?;
                     }
                     Ok(())
                 });
@@ -529,7 +548,13 @@ mod tests {
             let (bitrate, fps) = configured_rate(30_000_000, 60, Some(120));
             encoder.set_rate(bitrate, fps);
             assert!(matches!(
-                encoder.next_work(&timing).await,
+                encoder
+                    .next_work(
+                        &timing,
+                        #[cfg(target_os = "macos")]
+                        false,
+                    )
+                    .await,
                 Some(VideoEvent::Rate(Ok(())))
             ));
             assert_eq!(
@@ -540,7 +565,13 @@ mod tests {
             let (bitrate, fps) = configured_rate(30_000_000, 60, None);
             encoder.set_rate(bitrate, fps);
             assert!(matches!(
-                encoder.next_work(&timing).await,
+                encoder
+                    .next_work(
+                        &timing,
+                        #[cfg(target_os = "macos")]
+                        false,
+                    )
+                    .await,
                 Some(VideoEvent::Rate(Ok(())))
             ));
             assert_eq!(

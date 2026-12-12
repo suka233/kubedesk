@@ -36,10 +36,25 @@ pub struct MacPixelBuffer(Arc<Mutex<RetainedPixelBuffer>>);
 
 #[cfg(all(feature = "native", target_os = "macos"))]
 #[derive(Debug)]
-struct RetainedPixelBuffer(objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>);
+struct RetainedPixelBuffer {
+    buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    surface: Option<objc2_core_foundation::CFRetained<objc2_io_surface::IOSurfaceRef>>,
+    _capture_slot: Option<tokio::sync::OwnedSemaphorePermit>,
+}
 
 #[cfg(all(feature = "native", target_os = "macos"))]
+// SAFETY: Core Video retains and IOSurface use counts can be released on any
+// thread. The lease mutex serializes access to the buffer.
 unsafe impl Send for RetainedPixelBuffer {}
+
+#[cfg(all(feature = "native", target_os = "macos"))]
+impl Drop for RetainedPixelBuffer {
+    fn drop(&mut self) {
+        if let Some(surface) = &self.surface {
+            surface.decrement_use_count();
+        }
+    }
+}
 
 #[cfg(all(feature = "native", target_os = "macos"))]
 impl MacPixelBuffer {
@@ -51,7 +66,32 @@ impl MacPixelBuffer {
     pub unsafe fn new(
         buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
     ) -> Self {
-        Self(Arc::new(Mutex::new(RetainedPixelBuffer(buffer))))
+        let surface = objc2_core_video::CVPixelBufferGetIOSurface(Some(&buffer));
+        Self::retain(buffer, surface, None)
+    }
+
+    pub(crate) unsafe fn with_capture_slot(
+        buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+        surface: objc2_core_foundation::CFRetained<objc2_io_surface::IOSurfaceRef>,
+        slot: tokio::sync::OwnedSemaphorePermit,
+    ) -> Self {
+        Self::retain(buffer, Some(surface), Some(slot))
+    }
+
+    fn retain(
+        buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+        surface: Option<objc2_core_foundation::CFRetained<objc2_io_surface::IOSurfaceRef>>,
+        slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Self {
+        // Hold the backing surface in use across the producer and consumer processes.
+        if let Some(surface) = &surface {
+            surface.increment_use_count();
+        }
+        Self(Arc::new(Mutex::new(RetainedPixelBuffer {
+            buffer,
+            surface,
+            _capture_slot: slot,
+        })))
     }
 
     /// Lends the buffer for read-only use for one call, serializing Rust borrows of it.
@@ -61,7 +101,7 @@ impl MacPixelBuffer {
         use_buffer: impl FnOnce(&objc2_core_video::CVPixelBuffer) -> Output,
     ) -> Output {
         let buffer = self.0.lock().expect("pixel buffer lease poisoned");
-        use_buffer(&buffer.0)
+        use_buffer(&buffer.buffer)
     }
 }
 

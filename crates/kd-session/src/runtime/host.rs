@@ -849,7 +849,15 @@ impl Capture {
         capture_frames: bool,
     ) -> (u64, VideoEvent) {
         let accepted_native = self.encoder.accepts_native();
-        if let Some(event) = self.encoder.next_work(timing).await {
+        if let Some(event) = self
+            .encoder
+            .next_work(
+                timing,
+                #[cfg(target_os = "macos")]
+                self.congestion.game_mode,
+            )
+            .await
+        {
             if accepted_native && !self.encoder.accepts_native() {
                 self.update_frame_demand();
                 self.need_keyframe = true;
