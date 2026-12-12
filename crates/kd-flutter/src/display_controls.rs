@@ -1,6 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -39,11 +42,19 @@ pub(crate) enum Request {
     },
     StartMatchWindow {
         size: Viewport,
+        generation: u64,
+    },
+    TakeOverMatchWindow {
+        size: Viewport,
+        generation: u64,
     },
     ResizeMatchWindow {
         size: Viewport,
+        generation: u64,
     },
-    EndMatchWindow,
+    EndMatchWindow {
+        generation: u64,
+    },
     ListAppViewApps,
     StartAppView {
         app_id: u64,
@@ -102,6 +113,66 @@ pub(crate) enum Request {
     SetPreferredVideoCodec {
         codec: String,
     },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MatchAction {
+    Start(Viewport),
+    TakeOver(Viewport),
+    Resize(Viewport),
+    End,
+}
+
+#[cfg(test)]
+type MatchTestJob =
+    futures::future::LocalBoxFuture<'static, Result<Option<MatchedDisplay>, BridgeError>>;
+#[cfg(test)]
+type MatchTestHandler = Box<dyn Fn(MatchAction) -> MatchTestJob>;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MATCH_TEST_JOB: std::cell::RefCell<Option<MatchTestHandler>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl MatchAction {
+    pub(crate) async fn apply(
+        self,
+        session: &RemoteSession,
+    ) -> Result<Option<MatchedDisplay>, BridgeError> {
+        #[cfg(test)]
+        if let Some(job) = MATCH_TEST_JOB.with(|slot| slot.borrow().as_ref().map(|run| run(self))) {
+            return job.await;
+        }
+        Ok(match self {
+            Self::Start(size) => Some(session.start_match_window(size.into()).await?),
+            Self::TakeOver(size) => Some(
+                session
+                    .features()
+                    .take_over_match_window(size.into())
+                    .await
+                    .map_err(crate::features::failure)?,
+            ),
+            Self::Resize(size) => Some(session.resize_match_window(size.into()).await?),
+            Self::End => {
+                session.end_match_window().await?;
+                None
+            }
+        })
+    }
+}
+
+impl Request {
+    pub(crate) fn matching(&self) -> Option<(u64, MatchAction)> {
+        Some(match *self {
+            Self::StartMatchWindow { generation, size } => (generation, MatchAction::Start(size)),
+            Self::TakeOverMatchWindow { generation, size } => {
+                (generation, MatchAction::TakeOver(size))
+            }
+            Self::ResizeMatchWindow { generation, size } => (generation, MatchAction::Resize(size)),
+            Self::EndMatchWindow { generation } => (generation, MatchAction::End),
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -164,7 +235,7 @@ pub(crate) enum WindowPointer {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Viewport {
     width: u32,
@@ -193,6 +264,7 @@ pub(crate) fn request(payload: &str) -> Option<Result<Request, BridgeError>> {
         | "add_virtual_display"
         | "remove_virtual_display"
         | "start_match_window"
+        | "take_over_match_window"
         | "resize_match_window"
         | "end_match_window"
         | "list_app_view_apps"
@@ -283,10 +355,16 @@ pub(crate) fn emit_match_window(id: &str, state: MatchWindowState) {
         text: json!({
             "supported": state.supported, "available": available, "display": state.display,
             "multi_display": state.multi_display,
-            "unavailable_code": unavailable, "failure_code": state.failure.map(virtual_display_code),
+            "unavailable_code": unavailable,
+            "failure_code": if state.restored_locally {
+                Some("match_window_host_restored".into())
+            } else {
+                state.failure.map(virtual_display_code)
+            },
             "occupant_participant_id": state.occupant_participant_id,
             "taken_over_by_participant_id": state.taken_over_by_participant_id,
-        }).to_string(),
+        })
+        .to_string(),
         ..Default::default()
     });
 }
@@ -474,16 +552,23 @@ pub(crate) struct Presentation {
 
 pub(crate) struct Output {
     texture_id: i64,
-    pub(crate) frames: watch::Sender<Option<Arc<VideoFrame>>>,
+    frames: watch::Sender<Option<Arc<TextureFrame>>>,
+    pub(crate) match_frames: watch::Receiver<u64>,
     worker: JoinHandle<()>,
     metrics: Arc<Mutex<Presentation>>,
     logged_frames: u64,
     timing: Option<VideoMeasurement>,
 }
 
+struct TextureFrame {
+    frame: Arc<VideoFrame>,
+    match_generation: Option<(u64, Arc<AtomicU64>)>,
+}
+
 impl Output {
     pub(crate) fn new(texture_id: i64, session_id: &str, timing: Option<VideoMeasurement>) -> Self {
-        let (frames, mut received) = watch::channel::<Option<Arc<VideoFrame>>>(None);
+        let (frames, mut received) = watch::channel::<Option<Arc<TextureFrame>>>(None);
+        let (match_presented, match_frames) = watch::channel(0);
         let metrics = Arc::new(Mutex::new(Presentation::default()));
         let worker_metrics = metrics.clone();
         let started = Instant::now();
@@ -491,18 +576,36 @@ impl Output {
         let worker_timing = timing.clone();
         let worker = tokio::task::spawn_local(async move {
             let mut presented_display = None;
+            let mut presented_match = 0;
             while received.changed().await.is_ok() {
-                let Some(frame) = received.borrow_and_update().clone() else {
+                let Some(next) = received.borrow_and_update().clone() else {
                     continue;
                 };
-                let display_id = frame.display_id;
+                let VideoFrame {
+                    display_id,
+                    width,
+                    height,
+                    ..
+                } = *next.frame;
+                let generation = next
+                    .match_generation
+                    .as_ref()
+                    .map(|(generation, _)| *generation);
                 let metrics = worker_metrics.clone();
                 let timing = worker_timing.clone();
                 let result = tokio::task::spawn_blocking(move || {
+                    let frame = &next.frame;
                     let start = Instant::now();
-                    let pixels = kd_sdk::frame_bgra(&frame)?;
+                    let pixels = kd_sdk::frame_bgra(frame)?;
                     let converted = Instant::now();
-                    let submitted = texture::submit(texture_id, &pixels, frame.width, frame.height);
+                    let current =
+                        next.match_generation
+                            .as_ref()
+                            .is_none_or(|(generation, latest)| {
+                                latest.load(Ordering::Acquire) == *generation
+                            });
+                    let submitted =
+                        current && texture::submit(texture_id, &pixels, frame.width, frame.height);
                     if submitted && let Some(timing) = timing {
                         timing.presented(frame.display_id, frame.pts_us, frame.decoded_at());
                     }
@@ -519,7 +622,8 @@ impl Output {
                 let Ok(Ok(submitted)) = result else {
                     break;
                 };
-                if submitted && presented_display != Some(display_id) {
+                let new_match = generation.is_some_and(|generation| generation != presented_match);
+                if submitted && (presented_display != Some(display_id) || new_match) {
                     presented_display = Some(display_id);
                     tracing::info!(target: "kd_codec", event = "first_frame", %session_id,
                         display_id, texture_id, elapsed_ms = started.elapsed().as_millis(),
@@ -527,21 +631,46 @@ impl Output {
                     emit(NativeEvent {
                         kind: "first_frame".into(),
                         session_id: session_id.to_string(),
-                        text: json!({"display_id": display_id, "texture_id": texture_id})
+                        text: json!({"display_id": display_id, "texture_id": texture_id, "width": width,
+                            "height": height, "match_generation": generation})
                             .to_string(),
                         ..Default::default()
                     });
+                }
+                if submitted && new_match {
+                    presented_match = generation.expect("match frame generation");
+                    match_presented.send_replace(presented_match);
                 }
             }
         });
         Self {
             texture_id,
             frames,
+            match_frames,
             worker,
             metrics,
             logged_frames: 0,
             timing,
         }
+    }
+
+    pub(crate) fn present(&self, frame: Arc<VideoFrame>) {
+        self.frames.send_replace(Some(Arc::new(TextureFrame {
+            frame,
+            match_generation: None,
+        })));
+    }
+
+    pub(crate) fn present_match(
+        &self,
+        frame: Arc<VideoFrame>,
+        generation: u64,
+        latest: Arc<AtomicU64>,
+    ) {
+        self.frames.send_replace(Some(Arc::new(TextureFrame {
+            frame,
+            match_generation: Some((generation, latest)),
+        })));
     }
 
     pub(crate) fn presentation(&self) -> Presentation {
@@ -617,7 +746,12 @@ pub(crate) struct Textures {
 }
 
 impl Textures {
-    pub(crate) async fn reconcile(&mut self, session: &RemoteSession, session_id: &str) {
+    pub(crate) async fn reconcile(
+        &mut self,
+        session: &RemoteSession,
+        session_id: &str,
+        generation: u64,
+    ) {
         let ids = session.subscribed_displays();
         if ids == self.ids {
             return;
@@ -662,14 +796,15 @@ impl Textures {
         emit(NativeEvent {
             kind: "display_textures".into(),
             session_id: session_id.into(),
-            text: json!({ "ids": self.ids, "textures": textures }).to_string(),
+            text: json!({ "ids": self.ids, "textures": textures, "match_generation": generation })
+                .to_string(),
             ..Default::default()
         });
     }
 
     /// Presents the next decoded frame of any subscribed display as soon as it
     /// arrives, so a frame never waits for another display or session frame.
-    pub(crate) async fn present_next(&mut self, main: &Output, main_id: u64) {
+    pub(crate) async fn present_next(&mut self, main: &Output, main_id: Option<u64>) {
         if self.streams.is_empty() {
             return std::future::pending().await;
         }
@@ -681,19 +816,19 @@ impl Textures {
         let Some(frame) = frame else {
             return std::future::pending().await;
         };
-        if id == main_id {
-            main.frames.send_replace(Some(frame.clone()));
+        if Some(id) == main_id {
+            main.present(frame.clone());
         }
-        output.frames.send_replace(Some(frame));
+        output.present(frame);
     }
 
-    pub(crate) fn present(&mut self, main: &Output, main_id: u64) {
+    pub(crate) fn present(&mut self, main: &Output, main_id: Option<u64>) {
         for (&id, (frames, output)) in &mut self.streams {
             if let Some(Some(frame)) = frames.recv().now_or_never() {
-                if id == main_id {
-                    main.frames.send_replace(Some(frame.clone()));
+                if Some(id) == main_id {
+                    main.present(frame.clone());
                 }
-                output.frames.send_replace(Some(frame));
+                output.present(frame);
             }
         }
     }

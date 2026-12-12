@@ -15,6 +15,7 @@ class FakeApi implements KdRustApi {
   final assistanceRequests = <Map<String, dynamic>>[];
   final clipboardRequests = <(String, rust.ClipboardContentInfo)>[];
   String workspaceReply = '{"status":"success","resize_status":"system_denied"}';
+  FutureOr<String> Function(Map<String, dynamic>)? workspaceReplyFor;
   rust.BridgeError? workspaceError;
   String videoCodecReply = '"sent"';
   final videoCodecRequests = <Map<String, dynamic>>[];
@@ -44,7 +45,7 @@ class FakeApi implements KdRustApi {
     }
     workspaceRequests.add(request);
     if (workspaceError case final error?) throw error;
-    return workspaceReply;
+    return workspaceReplyFor?.call(request) ?? workspaceReply;
   }
 
   @override
@@ -755,14 +756,24 @@ void main() {
       maxHeight: 1080,
     );
     const display = {'id': 10, 'width': 640, 'height': 480, 'hi_dpi': true};
-    api.workspaceReply = jsonEncode(display);
+    String reply(Map<String, dynamic> request) => jsonEncode({
+      'generation': request['generation'],
+      'display': request['kind'] == 'end_match_window' ? null : display,
+      'display_ids': request['kind'] == 'end_match_window' ? [1] : [10],
+    });
+    api.workspaceReplyFor = reply;
     expect((await match.startMatchWindow(size)).id, 10);
     expect((await match.resizeMatchWindow(size)).hiDpi, isTrue);
     expect((await match.takeOverMatchWindow(size)).id, 10);
     expect(api.workspaceRequests, [
-      for (final kind in ['start_match_window', 'resize_match_window', 'take_over_match_window'])
+      for (final (index, kind) in [
+        'start_match_window',
+        'resize_match_window',
+        'take_over_match_window',
+      ].indexed)
         {
           'kind': kind,
+          'generation': index + 1,
           'size': {
             'width': 640,
             'height': 480,
@@ -818,19 +829,65 @@ void main() {
       KdErrorCode.controlRequired,
       'virtual_display_unsupported',
     ]) {
-      api.workspaceError = rust.BridgeError(
-        code: code,
-        message: 'Takeover unavailable',
-      );
+      api.workspaceReplyFor = (request) => jsonEncode({
+        'generation': request['generation'],
+        'display_ids': [1],
+        'error': {'code': code, 'message': 'Takeover unavailable'},
+      });
       await expectLater(
         match.takeOverMatchWindow(size),
         throwsA(isA<KdError>().having((error) => error.code, 'code', code)),
       );
     }
-    api.workspaceError = null;
-    api.workspaceReply = 'null';
+    api.workspaceReplyFor = reply;
     await match.endMatchWindow();
-    expect(api.workspaceRequests.last, {'kind': 'end_match_window'});
+    expect(api.workspaceRequests.last, {'kind': 'end_match_window', 'generation': 6});
+  });
+
+  test('matching discards input and a superseded reply cannot change subscriptions', () async {
+    final remote = session(peerPlatform: 'macos');
+    addTearDown(remote.disposeStreams);
+    final start = Completer<String>();
+    final end = Completer<String>();
+    api.workspaceReplyFor = (request) =>
+        request['kind'] == 'start_match_window' ? start.future : end.future;
+    final starting = remote.startMatchWindow(
+      const MatchWindowSize(
+        width: 640,
+        height: 480,
+        hiDpi: false,
+        maxWidth: 1920,
+        maxHeight: 1080,
+      ),
+    );
+    remote.sendMouseMove(10, 20);
+    remote.sendMouseButton(MouseButton.left, true);
+    remote.sendKey(0x70004, true);
+    final ending = remote.endMatchWindow();
+    remote.sendMouseWheel(0, 1);
+    expect(api.commands, isEmpty);
+    expect(api.workspaceRequests.map((request) => request['generation']), [1, 2]);
+    end.complete('{"generation":2,"display":null,"display_ids":[1]}');
+    await ending;
+    start.complete(
+      '{"generation":1,"display":{"id":10,"width":640,"height":480,'
+      '"hi_dpi":false},"display_ids":[10]}',
+    );
+    expect((await starting).id, 10);
+    remote.handleEvent(
+      rust.NativeEvent(
+        kind: 'display_textures',
+        sessionId: remote.sessionId,
+        operationId: '',
+        permissions: const [],
+        peerId: '',
+        text: '{"match_generation":1,"ids":[10],"textures":{}}',
+      ),
+    );
+    expect(remote.subscribedDisplayIds, [1]);
+    remote.sendMouseMove(30, 40);
+    await Future<void>.delayed(Duration.zero);
+    expect(api.commands.map((command) => command.kind), ['move']);
   });
 
   test('read-only native sessions receive shared ink and attributed live chat', () async {

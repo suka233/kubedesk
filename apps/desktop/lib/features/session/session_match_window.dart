@@ -26,9 +26,7 @@ const double kMatchWindowHiDpiScale = 1.75;
 /// picture that is not there by then is shown in its own shape again.
 const Duration kMatchStretchLimit = Duration(seconds: 3);
 
-/// How long the picture from before the matching is kept while the screen that
-/// matches the window has none of its own. Past it the picture of the screen is
-/// shown as it is, whatever it has.
+/// Time allowed to open a match before asking the host to restore.
 const Duration kMatchOpeningLimit = Duration(seconds: 30);
 
 /// Where the picture is drawn: its area, and the screen it is drawn on.
@@ -122,6 +120,12 @@ const String kMatchWindowOccupied = 'virtual_display_occupied';
 /// What it says to the one whose matching another participant took over.
 const String kMatchWindowTakenOver = 'virtual_display_taken_over';
 
+/// The host confirmed a local restoration through its recovery controls.
+const String kMatchWindowHostRestored = 'match_window_host_restored';
+
+/// The current window matching operation.
+enum MatchWindowPhase { closed, opening, matched, adjusting, canceling, closing }
+
 /// What the user is told about matching the window, for the page to say.
 enum MatchWindowNoticeKind {
   /// Switching it on failed; the normal picture is shown.
@@ -134,8 +138,8 @@ enum MatchWindowNoticeKind {
   /// The new size was not taken; the screen keeps its last size.
   resizeFailed,
 
-  /// Switching it off failed.
-  endFailed,
+  /// The host restored the desktop using its local controls.
+  hostRestored,
 
   /// The other computer ended it (its person, a revoked permission).
   hostEnded,
@@ -185,17 +189,27 @@ enum MatchPause {
 class SessionMatchWindow extends ChangeNotifier {
   SessionMatchWindow._(this.session, this.access, this._views) {
     _choice = MatchWindowMemory.instance?.of(session.peerId) ?? const MatchWindowChoice();
-    _on = _choice.on;
-    _wasActive = access.matchWindowState.enabled;
-    _wasPaused = pause != null;
+    _wanted = _choice.on || state.enabled;
+    _wasActive = state.enabled;
+    _phase = state.enabled ? MatchWindowPhase.matched : MatchWindowPhase.closed;
+    _wasFollowing = following;
     access.matchWindowChanges.listen(_onState);
     _views.addListener(_onViews);
-    session.frames?.listen((_) => _onFrame());
-    session.state.listen((state) {
-      if (state.isClosed) {
-        _timer?.cancel();
-        _stretchTimer?.cancel();
-        _openingTimer?.cancel();
+    session.frames?.listen((_) => _checkFrame());
+    final presentation = session;
+    if (presentation is SessionFramePresentation) {
+      (presentation as SessionFramePresentation).framePresentationChanges.listen((_) {
+        _checkFrame();
+      });
+    }
+    session.state.listen((next) {
+      if (next.isClosed) _sessionEnded();
+      if (next.kind == SessionStateKind.connected) {
+        if (_disconnected) {
+          _disconnected = false;
+          _wanted = _choice.on;
+        }
+        _maybeStart();
       }
     });
   }
@@ -203,7 +217,6 @@ class SessionMatchWindow extends ChangeNotifier {
   static final Expando<SessionMatchWindow> _all = Expando('SessionMatchWindow');
 
   /// The matching of [session], or null where the session has no such thing.
-  /// Whether the other computer can do it is [MatchWindowState.supported].
   static SessionMatchWindow? of(RemoteSession session) {
     final access = session.displayAccess?.matchWindow;
     final views = SessionDisplayViews.of(session);
@@ -216,424 +229,521 @@ class SessionMatchWindow extends ChangeNotifier {
   final SessionDisplayViews _views;
 
   late MatchWindowChoice _choice;
-  bool _on = false;
-  bool _wasActive = false;
-  bool _busy = false;
-  bool _starting = false;
+  late MatchWindowPhase _phase;
+  late bool _wanted;
+  late bool _wasActive;
+  late bool _wasFollowing;
+  int? _lastTakeover;
+  bool _disconnected = false;
   bool _takingOver = false;
-  bool _again = false;
-  bool _wasPaused = false;
+  int _generation = 0;
   MatchArea? _area;
   MatchWindowSize? _requested;
+  MatchWindowSize? _target;
+  MatchedDisplay? _result;
+  bool _answered = false;
+  bool _restoringMatch = false;
+  Image? _previousFrame;
+  Size? _before;
   Timer? _timer;
+  Timer? _deadline;
+  Timer? _stretchTimer;
+  bool _stretchGaveUp = false;
+  bool _stretching = false;
   final _notices = StreamController<MatchWindowNotice>.broadcast();
 
-  // The picture while the other computer catches up; see [opening] and
-  // [stretching]. They are worked out whenever listeners are told, never by the
-  // getters, which the page asks while it builds.
-  bool _awaitingFirst = false;
-  bool _opening = false;
-  bool _stretching = false;
-  bool _stretchGaveUp = false;
-  bool _computing = false;
-  Size? _before;
-  Timer? _openingTimer;
-  Timer? _stretchTimer;
+  /// The operation currently visible to the viewer.
+  MatchWindowPhase get phase => _phase;
 
-  /// What the other computer says now: whether it can do it, and the screen.
+  /// The opening request can be canceled even while it waits for a picture.
+  bool get canCancel => phase == MatchWindowPhase.opening;
+
+  /// The requested physical pixel size while opening or adjusting.
+  MatchWindowSize? get target => _target;
+
+  /// Pointer and keyboard input are discarded until the new picture is ready.
+  bool get blocksInput => switch (phase) {
+    MatchWindowPhase.opening ||
+    MatchWindowPhase.adjusting ||
+    MatchWindowPhase.canceling ||
+    MatchWindowPhase.closing => true,
+    _ => false,
+  };
+
+  bool get _ending => phase == MatchWindowPhase.canceling || phase == MatchWindowPhase.closing;
+
+  /// The negotiated availability and current host display.
   MatchWindowState get state => access.matchWindowState;
 
-  /// The screen of the other computer that matches the window is up.
+  /// The host reports an active match.
   bool get active => state.enabled;
 
-  /// Switching it on is under way.
-  bool get starting => _starting;
+  /// The opening command has yet to complete.
+  bool get starting => opening && !_answered && !_takingOver;
 
-  /// The switch shows on while it is on or coming on.
-  bool get switchedOn => active || starting;
+  /// The switch shows the requested state throughout the transition.
+  bool get switchedOn =>
+      (opening && !_takingOver) ||
+      phase == MatchWindowPhase.matched ||
+      phase == MatchWindowPhase.adjusting;
 
-  /// While it is on, the other computer shows nothing but its screen: it cannot
-  /// send several displays at once, or its app is too old to do that for a
-  /// match.
-  bool get showsOnlyScreen => switchedOn && !state.multiDisplay;
+  /// Whether the host can only send the matched display during a match.
+  bool get showsOnlyScreen => (active || opening) && !state.multiDisplay;
 
-  /// The screen is up and the tab shows it by itself, so it takes the size of
-  /// the window as it changes.
+  /// The matched display follows the window that shows it by itself.
   bool get following => active && _views.showsMatch;
 
-  /// Why the screen that is up does not follow the window; null while it does.
   MatchPause? get pause => !active || following
       ? null
       : _views.tiled
       ? MatchPause.tiled
       : MatchPause.elsewhere;
 
-  /// Switching it on (or taking it over) is under way, or it is on and the screen
-  /// has no picture of its own yet. The other computer needs seconds to make the
-  /// screen, move the windows and start sending it: the picture from before is
-  /// kept meanwhile, and the user is told what is going on. It ends with the
-  /// first picture of the screen; where frames do not pass through here (a native
-  /// texture) that cannot be seen, and it ends when the other computer has
-  /// answered. [kMatchOpeningLimit] is the longest it lasts.
-  bool get opening => _opening;
+  /// Creating the display or waiting for its first visible picture.
+  bool get opening => phase == MatchWindowPhase.opening;
 
-  /// The size of the display whose picture is kept while the tab shows the new
-  /// screen but [opening]; null when the tab does not (it still shows that
-  /// display itself, or something else).
-  Size? get holdSize => _opening && following ? _before : null;
+  /// Geometry of the previous main picture while opening or restoring.
+  Size? get holdSize => opening || _ending ? _before : null;
 
-  /// The window has a shape that the screen does not have yet, and the picture
-  /// of the screen is not there in the new shape: the page stretches what it has
-  /// over the whole window, as a black bar is worse than a little distortion. It
-  /// ends when the picture comes, or [kMatchStretchLimit] after the last change
-  /// of the window.
   bool get stretching => _stretching;
-
-  /// Taking the matching over from somebody else is under way. The other side
-  /// first puts its windows back and then opens the new screen, which can take
-  /// a few seconds.
   bool get takingOver => _takingOver;
-
-  /// Somebody else has the matching, so it cannot be switched on.
   bool get occupied => !active && state.unavailableCode == kMatchWindowOccupied;
 
-  /// The person on the roster with [id]; null where the other computer did not
-  /// say who, or the roster does not know them.
+  /// The person on the roster with [id], where known.
   CollaborationParticipant? participantOf(int? id) {
     final person = CollaborationLive.of(session)?.state.byId(id);
     return person?.kind == CollaborationParticipantKind.local ? null : person;
   }
 
-  /// Whoever has the matching now, if the roster knows them.
   CollaborationParticipant? get occupant => participantOf(state.occupantParticipantId);
-
-  /// Whether this viewer may take the matching over: it is for whoever
-  /// operates, or for the only person connected. The other computer decides in
-  /// the end.
   bool get canTakeOver => !(CollaborationLive.of(session)?.restricted ?? false);
-
   MatchHiDpi get hiDpi => _choice.hiDpi;
-
-  /// Things to tell the user: a failure, or the other side ending it.
   Stream<MatchWindowNotice> get notices => _notices.stream;
 
-  /// The page tells where the picture is drawn, each time that changes. It is
-  /// the one input all changes share: the pause starts again with each.
+  MatchWindowSize? get _size => _area == null ? null : matchWindowSizeFor(_area!, hiDpi);
+
+  /// Records the latest window geometry even while another size is in flight.
   void updateArea(MatchArea area) {
     if (_area == area) return;
     _area = area;
-    if (!active) {
+    if (phase == MatchWindowPhase.closed) {
       _maybeStart();
-    } else if (following) {
-      _wait();
+    } else if (following && !_ending) {
+      _restartStretchLimit();
+      if (phase == MatchWindowPhase.matched) _wait();
     }
-    _review();
+    _reviewStretch();
   }
 
-  /// Starts the pause again; the other computer is asked when it is over.
   void _wait() {
     _timer?.cancel();
     _timer = Timer(kMatchWindowDebounce, () {
+      _timer = null;
       unawaited(_resize());
-      _review();
+      _reviewStretch();
     });
-    _restartStretchLimit();
   }
 
-  /// The window changed: the picture is stretched for at most [kMatchStretchLimit]
-  /// from now (the limit starts with the stretching, which is looked at next).
   void _restartStretchLimit() {
     _stretchGaveUp = false;
     _stretchTimer?.cancel();
   }
 
-  /// The tab shows the screen by itself again, or no longer does. Nothing is
-  /// asked while it does not: what the window did meanwhile is looked at when it
-  /// does, after the same pause, and asked for if the size is not the one it has.
   void _onViews() {
-    final paused = pause != null;
-    if (paused == _wasPaused) return;
-    _wasPaused = paused;
-    if (paused) {
-      _timer?.cancel();
-    } else if (active) {
+    final now = following;
+    if (now == _wasFollowing) return;
+    _wasFollowing = now;
+    if (now && phase == MatchWindowPhase.matched) {
       _wait();
+    } else {
+      _timer?.cancel();
     }
-    _review();
+    _reviewStretch();
   }
 
-  /// The switch of the menu.
+  /// Changes the switch. Switching it off during opening cancels the request.
   Future<void> setOn(bool on) async {
-    if (_busy || on == switchedOn) return;
-    _choice = MatchWindowChoice(on: on, hiDpi: _choice.hiDpi);
+    if (_disconnected || session.currentState.isClosed || _ending) return;
+    if (!on && canCancel) return cancel();
+    if (on == switchedOn) return;
+    _wanted = on;
+    _choice = MatchWindowChoice(on: on, hiDpi: hiDpi);
     _remember();
-    _on = on;
     if (on) {
       await _start();
-      return;
-    }
-    _timer?.cancel();
-    if (!active) return;
-    _busy = true;
-    _awaitingFirst = false;
-    notifyListeners();
-    try {
-      await access.endMatchWindow();
-    } on Object catch (error) {
-      _notices.add(MatchWindowNotice(MatchWindowNoticeKind.endFailed, _codeOf(error)));
-    } finally {
-      _busy = false;
-      notifyListeners();
+    } else if (active || phase == MatchWindowPhase.adjusting) {
+      await _end(canceling: false);
     }
   }
 
-  /// The HiDPI option of the menu. While it is on, the other computer rebuilds
-  /// its screen at once: this is a click, not a window being dragged.
+  /// Cancels an opening match and restores the previous desktop.
+  Future<void> cancel() async {
+    if (!canCancel) return;
+    _wanted = false;
+    _choice = MatchWindowChoice(on: false, hiDpi: hiDpi);
+    _remember();
+    await _end(canceling: true);
+  }
+
+  /// Applies HiDPI immediately when matched, or after the pending picture arrives.
   Future<void> setHiDpi(MatchHiDpi value) async {
-    if (value == _choice.hiDpi) return;
+    if (value == hiDpi) return;
     _choice = MatchWindowChoice(on: _choice.on, hiDpi: value);
     _remember();
-    notifyListeners();
-    if (active) {
+    _restartStretchLimit();
+    _changed();
+    if (phase == MatchWindowPhase.matched) {
       _timer?.cancel();
-      _restartStretchLimit();
       await _resize();
     }
   }
 
-  /// Takes the matching over from the participant who has it: theirs ends and
-  /// one for this window starts. Only the user asks for this, never the app by
-  /// itself. From then on it is as if the user had switched it on.
-  Future<void> takeOver() async {
-    final area = _area;
-    final size = area == null ? null : matchWindowSizeFor(area, _choice.hiDpi);
-    if (size == null || _busy || active || session.currentState.isClosed) return;
-    _busy = _takingOver = true;
-    _beginOpening();
-    notifyListeners();
-    try {
-      await access.takeOverMatchWindow(size);
-      _requested = size;
-      _on = true;
-      _choice = MatchWindowChoice(on: true, hiDpi: _choice.hiDpi);
-      _remember();
-    } on Object catch (error) {
-      _awaitingFirst = false;
-      _notices.add(MatchWindowNotice(MatchWindowNoticeKind.takeOverFailed, _codeOf(error)));
-    } finally {
-      _busy = _takingOver = false;
-      notifyListeners();
-    }
-    if (_again) _afterRequest();
-  }
+  /// Starts a match by taking it over from another participant.
+  Future<void> takeOver() => _start(takeover: true);
 
   void _remember() => MatchWindowMemory.instance?.remember(session.peerId, _choice);
 
-  /// Starts when it is wanted (chosen last time, or just now), the other
-  /// computer can do it and the window has an area. Where somebody else has
-  /// it, that is told once and nothing is taken from them.
   void _maybeStart() {
-    final s = state;
-    if (!_on || active || _busy || !s.supported || _area == null) return;
-    if (s.unavailableCode == kMatchWindowOccupied) {
-      _on = false;
+    final current = state;
+    if (_disconnected ||
+        !_wanted ||
+        active ||
+        phase != MatchWindowPhase.closed ||
+        !current.supported ||
+        _size == null ||
+        session.currentState.isClosed) {
+      return;
+    }
+    if (current.unavailableCode == kMatchWindowOccupied) {
+      _wanted = false;
       _notices.add(
         MatchWindowNotice(
           MatchWindowNoticeKind.occupied,
           kMatchWindowOccupied,
-          s.occupantParticipantId,
+          current.occupantParticipantId,
         ),
       );
-    } else if (s.available) {
+    } else if (current.available) {
       unawaited(_start());
     }
   }
 
-  Future<void> _start() async {
-    final size = _area == null ? null : matchWindowSizeFor(_area!, _choice.hiDpi);
-    if (size == null || _busy || session.currentState.isClosed) return;
-    _busy = _starting = true;
-    _beginOpening();
-    notifyListeners();
-    try {
-      await access.startMatchWindow(size);
-      _requested = size;
-    } on Object catch (error) {
-      // The normal picture stays. What was chosen is not forgotten: the next
-      // session tries again.
-      _on = false;
-      _awaitingFirst = false;
-      final code = _codeOf(error);
-      _notices.add(
-        code == kMatchWindowOccupied
-            ? MatchWindowNotice(MatchWindowNoticeKind.occupied, code, state.occupantParticipantId)
-            : MatchWindowNotice(MatchWindowNoticeKind.startFailed, code),
-      );
-    } finally {
-      _busy = _starting = false;
-      notifyListeners();
-    }
-    if (_again) _afterRequest();
-  }
-
-  /// Asks for the size the area has now, unless that is what was asked for. The
-  /// size the other computer made of it can differ (it may have had to pick
-  /// another mode); that is shown as it is and not asked for again.
-  Future<void> _resize() async {
-    if (!_on || !following || session.currentState.isClosed) return;
-    if (_busy) {
-      _again = true;
+  Future<void> _start({bool takeover = false}) async {
+    final size = _size;
+    if (size == null ||
+        phase != MatchWindowPhase.closed ||
+        active ||
+        _disconnected ||
+        session.currentState.isClosed) {
       return;
     }
-    final size = _area == null ? null : matchWindowSizeFor(_area!, _choice.hiDpi);
-    final requested = _requested;
-    if (size == null || (requested != null && _sameSize(size, requested))) return;
-    _busy = true;
-    try {
-      await access.resizeMatchWindow(size);
-      _requested = size;
-    } on Object catch (error) {
-      if (access.matchWindowState.enabled) {
-        _notices.add(MatchWindowNotice(MatchWindowNoticeKind.resizeFailed, _codeOf(error)));
-      } else {
-        // The screen is gone: it ended without us.
-        _onState(access.matchWindowState);
-      }
-    } finally {
-      _busy = false;
-      notifyListeners();
-    }
-    if (_again) _afterRequest();
+    _takingOver = takeover;
+    await _applySize(
+      MatchWindowPhase.opening,
+      size,
+      takeover ? access.takeOverMatchWindow : access.startMatchWindow,
+    );
   }
 
-  /// A change came in while a request was out: look at the area again.
-  void _afterRequest() {
-    _again = false;
-    unawaited(_resize());
+  Future<void> _resize() async {
+    final size = _size;
+    final asked = _requested;
+    if (phase != MatchWindowPhase.matched ||
+        !_wanted ||
+        !following ||
+        size == null ||
+        (asked != null && _sameSize(size, asked))) {
+      return;
+    }
+    await _applySize(MatchWindowPhase.adjusting, size, access.resizeMatchWindow);
+  }
+
+  Future<void> _applySize(
+    MatchWindowPhase next,
+    MatchWindowSize size,
+    Future<MatchedDisplay> Function(MatchWindowSize) send,
+  ) async {
+    final generation = _begin(next, size);
+    final takeover = _takingOver;
+    if (next == MatchWindowPhase.opening && !takeover) {
+      _deadline = Timer(kMatchOpeningLimit, () {
+        if (!_current(generation)) return;
+        _noticeFailure(next, 'timeout');
+        _wanted = false;
+        unawaited(_end(canceling: true));
+      });
+    }
+    try {
+      final display = await send(size);
+      if (!_current(generation)) {
+        // A successful start can arrive after an already completed cancel.
+        if (next == MatchWindowPhase.opening &&
+            !_wanted &&
+            !_disconnected &&
+            !session.currentState.isClosed &&
+            !switchedOn) {
+          await _end(canceling: true);
+        }
+        return;
+      }
+      _result = display;
+      _requested = size;
+      _answered = true;
+      if (takeover) {
+        _wanted = true;
+        _choice = MatchWindowChoice(on: true, hiDpi: hiDpi);
+        _remember();
+      }
+      _checkFrame();
+      if (_current(generation) && blocksInput) _changed();
+    } on Object catch (error) {
+      if (!_current(generation)) return;
+      final code = _codeOf(error);
+      if (code == 'closed') {
+        _sessionEnded();
+        return;
+      }
+      if (state.failureCode == kMatchWindowHostRestored) {
+        _hostEnded(state);
+        return;
+      }
+      _noticeFailure(next, code);
+      if (code == 'timeout') {
+        _wanted = false;
+        await _end(canceling: next == MatchWindowPhase.opening);
+        return;
+      }
+      if (next == MatchWindowPhase.adjusting && active) {
+        _requested = size;
+        _settle(MatchWindowPhase.matched);
+        if (_size case final latest? when !_sameSize(latest, size)) unawaited(_resize());
+      } else {
+        _wanted = false;
+        _settle(MatchWindowPhase.closed);
+      }
+    }
+  }
+
+  void _noticeFailure(MatchWindowPhase request, String? code) {
+    final notice = switch ((request, code)) {
+      (MatchWindowPhase.adjusting, _) => MatchWindowNotice(
+        MatchWindowNoticeKind.resizeFailed,
+        code,
+      ),
+      (_, kMatchWindowOccupied) when !_takingOver => MatchWindowNotice(
+        MatchWindowNoticeKind.occupied,
+        code,
+        state.occupantParticipantId,
+      ),
+      _ => MatchWindowNotice(
+        _takingOver ? MatchWindowNoticeKind.takeOverFailed : MatchWindowNoticeKind.startFailed,
+        code,
+      ),
+    };
+    _notices.add(notice);
+  }
+
+  Future<void> _end({required bool canceling, bool retry = true}) async {
+    final restoredMatch = active || _wasActive || _restoringMatch;
+    final generation = _begin(canceling ? MatchWindowPhase.canceling : MatchWindowPhase.closing);
+    _restoringMatch = restoredMatch;
+    try {
+      await access.endMatchWindow();
+    } on Object catch (error) {
+      if (!_current(generation)) return;
+      final code = _codeOf(error);
+      if (code == 'closed') {
+        _sessionEnded();
+        return;
+      }
+      if (code == 'timeout') {
+        if (retry) await _end(canceling: canceling, retry: false);
+        return;
+      }
+      if (active && code != 'virtual_display_not_found') {
+        _settle(MatchWindowPhase.matched);
+        return;
+      }
+    }
+    if (!_current(generation)) return;
+    if (!active && _views.access.subscribedDisplayIds.isEmpty) {
+      await _views.restoreMainSubscription();
+    }
+    if (!_current(generation)) return;
+    _answered = true;
+    _checkFrame();
+  }
+
+  int _begin(MatchWindowPhase next, [MatchWindowSize? size]) {
+    final generation = ++_generation;
+    _timer?.cancel();
+    _deadline?.cancel();
+    if (!blocksInput || _before == null) {
+      final shown = _views.mainDisplayId;
+      final display = session.currentDisplays.where((display) => display.id == shown).firstOrNull;
+      _before = display == null ? null : Size(display.width.toDouble(), display.height.toDouble());
+    }
+    _previousFrame = session.latestFrame;
+    _target = size;
+    _result = null;
+    _answered = false;
+    _phase = next;
+    _views.setMatchTransition(true);
+    _changed();
+    return generation;
+  }
+
+  bool _current(int generation) =>
+      generation == _generation && !_disconnected && !session.currentState.isClosed;
+
+  void _settle(MatchWindowPhase next) {
+    _deadline?.cancel();
+    _timer?.cancel();
+    _target = null;
+    _result = null;
+    _before = null;
+    _previousFrame = null;
+    _takingOver = false;
+    _restoringMatch = false;
+    if (next == MatchWindowPhase.closed) _requested = null;
+    _phase = next;
+    _views.setMatchTransition(false);
+    _changed();
+  }
+
+  void _sessionEnded() {
+    if (_disconnected) return;
+    _disconnected = true;
+    _wanted = false;
+    _generation++;
+    _settle(MatchWindowPhase.closed);
   }
 
   void _onState(MatchWindowState next) {
+    if (session.currentState.isClosed || _disconnected) return;
     final ended = _wasActive && !next.enabled;
     _wasActive = next.enabled;
-    _wasPaused = pause != null;
-    if (ended) {
-      _timer?.cancel();
-      _stretchTimer?.cancel();
-      _stretchGaveUp = false;
-      _awaitingFirst = false;
-      _requested = null;
-      // Ended by the user's own switch it is not news; so is a session that
-      // is over. Otherwise the other side did it, and the user is told once.
-      if (_on && !session.currentState.isClosed) {
-        _on = false;
-        final by = next.takenOverByParticipantId;
-        _notices.add(
-          by != null || next.failureCode == kMatchWindowTakenOver
-              ? MatchWindowNotice(MatchWindowNoticeKind.takenOver, next.failureCode, by)
-              : MatchWindowNotice(MatchWindowNoticeKind.hostEnded, next.failureCode),
-        );
-      }
+    final takenOver = next.takenOverByParticipantId;
+    final takeoverNotice = next.failureCode == kMatchWindowTakenOver && takenOver != _lastTakeover;
+    _lastTakeover = takenOver;
+    if (!_ending &&
+        (takeoverNotice ||
+            next.failureCode == kMatchWindowHostRestored && blocksInput ||
+            ended && phase == MatchWindowPhase.matched)) {
+      _hostEnded(next);
+      return;
     }
-    notifyListeners();
+    _checkFrame();
+    _changed();
     _maybeStart();
   }
 
-  /// The tab keeps what it shows until the screen that is about to match the
-  /// window has a picture. Called when a request for the screen goes out.
-  void _beginOpening() {
-    _awaitingFirst = true;
-    final shown = _views.mainDisplayId;
-    final display = session.currentDisplays.where((d) => d.id == shown).firstOrNull;
-    _before = display == null ? null : Size(display.width.toDouble(), display.height.toDouble());
-    _openingTimer?.cancel();
-    _openingTimer = Timer(kMatchOpeningLimit, () {
-      _awaitingFirst = false;
-      _review();
-    });
+  void _hostEnded(MatchWindowState next) {
+    _wanted = false;
+    _generation++;
+    _settle(MatchWindowPhase.closed);
+    final code = next.failureCode;
+    final by = next.takenOverByParticipantId;
+    // A native host can send a selection update before confirming the takeover.
+    if (by == null && code == null && session is SessionFramePresentation) return;
+    _notices.add(
+      MatchWindowNotice(
+        switch (code) {
+          kMatchWindowTakenOver => MatchWindowNoticeKind.takenOver,
+          kMatchWindowHostRestored => MatchWindowNoticeKind.hostRestored,
+          _ when by != null => MatchWindowNoticeKind.takenOver,
+          _ => MatchWindowNoticeKind.hostEnded,
+        },
+        code,
+        by,
+      ),
+    );
   }
 
-  /// Frames of the session come through here (not as a native texture): the
-  /// picture of the screen may have arrived.
-  void _onFrame() {
-    if (_opening || _stretching) _review();
-  }
-
-  /// Tells the listeners if what the picture waits for has changed.
-  void _review() {
-    if (_computing) return;
-    final opening = _opening;
-    final stretching = _stretching;
-    _work();
-    if (opening != _opening || stretching != _stretching) super.notifyListeners();
-  }
-
-  /// Everything that is told is worked out first, so that a listener that asks
-  /// gets the answer for now.
-  @override
-  void notifyListeners() {
-    if (!_computing) _work();
-    super.notifyListeners();
-  }
-
-  void _work() {
-    _computing = true;
-    try {
-      if (session.currentState.isClosed) {
-        _awaitingFirst = false;
-        _opening = _stretching = false;
-        return;
-      }
-      if (_awaitingFirst && _arrived()) {
-        _awaitingFirst = false;
-        _openingTimer?.cancel();
-      }
-      _opening = _awaitingFirst;
-      _stretching = !_opening && _stretches();
-      // Nothing waits for these once there is nothing to wait for.
-      if (!_opening) _openingTimer?.cancel();
-      if (!_stretching) {
-        _stretchTimer?.cancel();
-      } else if (!(_stretchTimer?.isActive ?? false)) {
-        _stretchTimer = Timer(kMatchStretchLimit, () {
-          _stretchGaveUp = true;
-          _review();
-        });
-      }
-    } finally {
-      _computing = false;
+  void _checkFrame() {
+    if (!blocksInput || !_answered || session.currentState.isClosed || !_frameReady()) {
+      _reviewStretch();
+      return;
     }
+    if (_ending) {
+      _settle(MatchWindowPhase.closed);
+      return;
+    }
+    _settle(MatchWindowPhase.matched);
+    unawaited(_resize());
   }
 
-  /// Whether frames pass through here, so that it can be seen what size the
-  /// picture has. A native texture shows nothing of that.
-  bool get _seesFrames => session.textureId == null && session.frames != null;
-
-  /// The picture the page draws has the shape of [display].
-  bool _pictureFits(MatchedDisplay display) {
+  bool _frameReady() {
+    if (_ending ? active : state.display?.id != _result?.id) return false;
+    final source = session;
+    if (source is SessionFramePresentation) {
+      // The command reply already attests to the texture submission for its
+      // generation. An older presentation event alone cannot finish a request.
+      return (source as SessionFramePresentation).hasPresentedFrame() != false ||
+          source is SessionAssistance &&
+              !(source as SessionAssistance).grantedPermissions.contains(SessionPermission.view);
+    }
+    if (session.textureId != null || session.frames == null) return true;
     final frame = session.latestFrame;
-    return frame != null && _hasShapeOf(frame.width, frame.height, display);
+    if (_ending && !_restoringMatch && !active) return true;
+    if (frame == null || identical(frame, _previousFrame)) return false;
+    if (!_ending) {
+      final display = _result;
+      return display != null && _hasShapeOf(frame.width, frame.height, display);
+    }
+    final display = SessionDisplayViews.normalDisplays(
+      session.currentDisplays,
+    ).where((display) => display.id == session.activeDisplayId).firstOrNull;
+    return display != null &&
+        _hasShapeOf(
+          frame.width,
+          frame.height,
+          MatchedDisplay(
+            id: display.id,
+            width: display.width,
+            height: display.height,
+            hiDpi: display.scale == 2,
+          ),
+        );
   }
 
-  /// The screen has its first picture, or the other computer answered (it is
-  /// done, or it failed) where that cannot be seen.
-  bool _arrived() {
-    final display = state.display;
-    if (display != null && _seesFrames) return _pictureFits(display);
-    return !_busy;
+  void _changed() {
+    _updateStretch();
+    notifyListeners();
   }
 
-  /// The window is not the shape of the screen yet, or the picture is not.
-  bool _stretches() {
+  void _reviewStretch() {
+    final previous = _stretching;
+    _updateStretch();
+    if (previous != _stretching) notifyListeners();
+  }
+
+  void _updateStretch() {
     final display = state.display;
-    final want = _area == null ? null : matchWindowSizeFor(_area!, _choice.hiDpi);
-    if (!_on || !following || _stretchGaveUp || display == null || want == null) return false;
-    final asked = _requested;
-    // What the other computer made of the request is what it is, also where it
-    // is not what was asked for.
-    final settled =
-        !_busy && !(_timer?.isActive ?? false) && asked != null && _sameSize(want, asked);
-    final sized = settled || (display.width == want.width && display.height == want.height);
-    return !(sized && (!_seesFrames || _pictureFits(display)));
+    final want = _size;
+    _stretching =
+        !_stretchGaveUp &&
+        _wanted &&
+        following &&
+        !opening &&
+        !_ending &&
+        display != null &&
+        want != null &&
+        !(_requested != null &&
+            _sameSize(want, _requested!) &&
+            phase == MatchWindowPhase.matched) &&
+        !(display.width == want.width &&
+            display.height == want.height &&
+            (session.latestFrame == null ||
+                _hasShapeOf(session.latestFrame!.width, session.latestFrame!.height, display)));
+    if (!_stretching) {
+      _stretchTimer?.cancel();
+    } else if (!(_stretchTimer?.isActive ?? false)) {
+      _stretchTimer = Timer(kMatchStretchLimit, () {
+        _stretchGaveUp = true;
+        _reviewStretch();
+      });
+    }
   }
 
   static String? _codeOf(Object error) => error is KdError ? error.code : null;

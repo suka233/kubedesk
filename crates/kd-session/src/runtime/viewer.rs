@@ -186,6 +186,8 @@ pub struct MatchWindowState {
     pub occupant_participant_id: Option<u64>,
     /// Who took over this session's match. Cleared when this session matches again.
     pub taken_over_by_participant_id: Option<u64>,
+    /// Whether the host confirmed a local desktop restoration.
+    pub restored_locally: bool,
 }
 
 #[derive(Clone)]
@@ -868,6 +870,7 @@ impl ViewerSession {
                 wire::VirtualDisplayStatus::Unspecified
             },
             display: None,
+            restored_locally: false,
             failure: None,
             occupant_participant_id: None,
             taken_over_by_participant_id: None,
@@ -1218,6 +1221,9 @@ impl ViewerSession {
             HashMap::<u64, oneshot::Sender<Result<Option<wire::MatchedDisplay>>>>::new();
         let mut selection_after_match = VecDeque::new();
         let mut match_nonce = 0_u64;
+        let mut match_action = wire::MatchWindowAction::Unspecified;
+        let mut match_answered = true;
+        let mut local_restore_notice = false;
         let app_view = self.app_view_control.supported;
         let app_view_multi = self.app_view.borrow().multi_supported;
         let mut app_requests = HashMap::new();
@@ -1345,7 +1351,7 @@ impl ViewerSession {
                             let present = |id: u64| list.displays.iter().any(|display| display.id == id);
                             display_codecs.retain(|id, _| *id >= 1 << 40 || present(*id));
                             let selection = self.selected.borrow().clone();
-                            if desktop_active && self.grants.borrow().contains(&Permission::View)
+                            if match_answered && desktop_active && self.grants.borrow().contains(&Permission::View)
                                 && changing_displays
                                 && self.app_view.borrow().display.as_ref().is_none_or(|app| present(app.id))
                                 && self.match_window.borrow().display.is_none_or(|matched|
@@ -1392,10 +1398,46 @@ impl ViewerSession {
                             }
                         }
                         Some(Payload::MatchWindowResult(result)) if match_window => {
-                            let response = self.update_match_window(&result, multi_match)?;
-                            if let Some(subscription) = result.subscription {
+                            use wire::MatchWindowAction::End;
+                            let status = result.status();
+                            if result.request_id == 0 && status == wire::VirtualDisplayStatus::Success
+                                && result.display.is_none() && result.subscription.is_none() {
+                                local_restore_notice = true;
+                                continue;
+                            }
+                            let reply = match_requests.remove(&result.request_id);
+                            let superseded = result.request_id != 0 && result.request_id != match_nonce;
+                            let abandoned = result.request_id != 0 && result.request_id == match_nonce && match_action != End
+                                && reply.as_ref().is_none_or(oneshot::Sender::is_closed);
+                            if status == wire::VirtualDisplayStatus::Success && result.display.is_some()
+                                && (abandoned || superseded && match_action == End && match_answered) {
+                                // An End already on the control stream covers earlier replies.
+                                // Once it has answered, a late success needs its own cleanup.
+                                match_nonce += 1;
+                                match_action = End;
+                                match_answered = false;
+                                sender.send(message(Payload::MatchWindowRequest(wire::MatchWindowRequest {
+                                    request_id: match_nonce, action: End as i32, size: None,
+                                }))).await?;
+                                continue;
+                            }
+                            if superseded {
+                                if let Some(reply) = reply { let _ = reply.send(Err(Error::Unavailable)); }
+                                continue;
+                            }
+                            if result.request_id != 0 { match_answered = true; }
+                            let response = self.update_match_window(&result, multi_match, std::mem::take(&mut local_restore_notice))?;
+                            let restored = result.request_id != 0 && match_action == End
+                                && result.display.is_none()
+                                && (result.subscription.is_some()
+                                    || matches!(status, wire::VirtualDisplayStatus::Success | wire::VirtualDisplayStatus::NotFound));
+                            if restored {
+                                self.frames.send_replace(None);
+                                self.display_frames.send_modify(|frames| frames.retain(|id, _| *id >= 1 << 40));
+                            }
+                            if result.subscription.is_some() || restored {
                                 let selected = self.selected.borrow().clone().unwrap_or_default();
-                                if selected != subscription.display_ids {
+                                if result.subscription.is_some_and(|subscription| selected != subscription.display_ids) {
                                     sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays {
                                         display_ids: selected.clone(), ..Default::default() }))).await?;
                                 }
@@ -1404,7 +1446,7 @@ impl ViewerSession {
                                     sender.send(message(Payload::KeyframeRequest(wire::KeyframeRequest { display_id }))).await?;
                                 }
                             }
-                            if let Some(reply) = match_requests.remove(&result.request_id) {
+                            if let Some(reply) = reply {
                                 let _ = reply.send(response);
                             }
                         }
@@ -1724,11 +1766,11 @@ impl ViewerSession {
                                 let _ = reply.send(Err(Error::Unavailable));
                                 continue;
                             }
-                            if !multi_match && (self.match_window.borrow().display.is_some() || !match_requests.is_empty()) {
+                            if !match_answered || !multi_match && self.match_window.borrow().display.is_some() {
                                 let _ = reply.send(Ok(()));
                                 continue;
                             }
-                            if !match_requests.is_empty() || !app_requests.is_empty() {
+                            if !app_requests.is_empty() {
                                 if selection_after_match.len() >= 16 {
                                     let _ = reply.send(Err(Error::QueueFull));
                                 } else {
@@ -1755,11 +1797,11 @@ impl ViewerSession {
                                 let _ = reply.send(Err(Error::PermissionDenied));
                                 continue;
                             }
-                            if !multi_match && (self.match_window.borrow().display.is_some() || !match_requests.is_empty()) {
+                            if !match_answered || !multi_match && self.match_window.borrow().display.is_some() {
                                 let _ = reply.send(Ok(()));
                                 continue;
                             }
-                            if !match_requests.is_empty() || !app_requests.is_empty() {
+                            if !app_requests.is_empty() {
                                 if selection_after_match.len() >= 16 {
                                     let _ = reply.send(Err(Error::QueueFull));
                                 } else {
@@ -1844,6 +1886,18 @@ impl ViewerSession {
                                 continue;
                             }
                             match_nonce += 1;
+                            match_action = action;
+                            match_answered = false;
+                            for selection in selection_after_match.drain(..) {
+                                if let Command::Select(_, reply) | Command::Subscribe(_, reply) = selection {
+                                    let _ = reply.send(Ok(()));
+                                }
+                            }
+                            if action != wire::MatchWindowAction::End {
+                                self.match_window.send_if_modified(|state| {
+                                    std::mem::replace(&mut state.restored_locally, false)
+                                });
+                            }
                             sender.send(message(Payload::MatchWindowRequest(wire::MatchWindowRequest {
                                 request_id: match_nonce, action: action as i32, size,
                             }))).await?;
@@ -2076,6 +2130,7 @@ impl ViewerSession {
         &self,
         result: &wire::MatchWindowResult,
         multi_match: bool,
+        restored_locally: bool,
     ) -> Result<Result<Option<wire::MatchedDisplay>>> {
         let status = result.status();
         if status == wire::VirtualDisplayStatus::Unspecified {
@@ -2134,11 +2189,16 @@ impl ViewerSession {
                 && self.grants.borrow().contains(&Permission::View)
             {
                 // An explicit selection can cross the host's end notification.
-                current
+                let retained: Vec<_> = current
                     .iter()
                     .copied()
                     .filter(|&id| id != previous.id && contains(id, None))
-                    .collect()
+                    .collect();
+                if retained.is_empty() && restored_locally {
+                    ids.clone()
+                } else {
+                    retained
+                }
             } else {
                 ids.clone()
             };
@@ -2161,8 +2221,12 @@ impl ViewerSession {
             };
             if status == wire::VirtualDisplayStatus::TakenOver {
                 next.taken_over_by_participant_id = result.taken_over_by_participant_id;
+                next.restored_locally = false;
             } else if status == wire::VirtualDisplayStatus::Success && display.is_some() {
                 next.taken_over_by_participant_id = None;
+                next.restored_locally = false;
+            } else if restored_locally {
+                next.restored_locally = true;
             }
             if status == wire::VirtualDisplayStatus::Occupied
                 && let Some(id) = result.occupant_participant_id.filter(|&id| id != 0)

@@ -9,6 +9,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kd_ui/kd_ui.dart';
 import 'package:kubedesk_desktop/features/session/remote_video_view.dart';
@@ -142,6 +143,176 @@ Future<void> _giveUpWaiting(WidgetTester tester) => tester.pump(const Duration(s
 void main() {
   tearDown(() => MatchWindowMemory.instance = null);
 
+  group('match request generations', () {
+    testWidgets('opening can be canceled while the start reply is pending', (tester) async {
+      final s = await _pump(tester);
+      final match = _match(s);
+      final notices = <MatchWindowNotice>[];
+      addTearDown(match.notices.listen(notices.add).cancel);
+      s.startAnswer = Completer<void>();
+      final start = match.setOn(true);
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.opening);
+      expect(match.canCancel, isTrue);
+      expect((match.target?.width, match.target?.height), (1000, 600));
+      await match.setOn(false);
+      expect(match.phase, MatchWindowPhase.canceling);
+      expect(match.switchedOn, isFalse);
+      expect(s.ended, 1);
+      s.startAnswer!.complete();
+      await start;
+      s.show(solidPicture(_next, 1920, 1080));
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.closed);
+      expect(match.blocksInput, isFalse);
+      expect(notices, isEmpty);
+    });
+
+    testWidgets('the first picture applies the latest viewport and HiDPI once', (tester) async {
+      final s = await _pump(tester);
+      final match = _match(s);
+      s.startAnswer = Completer<void>();
+      final start = match.setOn(true);
+      await tester.pump();
+      final oldId = s.matchWindowState.display!.id;
+      await _window(tester, const Size(1200, 600));
+      await match.setHiDpi(MatchHiDpi.on);
+      expect(s.resized, isEmpty);
+      s.startAnswer!.complete();
+      await start;
+      expect(match.phase, MatchWindowPhase.opening);
+      expect(s.started, hasLength(1));
+      s.show(solidPicture(_next, 1000, 600));
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.adjusting);
+      expect((s.resized.single.width, s.resized.single.hiDpi), (1200, true));
+      final replacement = s.matchWindowState.display!.id;
+      expect(replacement, isNot(oldId));
+      s.show(solidPicture(_next, 1200, 600));
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.matched);
+      expect(match.following, isTrue);
+      expect(SessionDisplayViews.of(s)!.mainDisplayId, replacement);
+      await _window(tester, const Size(1100, 600));
+      await tester.pump(kMatchWindowDebounce);
+      expect(s.resized.map((size) => size.width), [1200, 1100]);
+      s.show(solidPicture(_next, 1100, 600));
+      await tester.pump();
+    });
+
+    testWidgets('closing the session ignores a pending start without a notice', (tester) async {
+      final s = await _pump(tester);
+      final match = _match(s);
+      final notices = <MatchWindowNotice>[];
+      addTearDown(match.notices.listen(notices.add).cancel);
+      s.startAnswer = Completer<void>();
+      final start = match.setOn(true);
+      await tester.pump();
+      await s.close();
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.closed);
+      s.startAnswer!.completeError(const KdError('closed', 'Session closed'));
+      await start;
+      await tester.pump();
+      expect(notices, isEmpty);
+      expect(s.ended, 0);
+    });
+
+    testWidgets('a start success after timeout and cancellation is restored again', (tester) async {
+      final s = _LateMatchMac();
+      await _pump(tester, session: s);
+      final match = _match(s);
+      final notices = <MatchWindowNotice>[];
+      addTearDown(match.notices.listen(notices.add).cancel);
+      final start = match.setOn(true);
+      await tester.pump(kMatchOpeningLimit);
+      expect(match.phase, MatchWindowPhase.closed);
+      expect(s.ended, 1);
+      expect(notices.single.code, 'timeout');
+      s.create.complete();
+      await start;
+      expect(s.ended, 2);
+      expect(s.matchWindowState.enabled, isFalse);
+      s.show(solidPicture(_next, 1920, 1080));
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.closed);
+      expect(notices, hasLength(1));
+    });
+
+    testWidgets('desktop selections during opening cannot replace the match on the main tab', (
+      tester,
+    ) async {
+      final s = await _pump(tester);
+      final match = _match(s);
+      final views = SessionDisplayViews.of(s)!;
+      final physical = s.activeDisplayId!;
+      s.startAnswer = Completer<void>();
+      final start = match.setOn(true);
+      await tester.pump();
+      await views.selectMain(physical);
+      await views.followMain(physical);
+      await views.setTiled(true);
+      expect(
+        await views.openTab(physical, controls: FakeWindowControls(), title: 'Display'),
+        isFalse,
+      );
+      s.startAnswer!.complete();
+      await start;
+      s.show(solidPicture(_next, 1000, 600));
+      await tester.pump();
+      expect(views.tiled, isFalse);
+      expect(views.mainDisplayId, s.matchWindowState.display?.id);
+      expect(match.following, isTrue);
+    });
+
+    testWidgets('closing holds the matched picture until a physical frame is presented', (
+      tester,
+    ) async {
+      final s = await _pump(tester);
+      final match = _match(s);
+      await match.setOn(true);
+      s.show(solidPicture(_old, 1000, 600));
+      await tester.pump();
+      await match.setOn(false);
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.closing);
+      expect(match.blocksInput, isTrue);
+      expect(match.holdSize, const Size(1000, 600));
+      expect(_is((await _pixels(tester)).at(300, 200), _old), isTrue);
+      s.show(solidPicture(_next, 1920, 1080));
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.closed);
+      expect(match.holdSize, isNull);
+      expect(_is((await _pixels(tester)).at(300, 200), _next), isTrue);
+    });
+
+    testWidgets('a tiled view keeps its display layout until the physical frame', (tester) async {
+      final s = await _pump(tester);
+      final match = _match(s);
+      final views = SessionDisplayViews.of(s)!;
+      await match.setOn(true);
+      s.show(solidPicture(_old, 1000, 600));
+      await tester.pump();
+      final matchedId = s.matchWindowState.display!.id;
+      await views.setTiled(true);
+      await tester.pump();
+      await match.setOn(false);
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.closing);
+      expect(
+        views.tileDisplays(s.currentDisplays).map((display) => display.id),
+        contains(matchedId),
+      );
+      s.show(solidPicture(_next, 1920, 1080));
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.closed);
+      expect(
+        views.tileDisplays(s.currentDisplays).map((display) => display.id),
+        isNot(contains(matchedId)),
+      );
+    });
+  });
+
   group('while the screen of the match has no picture', () {
     testWidgets('the picture from before stays, in its own shape, and the notice says why', (
       tester,
@@ -230,10 +401,11 @@ void main() {
       s.show(solidPicture(_next, 1000, 600));
       await tester.pump();
       expect(match.starting, isTrue);
-      expect(match.opening, isFalse);
-      expect(_is((await _pixels(tester)).at(5, 5), _next), isTrue);
+      expect(match.opening, isTrue);
       s.startAnswer!.complete();
       await tester.pump();
+      expect(match.phase, MatchWindowPhase.matched);
+      expect(_is((await _pixels(tester)).at(5, 5), _next), isTrue);
     });
 
     testWidgets('the picture from before is not live: the pointer is not sent, until the new one '
@@ -274,8 +446,7 @@ void main() {
       expect(cursor, findsOneWidget);
     });
 
-    testWidgets('it does not wait for ever: the picture of the screen is shown as it is after '
-        '30 s', (tester) async {
+    testWidgets('an opening picture timeout restores the physical display', (tester) async {
       final s = await _pump(tester);
       final mouse = await _Mouse.over(tester);
       final match = _match(s);
@@ -284,15 +455,18 @@ void main() {
       expect(match.opening, isTrue);
       await tester.pump(const Duration(seconds: 2));
       expect(match.opening, isFalse);
+      expect(match.phase, MatchWindowPhase.canceling);
+      expect(match.blocksInput, isTrue);
+      expect(s.ended, 1);
+      s.show(solidPicture(_next, 1920, 1080));
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.closed);
       expect(_view(tester).holdSize, isNull);
       expect(_view(tester).heldPicture, isFalse);
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(_pill), findsNothing);
       await mouse.click(const Offset(500, 300));
       expect(s.moves, isNotEmpty);
-      // What the other computer sent is not of the shape of the screen, and the
-      // picture is stretched for the 3 s that stretching lasts.
-      await tester.pump(const Duration(seconds: 4));
     });
 
     testWidgets('a start that fails leaves the normal picture, with no notice about waiting', (
@@ -497,16 +671,20 @@ void main() {
       // The screen is 1200x600 now, with a picture that is not yet.
       expect(_match(s).stretching, isTrue);
       await mouse.click(const Offset(900, 300));
-      expect(s.moves.last.dx, closeTo(900, 0.01));
+      expect(s.moves, isEmpty);
+      expect(s.buttons, isEmpty);
 
       s.show(solidPicture(_next, 1200, 600));
       await tester.pump();
+      expect(_match(s).phase, MatchWindowPhase.matched);
+      await tester.pump();
+      expect(_view(tester).heldPicture, isFalse);
       s.moves.clear();
-      await mouse.click(const Offset(900, 300));
-      expect(s.moves.last.dx, closeTo(900, 0.01));
+      await mouse.click(const Offset(950, 320));
+      expect(s.moves.last.dx, closeTo(950, 0.01));
     });
 
-    testWidgets('the pointer is fitted again after the 3 s, and a bar is no place to click', (
+    testWidgets('stopping the stretch does not reopen input during a resize', (
       tester,
     ) async {
       final s = await matched(tester);
@@ -516,8 +694,8 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       expect(_match(s).stretching, isFalse);
       await mouse.click(const Offset(900, 300));
-      expect(s.moves.last.dx, closeTo(800, 0.01));
-      s.moves.clear();
+      expect(s.moves, isEmpty);
+      expect(s.buttons, isEmpty);
       await mouse.click(const Offset(50, 300));
       expect(s.moves, isEmpty);
       s.resizeAnswer!.complete();
@@ -564,6 +742,16 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
     });
   });
+}
+
+class _LateMatchMac extends HeldPictureMac {
+  final create = Completer<void>();
+
+  @override
+  Future<MatchedDisplay> startMatchWindow(MatchWindowSize size) async {
+    await create.future;
+    return super.startMatchWindow(size);
+  }
 }
 
 /// A mock whose picture comes as a texture, which cannot be looked at from here.

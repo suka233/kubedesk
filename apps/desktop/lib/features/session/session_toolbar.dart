@@ -993,7 +993,9 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final holder = match.occupant;
     final holderName = holder == null ? null : participantName(l, holder);
     // With several people connected it is for whoever operates.
-    final usable = (state.available || on) && sharedWhy == null;
+    final restoring =
+        match.phase == MatchWindowPhase.canceling || match.phase == MatchWindowPhase.closing;
+    final usable = match.canCancel || (state.available || on) && sharedWhy == null && !restoring;
     final display = state.display;
     final unavailable = l.sessionMatchUnavailable(matchWindowReasonText(l, state.unavailableCode));
     // Somebody having it is the reason that counts, also while several people
@@ -1002,9 +1004,11 @@ class _SessionToolbarState extends State<SessionToolbar> {
         ? (holderName == null ? unavailable : l.sessionMatchOccupiedBy(holderName))
         : sharedWhy ?? unavailable;
     final pause = match.pause;
-    final subtitle = !usable
+    final subtitle = restoring
+        ? l.sessionMatchHint
+        : !usable
         ? reason
-        : match.starting
+        : match.opening
         ? l.sessionMatchStarting
         : display == null
         ? l.sessionMatchHint
@@ -1031,7 +1035,9 @@ class _SessionToolbarState extends State<SessionToolbar> {
       closeOnActivate: false,
       leadingIcon: const Icon(Icons.aspect_ratio_rounded),
       style: _dimmedStyle(),
-      onPressed: usable && !match.starting ? () => unawaited(match.setOn(!on)) : null,
+      onPressed: usable
+          ? () => unawaited(match.canCancel ? match.cancel() : match.setOn(!on))
+          : null,
       child: Padding(
         // The row that takes it over hangs under this one: each gets some air.
         padding: EdgeInsets.symmetric(vertical: occupied ? 5 : 0),
@@ -1052,7 +1058,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
                       ),
                     ),
                     const SizedBox(height: 2),
-                    if (!usable && occupied && holder != null && holderName != null)
+                    if (occupied && holder != null && holderName != null)
                       MatchOccupantLine(
                         key: const ValueKey('match-window-occupant'),
                         person: holder,
@@ -1091,7 +1097,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
     return [
       Semantics(
         toggled: on,
-        child: usable ? row : Tooltip(message: reason, child: row),
+        child: usable || restoring ? row : Tooltip(message: reason, child: row),
       ),
       if (occupied) _takeOverEntry(l, match, holderName),
       SubmenuButton(

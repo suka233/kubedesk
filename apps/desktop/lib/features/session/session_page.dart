@@ -1525,7 +1525,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                       ? VideoScaleMode.fit
                       : _view.scaleMode,
                   holdSize: _match?.holdSize,
-                  heldPicture: _match?.holdSize != null,
+                  heldPicture: _match?.blocksInput ?? false,
                   showRemoteCursor: _view.showRemoteCursor,
                   swapMouseButtons: _view.swapMouseButtons,
                   inputMethodMode: _view.inputMethodMode,

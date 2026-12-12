@@ -55,6 +55,7 @@ String matchWindowReasonText(AppLocalizations l, String? code) => switch (code) 
   'virtual_display_occupied' => l.sessionMatchWhyOccupied,
   'virtual_display_accessibility_denied' => l.sessionMatchWhyAccessibility,
   'virtual_display_move_failed' => l.sessionMatchWhyMove,
+  KdErrorCode.controlRequired => l.sessionMatchTakeOverWhyControl,
   _ => l.sessionMatchWhyOther,
 };
 
@@ -91,7 +92,7 @@ String matchWindowNoticeText(
     MatchWindowNoticeKind.startFailed => l.sessionMatchFailedStart(reason),
     MatchWindowNoticeKind.occupied => _occupiedText(l, who, canTakeOver),
     MatchWindowNoticeKind.resizeFailed => l.sessionMatchFailedResize(reason),
-    MatchWindowNoticeKind.endFailed => l.sessionMatchFailedEnd(reason),
+    MatchWindowNoticeKind.hostRestored => l.sessionMatchEndedByHost,
     MatchWindowNoticeKind.hostEnded =>
       notice.code == null ? l.sessionMatchEndedByHost : l.sessionMatchEndedBecause(reason),
     MatchWindowNoticeKind.takenOver =>

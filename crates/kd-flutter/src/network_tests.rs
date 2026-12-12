@@ -67,6 +67,7 @@ fn stop_requests_all_viewer_closes_before_waiting_for_replies() {
                     display_commands,
                     closes,
                     switch: None,
+                    match_gate: Rc::default(),
                 },
             );
             viewers.push(requests);
