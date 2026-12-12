@@ -261,7 +261,7 @@ impl Activations {
         } else {
             MFT_CATEGORY_VIDEO_DECODER
         };
-        let sized_decoder = !encoding && decoder::probe_bytes(info.kind).is_some();
+        let sized_decoder = !encoding && decoder::probe_access_units(info.kind).is_some();
         let flags = (if info.hardware {
             MFT_ENUM_FLAG_HARDWARE
         } else if sized_decoder {
@@ -344,8 +344,8 @@ fn probe(encoding: bool) -> Vec<CodecInfo> {
         let Ok(_runtime) = setup_step(trace, "initialize Media Foundation", Runtime::new) else {
             return false;
         };
-        if !encoding && let Some(packet) = decoder::probe_packet(info.kind) {
-            return Transform::verified_decoder(info, &packet).is_ok();
+        if !encoding && let Some(packets) = decoder::probe_packets(info.kind) {
+            return Transform::verified_decoder(info, &packets).is_ok();
         }
         let mut transform = match Transform::new(info, encoding.then(EncoderConfig::default)) {
             Ok(transform) => transform,
@@ -487,14 +487,14 @@ impl Worker {
             move || {
                 let runtime = setup_step(trace, "initialize Media Foundation", Runtime::new)
                     .map_err(|value| error("codec runtime", value))?;
-                let transform = if !encoding && let Some(packet) = decoder::probe_packet(info.kind)
-                {
-                    // Select the same working candidate as the capability probe.
-                    let activation = Transform::verified_decoder(info, &packet)?;
-                    Transform::activate(&activation, info, None, CBR)?
-                } else {
-                    Transform::with_cbr_fallback(info, config, vbr_rejected)?
-                };
+                let transform =
+                    if !encoding && let Some(packets) = decoder::probe_packets(info.kind) {
+                        // Select the same working candidate as the capability probe.
+                        let activation = Transform::verified_decoder(info, &packets)?;
+                        Transform::activate(&activation, info, None, CBR)?
+                    } else {
+                        Transform::with_cbr_fallback(info, config, vbr_rejected)?
+                    };
                 transform.log_encoder(None);
                 Ok(RunningCodec {
                     native: Some((transform, runtime)),
@@ -1459,8 +1459,9 @@ impl Transform {
                 peak.map(|rates| (codec, rates))
             } else {
                 // Some system decoders expose low latency as an attribute only.
-                let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
-                if let Ok(codec) = self.transform.cast::<ICodecAPI>() {
+                let attribute = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
+                let codec = self.transform.cast::<ICodecAPI>();
+                let before_types = codec.as_ref().map(|codec| {
                     // The system H.264 decoder uses UI4 here, while the other
                     // documented implementations use BOOL. Accommodate either.
                     let value = if self.info.kind == CodecKind::H264 {
@@ -1468,13 +1469,12 @@ impl Transform {
                     } else {
                         VARIANT::from(true)
                     };
-                    if set_control(&codec, &CODECAPI_AVLowLatencyMode, &value).is_err()
-                        && self.info.kind == CodecKind::H264
-                    {
-                        let _ =
-                            set_control(&codec, &CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+                    let result = codec.SetValue(&CODECAPI_AVLowLatencyMode, &value);
+                    if result.is_err() && self.info.kind == CodecKind::H264 {
+                        let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
                     }
-                }
+                    result
+                });
                 let input = match decoder_input {
                     Some(format) => format.media_type(self.info.kind)?,
                     None => media_type(subtype(self.info.kind), None)?,
@@ -1484,6 +1484,19 @@ impl Transform {
                     self.transform.SetInputType(self.input, &input, 0),
                 )?;
                 self.output_type(decoder_input.map(|input| input.dimensions))?;
+                if self.info.kind == CodecKind::H265 {
+                    // Request the mode again with both media types in place,
+                    // before the decoder starts accepting samples.
+                    let after_types = codec.as_ref().map(|codec| {
+                        codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true))
+                    });
+                    tracing::debug!(
+                        ?attribute,
+                        ?before_types,
+                        ?after_types,
+                        "HEVC decoder low latency requests"
+                    );
+                }
                 None
             };
             self.streaming = true;
@@ -1709,7 +1722,9 @@ impl Transform {
                     if let Some(diagnostics) = diagnostics.as_deref_mut() {
                         diagnostics.renegotiated = true;
                     }
-                    if self.events.is_some() && decoder::probe_bytes(self.info.kind).is_some() {
+                    if self.events.is_some()
+                        && decoder::probe_access_units(self.info.kind).is_some()
+                    {
                         self.have_output = self.have_output.saturating_sub(1);
                         self.wait(false)?;
                     }
@@ -1941,12 +1956,22 @@ impl Transform {
             .and_then(|time| time.checked_mul(10))
             .ok_or(Error::InvalidPacket("timestamp span exceeds codec clock"))?;
         let sample = input_sample(&packet.data, time, 0)?;
-        // SAFETY: clean point is a typed attribute of this owning COM sample.
+        // SAFETY: these are typed attributes of the live COM sample. SetBlob
+        // copies the NAL lengths.
         unsafe {
             mf(
                 "keyframe attribute",
                 sample.SetUINT32(&MFSampleExtension_CleanPoint, u32::from(packet.keyframe)),
             )?;
+            if self.info.kind == CodecKind::H265 {
+                mf(
+                    "HEVC sample NAL lengths",
+                    sample.SetBlob(
+                        &MF_NALU_LENGTH_INFORMATION,
+                        &decoder::hevc_sample_lengths(&packet.data, &nals),
+                    ),
+                )?;
+            }
         }
         self.submit(&sample)?;
         self.base_pts = Some(base);
@@ -2385,13 +2410,13 @@ mod tests {
 
     #[test]
     #[ignore = "requires the Windows HEVC video decoder"]
-    fn hevc_decoder_probe_and_first_frame() -> Result<()> {
+    fn hevc_decoder_probe_and_three_frames() -> Result<()> {
         verify_windows_decoder(CodecKind::H265)
     }
 
     #[test]
     #[ignore = "requires the Windows AV1 video decoder"]
-    fn av1_decoder_probe_and_first_frame() -> Result<()> {
+    fn av1_decoder_probe_and_three_frames() -> Result<()> {
         verify_windows_decoder(CodecKind::Av1)
     }
 
@@ -2416,16 +2441,14 @@ mod tests {
             })
             .err(),
         );
-        let packet = decoder::probe_packet(kind).expect("decoder fixture");
+        let packets = decoder::probe_packets(kind).expect("decoder fixture");
         let advertised = crate::available_decoders();
         for info in usable {
             assert!(advertised.contains(&info));
-            let frame = Decoder::new(info)?
-                .decode(&packet)?
-                .expect("first fixture frame");
-            assert_eq!((frame.width, frame.height), (320, 192));
-            assert_eq!(frame.pts, packet.pts);
-            println!("{info:?} decoded {}x{}", frame.width, frame.height);
+            let mut decoder = Decoder::new(info)?;
+            decoder::verify_probe_frames(&packets, |packet| decoder.decode(packet))?;
+            let (width, height) = decoder::PROBE_DIMENSIONS;
+            println!("{info:?} decoded all three {width}x{height} frames before the next input");
         }
         Ok(())
     }

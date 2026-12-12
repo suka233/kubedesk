@@ -2,8 +2,9 @@
 use windows::{
     Win32::Media::MediaFoundation::{
         IMFActivate, IMFMediaType, MF_MT_FRAME_SIZE, MF_MT_MPEG_SEQUENCE_HEADER,
-        MF_MT_VIDEO_PROFILE, MFT_FRIENDLY_NAME_Attribute, eAVEncH265VProfile_Main_420_8,
-        eAVEncH265VProfile_Main_420_10, eAVEncH265VProfile_MainStill_420_8,
+        MF_MT_VIDEO_PROFILE, MF_NALU_LENGTH_SET, MFT_FRIENDLY_NAME_Attribute,
+        eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
+        eAVEncH265VProfile_MainStill_420_8,
     },
     core::GUID,
 };
@@ -14,38 +15,83 @@ use super::{
     subtype,
 };
 #[cfg(target_os = "windows")]
-use crate::{CodecInfo, EncodedPacket};
+use crate::{CodecInfo, DecodedFrame, EncodedPacket};
 use crate::{CodecKind, Error, Result, native};
 
-const PROBE_DIMENSIONS: (u32, u32) = (320, 192);
+pub(super) const PROBE_DIMENSIONS: (u32, u32) = (320, 192);
 
-pub(super) fn probe_bytes(kind: CodecKind) -> Option<&'static [u8]> {
-    match kind {
-        CodecKind::H265 => Some(include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/mf-probe.hevc"
-        ))),
-        CodecKind::Av1 => Some(include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/mf-probe.obu"
-        ))),
-        _ => None,
-    }
+pub(super) fn probe_access_units(kind: CodecKind) -> Option<[&'static [u8]; 3]> {
+    // Packet boundaries from the encoded fixture. Each sample carries one picture.
+    let (bytes, second, third): (&[u8], _, _) = match kind {
+        CodecKind::H265 => (
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/mf-probe.hevc"
+            )),
+            219,
+            268,
+        ),
+        CodecKind::Av1 => (
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/mf-probe.obu"
+            )),
+            91,
+            117,
+        ),
+        _ => return None,
+    };
+    Some([&bytes[..second], &bytes[second..third], &bytes[third..]])
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn probe_packet(kind: CodecKind) -> Option<EncodedPacket> {
-    Some(EncodedPacket {
-        data: probe_bytes(kind)?.to_vec(),
-        keyframe: true,
-        pts: 123_000,
-    })
+pub(super) fn probe_packets(kind: CodecKind) -> Option<[EncodedPacket; 3]> {
+    let units = probe_access_units(kind)?;
+    Some(std::array::from_fn(|index| EncodedPacket {
+        data: units[index].to_vec(),
+        keyframe: index == 0,
+        pts: [123_000, 156_333, 189_667][index],
+    }))
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn verify_probe_frames(
+    packets: &[EncodedPacket; 3],
+    mut decode: impl FnMut(&EncodedPacket) -> Result<Option<DecodedFrame>>,
+) -> Result<()> {
+    for (index, packet) in packets.iter().enumerate() {
+        let number = index + 1;
+        let frame = decode(packet)?.ok_or_else(|| {
+            error(
+                "decode probe frame",
+                format_args!("no output for frame {number} at {} µs", packet.pts),
+            )
+        })?;
+        if (frame.width, frame.height) != PROBE_DIMENSIONS || frame.pts != packet.pts {
+            return Err(error(
+                "decode probe frame",
+                format_args!(
+                    "frame {number}: expected {}x{} at {} µs, got {}x{} at {} µs",
+                    PROBE_DIMENSIONS.0,
+                    PROBE_DIMENSIONS.1,
+                    packet.pts,
+                    frame.width,
+                    frame.height,
+                    frame.pts
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
 impl Transform {
-    pub(super) fn verified_decoder(info: CodecInfo, packet: &EncodedPacket) -> Result<IMFActivate> {
-        let input = InputType::from_packet(info.kind, &packet.data)?;
+    pub(super) fn verified_decoder(
+        info: CodecInfo,
+        packets: &[EncodedPacket; 3],
+    ) -> Result<IMFActivate> {
+        let input = InputType::from_packet(info.kind, &packets[0].data)?;
         let activations = Activations::new(info, false, None)?;
         tracing::debug!(
             codec = ?info.kind, hardware = info.hardware, encoding = false, candidates = activations.count,
@@ -57,24 +103,12 @@ impl Transform {
                 let mut candidate = Self::activate(activation, info, None, CBR)?;
                 candidate.configure(None, Some(&input))?;
                 candidate.event_wait_limit = DECODE_OUTPUT_WAIT_LIMIT;
-                let frame = candidate
-                    .decode(packet)?
-                    .ok_or_else(|| error("decode probe frame", "no decoded output"))?;
-                if (frame.width, frame.height) != PROBE_DIMENSIONS || frame.pts != packet.pts {
-                    return Err(error(
-                        "decode probe frame",
-                        format_args!(
-                            "unexpected frame {}x{} at {} µs",
-                            frame.width, frame.height, frame.pts
-                        ),
-                    ));
-                }
-                Ok(())
+                verify_probe_frames(packets, |packet| candidate.decode(packet))
             })();
             let mft = attribute_string(activation, &MFT_FRIENDLY_NAME_Attribute);
             match result {
                 Ok(()) => {
-                    tracing::debug!(codec = ?info.kind, hardware = info.hardware, ?mft, "Media Foundation decoder produced a probe frame");
+                    tracing::debug!(codec = ?info.kind, hardware = info.hardware, ?mft, "Media Foundation decoder produced every probe frame before the next input");
                     return Ok(activation.clone());
                 }
                 Err(error) => {
@@ -85,6 +119,24 @@ impl Transform {
         }
         Err(last_error)
     }
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn hevc_sample_lengths(data: &[u8], nals: &[&[u8]]) -> Vec<u8> {
+    // The validated Annex B slices point into this sample. Each DWORD covers
+    // the bytes up to the next start code, including its own start code.
+    let boundaries = nals.iter().skip(1).map(|nal| {
+        let start = nal.as_ptr().addr() - data.as_ptr().addr() - 3;
+        start - usize::from(data[start - 1] == 0)
+    });
+    let mut lengths = Vec::with_capacity(nals.len() * size_of::<u32>());
+    let mut start = 0;
+    for end in boundaries.chain(std::iter::once(data.len())) {
+        // Media Foundation input buffers have already been bounded to u32.
+        lengths.extend_from_slice(&((end - start) as u32).to_le_bytes());
+        start = end;
+    }
+    lengths
 }
 
 pub(super) struct InputType {
@@ -161,6 +213,10 @@ impl InputType {
             };
             // SAFETY: the media type is live and SetBlob copies the parameter sets.
             unsafe {
+                mf(
+                    "HEVC decoder NAL lengths",
+                    media.SetUINT32(&MF_NALU_LENGTH_SET, 1),
+                )?;
                 if let Some(profile) = profile {
                     mf(
                         "HEVC decoder profile",
@@ -324,7 +380,7 @@ mod tests {
     #[test]
     fn probe_headers_report_coded_dimensions() {
         for kind in [CodecKind::H265, CodecKind::Av1] {
-            let bytes = probe_bytes(kind).unwrap();
+            let [bytes, second, third] = probe_access_units(kind).unwrap();
             let input = InputType::from_packet(kind, bytes).unwrap();
             assert_eq!(input.dimensions, PROBE_DIMENSIONS);
             if let Some(hevc) = input.hevc {
@@ -336,8 +392,121 @@ mod tests {
                         .collect::<Vec<_>>(),
                     [32, 33, 34],
                 );
+                for (unit, picture) in [(bytes, 20), (second, 1), (third, 1)] {
+                    let nals = native::annex_b(unit).unwrap();
+                    let slices: Vec<_> = nals
+                        .iter()
+                        .map(|nal| native::nal_type(kind, nal))
+                        .filter(|&ty| ty < 32)
+                        .collect();
+                    assert_eq!(slices, [picture]);
+                }
+            } else {
+                for unit in [bytes, second, third] {
+                    assert!(unit.starts_with(&[0x12, 0]));
+                }
+                for unit in [second, third] {
+                    assert!(native::av1_sequence(unit).unwrap().is_none());
+                }
             }
             assert!(InputType::from_packet(kind, &bytes[..8]).is_err());
         }
+    }
+
+    #[test]
+    fn hevc_sample_lengths_include_start_codes() {
+        let data = [
+            0, 0, 0, 0, 1, 0x40, 1, 0x80, // leading zero and four-byte start code
+            0, 0, 1, 0x42, 1, 0x80, // three-byte start code
+            0, 0, 0, 1, 0x44, 1, 0x80, 0, 0, // trailing zero padding
+        ];
+        let nals = native::annex_b(&data).unwrap();
+        assert_eq!(
+            hevc_sample_lengths(&data, &nals),
+            [8, 6, 9]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "diagnoses buffering in synchronous Windows HEVC decoders"]
+    fn hevc_decoder_output_diagnostics() -> Result<()> {
+        use super::super::{Runtime, TransformOutput, read_control};
+        use windows::{
+            Win32::Media::MediaFoundation::{
+                CODECAPI_AVLowLatencyMode, ICodecAPI, MF_LOW_LATENCY, MFT_MESSAGE_COMMAND_DRAIN,
+            },
+            core::Interface,
+        };
+
+        let _runtime = Runtime::new()?;
+        let info = CodecInfo {
+            kind: CodecKind::H265,
+            hardware: false,
+        };
+        let packets = probe_packets(info.kind).expect("HEVC decoder fixture");
+        let input = InputType::from_packet(info.kind, &packets[0].data)?;
+        let activations = Activations::new(info, false, None)?;
+        println!("{} software HEVC decoder candidate(s)", activations.count);
+        for activation in activations.values().iter().flatten() {
+            let mft = attribute_string(activation, &MFT_FRIENDLY_NAME_Attribute);
+            let start = || -> Result<Transform> {
+                let mut candidate = Transform::activate(activation, info, None, CBR)?;
+                candidate.configure(None, Some(&input))?;
+                Ok(candidate)
+            };
+            let mut candidate = start()?;
+            if candidate.events.is_some() {
+                continue;
+            }
+
+            // SAFETY: the test owns the live transform on this MTA.
+            let attribute = unsafe {
+                candidate
+                    .transform
+                    .GetAttributes()
+                    .and_then(|attributes| attributes.GetUINT32(&MF_LOW_LATENCY))
+            };
+            let codec = candidate
+                .transform
+                .cast::<ICodecAPI>()
+                .ok()
+                .and_then(|codec| read_control::<bool>(&codec, &CODECAPI_AVLowLatencyMode));
+            println!("{mft:?}: MF_LOW_LATENCY={attribute:?}, CodecAPI={codec:?}");
+
+            let describe = |frame: DecodedFrame| (frame.width, frame.height, frame.pts);
+            let first = candidate.decode(&packets[0])?.map(describe);
+            println!("after input {} µs: {first:?}", packets[0].pts);
+            for packet in &packets[1..] {
+                let output = candidate.decode(packet).map(|frame| frame.map(describe));
+                println!("after input {} µs: {output:?}", packet.pts);
+            }
+            if first.is_none() {
+                drop(candidate);
+                let mut candidate = start()?;
+                let first_only = candidate.decode(&packets[0])?.map(describe);
+                println!("fresh decoder after first input: {first_only:?}");
+                if first_only.is_none() {
+                    // SAFETY: the live synchronous transform has only the first input.
+                    mf("drain HEVC decoder", unsafe {
+                        candidate
+                            .transform
+                            .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)
+                    })?;
+                    let mut drained = Vec::new();
+                    while let TransformOutput::Produced(sample) = candidate.process_output(None)? {
+                        if let Some(sample) = sample {
+                            drained
+                                .push(describe(candidate.decoded_frame(&sample, packets[0].pts)?));
+                        }
+                    }
+                    println!("after draining only the first input: {drained:?}");
+                }
+            }
+        }
+        Ok(())
     }
 }
