@@ -283,6 +283,8 @@ pub(crate) struct Decoder {
     kind: CodecKind,
     hardware: bool,
     native_output: bool,
+    #[cfg(target_os = "macos")]
+    native_fallback: Option<std::sync::Arc<str>>,
     session: Option<CFRetained<VTDecompressionSession>>,
     format: Option<CFRetained<CMFormatDescription>>,
     parameters: Vec<Vec<u8>>,
@@ -307,6 +309,8 @@ impl Decoder {
             native_output: cfg!(target_os = "macos")
                 && info.hardware
                 && target == DecodeTarget::Macos,
+            #[cfg(target_os = "macos")]
+            native_fallback: None,
             session: None,
             format: None,
             parameters: Vec::new(),
@@ -388,6 +392,7 @@ impl Decoder {
                 tracing::info!(target: "kd_codec", codec = ?self.kind, path = "cpu", %error,
                     "VideoToolbox native output unavailable");
                 self.native_output = false;
+                self.native_fallback = Some(error.to_string().into());
                 self.start_session(&format)?
             }
             result => result?,
@@ -445,6 +450,11 @@ impl Decoder {
 }
 
 impl VideoDecoder for Decoder {
+    #[cfg(target_os = "macos")]
+    fn native_output_fallback(&self) -> Option<std::sync::Arc<str>> {
+        self.native_fallback.clone()
+    }
+
     fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
         crate::decode_output::decode_cpu(self, packet)
     }

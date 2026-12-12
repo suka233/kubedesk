@@ -6,7 +6,7 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::Path,
     ptr, slice,
-    sync::{Mutex, MutexGuard, PoisonError, TryLockError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -48,8 +48,8 @@ mod decode_gpu;
 mod decoder;
 #[path = "windows_gpu.rs"]
 mod gpu;
-pub use decode_gpu::D3dDecodedSurface;
 use decode_gpu::DecodeDevice;
+pub use decode_gpu::{D3dDecodedSurface, default_d3d11_adapter};
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -1013,6 +1013,7 @@ impl VideoEncoder for Encoder {
 pub(crate) struct Decoder {
     worker: Worker,
     polls: bool,
+    native_fallback: Option<Arc<str>>,
 }
 impl Decoder {
     pub(crate) fn for_presentation(
@@ -1026,11 +1027,13 @@ impl Decoder {
         ) {
             return Err(Error::UnsupportedCodec(info.kind));
         }
+        let mut native_fallback = None;
         // Software-registered system decoders can also expose DXVA surfaces.
         if let DecodeTarget::D3d11(adapter) = target {
             match Self::start(info, Some(adapter), visible_size) {
                 Ok(decoder) => return Ok(decoder),
                 Err(error) => {
+                    native_fallback = Some(error.to_string().into());
                     let key = (info, adapter);
                     let mut reported = REPORTED_D3D11_FALLBACKS
                         .lock()
@@ -1044,7 +1047,9 @@ impl Decoder {
                 }
             }
         }
-        Self::start(info, None, visible_size)
+        let mut decoder = Self::start(info, None, visible_size)?;
+        decoder.native_fallback = native_fallback;
+        Ok(decoder)
     }
 
     fn start(
@@ -1070,6 +1075,7 @@ impl Decoder {
         Ok(Self {
             worker,
             polls: adapter.is_some(),
+            native_fallback: None,
         })
     }
 
@@ -1081,6 +1087,10 @@ impl Decoder {
     }
 }
 impl VideoDecoder for Decoder {
+    fn native_output_fallback(&self) -> Option<Arc<str>> {
+        self.native_fallback.clone()
+    }
+
     fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
         crate::decode_output::decode_cpu(self, packet)
     }
@@ -2727,7 +2737,7 @@ mod tests {
     }
 
     fn verify_d3d11_decoder(kind: CodecKind) -> Result<()> {
-        let adapter = decode_diagnostics::primary_adapter()?;
+        let adapter = default_d3d11_adapter()?;
         println!("Testing software-registered {kind:?} on DXGI adapter {adapter:#018x}");
         let info = CodecInfo {
             kind,

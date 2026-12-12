@@ -33,8 +33,12 @@ mod vpx;
 mod windows_decoder;
 
 pub use convert::{i420_to_bgra, to_i420};
-pub use decode_output::{DecodeTarget, DecodedSurface, DecoderOutput, NativeDecodedFrame};
+pub use decode_output::{
+    DecodePath, DecodeTarget, DecodedSurface, DecoderOutput, NativeDecodedFrame,
+};
 pub use frame::{DecodedFrame, PixelFormat, Plane, RawFrame};
+#[cfg(all(feature = "platform", target_os = "windows"))]
+pub use platform::default_d3d11_adapter;
 
 /// A video bitstream format, independent of its software or hardware backend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -270,6 +274,11 @@ pub trait VideoDecoder: Send {
     /// Poll pending output with the option of returning a native surface.
     fn poll_for_presentation(&mut self) -> Result<Option<DecoderOutput>> {
         Ok(self.poll()?.map(DecoderOutput::Cpu))
+    }
+
+    /// Diagnostic for a decoder that switched from native to CPU output internally.
+    fn native_output_fallback(&self) -> Option<std::sync::Arc<str>> {
+        None
     }
 }
 

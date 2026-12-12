@@ -6,9 +6,12 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use kd_sdk::{
     Display, Permission, QualityPreset, QualityRequest, RemoteSession,
-    unstable_internal::internal::kd_session::runtime::{
-        ReceivedVideoTiming, VideoTimingEvent, VideoTimingOptions, game_mode_bitrate_kbps,
-        with_video_timing_options,
+    unstable_internal::internal::{
+        kd_codec::DecodeTarget,
+        kd_session::runtime::{
+            DecodedVideoTiming, ReceivedVideoTiming, VideoTimingEvent, VideoTimingOptions,
+            game_mode_bitrate_kbps, with_video_timing_options,
+        },
     },
 };
 use serde_json::{Value, json};
@@ -69,6 +72,9 @@ pub(super) struct Args {
     /// Number of seconds to sample.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=300))]
     duration: u64,
+    /// Request native GPU decode output on Windows or macOS and discard the decoded frames.
+    #[arg(long, conflicts_with = "view")]
+    gpu_decode: bool,
     /// Present frames in the command-line viewer and measure surface submission.
     #[arg(long)]
     pub(super) view: bool,
@@ -96,6 +102,7 @@ pub(super) async fn run(
     let timing = VideoTimingOptions {
         minimum_decode_time: Duration::from_micros(args.decode_delay_us),
         disable_decode_feedback: args.no_decode_feedback,
+        discard_decoded_frames: args.gpu_decode,
     };
     let mut session = with_video_timing_options(
         timing,
@@ -108,6 +115,23 @@ pub(super) async fn run(
     closed?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
+}
+
+fn gpu_decode_target() -> Result<DecodeTarget> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(DecodeTarget::Macos)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(DecodeTarget::D3d11(
+            kd_sdk::unstable_internal::internal::kd_codec::default_d3d11_adapter()?,
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        bail!("native decode output is unavailable on this platform")
+    }
 }
 
 async fn measure(
@@ -125,6 +149,20 @@ async fn measure(
     let measurement = diagnostics
         .video_measurement
         .context("the peer did not negotiate video timing; use a host that supports measurement")?;
+    let request_fallback = if args.gpu_decode {
+        match gpu_decode_target() {
+            Ok(target) => {
+                diagnostics
+                    .video_presentation
+                    .context("the session does not expose a decode target")?
+                    .set_decode_target(target);
+                None
+            }
+            Err(error) => Some(error.to_string()),
+        }
+    } else {
+        None
+    };
     let game = diagnostics.game_mode_control;
     let mut events = measurement.subscribe();
     let inventory = tokio::time::timeout(Duration::from_secs(20), session.displays()).await??;
@@ -163,15 +201,17 @@ async fn measure(
     let mut samples = BTreeMap::<i64, Sample>::new();
     let mut check_window = tokio::time::interval(Duration::from_millis(100));
     let stop = tokio::signal::ctrl_c();
-    tokio::pin!(stop);
+    let closed = session.wait_closed();
+    tokio::pin!(stop, closed);
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(deadline.into()) => break,
             _ = &mut stop => bail!("video measurement interrupted"),
+            reason = &mut closed, if args.gpu_decode => bail!("video session closed during measurement: {reason}"),
             _ = check_window.tick(), if view.is_some() => {
                 ensure!(view.as_ref().is_none_or(|view| !view.is_closed()), "viewer window closed during measurement");
             }
-            frame = frames.recv() => {
+            frame = frames.recv(), if !args.gpu_decode => {
                 let frame = frame.context("video stream closed during measurement")?;
                 if let Some(view) = &view {
                     view.submit(&frame, &measurement)?;
@@ -179,7 +219,7 @@ async fn measure(
             }
             sample = events.recv() => {
                 let sample = sample.context("video timing subscription did not keep up")?;
-                if let VideoTimingEvent::Received(frame) = sample
+                if let VideoTimingEvent::Received(frame) = &sample
                     && frame.display_id == display.id && window.is_none()
                 {
                     let start = frame.at + warmup;
@@ -198,7 +238,12 @@ async fn measure(
         "no timed frames in the measurement window"
     );
     let stats = session.statistics();
-    let mut report = summarize(&samples, args.duration, view.is_some())?;
+    let mut report = summarize(
+        &samples,
+        args.duration,
+        view.is_some(),
+        request_fallback.as_deref(),
+    )?;
     report["display_id"] = display.id.into();
     report["path"] = stats.path.as_str().into();
     report["direct_route"] = stats.path.direct_route().map(|route| route.as_str()).into();
@@ -208,6 +253,7 @@ async fn measure(
     report["game_mode"] = game.is_some_and(|game| game.status().enabled).into();
     report["automatic_quality"] = (!args.manual).into();
     report["simulated_decode_delay_us"] = args.decode_delay_us.into();
+    report["gpu_decode_requested"] = args.gpu_decode.into();
     report["decode_feedback_disabled"] = args.no_decode_feedback.into();
     report["warmup_seconds"] = args.warmup.into();
     Ok(report)
@@ -215,7 +261,7 @@ async fn measure(
 
 struct Sample {
     received: ReceivedVideoTiming,
-    decoded: Option<Instant>,
+    decoded: Option<DecodedVideoTiming>,
     presented: Option<Instant>,
 }
 
@@ -246,9 +292,9 @@ fn record(
                 },
             );
         }
-        VideoTimingEvent::Decoded(frame) if frame.display_id == display.id => {
-            if let Some(sample) = samples.get_mut(&frame.pts_us) {
-                sample.decoded = Some(frame.at);
+        VideoTimingEvent::Decoded(frame) if frame.point.display_id == display.id => {
+            if let Some(sample) = samples.get_mut(&frame.point.pts_us) {
+                sample.decoded = Some(frame);
             }
         }
         VideoTimingEvent::Presented(frame) if frame.display_id == display.id => {
@@ -280,11 +326,24 @@ fn distribution(samples: impl Iterator<Item = f64>) -> Value {
 
 impl Sample {
     fn decode_ms(&self) -> Option<f64> {
-        Some(self.decoded?.duration_since(self.received.at).as_secs_f64() * 1_000.0)
+        Some(
+            self.decoded
+                .as_ref()?
+                .point
+                .at
+                .duration_since(self.received.at)
+                .as_secs_f64()
+                * 1_000.0,
+        )
     }
 
     fn present_ms(&self) -> Option<f64> {
-        Some(self.presented?.duration_since(self.decoded?).as_secs_f64() * 1_000.0)
+        Some(
+            self.presented?
+                .duration_since(self.decoded.as_ref()?.point.at)
+                .as_secs_f64()
+                * 1_000.0,
+        )
     }
 
     fn capture_to_decode_ms(&self) -> Option<f64> {
@@ -297,7 +356,12 @@ impl Sample {
     }
 }
 
-fn summarize(samples: &BTreeMap<i64, Sample>, duration: u64, view: bool) -> Result<Value> {
+fn summarize(
+    samples: &BTreeMap<i64, Sample>,
+    duration: u64,
+    view: bool,
+    request_fallback: Option<&str>,
+) -> Result<Value> {
     let first = &samples
         .first_key_value()
         .context("no measured frames")?
@@ -328,7 +392,20 @@ fn summarize(samples: &BTreeMap<i64, Sample>, duration: u64, view: bool) -> Resu
     let mut capture_overwrites = 0u64;
     let mut paced_out = 0u64;
     let mut previous: Option<ReceivedVideoTiming> = None;
+    let mut last_decode: Option<&DecodedVideoTiming> = None;
+    let mut decode_times = BTreeMap::<_, Vec<_>>::new();
+    let mut fallback_reasons: BTreeSet<_> = request_fallback.into_iter().collect();
     for sample in samples.values() {
+        if let (Some(frame), Some(elapsed)) = (&sample.decoded, sample.decode_ms()) {
+            if last_decode.is_none_or(|last| frame.point.at >= last.point.at) {
+                last_decode = Some(frame);
+            }
+            decode_times
+                .entry(frame.path.as_str())
+                .or_default()
+                .push(elapsed);
+            fallback_reasons.extend(frame.fallback_reason.as_deref());
+        }
         let current = sample.received;
         if let Some(last) = previous
             && (last.path_generation, last.channel) == (current.path_generation, current.channel)
@@ -354,8 +431,14 @@ fn summarize(samples: &BTreeMap<i64, Sample>, duration: u64, view: bool) -> Resu
     let dxgi_stages = samples
         .values()
         .filter_map(|s| s.received.dxgi_capture_stages);
+    let decode_by_path: BTreeMap<_, _> = decode_times
+        .into_iter()
+        .map(|(path, times)| (path, distribution(times.into_iter())))
+        .collect();
     Ok(json!({
         "width": first.width, "height": first.height, "codecs": codecs,
+        "decode_path": last_decode.map(|frame| frame.path.as_str()),
+        "decode_fallback_reasons": fallback_reasons,
         "path_generations": path_generations,
         "duration_seconds": duration,
         "received_frames": received, "decoded_frames": decoded,
@@ -387,6 +470,7 @@ fn summarize(samples: &BTreeMap<i64, Sample>, duration: u64, view: bool) -> Resu
             "estimated_network": distribution(samples.values().filter_map(|s| Some(s.received.network?.elapsed_us as f64 / 1_000.0))),
             "clock_uncertainty": distribution(samples.values().filter_map(|s| Some(s.received.network?.uncertainty_us as f64 / 1_000.0))),
             "receive_to_decode": distribution(samples.values().filter_map(Sample::decode_ms)),
+            "receive_to_decode_by_path": decode_by_path,
             "decode_to_present": distribution(samples.values().filter_map(Sample::present_ms)),
             "capture_ready_to_decode": distribution(samples.values().filter_map(Sample::capture_to_decode_ms)),
             "capture_ready_to_present": distribution(samples.values().filter_map(|s| Some(s.capture_to_decode_ms()? + s.present_ms()?)))

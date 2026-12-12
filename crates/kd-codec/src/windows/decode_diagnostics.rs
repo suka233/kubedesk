@@ -1,22 +1,9 @@
 use std::collections::VecDeque;
 
 use anyhow::{Context, ensure};
-use windows::Win32::Graphics::{
-    Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D},
-    Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
-};
+use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 
 use super::*;
-
-pub(super) fn primary_adapter() -> Result<u64> {
-    // SAFETY: DXGI returns owning references to the factory and adapter.
-    unsafe {
-        let factory: IDXGIFactory1 = mf("create DXGI test factory", CreateDXGIFactory1())?;
-        let adapter = mf("enumerate primary DXGI adapter", factory.EnumAdapters1(0))?;
-        let luid = mf("read primary DXGI adapter", adapter.GetDesc1())?.AdapterLuid;
-        Ok((u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart))
-    }
-}
 
 fn describe_media(media: &IMFMediaType) -> String {
     // SAFETY: these are typed attributes of a live media type on the owner MTA.
@@ -133,7 +120,7 @@ pub(super) fn print_sample(sample: &IMFSample, stream_flags: u32) {
 #[ignore = "diagnoses Windows system video decoders on a D3D11 video adapter"]
 fn system_decoder_d3d11_diagnostics() -> Result<()> {
     let _runtime = Runtime::new()?;
-    let adapter = primary_adapter()?;
+    let adapter = default_d3d11_adapter()?;
     let device = DecodeDevice::new(adapter)?;
     println!("DXGI adapter LUID={adapter:#018x}");
     for kind in [CodecKind::H264, CodecKind::H265, CodecKind::Av1] {
@@ -204,7 +191,7 @@ fn trace_decoder(
 #[ignore = "compares AV1 encoder and system decoder at 1080 and 1088 lines on Windows"]
 fn av1_1080p_codec_diagnostics() -> anyhow::Result<()> {
     let _runtime = Runtime::new()?;
-    let adapter = primary_adapter()?;
+    let adapter = default_d3d11_adapter()?;
     let mut failed = 0;
     for height in [1080, 1088] {
         for fps in [60, 120] {

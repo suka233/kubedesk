@@ -44,6 +44,20 @@ use mapping mode; IME commits use text input. Losing focus releases held keys an
 buttons. The title shows the selected path, frame rate and SAS. Input queue
 overload closes the session so the host can release its held input.
 
+`measure --gpu-decode` requests D3D11 output on the first hardware adapter on
+Windows and IOSurface output on macOS. It discards decoded frames in the session
+and is mutually exclusive with `measure --view`.
+
+```sh
+kubedesk measure device-one --server https://example.com --gpu-decode --codec h265
+```
+
+The JSON `decode_path` gives the most recent decoded sample's output storage
+(`d3d11`, `iosurface`, or `cpu`). `decode_fallback_reasons` lists observed reasons
+for CPU output after a GPU request. `latency_ms.receive_to_decode_by_path` gives
+separate distributions for all observed paths. D3D11 timing includes the
+NV12-to-BGRA conversion and waits for GPU completion.
+
 The first server connection displays its fingerprint and the discovery risk before
 pinning it. Compare through a trusted channel. A changed peer key is refused;
 only use `--accept-new-key` after independently verifying the replacement.

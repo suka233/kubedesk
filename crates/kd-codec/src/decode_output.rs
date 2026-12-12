@@ -12,6 +12,25 @@ pub enum DecodeTarget {
     D3d11(u64),
 }
 
+/// Storage actually produced by the decoder for a frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecodePath {
+    Cpu,
+    IoSurface,
+    D3d11,
+}
+
+impl DecodePath {
+    /// Name used in video timing diagnostics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::IoSurface => "iosurface",
+            Self::D3d11 => "d3d11",
+        }
+    }
+}
+
 /// Decoded video with either owned I420 pixels or an immutable native surface lease.
 pub enum DecoderOutput {
     Cpu(DecodedFrame),
@@ -19,6 +38,19 @@ pub enum DecoderOutput {
 }
 
 impl DecoderOutput {
+    /// Identify the output storage without reading pixel data.
+    pub fn path(&self) -> DecodePath {
+        match self {
+            Self::Cpu(_) => DecodePath::Cpu,
+            Self::Native(frame) => match frame.surface {
+                #[cfg(all(feature = "platform", target_os = "macos"))]
+                DecodedSurface::Macos(_) => DecodePath::IoSurface,
+                #[cfg(all(feature = "platform", target_os = "windows"))]
+                DecodedSurface::D3d11(_) => DecodePath::D3d11,
+            },
+        }
+    }
+
     /// Visible width, height and presentation timestamp in microseconds.
     pub fn geometry(&self) -> (u32, u32, i64) {
         match self {

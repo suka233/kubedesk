@@ -18,14 +18,35 @@ use windows::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
             Dxgi::{
-                Common::*, CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1,
-                IDXGIFactory4, IDXGIResource,
+                Common::*, CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
+                IDXGIAdapter1, IDXGIFactory1, IDXGIFactory4, IDXGIResource,
             },
         },
         Media::MediaFoundation::*,
     },
     core::{BOOL, HRESULT, Interface},
 };
+
+/// Get the LUID of the first hardware adapter in the default DXGI enumeration order.
+pub fn default_d3d11_adapter() -> Result<u64> {
+    // SAFETY: DXGI returns owned, typed factory and adapter interfaces.
+    unsafe {
+        let factory: IDXGIFactory1 = mf("create DXGI factory", CreateDXGIFactory1())?;
+        for index in 0.. {
+            let adapter = match factory.EnumAdapters1(index) {
+                Ok(adapter) => adapter,
+                Err(reason) if reason.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(reason) => return Err(error("enumerate DXGI adapters", reason)),
+            };
+            let desc = mf("read DXGI adapter", adapter.GetDesc1())?;
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
+                let luid = desc.AdapterLuid;
+                return Ok((u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart));
+            }
+        }
+    }
+    Err(error("select D3D11 adapter", "no hardware DXGI adapter"))
+}
 
 #[derive(Clone)]
 pub(super) struct DecodeDevice {
@@ -50,7 +71,7 @@ impl DecodeDevice {
         // local output slots. The device uses D3D11 runtime synchronization.
         unsafe {
             let factory: IDXGIFactory4 = mf("create DXGI factory", CreateDXGIFactory1())?;
-            let dxgi: IDXGIAdapter1 = mf("find Flutter adapter", factory.EnumAdapterByLuid(luid))?;
+            let dxgi: IDXGIAdapter1 = mf("find decoder adapter", factory.EnumAdapterByLuid(luid))?;
             if mf("read adapter", dxgi.GetDesc1())?.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
             {
                 return Err(error(
