@@ -1,9 +1,16 @@
 use kd_capture::{
     Capturer, CpuFrame, DisplayInfo, PixelFormat as CaptureFormat, VirtualDisplayKind,
 };
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
-use kd_codec::{CodecInfo, CodecKind, EncoderConfig, PixelFormat, Plane, RawFrame, VideoEncoder};
+use kd_codec::{
+    CodecInfo, CodecKind, EncodeStageTiming, EncodedPacket, EncoderConfig, PixelFormat, Plane,
+    RawFrame, VideoEncoder,
+};
 use kd_input::DisplayGeometry;
 use kd_proto::{
     NegotiatedCapabilities,
@@ -38,6 +45,82 @@ pub trait EncoderFactory {
     ) -> kd_codec::Result<Box<dyn VideoEncoder>> {
         self.create(kind, config)
     }
+
+    /// Provides display captures that can be encoded without transferring pixels.
+    fn desktop_video(&self) -> Option<&dyn DesktopVideo> {
+        None
+    }
+}
+
+/// Starts display capture and creates encoders on the same interactive desktop.
+#[async_trait::async_trait(?Send)]
+pub trait DesktopVideo {
+    /// Starts a display. Independent captures can run concurrently.
+    fn start(
+        &self,
+        display: &str,
+        fps: u32,
+        independent: bool,
+    ) -> kd_capture::Result<Box<dyn DesktopCapture>>;
+
+    /// Creates an encoder that can consume a retained frame from this desktop.
+    async fn create_encoder(
+        &self,
+        kind: CodecKind,
+        config: EncoderConfig,
+    ) -> kd_codec::Result<Box<dyn DesktopEncoder>>;
+}
+
+/// Receives frame descriptors without moving the underlying pixels.
+#[async_trait::async_trait(?Send)]
+pub trait DesktopCapture {
+    /// Updates capture pacing.
+    fn set_fps(&mut self, fps: u32) -> kd_capture::Result<()>;
+
+    /// Returns the newest available frame, retaining it for the encoder.
+    async fn recv(&mut self, encoder: u64, measured: bool) -> kd_capture::Result<DesktopFrame>;
+}
+
+/// Metadata for a display frame retained by the capture's owner.
+#[derive(Clone)]
+pub struct DesktopFrame {
+    /// Capture identifier. None identifies the desktop's single main stream.
+    pub capture: Option<u64>,
+    /// Identifies the retained frame within the capture.
+    pub token: u64,
+    /// Physical frame dimensions.
+    pub dimensions: (u32, u32),
+    /// Capture timestamp mapped to the host's monotonic clock.
+    pub timestamp: Instant,
+    /// Publication time, overwrites and optional capture stages.
+    pub timing: Option<(Instant, u64, Option<kd_capture::DxgiCaptureTiming>)>,
+}
+
+/// An encoder co-located with the display capture.
+pub trait DesktopEncoder: VideoEncoder {
+    /// Identifier used to select the capture demand for this encoder.
+    fn id(&self) -> u64;
+
+    /// Encodes the retained frame using host-assigned timestamps and keyframe policy.
+    fn encode_display(
+        &mut self,
+        frame: &DesktopFrame,
+        pts: i64,
+        force: bool,
+        measured: bool,
+    ) -> kd_codec::Result<DesktopEncode>;
+}
+
+/// Output and timing measured where the encoding ran.
+pub struct DesktopEncode {
+    /// Encoded packets and their original input timestamps.
+    pub packets: Vec<EncodedPacket>,
+    /// Optional encoder stage measurements.
+    pub stages: Option<EncodeStageTiming>,
+    /// Wall time spent encoding in the capture process.
+    pub elapsed: Duration,
+    /// Time from capture publication to the start of encoding, if measured.
+    pub capture_to_encode: Option<Duration>,
 }
 
 /// Uses the codecs compiled into kd-codec.
@@ -383,6 +466,18 @@ pub fn host_hello(factory: &dyn EncoderFactory) -> Hello {
         &[]
     };
     host_hello_for(local_platform(), codecs)
+}
+
+/// Builds a host greeting from the formats probed by the desktop helper.
+pub fn host_hello_with_codecs(codecs: &[CodecKind]) -> Hello {
+    host_hello_for(
+        local_platform(),
+        if cfg!(feature = "screen") {
+            codecs
+        } else {
+            &[]
+        },
+    )
 }
 
 fn host_hello_for(platform: Platform, codecs: &[CodecKind]) -> Hello {

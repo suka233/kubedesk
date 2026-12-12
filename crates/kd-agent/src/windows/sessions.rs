@@ -366,15 +366,22 @@ pub(super) struct Provider {
     pub catalog: Arc<Catalog>,
     pub stop: Arc<AtomicBool>,
     pub directory: PathBuf,
+    console: Arc<Broker>,
     users: Mutex<HashMap<u64, Weak<user::Resources>>>,
 }
 
 impl Provider {
-    pub fn new(catalog: Arc<Catalog>, stop: Arc<AtomicBool>, directory: PathBuf) -> Self {
+    pub fn new(
+        catalog: Arc<Catalog>,
+        stop: Arc<AtomicBool>,
+        directory: PathBuf,
+        console: Arc<Broker>,
+    ) -> Self {
         Self {
             catalog,
             stop,
             directory,
+            console,
             users: Mutex::new(HashMap::new()),
         }
     }
@@ -404,6 +411,15 @@ impl Provider {
 impl WindowsSessionProvider for Provider {
     fn supports_multiple_displays(&self) -> bool {
         true
+    }
+
+    fn supports_relative_mouse(&self) -> bool {
+        // The broker launches this executable with the native Windows injector.
+        true
+    }
+
+    fn encoder_codecs(&self) -> Option<Vec<kd_core::internal::kd_codec::CodecKind>> {
+        self.console.encoder_codecs()
     }
 
     fn candidates(&self) -> kd_session::Result<Vec<WindowsSessionCandidate>> {

@@ -14,6 +14,7 @@ pub mod process;
 pub mod registry;
 pub mod service;
 mod sessions;
+pub mod test_host;
 pub mod tray;
 pub(crate) mod updates;
 pub mod upgrade;

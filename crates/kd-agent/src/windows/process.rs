@@ -596,6 +596,7 @@ mod user_tests {
 #[derive(Clone, Copy)]
 pub enum ChildKind {
     Desktop,
+    PatternDesktop((u32, u32)),
     Tray,
     UserWorker,
 }
@@ -642,6 +643,10 @@ pub fn spawn(
     if matches!(kind, ChildKind::UserWorker) {
         arguments[0] = "--user-worker".into();
     }
+    if let ChildKind::PatternDesktop((width, height)) = kind {
+        arguments.push("--helper-pattern".into());
+        arguments.push(format!("{width}x{height}"));
+    }
     let current = Token::current()?;
     if !current.is_system()? {
         if current.session()? != session {
@@ -675,7 +680,10 @@ pub fn spawn(
             pid,
         });
     }
-    let token = token.primary(session, matches!(kind, ChildKind::Desktop))?;
+    let token = token.primary(
+        session,
+        matches!(kind, ChildKind::Desktop | ChildKind::PatternDesktop(_)),
+    )?;
     let application: Vec<u16> = executable
         .as_os_str()
         .encode_wide()

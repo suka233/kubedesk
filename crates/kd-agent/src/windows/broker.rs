@@ -4,7 +4,7 @@ use super::{
     sessions::Target,
 };
 use crate::{
-    protocol::{self, Command, Packet, Request, Response},
+    protocol::{self, Codec, Command, Packet, Request, Response},
     proxy::Rpc,
     replay::Replay,
 };
@@ -28,13 +28,23 @@ struct Call {
 pub struct Broker {
     sender: queue::Sender<Call>,
     destination: Destination,
-    ready: watch::Receiver<bool>,
+    ready: watch::Receiver<Option<ReadyDesktop>>,
+}
+
+#[derive(Clone)]
+struct ReadyDesktop {
+    login: (u32, u64),
+    codecs: Vec<Codec>,
 }
 
 #[derive(Clone)]
 enum Destination {
     Console(Arc<AtomicU64>),
     Selected(Target),
+    SameLogin {
+        session: u32,
+        pattern: Option<(u32, u32)>,
+    },
 }
 
 impl Destination {
@@ -49,6 +59,7 @@ impl Destination {
                 target.check()?;
                 Ok((target.candidate.id, target.candidate.key))
             }
+            Self::SameLogin { session, .. } => Ok((*session, 0)),
         }
     }
 }
@@ -62,9 +73,17 @@ impl Broker {
         Self::start_for(stop, Destination::Selected(target))
     }
 
+    pub(super) fn same_login(
+        stop: Arc<AtomicBool>,
+        pattern: Option<(u32, u32)>,
+    ) -> io::Result<Arc<Self>> {
+        let session = process::Token::current()?.session()?;
+        Self::start_for(stop, Destination::SameLogin { session, pattern })
+    }
+
     fn start_for(stop: Arc<AtomicBool>, destination: Destination) -> io::Result<Arc<Self>> {
         let (sender, receiver) = queue::channel(64);
-        let (ready, observed) = watch::channel(false);
+        let (ready, observed) = watch::channel(None);
         let target = destination.clone();
         thread::Builder::new()
             .name("service.desktop".into())
@@ -87,7 +106,7 @@ impl Broker {
     pub(super) async fn wait_ready(&self) -> io::Result<()> {
         let mut ready = self.ready.clone();
         let result =
-            tokio::time::timeout(Duration::from_secs(12), ready.wait_for(|value| *value)).await;
+            tokio::time::timeout(Duration::from_secs(12), ready.wait_for(Option::is_some)).await;
         match result {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(_)) => Err(io::Error::new(
@@ -99,6 +118,15 @@ impl Broker {
                 "desktop helper did not start",
             )),
         }
+    }
+
+    pub(super) fn encoder_codecs(&self) -> Option<Vec<kd_core::internal::kd_codec::CodecKind>> {
+        let login = self.destination.session().ok()?;
+        let ready = self.ready.borrow();
+        let desktop = ready
+            .as_ref()
+            .filter(|desktop| desktop.login == login && !desktop.codecs.is_empty())?;
+        Some(desktop.codecs.iter().copied().map(Into::into).collect())
     }
 }
 
@@ -135,6 +163,7 @@ impl Rpc for Broker {
         match &self.destination {
             Destination::Console(_) => process::secure_attention(),
             Destination::Selected(target) => target.secure_attention(),
+            Destination::SameLogin { .. } => Err(io::ErrorKind::PermissionDenied.into()),
         }
     }
 }
@@ -188,12 +217,29 @@ async fn maintain(
     }
     release(connection).await;
     *connection = None;
+    let launch = async {
+        if let Destination::SameLogin { pattern, .. } = destination {
+            pipe::launch_test(session, *pattern).await
+        } else {
+            pipe::launch(false, session, epoch).await
+        }
+    };
     let mut next = tokio::select! {
-        result = pipe::launch(false, session, epoch) => result?,
+        result = launch => result?,
         _ = stopping(stop) => return Err(io::Error::new(io::ErrorKind::Interrupted, "service is stopping")),
     };
     if matches!(destination, Destination::Selected(_)) {
         destination.session()?;
+    }
+    if matches!(destination, Destination::Console(_)) {
+        let request = Packet::new(Request {
+            slot: 0,
+            command: Command::EncoderCodecs,
+        });
+        let response = exchange(&mut next, &request, stop).await?;
+        if let Response::Codecs(codecs) = response.message {
+            next.codecs = codecs;
+        }
     }
     for command in replay.commands() {
         let response = exchange(&mut next, &Packet::new(command), stop).await?;
@@ -264,7 +310,7 @@ async fn run(
     mut receiver: queue::Receiver<Call>,
     stop: Arc<AtomicBool>,
     destination: Destination,
-    started: watch::Sender<bool>,
+    started: watch::Sender<Option<ReadyDesktop>>,
 ) {
     let mut connection = None;
     let mut replay = Replay::default();
@@ -274,7 +320,7 @@ async fn run(
             tracing::debug!(%error, "could not start selected desktop helper");
             return;
         }
-        started.send_replace(true);
+        started.send_replace(connection.as_ref().map(ready_desktop));
     }
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     loop {
@@ -283,7 +329,7 @@ async fn run(
             _ = stopping(&stop) => break,
             _ = tick.tick(), if !selected => {
                 let ready = maintain(&mut connection, &replay, &destination, &stop).await;
-                started.send_if_modified(|started| { let changed = *started != ready.is_ok(); *started = ready.is_ok(); changed });
+                started.send_replace(connection.as_ref().map(ready_desktop));
                 if let Err(error) = ready { tracing::debug!(%error, "waiting for desktop helper"); }
             }
             call = receiver.recv() => {
@@ -341,4 +387,11 @@ async fn run(
     release(&mut connection).await;
     // Closing the job also terminates any child that stopped responding.
     drop(connection);
+}
+
+fn ready_desktop(connection: &Connection) -> ReadyDesktop {
+    ReadyDesktop {
+        login: (connection.session, connection.epoch),
+        codecs: connection.codecs.clone(),
+    }
 }

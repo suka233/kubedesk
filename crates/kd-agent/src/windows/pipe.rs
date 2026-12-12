@@ -30,6 +30,7 @@ pub struct Connection {
     pub child: Child,
     pub session: u32,
     pub epoch: u64,
+    pub(super) codecs: Vec<crate::protocol::Codec>,
 }
 
 pub async fn launch(tray: bool, session: u32, epoch: u64) -> io::Result<Connection> {
@@ -47,6 +48,17 @@ pub async fn launch(tray: bool, session: u32, epoch: u64) -> io::Result<Connecti
 
 pub async fn launch_user(session: u32, epoch: u64) -> io::Result<Connection> {
     launch_kind(process::ChildKind::UserWorker, session, epoch).await
+}
+
+pub(super) async fn launch_test(
+    session: u32,
+    pattern: Option<(u32, u32)>,
+) -> io::Result<Connection> {
+    let kind = pattern.map_or(
+        process::ChildKind::Desktop,
+        process::ChildKind::PatternDesktop,
+    );
+    launch_as(kind, session, 0, Token::current()?).await
 }
 
 async fn launch_kind(kind: process::ChildKind, session: u32, epoch: u64) -> io::Result<Connection> {
@@ -76,7 +88,7 @@ pub(super) async fn launch_as(
         kd_core::build_config().application_id,
         match kind {
             process::ChildKind::Tray => "ui",
-            process::ChildKind::Desktop => "desktop",
+            process::ChildKind::Desktop | process::ChildKind::PatternDesktop(_) => "desktop",
             process::ChildKind::UserWorker => "user",
         },
         std::process::id(),
@@ -146,6 +158,7 @@ pub(super) async fn launch_as(
         child,
         session,
         epoch,
+        codecs: Vec::new(),
     })
 }
 

@@ -1086,7 +1086,7 @@ impl HostSession {
                 )
                 .await?;
             capture.first.dirty_rects = None;
-            next.first = Some(capture.first);
+            next.first = Some(VideoInput::Local(capture.first));
             Some(next)
         } else {
             None

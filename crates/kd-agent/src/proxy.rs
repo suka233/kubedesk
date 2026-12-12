@@ -14,7 +14,10 @@ use kd_core::internal::{
     kd_capture::{self as capture, Capturer, CursorSource},
     kd_codec::{self as codec, VideoEncoder},
     kd_input::{self as input, InputInjector},
-    kd_session::runtime::{EncoderFactory, HostResources},
+    kd_session::runtime::{
+        DesktopCapture, DesktopEncode, DesktopEncoder, DesktopFrame, DesktopVideo, EncoderFactory,
+        HostResources,
+    },
 };
 
 use crate::protocol::{self, Command, Input, Packet, Request, Response};
@@ -34,8 +37,12 @@ struct Lease {
     slot: u64,
     codecs: Vec<codec::CodecKind>,
     independent_capture: bool,
+    relative_mouse: bool,
+    desktop_video: bool,
     next_encoder: AtomicU64,
     next_capture: AtomicU64,
+    next_frame: AtomicU64,
+    main_capture: AtomicU64,
 }
 
 impl Lease {
@@ -91,9 +98,9 @@ fn codec_error(error: impl std::fmt::Display) -> codec::Error {
     }
 }
 
-/// Creates adapters consumed by kd-core's unchanged authenticated host pipeline.
+/// Creates adapters for a helper with capture and encoding in the same process.
 pub fn resources(rpc: Arc<dyn Rpc>, slot: u64) -> kd_core::Result<HostResources> {
-    Ok(resources_from_lease(open_lease(rpc, slot, Command::Open)?))
+    Ok(resources_from_lease(open_lease(rpc, slot, true)?))
 }
 
 #[cfg(target_os = "linux")]
@@ -101,10 +108,9 @@ pub(crate) async fn resources_async(
     rpc: Arc<dyn Rpc>,
     slot: u64,
 ) -> kd_core::Result<HostResources> {
-    let lease =
-        tokio::task::spawn_blocking(move || open_lease(rpc, slot, Command::OpenWithCapabilities))
-            .await
-            .map_err(|error| kd_core::Error::Connection(error.to_string()))??;
+    let lease = tokio::task::spawn_blocking(move || open_lease(rpc, slot, false))
+        .await
+        .map_err(|error| kd_core::Error::Connection(error.to_string()))??;
     Ok(resources_from_lease(lease))
 }
 
@@ -139,14 +145,17 @@ fn resources_from_lease(lease: Arc<Lease>) -> HostResources {
     }
 }
 
-fn open_lease(rpc: Arc<dyn Rpc>, slot: u64, command: Command) -> kd_core::Result<Arc<Lease>> {
-    let response = rpc.call(Packet::new(Request { slot, command }))?;
-    let (codecs, independent_capture) = match response.message {
-        Response::Codecs(codecs) => (codecs, true),
+fn open_lease(rpc: Arc<dyn Rpc>, slot: u64, desktop_video: bool) -> kd_core::Result<Arc<Lease>> {
+    let response = rpc.call(Packet::new(Request {
+        slot,
+        command: Command::OpenWithCapabilities,
+    }))?;
+    let (codecs, independent_capture, relative_mouse) = match response.message {
         Response::Opened {
             codecs,
             independent_capture,
-        } => (codecs, independent_capture),
+            relative_mouse,
+        } => (codecs, independent_capture, relative_mouse),
         message => {
             return Err(kd_core::Error::Connection(format!(
                 "helper open failed: {message:?}"
@@ -158,8 +167,12 @@ fn open_lease(rpc: Arc<dyn Rpc>, slot: u64, command: Command) -> kd_core::Result
         slot,
         codecs: codecs.into_iter().map(Into::into).collect(),
         independent_capture,
+        relative_mouse,
+        desktop_video,
         next_encoder: AtomicU64::new(1),
         next_capture: AtomicU64::new(1),
+        next_frame: AtomicU64::new(1),
+        main_capture: AtomicU64::new(0),
     }))
 }
 
@@ -250,6 +263,9 @@ impl Capturer for Capture {
                 },
             };
             self.lease.unit(command).map_err(capture_error)?;
+            if self.capture_id.is_none() {
+                self.lease.main_capture.store(0, Ordering::Release);
+            }
             self.display = Some((display.into(), fps));
         }
         let (sender, receiver) = capture::frame_channel();
@@ -268,7 +284,7 @@ impl Capturer for Capture {
                             message: Response::Frame(Some(meta)),
                             blob,
                         }) => {
-                            let frame = capture::Frame {
+                            let frame = capture::CpuFrame {
                                 width: meta.width,
                                 height: meta.height,
                                 stride: meta.stride,
@@ -332,6 +348,7 @@ mod tests {
             Ok(Packet::new(Response::Opened {
                 codecs: Vec::new(),
                 independent_capture: false,
+                relative_mouse: false,
             }))
         }
 
@@ -415,6 +432,15 @@ impl InputInjector for Injector {
     fn mouse_move(&mut self, display: u64, x: f64, y: f64) -> input::Result<()> {
         self.send(Input::Move { display, x, y })
     }
+    fn supports_relative_mouse(&self) -> bool {
+        self.lease.relative_mouse
+    }
+    fn mouse_move_relative(&mut self, display: u64, dx: i32, dy: i32) -> input::Result<()> {
+        if !self.supports_relative_mouse() {
+            return Err(input::InputError::UnsupportedPlatform);
+        }
+        self.send(Input::RelativeMove { display, dx, dy })
+    }
     fn mouse_button(&mut self, button: input::MouseButton, down: bool) -> input::Result<()> {
         self.send(Input::Button {
             button: match button {
@@ -486,19 +512,181 @@ impl EncoderFactory for Encoders {
         kind: codec::CodecKind,
         config: codec::EncoderConfig,
     ) -> codec::Result<Box<dyn VideoEncoder>> {
-        let id = self.0.next_encoder.fetch_add(1, Ordering::Relaxed);
-        self.0
-            .unit(Command::CreateEncoder {
-                id,
-                codec: kind.into(),
-                config: config.into(),
-            })
-            .map_err(codec_error)?;
-        Ok(Box::new(Encoder {
+        Ok(Box::new(Encoder::create(self.0.clone(), kind, config)?))
+    }
+    fn desktop_video(&self) -> Option<&dyn DesktopVideo> {
+        self.0.desktop_video.then_some(self)
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl DesktopVideo for Encoders {
+    fn start(
+        &self,
+        display: &str,
+        fps: u32,
+        independent: bool,
+    ) -> capture::Result<Box<dyn DesktopCapture>> {
+        if independent && !self.0.independent_capture {
+            return Err(capture_error("independent display capture unavailable"));
+        }
+        let id = self.0.next_capture.fetch_add(1, Ordering::Relaxed);
+        let mut stream = DesktopStream {
             lease: self.0.clone(),
             id,
-            force: true,
-        }))
+            capture: independent.then_some(id),
+            display: display.into(),
+            started: false,
+            pending: None,
+            poll_at: tokio::time::Instant::now(),
+        };
+        stream.set_fps(fps)?;
+        Ok(Box::new(stream))
+    }
+
+    async fn create_encoder(
+        &self,
+        kind: codec::CodecKind,
+        config: codec::EncoderConfig,
+    ) -> codec::Result<Box<dyn DesktopEncoder>> {
+        let lease = self.0.clone();
+        let encoder = tokio::task::spawn_blocking(move || Encoder::create(lease, kind, config))
+            .await
+            .map_err(codec_error)??;
+        Ok(Box::new(encoder))
+    }
+}
+
+struct DesktopStream {
+    lease: Arc<Lease>,
+    id: u64,
+    capture: Option<u64>,
+    display: String,
+    started: bool,
+    pending: Option<tokio::task::JoinHandle<io::Result<Option<DesktopFrame>>>>,
+    poll_at: tokio::time::Instant,
+}
+
+#[async_trait::async_trait(?Send)]
+impl DesktopCapture for DesktopStream {
+    fn set_fps(&mut self, fps: u32) -> capture::Result<()> {
+        let display = self.display.clone();
+        let command = match self.capture {
+            Some(id) => Command::StartDisplay { id, display, fps },
+            None => Command::Start { display, fps },
+        };
+        self.lease.unit(command).map_err(capture_error)?;
+        if self.capture.is_none() {
+            self.lease.main_capture.store(self.id, Ordering::Release);
+        }
+        self.started = true;
+        if let Some(pending) = self.pending.take() {
+            pending.abort();
+        }
+        self.poll_at = tokio::time::Instant::now();
+        Ok(())
+    }
+
+    async fn recv(&mut self, encoder: u64, measured: bool) -> capture::Result<DesktopFrame> {
+        loop {
+            if self.pending.is_none() {
+                tokio::time::sleep_until(self.poll_at).await;
+                let lease = self.lease.clone();
+                let capture = self.capture;
+                self.pending = Some(tokio::task::spawn_blocking(move || {
+                    let token = lease.next_frame.fetch_add(1, Ordering::Relaxed);
+                    let response = lease.call(
+                        Command::FrameInfo {
+                            capture,
+                            token,
+                            encoder,
+                            measured,
+                        },
+                        Vec::new(),
+                    )?;
+                    let Response::FrameInfo(info) = response.message else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "unexpected frame information",
+                        ));
+                    };
+                    if !response.blob.is_empty() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "unexpected frame information payload",
+                        ));
+                    }
+                    info.map(|info| frame_info(capture, token, info))
+                        .transpose()
+                }));
+            }
+            // Keep the in-flight RPC across cancellation by the host's select loop.
+            let result = self
+                .pending
+                .as_mut()
+                .expect("pending frame information")
+                .await;
+            self.pending = None;
+            if let Some(frame) = result.map_err(capture_error)?.map_err(capture_error)? {
+                return Ok(frame);
+            }
+            self.poll_at = tokio::time::Instant::now() + Duration::from_millis(1);
+        }
+    }
+}
+
+fn frame_info(
+    capture: Option<u64>,
+    token: u64,
+    info: protocol::FrameInfo,
+) -> io::Result<DesktopFrame> {
+    let received = Instant::now();
+    let timestamp = received
+        .checked_sub(Duration::from_micros(info.age_us))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid helper capture time"))?;
+    let timing = info.timing.map(|timing| {
+        let ready = timestamp + Duration::from_micros(timing.ready_after_us.min(info.age_us));
+        let dxgi = timing.dxgi.map(
+            |[acquire_wait_us, staging_copy_us, map_us, cpu_and_pointer_us]| {
+                capture::DxgiCaptureTiming {
+                    acquire_wait_us,
+                    staging_copy_us,
+                    map_us,
+                    cpu_and_pointer_us,
+                }
+            },
+        );
+        (ready, timing.overwritten, dxgi)
+    });
+    Ok(DesktopFrame {
+        capture,
+        token,
+        dimensions: (info.width, info.height),
+        timestamp,
+        timing,
+    })
+}
+
+impl Drop for DesktopStream {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.abort();
+        }
+        if !self.started {
+            return;
+        }
+        match self.capture {
+            Some(id) => self.lease.notify(Command::StopDisplay { id }),
+            None if self
+                .lease
+                .main_capture
+                .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok() =>
+            {
+                self.lease.notify(Command::Stop)
+            }
+            None => {}
+        }
     }
 }
 
@@ -506,6 +694,27 @@ struct Encoder {
     lease: Arc<Lease>,
     id: u64,
     force: bool,
+}
+impl Encoder {
+    fn create(
+        lease: Arc<Lease>,
+        kind: codec::CodecKind,
+        config: codec::EncoderConfig,
+    ) -> codec::Result<Self> {
+        let id = lease.next_encoder.fetch_add(1, Ordering::Relaxed);
+        lease
+            .unit(Command::CreateEncoder {
+                id,
+                codec: kind.into(),
+                config: config.into(),
+            })
+            .map_err(codec_error)?;
+        Ok(Self {
+            lease,
+            id,
+            force: true,
+        })
+    }
 }
 impl Drop for Encoder {
     fn drop(&mut self) {
@@ -533,23 +742,7 @@ impl VideoEncoder for Encoder {
         let Response::Encoded(packets) = response.message else {
             return Err(codec_error("unexpected encoder response"));
         };
-        let mut data = response.blob.as_slice();
-        let mut encoded = Vec::with_capacity(packets.len());
-        for packet in packets {
-            if packet.length > data.len() {
-                return Err(codec_error("truncated encoded frame"));
-            }
-            let (bytes, rest) = data.split_at(packet.length);
-            encoded.push(codec::EncodedPacket {
-                data: bytes.into(),
-                keyframe: packet.keyframe,
-                pts: packet.pts,
-            });
-            data = rest;
-        }
-        if !data.is_empty() {
-            return Err(codec_error("unexpected encoded frame bytes"));
-        }
+        let encoded = unpack_video(packets, &response.blob)?;
         self.force = false;
         Ok(encoded)
     }
@@ -566,6 +759,74 @@ impl VideoEncoder for Encoder {
     fn request_keyframe(&mut self) {
         self.force = true;
     }
+}
+
+impl DesktopEncoder for Encoder {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn encode_display(
+        &mut self,
+        frame: &DesktopFrame,
+        pts: i64,
+        force: bool,
+        measured: bool,
+    ) -> codec::Result<DesktopEncode> {
+        let response = self
+            .lease
+            .call(
+                Command::EncodeDisplay {
+                    id: self.id,
+                    capture: frame.capture,
+                    token: frame.token,
+                    pts,
+                    force: force || self.force,
+                    measured,
+                },
+                Vec::new(),
+            )
+            .map_err(codec_error)?;
+        let Response::EncodedDisplay { packets, timing } = response.message else {
+            return Err(codec_error("unexpected desktop encoder response"));
+        };
+        let packets = unpack_video(packets, &response.blob)?;
+        self.force = false;
+        Ok(DesktopEncode {
+            packets,
+            elapsed: Duration::from_micros(timing.elapsed_us),
+            capture_to_encode: timing.capture_to_encode_us.map(Duration::from_micros),
+            stages: timing
+                .stages
+                .map(|[color, sample, processing]| codec::EncodeStageTiming {
+                    color_conversion: Duration::from_micros(color),
+                    input_sample: Duration::from_micros(sample),
+                    codec_processing: Duration::from_micros(processing),
+                }),
+        })
+    }
+}
+
+fn unpack_video(
+    packets: Vec<protocol::Encoded>,
+    mut data: &[u8],
+) -> codec::Result<Vec<codec::EncodedPacket>> {
+    let mut encoded = Vec::with_capacity(packets.len());
+    for packet in packets {
+        let (bytes, rest) = data
+            .split_at_checked(packet.length)
+            .ok_or_else(|| codec_error("truncated encoded frame"))?;
+        encoded.push(codec::EncodedPacket {
+            data: bytes.into(),
+            keyframe: packet.keyframe,
+            pts: packet.pts,
+        });
+        data = rest;
+    }
+    if !data.is_empty() {
+        return Err(codec_error("unexpected encoded frame bytes"));
+    }
+    Ok(encoded)
 }
 
 /// Interactive assistance proxy. Native objects stay inside the current console helper.

@@ -213,7 +213,7 @@ impl HostSession {
             };
             match activation {
                 Ok(desktop) => match self.prepare_windows_desktop(desktop.resources, permissions) {
-                    Ok((resources, displays)) => {
+                    Ok((resources, displays, codec)) => {
                         let replacing = windows.status.current.is_some();
                         self.retire_windows_desktop(windows, capture, outputs).await;
                         #[cfg(feature = "workspace")]
@@ -233,6 +233,8 @@ impl HostSession {
                             }
                         }
                         self.displays = displays;
+                        self.video_codec = codec;
+                        self.display_codecs.clear();
                         windows.inactive_resources =
                             Some(std::mem::replace(&mut self.resources, resources.into()));
                         self.attach_collaboration(candidate.key, permissions, desktop.local_input);
@@ -400,20 +402,28 @@ impl HostSession {
         &self,
         mut resources: HostResources,
         permissions: &[Permission],
-    ) -> Result<(HostResources, crate::runtime::DisplayMap)> {
-        if let Some(codec) = self.video_codec
-            && !resources
-                .encoders
-                .available()
-                .contains(&crate::runtime::codec_kind(codec)?)
-        {
-            return Err(crate::Error::Unavailable);
-        }
+    ) -> Result<(
+        HostResources,
+        crate::runtime::DisplayMap,
+        Option<wire::Codec>,
+    )> {
+        let codec = self
+            .video_codec
+            .map(|preferred| {
+                let ready = self.session.ready().expect("authenticated constructor");
+                desktop_codec(
+                    preferred,
+                    &ready.video_codecs,
+                    resources.encoders.available(),
+                )
+                .ok_or(Error::Unavailable)
+            })
+            .transpose()?;
         let displays = self.displays.replace(resources.capturer.displays()?)?;
         if permissions.contains(&Permission::Input) {
             resources.input = (resources.rebuild_input)(displays.input_geometries())?;
         }
-        Ok((resources, displays))
+        Ok((resources, displays, codec))
     }
 
     async fn retire_windows_desktop(
@@ -468,10 +478,44 @@ impl HostSession {
     }
 }
 
+fn desktop_codec(
+    preferred: wire::Codec,
+    negotiated: &[wire::Codec],
+    available: &[kd_codec::CodecKind],
+) -> Option<wire::Codec> {
+    negotiated
+        .contains(&preferred)
+        .then_some(preferred)
+        .into_iter()
+        .chain(negotiated.iter().copied())
+        .find(|&codec| {
+            crate::runtime::codec_kind(codec).is_ok_and(|kind| available.contains(&kind))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::windows_sessions::tests::candidate;
+
+    #[test]
+    fn login_without_the_console_codec_uses_a_negotiated_fallback() {
+        use kd_codec::CodecKind;
+        use wire::Codec;
+        let negotiated = [Codec::H265, Codec::Vp9, Codec::Vp8];
+        assert_eq!(
+            desktop_codec(Codec::H265, &negotiated, &[CodecKind::H265, CodecKind::Vp9]),
+            Some(Codec::H265)
+        );
+        assert_eq!(
+            desktop_codec(Codec::H265, &negotiated, &[CodecKind::Vp9, CodecKind::Av1]),
+            Some(Codec::Vp9)
+        );
+        assert_eq!(
+            desktop_codec(Codec::H265, &negotiated, &[CodecKind::Av1]),
+            None
+        );
+    }
 
     fn rdp() -> wire::WindowsSessionCandidate {
         candidate(4, wire::WindowsSessionKind::Rdp, "EXAMPLE\\Remote")

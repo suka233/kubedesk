@@ -164,6 +164,16 @@ pub trait WindowsSessionProvider {
         false
     }
 
+    /// Whether the provider starts desktop helpers with relative input support.
+    fn supports_relative_mouse(&self) -> bool {
+        false
+    }
+
+    /// Formats the console helper has successfully probed, when it is ready.
+    fn encoder_codecs(&self) -> Option<Vec<kd_codec::CodecKind>> {
+        None
+    }
+
     /// Enumerates Windows console and RDP sessions.
     fn candidates(&self) -> kd_session::Result<Vec<WindowsSessionCandidate>>;
     /// Shows a local approval request in this exact login.
@@ -2494,9 +2504,11 @@ async fn run_host(
         .await
         .map_err(|_| kd_session::Error::Closed)?;
     }
-    let mut hello = match &prepared {
-        Some(resources) => kd_session::runtime::host_hello(&*resources.encoders),
-        None => kd_session::runtime::host_hello(&kd_session::runtime::RegistryEncoderFactory),
+    let console_codecs = windows.as_ref().and_then(|connection| connection.provider.encoder_codecs());
+    let mut hello = match (&prepared, &console_codecs) {
+        (Some(resources), _) => kd_session::runtime::host_hello(&*resources.encoders),
+        (_, Some(codecs)) => kd_session::runtime::host_hello_with_codecs(codecs),
+        _ => kd_session::runtime::host_hello(&kd_session::runtime::RegistryEncoderFactory),
     };
     #[cfg(feature = "input")]
     {
@@ -2505,17 +2517,20 @@ async fn run_host(
         let direct_native = direct_native && !portal_host;
         hello.relative_mouse = !agent_verified && !callbacks.pattern
             && prepared.as_ref().map_or_else(
-                || direct_native
-                    && cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
-                    && kd_input::permission_status() == kd_input::PermissionStatus::Granted,
+                || windows.as_ref().map_or_else(
+                    || direct_native
+                        && cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
+                        && kd_input::permission_status() == kd_input::PermissionStatus::Granted,
+                    |connection| connection.provider.supports_relative_mouse(),
+                ),
                 |resources| resources.input.supports_relative_mouse(),
             );
     }
     if let Some(windows) = &windows {
         windows.advertise(&mut hello);
-        // Both desktop types can encode these formats even when hardware
-        // encoding is available in only one of the Windows sessions.
-        if let Some(capabilities) = &mut hello.capabilities {
+        // Until the console helper has probed its codecs, use the formats that
+        // are available on every desktop. A selected login can fall back to them.
+        if console_codecs.is_none() && let Some(capabilities) = &mut hello.capabilities {
             use kd_proto::v1::Codec;
             capabilities.codecs.retain(|codec| matches!(Codec::try_from(*codec), Ok(Codec::Vp8 | Codec::Vp9)));
         }

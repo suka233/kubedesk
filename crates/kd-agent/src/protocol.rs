@@ -100,6 +100,7 @@ pub enum Command {
     ReleaseAll,
     Open,
     OpenWithCapabilities,
+    EncoderCodecs,
     Close,
     Displays,
     #[cfg(windows)]
@@ -121,6 +122,12 @@ pub enum Command {
     DisplayFrame {
         id: u64,
     },
+    FrameInfo {
+        capture: Option<u64>,
+        token: u64,
+        encoder: u64,
+        measured: bool,
+    },
     Cursor,
     Input(Input),
     RebuildInput(Vec<Geometry>),
@@ -136,6 +143,14 @@ pub enum Command {
         id: u64,
         frame: RawFrame,
         force: bool,
+    },
+    EncodeDisplay {
+        id: u64,
+        capture: Option<u64>,
+        token: u64,
+        pts: i64,
+        force: bool,
+        measured: bool,
     },
     Bitrate {
         id: u64,
@@ -153,6 +168,7 @@ pub enum Command {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Input {
     Move { display: u64, x: f64, y: f64 },
+    RelativeMove { display: u64, dx: i32, dy: i32 },
     Button { button: u8, down: bool },
     Wheel { dx: f64, dy: f64, pixels: bool },
     Key { hid: u32, down: bool },
@@ -347,6 +363,28 @@ pub struct Frame {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FrameInfo {
+    pub width: u32,
+    pub height: u32,
+    pub age_us: u64,
+    pub timing: Option<CaptureTiming>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureTiming {
+    pub ready_after_us: u64,
+    pub overwritten: u64,
+    pub dxgi: Option<[u64; 4]>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct EncodeTiming {
+    pub elapsed_us: u64,
+    pub capture_to_encode_us: Option<u64>,
+    pub stages: Option<[u64; 3]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawFrame {
     pub width: u32,
     pub height: u32,
@@ -455,13 +493,20 @@ pub enum Response {
     Opened {
         codecs: Vec<Codec>,
         independent_capture: bool,
+        #[serde(default)]
+        relative_mouse: bool,
     },
     Displays(Vec<Display>),
     #[cfg(windows)]
     HardwareActivity(Option<(u64, u64)>),
     Frame(Option<Frame>),
+    FrameInfo(Option<FrameInfo>),
     Cursor(Cursor),
     Encoded(Vec<Encoded>),
+    EncodedDisplay {
+        packets: Vec<Encoded>,
+        timing: EncodeTiming,
+    },
     Diagnostic(String),
 }
 

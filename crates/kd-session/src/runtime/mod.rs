@@ -95,13 +95,15 @@ pub(super) const MAX_APP_NOTIFICATION_TITLE_BYTES: usize = 1024;
 pub(super) const MAX_APP_NOTIFICATION_BODY_BYTES: usize = 4096;
 pub(super) const MAX_APP_BADGE_BYTES: usize = 128;
 pub use game_mode::{GameModeStatus, game_mode_bitrate_kbps};
+pub use host::encode_capture_frame;
 pub use media::{
-    DisplayMap, EncoderFactory, MAX_SUBSCRIBED_DISPLAYS, RegistryEncoderFactory,
-    advertise_app_view, advertise_app_view_input_details, advertise_app_view_multi,
-    advertise_app_view_notifications, advertise_app_view_window_visibility,
-    advertise_app_view_windows, advertise_cursor_follow, advertise_match_window,
-    advertise_multi_display, advertise_virtual_display, available_permissions, capture_frame,
-    codec_kind, host_hello, prefer_video_codec, viewer_hello,
+    DesktopCapture, DesktopEncode, DesktopEncoder, DesktopFrame, DesktopVideo, DisplayMap,
+    EncoderFactory, MAX_SUBSCRIBED_DISPLAYS, RegistryEncoderFactory, advertise_app_view,
+    advertise_app_view_input_details, advertise_app_view_multi, advertise_app_view_notifications,
+    advertise_app_view_window_visibility, advertise_app_view_windows, advertise_cursor_follow,
+    advertise_match_window, advertise_multi_display, advertise_virtual_display,
+    available_permissions, capture_frame, codec_kind, host_hello, host_hello_with_codecs,
+    prefer_video_codec, viewer_hello,
 };
 pub use secure::{
     Channel, ControllerHandoff, ExpectedPeer, MessageReceiver, MessageSender, SecureSession,

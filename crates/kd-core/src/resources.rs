@@ -148,13 +148,27 @@ fn native_encoders() -> Box<dyn kd_session::runtime::EncoderFactory> {
 
 /// Uses a synthetic moving display, hidden cursor and a no-op input injector.
 pub fn pattern_resources() -> Result<HostResources> {
-    Ok(HostResources {
-        capturer: Box::new(kd_testkit::pattern::PatternCapturer::default()),
+    Ok(pattern_host_resources(
+        kd_testkit::pattern::PatternCapturer::default(),
+    ))
+}
+
+/// Uses a synthetic display of the given size in the desktop helper.
+#[cfg(windows)]
+pub fn sized_pattern_resources(width: u32, height: u32) -> Result<HostResources> {
+    let capture = kd_testkit::pattern::PatternCapturer::new(width, height)
+        .map_err(kd_session::Error::from)?;
+    Ok(pattern_host_resources(capture))
+}
+
+fn pattern_host_resources(capture: kd_testkit::pattern::PatternCapturer) -> HostResources {
+    HostResources {
+        capturer: Box::new(capture),
         cursor: Box::new(HiddenCursor),
         input: Box::new(NullInput),
         encoders: Box::new(RegistryEncoderFactory),
         rebuild_input: Box::new(|_| Ok(Box::new(NullInput))),
-    })
+    }
 }
 
 /// Adds a second screen to the synthetic desktop.

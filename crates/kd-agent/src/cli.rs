@@ -26,6 +26,9 @@ struct Args {
     #[arg(long, hide = true)]
     parent_pid: Option<u32>,
     #[cfg(windows)]
+    #[arg(long, hide = true, requires = "session_helper", value_parser = pattern_size)]
+    helper_pattern: Option<(u32, u32)>,
+    #[cfg(windows)]
     #[arg(long, hide = true, requires_all = ["service", "temporary_parent_created", "temporary_log_id"])]
     temporary_parent: Option<u32>,
     #[cfg(windows)]
@@ -49,6 +52,16 @@ enum Command {
     Start,
     Stop,
     Run,
+    /// Measures the desktop helper path locally with an isolated host.
+    #[cfg(windows)]
+    TestDesktop {
+        /// Read the loopback host password from this file.
+        #[arg(long)]
+        password_file: PathBuf,
+        /// Capture a synthetic display of this size in the helper.
+        #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = pattern_size)]
+        pattern_size: Option<(u32, u32)>,
+    },
     #[cfg(windows)]
     #[command(hide = true)]
     CloseDesktop {
@@ -94,10 +107,10 @@ pub fn main() -> Result<()> {
                 .build()?;
             return runtime.block_on(async {
                 let mut stream = pipe::connect(&name, parent).await?;
-                kd_agent::helper::serve_native(&mut stream).await
+                kd_agent::helper::serve_native(&mut stream, args.helper_pattern).await
             });
         }
-        let data_directory = || kd_agent::config::data_directory(args.data_dir);
+        let data_directory = || kd_agent::config::data_directory(args.data_dir.clone());
         if args.service {
             if let Some((parent, log_id)) = args
                 .temporary_parent
@@ -116,6 +129,15 @@ pub fn main() -> Result<()> {
             Some(Command::Start) => install::start(),
             Some(Command::Stop) => install::stop(),
             Some(Command::Run) => service::foreground(data_directory()?),
+            Some(Command::TestDesktop {
+                password_file,
+                pattern_size,
+            }) => {
+                let directory = args.data_dir.ok_or_else(|| {
+                    anyhow::anyhow!("--data-dir must name a new directory for the test host")
+                })?;
+                kd_agent::windows::test_host::run(directory, &password_file, pattern_size)
+            }
             Some(Command::CloseDesktop { executables }) => {
                 kd_agent::windows::upgrade::close_desktop(&executables).map_err(Into::into)
             }
@@ -132,9 +154,45 @@ pub fn main() -> Result<()> {
     bail!("system service commands require Windows")
 }
 
+#[cfg(windows)]
+fn pattern_size(value: &str) -> Result<(u32, u32)> {
+    let (width, height) = value
+        .split_once('x')
+        .ok_or_else(|| anyhow::anyhow!("expected WIDTHxHEIGHT"))?;
+    let (width, height) = (width.parse()?, height.parse()?);
+    anyhow::ensure!(
+        (1..=4096).contains(&width) && (1..=4096).contains(&height),
+        "pattern dimensions must be in 1..=4096"
+    );
+    Ok((width, height))
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_test_accepts_a_sized_pattern() {
+        let args = Args::try_parse_from([
+            "agent",
+            "--data-dir",
+            "capture-test",
+            "test-desktop",
+            "--password-file",
+            "test-password",
+            "--pattern-size",
+            "3840x2160",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.command,
+            Some(Command::TestDesktop {
+                pattern_size: Some((3840, 2160)),
+                ..
+            })
+        ));
+        assert!(pattern_size("4097x1080").is_err());
+    }
 
     #[test]
     fn install_accepts_a_portable_state_directory_with_spaces() {
