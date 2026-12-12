@@ -384,10 +384,10 @@ async fn game_mode_switches_a_live_display_and_restores_the_saved_codec() {
 }
 
 #[tokio::test]
-async fn game_quality_prefers_hevc_then_restores_auto_only_on_switching_peers() {
-    use Codec::{H265, Unspecified};
+async fn game_quality_prefers_h264_then_restores_auto_only_on_switching_peers() {
+    use Codec::{H264, Unspecified};
 
-    for (host_switch, expected) in [(true, &[Unspecified, H265, Unspecified][..]), (false, &[])] {
+    for (host_switch, expected) in [(true, &[Unspecified, H264, Unspecified][..]), (false, &[])] {
         let encoders = Encoders {
             formats: &[
                 CodecKind::Av1,

@@ -310,8 +310,10 @@ pub(super) fn default_video_codec(platform: Platform, shared_codecs: &[Codec]) -
 }
 
 pub(super) fn game_video_codec(shared_codecs: &[Codec]) -> Option<Codec> {
-    // The host advertises HEVC, H.264 and AV1 encoders only when hardware backed.
-    [Codec::H265, Codec::H264, Codec::Av1, Codec::Vp9]
+    // The host advertises H.264, HEVC and AV1 encoders only when hardware backed.
+    // H.264 comes first: it is hardware decoded almost everywhere and keeps
+    // low-latency rate control on hosts where HEVC does not.
+    [Codec::H264, Codec::H265, Codec::Av1, Codec::Vp9]
         .into_iter()
         .find(|codec| shared_codecs.contains(codec))
 }
@@ -1077,8 +1079,8 @@ mod capability_tests {
     fn game_codec_order_uses_only_mutual_formats() {
         use Codec::{Av1, H264, H265, Vp8, Vp9};
         for (shared, expected) in [
-            (&[Av1, H264, Vp9, H265][..], Some(H265)),
-            (&[Av1, H264, Vp9][..], Some(H264)),
+            (&[Av1, H264, Vp9, H265][..], Some(H264)),
+            (&[Av1, Vp9, H265][..], Some(H265)),
             (&[Vp9, Av1][..], Some(Av1)),
             (&[Vp8, Vp9][..], Some(Vp9)),
             (&[Vp8][..], None),
