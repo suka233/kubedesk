@@ -1,7 +1,10 @@
 //! Media Foundation transforms run on an owned MTA thread, including teardown.
 
 use std::{
+    ffi::OsString,
     mem::ManuallyDrop,
+    os::windows::ffi::OsStringExt,
+    path::Path,
     ptr, slice,
     sync::{Mutex, MutexGuard, PoisonError, TryLockError, mpsc},
     thread,
@@ -10,14 +13,22 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::E_POINTER,
+        Foundation::{E_POINTER, HMODULE},
         Media::MediaFoundation::*,
+        Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+        },
         System::{
             Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+            LibraryLoader::{
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
+                GetModuleHandleExW,
+            },
             Variant::VARIANT,
         },
     },
-    core::{GUID, HRESULT, IUnknown, Interface, Ref, implement},
+    core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, implement, w},
 };
 
 use crate::{
@@ -32,6 +43,8 @@ const SOFTWARE_H264_BURST_US: i64 = 1_000_000;
 const CBR: u32 = eAVEncCommonRateControlMode_CBR.0 as u32;
 const PEAK_CONSTRAINED_VBR: u32 = eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32;
 const SYSTEM_H264_ENCODER: GUID = GUID::from_u128(0x6ca50344_051a_4ded_9779_a43305165e35);
+const AMD_H264_ENCODER: GUID = GUID::from_u128(0xadc9bc80_0f41_46c6_ab75_d693d793597d);
+const AMD_H264_AFFECTED_VERSION: [u32; 4] = [32, 0, 21030, 2001];
 
 // The owner MTA holds this through native setup or teardown, even when the
 // caller has stopped waiting. Regular frame encoding can run concurrently.
@@ -66,6 +79,63 @@ fn initial_rate_control(info: CodecInfo, vbr_rejected: Option<&Error>) -> u32 {
     } else {
         CBR
     }
+}
+
+fn amd_h264_encoder_version(transform: &IMFTransform) -> Option<[u32; 4]> {
+    let mut module = HMODULE::default();
+    let mut path = vec![0u16; 32768];
+    // SAFETY: FROM_ADDRESS interprets the method address as an address in the
+    // loaded DLL. The live transform holds the DLL for the handle's use here.
+    let path_len = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(transform.vtable().ProcessMessage as *const u16),
+            &mut module,
+        )
+        .ok()?;
+        GetModuleFileNameW(Some(module), &mut path) as usize
+    };
+    if path_len == 0 || path_len == path.len() {
+        return None;
+    }
+    // A proxy's version cannot identify the underlying encoder driver.
+    let module_path = OsString::from_wide(&path[..path_len]);
+    if !Path::new(&module_path)
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("amdh264enc64.dll"))
+    {
+        return None;
+    }
+    let path = PCWSTR(path.as_ptr());
+    // SAFETY: the path is NUL-terminated and the block is writable for size
+    // bytes. VerQueryValueW's root value is a VS_FIXEDFILEINFO in that block.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(path, None);
+        if size == 0 {
+            return None;
+        }
+        let mut block = vec![0u32; (size as usize).div_ceil(size_of::<u32>())];
+        GetFileVersionInfoW(path, None, size, block.as_mut_ptr().cast()).ok()?;
+        let mut value = ptr::null_mut();
+        let mut len = 0;
+        if !VerQueryValueW(block.as_ptr().cast(), w!("\\"), &mut value, &mut len).as_bool()
+            || value.is_null()
+            || (len as usize) < size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        let version = value.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+        Some([
+            version.dwFileVersionMS >> 16,
+            version.dwFileVersionMS & 0xffff,
+            version.dwFileVersionLS >> 16,
+            version.dwFileVersionLS & 0xffff,
+        ])
+    }
+}
+
+fn amd_h264_encoder_allowed(version: Option<[u32; 4]>) -> bool {
+    version.is_some_and(|version| version != AMD_H264_AFFECTED_VERSION)
 }
 
 fn encoder_lifecycle_until(
@@ -965,14 +1035,13 @@ impl Transform {
         config: Option<EncoderConfig>,
         rate_control: u32,
     ) -> Result<Self> {
-        let trace = config
-            .is_some()
-            .then_some(SetupTrace { info, rate_control });
+        let encoding = config.is_some();
+        let trace = encoding.then_some(SetupTrace { info, rate_control });
         let transform = setup_step(trace, "activate transform", || {
             // SAFETY: activation is a live enumerated COM object on this MTA.
             mf("activate transform", unsafe { activation.ActivateObject() })
         })?;
-        Ok(Self {
+        let instance = Self {
             activation: activation.clone(),
             transform,
             events: None,
@@ -990,7 +1059,26 @@ impl Transform {
             streaming: false,
             base_pts: None,
             parameters: Vec::new(),
-        })
+        };
+        // SAFETY: this is the class identifier on the live activation object.
+        if encoding
+            && info.hardware
+            && info.kind == CodecKind::H264
+            && unsafe { activation.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) }
+                .is_ok_and(|clsid| clsid == AMD_H264_ENCODER)
+        {
+            // This driver uses a failed adapter lookup as an array index during
+            // START_OF_STREAM. Reject it before any stream setup or probe frame.
+            let version = amd_h264_encoder_version(&instance.transform);
+            if !amd_h264_encoder_allowed(version) {
+                tracing::warn!(
+                    ?version,
+                    "skipping AMD H.264 encoder due to a driver start-of-stream crash"
+                );
+                return Err(Error::UnsupportedCodec(info.kind));
+            }
+        }
+        Ok(instance)
     }
 
     fn setup_trace(&self) -> Option<SetupTrace> {
@@ -1908,6 +1996,14 @@ mod tests {
 
     // These tests deliberately hold the process-wide lock while another worker starts.
     static STARTUP_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn amd_h264_encoder_requires_a_version_outside_the_workaround() {
+        assert!(!amd_h264_encoder_allowed(Some([32, 0, 21030, 2001])));
+        assert!(!amd_h264_encoder_allowed(None));
+        assert!(amd_h264_encoder_allowed(Some([32, 0, 21030, 2000])));
+        assert!(amd_h264_encoder_allowed(Some([32, 0, 21030, 2002])));
+    }
 
     #[test]
     fn concurrent_encoder_startups_do_not_overlap() {
