@@ -321,7 +321,7 @@ struct DecodeCompletion {
 #[derive(Default)]
 struct BufferedFrames {
     first_input: Option<Instant>,
-    last_output: Option<i64>,
+    last_processed: Option<(i64, Instant)>,
     waiting: VecDeque<Submitted>,
 }
 
@@ -332,16 +332,11 @@ impl BufferedFrames {
         pixels: &DecoderOutput,
     ) -> kd_codec::Result<Option<Submitted>> {
         let (width, height, pts) = pixels.geometry();
-        if self.last_output.is_some_and(|last| pts <= last) {
+        if self.last_processed.is_some_and(|(last, _)| pts <= last) {
             return Ok(None);
         }
-        while self.waiting.front().is_some_and(|input| input.pts < pts) {
-            self.waiting.pop_front();
-        }
         let input = self
-            .waiting
-            .pop_front()
-            .filter(|input| input.pts == pts)
+            .retire_through(pts)
             .ok_or(kd_codec::Error::InvalidFrame(
                 "decoder returned an unknown timestamp",
             ))?;
@@ -350,18 +345,35 @@ impl BufferedFrames {
                 "decoded dimensions disagree with metadata",
             ));
         }
-        if self.last_output.replace(pts).is_none()
-            && let Some(first) = self.first_input
-        {
+        if let Some(first) = self.first_input.take() {
             tracing::info!(target: "kd_codec", ?codec, elapsed_ms = first.elapsed().as_millis(),
                 "decoded first video frame");
         }
         Ok(Some(input))
     }
 
-    fn lag(&self, now: Instant) -> Option<kd_codec::Error> {
+    fn retire_through(&mut self, pts: i64) -> Option<Submitted> {
+        let last = self.last_processed.map_or(pts, |(last, _)| last.max(pts));
+        self.last_processed = Some((last, Instant::now()));
+        while self.waiting.front().is_some_and(|input| input.pts < pts) {
+            self.waiting.pop_front();
+        }
+        if self.waiting.front().is_some_and(|input| input.pts == pts) {
+            self.waiting.pop_front()
+        } else {
+            None
+        }
+    }
+
+    fn lag(&self, now: Instant, target: DecodeTarget) -> Option<kd_codec::Error> {
         let oldest = self.waiting.front()?;
-        let elapsed = now.saturating_duration_since(oldest.at);
+        let since = match (target, self.last_processed) {
+            // The GPU completion query has its own deadline. Count the time
+            // without output progress after a finished or discarded conversion.
+            (DecodeTarget::D3d11(_), Some((_, at))) => at.max(oldest.at),
+            _ => oldest.at,
+        };
+        let elapsed = now.saturating_duration_since(since);
         (elapsed >= MAX_DECODE_LAG).then(|| kd_codec::Error::Codec {
             operation: "realtime decode",
             message: format!(
@@ -554,17 +566,21 @@ impl StreamDecoder {
             .decode("decode video", move |decoder| {
                 decoder.decode_for_presentation(&packet)
             })
-            .await?;
-        let delay = self
-            .minimum_decode_time
-            .saturating_sub(completed.at.duration_since(start));
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
-            completed.at = WallClock::now();
+            .await;
+        if let Ok(completed) = &mut completed {
+            let delay = self
+                .minimum_decode_time
+                .saturating_sub(completed.at.duration_since(start));
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+                completed.at = WallClock::now();
+            }
         }
         let buffered = &mut self.buffered;
-        buffered.first_input.get_or_insert(input.at);
-        // Retain metadata even for synchronous decoders that output an older PTS.
+        if buffered.last_processed.is_none() {
+            buffered.first_input.get_or_insert(input.at);
+        }
+        // A conversion timeout can discard an older frame after accepting this input.
         if buffered.waiting.len() >= MAX_PENDING_PTS {
             buffered.waiting.pop_front();
         }
@@ -581,20 +597,24 @@ impl StreamDecoder {
             .decode("poll video decoder", |decoder| {
                 decoder.poll_for_presentation()
             })
-            .await?;
+            .await;
         self.finish_decode(completed, start)
     }
 
     fn finish_decode(
         &mut self,
-        completed: DecodeCompletion,
+        completed: kd_codec::Result<DecodeCompletion>,
         start: WallClock,
     ) -> Result<Option<Output>> {
         let DecodeCompletion {
             pixels,
             at: decoded_at,
             native_fallback,
-        } = completed;
+        } = completed.inspect_err(|error| {
+            if let kd_codec::Error::DecodeOutputTimedOut { pts } = error {
+                self.buffered.retire_through(*pts);
+            }
+        })?;
         let decode_time = decoded_at.duration_since(start);
         if let Some(feedback) = &mut self.feedback {
             feedback.work += decode_time;
@@ -623,8 +643,8 @@ impl StreamDecoder {
         self.buffered.waiting.len()
     }
 
-    fn lag(&self, now: Instant) -> Option<kd_codec::Error> {
-        self.polls.then(|| self.buffered.lag(now)).flatten()
+    fn lag(&self, now: Instant, target: DecodeTarget) -> Option<kd_codec::Error> {
+        self.polls.then(|| self.buffered.lag(now, target)).flatten()
     }
 }
 
@@ -931,7 +951,23 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 }
                 decoder
                     .as_ref()
-                    .and_then(|decoder| decoder.lag(Instant::now()))
+                    .and_then(|decoder| decoder.lag(Instant::now(), active_target))
+            }
+            Err(Error::Codec(kd_codec::Error::DecodeOutputTimedOut { pts })) => {
+                decode_pending.record(decoder.as_ref().map_or(0, StreamDecoder::pending_frames));
+                if session.permissions().contains(&Permission::View) {
+                    tracing::debug!(target: "kd_codec", ?codec, display_id, pts, "dropped frame waiting for decoder GPU completion");
+                    incoming
+                        .send(Inbound::Dropped)
+                        .await
+                        .map_err(|_| Error::Closed)?;
+                    control
+                        .send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
+                            display_id,
+                        })))
+                        .await?;
+                }
+                continue;
             }
             Err(Error::Codec(error)) => Some(error),
             Err(error) => return Err(error),
@@ -1404,14 +1440,14 @@ mod tests {
                 assert_eq!(output.pixels.geometry().2, (pts - 2) as i64);
                 assert_eq!(output.bytes, (pts - 2) as usize);
             }
-            assert!(decoder.lag(Instant::now()).is_none());
+            assert!(decoder.lag(Instant::now(), DecodeTarget::Cpu).is_none());
             tokio::time::advance(Duration::from_millis(33)).await;
         }
         // A decoder that continues to hold the tail of a now-static screen
         // must be replaced even if it already displayed some frames.
         assert!(decoder.poll().await.unwrap().is_none());
         tokio::time::advance(MAX_DECODE_LAG).await;
-        assert!(decoder.lag(Instant::now()).is_some());
+        assert!(decoder.lag(Instant::now(), DecodeTarget::Cpu).is_some());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1425,11 +1461,11 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
-            assert!(decoder.lag(Instant::now()).is_none());
+            assert!(decoder.lag(Instant::now(), DecodeTarget::Cpu).is_none());
             tokio::time::advance(Duration::from_millis(40)).await;
         }
         let failure = decoder
-            .lag(Instant::now())
+            .lag(Instant::now(), DecodeTarget::Cpu)
             .expect("no output within the lag budget");
         let codecs = VideoCodecs::new(vec![Codec::H264, Codec::Vp9, Codec::Vp8], false, false);
         assert!(codecs.accept(&frame(5, Codec::Vp9, true), || true).is_err());
@@ -1524,7 +1560,7 @@ mod tests {
             assert_eq!(output.pixels.geometry().2, pts as i64);
             assert!(!decoder.waiting());
             tokio::time::advance(MAX_DECODE_LAG).await;
-            assert!(decoder.lag(Instant::now()).is_none());
+            assert!(decoder.lag(Instant::now(), DecodeTarget::Cpu).is_none());
         }
     }
 
@@ -1581,7 +1617,77 @@ mod tests {
         assert_eq!(decoder.pending_frames(), 0);
         assert!(!decoder.waiting());
         tokio::time::advance(MAX_DECODE_LAG).await;
-        assert!(decoder.lag(Instant::now()).is_none());
+        assert!(decoder.lag(Instant::now(), DecodeTarget::Cpu).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gpu_output_timeouts_retire_frames_and_keep_newer_inputs_pending() {
+        struct ScriptedDecoder(VecDeque<kd_codec::Result<Option<DecodedFrame>>>);
+
+        impl VideoDecoder for ScriptedDecoder {
+            fn decode(&mut self, _: &EncodedPacket) -> kd_codec::Result<Option<DecodedFrame>> {
+                self.poll()
+            }
+
+            fn buffers_frames(&self) -> bool {
+                true
+            }
+
+            fn poll(&mut self) -> kd_codec::Result<Option<DecodedFrame>> {
+                self.0.pop_front().expect("scripted output")
+            }
+        }
+
+        let target = DecodeTarget::D3d11(0);
+        let mut decoder = StreamDecoder::new(
+            Codec::H264,
+            Box::new(ScriptedDecoder(VecDeque::from([
+                Ok(None),
+                Ok(None),
+                Err(kd_codec::Error::DecodeOutputTimedOut { pts: 1 }),
+                Err(kd_codec::Error::DecodeOutputTimedOut { pts: 2 }),
+                Ok(Some(DecodedFrame::new(2, 2, 3).unwrap())),
+            ]))),
+        );
+        for pts in 1..=2 {
+            assert!(
+                decoder
+                    .submit(frame(pts, Codec::H264, pts == 1), WallClock::now())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        tokio::time::advance(Duration::from_millis(250)).await;
+        let received_at = WallClock::now();
+        assert!(matches!(
+            decoder
+                .submit(frame(3, Codec::H264, false), received_at)
+                .await,
+            Err(Error::Codec(kd_codec::Error::DecodeOutputTimedOut {
+                pts: 1
+            }))
+        ));
+        assert_eq!(decoder.pending_frames(), 2);
+        assert!(decoder.lag(Instant::now(), target).is_none());
+
+        tokio::time::advance(Duration::from_millis(250)).await;
+        assert!(matches!(
+            decoder.poll().await,
+            Err(Error::Codec(kd_codec::Error::DecodeOutputTimedOut {
+                pts: 2
+            }))
+        ));
+        assert_eq!(decoder.pending_frames(), 1);
+        assert!(decoder.lag(Instant::now(), target).is_none());
+        tokio::time::advance(MAX_DECODE_LAG).await;
+        assert!(decoder.lag(Instant::now(), target).is_some());
+
+        let output = decoder.poll().await.unwrap().unwrap();
+        assert_eq!(output.pixels.geometry().2, 3);
+        assert_eq!(output.received_at, received_at);
+        assert!(!decoder.waiting());
     }
 
     #[tokio::test]

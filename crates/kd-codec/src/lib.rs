@@ -31,6 +31,9 @@ mod vpx;
 #[cfg(all(test, feature = "platform", target_os = "macos"))]
 #[path = "windows/decoder.rs"]
 mod windows_decoder;
+#[cfg(any(all(feature = "platform", target_os = "windows"), test))]
+#[path = "windows/gpu_completion.rs"]
+mod windows_gpu_completion;
 
 pub use convert::{i420_to_bgra, to_i420};
 pub use decode_output::{
@@ -64,6 +67,9 @@ pub enum Error {
     UnsupportedNativeFrame,
     #[error("native video decode failed: {0}")]
     NativeDecode(#[source] Box<Error>),
+    /// The GPU missed one frame's completion deadline. Keep using the decoder.
+    #[error("decoder GPU completion timed out for frame {pts}")]
+    DecodeOutputTimedOut { pts: i64 },
     #[error("invalid encoder configuration: {0}")]
     InvalidConfig(&'static str),
     #[error("invalid frame: {0}")]

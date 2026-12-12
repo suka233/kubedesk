@@ -591,7 +591,7 @@ impl RunningCodec {
             let input = decoder::InputType::from_packet(info.kind, &packet.data)?;
             if let Err(reason) = transform.configure(None, Some(&input)) {
                 let activation = transform.activation.clone();
-                let device = transform.decode_device.clone();
+                let device = transform.decode_device.take();
                 let visible_size = transform.visible_size;
                 let (previous, runtime) = self.native.take().expect("decoder worker");
                 drop(previous);
@@ -658,7 +658,12 @@ impl RunningCodec {
                 }
                 .map(Response::Frame)
                 .map_err(|error| {
-                    if d3d11 && !matches!(error, Error::InvalidPacket(_)) {
+                    if d3d11
+                        && !matches!(
+                            error,
+                            Error::InvalidPacket(_) | Error::DecodeOutputTimedOut { .. }
+                        )
+                    {
                         Error::NativeDecode(Box::new(error))
                     } else {
                         error
@@ -2165,6 +2170,9 @@ impl Transform {
                 )?;
             }
         }
+        if let Some(device) = &mut self.decode_device {
+            device.release_completed_samples()?;
+        }
         self.submit(&sample)?;
         self.base_pts = Some(base);
         if self.decode_device.is_some() {
@@ -2223,14 +2231,18 @@ impl Transform {
             );
         }
         frame
-            .map(|sample| self.decoded_frame(sample, base))
+            .map(|sample| {
+                let media = self.decoded_media_type()?;
+                self.decoded_frame(sample, base, &media)
+            })
             .transpose()
     }
 
     fn poll_decoder(&mut self, wait: Duration) -> Result<Option<DecoderOutput>> {
-        let Some(base) = self.base_pts.filter(|_| self.decode_device.is_some()) else {
+        let Some((base, device)) = self.base_pts.zip(self.decode_device.as_mut()) else {
             return Ok(None);
         };
+        device.release_completed_samples()?;
         if let Some(events) = &mut self.events {
             let deadline = Instant::now() + wait;
             loop {
@@ -2264,7 +2276,8 @@ impl Transform {
         while self.events.is_none() || self.have_output > 0 {
             match self.process_output(None)? {
                 TransformOutput::Produced(Some(sample)) => {
-                    latest = Some(self.decoded_frame(sample, base)?);
+                    // Keep this sample's format across any later renegotiation.
+                    latest = Some((sample, self.decoded_media_type()?));
                 }
                 TransformOutput::Produced(None) => {}
                 TransformOutput::NeedInput => {
@@ -2273,17 +2286,28 @@ impl Transform {
                 }
             }
         }
-        Ok(latest)
+        // Only the newest sample will be delivered. Spend one GPU wait on it.
+        latest
+            .map(|(sample, media)| self.decoded_frame(sample, base, &media))
+            .transpose()
     }
 
-    fn decoded_frame(&self, sample: IMFSample, base: i64) -> Result<DecoderOutput> {
+    fn decoded_media_type(&self) -> Result<IMFMediaType> {
+        // SAFETY: the output media type is queried on the transform's owner MTA.
+        mf("decoded media type", unsafe {
+            self.transform.GetOutputCurrentType(self.output)
+        })
+    }
+
+    fn decoded_frame(
+        &mut self,
+        sample: IMFSample,
+        base: i64,
+        media: &IMFMediaType,
+    ) -> Result<DecoderOutput> {
         // SAFETY: the selected output is NV12. All reported geometry is checked
         // before indexing the copied buffer, including padded row strides.
         unsafe {
-            let media = mf(
-                "decoded media type",
-                self.transform.GetOutputCurrentType(self.output),
-            )?;
             let dimensions = mf("decoded dimensions", media.GetUINT64(&MF_MT_FRAME_SIZE))?;
             let width = (dimensions >> 32) as u32;
             let height = dimensions as u32;
@@ -2291,14 +2315,14 @@ impl Transform {
             let pts = (mf("decoded timestamp", sample.GetSampleTime())? / 10)
                 .checked_add(base)
                 .ok_or(Error::InvalidPacket("decoded timestamp overflow"))?;
-            let (x, y, visible_width, visible_height) = display_aperture(&media, width, height)?;
+            let (x, y, visible_width, visible_height) = display_aperture(media, width, height)?;
             let (visible_width, visible_height) = crate::decode_output::crop_decoder_padding(
                 (visible_width, visible_height),
                 self.visible_size,
             );
             let rect = (x, y, visible_width, visible_height);
-            if let Some(device) = &self.decode_device {
-                return device.frame(&sample, rect, pts);
+            if let Some(device) = &mut self.decode_device {
+                return device.frame(sample, rect, pts);
             }
             let stride = media.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width) as i32;
             if stride < width as i32 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
@@ -2758,7 +2782,7 @@ mod tests {
             Ok(frame)
         })?;
         let (width, height) = decoder::PROBE_DIMENSIONS;
-        println!("{kind:?} published three {width}x{height} D3D11 frames before the next input");
+        println!("{kind:?} verified {width}x{height} D3D11 probe output");
         Ok(())
     }
 
