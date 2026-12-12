@@ -66,6 +66,7 @@ class SessionViewState extends ChangeNotifier {
   bool _filesOpen = false;
   bool _chatOpen = false;
   bool _statsOverlay = false;
+  bool _gameHud = false;
   double _filesHeight = 320;
   double _chatWidth = 320;
   bool _pendingBlockLocalInput = false;
@@ -75,6 +76,13 @@ class SessionViewState extends ChangeNotifier {
   /// This session was opened as the result of swapping who controls whom, and
   /// the note that says so has not been shown yet.
   bool swapNotePending = false;
+
+  /// The suggestion to turn game mode on was put up (or is up) in this
+  /// connection; it is made once, however it ended.
+  bool gameSuggestionDone = false;
+
+  /// The tip about locking the pointer was told once in this session.
+  bool gameLockTipShown = false;
 
   /// Reasons the user was already told about when the pointer first entered
   /// the picture, so that is said once per reason and session. A reason that
@@ -161,6 +169,11 @@ class SessionViewState extends ChangeNotifier {
   /// Show the small statistics overlay in a corner of the picture.
   bool get statsOverlay => _statsOverlay;
   set statsOverlay(bool v) => _set(() => _statsOverlay = v, _statsOverlay != v);
+
+  /// Show the small performance overlay (frame rate, latency, bitrate) in a
+  /// corner of the picture. It only shows while game mode is on, and starts off.
+  bool get gameHud => _gameHud;
+  set gameHud(bool v) => _set(() => _gameHud = v, _gameHud != v);
 
   double get filesHeight => _filesHeight;
   set filesHeight(double v) => _set(() => _filesHeight = v, _filesHeight != v);

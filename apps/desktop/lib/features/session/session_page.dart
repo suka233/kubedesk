@@ -40,6 +40,8 @@ import 'session_clipboard.dart';
 import 'session_control_switch.dart';
 import 'session_displays.dart';
 import 'session_elevation.dart';
+import 'session_game_mode.dart';
+import 'session_game_mode_overlays.dart';
 import 'session_health.dart';
 import 'session_input_hint.dart';
 import 'session_input_state.dart';
@@ -50,6 +52,7 @@ import 'session_match_transition.dart';
 import 'session_match_window.dart';
 import 'session_notice.dart';
 import 'session_panels.dart';
+import 'session_pointer_lock.dart';
 import 'session_state_overlay.dart';
 import 'session_status.dart';
 import 'session_streams.dart';
@@ -159,6 +162,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   Timer? _previewTimer;
   ValueListenable<bool>? _windowFocused;
   ValueListenable<bool>? _windowFullscreen;
+
+  /// Whether the mouse of this session is locked to the picture.
+  ValueListenable<bool>? _pointerLocked;
   final FocusNode _videoFocus = FocusNode(debugLabel: 'session picture');
 
   // The button that cancels turning window matching on. The keyboard is there
@@ -259,6 +265,10 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _settings = SessionViewState.settingsOrNull?..addListener(_onSettingsChanged);
     _toolbarMemory = ToolbarMemory.instance?..addListener(_onSettingsChanged);
     _live.state.addListener(_onViewChanged);
+    // The toolbar goes away while the mouse is locked.
+    _pointerLocked = widget.appView
+        ? null
+        : (widget.session.pointerLocked..addListener(_onPointerLockChanged));
     // A window for one display notices when its display is gone.
     if (_secondary) _live.displays.addListener(_onViewChanged);
     _gotFrame = false;
@@ -383,6 +393,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _toolbarMemory?.removeListener(_onSettingsChanged);
     _toolbarMemory = null;
     _live.state.removeListener(_onViewChanged);
+    _pointerLocked?.removeListener(_onPointerLockChanged);
+    _pointerLocked = null;
     _live.displays.removeListener(_onViewChanged);
     _live.frames.removeListener(_onFirstFrame);
     _load.dispose();
@@ -899,6 +911,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   bool get _toolbarVisible {
     // The window of a remote app has a toolbar of its own, away by default.
     if (widget.appView) return _appReveal?.visible ?? false;
+    // A locked mouse cannot use the toolbar, and the picture is all there is.
+    if (_pointerLocked?.value ?? false) return false;
     return !_view.toolbarHidden &&
         ((_view.toolbarPinned && !_view.toolbarCollapsed) ||
             _revealed ||
@@ -909,6 +923,21 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
             _forceReveal ||
             _waitingRestart ||
             _dragPosition != null);
+  }
+
+  /// The mouse was locked to the picture or let go. Locking puts the toolbar
+  /// and its handle away at once, wherever the pointer was.
+  void _onPointerLockChanged() {
+    if (_pointerLocked?.value ?? false) {
+      _dwellTimer?.cancel();
+      _hideTimer?.cancel();
+      _overRevealZone = false;
+      _revealed = false;
+      _hoverToolbar = false;
+      _forceReveal = false;
+      _intro = false;
+    }
+    if (mounted) setState(() {});
   }
 
   /// The pointer came onto the area around the handle: the toolbar comes out
@@ -1346,7 +1375,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   /// in which resting the pointer brings it out, and the toolbar itself. All of
   /// them sit along the top edge at the place the user dragged them to.
   Widget _toolbarLayer(BuildContext context, bool visible) {
-    final showHandle = _live.connected && !_view.toolbarHidden;
+    final showHandle = _live.connected && !_view.toolbarHidden && !(_pointerLocked?.value ?? false);
     final edge = WindowScope.of(context).fullscreen.value ? kStripRevealEdge : 0.0;
     return Positioned.fill(
       child: LayoutBuilder(
@@ -1363,8 +1392,12 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
           final zoneRight = math.min(constraints.maxWidth, middle + kToolbarRevealSize.width / 2);
           return Stack(
             children: [
+              // Keyed, so that the toolbar is the same widget whether or not the
+              // handle is there: it is gone while the mouse is locked, and a
+              // menu that was open may not be moved in the middle of a layout.
               if (showHandle) ...[
                 Positioned(
+                  key: const ValueKey('session-toolbar-handle-slot'),
                   top: 0,
                   left: handleLeft,
                   child: ToolbarHandle(
@@ -1378,6 +1411,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                 // hide the pointer from it. The very edge of a window in full
                 // screen brings out the tab strip instead.
                 Positioned(
+                  key: const ValueKey('session-toolbar-zone-slot'),
                   top: edge,
                   left: zoneLeft,
                   child: ToolbarRevealZone(
@@ -1390,6 +1424,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
               ],
               // Toolbar and status chip.
               Positioned(
+                key: const ValueKey('session-toolbar-slot'),
                 top: 10,
                 left: 0,
                 right: 0,
@@ -1498,6 +1533,18 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     ].where((shown) => shown).length;
     return 20 + 56.0 * up;
   }
+
+  /// The performance window of game mode, while it is on and asked for.
+  Widget _gamePerformance() => ListenableBuilder(
+    listenable: Listenable.merge([_view, sessionGameMode(widget.session), _live.state]),
+    builder: (context, _) =>
+        _view.gameHud && widget.session.gameMode.value.enabled && _live.connected
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: GamePerformanceHud(stats: _live.stats),
+          )
+        : const SizedBox.shrink(),
+  );
 
   Widget _videoArea(BuildContext context) {
     final visible = _toolbarVisible;
@@ -1621,15 +1668,24 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
           curve: KdTokens.curve,
           top: visible ? 64 : 12,
           left: 12,
-          child: SessionBadges(
-            live: _live,
-            assist: _assist,
-            health: _health,
-            elevation: _elevation,
-            voice: _voice,
-            // With several people the toolbar has the call, and the corner only
-            // says it while the toolbar is tucked away. A call of two keeps both.
-            voiceInToolbar: visible && (_collab?.multi ?? false),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // The performance window of game mode, in the corner above the
+              // badges; it takes no pointer events.
+              if (!widget.appView) _gamePerformance(),
+              SessionBadges(
+                live: _live,
+                assist: _assist,
+                health: _health,
+                elevation: _elevation,
+                voice: _voice,
+                // With several people the toolbar has the call, and the corner only
+                // says it while the toolbar is tucked away. A call of two keeps both.
+                voiceInToolbar: visible && (_collab?.multi ?? false),
+              ),
+            ],
           ),
         ),
         // Why a click or key did not reach the other computer.
@@ -1893,6 +1949,37 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
               sas: widget.session.sas,
             ),
           ),
+        // Game mode: the suggestion to turn it on, how the locked mouse is let go,
+        // and the tip on locking it. The toolbar layer comes after them, so that
+        // it stays over them.
+        if (!widget.appView) ...[
+          if (!_secondary)
+            Positioned(
+              right: 16,
+              bottom: _hint != null ? 88 : 16,
+              child: GameModeSuggestion(
+                session: widget.session,
+                view: _view,
+                active: _live.connected && TabScope.isActive(context),
+                onDone: _focusVideo,
+              ),
+            ),
+          Positioned(
+            top: (visible ? 106 : 14) + _noticesHeight,
+            left: 12,
+            right: 12,
+            child: IgnorePointer(
+              child: Center(
+                child: PointerLockNotice(
+                  locked: widget.session.pointerLocked,
+                  shortcut: widget.session.pointerLockShortcutLabel,
+                  focused: _windowFocused,
+                ),
+              ),
+            ),
+          ),
+          GameModeLockTip(session: widget.session, view: _view, focused: _windowFocused),
+        ],
         widget.appView ? _appToolbarLayer() : _toolbarLayer(context, visible),
         // Which Windows session to look at, asked for before there is a picture.
         if (_windows case final windows? when windows.pickerShown)

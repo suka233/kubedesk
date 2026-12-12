@@ -31,6 +31,8 @@ import 'session_codec.dart';
 import 'session_control_switch.dart';
 import 'session_displays.dart';
 import 'session_elevation.dart';
+import 'session_game_mode.dart';
+import 'session_game_mode_menu.dart';
 import 'session_input_method.dart';
 import 'session_match_window.dart';
 import 'session_status.dart';
@@ -265,6 +267,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
                 widget.windows,
                 widget.annotation,
                 widget.collaboration,
+                sessionGameMode(session),
               ]),
               builder: (context, _) {
                 // The screen of a remote app is not one the tab can show: it has its
@@ -308,6 +311,19 @@ class _SessionToolbarState extends State<SessionToolbar> {
                     if (_offersDisplayMenu(displays)) _displayMenu(l, displays),
                     _scaleMenu(l),
                     _qualityMenu(l),
+                    GameModeMenuButton(
+                      session: session,
+                      view: view,
+                      canInput: canInput,
+                      viewOnly: viewOnly,
+                      onOpenChanged: _menuOpenChanged,
+                    ),
+                    PointerLockButton(
+                      session: session,
+                      canInput: canInput,
+                      viewOnly: viewOnly,
+                      onActionDone: widget.onActionDone,
+                    ),
                     _divider(t),
                     _action(
                       KdIconButton(
@@ -1391,6 +1407,10 @@ class _SessionToolbarState extends State<SessionToolbar> {
 
   Widget _qualityMenu(AppLocalizations l) {
     final q = widget.session.quality;
+    // Game mode decides the frame rate and the bitrate: the choices are shown
+    // as they were, greyed out, and come back when it goes off.
+    final game = widget.session.gameMode.value;
+    final byGame = game.enabled;
     final entries = [
       (QualityPreset.auto, l.sessionQualityAuto),
       (QualityPreset.speed, l.sessionQualitySpeed),
@@ -1402,14 +1422,18 @@ class _SessionToolbarState extends State<SessionToolbar> {
       tooltip: l.sessionToolbarQuality,
       onOpenChanged: _menuOpenChanged,
       children: [
+        if (byGame) ...[_gameQualityNote(l, game), const Divider(height: 8)],
         for (final e in entries)
           MenuItemButton(
             closeOnActivate: false,
             leadingIcon: _check(e.$1 == q),
-            onPressed: () {
-              unawaited(widget.session.setQuality(e.$1));
-              setState(() {});
-            },
+            style: byGame ? _dimmedStyle() : null,
+            onPressed: byGame
+                ? null
+                : () {
+                    unawaited(widget.session.setQuality(e.$1));
+                    setState(() {});
+                  },
             child: Text(e.$2),
           ),
         const Divider(height: 8),
@@ -1418,6 +1442,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
               ? q
               : const QualityPreset.custom(fps: 30, kbps: 4000),
           selected: q.kind == QualityKind.custom,
+          enabled: !byGame,
           label: l.sessionQualityCustom,
           fpsLabel: (v) => l.sessionQualityFps(v),
           bitrateLabel: (v) => l.sessionQualityBitrate(v),
@@ -1435,6 +1460,51 @@ class _SessionToolbarState extends State<SessionToolbar> {
           ),
         ],
       ],
+    );
+  }
+
+  /// What the top of the quality menu says while game mode is on: why the
+  /// choices below are greyed out, and what game mode asks for instead.
+  Widget _gameQualityNote(AppLocalizations l, GameModeStatus game) {
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      key: const ValueKey('quality-game-note'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+      child: SizedBox(
+        width: 260,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(Icons.sports_esports_rounded, size: 18, color: t.accent),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    l.gameModeQualityNote,
+                    style: text.bodySmall!.copyWith(color: t.textSecondary),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    gameModeTargetText(l, game),
+                    style: text.bodySmall!.copyWith(
+                      color: t.accent,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: KdTheme.tabularFigures,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1788,6 +1858,7 @@ class _CustomQuality extends StatefulWidget {
   const _CustomQuality({
     required this.initial,
     required this.selected,
+    required this.enabled,
     required this.label,
     required this.fpsLabel,
     required this.bitrateLabel,
@@ -1796,6 +1867,9 @@ class _CustomQuality extends StatefulWidget {
 
   final QualityPreset initial;
   final bool selected;
+
+  /// The sliders can be moved; off while game mode decides the quality.
+  final bool enabled;
   final String label;
   final String Function(int) fpsLabel;
   final String Function(int) bitrateLabel;
@@ -1828,26 +1902,38 @@ class _CustomQualityState extends State<_CustomQuality> {
             Text(
               widget.label,
               style: text.labelMedium!.copyWith(
-                color: widget.selected ? t.accent : t.textSecondary,
+                color: !widget.enabled
+                    ? t.textTertiary
+                    : widget.selected
+                    ? t.accent
+                    : t.textSecondary,
               ),
             ),
-            Text(widget.fpsLabel(_fps.round()), style: text.bodySmall),
+            Text(
+              widget.fpsLabel(_fps.round()),
+              style: text.bodySmall!.copyWith(color: widget.enabled ? null : t.textTertiary),
+            ),
             Slider(
+              key: const ValueKey('quality-custom-fps'),
               value: _fps,
               min: 5,
               max: 60,
               divisions: 11,
-              onChanged: (v) => setState(() => _fps = v),
-              onChangeEnd: (_) => _commit(),
+              onChanged: widget.enabled ? (v) => setState(() => _fps = v) : null,
+              onChangeEnd: widget.enabled ? (_) => _commit() : null,
             ),
-            Text(widget.bitrateLabel(_kbps.round()), style: text.bodySmall),
+            Text(
+              widget.bitrateLabel(_kbps.round()),
+              style: text.bodySmall!.copyWith(color: widget.enabled ? null : t.textTertiary),
+            ),
             Slider(
+              key: const ValueKey('quality-custom-bitrate'),
               value: _kbps,
               min: 500,
               max: 20000,
               divisions: 39,
-              onChanged: (v) => setState(() => _kbps = v),
-              onChangeEnd: (_) => _commit(),
+              onChanged: widget.enabled ? (v) => setState(() => _kbps = v) : null,
+              onChangeEnd: widget.enabled ? (_) => _commit() : null,
             ),
           ],
         ),

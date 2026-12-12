@@ -6415,6 +6415,100 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionToolbarMore => 'More';
 
   @override
+  String get gameModeTitle => 'Game mode';
+
+  @override
+  String get gameModeHint => 'Higher frame rate and lower latency, for games.';
+
+  @override
+  String gameModeTarget(int fps, String mbps) {
+    return 'Up to $fps fps · $mbps Mbps';
+  }
+
+  @override
+  String get gameModeUnsupported =>
+      'The other computer does not support game mode yet. It is usually an older version; update it to use game mode.';
+
+  @override
+  String get gameModeErrorUnsupported => 'The other computer does not support game mode.';
+
+  @override
+  String get gameModeEnableFailed => 'Could not turn on game mode. Try again in a moment.';
+
+  @override
+  String get gameModeDisableFailed => 'Could not turn off game mode. Try again in a moment.';
+
+  @override
+  String get gameModeQualityNote => 'Game mode is on. Picture quality is set by game mode.';
+
+  @override
+  String get gameModeHudTitle => 'Performance overlay';
+
+  @override
+  String get gameModeHudHint => 'Frame rate, latency and bitrate in the top left corner.';
+
+  @override
+  String gameModeHudFps(int value) {
+    return '$value FPS';
+  }
+
+  @override
+  String gameModeHudMs(int value) {
+    return '$value ms';
+  }
+
+  @override
+  String gameModeHudMbps(String value) {
+    return '$value Mbps';
+  }
+
+  @override
+  String gameModeHudSpoken(int fps, int rtt, String mbps) {
+    return 'Frame rate $fps, latency $rtt milliseconds, bitrate $mbps megabits per second';
+  }
+
+  @override
+  String get gameModeSuggestBody =>
+      'You are on a direct local connection. Turn on game mode for a higher frame rate and lower latency.';
+
+  @override
+  String get gameModeSuggestTurnOn => 'Turn on';
+
+  @override
+  String get gameModeSuggestDismiss => 'No thanks';
+
+  @override
+  String get gameModeLockMouse => 'Lock mouse';
+
+  @override
+  String gameModeLockMouseHint(String shortcut) {
+    return 'Shortcut: $shortcut. Press it again to release.';
+  }
+
+  @override
+  String get gameModeLockMouseViewOnly => 'Turn off view only to lock the mouse.';
+
+  @override
+  String get gameModeLockMouseFailed =>
+      'Could not lock the mouse. Make sure the picture can be controlled and this window is in front.';
+
+  @override
+  String gameModeLockTip(String shortcut) {
+    return 'Press $shortcut to lock the mouse (good for first-person games)';
+  }
+
+  @override
+  String gameModeLocked(String shortcut) {
+    return 'Mouse locked · press $shortcut to release';
+  }
+
+  @override
+  String get gameModeLockedPlain => 'Mouse locked';
+
+  @override
+  String get gameModeUnlocked => 'Mouse released';
+
+  @override
   String get sessionInputMethod => 'Input method';
 
   @override
