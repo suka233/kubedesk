@@ -145,11 +145,11 @@ async fn headless_json_echo_and_sdk_only_example() {
     assert!(advancing_samples >= 2, "{rows:?}");
     println!("CLI JSON: {summary}");
 
-    let measured = tokio::time::timeout(
-        Duration::from_secs(30),
-        Command::new(binary)
+    let measure = |profile: &str, extra: &[&str]| {
+        let mut command = Command::new(binary);
+        command
             .arg("--data-dir")
-            .arg(directory.path().join("measure"))
+            .arg(directory.path().join(profile))
             .args([
                 "measure",
                 "device-cli",
@@ -170,23 +170,30 @@ async fn headless_json_echo_and_sdk_only_example() {
                 "--warmup",
                 "1",
             ])
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(
-        measured.status.success(),
-        "{}",
-        String::from_utf8_lossy(&measured.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&measured.stdout).unwrap();
+            .args(extra)
+            .kill_on_drop(true);
+        async move {
+            let measured = tokio::time::timeout(Duration::from_secs(30), command.output())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                measured.status.success(),
+                "{}",
+                String::from_utf8_lossy(&measured.stderr)
+            );
+            serde_json::from_slice::<serde_json::Value>(&measured.stdout).unwrap()
+        }
+    };
+    let report = measure("measure", &[]).await;
     assert_eq!(report["path"], "direct");
     assert_eq!(report["width"], 320);
     assert_eq!(report["height"], 180);
     assert_eq!(report["requested_fps"], 30);
     assert_eq!(report["requested_bitrate_bps"], 1_800_000);
+    assert_eq!(report["gpu_decode_requested"], false);
+    assert_eq!(report["decode_path"], "cpu");
+    assert_eq!(report["decode_fallback_reasons"], serde_json::json!([]));
     assert!(report["decoded_frames"].as_u64().unwrap() > 0, "{report}");
     assert!(
         report["latency_ms"]["estimated_network"]["samples"]
@@ -213,6 +220,23 @@ async fn headless_json_echo_and_sdk_only_example() {
             .is_some()
     );
     println!("CLI video timing: {report}");
+
+    let fallback = measure("measure-gpu", &["--gpu-decode", "--codec", "vp8"]).await;
+    assert_eq!(fallback["gpu_decode_requested"], true);
+    assert_eq!(fallback["codecs"], serde_json::json!(["CODEC_VP8"]));
+    assert_eq!(fallback["decode_path"], "cpu");
+    assert!(
+        !fallback["decode_fallback_reasons"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{fallback}"
+    );
+    assert_eq!(
+        fallback["latency_ms"]["receive_to_decode_by_path"]["cpu"]["samples"],
+        fallback["decoded_frames"]
+    );
+    assert!(fallback["presented_frames"].is_null());
 
     let result = tokio::time::timeout(
         Duration::from_secs(25),

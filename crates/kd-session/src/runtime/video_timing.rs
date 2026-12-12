@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use kd_codec::DecodePath;
 use kd_proto::v1::{Codec, DxgiCaptureStages, VideoClockReply, VideoEncodeStages, VideoFrame};
 use tokio::sync::broadcast;
 
@@ -19,6 +20,8 @@ pub struct VideoTimingOptions {
     pub minimum_decode_time: Duration,
     /// Omit decode feedback capability to measure legacy behavior.
     pub disable_decode_feedback: bool,
+    /// Discard decoded outputs after collecting timing, without publishing any frames.
+    pub discard_decoded_frames: bool,
 }
 
 /// Requests frame timing in viewer authentication while this future is polled.
@@ -88,11 +91,20 @@ pub struct VideoFramePoint {
     pub at: Instant,
 }
 
+/// Completed decode and the output storage actually returned for this frame.
+#[derive(Clone, Debug)]
+pub struct DecodedVideoTiming {
+    pub point: VideoFramePoint,
+    pub path: DecodePath,
+    /// Cause of CPU output when native output was requested.
+    pub fallback_reason: Option<Arc<str>>,
+}
+
 /// Observations made while measuring one video session.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum VideoTimingEvent {
     Received(ReceivedVideoTiming),
-    Decoded(VideoFramePoint),
+    Decoded(DecodedVideoTiming),
     Presented(VideoFramePoint),
 }
 
@@ -109,19 +121,22 @@ struct ControllerTiming {
 pub(super) struct SessionVideoTiming {
     pub(super) origin: Instant,
     pub(super) minimum_decode_time: Duration,
+    pub(super) discard_decoded_frames: bool,
     // Only the controller collects clock estimates and frame observations.
     pub(super) measurement: Option<VideoMeasurement>,
 }
 
 impl SessionVideoTiming {
     pub(super) fn new(controller: bool) -> Self {
+        let options = if controller {
+            options().unwrap_or_default()
+        } else {
+            VideoTimingOptions::default()
+        };
         Self {
             origin: Instant::now(),
-            minimum_decode_time: if controller {
-                options().unwrap_or_default().minimum_decode_time
-            } else {
-                Duration::ZERO
-            },
+            minimum_decode_time: options.minimum_decode_time,
+            discard_decoded_frames: options.discard_decoded_frames,
             measurement: controller.then(|| {
                 VideoMeasurement(Arc::new(ControllerTiming {
                     clock: Mutex::default(),
@@ -265,17 +280,16 @@ impl VideoMeasurement {
         let _ = self.0.events.send(VideoTimingEvent::Received(sample));
     }
 
-    pub(super) fn decoded(&self, display_id: u64, pts_us: i64, at: Instant, received: Instant) {
+    pub(super) fn decoded(&self, frame: DecodedVideoTiming, received: Instant) {
+        let VideoFramePoint {
+            display_id,
+            pts_us,
+            at,
+        } = frame.point;
         tracing::debug!(target: "video_timing", display_id, pts_us,
+            decode_path = frame.path.as_str(),
             receive_to_decode_us = at.duration_since(received).as_micros(), "decoded video frame");
-        let _ = self
-            .0
-            .events
-            .send(VideoTimingEvent::Decoded(VideoFramePoint {
-                display_id,
-                pts_us,
-                at,
-            }));
+        let _ = self.0.events.send(VideoTimingEvent::Decoded(frame));
     }
 
     /// Marks a successful presentation submission for these decoded pixels.

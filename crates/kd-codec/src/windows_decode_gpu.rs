@@ -2,6 +2,7 @@ use super::{error, mf};
 use crate::{
     DecodedFrame, DecodedSurface, DecoderOutput, Error, NativeDecodedFrame, PixelFormat, Plane,
     RawFrame, Result,
+    windows_gpu_completion::{GpuCompletion, WAIT_OPERATION},
 };
 use std::{
     ffi::c_void,
@@ -18,8 +19,8 @@ use windows::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
             Dxgi::{
-                Common::*, CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1,
-                IDXGIFactory4, IDXGIResource,
+                Common::*, CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
+                IDXGIAdapter1, IDXGIFactory1, IDXGIFactory4, IDXGIResource,
             },
         },
         Media::MediaFoundation::*,
@@ -27,10 +28,34 @@ use windows::{
     core::{BOOL, HRESULT, Interface},
 };
 
+const GPU_COMPLETION_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Get the LUID of the first hardware adapter in the default DXGI enumeration order.
+pub fn default_d3d11_adapter() -> Result<u64> {
+    // SAFETY: DXGI returns owned, typed factory and adapter interfaces.
+    unsafe {
+        let factory: IDXGIFactory1 = mf("create DXGI factory", CreateDXGIFactory1())?;
+        for index in 0.. {
+            let adapter = match factory.EnumAdapters1(index) {
+                Ok(adapter) => adapter,
+                Err(reason) if reason.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(reason) => return Err(error("enumerate DXGI adapters", reason)),
+            };
+            let desc = mf("read DXGI adapter", adapter.GetDesc1())?;
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
+                let luid = desc.AdapterLuid;
+                return Ok((u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart));
+            }
+        }
+    }
+    Err(error("select D3D11 adapter", "no hardware DXGI adapter"))
+}
+
 #[derive(Clone)]
 pub(super) struct DecodeDevice {
     manager: IMFDXGIDeviceManager,
     graphics: Arc<Graphics>,
+    completion: GpuCompletion<(ID3D11Query, IMFSample)>,
 }
 
 struct Graphics {
@@ -50,7 +75,7 @@ impl DecodeDevice {
         // local output slots. The device uses D3D11 runtime synchronization.
         unsafe {
             let factory: IDXGIFactory4 = mf("create DXGI factory", CreateDXGIFactory1())?;
-            let dxgi: IDXGIAdapter1 = mf("find Flutter adapter", factory.EnumAdapterByLuid(luid))?;
+            let dxgi: IDXGIAdapter1 = mf("find decoder adapter", factory.EnumAdapterByLuid(luid))?;
             if mf("read adapter", dxgi.GetDesc1())?.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
             {
                 return Err(error(
@@ -98,6 +123,7 @@ impl DecodeDevice {
                     context,
                     converter: Mutex::new(None),
                 }),
+                completion: GpuCompletion::new(),
             })
         }
     }
@@ -136,9 +162,14 @@ impl DecodeDevice {
         }
     }
 
+    pub(super) fn release_completed_samples(&mut self) -> Result<()> {
+        self.completion
+            .release_completed(|(query, _)| self.graphics.query_complete(query))
+    }
+
     pub(super) fn frame(
-        &self,
-        sample: &IMFSample,
+        &mut self,
+        sample: IMFSample,
         aperture: (u32, u32, u32, u32),
         pts: i64,
     ) -> Result<DecoderOutput> {
@@ -190,10 +221,13 @@ impl DecodeDevice {
             {
                 *converter = Some(Converter::new(graphics, geometry)?);
             }
+            let query = graphics.completion_query()?;
             let texture = converter
                 .as_ref()
                 .expect("configured video processor")
                 .convert(graphics, &texture, subresource)?;
+            let completed = graphics.wait_for_gpu(&query);
+            self.completion.finish((query, sample), pts, completed)?;
             // Prepare the share handle on the owner MTA. Keep the converted
             // texture readable even if obtaining its handle fails.
             let shared = SharedBgra::new(&texture, graphics.adapter);
@@ -299,10 +333,15 @@ impl D3dDecodedSurface {
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             ..Default::default()
         })?;
+        let query = graphics.completion_query()?;
         // SAFETY: both BGRA textures have the same size and format and are on
         // the same device. D3D11 synchronizes this immediate context.
         unsafe { graphics.context.CopyResource(&staging, &self.texture) };
-        graphics.wait_for_gpu()?;
+        if !graphics.wait_for_gpu(&query)? {
+            return Err(Error::WorkerTimedOut {
+                operation: WAIT_OPERATION,
+            });
+        }
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: the GPU has finished writing to this CPU-readable staging texture.
         unsafe {
@@ -519,8 +558,6 @@ impl Converter {
             );
             ManuallyDrop::drop(&mut stream.pInputSurface);
             mf("convert decoder texture to BGRA", result)?;
-            // Complete the read before the owner MTA returns the sample to the MFT.
-            graphics.wait_for_gpu()?;
             Ok(texture)
         }
     }
@@ -539,10 +576,9 @@ impl Graphics {
         output(texture, "allocate decoder texture")
     }
 
-    fn wait_for_gpu(&self) -> Result<()> {
+    fn completion_query(&self) -> Result<ID3D11Query> {
         let mut query = None;
-        // SAFETY: an event query observes all previously submitted commands on
-        // this immediate context. The output type for an event query is BOOL.
+        // SAFETY: the descriptor and owning output slot are live.
         unsafe {
             mf(
                 "create decoder GPU completion query",
@@ -554,35 +590,46 @@ impl Graphics {
                     Some(&mut query),
                 ),
             )?;
-            let query = output(query, "decoder GPU completion query")?;
-            self.context.End(&query);
-            self.context.Flush();
-            let deadline = Instant::now() + Duration::from_millis(50);
-            loop {
-                let mut ready = BOOL(0);
-                mf(
-                    "poll decoder GPU completion",
-                    self.context.GetData(
-                        &query,
-                        Some((&mut ready as *mut BOOL).cast()),
-                        size_of::<BOOL>() as u32,
-                        D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
-                    ),
-                )?;
-                if ready.as_bool() {
-                    return mf(
-                        "check decoder D3D11 device",
-                        self.device.GetDeviceRemovedReason(),
-                    );
-                }
-                if Instant::now() >= deadline {
-                    return Err(Error::WorkerTimedOut {
-                        operation: "wait for decoder GPU completion",
-                    });
-                }
-                thread::sleep(Duration::from_micros(150));
-            }
         }
+        output(query, "decoder GPU completion query")
+    }
+
+    fn query_complete(&self, query: &ID3D11Query) -> Result<bool> {
+        let mut ready = BOOL(0);
+        // SAFETY: the query belongs to this immediate context and writes a BOOL.
+        mf("poll decoder GPU completion", unsafe {
+            self.context.GetData(
+                query,
+                Some((&mut ready as *mut BOOL).cast()),
+                size_of::<BOOL>() as u32,
+                D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+            )
+        })?;
+        Ok(ready.as_bool())
+    }
+
+    fn wait_for_gpu(&self, query: &ID3D11Query) -> Result<bool> {
+        // SAFETY: End places the live event query after the GPU work on this context.
+        unsafe {
+            self.context.End(query);
+            self.context.Flush();
+        }
+        let deadline = Instant::now() + GPU_COMPLETION_TIMEOUT;
+        let complete = loop {
+            if self.query_complete(query)? {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_micros(150));
+        };
+        // Check even after a deadline so device loss cannot appear as a frame drop.
+        // SAFETY: the graphics device is live for the duration of the call.
+        mf("check decoder D3D11 device", unsafe {
+            self.device.GetDeviceRemovedReason()
+        })?;
+        Ok(complete)
     }
 }
 

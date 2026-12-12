@@ -6,7 +6,7 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::Path,
     ptr, slice,
-    sync::{Mutex, MutexGuard, PoisonError, TryLockError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -48,8 +48,8 @@ mod decode_gpu;
 mod decoder;
 #[path = "windows_gpu.rs"]
 mod gpu;
-pub use decode_gpu::D3dDecodedSurface;
 use decode_gpu::DecodeDevice;
+pub use decode_gpu::{D3dDecodedSurface, default_d3d11_adapter};
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -591,7 +591,7 @@ impl RunningCodec {
             let input = decoder::InputType::from_packet(info.kind, &packet.data)?;
             if let Err(reason) = transform.configure(None, Some(&input)) {
                 let activation = transform.activation.clone();
-                let device = transform.decode_device.clone();
+                let device = transform.decode_device.take();
                 let visible_size = transform.visible_size;
                 let (previous, runtime) = self.native.take().expect("decoder worker");
                 drop(previous);
@@ -658,7 +658,12 @@ impl RunningCodec {
                 }
                 .map(Response::Frame)
                 .map_err(|error| {
-                    if d3d11 && !matches!(error, Error::InvalidPacket(_)) {
+                    if d3d11
+                        && !matches!(
+                            error,
+                            Error::InvalidPacket(_) | Error::DecodeOutputTimedOut { .. }
+                        )
+                    {
                         Error::NativeDecode(Box::new(error))
                     } else {
                         error
@@ -1013,6 +1018,7 @@ impl VideoEncoder for Encoder {
 pub(crate) struct Decoder {
     worker: Worker,
     polls: bool,
+    native_fallback: Option<Arc<str>>,
 }
 impl Decoder {
     pub(crate) fn for_presentation(
@@ -1026,11 +1032,13 @@ impl Decoder {
         ) {
             return Err(Error::UnsupportedCodec(info.kind));
         }
+        let mut native_fallback = None;
         // Software-registered system decoders can also expose DXVA surfaces.
         if let DecodeTarget::D3d11(adapter) = target {
             match Self::start(info, Some(adapter), visible_size) {
                 Ok(decoder) => return Ok(decoder),
                 Err(error) => {
+                    native_fallback = Some(error.to_string().into());
                     let key = (info, adapter);
                     let mut reported = REPORTED_D3D11_FALLBACKS
                         .lock()
@@ -1044,7 +1052,9 @@ impl Decoder {
                 }
             }
         }
-        Self::start(info, None, visible_size)
+        let mut decoder = Self::start(info, None, visible_size)?;
+        decoder.native_fallback = native_fallback;
+        Ok(decoder)
     }
 
     fn start(
@@ -1070,6 +1080,7 @@ impl Decoder {
         Ok(Self {
             worker,
             polls: adapter.is_some(),
+            native_fallback: None,
         })
     }
 
@@ -1081,6 +1092,10 @@ impl Decoder {
     }
 }
 impl VideoDecoder for Decoder {
+    fn native_output_fallback(&self) -> Option<Arc<str>> {
+        self.native_fallback.clone()
+    }
+
     fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
         crate::decode_output::decode_cpu(self, packet)
     }
@@ -2155,6 +2170,9 @@ impl Transform {
                 )?;
             }
         }
+        if let Some(device) = &mut self.decode_device {
+            device.release_completed_samples()?;
+        }
         self.submit(&sample)?;
         self.base_pts = Some(base);
         if self.decode_device.is_some() {
@@ -2213,14 +2231,18 @@ impl Transform {
             );
         }
         frame
-            .map(|sample| self.decoded_frame(sample, base))
+            .map(|sample| {
+                let media = self.decoded_media_type()?;
+                self.decoded_frame(sample, base, &media)
+            })
             .transpose()
     }
 
     fn poll_decoder(&mut self, wait: Duration) -> Result<Option<DecoderOutput>> {
-        let Some(base) = self.base_pts.filter(|_| self.decode_device.is_some()) else {
+        let Some((base, device)) = self.base_pts.zip(self.decode_device.as_mut()) else {
             return Ok(None);
         };
+        device.release_completed_samples()?;
         if let Some(events) = &mut self.events {
             let deadline = Instant::now() + wait;
             loop {
@@ -2254,7 +2276,8 @@ impl Transform {
         while self.events.is_none() || self.have_output > 0 {
             match self.process_output(None)? {
                 TransformOutput::Produced(Some(sample)) => {
-                    latest = Some(self.decoded_frame(sample, base)?);
+                    // Keep this sample's format across any later renegotiation.
+                    latest = Some((sample, self.decoded_media_type()?));
                 }
                 TransformOutput::Produced(None) => {}
                 TransformOutput::NeedInput => {
@@ -2263,17 +2286,28 @@ impl Transform {
                 }
             }
         }
-        Ok(latest)
+        // Only the newest sample will be delivered. Spend one GPU wait on it.
+        latest
+            .map(|(sample, media)| self.decoded_frame(sample, base, &media))
+            .transpose()
     }
 
-    fn decoded_frame(&self, sample: IMFSample, base: i64) -> Result<DecoderOutput> {
+    fn decoded_media_type(&self) -> Result<IMFMediaType> {
+        // SAFETY: the output media type is queried on the transform's owner MTA.
+        mf("decoded media type", unsafe {
+            self.transform.GetOutputCurrentType(self.output)
+        })
+    }
+
+    fn decoded_frame(
+        &mut self,
+        sample: IMFSample,
+        base: i64,
+        media: &IMFMediaType,
+    ) -> Result<DecoderOutput> {
         // SAFETY: the selected output is NV12. All reported geometry is checked
         // before indexing the copied buffer, including padded row strides.
         unsafe {
-            let media = mf(
-                "decoded media type",
-                self.transform.GetOutputCurrentType(self.output),
-            )?;
             let dimensions = mf("decoded dimensions", media.GetUINT64(&MF_MT_FRAME_SIZE))?;
             let width = (dimensions >> 32) as u32;
             let height = dimensions as u32;
@@ -2281,14 +2315,14 @@ impl Transform {
             let pts = (mf("decoded timestamp", sample.GetSampleTime())? / 10)
                 .checked_add(base)
                 .ok_or(Error::InvalidPacket("decoded timestamp overflow"))?;
-            let (x, y, visible_width, visible_height) = display_aperture(&media, width, height)?;
+            let (x, y, visible_width, visible_height) = display_aperture(media, width, height)?;
             let (visible_width, visible_height) = crate::decode_output::crop_decoder_padding(
                 (visible_width, visible_height),
                 self.visible_size,
             );
             let rect = (x, y, visible_width, visible_height);
-            if let Some(device) = &self.decode_device {
-                return device.frame(&sample, rect, pts);
+            if let Some(device) = &mut self.decode_device {
+                return device.frame(sample, rect, pts);
             }
             let stride = media.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width) as i32;
             if stride < width as i32 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
@@ -2727,7 +2761,7 @@ mod tests {
     }
 
     fn verify_d3d11_decoder(kind: CodecKind) -> Result<()> {
-        let adapter = decode_diagnostics::primary_adapter()?;
+        let adapter = default_d3d11_adapter()?;
         println!("Testing software-registered {kind:?} on DXGI adapter {adapter:#018x}");
         let info = CodecInfo {
             kind,
@@ -2748,7 +2782,7 @@ mod tests {
             Ok(frame)
         })?;
         let (width, height) = decoder::PROBE_DIMENSIONS;
-        println!("{kind:?} published three {width}x{height} D3D11 frames before the next input");
+        println!("{kind:?} verified {width}x{height} D3D11 probe output");
         Ok(())
     }
 

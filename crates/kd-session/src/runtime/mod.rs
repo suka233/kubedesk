@@ -111,8 +111,8 @@ pub use secure::{
     SwitchChannel,
 };
 pub use video_timing::{
-    NetworkTiming, ReceivedVideoTiming, VideoFramePoint, VideoMeasurement, VideoTimingEvent,
-    VideoTimingOptions, with_video_timing, with_video_timing_options,
+    DecodedVideoTiming, NetworkTiming, ReceivedVideoTiming, VideoFramePoint, VideoMeasurement,
+    VideoTimingEvent, VideoTimingOptions, with_video_timing, with_video_timing_options,
 };
 pub use viewer::{
     AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,

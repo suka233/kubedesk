@@ -79,9 +79,14 @@ pub(super) fn verify_probe_frames(
     d3d11: bool,
     mut decode: impl FnMut(&EncodedPacket) -> Result<Option<DecoderOutput>>,
 ) -> Result<()> {
+    let mut verified = false;
     for (index, packet) in packets.iter().enumerate() {
         let number = index + 1;
-        let frame = decode(packet)?.ok_or_else(|| {
+        let frame = match decode(packet) {
+            Err(Error::DecodeOutputTimedOut { pts }) if d3d11 && pts == packet.pts => continue,
+            result => result?,
+        };
+        let frame = frame.ok_or_else(|| {
             error(
                 "decode probe frame",
                 format_args!("no output for frame {number} at {} µs", packet.pts),
@@ -115,6 +120,10 @@ pub(super) fn verify_probe_frames(
                 )
             })?;
         }
+        verified = true;
+    }
+    if !verified {
+        return Err(error("decode probe frame", "no completed output"));
     }
     Ok(())
 }
@@ -200,7 +209,7 @@ impl Transform {
             match result {
                 Ok(candidate) => {
                     if packets.is_some() {
-                        tracing::debug!(codec = ?info.kind, hardware = info.hardware, d3d11, ?mft, "Media Foundation decoder produced every probe frame before the next input");
+                        tracing::debug!(codec = ?info.kind, hardware = info.hardware, d3d11, ?mft, "Media Foundation decoder probe verified");
                     }
                     return Ok(candidate);
                 }
@@ -652,8 +661,12 @@ mod tests {
                     let mut drained = Vec::new();
                     while let TransformOutput::Produced(sample) = candidate.process_output(None)? {
                         if let Some(sample) = sample {
-                            drained
-                                .push(candidate.decoded_frame(sample, packets[0].pts)?.geometry());
+                            let media = candidate.decoded_media_type()?;
+                            drained.push(
+                                candidate
+                                    .decoded_frame(sample, packets[0].pts, &media)?
+                                    .geometry(),
+                            );
                         }
                     }
                     println!("after draining only the first input: {drained:?}");

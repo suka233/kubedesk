@@ -48,6 +48,10 @@ impl VideoDecoder for Decoder {
     fn poll_for_presentation(&mut self) -> Result<Option<DecoderOutput>> {
         self.inner.poll_for_presentation()
     }
+
+    fn native_output_fallback(&self) -> Option<std::sync::Arc<str>> {
+        self.inner.native_output_fallback()
+    }
 }
 
 #[derive(Default)]
