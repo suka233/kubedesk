@@ -27,10 +27,10 @@ static NEXT_PIPE: AtomicU64 = AtomicU64::new(1);
 
 pub struct Connection {
     pub pipe: NamedPipeServer,
+    pub(super) input: Option<NamedPipeServer>,
     pub child: Child,
     pub session: u32,
     pub epoch: u64,
-    pub(super) codecs: Vec<crate::protocol::Codec>,
 }
 
 pub async fn launch(tray: bool, session: u32, epoch: u64) -> io::Result<Connection> {
@@ -50,6 +50,17 @@ pub async fn launch_user(session: u32, epoch: u64) -> io::Result<Connection> {
     launch_kind(process::ChildKind::UserWorker, session, epoch).await
 }
 
+pub(super) async fn launch_desktop(session: u32, epoch: u64) -> io::Result<Connection> {
+    launch_pipes(
+        process::ChildKind::Desktop,
+        session,
+        epoch,
+        Token::current()?,
+        true,
+    )
+    .await
+}
+
 pub(super) async fn launch_test(
     session: u32,
     pattern: Option<(u32, u32)>,
@@ -58,7 +69,7 @@ pub(super) async fn launch_test(
         process::ChildKind::Desktop,
         process::ChildKind::PatternDesktop,
     );
-    launch_as(kind, session, 0, Token::current()?).await
+    launch_pipes(kind, session, 0, Token::current()?, true).await
 }
 
 async fn launch_kind(kind: process::ChildKind, session: u32, epoch: u64) -> io::Result<Connection> {
@@ -82,6 +93,16 @@ pub(super) async fn launch_as(
     epoch: u64,
     token: Token,
 ) -> io::Result<Connection> {
+    launch_pipes(kind, session, epoch, token, false).await
+}
+
+async fn launch_pipes(
+    kind: process::ChildKind,
+    session: u32,
+    epoch: u64,
+    token: Token,
+    split_input: bool,
+) -> io::Result<Connection> {
     let sid = token.sid()?;
     let name = format!(
         r"\\.\pipe\{}.{}-{}-{}",
@@ -94,72 +115,94 @@ pub(super) async fn launch_as(
         std::process::id(),
         NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
     );
-    // DACLs identify security principals, not process IDs. The PID check below
-    // additionally restricts access to the one child that this parent launched.
-    let pipe = {
-        let sddl = wide(&format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})"));
-        let mut descriptor = ptr::null_mut();
-        // SAFETY: fixed SDDL syntax with a SID returned by Windows; descriptor is freed below.
-        process::check(unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                ptr::null_mut(),
-            )
-        })?;
-        let mut attributes = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor,
-            bInheritHandle: 0,
-        };
-        // SAFETY: attributes and its descriptor remain valid through CreateNamedPipe.
-        let server = unsafe {
-            ServerOptions::new()
-                .first_pipe_instance(true)
-                .reject_remote_clients(true)
-                .max_instances(1)
-                .in_buffer_size(65_536)
-                .out_buffer_size(65_536)
-                .create_with_security_attributes_raw(
-                    &name,
-                    (&mut attributes as *mut SECURITY_ATTRIBUTES).cast(),
-                )
-        };
-        // SAFETY: CreateNamedPipe copied the descriptor; no pointers are retained.
-        unsafe {
-            LocalFree(descriptor);
-        }
-        server?
-    };
+    let pipe = server(&name, &sid)?;
+    let input_name = split_input.then(|| format!("{name}.input"));
+    let input = input_name
+        .as_deref()
+        .map(|name| server(name, &sid))
+        .transpose()?;
     if matches!(kind, process::ChildKind::UserWorker) && token.is_system()? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "user worker cannot use a system token",
         ));
     }
-    let child = process::spawn(&process::executable()?, kind, &name, session, &token)?;
-    tokio::time::timeout(Duration::from_secs(10), pipe.connect())
-        .await
-        .map_err(|_| {
-            io::Error::new(io::ErrorKind::TimedOut, "helper pipe connection timed out")
-        })??;
+    let child = process::spawn(
+        &process::executable()?,
+        kind,
+        &name,
+        session,
+        &token,
+        input_name.as_deref(),
+    )?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        accept(&pipe, child.pid).await?;
+        if let Some(input) = &input {
+            accept(input, child.pid).await?;
+        }
+        Ok::<(), io::Error>(())
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "helper pipe connection timed out"))??;
+    Ok(Connection {
+        pipe,
+        input,
+        child,
+        session,
+        epoch,
+    })
+}
+
+fn server(name: &str, sid: &str) -> io::Result<NamedPipeServer> {
+    let sddl = wide(&format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})"));
+    let mut descriptor = ptr::null_mut();
+    // SAFETY: fixed SDDL syntax with a SID returned by Windows; descriptor is freed below.
+    process::check(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            ptr::null_mut(),
+        )
+    })?;
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: attributes and its descriptor remain valid through CreateNamedPipe.
+    let server = unsafe {
+        ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .max_instances(1)
+            .in_buffer_size(65_536)
+            .out_buffer_size(65_536)
+            .create_with_security_attributes_raw(
+                name,
+                (&mut attributes as *mut SECURITY_ATTRIBUTES).cast(),
+            )
+    };
+    // SAFETY: CreateNamedPipe copied the descriptor; no pointers are retained.
+    unsafe {
+        LocalFree(descriptor);
+    }
+    server
+}
+
+async fn accept(pipe: &NamedPipeServer, expected: u32) -> io::Result<()> {
+    pipe.connect().await?;
+    // A matching DACL is necessary. Each client must be the launched process.
     let mut pid = 0;
     // SAFETY: live, connected pipe handle and a writable PID.
     process::check(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })?;
-    if pid != child.pid {
+    if pid != expected {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "unexpected pipe client process",
         ));
     }
-    Ok(Connection {
-        pipe,
-        child,
-        session,
-        epoch,
-        codecs: Vec::new(),
-    })
+    Ok(())
 }
 
 pub async fn connect(name: &str, parent: u32) -> io::Result<NamedPipeClient> {

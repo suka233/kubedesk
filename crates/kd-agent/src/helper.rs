@@ -16,13 +16,15 @@ use kd_core::internal::{
     kd_codec::{EncodedPacket, VideoEncoder},
     kd_input::{self as input, InputInjector},
     kd_session::runtime::{
-        EncoderFactory, HostResources, RegistryEncoderFactory, encode_capture_frame,
+        EncoderFactory, HostResources, InputRebuilder, RegistryEncoderFactory, encode_capture_frame,
     },
 };
 
 use kd_assist::{audio::AudioBackend, system::SystemBackend};
 
 use crate::protocol::{self, Command, Input, Packet, Request, Response};
+
+const MAX_DESKTOP_SLOTS: usize = 16;
 
 struct Resources {
     platform: HostResources,
@@ -148,7 +150,7 @@ async fn next_frame(
     wait: Duration,
 ) -> Result<Option<capture::CaptureFrame>> {
     let result = if wait.is_zero() {
-        // The broker serializes requests from every display and input device.
+        // The broker serializes requests from every display.
         // A quiet capture should return immediately without arming a timer.
         match pin!(frames.recv()).poll(&mut TaskContext::from_waker(Waker::noop())) {
             Poll::Ready(frame) => Some(frame),
@@ -419,15 +421,11 @@ impl Desktop {
         if matches!(command, Command::ReleaseAll) {
             self.privacy.clear();
             self.audio.clear();
-            let mut failure = None;
-            for resource in self.slots.values_mut() {
-                if let Err(error) = resource.platform.input.release_all() {
-                    failure = Some(error);
-                }
-            }
-            if let Some(error) = failure {
-                return Err(error.into());
-            }
+            release_inputs(
+                self.slots
+                    .values_mut()
+                    .map(|resource| &mut resource.platform.input),
+            )?;
             return Ok(Packet::new(Response::Ok));
         }
         let describe = matches!(command, Command::OpenWithCapabilities);
@@ -436,7 +434,10 @@ impl Desktop {
                 !self.slots.contains_key(&slot),
                 "duplicate desktop resource identifier"
             );
-            ensure!(self.slots.len() < 16, "desktop resource limit reached");
+            ensure!(
+                self.slots.len() < MAX_DESKTOP_SLOTS,
+                "desktop resource limit reached"
+            );
             let platform = (self.factory)()?;
             let independent_capture =
                 describe && platform.capturer.independent_display_capturer().is_some();
@@ -594,9 +595,7 @@ impl Desktop {
             }
             Command::Input(event) => inject(&mut *platform.input, event)?,
             Command::RebuildInput(displays) => {
-                platform.input.release_all()?;
-                platform.input =
-                    (platform.rebuild_input)(displays.into_iter().map(Into::into).collect())?;
+                rebuild_input(&mut platform.input, &mut platform.rebuild_input, displays)?;
             }
             Command::CreateEncoder { id, codec, config } => {
                 ensure!(
@@ -745,12 +744,132 @@ fn inject(injector: &mut dyn InputInjector, event: Input) -> Result<()> {
     Ok(())
 }
 
+fn rebuild_input(
+    injector: &mut Box<dyn InputInjector>,
+    rebuild: &mut InputRebuilder,
+    displays: Vec<protocol::Geometry>,
+) -> Result<()> {
+    injector.release_all()?;
+    *injector = rebuild(displays.into_iter().map(Into::into).collect())?;
+    Ok(())
+}
+
+fn release_inputs<'a>(
+    injectors: impl Iterator<Item = &'a mut Box<dyn InputInjector>>,
+) -> input::Result<()> {
+    let mut result = Ok(());
+    for injector in injectors {
+        if let Err(error) = injector.release_all() {
+            result = Err(error);
+        }
+    }
+    result
+}
+
+#[cfg(any(windows, test))]
+struct InputSlot {
+    injector: Box<dyn InputInjector>,
+    rebuild: InputRebuilder,
+}
+
+#[cfg(any(windows, test))]
+impl Drop for InputSlot {
+    fn drop(&mut self) {
+        if let Err(error) = self.injector.release_all() {
+            tracing::debug!(%error, "could not release input on desktop helper cleanup");
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn input_operation(
+    slots: &mut HashMap<u64, InputSlot>,
+    factory: &impl Fn() -> kd_core::Result<HostResources>,
+    packet: Packet<Request>,
+) -> Result<Response> {
+    ensure!(packet.blob.is_empty(), "unexpected input payload");
+    let Request { slot, command } = packet.message;
+    match command {
+        Command::Open => {
+            ensure!(
+                !slots.contains_key(&slot),
+                "duplicate desktop resource identifier"
+            );
+            ensure!(
+                slots.len() < MAX_DESKTOP_SLOTS,
+                "desktop resource limit reached"
+            );
+            // Construct the thread-bound injector here using the native display layout.
+            let HostResources {
+                input,
+                rebuild_input,
+                ..
+            } = factory()?;
+            let relative_mouse = input.supports_relative_mouse();
+            slots.insert(
+                slot,
+                InputSlot {
+                    injector: input,
+                    rebuild: rebuild_input,
+                },
+            );
+            Ok(Response::InputOpened { relative_mouse })
+        }
+        Command::Close => {
+            slots.remove(&slot);
+            Ok(Response::Ok)
+        }
+        Command::ReleaseAll => {
+            release_inputs(slots.values_mut().map(|slot| &mut slot.injector))?;
+            Ok(Response::Ok)
+        }
+        Command::Input(event) => {
+            let slot = slots
+                .get_mut(&slot)
+                .context("unknown desktop resource identifier")?;
+            inject(&mut *slot.injector, event)?;
+            Ok(Response::Ok)
+        }
+        Command::RebuildInput(displays) => {
+            let slot = slots
+                .get_mut(&slot)
+                .context("unknown desktop resource identifier")?;
+            rebuild_input(&mut slot.injector, &mut slot.rebuild, displays)?;
+            Ok(Response::Ok)
+        }
+        _ => bail!("command does not belong on the input pipe"),
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) async fn serve_input(
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+    factory: impl Fn() -> kd_core::Result<HostResources>,
+    _native: bool,
+) -> Result<()> {
+    let mut slots = HashMap::new();
+    while let Some(packet) = read_request(stream).await? {
+        #[cfg(windows)]
+        let _desktop = match enter_desktop(_native, &packet.message.command) {
+            Ok(guard) => guard,
+            Err(error) => {
+                protocol::write(stream, &Packet::new(Response::Error(error.to_string()))).await?;
+                continue;
+            }
+        };
+        let response = input_operation(&mut slots, &factory, packet)
+            .unwrap_or_else(|error| Response::Error(format!("{error:#}")));
+        protocol::write(stream, &Packet::new(response)).await?;
+    }
+    Ok(())
+}
+
 /// Serves commands until the parent closes its pipe. Dropping releases every input.
 pub async fn serve(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     factory: impl Fn() -> kd_core::Result<HostResources> + 'static,
 ) -> Result<()> {
-    serve_inner(stream, factory, false, None).await
+    serve_inner(stream, factory, false, false, None).await
 }
 
 /// Attaches desktop operations to the current input desktop in the native helper.
@@ -758,57 +877,107 @@ pub async fn serve(
 pub async fn serve_native(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     pattern: Option<(u32, u32)>,
+    input_pipe: Option<(String, u32)>,
 ) -> Result<()> {
     let logs = crate::diagnostics::init_helper()?;
     let factory = move || match pattern {
         Some((width, height)) => kd_core::internal::sized_pattern_resources(width, height),
         None => crate::windows::capture::native_resources(),
     };
-    serve_inner(stream, factory, true, Some(&logs)).await
+    let worker = if let Some((name, parent)) = input_pipe {
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let worker = std::thread::Builder::new()
+            .name("desktop.input".into())
+            .spawn(move || {
+                let run = || -> Result<()> {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    runtime.block_on(async {
+                        tokio::select! {
+                            result = async {
+                                let mut stream = crate::windows::pipe::connect(&name, parent).await?;
+                                serve_input(&mut stream, factory, true).await
+                            } => result,
+                            _ = stopped => Ok(()),
+                        }
+                    })
+                };
+                if let Err(error) = run() {
+                    tracing::debug!(%error, "desktop input worker stopped");
+                }
+            })?;
+        Some((stop, worker))
+    } else {
+        None
+    };
+    let result = serve_inner(stream, factory, true, worker.is_some(), Some(&logs)).await;
+    if let Some((stop, worker)) = worker {
+        let _ = stop.send(());
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("desktop input worker panicked"))?;
+    }
+    result
 }
 
-async fn serve_inner(
-    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
-    factory: impl Fn() -> kd_core::Result<HostResources> + 'static,
-    _native: bool,
-    logs: Option<&std::sync::mpsc::Receiver<String>>,
-) -> Result<()> {
-    let mut desktop = Desktop::new(factory);
-    loop {
-        let packet: Packet<Request> = match protocol::read(stream).await {
-            Ok(packet) => packet,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe
-                ) =>
-            {
-                return Ok(());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        #[cfg(windows)]
-        let _desktop = if _native
-            && matches!(
-                packet.message.command,
+#[cfg(windows)]
+fn enter_desktop(
+    native: bool,
+    command: &Command,
+) -> input::Result<Option<input::InputDesktopGuard>> {
+    (native
+        && (command.is_desktop_input()
+            || matches!(
+                command,
                 Command::ReleaseAll
                     | Command::Open
                     | Command::OpenWithCapabilities
                     | Command::Displays
                     | Command::Cursor
-                    | Command::Input(_)
-                    | Command::RebuildInput(_)
-            ) {
-            match input::switch_to_input_desktop() {
-                Ok(guard) => Some(guard),
-                Err(error) => {
-                    protocol::write(stream, &Packet::new(Response::Error(error.to_string())))
-                        .await?;
-                    continue;
-                }
+            )))
+    .then(input::switch_to_input_desktop)
+    .transpose()
+}
+
+async fn read_request(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Result<Option<Packet<Request>>> {
+    match protocol::read(stream).await {
+        Ok(packet) => Ok(Some(packet)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) async fn serve_inner(
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+    factory: impl Fn() -> kd_core::Result<HostResources> + 'static,
+    _native: bool,
+    separate_input: bool,
+    logs: Option<&std::sync::mpsc::Receiver<String>>,
+) -> Result<()> {
+    let mut desktop = Desktop::new(factory);
+    while let Some(packet) = read_request(stream).await? {
+        if separate_input && packet.message.command.is_desktop_input() {
+            let response = Packet::new(Response::Error("input requires the input pipe".into()));
+            protocol::write(stream, &response).await?;
+            continue;
+        }
+        #[cfg(windows)]
+        let _desktop = match enter_desktop(_native, &packet.message.command) {
+            Ok(guard) => guard,
+            Err(error) => {
+                protocol::write(stream, &Packet::new(Response::Error(error.to_string()))).await?;
+                continue;
             }
-        } else {
-            None
         };
         let response = desktop.execute(packet).await;
         if let Some(logs) = logs {
@@ -818,6 +987,7 @@ async fn serve_inner(
         }
         protocol::write(stream, &response).await?;
     }
+    Ok(())
 }
 
 /// Holds WGC on a separate native thread in the login-user helper.

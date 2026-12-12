@@ -29,6 +29,9 @@ struct Args {
     #[arg(long, hide = true, requires = "session_helper", value_parser = pattern_size)]
     helper_pattern: Option<(u32, u32)>,
     #[cfg(windows)]
+    #[arg(long, hide = true, requires = "session_helper")]
+    input_pipe: Option<String>,
+    #[cfg(windows)]
     #[arg(long, hide = true, requires_all = ["service", "temporary_parent_created", "temporary_log_id"])]
     temporary_parent: Option<u32>,
     #[cfg(windows)]
@@ -107,7 +110,12 @@ pub fn main() -> Result<()> {
                 .build()?;
             return runtime.block_on(async {
                 let mut stream = pipe::connect(&name, parent).await?;
-                kd_agent::helper::serve_native(&mut stream, args.helper_pattern).await
+                kd_agent::helper::serve_native(
+                    &mut stream,
+                    args.helper_pattern,
+                    args.input_pipe.map(|name| (name, parent)),
+                )
+                .await
             });
         }
         let data_directory = || kd_agent::config::data_directory(args.data_dir.clone());

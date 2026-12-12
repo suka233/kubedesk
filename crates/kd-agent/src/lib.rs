@@ -5,6 +5,8 @@ pub mod control;
 pub mod control_client;
 pub mod control_protocol;
 #[cfg(any(windows, test))]
+mod desktop_rpc;
+#[cfg(any(windows, test))]
 mod diagnostics;
 pub mod helper;
 #[cfg(target_os = "linux")]

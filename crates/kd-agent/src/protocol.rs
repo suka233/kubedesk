@@ -165,6 +165,12 @@ pub enum Command {
     },
 }
 
+impl Command {
+    pub(crate) fn is_desktop_input(&self) -> bool {
+        matches!(self, Self::Input(_) | Self::RebuildInput(_))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Input {
     Move { display: u64, x: f64, y: f64 },
@@ -496,6 +502,10 @@ pub enum Response {
         #[serde(default)]
         relative_mouse: bool,
     },
+    #[cfg(any(windows, test))]
+    InputOpened {
+        relative_mouse: bool,
+    },
     Displays(Vec<Display>),
     #[cfg(windows)]
     HardwareActivity(Option<(u64, u64)>),
@@ -510,7 +520,7 @@ pub enum Response {
     Diagnostic(String),
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) async fn exchange_helper(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     packet: &Packet<Request>,
