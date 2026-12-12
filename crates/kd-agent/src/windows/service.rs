@@ -279,6 +279,7 @@ async fn run(
                     sessions.catalog.clone(),
                     stop.clone(),
                     directory.clone(),
+                    rpc.clone(),
                 ))
             });
     let assistance = proxy::Assistance::new(rpc.clone());

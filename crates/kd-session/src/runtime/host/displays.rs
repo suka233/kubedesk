@@ -88,7 +88,11 @@ impl HostSession {
                 u64::from(display.width) * u64::from(display.height),
                 total_area,
             );
-            let (codec, encoder) = match self.create_display_encoder(id, dimensions, &rate).await {
+            let desktop = self.desktop_video(id);
+            let (codec, encoder) = match self
+                .create_display_encoder(id, dimensions, &congestion, rate.bitrate_bps, desktop)
+                .await
+            {
                 Ok(encoder) => encoder,
                 Err(error) => {
                     tracing::warn!(display_id = id, %error, "could not start display encoder");
@@ -102,7 +106,12 @@ impl HostSession {
             };
             let (mut frames, source, shared, app_view) = if self.displays.is_app_view(id) {
                 match self.app_view_stream(id) {
-                    Ok(stream) => (stream.frames.subscribe(), None, None, Some(stream)),
+                    Ok(stream) => (
+                        VideoFrames::Local(stream.frames.subscribe()),
+                        None,
+                        None,
+                        Some(stream),
+                    ),
                     Err(error) => {
                         tracing::warn!(display_id = id, %error, "could not start app view capture");
                         if !app_window {
@@ -111,11 +120,25 @@ impl HostSession {
                         }
                         // Keep the subscription and report failure from the video loop,
                         // after the controller has received the window inventory.
-                        (kd_capture::frame_channel().1, None, None, None)
+                        (
+                            VideoFrames::Local(kd_capture::frame_channel().1),
+                            None,
+                            None,
+                            None,
+                        )
+                    }
+                }
+            } else if let Some(desktop) = desktop {
+                match desktop.start(&display.id, demand.target_fps, true) {
+                    Ok(capture) => (VideoFrames::Desktop(capture), None, None, None),
+                    Err(error) => {
+                        tracing::warn!(display_id = id, %error, "could not start display capture");
+                        self.display_failure(id, Status::CaptureFailed).await?;
+                        continue;
                     }
                 }
             } else if let Some((frames, shared)) = self.shared_capture(display, demand) {
-                (frames, None, Some(shared), None)
+                (VideoFrames::Local(frames), None, Some(shared), None)
             } else {
                 let Some(mut source) = self.resources.capturer.independent_display_capturer()
                 else {
@@ -129,7 +152,7 @@ impl HostSession {
                         ..Default::default()
                     },
                 ) {
-                    Ok(frames) => (frames, Some(source), None, None),
+                    Ok(frames) => (VideoFrames::Local(frames), Some(source), None, None),
                     Err(error) => {
                         tracing::warn!(display_id = id, %error, "could not start display capture");
                         self.display_failure(id, Status::CaptureFailed).await?;
@@ -137,10 +160,14 @@ impl HostSession {
                     }
                 }
             };
-            if !self.displays.is_app_view(id) {
+            if !self.displays.is_app_view(id)
+                && let VideoFrames::Local(frames) = &mut frames
+            {
                 frames.set_demand(demand);
             }
-            let direct_capture_fps = source.as_ref().map(|_| demand.target_fps);
+            let direct_capture_fps = (source.is_some()
+                || matches!(frames, VideoFrames::Desktop(_)))
+            .then_some(demand.target_fps);
             self.video_output(id, outputs).await?;
             captures.push(Capture {
                 id,

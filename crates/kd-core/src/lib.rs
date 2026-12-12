@@ -131,6 +131,8 @@ pub use types::*;
 /// Lower-level session and platform interfaces for custom resource factories.
 pub mod internal {
     pub use crate::resources::native_resources_with_capture;
+    #[cfg(windows)]
+    pub use crate::resources::sized_pattern_resources;
     pub use crate::runtime_watchdog::{check_runtime_heartbeat, start_runtime_watchdog};
     #[cfg(all(feature = "workspace", target_os = "windows"))]
     pub use crate::workspace::{

@@ -27,17 +27,25 @@ impl EncoderState {
 
     pub fn prepare(&self, frame: &RawFrame<'_>, force: bool) -> Result<(i64, bool)> {
         frame.validate()?;
-        if (frame.width, frame.height) != (self.config.width, self.config.height) {
+        self.prepare_input((frame.width, frame.height), frame.pts, force)
+    }
+
+    pub fn prepare_input(
+        &self,
+        dimensions: (u32, u32),
+        pts: i64,
+        force: bool,
+    ) -> Result<(i64, bool)> {
+        if dimensions != (self.config.width, self.config.height) {
             return Err(Error::InvalidFrame(
                 "dimensions differ from encoder configuration",
             ));
         }
-        if self.last_pts.is_some_and(|last| frame.pts <= last) {
+        if self.last_pts.is_some_and(|last| pts <= last) {
             return Err(Error::InvalidFrame("timestamps must strictly increase"));
         }
-        let relative = frame
-            .pts
-            .checked_sub(self.first_pts.unwrap_or(frame.pts))
+        let relative = pts
+            .checked_sub(self.first_pts.unwrap_or(pts))
             .filter(|value| *value <= i64::MAX / 10 - 1_000_000)
             .ok_or(Error::InvalidFrame(
                 "timestamp span exceeds the codec clock",

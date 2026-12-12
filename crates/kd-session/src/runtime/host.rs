@@ -25,8 +25,8 @@ use super::collaboration::{
 use super::secure::{RttSample, take_rtt};
 use super::windows_sessions::HostWindowsSessions;
 use super::{
-    DisplayMap, EncoderFactory, HostDelegate, MessageReceiver, MessageSender, SecureSession,
-    SessionEnd, SessionEvent, codec_kind,
+    DesktopCapture, DesktopVideo, DisplayMap, EncoderFactory, HostDelegate, MessageReceiver,
+    MessageSender, SecureSession, SessionEnd, SessionEvent, codec_kind,
     codec_worker::{SessionCodec, codec_timeout},
     media::{default_video_codec, hardware_encoder_codec},
     message,
@@ -67,7 +67,8 @@ pub use match_window::{MatchWindowBackend, MatchWindowLease, MatchedDisplay};
 pub use match_window_slot::MatchWindowReservation;
 pub(super) use match_window_slot::MatchWindowSlot;
 use match_window_slot::TakeoverNotice;
-use video::{CaptureEncoder, VideoEvent};
+pub use video::encode_capture_frame;
+use video::{CaptureEncoder, Encoder, VideoEvent, VideoInput};
 use virtual_display::OwnedVirtualDisplay;
 pub use virtual_display::{RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease};
 use window_video::WindowVideo;
@@ -239,7 +240,22 @@ impl CongestionController {
     }
 
     fn capture_fps(&self) -> u32 {
-        if self.game_mode { self.sample.fps } else { 60 }
+        if self.game_mode {
+            // Reopening DXGI would replace the device used by the encoder.
+            if cfg!(windows) {
+                self.max_fps
+            } else {
+                self.sample.fps
+            }
+        } else {
+            60
+        }
+    }
+
+    fn encoder_rate(&self, codec: wire::Codec, bitrate_bps: u64, fps: u32) -> (u32, u32) {
+        let fixed = (cfg!(windows) && self.game_mode && hardware_encoder_codec(codec))
+            .then_some(self.max_fps);
+        video::configured_rate(bitrate_bps, fps, fixed)
     }
 
     /// Applies a bounded viewer quality target, retaining safety queue drops in manual mode.
@@ -633,11 +649,11 @@ impl StreamTiming {
 
     fn capture(
         &mut self,
-        frames: &mut kd_capture::FrameReceiver,
+        timing: Option<(Instant, u64, Option<kd_capture::DxgiCaptureTiming>)>,
         timestamp: Instant,
         paced: bool,
     ) -> Option<(Instant, wire::VideoFrameTiming)> {
-        let (ready, overwritten, dxgi) = frames.take_timing_with_stages(timestamp)?;
+        let (ready, overwritten, dxgi) = timing?;
         self.capture_overwrites += overwritten;
         if paced {
             self.paced_out += 1;
@@ -693,10 +709,30 @@ enum AppWindowCaptureState {
     Delayed,
 }
 
+enum VideoFrames {
+    Local(kd_capture::FrameReceiver),
+    Desktop(Box<dyn DesktopCapture>),
+}
+
+impl VideoFrames {
+    fn take_timing(
+        &mut self,
+        frame: &VideoInput,
+    ) -> Option<(Instant, u64, Option<kd_capture::DxgiCaptureTiming>)> {
+        match (self, frame) {
+            (Self::Local(frames), VideoInput::Local(frame)) => {
+                frames.take_timing_with_stages(frame.timestamp)
+            }
+            (Self::Desktop(_), VideoInput::Desktop(frame)) => frame.timing,
+            _ => None,
+        }
+    }
+}
+
 struct Capture {
     id: u64,
     codec: wire::Codec,
-    frames: kd_capture::FrameReceiver,
+    frames: VideoFrames,
     encoder: CaptureEncoder,
     congestion: CongestionController,
     dimensions: (u32, u32),
@@ -705,8 +741,8 @@ struct Capture {
     ended: bool,
     recovering_from_lock: bool,
     workspace_input_id: u64,
-    first: Option<kd_capture::Frame>,
-    last_frame: Option<kd_capture::Frame>,
+    first: Option<VideoInput>,
+    last_frame: Option<VideoInput>,
     bitrate_hint: u64,
     tried_overload_switch: bool,
     source: Option<Box<dyn Capturer>>,
@@ -759,13 +795,16 @@ impl Capture {
         } else {
             (bitrate, sample.fps)
         };
-        self.encoder.set_rate((bitrate / 1000).max(1) as u32, fps);
+        let (bitrate_kbps, nominal_fps) = self.congestion.encoder_rate(self.codec, bitrate, fps);
+        self.encoder.set_rate(bitrate_kbps, nominal_fps);
     }
 
     fn update_frame_demand(&mut self) {
-        if self.shared.is_some() || self.direct_capture_fps.is_some() {
+        if (self.shared.is_some() || self.direct_capture_fps.is_some())
+            && let VideoFrames::Local(frames) = &mut self.frames
+        {
             let accepts_native = self.encoder.accepts_native();
-            self.frames.set_demand(FrameDemand {
+            frames.set_demand(FrameDemand {
                 target_fps: self.congestion.capture_fps(),
                 accepts_native,
             });
@@ -773,6 +812,7 @@ impl Capture {
                 if self
                     .last_frame
                     .as_ref()
+                    .and_then(VideoInput::local)
                     .is_some_and(kd_capture::Frame::is_native_only)
                 {
                     self.last_frame = None;
@@ -780,6 +820,7 @@ impl Capture {
                 if self
                     .first
                     .as_ref()
+                    .and_then(VideoInput::local)
                     .is_some_and(kd_capture::Frame::is_native_only)
                 {
                     self.first = None;
@@ -796,7 +837,7 @@ impl Capture {
             && let Some(mut frame) = self.last_frame.clone()
         {
             // Idle displays may have no fresh capture to supply the keyframe.
-            frame.timestamp = Instant::now();
+            frame.refresh(Instant::now());
             self.first = Some(frame);
         }
     }
@@ -818,15 +859,36 @@ impl Capture {
         if self.ended || !capture_frames {
             return std::future::pending().await;
         }
-        if output.measurement.is_some() {
-            self.frames.enable_timing();
+        let measured = output.measurement.is_some();
+        if let VideoFrames::Local(frames) = &mut self.frames
+            && measured
+        {
+            frames.enable_timing();
         }
         let output = &output.sender;
         let receive = async {
+            if let VideoFrames::Desktop(capture) = &mut self.frames {
+                if self.first.is_some() {
+                    output.wait_for_video_queue(1).await;
+                    return self.first.take().map(|frame| (frame, false));
+                }
+                let encoder = self.encoder.desktop_id().expect("desktop encoder");
+                return match capture.recv(encoder, measured).await {
+                    Ok(frame) => Some((VideoInput::Desktop(frame), false)),
+                    Err(error) => {
+                        tracing::debug!(%error, "desktop capture ended");
+                        None
+                    }
+                };
+            }
+            let VideoFrames::Local(frames) = &mut self.frames else {
+                unreachable!()
+            };
             if let Some(window) = &mut self.window_video {
                 return window
-                    .next(&mut self.frames, output, self.need_keyframe)
-                    .await;
+                    .next(frames, output, self.need_keyframe)
+                    .await
+                    .map(|(frame, refresh)| (VideoInput::Local(frame), refresh));
             }
             let matches_size = |frame: &kd_capture::Frame| {
                 !self
@@ -838,17 +900,18 @@ impl Capture {
             let frame = if self.first.is_some() {
                 output.wait_for_video_queue(1).await;
                 let cached = self.first.take();
-                self.frames
+                frames
                     .recv()
                     .now_or_never()
                     .flatten()
                     .filter(matches_size)
+                    .map(VideoInput::Local)
                     .or(cached)
             } else {
                 loop {
-                    let frame = self.frames.recv().await?;
+                    let frame = frames.recv().await?;
                     if matches_size(&frame) {
-                        break Some(frame);
+                        break Some(VideoInput::Local(frame));
                     }
                 }
             };
@@ -876,6 +939,8 @@ pub struct HostSession {
     session: Arc<SecureSession>,
     video_codec: Option<wire::Codec>,
     display_codecs: HashMap<u64, wire::Codec>,
+    #[cfg(windows)]
+    native_video_failed: bool,
     resources: SessionResources,
     collaboration: Option<Membership>,
     collaboration_desktop: Option<u64>,
@@ -952,6 +1017,8 @@ impl HostSession {
                 session,
                 video_codec,
                 display_codecs: HashMap::new(),
+                #[cfg(windows)]
+                native_video_failed: false,
                 resources: resources.into(),
                 collaboration: None,
                 collaboration_desktop: Some(0),
@@ -1243,34 +1310,53 @@ impl HostSession {
             .clone();
         let dimensions = (display.width, display.height);
         let congestion = congestion.for_display(id, false);
+        let desktop = prepared.is_none().then(|| self.desktop_video(id)).flatten();
         let (codec, encoder) = self
-            .create_display_encoder(id, dimensions, &congestion.sample())
+            .create_display_encoder(
+                id,
+                dimensions,
+                &congestion,
+                congestion.sample.bitrate_bps,
+                desktop,
+            )
             .await?;
         let demand = FrameDemand {
             target_fps: congestion.capture_fps(),
             accepts_native: encoder.accepts_native(),
         };
         let (mut frames, shared, app_view) = if let Some((frames, shared)) = prepared {
-            (frames, Some(shared), None)
+            (VideoFrames::Local(frames), Some(shared), None)
         } else if self.displays.is_app_view(id) {
             let stream = self.app_view_stream(id)?;
-            (stream.frames.subscribe(), None, Some(stream))
+            (
+                VideoFrames::Local(stream.frames.subscribe()),
+                None,
+                Some(stream),
+            )
+        } else if let Some(desktop) = desktop {
+            (
+                VideoFrames::Desktop(desktop.start(&display.id, demand.target_fps, false)?),
+                None,
+                None,
+            )
         } else if let Some((frames, shared)) = self.shared_capture(&display, demand) {
-            (frames, Some(shared), None)
+            (VideoFrames::Local(frames), Some(shared), None)
         } else {
             (
-                self.resources.capturer.start(
+                VideoFrames::Local(self.resources.capturer.start(
                     &display.id,
                     CaptureOptions {
                         target_fps: demand.target_fps,
                         ..Default::default()
                     },
-                )?,
+                )?),
                 None,
                 None,
             )
         };
-        if app_view.is_none() {
+        if app_view.is_none()
+            && let VideoFrames::Local(frames) = &mut frames
+        {
             frames.set_demand(demand);
         }
         let direct_capture_fps =
@@ -1320,6 +1406,19 @@ impl HostSession {
             .capture(display, &*self.resources.capturer, window_match, demand)
     }
 
+    fn desktop_video(&self, id: u64) -> Option<&dyn DesktopVideo> {
+        if !self.displays.is_app_view(id)
+            && self
+                .displays
+                .get(id)
+                .is_some_and(|display| !display.is_virtual)
+        {
+            self.resources.encoders.desktop_video()
+        } else {
+            None
+        }
+    }
+
     fn update_direct_capture_rate(&mut self, active: &mut Capture) {
         let fps = active.congestion.capture_fps();
         if active.ended || active.direct_capture_fps.is_none_or(|old| old == fps) {
@@ -1328,19 +1427,26 @@ impl HostSession {
         let Some(display) = self.displays.get(active.id) else {
             return;
         };
-        let source = active
-            .source
-            .as_deref_mut()
-            .unwrap_or(&mut *self.resources.capturer);
-        match source.start(
-            &display.id,
-            CaptureOptions {
-                target_fps: fps,
-                ..Default::default()
-            },
-        ) {
-            Ok(frames) => {
-                active.frames = frames;
+        let result = match &mut active.frames {
+            VideoFrames::Desktop(capture) => capture.set_fps(fps),
+            VideoFrames::Local(frames) => {
+                let source = active
+                    .source
+                    .as_deref_mut()
+                    .unwrap_or(&mut *self.resources.capturer);
+                source
+                    .start(
+                        &display.id,
+                        CaptureOptions {
+                            target_fps: fps,
+                            ..Default::default()
+                        },
+                    )
+                    .map(|next| *frames = next)
+            }
+        };
+        match result {
+            Ok(()) => {
                 active.direct_capture_fps = Some(fps);
                 active.first = None;
                 active.last_frame = None;
@@ -1357,7 +1463,9 @@ impl HostSession {
         &self,
         id: u64,
         dimensions: (u32, u32),
-        target: &CongestionSample,
+        congestion: &CongestionController,
+        bitrate_bps: u64,
+        desktop: Option<&dyn DesktopVideo>,
     ) -> Result<(wire::Codec, CaptureEncoder)> {
         let ready = self.session.ready().expect("authenticated constructor");
         if !ready
@@ -1378,8 +1486,9 @@ impl HostSession {
             self.create_encoder_for(
                 codec,
                 dimensions,
-                target,
+                congestion.encoder_rate(codec, bitrate_bps, congestion.sample.fps),
                 self.displays.is_app_view_window(id) && !LatencyReferences::baseline_requested(),
+                desktop,
             )
             .await?,
         ))
@@ -1389,52 +1498,75 @@ impl HostSession {
         &self,
         codec: wire::Codec,
         (width, height): (u32, u32),
-        target: &CongestionSample,
+        rate: (u32, u32),
         text_content: bool,
+        desktop: Option<&dyn DesktopVideo>,
     ) -> Result<CaptureEncoder> {
         let kind = codec_kind(codec)?;
         let config = EncoderConfig {
             width,
             height,
-            bitrate_kbps: (target.bitrate_bps / 1000).max(1) as u32,
-            framerate: target.fps,
+            bitrate_kbps: rate.0,
+            framerate: rate.1,
             text_content,
             ..Default::default()
         };
-        let rate = (config.bitrate_kbps, config.framerate);
-        let encoder = self.resources.encoders.create_async(kind, config).await?;
-        let accepts_native = cfg!(all(
-            feature = "screen",
-            feature = "codec-platform",
-            any(target_os = "macos", target_os = "windows")
-        )) && encoder.supports_native_frames();
-        let (codec, ()) = SessionCodec::start(
-            "start video encoder worker",
-            codec_timeout(kind),
-            move || Ok((encoder, ())),
-        )
-        .await?;
-        Ok(CaptureEncoder::new(codec, rate, accepts_native))
+        let (encoder, accepts_native, desktop_id) = if let Some(desktop) = desktop {
+            let encoder = desktop.create_encoder(kind, config).await?;
+            let id = encoder.id();
+            (Encoder::Desktop(encoder), false, Some(id))
+        } else {
+            let encoder = self.resources.encoders.create_async(kind, config).await?;
+            let accepts_native = cfg!(all(
+                feature = "screen",
+                feature = "codec-platform",
+                any(target_os = "macos", target_os = "windows")
+            )) && encoder.supports_native_frames();
+            (Encoder::Local(encoder), accepts_native, None)
+        };
+        let work_timeout = if cfg!(windows)
+            && (accepts_native || desktop_id.is_some() && hardware_encoder_codec(codec))
+        {
+            // A native input can time out, reopen the CPU worker, and retry.
+            // The helper determines native support inside its own process.
+            Duration::from_secs(16)
+        } else {
+            codec_timeout(kind)
+        };
+        #[cfg(windows)]
+        let accepts_native = accepts_native && !self.native_video_failed;
+        let (codec, ()) =
+            SessionCodec::start("start video encoder worker", work_timeout, move || {
+                Ok((encoder, ()))
+            })
+            .await?;
+        Ok(CaptureEncoder::new(codec, rate, accepts_native, desktop_id))
     }
 
     async fn encode_display_frame(
         &self,
         active: &mut Capture,
-        frame: kd_capture::Frame,
+        frame: VideoInput,
         target: &CongestionSample,
         pts: i64,
         generation: u64,
         measurement: Option<(Instant, wire::VideoFrameTiming)>,
     ) -> Result<()> {
-        let dimensions = (frame.width, frame.height);
+        let dimensions = frame.dimensions();
         if dimensions != active.dimensions {
             let _encode = self.session.timings().encode.start();
             active.encoder = self
                 .create_encoder_for(
                     active.codec,
                     dimensions,
-                    target,
+                    active
+                        .congestion
+                        .encoder_rate(active.codec, target.bitrate_bps, target.fps),
                     active.window_video.is_some(),
+                    active
+                        .encoder
+                        .desktop_id()
+                        .and_then(|_| self.resources.encoders.desktop_video()),
                 )
                 .await?;
             active.dimensions = dimensions;
@@ -1442,13 +1574,15 @@ impl HostSession {
             active.set_rate(target);
         }
         let force = active.need_keyframe;
-        if let Some(references) = &mut active.latency_references {
-            references.capture(active.id, &frame, pts, force);
+        if let Some(references) = &mut active.latency_references
+            && let Some(frame) = frame.local()
+        {
+            references.capture(active.id, frame, pts, force);
         }
         let popup = active
             .window_video
             .as_ref()
-            .and_then(|window| window.popup_sample(&frame));
+            .and_then(|window| frame.local().and_then(|frame| window.popup_sample(frame)));
         active.encoder.encode(
             frame,
             pts,
@@ -1516,8 +1650,14 @@ impl HostSession {
                 .create_encoder_for(
                     codec,
                     active.dimensions,
-                    target,
+                    active
+                        .congestion
+                        .encoder_rate(codec, target.bitrate_bps, target.fps),
                     active.window_video.is_some(),
+                    active
+                        .encoder
+                        .desktop_id()
+                        .and_then(|_| self.resources.encoders.desktop_video()),
                 )
                 .await
             {
@@ -1570,8 +1710,14 @@ impl HostSession {
                 .create_encoder_for(
                     codec,
                     active.dimensions,
-                    &rate,
+                    active
+                        .congestion
+                        .encoder_rate(codec, rate.bitrate_bps, rate.fps),
                     active.window_video.is_some(),
+                    active
+                        .encoder
+                        .desktop_id()
+                        .and_then(|_| self.resources.encoders.desktop_video()),
                 )
                 .await
             {
@@ -1648,13 +1794,19 @@ impl HostSession {
     ) -> Result<Capture> {
         let congestion = congestion.for_display(id, false);
         let (codec, encoder) = self
-            .create_display_encoder(id, dimensions, &congestion.sample())
+            .create_display_encoder(
+                id,
+                dimensions,
+                &congestion,
+                congestion.sample.bitrate_bps,
+                None,
+            )
             .await?;
         self.video_output(id, outputs).await?;
         Ok(Capture {
             id,
             codec,
-            frames,
+            frames: VideoFrames::Local(frames),
             encoder,
             congestion,
             dimensions,
@@ -2644,19 +2796,32 @@ impl HostSession {
                         }
                         return Err(Error::Protocol("capture stream ended"));
                     }
+                    #[cfg(windows)]
+                    if !self.native_video_failed
+                        && matches!(event, VideoEvent::Encoded(_))
+                        && capture.iter().chain(&concurrent).any(|active| active.id == display_id && active.encoder.native_rejected)
+                    {
+                        self.native_video_failed = true;
+                        for active in capture.iter_mut().chain(&mut concurrent) {
+                            active.encoder.disable_native();
+                            active.update_frame_demand();
+                        }
+                    }
                     let (encoded, rate_error) = match event {
                         VideoEvent::AppViewCaptureDelayed => unreachable!("handled capture delay"),
                         VideoEvent::Captured(None) => unreachable!("handled capture end"),
                         VideoEvent::Captured(Some((frame, refresh))) => {
+                            let timestamp = frame.timestamp();
+                            let dimensions = frame.dimensions();
                             if restoring_match && self.displays.get(display_id).is_some_and(|display| !display.is_virtual) {
                                 continue;
                             }
-                            if restored_video_after.is_some_and(|(id, after)| id == display_id && frame.timestamp < after) {
+                            if restored_video_after.is_some_and(|(id, after)| id == display_id && timestamp < after) {
                                 continue;
                             }
                             #[cfg(feature = "workspace")]
-                            if index.is_none() {
-                                self.workspace_frame(&frame).await?;
+                            if index.is_none() && let Some(frame) = frame.local() {
+                                self.workspace_frame(frame).await?;
                             }
                             let allocation = DisplayRateAllocation::new(&concurrent);
                             let active = match index {
@@ -2670,22 +2835,22 @@ impl HostSession {
                             if std::mem::take(&mut active.recovering_from_lock) {
                                 tracing::info!(display_id, "capture resumed after macOS screen unlock");
                             }
-                            if matching && (frame.width, frame.height) != active.dimensions {
+                            if matching && dimensions != active.dimensions {
                                 // Wait for the new layout before changing the advertised video geometry.
                                 continue;
                             }
                             if retain_capture || active.shared.is_some() { active.last_frame = Some(frame.clone()); }
                             let output = outputs.get_mut(&display_id).expect("active video output");
-                            let pts = frame.timestamp.saturating_duration_since(started).as_micros().min(i64::MAX as u128) as i64;
+                            let pts = timestamp.saturating_duration_since(started).as_micros().min(i64::MAX as u128) as i64;
                             let target = active.rate(allocation);
                             let paced = active.window_video.is_none()
                                 && !output.desktop_pacer.admit(
                                     pts,
                                     target.fps,
-                                    active.need_keyframe || (frame.width, frame.height) != active.dimensions,
+                                    active.need_keyframe || dimensions != active.dimensions,
                                 );
                             let measurement = output.measurement.as_mut().and_then(|measurement| {
-                                measurement.capture(&mut active.frames, frame.timestamp, paced)
+                                measurement.capture(active.frames.take_timing(&frame), timestamp, paced)
                             });
                             if paced { continue; }
                             if output.sender.queue_depth() >= 3 || (active.need_keyframe && output.sender.queue_depth() > 1) {
@@ -3449,7 +3614,10 @@ mod tests {
         congestion.set_quality((120, 30_000_000), true, true);
         assert_eq!(congestion.capture_fps(), 120);
         congestion.observe_sample(0, None, None, None, Duration::from_millis(20));
-        assert_eq!(congestion.capture_fps(), 50);
+        assert_eq!(
+            congestion.capture_fps(),
+            if cfg!(windows) { 120 } else { 50 }
+        );
         congestion.set_quality((17, 2_000_000), true, false);
         assert_eq!(congestion.capture_fps(), 60);
         assert_eq!(congestion.sample().fps, 17);

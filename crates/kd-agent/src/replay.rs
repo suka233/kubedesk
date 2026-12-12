@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 struct Slot {
+    describe: bool,
     capture: Option<(String, u32)>,
     displays: BTreeMap<u64, (String, u32)>,
     geometry: Option<Vec<Geometry>>,
@@ -39,8 +40,14 @@ impl Replay {
             Command::AudioStop => {
                 self.2.remove(&request.slot);
             }
-            Command::Open => {
-                self.0.insert(request.slot, Slot::default());
+            Command::Open | Command::OpenWithCapabilities => {
+                self.0.insert(
+                    request.slot,
+                    Slot {
+                        describe: matches!(request.command, Command::OpenWithCapabilities),
+                        ..Slot::default()
+                    },
+                );
             }
             Command::Close => {
                 self.0.remove(&request.slot);
@@ -87,7 +94,11 @@ impl Replay {
         let mut commands = Vec::new();
         for (&id, slot) in &self.0 {
             let mut push = |command| commands.push(Request { slot: id, command });
-            push(Command::Open);
+            push(if slot.describe {
+                Command::OpenWithCapabilities
+            } else {
+                Command::Open
+            });
             if let Some(geometry) = &slot.geometry {
                 push(Command::RebuildInput(geometry.clone()));
             }

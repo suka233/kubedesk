@@ -2,10 +2,12 @@
 
 mod cursor;
 mod desktop;
+mod texture;
 mod window;
 
 pub(crate) use cursor::WindowsCursorSource;
 pub use desktop::InputDesktopGuard;
+pub use texture::BgraTextureUploader;
 pub(crate) use window::window_capture_supported;
 pub use window::windows_first_window_frame;
 
@@ -20,7 +22,6 @@ use ::windows::{
         },
         Foundation::{ERROR_SUCCESS, FreeLibrary, HMODULE, RECT},
         Graphics::{
-            Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
             Dxgi::{Common::*, *},
             Gdi::*,
@@ -262,6 +263,7 @@ fn enumerate() -> Result<Vec<Display>> {
 use crate::worker::Worker;
 
 static STALLED_WINDOWS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+const MAX_ACQUIRE_WAIT: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(crate) struct WindowsCapturer {
@@ -395,9 +397,11 @@ fn run(
     };
     let mut duplication = Some(initial);
     let _ = ready.send(Ok(()));
-    let interval = Duration::from_secs_f64(1.0 / f64::from(options.target_fps));
+    let mut fps = options.target_fps.min(120);
+    let mut interval = Duration::from_secs(1) / fps;
+    let mut deadline = Instant::now();
+    let mut native_failed = false;
     while !stop.load(Ordering::Acquire) && !sender.is_closed() {
-        let started = Instant::now();
         if duplication.is_none() {
             if let Some(desktop) = &mut desktop {
                 if let Err(error) = desktop.refresh() {
@@ -415,11 +419,28 @@ fn run(
                 }
             }
         }
+        let demand = sender.demand();
+        let target = match demand.target_fps {
+            0 => options.target_fps.min(120),
+            fps => fps.min(120),
+        };
+        let now = Instant::now();
+        if target != fps {
+            fps = target;
+            interval = Duration::from_secs(1) / fps;
+            deadline = now;
+        }
+        deadline = next_deadline(deadline, now, interval);
         match duplication
             .as_mut()
             .expect("duplication was created above")
-            .next(options.show_cursor, sender.timing_enabled())
-        {
+            .next(
+                deadline,
+                options.show_cursor,
+                demand.accepts_native,
+                &mut native_failed,
+                sender.timing_enabled(),
+            ) {
             Ok(Some((frame, timing))) => {
                 sender.send_with_timing(frame, timing);
             }
@@ -441,8 +462,20 @@ fn run(
                 break;
             }
         }
-        thread::park_timeout(interval.saturating_sub(started.elapsed()));
+        while !stop.load(Ordering::Acquire) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(MAX_ACQUIRE_WAIT));
+        }
     }
+}
+
+fn next_deadline(previous: Instant, now: Instant, interval: Duration) -> Instant {
+    let elapsed = now.saturating_duration_since(previous);
+    let phase = (elapsed.as_nanos() % interval.as_nanos()) as u64;
+    now.max(previous) + interval - Duration::from_nanos(phase)
 }
 
 struct Duplication {
@@ -452,17 +485,27 @@ struct Duplication {
     duplication: IDXGIOutputDuplication,
     staging: Option<ID3D11Texture2D>,
     dimensions: (u32, u32),
+    native_device: bool,
+    last_native: Option<ID3D11Texture2D>,
     first: bool,
     previous_cursor: Option<Rect>,
     pointer_separate: bool,
     cursor: WindowsCursorSource,
 }
 
-struct Acquired<'a>(&'a IDXGIOutputDuplication);
+struct Acquired<'a>(Option<&'a IDXGIOutputDuplication>);
+impl Acquired<'_> {
+    fn release(mut self) -> ::windows::core::Result<()> {
+        // SAFETY: This guard owns one successful acquisition.
+        unsafe { self.0.take().expect("acquired frame").ReleaseFrame() }
+    }
+}
 impl Drop for Acquired<'_> {
     fn drop(&mut self) {
         // SAFETY: Constructed only after AcquireNextFrame succeeds, released exactly once.
-        let _ = unsafe { self.0.ReleaseFrame() };
+        if let Some(output) = self.0.take() {
+            let _ = unsafe { output.ReleaseFrame() };
+        }
     }
 }
 
@@ -481,28 +524,26 @@ impl Drop for Mapped<'_> {
 
 impl Duplication {
     fn new(display: Display) -> ::windows::core::Result<Self> {
-        let mut device = None;
-        let mut context = None;
-        // SAFETY: The adapter is the one owning the output. Driver type UNKNOWN is
-        // required for explicit adapters; all output pointers are correctly typed.
-        unsafe {
-            D3D11CreateDevice(
-                &display.adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
-        }
-        let device = device.ok_or_else(::windows::core::Error::from_thread)?;
-        let context = context.ok_or_else(::windows::core::Error::from_thread)?;
         let output: IDXGIOutput1 = display.output.cast()?;
-        // SAFETY: The D3D device was created on this output's adapter and stays alive.
-        let duplication = unsafe { output.DuplicateOutput(&device) }?;
+        let open = |(device, context): (ID3D11Device, ID3D11DeviceContext)| {
+            // SAFETY: The device was created on this output's owning adapter.
+            unsafe { output.DuplicateOutput(&device) }
+                .map(|duplication| (device, context, duplication))
+        };
+        let (device, context, duplication, native_device) = match texture::video_device(Some(
+            &display.adapter,
+        ))
+        .and_then(open)
+        {
+            Ok((device, context, duplication)) => (device, context, duplication, true),
+            Err(error) => {
+                tracing::debug!(%error, "D3D11 video device unavailable for desktop duplication");
+                let (device, context, duplication) =
+                    texture::device(Some(&display.adapter), D3D11_CREATE_DEVICE_BGRA_SUPPORT)
+                        .and_then(open)?;
+                (device, context, duplication, false)
+            }
+        };
         Ok(Self {
             display,
             device,
@@ -510,6 +551,8 @@ impl Duplication {
             duplication,
             staging: None,
             dimensions: (0, 0),
+            native_device,
+            last_native: None,
             first: true,
             previous_cursor: None,
             pointer_separate: false,
@@ -519,40 +562,137 @@ impl Duplication {
 
     fn next(
         &mut self,
+        deadline: Instant,
         show_cursor: bool,
+        accepts_native: bool,
+        native_failed: &mut bool,
         measured: bool,
     ) -> ::windows::core::Result<Option<(Frame, Option<DxgiCaptureTiming>)>> {
-        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut resource = None;
         let acquiring = measured.then(Instant::now);
-        // SAFETY: Both outputs are valid; the finite timeout keeps stop responsive.
-        match unsafe {
-            self.duplication
-                .AcquireNextFrame(100, &mut info, &mut resource)
-        } {
-            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
-            result => result?,
+        // Re-emit the retained desktop if the encoder withdrew native demand on
+        // a static screen. DXGI won't necessarily produce another image for us.
+        if !accepts_native && let Some(texture) = self.last_native.take() {
+            let timestamp = Instant::now();
+            let started = measured.then(Instant::now);
+            let desc = texture::description(&texture);
+            self.copy_to_staging(&texture, desc)?;
+            let timing = DxgiCaptureTiming {
+                staging_copy_us: micros_since(started),
+                ..Default::default()
+            };
+            return self
+                .read_staging(timestamp, None, show_cursor, measured.then_some(timing))
+                .map(Some);
         }
+
+        // Keep the acquisition until metadata and the surface copy are queued.
+        // A mouse-only update must not consume the desktop's whole capture slot.
+        let output = self.duplication.clone();
+        let (acquired, info, resource, has_image) = loop {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource = None;
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(MAX_ACQUIRE_WAIT);
+            // SAFETY: Both outputs are valid; the finite timeout keeps stop responsive.
+            match unsafe {
+                output.AcquireNextFrame(wait.as_millis() as u32, &mut info, &mut resource)
+            } {
+                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+                result => result?,
+            }
+            let acquired = Acquired(Some(&output));
+            if info.LastMouseUpdateTime != 0 {
+                self.pointer_separate = info.PointerPosition.Visible.as_bool();
+            }
+            let has_image = info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
+            if has_image || (show_cursor && self.staging.is_some()) {
+                break (acquired, info, resource, has_image);
+            }
+            acquired.release()?;
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+        };
         let acquire_wait_us = acquiring.map_or(0, |start| start.elapsed().as_micros() as u64);
-        let _acquired = Acquired(&self.duplication);
-        if info.LastMouseUpdateTime != 0 {
-            self.pointer_separate = info.PointerPosition.Visible.as_bool();
-        }
-        // A pointer-only update carries no desktop image: the acquired texture is not
-        // the desktop, so only copy when a new image was presented. With a cursor
-        // overlay requested, the previous image in the staging texture is reused.
-        let has_image = info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
-        if !has_image && (!show_cursor || self.staging.is_none()) {
-            return Ok(None);
+        tracing::trace!(
+            accumulated_frames = info.AccumulatedFrames,
+            "DXGI capture update"
+        );
+        if info.AccumulatedFrames > 1 {
+            tracing::debug!(
+                accumulated_frames = info.AccumulatedFrames,
+                "DXGI combined desktop updates"
+            );
         }
         let timestamp = Instant::now();
-        let resource = resource.ok_or_else(::windows::core::Error::from_thread)?;
-        let texture: ID3D11Texture2D = resource.cast()?;
-        let mut description = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: description is writable and texture is a valid acquired GPU resource.
-        unsafe {
-            texture.GetDesc(&mut description);
-        }
+        let mut timing = DxgiCaptureTiming {
+            acquire_wait_us,
+            ..Default::default()
+        };
+        let dirty = if has_image {
+            let texture: ID3D11Texture2D = resource
+                .ok_or_else(::windows::core::Error::from_thread)?
+                .cast()?;
+            let desc = texture::description(&texture);
+            let dirty = metadata(
+                &output,
+                info.TotalMetadataBufferSize,
+                desc.Width,
+                desc.Height,
+            )?;
+            if accepts_native
+                && !*native_failed
+                && self.native_device
+                && !show_cursor
+                && matches!(self.display.rotation, Rotation::Identity)
+            {
+                match texture::copy_for_consumer(&self.device, &self.context, &texture, desc) {
+                    Ok(texture) => {
+                        acquired.release()?;
+                        self.last_native = Some(texture.clone());
+                        let dirty_rects =
+                            (!std::mem::replace(&mut self.first, false)).then_some(dirty);
+                        return Ok(Some((
+                            Frame {
+                                cpu: CpuFrame {
+                                    width: desc.Width,
+                                    height: desc.Height,
+                                    stride: desc.Width as usize * 4,
+                                    format: PixelFormat::Bgra,
+                                    data: Default::default(),
+                                    timestamp,
+                                    dirty_rects,
+                                },
+                                native: Some(NativeFrame::D3d11(texture)),
+                            },
+                            measured.then_some(timing),
+                        )));
+                    }
+                    Err(error) => {
+                        *native_failed = true;
+                        tracing::warn!(%error, "D3D11 desktop copy failed; using CPU capture frames");
+                    }
+                }
+            }
+            self.last_native = None;
+            let copying = measured.then(Instant::now);
+            self.copy_to_staging(&texture, desc)?;
+            timing.staging_copy_us = micros_since(copying);
+            Some(dirty)
+        } else {
+            Some(Vec::new())
+        };
+        acquired.release()?;
+        self.read_staging(timestamp, dirty, show_cursor, measured.then_some(timing))
+            .map(Some)
+    }
+
+    fn copy_to_staging(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        mut description: D3D11_TEXTURE2D_DESC,
+    ) -> ::windows::core::Result<()> {
         let raw_dimensions = (description.Width, description.Height);
         if self.staging.is_none() || self.dimensions != raw_dimensions {
             description.Usage = D3D11_USAGE_STAGING;
@@ -572,27 +712,34 @@ impl Duplication {
             .staging
             .as_ref()
             .ok_or_else(::windows::core::Error::from_thread)?;
-        let copying = (measured && has_image).then(Instant::now);
-        if has_image {
-            // SAFETY: Source and staging have matching descriptions; neither is mapped.
-            unsafe {
-                self.context.CopyResource(staging, &texture);
-            }
+        // SAFETY: Source and staging have matching descriptions; neither is mapped.
+        unsafe {
+            self.context.CopyResource(staging, texture);
         }
-        let staging_copy_us = copying.map_or(0, |start| start.elapsed().as_micros() as u64);
+        Ok(())
+    }
+
+    fn read_staging(
+        &mut self,
+        timestamp: Instant,
+        dirty: Option<Vec<Rect>>,
+        show_cursor: bool,
+        mut timing: Option<DxgiCaptureTiming>,
+    ) -> ::windows::core::Result<(Frame, Option<DxgiCaptureTiming>)> {
+        let staging = self.staging.as_ref().expect("copied staging texture");
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        let mapping_started = measured.then(Instant::now);
+        let mapping_started = timing.as_ref().map(|_| Instant::now());
         // SAFETY: The staging texture permits CPU reads; mapped is a valid output.
         unsafe {
             self.context
                 .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         }
-        let cpu_started = measured.then(Instant::now);
+        let cpu_started = timing.as_ref().map(|_| Instant::now());
         let mapping = Mapped {
             context: &self.context,
             texture: staging,
         };
-        let (raw_width, raw_height) = raw_dimensions;
+        let (raw_width, raw_height) = self.dimensions;
         let stride = raw_width as usize * 4;
         if mapped.pData.is_null() || (mapped.RowPitch as usize) < stride {
             return Err(::windows::core::Error::from_hresult(
@@ -619,12 +766,8 @@ impl Duplication {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel[3] = 255;
         }
-        let mut dirty = metadata(
-            &self.duplication,
-            info.TotalMetadataBufferSize,
-            raw_width,
-            raw_height,
-        )?;
+        let complete = dirty.is_none();
+        let mut dirty = dirty.unwrap_or_default();
         let (width, height) = self.display.rotation.dimensions(raw_width, raw_height);
         pixels = self.display.rotation.pixels(pixels, raw_width, raw_height);
         for rect in &mut dirty {
@@ -657,7 +800,7 @@ impl Duplication {
                 }
             }
         }
-        let dirty_rects = if self.first {
+        let dirty_rects = if self.first || complete {
             None
         } else {
             Some(merge_dirty_rects(dirty, width, height))
@@ -672,16 +815,18 @@ impl Duplication {
             timestamp,
             dirty_rects,
         };
-        let timing = mapping_started
-            .zip(cpu_started)
-            .map(|(mapping, cpu)| DxgiCaptureTiming {
-                acquire_wait_us,
-                staging_copy_us,
-                map_us: cpu.duration_since(mapping).as_micros() as u64,
-                cpu_and_pointer_us: cpu.elapsed().as_micros() as u64,
-            });
-        Ok(Some((frame.into(), timing)))
+        if let (Some(timing), Some((mapping, cpu))) =
+            (&mut timing, mapping_started.zip(cpu_started))
+        {
+            timing.map_us = cpu.duration_since(mapping).as_micros() as u64;
+            timing.cpu_and_pointer_us = cpu.elapsed().as_micros() as u64;
+        }
+        Ok((frame.into(), timing))
     }
+}
+
+fn micros_since(start: Option<Instant>) -> u64 {
+    start.map_or(0, |start| start.elapsed().as_micros() as u64)
 }
 
 fn rect(rect: RECT) -> Rect {
@@ -731,4 +876,24 @@ fn metadata(
     regions.truncate(required as usize / size_of::<RECT>());
     dirty.extend(regions.into_iter().map(rect));
     Ok(merge_dirty_rects(dirty, width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_deadline_keeps_its_phase_after_missed_ticks() {
+        let start = Instant::now();
+        let tick = Duration::from_secs(1) / 120;
+        assert_eq!(next_deadline(start, start, tick), start + tick);
+        assert_eq!(
+            next_deadline(start + tick, start + tick * 4 + tick / 2, tick),
+            start + tick * 5,
+        );
+        assert_eq!(
+            next_deadline(start, start + tick * 6, tick),
+            start + tick * 7
+        );
+    }
 }

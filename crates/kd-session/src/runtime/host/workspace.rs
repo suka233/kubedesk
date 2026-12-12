@@ -875,7 +875,7 @@ impl HostSession {
         workspace.display_start = None;
         workspace.input_id += 1;
         next.workspace_input_id = workspace.input_id;
-        next.first = Some(selected.first);
+        next.first = Some(VideoInput::Local(selected.first));
         let target = WorkspaceTarget {
             window: Some(selected.window),
             input_id: next.workspace_input_id,
@@ -891,7 +891,7 @@ impl HostSession {
         workspace.virtual_display = selected.display;
         workspace.capture_geometry = Some(geometry_signature(&self.displays, selected.geometry.0));
         workspace.geometry = Some(selected.geometry);
-        workspace.frame = next.first.clone();
+        workspace.frame = next.first.as_ref().and_then(VideoInput::local).cloned();
         workspace.target = Some(target.clone());
         *capture = Some(next);
         self.publish_target(Some(target)).await

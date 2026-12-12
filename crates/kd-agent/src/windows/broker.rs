@@ -1,40 +1,45 @@
-use super::{
-    pipe::{self, Connection},
-    process,
-    sessions::Target,
-};
+use super::{pipe, process, sessions::Target};
 use crate::{
-    protocol::{self, Command, Packet, Request, Response},
+    desktop_rpc::{self, Call, Pipes},
+    protocol::{Codec, Command, Packet, Request, Response},
     proxy::Rpc,
     replay::Replay,
 };
 use std::{
-    io,
+    future, io,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc,
     },
     thread,
     time::Duration,
 };
-use tokio::sync::{mpsc as queue, watch};
-
-struct Call {
-    packet: Packet<Request>,
-    reply: mpsc::SyncSender<io::Result<Packet<Response>>>,
-}
+use tokio::{
+    net::windows::named_pipe::NamedPipeServer,
+    sync::{mpsc as queue, watch},
+};
 
 pub struct Broker {
     sender: queue::Sender<Call>,
     destination: Destination,
-    ready: watch::Receiver<bool>,
+    ready: watch::Receiver<Option<ReadyDesktop>>,
+}
+
+#[derive(Clone)]
+struct ReadyDesktop {
+    login: (u32, u64),
+    codecs: Vec<Codec>,
+    input: queue::Sender<Call>,
 }
 
 #[derive(Clone)]
 enum Destination {
     Console(Arc<AtomicU64>),
     Selected(Target),
+    SameLogin {
+        session: u32,
+        pattern: Option<(u32, u32)>,
+    },
 }
 
 impl Destination {
@@ -49,6 +54,18 @@ impl Destination {
                 target.check()?;
                 Ok((target.candidate.id, target.candidate.key))
             }
+            Self::SameLogin { session, .. } => Ok((*session, 0)),
+        }
+    }
+
+    fn check_login(&self, login: (u32, u64)) -> io::Result<()> {
+        if self.session()? == login {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "desktop login changed",
+            ))
         }
     }
 }
@@ -62,9 +79,17 @@ impl Broker {
         Self::start_for(stop, Destination::Selected(target))
     }
 
+    pub(super) fn same_login(
+        stop: Arc<AtomicBool>,
+        pattern: Option<(u32, u32)>,
+    ) -> io::Result<Arc<Self>> {
+        let session = process::Token::current()?.session()?;
+        Self::start_for(stop, Destination::SameLogin { session, pattern })
+    }
+
     fn start_for(stop: Arc<AtomicBool>, destination: Destination) -> io::Result<Arc<Self>> {
-        let (sender, receiver) = queue::channel(64);
-        let (ready, observed) = watch::channel(false);
+        let (sender, receiver) = Call::queue();
+        let (ready, observed) = watch::channel(None);
         let target = destination.clone();
         thread::Builder::new()
             .name("service.desktop".into())
@@ -87,7 +112,7 @@ impl Broker {
     pub(super) async fn wait_ready(&self) -> io::Result<()> {
         let mut ready = self.ready.clone();
         let result =
-            tokio::time::timeout(Duration::from_secs(12), ready.wait_for(|value| *value)).await;
+            tokio::time::timeout(Duration::from_secs(12), ready.wait_for(Option::is_some)).await;
         match result {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(_)) => Err(io::Error::new(
@@ -99,6 +124,15 @@ impl Broker {
                 "desktop helper did not start",
             )),
         }
+    }
+
+    pub(super) fn encoder_codecs(&self) -> Option<Vec<kd_core::internal::kd_codec::CodecKind>> {
+        let login = self.destination.session().ok()?;
+        let ready = self.ready.borrow();
+        let desktop = ready
+            .as_ref()
+            .filter(|desktop| desktop.login == login && !desktop.codecs.is_empty())?;
+        Some(desktop.codecs.iter().copied().map(Into::into).collect())
     }
 }
 
@@ -118,13 +152,16 @@ impl Rpc for Broker {
         {
             target.check()?;
         }
-        let (reply, receiver) = mpsc::sync_channel(1);
-        self.sender
-            .try_send(Call { packet, reply })
-            .map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, error.to_string()))?;
-        receiver
-            .recv_timeout(Duration::from_secs(25))
-            .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?
+        desktop_rpc::call(
+            &self.sender,
+            || {
+                self.ready
+                    .borrow()
+                    .as_ref()
+                    .map(|ready| ready.input.clone())
+            },
+            packet,
+        )
     }
     fn notify(&self, packet: Packet<Request>) {
         if let Err(error) = self.call(packet) {
@@ -135,6 +172,7 @@ impl Rpc for Broker {
         match &self.destination {
             Destination::Console(_) => process::secure_attention(),
             Destination::Selected(target) => target.secure_attention(),
+            Destination::SameLogin { .. } => Err(io::ErrorKind::PermissionDenied.into()),
         }
     }
 }
@@ -145,118 +183,182 @@ async fn stopping(stop: &AtomicBool) {
     }
 }
 
-async fn exchange(
-    connection: &mut Connection,
-    packet: &Packet<Request>,
-    stop: &AtomicBool,
-) -> io::Result<Packet<Response>> {
-    tokio::select! {
-        result = exchange_timed(connection, packet, Duration::from_secs(12)) => result,
-        _ = stopping(stop) => Err(io::Error::new(io::ErrorKind::Interrupted, "service is stopping")),
-    }
+fn interrupted() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "service is stopping")
 }
 
-async fn exchange_timed(
-    connection: &mut Connection,
-    packet: &Packet<Request>,
-    wait: Duration,
-) -> io::Result<Packet<Response>> {
-    let (session, pid) = (connection.session, connection.child.pid);
-    protocol::exchange_helper(&mut connection.pipe, packet, wait, |message| {
-        tracing::info!(session, pid, line = %message.trim_end(), "desktop helper diagnostic");
-    })
-    .await
+struct Attachment {
+    pipes: Pipes<NamedPipeServer>,
+    child: process::Child,
+    login: (u32, u64),
 }
 
-async fn maintain(
-    connection: &mut Option<Connection>,
-    replay: &Replay,
-    destination: &Destination,
-    stop: &AtomicBool,
-) -> io::Result<()> {
-    let desired = destination.session();
-    if desired.is_err() {
-        release(connection).await;
-        *connection = None;
-    }
-    let (session, epoch) = desired?;
-    if connection
-        .as_ref()
-        .is_some_and(|c| c.session == session && c.epoch == epoch && c.child.running())
-    {
-        return Ok(());
-    }
-    release(connection).await;
-    *connection = None;
-    let mut next = tokio::select! {
-        result = pipe::launch(false, session, epoch) => result?,
-        _ = stopping(stop) => return Err(io::Error::new(io::ErrorKind::Interrupted, "service is stopping")),
-    };
-    if matches!(destination, Destination::Selected(_)) {
-        destination.session()?;
-    }
-    for command in replay.commands() {
-        let response = exchange(&mut next, &Packet::new(command), stop).await?;
-        if let Response::Error(error) = response.message {
-            return Err(io::Error::other(error));
+struct Supervisor {
+    destination: Destination,
+    stop: Arc<AtomicBool>,
+    started: watch::Sender<Option<ReadyDesktop>>,
+    replay: Arc<Mutex<Replay>>,
+    attachment: Option<Attachment>,
+}
+
+impl Supervisor {
+    async fn maintain(&mut self) -> io::Result<()> {
+        let desired = self.destination.session();
+        if self.attachment.as_ref().is_some_and(|attachment| {
+            desired
+                .as_ref()
+                .is_ok_and(|login| *login == attachment.login)
+                && attachment.child.running()
+                && attachment.pipes.is_connected()
+        }) {
+            return Ok(());
         }
-    }
-    tracing::info!(session, pid = next.child.pid, "desktop helper ready");
-    *connection = Some(next);
-    Ok(())
-}
-
-async fn release(connection: &mut Option<Connection>) {
-    if let Some(connection) = connection.as_mut()
-        && connection.child.running()
-    {
-        let result = exchange_timed(
-            connection,
-            &Packet::new(Request {
-                slot: 0,
-                command: Command::ReleaseAll,
-            }),
-            Duration::from_millis(300),
-        )
-        .await;
-        if !matches!(
-            result,
-            Ok(Packet {
-                message: Response::Ok,
-                ..
-            })
-        ) {
-            tracing::debug!("old helper did not confirm input release");
-        }
-    }
-}
-
-async fn ready(
-    connection: &mut Option<Connection>,
-    replay: &Replay,
-    destination: &Destination,
-    stop: &AtomicBool,
-) -> io::Result<()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-    loop {
-        if stop.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "service is stopping",
-            ));
-        }
-        match maintain(connection, replay, destination, stop).await {
-            Ok(()) => return Ok(()),
-            Err(error)
-                if error.kind() != io::ErrorKind::PermissionDenied
-                    && tokio::time::Instant::now() < deadline =>
-            {
-                // Console attachment is briefly absent during sign-out and
-                // user switching. Keep the authenticated network session alive.
-                tokio::time::sleep(Duration::from_millis(100)).await;
+        self.disconnect().await;
+        let login @ (session, epoch) = self.destination.session()?;
+        let launch = async {
+            if let Destination::SameLogin { pattern, .. } = &self.destination {
+                pipe::launch_test(session, *pattern).await
+            } else {
+                pipe::launch_desktop(session, epoch).await
             }
-            Err(error) => return Err(error),
+        };
+        let connection = tokio::select! {
+            result = launch => result?,
+            _ = stopping(&self.stop) => return Err(interrupted()),
+        };
+        let destination = self.destination.clone();
+        let child = connection.child;
+        let mut pipes = Pipes::new(
+            connection.pipe,
+            connection.input.expect("desktop input pipe"),
+            (session, child.pid),
+            move || destination.check_login(login),
+            self.replay.clone(),
+        );
+        let initialize = async {
+            self.destination.check_login(login)?;
+            let mut codecs = Vec::new();
+            if matches!(self.destination, Destination::Console(_)) {
+                let request = Packet::new(Request {
+                    slot: 0,
+                    command: Command::EncoderCodecs,
+                });
+                if let Response::Codecs(available) = pipes.exchange(&request).await?.message {
+                    codecs = available;
+                }
+            }
+            let commands = self.replay.lock().expect("desktop replay").commands();
+            pipes.restore(commands).await?;
+            self.destination.check_login(login)?;
+            Ok(codecs)
+        };
+        let codecs = match tokio::select! {
+            result = initialize => result,
+            _ = stopping(&self.stop) => Err(interrupted()),
+        } {
+            Ok(codecs) => codecs,
+            Err(error) => {
+                pipes.release().await;
+                return Err(error);
+            }
+        };
+        tracing::info!(session, pid = child.pid, "desktop helper ready");
+        self.started.send_replace(Some(ReadyDesktop {
+            login,
+            codecs,
+            input: pipes.input().clone(),
+        }));
+        self.attachment = Some(Attachment {
+            pipes,
+            child,
+            login,
+        });
+        Ok(())
+    }
+
+    async fn disconnect(&mut self) {
+        self.started.send_replace(None);
+        if let Some(Attachment { pipes, child, .. }) = self.attachment.take() {
+            // A departed helper can leave an input acknowledgement buffered.
+            // Finish the old worker before the replacement snapshots replay state.
+            pipes.release().await;
+            drop(child);
         }
+    }
+
+    async fn input_disconnected(&self) {
+        match &self.attachment {
+            Some(attachment) => attachment.pipes.input().closed().await,
+            None => future::pending().await,
+        }
+    }
+
+    async fn exchange(&mut self, packet: &Packet<Request>) -> io::Result<Packet<Response>> {
+        let attachment = self.attachment.as_mut().expect("desktop attachment");
+        tokio::select! {
+            result = attachment.pipes.exchange(packet) => result,
+            _ = stopping(&self.stop) => Err(interrupted()),
+        }
+    }
+
+    async fn ready(&mut self) -> io::Result<()> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            if self.stop.load(Ordering::Acquire) {
+                return Err(interrupted());
+            }
+            match self.maintain().await {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if error.kind() != io::ErrorKind::PermissionDenied
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    // Attachment can briefly disappear during a console login change.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn record(&self, request: &Request) {
+        self.replay.lock().expect("desktop replay").record(request);
+    }
+
+    async fn console_call(&mut self, packet: &Packet<Request>) -> io::Result<Packet<Response>> {
+        // Retired objects must not be resurrected if the old helper is gone.
+        if matches!(
+            packet.message.command,
+            Command::Close
+                | Command::Stop
+                | Command::StopDisplay { .. }
+                | Command::DropEncoder { .. }
+        ) {
+            self.record(&packet.message);
+        }
+        self.ready().await?;
+        let response = match self.exchange(packet).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.disconnect().await;
+                if matches!(
+                    packet.message.command,
+                    Command::Agent { .. } | Command::AgentExec { .. }
+                ) {
+                    return Err(error);
+                }
+                self.ready().await?;
+                let result = self.exchange(packet).await;
+                if result.is_err() {
+                    self.disconnect().await;
+                }
+                result?
+            }
+        };
+        if !matches!(response.message, Response::Error(_)) {
+            self.record(&packet.message);
+        }
+        Ok(response)
     }
 }
 
@@ -264,27 +366,33 @@ async fn run(
     mut receiver: queue::Receiver<Call>,
     stop: Arc<AtomicBool>,
     destination: Destination,
-    started: watch::Sender<bool>,
+    started: watch::Sender<Option<ReadyDesktop>>,
 ) {
-    let mut connection = None;
-    let mut replay = Replay::default();
     let selected = matches!(destination, Destination::Selected(_));
-    if selected {
-        if let Err(error) = maintain(&mut connection, &replay, &destination, &stop).await {
-            tracing::debug!(%error, "could not start selected desktop helper");
-            return;
-        }
-        started.send_replace(true);
+    let mut supervisor = Supervisor {
+        destination,
+        stop: stop.clone(),
+        started,
+        replay: Arc::new(Mutex::new(Replay::default())),
+        attachment: None,
+    };
+    if selected && let Err(error) = supervisor.maintain().await {
+        tracing::debug!(%error, "could not start selected desktop helper");
+        return;
     }
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     loop {
         tokio::select! {
             biased;
             _ = stopping(&stop) => break,
+            _ = supervisor.input_disconnected() => {
+                supervisor.disconnect().await;
+                if selected { break; }
+            }
             _ = tick.tick(), if !selected => {
-                let ready = maintain(&mut connection, &replay, &destination, &stop).await;
-                started.send_if_modified(|started| { let changed = *started != ready.is_ok(); *started = ready.is_ok(); changed });
-                if let Err(error) = ready { tracing::debug!(%error, "waiting for desktop helper"); }
+                if let Err(error) = supervisor.maintain().await {
+                    tracing::debug!(%error, "waiting for desktop helper");
+                }
             }
             call = receiver.recv() => {
                 let Some(call) = call else { break; };
@@ -292,15 +400,14 @@ async fn run(
                     // The authenticated session owns this attachment. Only it can
                     // replace the helper and issue a new display/input epoch.
                     if matches!(call.packet.message.command, Command::Close) {
-                        release(&mut connection).await;
-                        drop(connection.take());
-                        let _ = call.reply.send(Ok(Packet::new(Response::Ok)));
+                        supervisor.disconnect().await;
+                        call.finish(Ok(Packet::new(Response::Ok)));
                         break;
                     }
                     let result = async {
-                        destination.session()?;
-                        let response = exchange(connection.as_mut().expect("selected connection"), &call.packet, &stop).await?;
-                        destination.session()?;
+                        supervisor.destination.session()?;
+                        let response = supervisor.exchange(&call.packet).await?;
+                        supervisor.destination.session()?;
                         Ok(response)
                     }.await;
                     let failed = match &result {
@@ -308,37 +415,14 @@ async fn run(
                         Ok(response) => matches!(call.packet.message.command, Command::Frame)
                             && matches!(response.message, Response::Error(_)),
                     };
-                    let _ = call.reply.send(result);
+                    call.finish(result);
                     if failed { break; }
                     continue;
                 }
-                // Retired objects must not be resurrected if the old helper is
-                // already gone. Cleanup is idempotent on a replacement helper.
-                if matches!(call.packet.message.command, Command::Close | Command::Stop | Command::StopDisplay { .. } | Command::DropEncoder { .. }) {
-                    replay.record(&call.packet.message);
-                }
-                let result = async {
-                    ready(&mut connection, &replay, &destination, &stop).await?;
-                    let result = exchange(connection.as_mut().expect("maintained connection"), &call.packet, &stop).await;
-                    let response = match result {
-                        Ok(response) => response,
-                        Err(error) => {
-                            connection = None;
-                            // Encoders and read-only queries are safe to retry on a
-                            // fresh helper. Keystrokes and text are never repeated.
-                            if matches!(call.packet.message.command, Command::Input(_) | Command::Agent { .. } | Command::AgentExec { .. }) { return Err(error); }
-                            ready(&mut connection, &replay, &destination, &stop).await?;
-                            exchange(connection.as_mut().expect("maintained connection"), &call.packet, &stop).await?
-                        }
-                    };
-                    if !matches!(response.message, Response::Error(_)) { replay.record(&call.packet.message); }
-                    Ok(response)
-                }.await;
-                let _ = call.reply.send(result);
+                let result = supervisor.console_call(&call.packet).await;
+                call.finish(result);
             }
         }
     }
-    release(&mut connection).await;
-    // Closing the job also terminates any child that stopped responding.
-    drop(connection);
+    supervisor.disconnect().await;
 }
