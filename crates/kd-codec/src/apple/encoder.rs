@@ -70,15 +70,13 @@ struct EncodeOutput {
 }
 
 pub(crate) struct Encoder {
-    session: CFRetained<VTCompressionSession>,
-    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    session: Option<CFRetained<VTCompressionSession>>,
     output: Box<EncodeOutput>,
     completed: mpsc::Receiver<Completion>,
     state: EncoderState,
     attempt: usize,
     #[cfg(target_os = "macos")]
     game_mode: bool,
-    #[cfg(target_os = "macos")]
     low_latency: bool,
 }
 
@@ -145,14 +143,13 @@ impl Encoder {
         }
         // SAFETY: Create returned a +1 compression session on success.
         let encoder = Self {
-            session: unsafe { owned(session, "create encoder")? },
+            session: Some(unsafe { owned(session, "create encoder")? }),
             output,
             completed,
             state,
             attempt: 0,
             #[cfg(target_os = "macos")]
             game_mode,
-            #[cfg(target_os = "macos")]
             low_latency: low_latency.is_some(),
         };
         encoder.configure()?;
@@ -160,7 +157,7 @@ impl Encoder {
     }
 
     fn configure(&self) -> Result<()> {
-        let session = &self.session;
+        let session = self.session.as_deref().expect("new compression session");
         let config = &self.state.config;
         // SAFETY: The values have the documented property types.
         unsafe {
@@ -287,21 +284,8 @@ impl Encoder {
         mut stages: Option<EncodeStageTiming>,
     ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
         let processing = stages.is_some().then(Instant::now);
-        let outcome = self.compress(image, relative, force, native);
-        #[cfg(target_os = "macos")]
-        let outcome = if self.low_latency && self.attempt == 1 && !matches!(&outcome, Ok(Some(_))) {
-            // Some hardware accepts the specification but fails on the first frame at
-            // higher resolutions and rates. Retry with the standard realtime encoder.
-            tracing::debug!(codec = ?self.output.kind, error = ?outcome.as_ref().err(),
-                "VideoToolbox low-latency encoder could not start, trying standard rate control");
-            let mut fallback = Self::open(self.output.kind, self.state.config.clone(), None, true)?;
-            let outcome = fallback.compress(image, relative, force, native);
-            self.replace_session(fallback);
-            outcome
-        } else {
-            outcome
-        };
-        let packet = outcome?;
+        let packet = self.compress_or_recover(image, relative, force, native)?;
+        let force = force || self.state.requested;
         self.state.submitted(pts, force);
         if packet.is_none() && force {
             self.state.requested = true;
@@ -320,12 +304,68 @@ impl Encoder {
         Ok((vec![packet], stages))
     }
 
-    #[cfg(target_os = "macos")]
     fn replace_session(&mut self, mut replacement: Self) {
         // A new compression session starts a keyframe while keeping the caller's timeline.
         std::mem::swap(&mut self.state, &mut replacement.state);
         replacement.state.requested = true;
         *self = replacement;
+    }
+
+    fn compress_or_recover(
+        &mut self,
+        image: &CVPixelBuffer,
+        relative: i64,
+        force: bool,
+        native: bool,
+    ) -> Result<Option<EncodedPacket>> {
+        if self.session.is_some() {
+            let result = self.compress(image, relative, force, native);
+            let recover = match &result {
+                // Some hardware accepts the low-latency specification but
+                // cannot encode its first frame at the configured size and rate.
+                Ok(Some(_)) => false,
+                Ok(None) | Err(Error::UnsupportedNativeFrame) => {
+                    self.low_latency && self.attempt == 1
+                }
+                Err(_) => true,
+            };
+            if !recover {
+                return result;
+            }
+            #[cfg(target_os = "macos")]
+            tracing::debug!(codec = ?self.output.kind, error = ?result.as_ref().err(),
+                "rebuilding VideoToolbox encoder with standard rate control");
+            self.invalidate_session();
+        }
+
+        self.state.requested = true;
+        let result = Self::open(
+            self.output.kind,
+            self.state.config.clone(),
+            None,
+            #[cfg(target_os = "macos")]
+            self.game_mode,
+        )
+        .and_then(|replacement| {
+            self.replace_session(replacement);
+            self.compress(image, relative, true, native)
+        });
+        match result {
+            Err(error) if !matches!(error, Error::UnsupportedNativeFrame) => {
+                self.invalidate_session();
+                #[cfg(target_os = "macos")]
+                {
+                    // A frame error ends the host's display stream, so drop this
+                    // frame and let the next input start a fresh session.
+                    tracing::warn!(codec = ?self.output.kind, %error,
+                        "VideoToolbox encoder recovery failed, dropping frame");
+                    Ok(None)
+                }
+                #[cfg(target_os = "ios")]
+                Err(error)
+            }
+            result => result,
+        }
     }
 
     fn compress(
@@ -335,6 +375,9 @@ impl Encoder {
         force: bool,
         native: bool,
     ) -> Result<Option<EncodedPacket>> {
+        let session = self.session.as_deref().expect("active compression session");
+        // SAFETY: The microsecond timescale is positive.
+        let pts = unsafe { CMTime::new(relative, 1_000_000) };
         self.attempt = self.attempt.wrapping_add(1);
         let mut flags = VTEncodeInfoFlags(0);
         // SAFETY: The image is held until completion, and the attempt is an opaque
@@ -346,9 +389,9 @@ impl Encoder {
                     CFBoolean::new(true).as_ref(),
                 )])
             });
-            self.session.encode_frame(
+            session.encode_frame(
                 image,
-                CMTime::new(relative, 1_000_000),
+                pts,
                 CMTime::new(1, self.state.config.framerate as i32),
                 properties.as_ref().map(|value| value.as_opaque()),
                 ptr::without_provenance_mut(self.attempt),
@@ -365,6 +408,12 @@ impl Encoder {
             return Ok(None);
         }
 
+        if !self.low_latency {
+            // Standard rate control can hold frames even in realtime mode.
+            // SAFETY: The input and callback context remain live while completing this PTS.
+            status("complete encode", unsafe { session.complete_frames(pts) })?;
+        }
+
         let deadline = Instant::now() + CALLBACK_TIMEOUT;
         while let Ok((attempt, result)) = self
             .completed
@@ -375,12 +424,17 @@ impl Encoder {
                 return result;
             }
         }
-        // SAFETY: Stop the session before returning a borrowed capture surface
-        // to its producer when VideoToolbox did not finish it in time.
-        unsafe { self.session.invalidate() };
         Err(Error::WorkerTimedOut {
             operation: "VideoToolbox encode callback",
         })
+    }
+
+    fn invalidate_session(&mut self) {
+        if let Some(session) = self.session.take() {
+            // SAFETY: End callbacks while their context and any in-flight image
+            // are still alive, before releasing the session and capture surface.
+            unsafe { session.invalidate() }
+        }
     }
 }
 
@@ -496,7 +550,9 @@ impl VideoEncoder for Encoder {
             ..self.state.config.clone()
         };
         updated.validate()?;
-        set_bitrate(&self.session, bitrate_kbps)?;
+        if let Some(session) = &self.session {
+            set_bitrate(session, bitrate_kbps)?;
+        }
         self.state.config = updated;
         Ok(())
     }
@@ -510,12 +566,14 @@ impl VideoEncoder for Encoder {
             ..self.state.config.clone()
         };
         updated.validate()?;
-        // SAFETY: The property takes a CFNumber of frames per second.
-        compression_property(
-            &self.session,
-            unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
-            CFNumber::new_i32(framerate as i32).as_ref(),
-        )?;
+        if let Some(session) = &self.session {
+            // SAFETY: The property takes a CFNumber of frames per second.
+            compression_property(
+                session,
+                unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
+                CFNumber::new_i32(framerate as i32).as_ref(),
+            )?;
+        }
         self.state.config = updated;
         Ok(())
     }
@@ -557,8 +615,7 @@ impl VideoEncoder for Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // SAFETY: Invalidation ends callbacks while their context is still alive.
-        unsafe { self.session.invalidate() }
+        self.invalidate_session();
     }
 }
 
@@ -721,5 +778,104 @@ fn sample_packet(sample: &CMSampleBuffer, kind: CodecKind) -> Result<EncodedPack
             keyframe,
             pts,
         })
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::DecodedFrame;
+
+    fn hardware_encoder(kind: CodecKind, frame: &DecodedFrame) -> Result<Option<Encoder>> {
+        let Some(info) = crate::available_encoders()
+            .into_iter()
+            .find(|info| info.kind == kind && info.hardware)
+        else {
+            println!("SKIP {kind:?}: VideoToolbox encoder unavailable");
+            return Ok(None);
+        };
+        Encoder::new(
+            info,
+            EncoderConfig {
+                width: frame.width,
+                height: frame.height,
+                framerate: 60,
+                ..EncoderConfig::default()
+            },
+        )
+        .map(Some)
+    }
+
+    #[test]
+    fn standard_rate_control_emits_each_frame() -> Result<()> {
+        for kind in [CodecKind::H264, CodecKind::H265] {
+            let mut frame = DecodedFrame::new(320, 180, 1_000_000)?;
+            let Some(mut encoder) = hardware_encoder(kind, &frame)? else {
+                continue;
+            };
+            assert!(!encoder.low_latency);
+            frame.planes[1].fill(128);
+            frame.planes[2].fill(128);
+            for luma in 64..76 {
+                frame.planes[0].fill(luma);
+                let packets = encoder.encode(&frame.as_raw(), false)?;
+                assert_eq!(packets.len(), 1, "{kind:?} at PTS {}", frame.pts);
+                assert_eq!(packets[0].pts, frame.pts);
+                frame.pts += 16_667;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn callback_timeout_and_error_restart_at_keyframe() -> Result<()> {
+        let mut frame = DecodedFrame::new(320, 180, 1_000_000)?;
+        for plane in &mut frame.planes {
+            plane.fill(128);
+        }
+        let Some(mut encoder) = hardware_encoder(CodecKind::H264, &frame)? else {
+            return Ok(());
+        };
+        assert_eq!(encoder.encode(&frame.as_raw(), false)?.len(), 1);
+
+        for failure in [
+            None,
+            Some(Error::Codec {
+                operation: "encode callback",
+                message: "injected failure".into(),
+            }),
+        ] {
+            // Suppress the real completion and keep the channel connected so
+            // a missing notification reaches the timeout rather than disconnecting.
+            let (send, completed) = mpsc::channel();
+            let timed_out = failure.is_none();
+            send.send((encoder.attempt, Ok(None))).unwrap();
+            if let Some(error) = failure {
+                send.send((encoder.attempt + 1, Err(error))).unwrap();
+            }
+            encoder.completed = completed;
+            frame.pts += 16_667;
+            let started = Instant::now();
+            let packets = encoder.encode(&frame.as_raw(), false)?;
+            drop(send);
+            if timed_out {
+                assert!(started.elapsed() >= CALLBACK_TIMEOUT);
+            }
+            assert_eq!(encoder.attempt, 1, "replacement session");
+            let [packet] = packets.as_slice() else {
+                panic!("expected one packet from the replacement session");
+            };
+            assert!(packet.keyframe);
+            assert_eq!(packet.pts, frame.pts);
+        }
+        assert!(matches!(
+            encoder.encode(&frame.as_raw(), false),
+            Err(Error::InvalidFrame(_))
+        ));
+        frame.pts += 16_667;
+        let packets = encoder.encode(&frame.as_raw(), false)?;
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].pts, frame.pts);
+        Ok(())
     }
 }
