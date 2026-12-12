@@ -135,16 +135,33 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
 }
 
-/// Turns the switch of the display menu, and lets the request finish.
+/// Turns the switch of the display menu, and lets the request finish. The
+/// press closes the menu, so that nothing is pressed twice; it is opened again
+/// for whatever the test looks at next.
 Future<void> _toggle(WidgetTester tester) async {
   await _openDisplayMenu(tester);
-  await tester.tap(find.byKey(const ValueKey('match-window-switch')));
+  await tester.tap(find.byKey(_switch));
   await _settle(tester);
-  await tester.pump(const Duration(milliseconds: 100));
+  await tester.pump(const Duration(milliseconds: 400));
+  expect(find.byKey(_switch), findsNothing, reason: 'the press closed the menu');
+  await _openDisplayMenu(tester);
 }
 
-/// Closes the menu that stays open after the switch was pressed.
+/// Presses the switch of the open menu to turn the match off, and lets the
+/// first picture of the desktop that came back arrive, as it does. The press
+/// closes the menu; it is opened again for what the test looks at next.
+Future<void> _toggleOff(WidgetTester tester, _MacSession s) async {
+  await tester.tap(find.byKey(_switch));
+  await _settle(tester);
+  s.debugRenderFrame();
+  await tester.pump(const Duration(milliseconds: 400));
+  await _openDisplayMenu(tester);
+}
+
+/// Closes the menu with a click outside it, which closes it and does nothing
+/// else.
 Future<void> _closeMenu(WidgetTester tester) async {
+  if (find.byKey(_switch).evaluate().isEmpty) return;
   await tester.tapAt(const Offset(5, 590));
   await tester.pumpAndSettle();
 }
@@ -270,7 +287,8 @@ void main() {
       ('virtual_display_occupied', 'another connection is using it'),
       (
         'virtual_display_accessibility_denied',
-        'the other computer has not given the app Accessibility permission, so it cannot move windows',
+        'the other computer has not given the app Accessibility permission, so it cannot move '
+            'windows; allow it in System Settings there',
       ),
     ]) {
       testWidgets('says why it cannot be used: $code', (tester) async {
@@ -521,7 +539,8 @@ void main() {
       expect(
         find.text(
           'Window matching could not follow the window size: '
-          'the other computer could not create the display',
+          'the other computer could not create the screen; try again in a moment. '
+          'The picture keeps its last size and tries again when the window changes.',
         ),
         findsOneWidget,
       );
@@ -767,9 +786,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('display-menu-tiled')));
       await tester.pumpAndSettle();
       await _openDisplayMenu(tester);
-      await tester.tap(find.byKey(_switch));
-      await _settle(tester);
-      await tester.pumpAndSettle();
+      await _toggleOff(tester, s);
       expect(s.ended, 1);
       expect(SessionDisplayViews.of(s)!.tiled, isTrue);
       expect(s.subscribedDisplayIds, [1, 2]);
@@ -813,9 +830,7 @@ void main() {
       // In the place of display 1, which the tab showed; the window is left alone.
       expect(s.subscribedDisplayIds, [matched, 2]);
       expect(s.subscriptions, hasLength(asked));
-      await tester.tap(find.byKey(_switch));
-      await _settle(tester);
-      await tester.pumpAndSettle();
+      await _toggleOff(tester, s);
       // What it was before comes back, with the window's display.
       expect(SessionDisplayViews.of(s)!.windowDisplays, {2});
       expect(s.subscribedDisplayIds, [1, 2]);
@@ -830,13 +845,11 @@ void main() {
       await _toggle(tester);
       final matched = s.matchWindowState.display!.id;
       expect(s.subscribedDisplayIds, [matched]);
-      await tester.tap(find.byKey(_switch));
-      await _settle(tester);
-      await tester.pumpAndSettle();
+      await _toggleOff(tester, s);
       expect(s.matchWindowState.enabled, isFalse);
       expect(s.subscribedDisplayIds, [2]);
       expect(s.activeDisplayId, 2);
-      // The rows are what they were: the menu is still open.
+      // The rows are what they were.
       expect(find.byKey(ValueKey('display-item-$matched')), findsNothing);
       expect(_enabled(tester, item(1)), isTrue);
     });
@@ -970,9 +983,7 @@ void main() {
         expect(views.tiled, isFalse);
         expect(SessionMatchWindow.of(s)!.following, isTrue);
         expect(s.resized, isEmpty);
-        await tester.tap(find.byKey(_switch));
-        await _settle(tester);
-        await tester.pumpAndSettle();
+        await _toggleOff(tester, s);
         expect(views.tiled, isTrue);
         expect(_enabled(tester, find.byKey(const ValueKey('display-menu-tiled'))), isTrue);
         expect(find.byTooltip(reason), findsNothing);
@@ -981,9 +992,7 @@ void main() {
       testWidgets('after the switch is off all of it is as it was', (tester) async {
         final (s, _) = await _pumpMac(tester, session: _MacSession(options: oldHost));
         await _toggle(tester);
-        await tester.tap(find.byKey(_switch));
-        await _settle(tester);
-        await tester.pumpAndSettle();
+        await _toggleOff(tester, s);
         for (final key in ['display-item-1', 'display-item-2', 'display-menu-tiled']) {
           expect(_enabled(tester, find.byKey(ValueKey(key))), isTrue, reason: key);
         }
@@ -1008,9 +1017,7 @@ void main() {
     testWidgets('after the switch is off all of it is as it was', (tester) async {
       final (s, _) = await _pumpMac(tester);
       await _toggle(tester);
-      await tester.tap(find.byKey(_switch));
-      await _settle(tester);
-      await tester.pumpAndSettle();
+      await _toggleOff(tester, s);
       for (final key in [
         'display-item-1',
         'display-item-2',
@@ -1129,8 +1136,8 @@ void main() {
       await _toggle(tester);
       expect(
         find.text(
-          'Window matching did not start: the other computer could not create the display. '
-          'Showing the normal picture.',
+          'Window matching did not start: the other computer could not create the screen; '
+          'try again in a moment. Showing the normal picture.',
         ),
         findsOneWidget,
       );
@@ -1191,10 +1198,18 @@ void main() {
       s.simulateMatchWindowEnd();
       await _settle(tester);
       expect(
-        find.text('The other computer ended window matching. Showing the normal picture.'),
+        find.text(
+          'The other computer ended window matching. Showing the normal picture; you can turn it '
+          'on again from the display menu.',
+        ),
         findsOneWidget,
       );
-      await tester.pumpAndSettle(const Duration(seconds: 4));
+      // Long enough to read three parts of a sentence, then it goes by itself.
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byType(SnackBar), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
       expect(find.byType(SnackBar), findsNothing);
       await _window(tester, size: const Size(900, 600));
       await tester.pump(const Duration(seconds: 2));
@@ -1212,7 +1227,8 @@ void main() {
       expect(
         find.text(
           'Window matching ended: the other computer has not given the app Accessibility '
-          'permission, so it cannot move windows. Showing the normal picture.',
+          'permission, so it cannot move windows; allow it in System Settings there. '
+          'Showing the normal picture.',
         ),
         findsOneWidget,
       );

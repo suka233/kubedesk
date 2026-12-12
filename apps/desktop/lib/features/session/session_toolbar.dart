@@ -481,6 +481,13 @@ class _SessionToolbarState extends State<SessionToolbar> {
     // to do it for a match, shows nothing but the screen of the match while it
     // is up.
     final onlyMatch = match?.showsOnlyScreen ?? false;
+    // While the match is made, resized or put back, the other computer's
+    // screens are in the middle of a change: choosing a display, tiling,
+    // opening a display in a tab or window are discarded by the matching until
+    // it is done, and a virtual display or a remote app would meet a layout
+    // that is about to change. Those rows say so and wait.
+    final busy = match?.blocksInput ?? false;
+    final busyWhy = busy ? l.sessionMatchBusyWhy : null;
     final entries = displayEntries(l, displays, matchedId: match?.state.display?.id);
     // The sessions come first: they say whose desktop the displays are of. A
     // lone display of the only choice is not worth a row.
@@ -514,15 +521,19 @@ class _SessionToolbarState extends State<SessionToolbar> {
             selected: entry.display.id == active,
             multi: multi,
             // Its own screen is what the host shows.
-            waits: onlyMatch && !entry.isMatch,
-            windowWaits: onlyMatch,
+            waitsWhy: busyWhy ?? (onlyMatch && !entry.isMatch ? l.sessionMatchOldHost : null),
+            windowWhy: busyWhy ?? (onlyMatch ? l.sessionMatchOldHost : null),
           ),
         if (multi && entries.length > 1) ...[
           const Divider(height: 8),
-          _tiledEntry(l, tiled: tiled, waits: onlyMatch),
+          _tiledEntry(
+            l,
+            tiled: tiled,
+            waitsWhy: busyWhy ?? (onlyMatch ? l.sessionMatchOldHost : null),
+          ),
         ],
         if (canAdd || offersMatch) const Divider(height: 8),
-        if (canAdd) _addVirtualEntry(l, sharedWhy: _sharedWhy(l)),
+        if (canAdd) _addVirtualEntry(l, sharedWhy: _sharedWhy(l) ?? busyWhy),
         if (offersMatch) ..._matchEntries(l, match, sharedWhy: _sharedWhy(l)),
         if (offersApp) ...[
           const Divider(height: 8),
@@ -537,7 +548,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
             ),
             multiDisplay: multi,
             dimmedStyle: _dimmedStyle(),
-            sharedWhy: _sharedWhy(l),
+            sharedWhy: _sharedWhy(l) ?? busyWhy,
           ),
         ],
       ],
@@ -614,18 +625,19 @@ class _SessionToolbarState extends State<SessionToolbar> {
     widget.onActionDone();
   }
 
-  /// "All displays side by side". Greyed while the host shows nothing but the
-  /// screen of the match, and says why.
-  Widget _tiledEntry(AppLocalizations l, {required bool tiled, required bool waits}) {
+  /// "All displays side by side". Greyed where [waitsWhy] says why it cannot be
+  /// used now: the host shows nothing but the screen of the match, or the match
+  /// is being changed.
+  Widget _tiledEntry(AppLocalizations l, {required bool tiled, required String? waitsWhy}) {
     final item = MenuItemButton(
       key: const ValueKey('display-menu-tiled'),
       leadingIcon: _check(tiled),
       trailingIcon: const Icon(Icons.grid_view_rounded, size: 18),
-      onPressed: waits ? null : () => unawaited(_setTiled(!tiled)),
-      style: waits ? _dimmedStyle() : null,
+      onPressed: waitsWhy != null ? null : () => unawaited(_setTiled(!tiled)),
+      style: waitsWhy != null ? _dimmedStyle() : null,
       child: Text(l.sessionDisplayTiled),
     );
-    return waits ? Tooltip(message: l.sessionMatchOldHost, child: item) : item;
+    return waitsWhy != null ? Tooltip(message: waitsWhy, child: item) : item;
   }
 
   /// Greys a menu row that cannot be used now.
@@ -642,16 +654,17 @@ class _SessionToolbarState extends State<SessionToolbar> {
   }
 
   /// One row of the display menu: the display, and next to it a "more" menu
-  /// (also on a right click) with what can be done with it. [waits] says the
-  /// row cannot be used now, and why is in its tooltip; [windowWaits] says the
-  /// same of opening a display in a window of its own.
+  /// (also on a right click) with what can be done with it. [waitsWhy] is why
+  /// the row cannot be used now, if it cannot, and is in its tooltip;
+  /// [windowWhy] says the same of opening a display in a tab or window of its
+  /// own.
   Widget _displayEntry(
     AppLocalizations l,
     DisplayEntry entry, {
     required bool selected,
     required bool multi,
-    required bool waits,
-    required bool windowWaits,
+    required String? waitsWhy,
+    required String? windowWhy,
   }) {
     final d = entry.display;
     final t = context.kd;
@@ -659,8 +672,8 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final item = MenuItemButton(
       key: ValueKey('display-item-${d.id}'),
       leadingIcon: _check(selected),
-      onPressed: waits ? null : () => unawaited(_selectDisplay(d.id)),
-      style: waits ? _dimmedStyle() : null,
+      onPressed: waitsWhy != null ? null : () => unawaited(_selectDisplay(d.id)),
+      style: waitsWhy != null ? _dimmedStyle() : null,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -698,14 +711,14 @@ class _SessionToolbarState extends State<SessionToolbar> {
         ],
       ),
     );
-    if (waits) return Tooltip(message: l.sessionMatchOldHost, child: item);
+    if (waitsWhy != null) return Tooltip(message: waitsWhy, child: item);
     if (!multi && !entry.removable) return item;
     return GestureDetector(
       onSecondaryTapUp: (details) => unawaited(
         _showDisplayActions(
           entry,
           multi: multi,
-          windowWaits: windowWaits,
+          windowWhy: windowWhy,
           anchor: details.globalPosition & Size.zero,
         ),
       ),
@@ -725,7 +738,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
                   _showDisplayActions(
                     entry,
                     multi: multi,
-                    windowWaits: windowWaits,
+                    windowWhy: windowWhy,
                     anchor: box.localToGlobal(Offset.zero) & box.size,
                   ),
                 );
@@ -747,7 +760,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
   Future<void> _showDisplayActions(
     DisplayEntry entry, {
     required bool multi,
-    required bool windowWaits,
+    required String? windowWhy,
     required Rect anchor,
   }) async {
     final d = entry.display;
@@ -792,10 +805,10 @@ class _SessionToolbarState extends State<SessionToolbar> {
                 key: ValueKey('display-open-$id-${d.id}'),
                 value: action,
                 height: 36,
-                enabled: !windowWaits,
-                child: windowWaits
+                enabled: windowWhy == null,
+                child: windowWhy != null
                     ? Tooltip(
-                        message: l.sessionMatchOldHost,
+                        message: windowWhy,
                         child: label(icon, text, color: t.textTertiary),
                       )
                     : label(icon, text),
@@ -975,11 +988,13 @@ class _SessionToolbarState extends State<SessionToolbar> {
     await _addVirtual(size.$1, size.$2);
   }
 
-  /// The switch for matching the window, and its HiDPI option. The switch
-  /// stays open on a click so that the menu shows what comes of it; the
-  /// subtitle says what it does, what size it made, or why it cannot be used.
-  /// Where somebody else has the matching, it says who, and a row below offers
-  /// to take it over.
+  /// The switch for matching the window, and its HiDPI option. A press closes
+  /// the menu, so that the same place is not pressed again by a click that was
+  /// meant for the picture; the card over the picture says what comes of it,
+  /// and the menu, when it is opened again, says it in the subtitle: what size
+  /// it made, why it cannot be used, or at which step it is. While the screen is
+  /// being made the switch is on and a press cancels it. Where somebody else
+  /// has the matching, it says who, and a row below offers to take it over.
   List<Widget> _matchEntries(
     AppLocalizations l,
     SessionMatchWindow match, {
@@ -988,14 +1003,17 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final t = context.kd;
     final text = Theme.of(context).textTheme;
     final state = match.state;
-    final on = match.switchedOn;
+    final phase = match.phase;
+    // The switch shows what is wanted: on while it is being turned on, also
+    // where it is a takeover, which has a row of its own.
+    final on = match.switchedOn || match.takingOver;
     final occupied = match.occupied;
     final holder = match.occupant;
     final holderName = holder == null ? null : participantName(l, holder);
+    final restoring = phase == MatchWindowPhase.canceling || phase == MatchWindowPhase.closing;
     // With several people connected it is for whoever operates.
-    final restoring =
-        match.phase == MatchWindowPhase.canceling || match.phase == MatchWindowPhase.closing;
-    final usable = match.canCancel || (state.available || on) && sharedWhy == null && !restoring;
+    final usable =
+        match.canCancel || (state.available || match.switchedOn) && sharedWhy == null && !restoring;
     final display = state.display;
     final unavailable = l.sessionMatchUnavailable(matchWindowReasonText(l, state.unavailableCode));
     // Somebody having it is the reason that counts, also while several people
@@ -1004,36 +1022,43 @@ class _SessionToolbarState extends State<SessionToolbar> {
         ? (holderName == null ? unavailable : l.sessionMatchOccupiedBy(holderName))
         : sharedWhy ?? unavailable;
     final pause = match.pause;
-    final subtitle = restoring
-        ? l.sessionMatchHint
-        : !usable
-        ? reason
-        : match.opening
-        ? l.sessionMatchStarting
-        : display == null
-        ? l.sessionMatchHint
-        : switch (pause) {
-            MatchPause.tiled => l.sessionMatchPausedTiled(display.width, display.height),
-            MatchPause.elsewhere => l.sessionMatchPausedOther(display.width, display.height),
-            null =>
-              display.hiDpi
-                  ? l.sessionMatchSizeHiDpi(display.width, display.height)
-                  : l.sessionMatchSize(display.width, display.height),
-          };
+    final target = match.target;
+    final subtitle = switch (phase) {
+      MatchWindowPhase.canceling => l.sessionMatchCanceling,
+      MatchWindowPhase.closing => l.sessionMatchClosing,
+      MatchWindowPhase.opening =>
+        match.takingOver ? l.sessionMatchTakingOverCancel : l.sessionMatchStartingCancel,
+      MatchWindowPhase.adjusting when target != null => l.sessionMatchAdjustingTo(
+        target.width,
+        target.height,
+      ),
+      _ =>
+        !usable
+            ? reason
+            : display == null
+            ? l.sessionMatchHint
+            : switch (pause) {
+                MatchPause.tiled => l.sessionMatchPausedTiled(display.width, display.height),
+                MatchPause.elsewhere => l.sessionMatchPausedOther(display.width, display.height),
+                null =>
+                  display.hiDpi
+                      ? l.sessionMatchSizeHiDpi(display.width, display.height)
+                      : l.sessionMatchSize(display.width, display.height),
+              },
+    };
     final subtitleStyle = text.bodySmall!.copyWith(
       // The screen keeps its size, and the switch stays on: not an alarm, but
       // not the colour of one that follows.
       color: pause != null
           ? t.textSecondary
-          : on && display != null
+          : match.blocksInput && !restoring || on && display != null
           ? t.accent
           : t.textTertiary,
       fontFeatures: KdTheme.tabularFigures,
     );
     final row = MenuItemButton(
       key: const ValueKey('match-window-switch'),
-      closeOnActivate: false,
-      leadingIcon: const Icon(Icons.aspect_ratio_rounded),
+      leadingIcon: match.blocksInput ? _busyIcon(t) : const Icon(Icons.aspect_ratio_rounded),
       style: _dimmedStyle(),
       onPressed: usable
           ? () => unawaited(match.canCancel ? match.cancel() : match.setOn(!on))
@@ -1094,6 +1119,9 @@ class _SessionToolbarState extends State<SessionToolbar> {
       MatchHiDpi.on: l.sessionMatchHiDpiOn,
       MatchHiDpi.off: l.sessionMatchHiDpiOff,
     };
+    // A choice made while the screen is being made or resized is kept and
+    // applied when the picture of the new size is there.
+    final later = phase == MatchWindowPhase.opening || phase == MatchWindowPhase.adjusting;
     return [
       Semantics(
         toggled: on,
@@ -1105,7 +1133,19 @@ class _SessionToolbarState extends State<SessionToolbar> {
         leadingIcon: const Icon(Icons.hd_outlined),
         style: _dimmedStyle(),
         menuChildren: [
-          if (usable)
+          if (usable) ...[
+            if (later)
+              Padding(
+                key: const ValueKey('match-window-hidpi-later'),
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                child: SizedBox(
+                  width: 232,
+                  child: Text(
+                    l.sessionMatchHiDpiLater,
+                    style: text.bodySmall!.copyWith(color: t.textTertiary),
+                  ),
+                ),
+              ),
             for (final MapEntry(:key, :value) in hiDpi.entries)
               MenuItemButton(
                 key: ValueKey('match-window-hidpi-${key.name}'),
@@ -1113,6 +1153,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
                 onPressed: () => unawaited(match.setHiDpi(key)),
                 child: Text(value),
               ),
+          ],
         ],
         child: Text(
           l.sessionMatchHiDpiMenu(switch (match.hiDpi) {
@@ -1125,17 +1166,35 @@ class _SessionToolbarState extends State<SessionToolbar> {
     ];
   }
 
+  /// A small spinner in the place of an icon, as wide as an icon so that the
+  /// words stay where they were.
+  Widget _busyIcon(KdTokens t) => SizedBox(
+    width: 24,
+    height: 24,
+    child: Center(
+      child: SizedBox(
+        width: 18,
+        height: 18,
+        child: CircularProgressIndicator(strokeWidth: 2, color: t.accent),
+      ),
+    ),
+  );
+
   /// The row that takes the matching over from the one who has it. It is for
   /// whoever operates (or the only person connected); anybody else sees it
-  /// greyed out and is told to take control first. It stays open on a click:
-  /// the other side puts its windows back before it opens the new screen, which
-  /// takes a few seconds, and the row shows that it is under way.
+  /// greyed out and is told to take control first. A press closes the menu and
+  /// the card over the picture says that it is under way: the other side puts
+  /// its windows back before it opens the new screen, which takes a few
+  /// seconds. Opened again meanwhile, the row shows the same, and another press
+  /// cancels.
   Widget _takeOverEntry(AppLocalizations l, SessionMatchWindow match, String? holderName) {
     final t = context.kd;
     final text = Theme.of(context).textTheme;
     final busy = match.takingOver;
     final allowed = match.canTakeOver;
-    final usable = allowed && !busy;
+    // Under way, the row is where it was pressed, so another press cancels.
+    final cancelable = busy && match.canCancel;
+    final usable = allowed && !busy || cancelable;
     final subtitle = busy
         ? l.sessionMatchTakingOverHint
         : !allowed
@@ -1145,23 +1204,11 @@ class _SessionToolbarState extends State<SessionToolbar> {
         : l.sessionMatchTakeOverHint(holderName);
     final row = MenuItemButton(
       key: const ValueKey('match-window-takeover'),
-      closeOnActivate: false,
       leadingIcon: busy
-          // As wide as an icon, so that the words stay where they were.
-          ? SizedBox(
-              width: 24,
-              height: 24,
-              child: Center(
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: t.accent),
-                ),
-              ),
-            )
+          ? _busyIcon(t)
           : Icon(Icons.swap_horiz_rounded, color: allowed ? t.accent : null),
       style: _dimmedStyle(),
-      onPressed: usable ? () => unawaited(match.takeOver()) : null,
+      onPressed: usable ? () => unawaited(cancelable ? match.cancel() : match.takeOver()) : null,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 5),
         child: SizedBox(
@@ -1171,7 +1218,9 @@ class _SessionToolbarState extends State<SessionToolbar> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                busy ? l.sessionMatchTakingOver : l.sessionMatchTakeOver,
+                busy
+                    ? (cancelable ? l.sessionMatchTakingOverCancel : l.sessionMatchTakingOver)
+                    : l.sessionMatchTakeOver,
                 style: text.bodyMedium!.copyWith(
                   fontWeight: FontWeight.w600,
                   color: allowed ? t.accent : t.textTertiary,

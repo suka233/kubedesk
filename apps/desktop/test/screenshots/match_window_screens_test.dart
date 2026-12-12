@@ -120,12 +120,13 @@ Future<void> _openDisplayMenu(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-/// Turns the switch of the menu, which stays open.
+/// Turns the switch of the menu. The press closes the menu; it is opened again.
 Future<void> _switchOn(WidgetTester tester) async {
   await tester.tap(find.byKey(const ValueKey('match-window-switch')));
   await tester.pump();
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 300));
+  await tester.pump(const Duration(milliseconds: 400));
+  await _openDisplayMenu(tester);
 }
 
 void main() {

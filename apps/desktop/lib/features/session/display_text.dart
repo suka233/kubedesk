@@ -42,7 +42,10 @@ String virtualDisplayErrorText(AppLocalizations l, Object error) {
 }
 
 /// Why matching the window is not possible or did not work, in a few words
-/// that follow a colon, for the code the other computer answered with.
+/// that follow a colon, for the code the other computer answered with. What the
+/// user can do about it is part of the words where there is something to do. A
+/// code that has no words of its own is given as it is, so that it can be
+/// reported.
 String matchWindowReasonText(AppLocalizations l, String? code) => switch (code) {
   'virtual_display_disabled' => l.sessionMatchWhyDisabled,
   'virtual_display_unsupported' => l.sessionMatchWhyUnsupported,
@@ -56,7 +59,10 @@ String matchWindowReasonText(AppLocalizations l, String? code) => switch (code) 
   'virtual_display_accessibility_denied' => l.sessionMatchWhyAccessibility,
   'virtual_display_move_failed' => l.sessionMatchWhyMove,
   KdErrorCode.controlRequired => l.sessionMatchTakeOverWhyControl,
-  _ => l.sessionMatchWhyOther,
+  KdErrorCode.timeout => l.sessionMatchWhyTimeout,
+  KdErrorCode.rateLimited => l.sessionMatchWhyRateLimited,
+  null => l.sessionMatchWhyNone,
+  _ => l.sessionMatchWhyUnknown(code),
 };
 
 /// Why taking the matching over did not work, in a few words that follow a
@@ -92,7 +98,7 @@ String matchWindowNoticeText(
     MatchWindowNoticeKind.startFailed => l.sessionMatchFailedStart(reason),
     MatchWindowNoticeKind.occupied => _occupiedText(l, who, canTakeOver),
     MatchWindowNoticeKind.resizeFailed => l.sessionMatchFailedResize(reason),
-    MatchWindowNoticeKind.hostRestored => l.sessionMatchEndedByHost,
+    MatchWindowNoticeKind.hostRestored => l.sessionMatchRestoredByHost,
     MatchWindowNoticeKind.hostEnded =>
       notice.code == null ? l.sessionMatchEndedByHost : l.sessionMatchEndedBecause(reason),
     MatchWindowNoticeKind.takenOver =>

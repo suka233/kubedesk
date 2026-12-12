@@ -6116,10 +6116,50 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionMatchHint => '对方的屏幕跟随这个窗口的大小，没有黑边';
 
   @override
-  String get sessionMatchStarting => '正在开启…';
+  String get sessionMatchStartingCancel => '正在开启…（再点一次取消）';
 
   @override
-  String get sessionMatchOpening => '正在匹配窗口…';
+  String get sessionMatchTakingOverCancel => '正在接管…（再点一次取消）';
+
+  @override
+  String sessionMatchOpeningTo(int width, int height) {
+    return '正在匹配窗口 $width×$height…';
+  }
+
+  @override
+  String get sessionMatchOpeningDetail => '对方电脑正在准备一块和窗口一样大的屏幕。\n这期间的点击和按键不会发过去。';
+
+  @override
+  String sessionMatchAdjustingTo(int width, int height) {
+    return '正在调整到 $width×$height…';
+  }
+
+  @override
+  String get sessionMatchAdjustingDetail => '对方电脑正在改变屏幕的大小。\n这期间的点击和按键不会发过去。';
+
+  @override
+  String get sessionMatchCanceling => '正在取消…';
+
+  @override
+  String get sessionMatchCancelingDetail => '对方电脑正在中止，并把窗口放回原处。';
+
+  @override
+  String get sessionMatchClosing => '正在还原…';
+
+  @override
+  String get sessionMatchClosingDetail => '对方电脑正在把窗口和屏幕还原成原样。';
+
+  @override
+  String get sessionMatchSlowWait => '比平时慢，可能是网络不太好，仍在等对方电脑响应…';
+
+  @override
+  String get sessionMatchStuckWait => '还是没有结果？可以点工具栏最右边的按钮断开连接，对方电脑会自行还原。';
+
+  @override
+  String get sessionMatchBusyWhy => '画面匹配窗口正在切换，等它完成后再操作。';
+
+  @override
+  String get sessionMatchHiDpiLater => '新尺寸的画面到达后生效';
 
   @override
   String sessionMatchSize(int width, int height) {
@@ -6176,16 +6216,14 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String sessionMatchFailedResize(String reason) {
-    return '画面匹配窗口没能跟上窗口大小：$reason';
+    return '画面匹配窗口没能跟上窗口大小：$reason。画面保持原来的大小，窗口再变化时会重试。';
   }
 
   @override
-  String sessionMatchFailedEnd(String reason) {
-    return '没能关闭画面匹配窗口：$reason';
-  }
+  String get sessionMatchEndedByHost => '对方电脑结束了画面匹配窗口，已显示普通画面。需要时可以在显示器菜单里重新开启。';
 
   @override
-  String get sessionMatchEndedByHost => '对方结束了画面匹配窗口，已显示普通画面。';
+  String get sessionMatchRestoredByHost => '对方电脑用本地的恢复控件结束了画面匹配窗口，桌面已恢复。已显示普通画面，需要时可以在显示器菜单里重新开启。';
 
   @override
   String sessionMatchEndedBecause(String reason) {
@@ -6218,17 +6256,20 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionMatchTakingOverHint => '正在还原原来的画面匹配并重新开启，可能要几秒';
 
   @override
+  String get sessionMatchTakingOverDetail => '对方电脑先还原原来的画面匹配，\n再按这个窗口重新开启，需要几秒。';
+
+  @override
   String sessionMatchFailedStartNeedControl(String reason) {
     return '画面匹配窗口没能开启：$reason。已显示普通画面。先接手控制，才能接管。';
   }
 
   @override
   String sessionMatchTakenOver(String name) {
-    return '画面匹配窗口已被 $name 接管，已显示普通画面。';
+    return '画面匹配窗口已被 $name 接管，已显示普通画面。想拿回来，可以在显示器菜单里接管。';
   }
 
   @override
-  String get sessionMatchTakenOverUnknown => '画面匹配窗口已被另一个连接接管，已显示普通画面。';
+  String get sessionMatchTakenOverUnknown => '画面匹配窗口已被另一个连接接管，已显示普通画面。想拿回来，可以在显示器菜单里接管。';
 
   @override
   String sessionMatchTakeOverFailed(String reason) {
@@ -6254,16 +6295,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionMatchWhyPermission => '这个连接没有操控对方电脑的权限';
 
   @override
-  String get sessionMatchWhySessionLimit => '这个连接已经在用虚拟显示器或工作区窗口';
+  String get sessionMatchWhySessionLimit => '这个连接已经有一个虚拟显示器或工作区窗口，两者不能同时用，请先关掉它再试';
 
   @override
-  String get sessionMatchWhyHostLimit => '对方电脑上的虚拟显示器已达上限';
+  String get sessionMatchWhyHostLimit => '对方电脑上的虚拟显示器已达上限，等其他连接释放后再试';
 
   @override
-  String get sessionMatchWhySize => '窗口大小超出范围';
+  String get sessionMatchWhySize => '窗口大小超出了对方电脑能创建的范围，调整窗口大小后再试';
 
   @override
-  String get sessionMatchWhyCreation => '对方电脑没能创建虚拟屏';
+  String get sessionMatchWhyCreation => '对方电脑没能创建出虚拟屏，请稍后再试';
 
   @override
   String get sessionMatchWhyNotFound => '匹配的显示器已经不在了';
@@ -6272,10 +6313,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionMatchWhyOccupied => '另一个连接正在使用这个功能';
 
   @override
-  String get sessionMatchWhyAccessibility => '对方电脑没有给应用辅助功能权限，没法移动窗口';
+  String get sessionMatchWhyAccessibility => '对方电脑没有给应用辅助功能权限，没法移动窗口，请在对方的系统设置里允许';
 
   @override
   String get sessionMatchWhyMove => '对方电脑没能移动窗口';
+
+  @override
+  String get sessionMatchWhyTimeout => '对方电脑一直没有响应，可能是网络太慢';
+
+  @override
+  String get sessionMatchWhyRateLimited => '请求太频繁，请稍等片刻再试';
+
+  @override
+  String sessionMatchWhyUnknown(String code) {
+    return '对方电脑返回了这个版本不认识的错误（$code）';
+  }
+
+  @override
+  String get sessionMatchWhyNone => '对方电脑没有说明原因';
 
   @override
   String get sessionMatchWhyOther => '出了点问题';

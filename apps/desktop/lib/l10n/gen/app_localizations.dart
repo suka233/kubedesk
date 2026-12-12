@@ -10965,17 +10965,89 @@ abstract class AppLocalizations {
   /// **'The other screen follows this window\'s size, so there are no black bars'**
   String get sessionMatchHint;
 
-  /// No description provided for @sessionMatchStarting.
+  /// Subtitle of the window matching switch while the other computer makes the screen: another click cancels it
   ///
   /// In en, this message translates to:
-  /// **'Turning on…'**
-  String get sessionMatchStarting;
+  /// **'Turning on… (click again to cancel)'**
+  String get sessionMatchStartingCancel;
 
-  /// Small notice over the picture while the other computer makes the screen that has the size of this window; the picture shown meanwhile is the one from before
+  /// Subtitle of the take over row while the other computer opens the new match: another click cancels it
   ///
   /// In en, this message translates to:
-  /// **'Matching the window…'**
-  String get sessionMatchOpening;
+  /// **'Taking over… (click again to cancel)'**
+  String get sessionMatchTakingOverCancel;
+
+  /// Title of the card over the picture while the other computer makes the screen that has the size of this window; the size is the one asked for, in pixels
+  ///
+  /// In en, this message translates to:
+  /// **'Matching the window {width}×{height}…'**
+  String sessionMatchOpeningTo(int width, int height);
+
+  /// No description provided for @sessionMatchOpeningDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is preparing a screen the size of this window. Clicks and keys are not sent meanwhile.'**
+  String get sessionMatchOpeningDetail;
+
+  /// Title of the card over the picture (and subtitle of the switch) while the other computer changes the size of the screen that matches the window
+  ///
+  /// In en, this message translates to:
+  /// **'Adjusting to {width}×{height}…'**
+  String sessionMatchAdjustingTo(int width, int height);
+
+  /// No description provided for @sessionMatchAdjustingDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is changing the size of its screen. Clicks and keys are not sent meanwhile.'**
+  String get sessionMatchAdjustingDetail;
+
+  /// Title of the card over the picture (and subtitle of the switch) after the user cancelled turning window matching on
+  ///
+  /// In en, this message translates to:
+  /// **'Canceling…'**
+  String get sessionMatchCanceling;
+
+  /// No description provided for @sessionMatchCancelingDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is stopping and putting back what it has already moved.'**
+  String get sessionMatchCancelingDetail;
+
+  /// Title of the card over the picture (and subtitle of the switch) while the other computer puts its windows and screen back after window matching was turned off
+  ///
+  /// In en, this message translates to:
+  /// **'Restoring…'**
+  String get sessionMatchClosing;
+
+  /// No description provided for @sessionMatchClosingDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is putting its windows and screen back the way they were.'**
+  String get sessionMatchClosingDetail;
+
+  /// No description provided for @sessionMatchSlowWait.
+  ///
+  /// In en, this message translates to:
+  /// **'This is taking longer than usual. The connection may be slow; still waiting for the other computer…'**
+  String get sessionMatchSlowWait;
+
+  /// No description provided for @sessionMatchStuckWait.
+  ///
+  /// In en, this message translates to:
+  /// **'Still nothing? You can disconnect with the button at the right end of the toolbar. The other computer restores itself.'**
+  String get sessionMatchStuckWait;
+
+  /// Tooltip of the display menu rows that cannot be used while the other computer is making, resizing or restoring the screen that matches the window
+  ///
+  /// In en, this message translates to:
+  /// **'Window matching is switching. Try again once it is done.'**
+  String get sessionMatchBusyWhy;
+
+  /// Note in the HiDPI submenu while window matching is switching: the choice is kept and used afterwards
+  ///
+  /// In en, this message translates to:
+  /// **'Applied once the picture of the new size has arrived'**
+  String get sessionMatchHiDpiLater;
 
   /// Size of the screen that matches the window, in pixels
   ///
@@ -11058,20 +11130,20 @@ abstract class AppLocalizations {
   /// No description provided for @sessionMatchFailedResize.
   ///
   /// In en, this message translates to:
-  /// **'Window matching could not follow the window size: {reason}'**
+  /// **'Window matching could not follow the window size: {reason}. The picture keeps its last size and tries again when the window changes.'**
   String sessionMatchFailedResize(String reason);
-
-  /// No description provided for @sessionMatchFailedEnd.
-  ///
-  /// In en, this message translates to:
-  /// **'Window matching could not be turned off: {reason}'**
-  String sessionMatchFailedEnd(String reason);
 
   /// No description provided for @sessionMatchEndedByHost.
   ///
   /// In en, this message translates to:
-  /// **'The other computer ended window matching. Showing the normal picture.'**
+  /// **'The other computer ended window matching. Showing the normal picture; you can turn it on again from the display menu.'**
   String get sessionMatchEndedByHost;
+
+  /// No description provided for @sessionMatchRestoredByHost.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer ended window matching with its local controls and put the desktop back. Showing the normal picture; you can turn it on again from the display menu.'**
+  String get sessionMatchRestoredByHost;
 
   /// No description provided for @sessionMatchEndedBecause.
   ///
@@ -11121,6 +11193,12 @@ abstract class AppLocalizations {
   /// **'Restoring the old match and opening yours. This can take a few seconds.'**
   String get sessionMatchTakingOverHint;
 
+  /// Line under the title of the card over the picture while a match of another participant is taken over
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer puts the old match back first, then opens one for this window. This takes a few seconds.'**
+  String get sessionMatchTakingOverDetail;
+
   /// No description provided for @sessionMatchFailedStartNeedControl.
   ///
   /// In en, this message translates to:
@@ -11130,13 +11208,13 @@ abstract class AppLocalizations {
   /// No description provided for @sessionMatchTakenOver.
   ///
   /// In en, this message translates to:
-  /// **'Window matching was taken over by {name}. Showing the normal picture.'**
+  /// **'Window matching was taken over by {name}. Showing the normal picture; to get it back, take it over from the display menu.'**
   String sessionMatchTakenOver(String name);
 
   /// No description provided for @sessionMatchTakenOverUnknown.
   ///
   /// In en, this message translates to:
-  /// **'Window matching was taken over by another connection. Showing the normal picture.'**
+  /// **'Window matching was taken over by another connection. Showing the normal picture; to get it back, take it over from the display menu.'**
   String get sessionMatchTakenOverUnknown;
 
   /// No description provided for @sessionMatchTakeOverFailed.
@@ -11184,25 +11262,25 @@ abstract class AppLocalizations {
   /// No description provided for @sessionMatchWhySessionLimit.
   ///
   /// In en, this message translates to:
-  /// **'this connection already uses a virtual display or a workspace window'**
+  /// **'this connection already has a virtual display or a workspace window, and it can only use one at a time; close that one first and try again'**
   String get sessionMatchWhySessionLimit;
 
   /// No description provided for @sessionMatchWhyHostLimit.
   ///
   /// In en, this message translates to:
-  /// **'the other computer has reached its limit of virtual displays'**
+  /// **'the other computer has reached its limit of virtual displays; try again once another connection has let one go'**
   String get sessionMatchWhyHostLimit;
 
   /// No description provided for @sessionMatchWhySize.
   ///
   /// In en, this message translates to:
-  /// **'the window size is out of range'**
+  /// **'the window size is out of the range the other computer can make; resize the window and try again'**
   String get sessionMatchWhySize;
 
   /// No description provided for @sessionMatchWhyCreation.
   ///
   /// In en, this message translates to:
-  /// **'the other computer could not create the display'**
+  /// **'the other computer could not create the screen; try again in a moment'**
   String get sessionMatchWhyCreation;
 
   /// No description provided for @sessionMatchWhyNotFound.
@@ -11220,7 +11298,7 @@ abstract class AppLocalizations {
   /// No description provided for @sessionMatchWhyAccessibility.
   ///
   /// In en, this message translates to:
-  /// **'the other computer has not given the app Accessibility permission, so it cannot move windows'**
+  /// **'the other computer has not given the app Accessibility permission, so it cannot move windows; allow it in System Settings there'**
   String get sessionMatchWhyAccessibility;
 
   /// No description provided for @sessionMatchWhyMove.
@@ -11228,6 +11306,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'the other computer could not move its windows'**
   String get sessionMatchWhyMove;
+
+  /// No description provided for @sessionMatchWhyTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer did not answer in time, the connection may be slow'**
+  String get sessionMatchWhyTimeout;
+
+  /// No description provided for @sessionMatchWhyRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'too many requests in a short time, wait a moment and try again'**
+  String get sessionMatchWhyRateLimited;
+
+  /// Reason in a notice for an error code that has no text of its own; the code is for reporting it
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer reported an error that this version does not know ({code})'**
+  String sessionMatchWhyUnknown(String code);
+
+  /// No description provided for @sessionMatchWhyNone.
+  ///
+  /// In en, this message translates to:
+  /// **'no reason was given'**
+  String get sessionMatchWhyNone;
 
   /// No description provided for @sessionMatchWhyOther.
   ///

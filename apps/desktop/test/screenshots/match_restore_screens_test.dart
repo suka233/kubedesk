@@ -122,7 +122,9 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('match-window-switch')));
         await tester.pump();
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 400));
+        // The press closed the menu.
+        await _openDisplayMenu(tester);
         // Hover the tiled entry so that the reason shows.
         final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
         addTearDown(mouse.removePointer);
