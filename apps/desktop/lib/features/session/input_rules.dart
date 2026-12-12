@@ -59,6 +59,17 @@ final _tabDigits = <PhysicalKeyboardKey>{
   PhysicalKeyboardKey.digit9,
 };
 
+bool supportsPointerLock(TargetPlatform platform) =>
+    platform == TargetPlatform.windows || platform == TargetPlatform.macOS;
+
+bool isPointerLockShortcut(KeyEvent event, TargetPlatform platform, Modifiers modifiers) =>
+    supportsPointerLock(platform) &&
+    event.physicalKey == PhysicalKeyboardKey.keyZ &&
+    modifiers.ctrl &&
+    modifiers.alt &&
+    modifiers.shift &&
+    !modifiers.meta;
+
 /// Whether [event] is a shortcut of the application that must never be
 /// forwarded to the remote side.
 ///

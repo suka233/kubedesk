@@ -597,6 +597,11 @@ void WindowManager::Initialize(FlutterDesktopEngineRef engine) {
     const Entry* entry = FindByViewId(id);
     return entry ? AppFileDrops::Window{entry->hwnd, entry->view_hwnd} : AppFileDrops::Window{};
   });
+  pointer_lock_ = std::make_unique<DesktopPointerLock>(registrar_->messenger(), [this](int64_t id) {
+    const Entry* entry = FindByViewId(id);
+    return entry ? DesktopPointerLock::Window{entry->hwnd, entry->view_hwnd}
+                 : DesktopPointerLock::Window{};
+  });
   desktop_.Initialize(registrar_->messenger(), this);
   channel_ = std::make_unique<flutter::MethodChannel<Value>>(
       registrar_->messenger(), "kubedesk/windows",
@@ -657,6 +662,7 @@ void WindowManager::AttachMain(FlutterDesktopViewControllerRef controller,
 }
 
 void WindowManager::DestroyAll() {
+  pointer_lock_.reset();
   app_files_.reset();
   std::vector<int64_t> ids;
   for (auto& [id, entry] : entries_) {
@@ -732,6 +738,9 @@ void WindowManager::RequestQuitIfNoWindows() {
 
 bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
                                   LPARAM lparam, LRESULT* result) {
+  if (pointer_lock_ && pointer_lock_->HandleMessage(hwnd, message, wparam, lparam, result)) {
+    return true;
+  }
   if (message == WM_ENDSESSION && wparam) {
     RequestQuit();
     // A sent WM_ENDSESSION can arrive while GetMessage is waiting.

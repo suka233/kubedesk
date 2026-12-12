@@ -56,6 +56,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
   private var engine: FlutterEngine?
   private var channel: FlutterMethodChannel?
   private var appFiles: DesktopAppFiles?
+  private var pointerLock: DesktopPointerLock?
   private var guestLinkChannel: FlutterMethodChannel?
   private var guestLinks: [String] = []
   private var maintenance: DesktopMaintenancePlugin?
@@ -109,6 +110,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
     self.appFiles = DesktopAppFiles(messenger: engine.binaryMessenger) { [weak self] id in
       guard let entry = self?.entries[id], !entry.closing else { return nil }
       return entry.window as? AppFileWindow
+    }
+    self.pointerLock = DesktopPointerLock(messenger: engine.binaryMessenger) { [weak self] id in
+      guard let entry = self?.entries[id], !entry.closing else { return nil }
+      return entry.controller.view
     }
     self.maintenance = DesktopMaintenancePlugin(messenger: engine.binaryMessenger)
     self.permissionGuide = PermissionGuide(engine: engine, hasMultiView: multiView) { [weak self] in
@@ -834,6 +839,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     guard let window = notification.object as? NSWindow, let (id, entry) = entry(for: window) else {
       return
     }
+    pointerLock?.windowLostFocus(window)
     entry.closing = true
     (window as? AppFileWindow)?.configureFiles(accept: false, report: nil)
     DesktopShell.shared.forgetBadge(for: id)
@@ -876,6 +882,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   func windowDidResize(_ notification: Notification) {
     if let w = notification.object as? NSWindow, let (id, e) = entry(for: w) {
+      pointerLock?.windowMoved(w)
       if e.kind.hasTabChrome { layoutTrafficLights(w) }
       if e.kind.isRemoteApp {
         sendRemoteState(id: id, entry: e)
@@ -886,7 +893,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 
   func windowDidMove(_ notification: Notification) {
-    if let w = notification.object as? NSWindow, let (id, e) = entry(for: w), e.kind.isRemoteApp {
+    guard let w = notification.object as? NSWindow else { return }
+    pointerLock?.windowMoved(w)
+    if let (id, e) = entry(for: w), e.kind.isRemoteApp {
       queueRemoteGeometry(id: id, entry: e)
     }
   }
@@ -903,7 +912,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 
   func windowDidMiniaturize(_ notification: Notification) {
-    if let w = notification.object as? NSWindow, let (id, e) = entry(for: w), e.kind.isRemoteApp {
+    guard let w = notification.object as? NSWindow else { return }
+    pointerLock?.windowLostFocus(w)
+    if let (id, e) = entry(for: w), e.kind.isRemoteApp {
       sendRemoteState(id: id, entry: e)
       sendRemoteVisibility(w)
     }
@@ -989,6 +1000,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   func windowDidResignKey(_ notification: Notification) {
     if let w = notification.object as? NSWindow, let (id, e) = entry(for: w) {
+      pointerLock?.windowLostFocus(w)
       send("windowFocusChanged", ["viewId": id, "focused": false, "remoteApp": e.kind.isRemoteApp])
     }
   }
@@ -1056,7 +1068,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   /// Called from the application delegate. Returns whether termination may go ahead.
   func shouldTerminate() -> NSApplication.TerminateReply {
-    if forceQuit || channel == nil { return .terminateNow }
+    if forceQuit || channel == nil {
+      pointerLock?.release(notify: false)
+      return .terminateNow
+    }
     send("quitRequested", [:])
     return .terminateCancel
   }

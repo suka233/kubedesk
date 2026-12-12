@@ -1,0 +1,154 @@
+{
+  "gameModeTitle": {
+    "en": "Game mode",
+    "zh": "游戏模式",
+    "desc": "Name of the session mode that raises the frame rate and lowers the latency for games; the title of its toolbar menu and switch"
+  },
+  "gameModeHint": {
+    "en": "Higher frame rate and lower latency, for games.",
+    "zh": "更高帧率、更低延迟，适合玩游戏。",
+    "desc": "Line under the game mode switch while it is off"
+  },
+  "gameModeTarget": {
+    "en": "Up to {fps} fps · {mbps} Mbps",
+    "zh": "最高 {fps} 帧 · {mbps} Mbps",
+    "desc": "What game mode asks the other computer for: the highest frame rate and the bitrate ceiling. The bitrate is already formatted in megabits per second",
+    "placeholders": {
+      "fps": "int",
+      "mbps": "String"
+    }
+  },
+  "gameModeUnsupported": {
+    "en": "The other computer does not support game mode yet. It is usually an older version; update it to use game mode.",
+    "zh": "对方暂不支持游戏模式，通常是版本较旧，更新后即可使用。",
+    "desc": "Line under the disabled game mode switch when the two computers could not agree on game mode"
+  },
+  "gameModeErrorUnsupported": {
+    "en": "The other computer does not support game mode.",
+    "zh": "对方不支持游戏模式，无法开启。",
+    "desc": "Toast when turning game mode on was refused because the other computer does not support it"
+  },
+  "gameModeEnableFailed": {
+    "en": "Could not turn on game mode. Try again in a moment.",
+    "zh": "无法开启游戏模式，请稍后再试。",
+    "desc": "Toast when turning game mode on failed"
+  },
+  "gameModeDisableFailed": {
+    "en": "Could not turn off game mode. Try again in a moment.",
+    "zh": "无法关闭游戏模式，请稍后再试。",
+    "desc": "Toast when turning game mode off failed"
+  },
+  "gameModeQualityNote": {
+    "en": "Game mode is on. Picture quality is set by game mode.",
+    "zh": "游戏模式开启中，画质由游戏模式决定。",
+    "desc": "Note at the top of the picture quality menu while game mode is on and the frame rate and bitrate choices are greyed out"
+  },
+  "gameModeHudTitle": {
+    "en": "Performance overlay",
+    "zh": "性能小窗",
+    "desc": "Switch in the game mode menu that shows frame rate, latency and bitrate in a corner of the picture"
+  },
+  "gameModeHudHint": {
+    "en": "Frame rate, latency and bitrate in the top left corner.",
+    "zh": "在画面左上角显示帧率、延迟和码率。",
+    "desc": "Line under the performance overlay switch"
+  },
+  "gameModeHudFps": {
+    "en": "{value} FPS",
+    "zh": "{value} FPS",
+    "desc": "Frame rate on the performance overlay",
+    "placeholders": {
+      "value": "int"
+    }
+  },
+  "gameModeHudMs": {
+    "en": "{value} ms",
+    "zh": "{value} ms",
+    "desc": "Round-trip time on the performance overlay",
+    "placeholders": {
+      "value": "int"
+    }
+  },
+  "gameModeHudMbps": {
+    "en": "{value} Mbps",
+    "zh": "{value} Mbps",
+    "desc": "Bitrate on the performance overlay, already formatted in megabits per second",
+    "placeholders": {
+      "value": "String"
+    }
+  },
+  "gameModeHudSpoken": {
+    "en": "Frame rate {fps}, latency {rtt} milliseconds, bitrate {mbps} megabits per second",
+    "zh": "帧率 {fps}，延迟 {rtt} 毫秒，码率 {mbps} Mbps",
+    "desc": "Spoken form of the performance overlay",
+    "placeholders": {
+      "fps": "int",
+      "rtt": "int",
+      "mbps": "String"
+    }
+  },
+  "gameModeSuggestBody": {
+    "en": "You are on a direct local connection. Turn on game mode for a higher frame rate and lower latency.",
+    "zh": "当前是局域网直连，可以开启游戏模式：更高帧率、更低延迟。",
+    "desc": "Light notice over the picture that suggests game mode when the connection is direct and fast"
+  },
+  "gameModeSuggestTurnOn": {
+    "en": "Turn on",
+    "zh": "开启",
+    "desc": "Button of the game mode suggestion that turns game mode on"
+  },
+  "gameModeSuggestDismiss": {
+    "en": "No thanks",
+    "zh": "不用了",
+    "desc": "Button of the game mode suggestion that dismisses it for the rest of the connection"
+  },
+  "gameModeLockMouse": {
+    "en": "Lock mouse",
+    "zh": "锁定鼠标",
+    "desc": "Toolbar button and menu entry that locks the pointer to the picture, for first-person games"
+  },
+  "gameModeLockMouseHint": {
+    "en": "Shortcut: {shortcut}. Press it again to release.",
+    "zh": "快捷键：{shortcut}，再按一次解除。",
+    "desc": "Second line of the tooltip of the lock mouse button; the shortcut is already formatted",
+    "placeholders": {
+      "shortcut": "String"
+    }
+  },
+  "gameModeLockMouseViewOnly": {
+    "en": "Turn off view only to lock the mouse.",
+    "zh": "关闭“仅查看”后才能锁定鼠标。",
+    "desc": "Second line of the tooltip of the lock mouse button while the session is view only"
+  },
+  "gameModeLockMouseFailed": {
+    "en": "Could not lock the mouse. Make sure the picture can be controlled and this window is in front.",
+    "zh": "无法锁定鼠标。请确认画面可以操作，并且这个窗口在最前面。",
+    "desc": "Toast when the lock mouse button did not lock the pointer"
+  },
+  "gameModeLockTip": {
+    "en": "Press {shortcut} to lock the mouse (good for first-person games)",
+    "zh": "按 {shortcut} 锁定鼠标（适合第一人称游戏）",
+    "desc": "Toast shown once after game mode is turned on; the shortcut is already formatted for the platform",
+    "placeholders": {
+      "shortcut": "String"
+    }
+  },
+  "gameModeLocked": {
+    "en": "Mouse locked · press {shortcut} to release",
+    "zh": "鼠标已锁定 · 按 {shortcut} 解除",
+    "desc": "Small notice at the top of the picture while the pointer is locked",
+    "placeholders": {
+      "shortcut": "String"
+    }
+  },
+  "gameModeLockedPlain": {
+    "en": "Mouse locked",
+    "zh": "鼠标已锁定",
+    "desc": "The same notice where the platform has no shortcut to tell"
+  },
+  "gameModeUnlocked": {
+    "en": "Mouse released",
+    "zh": "鼠标已解除锁定",
+    "desc": "Small notice at the top of the picture after the pointer was released while the window is in front"
+  }
+}

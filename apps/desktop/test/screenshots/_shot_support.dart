@@ -15,7 +15,12 @@ import 'package:kubedesk_desktop/l10n/l10n.dart';
 final shotDir = Platform.environment['KD_SHOT_DIR'];
 final _fontPath =
     Platform.environment['KD_SHOT_FONT'] ?? '/System/Library/Fonts/STHeiti Medium.ttc';
+final _symbolsPath =
+    Platform.environment['KD_SHOT_SYMBOLS_FONT'] ?? '/System/Library/Fonts/Apple Symbols.ttf';
 final _boundary = GlobalKey();
+
+/// Where the glyphs that the text font lacks (the Mac modifier keys) come from.
+const _symbolFallback = ['KdShotSymbols'];
 
 /// Whether this run was asked for pictures, and can draw them.
 bool get canShoot => shotDir != null && File(_fontPath).existsSync();
@@ -29,6 +34,12 @@ Future<void> loadShotFonts() async {
     await font.load();
   }
   final root = Platform.environment['FLUTTER_ROOT'] ?? '/opt/homebrew/share/flutter';
+  final symbols = File(_symbolsPath);
+  if (symbols.existsSync()) {
+    final loader = FontLoader('KdShotSymbols')
+      ..addFont(Future.value(ByteData.sublistView(symbols.readAsBytesSync())));
+    await loader.load();
+  }
   final icons = File('$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
   if (icons.existsSync()) {
     final loader = FontLoader('MaterialIcons')
@@ -42,18 +53,26 @@ ThemeData shotTheme(Brightness brightness) {
   final base = brightness == Brightness.dark ? KdTheme.dark() : KdTheme.light();
   ButtonStyle? withFont(ButtonStyle? style) => style?.copyWith(
     textStyle: WidgetStateProperty.resolveWith(
-      (states) => style.textStyle?.resolve(states)?.copyWith(fontFamily: 'KdShot'),
+      (states) => style.textStyle
+          ?.resolve(states)
+          ?.copyWith(fontFamily: 'KdShot', fontFamilyFallback: _symbolFallback),
     ),
   );
   return base.copyWith(
-    textTheme: base.textTheme.apply(fontFamily: 'KdShot'),
-    primaryTextTheme: base.primaryTextTheme.apply(fontFamily: 'KdShot'),
+    textTheme: base.textTheme.apply(fontFamily: 'KdShot', fontFamilyFallback: _symbolFallback),
+    primaryTextTheme: base.primaryTextTheme.apply(
+      fontFamily: 'KdShot',
+      fontFamilyFallback: _symbolFallback,
+    ),
     tooltipTheme: base.tooltipTheme.copyWith(
       textStyle: (base.tooltipTheme.textStyle ?? const TextStyle(color: Colors.white, fontSize: 12))
-          .copyWith(fontFamily: 'KdShot'),
+          .copyWith(fontFamily: 'KdShot', fontFamilyFallback: _symbolFallback),
     ),
     snackBarTheme: base.snackBarTheme.copyWith(
-      contentTextStyle: base.snackBarTheme.contentTextStyle?.copyWith(fontFamily: 'KdShot'),
+      contentTextStyle: base.snackBarTheme.contentTextStyle?.copyWith(
+        fontFamily: 'KdShot',
+        fontFamilyFallback: _symbolFallback,
+      ),
     ),
     filledButtonTheme: FilledButtonThemeData(style: withFont(base.filledButtonTheme.style)),
     outlinedButtonTheme: OutlinedButtonThemeData(style: withFont(base.outlinedButtonTheme.style)),

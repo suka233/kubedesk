@@ -10725,6 +10725,156 @@ abstract class AppLocalizations {
   /// **'More'**
   String get sessionToolbarMore;
 
+  /// Name of the session mode that raises the frame rate and lowers the latency for games; the title of its toolbar menu and switch
+  ///
+  /// In en, this message translates to:
+  /// **'Game mode'**
+  String get gameModeTitle;
+
+  /// Line under the game mode switch while it is off
+  ///
+  /// In en, this message translates to:
+  /// **'Higher frame rate and lower latency, for games.'**
+  String get gameModeHint;
+
+  /// What game mode asks the other computer for: the highest frame rate and the bitrate ceiling. The bitrate is already formatted in megabits per second
+  ///
+  /// In en, this message translates to:
+  /// **'Up to {fps} fps · {mbps} Mbps'**
+  String gameModeTarget(int fps, String mbps);
+
+  /// Line under the disabled game mode switch when the two computers could not agree on game mode
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer does not support game mode yet. It is usually an older version; update it to use game mode.'**
+  String get gameModeUnsupported;
+
+  /// Toast when turning game mode on was refused because the other computer does not support it
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer does not support game mode.'**
+  String get gameModeErrorUnsupported;
+
+  /// Toast when turning game mode on failed
+  ///
+  /// In en, this message translates to:
+  /// **'Could not turn on game mode. Try again in a moment.'**
+  String get gameModeEnableFailed;
+
+  /// Toast when turning game mode off failed
+  ///
+  /// In en, this message translates to:
+  /// **'Could not turn off game mode. Try again in a moment.'**
+  String get gameModeDisableFailed;
+
+  /// Note at the top of the picture quality menu while game mode is on and the frame rate and bitrate choices are greyed out
+  ///
+  /// In en, this message translates to:
+  /// **'Game mode is on. Picture quality is set by game mode.'**
+  String get gameModeQualityNote;
+
+  /// Switch in the game mode menu that shows frame rate, latency and bitrate in a corner of the picture
+  ///
+  /// In en, this message translates to:
+  /// **'Performance overlay'**
+  String get gameModeHudTitle;
+
+  /// Line under the performance overlay switch
+  ///
+  /// In en, this message translates to:
+  /// **'Frame rate, latency and bitrate in the top left corner.'**
+  String get gameModeHudHint;
+
+  /// Frame rate on the performance overlay
+  ///
+  /// In en, this message translates to:
+  /// **'{value} FPS'**
+  String gameModeHudFps(int value);
+
+  /// Round-trip time on the performance overlay
+  ///
+  /// In en, this message translates to:
+  /// **'{value} ms'**
+  String gameModeHudMs(int value);
+
+  /// Bitrate on the performance overlay, already formatted in megabits per second
+  ///
+  /// In en, this message translates to:
+  /// **'{value} Mbps'**
+  String gameModeHudMbps(String value);
+
+  /// Spoken form of the performance overlay
+  ///
+  /// In en, this message translates to:
+  /// **'Frame rate {fps}, latency {rtt} milliseconds, bitrate {mbps} megabits per second'**
+  String gameModeHudSpoken(int fps, int rtt, String mbps);
+
+  /// Light notice over the picture that suggests game mode when the connection is direct and fast
+  ///
+  /// In en, this message translates to:
+  /// **'You are on a direct local connection. Turn on game mode for a higher frame rate and lower latency.'**
+  String get gameModeSuggestBody;
+
+  /// Button of the game mode suggestion that turns game mode on
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on'**
+  String get gameModeSuggestTurnOn;
+
+  /// Button of the game mode suggestion that dismisses it for the rest of the connection
+  ///
+  /// In en, this message translates to:
+  /// **'No thanks'**
+  String get gameModeSuggestDismiss;
+
+  /// Toolbar button and menu entry that locks the pointer to the picture, for first-person games
+  ///
+  /// In en, this message translates to:
+  /// **'Lock mouse'**
+  String get gameModeLockMouse;
+
+  /// Second line of the tooltip of the lock mouse button; the shortcut is already formatted
+  ///
+  /// In en, this message translates to:
+  /// **'Shortcut: {shortcut}. Press it again to release.'**
+  String gameModeLockMouseHint(String shortcut);
+
+  /// Second line of the tooltip of the lock mouse button while the session is view only
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off view only to lock the mouse.'**
+  String get gameModeLockMouseViewOnly;
+
+  /// Toast when the lock mouse button did not lock the pointer
+  ///
+  /// In en, this message translates to:
+  /// **'Could not lock the mouse. Make sure the picture can be controlled and this window is in front.'**
+  String get gameModeLockMouseFailed;
+
+  /// Toast shown once after game mode is turned on; the shortcut is already formatted for the platform
+  ///
+  /// In en, this message translates to:
+  /// **'Press {shortcut} to lock the mouse (good for first-person games)'**
+  String gameModeLockTip(String shortcut);
+
+  /// Small notice at the top of the picture while the pointer is locked
+  ///
+  /// In en, this message translates to:
+  /// **'Mouse locked · press {shortcut} to release'**
+  String gameModeLocked(String shortcut);
+
+  /// The same notice where the platform has no shortcut to tell
+  ///
+  /// In en, this message translates to:
+  /// **'Mouse locked'**
+  String get gameModeLockedPlain;
+
+  /// Small notice at the top of the picture after the pointer was released while the window is in front
+  ///
+  /// In en, this message translates to:
+  /// **'Mouse released'**
+  String get gameModeUnlocked;
+
   /// Submenu of the session toolbar's more menu that chooses which computer's input method composes the typed text
   ///
   /// In en, this message translates to:

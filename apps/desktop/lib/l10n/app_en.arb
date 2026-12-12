@@ -4532,6 +4532,155 @@
     }
   },
   "sessionToolbarMore": "More",
+  "gameModeTitle": "Game mode",
+  "@gameModeTitle": {
+    "description": "Name of the session mode that raises the frame rate and lowers the latency for games; the title of its toolbar menu and switch"
+  },
+  "gameModeHint": "Higher frame rate and lower latency, for games.",
+  "@gameModeHint": {
+    "description": "Line under the game mode switch while it is off"
+  },
+  "gameModeTarget": "Up to {fps} fps · {mbps} Mbps",
+  "@gameModeTarget": {
+    "description": "What game mode asks the other computer for: the highest frame rate and the bitrate ceiling. The bitrate is already formatted in megabits per second",
+    "placeholders": {
+      "fps": {
+        "type": "int"
+      },
+      "mbps": {
+        "type": "String"
+      }
+    }
+  },
+  "gameModeUnsupported": "The other computer does not support game mode yet. It is usually an older version; update it to use game mode.",
+  "@gameModeUnsupported": {
+    "description": "Line under the disabled game mode switch when the two computers could not agree on game mode"
+  },
+  "gameModeErrorUnsupported": "The other computer does not support game mode.",
+  "@gameModeErrorUnsupported": {
+    "description": "Toast when turning game mode on was refused because the other computer does not support it"
+  },
+  "gameModeEnableFailed": "Could not turn on game mode. Try again in a moment.",
+  "@gameModeEnableFailed": {
+    "description": "Toast when turning game mode on failed"
+  },
+  "gameModeDisableFailed": "Could not turn off game mode. Try again in a moment.",
+  "@gameModeDisableFailed": {
+    "description": "Toast when turning game mode off failed"
+  },
+  "gameModeQualityNote": "Game mode is on. Picture quality is set by game mode.",
+  "@gameModeQualityNote": {
+    "description": "Note at the top of the picture quality menu while game mode is on and the frame rate and bitrate choices are greyed out"
+  },
+  "gameModeHudTitle": "Performance overlay",
+  "@gameModeHudTitle": {
+    "description": "Switch in the game mode menu that shows frame rate, latency and bitrate in a corner of the picture"
+  },
+  "gameModeHudHint": "Frame rate, latency and bitrate in the top left corner.",
+  "@gameModeHudHint": {
+    "description": "Line under the performance overlay switch"
+  },
+  "gameModeHudFps": "{value} FPS",
+  "@gameModeHudFps": {
+    "description": "Frame rate on the performance overlay",
+    "placeholders": {
+      "value": {
+        "type": "int"
+      }
+    }
+  },
+  "gameModeHudMs": "{value} ms",
+  "@gameModeHudMs": {
+    "description": "Round-trip time on the performance overlay",
+    "placeholders": {
+      "value": {
+        "type": "int"
+      }
+    }
+  },
+  "gameModeHudMbps": "{value} Mbps",
+  "@gameModeHudMbps": {
+    "description": "Bitrate on the performance overlay, already formatted in megabits per second",
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "gameModeHudSpoken": "Frame rate {fps}, latency {rtt} milliseconds, bitrate {mbps} megabits per second",
+  "@gameModeHudSpoken": {
+    "description": "Spoken form of the performance overlay",
+    "placeholders": {
+      "fps": {
+        "type": "int"
+      },
+      "rtt": {
+        "type": "int"
+      },
+      "mbps": {
+        "type": "String"
+      }
+    }
+  },
+  "gameModeSuggestBody": "You are on a direct local connection. Turn on game mode for a higher frame rate and lower latency.",
+  "@gameModeSuggestBody": {
+    "description": "Light notice over the picture that suggests game mode when the connection is direct and fast"
+  },
+  "gameModeSuggestTurnOn": "Turn on",
+  "@gameModeSuggestTurnOn": {
+    "description": "Button of the game mode suggestion that turns game mode on"
+  },
+  "gameModeSuggestDismiss": "No thanks",
+  "@gameModeSuggestDismiss": {
+    "description": "Button of the game mode suggestion that dismisses it for the rest of the connection"
+  },
+  "gameModeLockMouse": "Lock mouse",
+  "@gameModeLockMouse": {
+    "description": "Toolbar button and menu entry that locks the pointer to the picture, for first-person games"
+  },
+  "gameModeLockMouseHint": "Shortcut: {shortcut}. Press it again to release.",
+  "@gameModeLockMouseHint": {
+    "description": "Second line of the tooltip of the lock mouse button; the shortcut is already formatted",
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "gameModeLockMouseViewOnly": "Turn off view only to lock the mouse.",
+  "@gameModeLockMouseViewOnly": {
+    "description": "Second line of the tooltip of the lock mouse button while the session is view only"
+  },
+  "gameModeLockMouseFailed": "Could not lock the mouse. Make sure the picture can be controlled and this window is in front.",
+  "@gameModeLockMouseFailed": {
+    "description": "Toast when the lock mouse button did not lock the pointer"
+  },
+  "gameModeLockTip": "Press {shortcut} to lock the mouse (good for first-person games)",
+  "@gameModeLockTip": {
+    "description": "Toast shown once after game mode is turned on; the shortcut is already formatted for the platform",
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "gameModeLocked": "Mouse locked · press {shortcut} to release",
+  "@gameModeLocked": {
+    "description": "Small notice at the top of the picture while the pointer is locked",
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "gameModeLockedPlain": "Mouse locked",
+  "@gameModeLockedPlain": {
+    "description": "The same notice where the platform has no shortcut to tell"
+  },
+  "gameModeUnlocked": "Mouse released",
+  "@gameModeUnlocked": {
+    "description": "Small notice at the top of the picture after the pointer was released while the window is in front"
+  },
   "sessionInputMethod": "Input method",
   "@sessionInputMethod": {
     "description": "Submenu of the session toolbar's more menu that chooses which computer's input method composes the typed text"

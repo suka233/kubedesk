@@ -5970,6 +5970,97 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionToolbarMore => '更多';
 
   @override
+  String get gameModeTitle => '游戏模式';
+
+  @override
+  String get gameModeHint => '更高帧率、更低延迟，适合玩游戏。';
+
+  @override
+  String gameModeTarget(int fps, String mbps) {
+    return '最高 $fps 帧 · $mbps Mbps';
+  }
+
+  @override
+  String get gameModeUnsupported => '对方暂不支持游戏模式，通常是版本较旧，更新后即可使用。';
+
+  @override
+  String get gameModeErrorUnsupported => '对方不支持游戏模式，无法开启。';
+
+  @override
+  String get gameModeEnableFailed => '无法开启游戏模式，请稍后再试。';
+
+  @override
+  String get gameModeDisableFailed => '无法关闭游戏模式，请稍后再试。';
+
+  @override
+  String get gameModeQualityNote => '游戏模式开启中，画质由游戏模式决定。';
+
+  @override
+  String get gameModeHudTitle => '性能小窗';
+
+  @override
+  String get gameModeHudHint => '在画面左上角显示帧率、延迟和码率。';
+
+  @override
+  String gameModeHudFps(int value) {
+    return '$value FPS';
+  }
+
+  @override
+  String gameModeHudMs(int value) {
+    return '$value ms';
+  }
+
+  @override
+  String gameModeHudMbps(String value) {
+    return '$value Mbps';
+  }
+
+  @override
+  String gameModeHudSpoken(int fps, int rtt, String mbps) {
+    return '帧率 $fps，延迟 $rtt 毫秒，码率 $mbps Mbps';
+  }
+
+  @override
+  String get gameModeSuggestBody => '当前是局域网直连，可以开启游戏模式：更高帧率、更低延迟。';
+
+  @override
+  String get gameModeSuggestTurnOn => '开启';
+
+  @override
+  String get gameModeSuggestDismiss => '不用了';
+
+  @override
+  String get gameModeLockMouse => '锁定鼠标';
+
+  @override
+  String gameModeLockMouseHint(String shortcut) {
+    return '快捷键：$shortcut，再按一次解除。';
+  }
+
+  @override
+  String get gameModeLockMouseViewOnly => '关闭“仅查看”后才能锁定鼠标。';
+
+  @override
+  String get gameModeLockMouseFailed => '无法锁定鼠标。请确认画面可以操作，并且这个窗口在最前面。';
+
+  @override
+  String gameModeLockTip(String shortcut) {
+    return '按 $shortcut 锁定鼠标（适合第一人称游戏）';
+  }
+
+  @override
+  String gameModeLocked(String shortcut) {
+    return '鼠标已锁定 · 按 $shortcut 解除';
+  }
+
+  @override
+  String get gameModeLockedPlain => '鼠标已锁定';
+
+  @override
+  String get gameModeUnlocked => '鼠标已解除锁定';
+
+  @override
   String get sessionInputMethod => '输入法';
 
   @override
