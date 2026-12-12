@@ -7,8 +7,12 @@
 #include <flutter_texture_registrar.h>
 #include <windows.h>
 #include <commctrl.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iterator>
@@ -17,16 +21,23 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
+using Microsoft::WRL::ComPtr;
+
 struct Frame {
   std::vector<uint8_t> rgba;
+  ComPtr<ID3D11Texture2D> surface;
+  HANDLE handle = nullptr;
   size_t width = 0;
   size_t height = 0;
 };
 struct Texture {
   std::mutex mutex;
+  bool gpu = false;
+  bool notification_pending = false;
   std::shared_ptr<Frame> latest;
   uint64_t submitted = 0;
   uint64_t consumed = 0;
@@ -40,6 +51,21 @@ struct Shared {
   FlutterDesktopTextureRegistrarRef registrar = nullptr;
   std::map<int64_t, std::shared_ptr<Texture>> textures;
   bool active = true;
+  ComPtr<IDXGIAdapter> adapter;
+  uint64_t luid = 0;
+  std::mutex upload_mutex;
+  ComPtr<ID3D11Device> upload_device;
+  ComPtr<ID3D11DeviceContext> upload_context;
+
+  bool EnsureUploadDevice() {
+    if (upload_device && SUCCEEDED(upload_device->GetDeviceRemovedReason())) return true;
+    if (!adapter) return false;
+    upload_device.Reset();
+    upload_context.Reset();
+    return SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
+        D3D11_SDK_VERSION, &upload_device, nullptr, &upload_context));
+  }
 };
 std::mutex global_mutex;
 std::shared_ptr<Shared> current;
@@ -54,6 +80,7 @@ void CALLBACK Tick(HWND, UINT, UINT_PTR, DWORD) { if (poll_sdk) poll_sdk(); }
 const FlutterDesktopPixelBuffer* CopyPixels(size_t, size_t, void* context) {
   auto* texture = static_cast<Texture*>(context);
   std::lock_guard<std::mutex> lock(texture->mutex);
+  texture->notification_pending = false;
   if (!texture->latest) return nullptr;
   auto* lease = new Lease();
   lease->frame = texture->latest;
@@ -65,6 +92,152 @@ const FlutterDesktopPixelBuffer* CopyPixels(size_t, size_t, void* context) {
   texture->consumed++;
   return &lease->buffer;
 }
+
+const FlutterDesktopGpuSurfaceDescriptor* CopySurface(size_t, size_t, void* context) {
+  auto* texture = static_cast<Texture*>(context);
+  std::lock_guard<std::mutex> lock(texture->mutex);
+  texture->notification_pending = false;
+  if (!texture->latest) return nullptr;
+  // Flutter may read the descriptor after invoking its release callback.
+  thread_local FlutterDesktopGpuSurfaceDescriptor descriptor;
+  descriptor = {};
+  descriptor.struct_size = sizeof(descriptor);
+  descriptor.handle = texture->latest->handle;
+  descriptor.width = descriptor.visible_width = texture->latest->width;
+  descriptor.height = descriptor.visible_height = texture->latest->height;
+  descriptor.format = kFlutterDesktopPixelFormatBGRA8888;
+  descriptor.release_context = new std::shared_ptr<Frame>(texture->latest);
+  descriptor.release_callback = [](void* value) { delete static_cast<std::shared_ptr<Frame>*>(value); };
+  texture->consumed++;
+  return &descriptor;
+}
+
+bool WaitForUpload(Shared& shared) {
+  D3D11_QUERY_DESC desc = {D3D11_QUERY_EVENT, 0};
+  ComPtr<ID3D11Query> query;
+  if (FAILED(shared.upload_device->CreateQuery(&desc, &query))) return false;
+  shared.upload_context->End(query.Get());
+  shared.upload_context->Flush();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  do {
+    BOOL ready = FALSE;
+    const HRESULT status = shared.upload_context->GetData(
+        query.Get(), &ready, sizeof(ready), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (FAILED(status)) return false;
+    if (ready) return SUCCEEDED(shared.upload_device->GetDeviceRemovedReason());
+    std::this_thread::sleep_for(std::chrono::microseconds(150));
+  } while (std::chrono::steady_clock::now() < deadline);
+  return false;
+}
+
+bool Upload(Shared& shared, Frame& frame, const uint8_t* bytes, size_t stride) {
+  std::lock_guard<std::mutex> lock(shared.upload_mutex);
+  if (!shared.EnsureUploadDevice() || stride > UINT_MAX) return false;
+  D3D11_TEXTURE2D_DESC desc = {};
+  desc.Width = static_cast<UINT>(frame.width);
+  desc.Height = static_cast<UINT>(frame.height);
+  desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+  desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+  D3D11_SUBRESOURCE_DATA input = {bytes, static_cast<UINT>(stride), 0};
+  ComPtr<IDXGIResource> resource;
+  return SUCCEEDED(shared.upload_device->CreateTexture2D(&desc, &input, &frame.surface)) &&
+      SUCCEEDED(frame.surface.As(&resource)) && SUCCEEDED(resource->GetSharedHandle(&frame.handle)) &&
+      WaitForUpload(shared);
+}
+
+std::shared_ptr<Texture> FindTexture(const std::shared_ptr<Shared>& shared, int64_t id) {
+  if (!shared) return {};
+  std::lock_guard<std::mutex> lock(shared->mutex);
+  const auto entry = shared->textures.find(id);
+  return shared->active && entry != shared->textures.end() ? entry->second : nullptr;
+}
+
+bool Publish(Shared& shared, int64_t id, const std::shared_ptr<Texture>& expected,
+             std::shared_ptr<Frame> frame, KdTextureSubmissionGuard guard) {
+  std::lock_guard<std::mutex> lock(shared.mutex);
+  auto entry = shared.textures.find(id);
+  if (!shared.active || entry == shared.textures.end() || entry->second != expected) return false;
+  auto& texture = *entry->second;
+  {
+    std::lock_guard<std::mutex> texture_lock(texture.mutex);
+    if (guard.is_current && !guard.is_current(guard.context)) return false;
+    texture.latest = std::move(frame);
+    texture.submitted++;
+    if (texture.notification_pending) return true;
+    texture.notification_pending = true;
+  }
+  if (FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(shared.registrar, id)) return true;
+  std::lock_guard<std::mutex> texture_lock(texture.mutex);
+  texture.notification_pending = false;
+  return false;
+}
+
+int64_t RegisterTexture(bool video) {
+  auto shared = GetShared();
+  if (!shared) return -1;
+  auto texture = std::make_shared<Texture>();
+  if (video && shared->adapter) {
+    const uint8_t pixels[16] = {};
+    Frame probe;
+    probe.width = probe.height = 2;
+    texture->gpu = Upload(*shared, probe, pixels, 8);
+  }
+  std::lock_guard<std::mutex> lock(shared->mutex);
+  if (!shared->active) return -1;
+  FlutterDesktopTextureInfo info = {};
+  int64_t id = -1;
+  if (texture->gpu) {
+    info.type = kFlutterDesktopGpuSurfaceTexture;
+    info.gpu_surface_config = {sizeof(FlutterDesktopGpuSurfaceTextureConfig),
+        kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle, CopySurface, texture.get()};
+    id = FlutterDesktopTextureRegistrarRegisterExternalTexture(shared->registrar, &info);
+  }
+  if (id < 0) {
+    texture->gpu = false;
+    info.type = kFlutterDesktopPixelBufferTexture;
+    info.pixel_buffer_config = {CopyPixels, texture.get()};
+    id = FlutterDesktopTextureRegistrarRegisterExternalTexture(shared->registrar, &info);
+  }
+  if (id >= 0) shared->textures.emplace(id, texture);
+  return id;
+}
+
+int64_t RegisterVideo() { return RegisterTexture(true); }
+
+uint32_t TextureBackend(int64_t id, uint64_t* adapter) {
+  auto shared = GetShared();
+  auto texture = FindTexture(shared, id);
+  if (!texture || !texture->gpu || !adapter) return KD_TEXTURE_CPU;
+  *adapter = shared->luid;
+  return KD_TEXTURE_D3D11;
+}
+
+bool SubmitDxgi(int64_t id, const void* resource, uintptr_t handle, uint64_t adapter,
+                uint32_t width, uint32_t height, KdTextureSubmissionGuard guard) {
+  auto shared = GetShared();
+  auto texture = FindTexture(shared, id);
+  if (!texture || !texture->gpu || !resource || !handle || adapter != shared->luid ||
+      width == 0 || height == 0 || width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+      height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return false;
+  auto frame = std::make_shared<Frame>();
+  frame->surface = static_cast<ID3D11Texture2D*>(const_cast<void*>(resource));
+  frame->handle = reinterpret_cast<HANDLE>(handle);
+  frame->width = width;
+  frame->height = height;
+  // Preflight the same shared-handle import that the raster device will use.
+  {
+    std::lock_guard<std::mutex> lock(shared->upload_mutex);
+    ComPtr<ID3D11Texture2D> opened;
+    if (!shared->EnsureUploadDevice() ||
+        FAILED(shared->upload_device->OpenSharedResource(frame->handle, IID_PPV_ARGS(&opened)))) return false;
+  }
+  return Publish(*shared, id, texture, std::move(frame), guard);
+}
+
+bool SubmitBgra(int64_t id, const uint8_t* bytes, size_t length, uint32_t width, uint32_t height,
+                size_t stride, KdTextureSubmissionGuard guard);
 
 struct CursorImage {
   int width;
@@ -261,6 +434,7 @@ class KdTexturePlugin : public flutter::Plugin {
     shared_ = std::make_shared<Shared>();
     shared_->registrar = FlutterDesktopRegistrarGetTextureRegistrar(raw);
     if (auto view = registrar->GetView()) {
+      view_ = view;
       cursor_ = std::make_unique<CursorOverride>(view->GetNativeWindow());
     }
     { std::lock_guard<std::mutex> lock(global_mutex); current = shared_; }
@@ -302,6 +476,23 @@ class KdTexturePlugin : public flutter::Plugin {
         shutdown_ = reinterpret_cast<KdFlutterShutdown>(GetProcAddress(library_, "kd_flutter_shutdown"));
         const KdTextureCallbacks callbacks = {1, sizeof(KdTextureCallbacks), kd_texture_register, kd_texture_submit_bgra, kd_texture_unregister};
         if (!initialize || !poll_sdk || !shutdown_ || !initialize(&callbacks)) { result->Error("native_abi", "Incompatible native texture ABI"); return; }
+        auto set_surfaces = reinterpret_cast<KdFlutterSetTextureSurfaceCallbacks>(
+            GetProcAddress(library_, "kd_flutter_set_texture_surface_callbacks"));
+        if (set_surfaces) {
+          ComPtr<IDXGIAdapter> adapter;
+          if (view_) adapter.Attach(view_->GetGraphicsAdapter());
+          ComPtr<IDXGIAdapter1> adapter1;
+          DXGI_ADAPTER_DESC1 desc = {};
+          if (adapter && SUCCEEDED(adapter.As(&adapter1)) && SUCCEEDED(adapter1->GetDesc1(&desc)) &&
+              !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+            shared_->adapter = adapter;
+            shared_->luid = (uint64_t(uint32_t(desc.AdapterLuid.HighPart)) << 32) | desc.AdapterLuid.LowPart;
+          }
+          const KdTextureSurfaceCallbacks surfaces = {
+            1, sizeof(KdTextureSurfaceCallbacks), RegisterVideo, TextureBackend, SubmitBgra, nullptr, SubmitDxgi,
+          };
+          set_surfaces(&surfaces);
+        }
         timer_ = SetTimer(nullptr, 0, 4, Tick);
         if (!timer_) { result->Error("native_timer", "Cannot start SDK executor timer"); return; }
       }
@@ -353,6 +544,7 @@ class KdTexturePlugin : public flutter::Plugin {
     } else { result->NotImplemented(); }
   }
   std::shared_ptr<Shared> shared_;
+  flutter::FlutterView* view_ = nullptr;
   std::unique_ptr<CursorOverride> cursor_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   HMODULE library_ = nullptr;
@@ -362,30 +554,22 @@ class KdTexturePlugin : public flutter::Plugin {
 }  // namespace
 
 int64_t kd_texture_register(void) {
-  auto shared = GetShared();
-  if (!shared) return -1;
-  std::lock_guard<std::mutex> lock(shared->mutex);
-  if (!shared->active) return -1;
-  auto texture = std::make_shared<Texture>();
-  FlutterDesktopTextureInfo info = {};
-  info.type = kFlutterDesktopPixelBufferTexture;
-  info.pixel_buffer_config = {CopyPixels, texture.get()};
-  const int64_t id = FlutterDesktopTextureRegistrarRegisterExternalTexture(shared->registrar, &info);
-  if (id < 0) return -1;
-  shared->textures.emplace(id, texture);
-  return id;
+  return RegisterTexture(false);
 }
-bool kd_texture_submit_bgra(int64_t id, const uint8_t* bytes, size_t length,
-                           uint32_t width, uint32_t height, size_t stride) {
+namespace {
+bool SubmitBgra(int64_t id, const uint8_t* bytes, size_t length, uint32_t width, uint32_t height,
+                size_t stride, KdTextureSubmissionGuard guard) {
   if (!bytes || width == 0 || height == 0 || width > 16384 || height > 16384 ||
       stride < size_t(width) * 4 || stride > SIZE_MAX / height || length < stride * height) return false;
   auto shared = GetShared();
-  if (!shared) return false;
-  std::lock_guard<std::mutex> lock(shared->mutex);
-  auto entry = shared->textures.find(id);
-  if (!shared->active || entry == shared->textures.end()) return false;
+  auto texture = FindTexture(shared, id);
+  if (!texture) return false;
   auto frame = std::make_shared<Frame>();
   frame->width = width; frame->height = height;
+  if (texture->gpu) {
+    // Keep the registered Flutter ID when decoding falls back to system memory.
+    return Upload(*shared, *frame, bytes, stride) && Publish(*shared, id, texture, std::move(frame), guard);
+  }
   frame->rgba.resize(size_t(width) * height * 4);
   // PixelBuffer textures use RGBA. The common Rust ABI supplies BGRA.
   for (size_t y = 0; y < height; ++y) {
@@ -395,8 +579,13 @@ bool kd_texture_submit_bgra(int64_t id, const uint8_t* bytes, size_t length,
       target[0] = source[2]; target[1] = source[1]; target[2] = source[0]; target[3] = source[3];
     }
   }
-  { std::lock_guard<std::mutex> texture_lock(entry->second->mutex); entry->second->latest = frame; entry->second->submitted++; }
-  return FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(shared->registrar, id);
+  return Publish(*shared, id, texture, std::move(frame), guard);
+}
+}  // namespace
+
+bool kd_texture_submit_bgra(int64_t id, const uint8_t* bytes, size_t length,
+                           uint32_t width, uint32_t height, size_t stride) {
+  return SubmitBgra(id, bytes, length, width, height, stride, {});
 }
 void kd_texture_unregister(int64_t id) {
   auto shared = GetShared();

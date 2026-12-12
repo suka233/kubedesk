@@ -1,4 +1,11 @@
-use std::sync::{Mutex, OnceLock};
+use std::{
+    ffi::c_void,
+    sync::{Mutex, OnceLock},
+};
+
+use kd_sdk::unstable_internal::internal::kd_codec::DecodeTarget;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use kd_sdk::unstable_internal::internal::kd_codec::{DecodedSurface, NativeDecodedFrame};
 
 use crate::api::BridgeError;
 
@@ -15,6 +22,161 @@ pub struct TextureCallbacks {
 }
 
 static CALLBACKS: OnceLock<Mutex<Option<TextureCallbacks>>> = OnceLock::new();
+
+/// Optional native surface callbacks installed by the desktop texture registry.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TextureSurfaceCallbacks {
+    pub abi_version: u32,
+    pub struct_size: usize,
+    pub register_video: Option<unsafe extern "C" fn() -> i64>,
+    pub backend: Option<unsafe extern "C" fn(i64, *mut u64) -> u32>,
+    pub submit_bgra: Option<
+        unsafe extern "C" fn(i64, *const u8, usize, u32, u32, usize, SubmissionGuard) -> bool,
+    >,
+    pub submit_macos: Option<unsafe extern "C" fn(i64, *const c_void, SubmissionGuard) -> bool>,
+    pub submit_dxgi: Option<
+        unsafe extern "C" fn(i64, *const c_void, usize, u64, u32, u32, SubmissionGuard) -> bool,
+    >,
+}
+
+/// A synchronous freshness check that the plugin calls when publishing a frame.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SubmissionGuard {
+    is_current: unsafe extern "C" fn(*const c_void) -> bool,
+    context: *const c_void,
+}
+
+impl SubmissionGuard {
+    fn with<F: Fn() -> bool, T>(current: &F, submit: impl FnOnce(Self) -> T) -> T {
+        unsafe extern "C" fn is_current<F: Fn() -> bool>(context: *const c_void) -> bool {
+            // SAFETY: the synchronous callback runs while the closure is borrowed.
+            unsafe { (*context.cast::<F>())() }
+        }
+        submit(Self {
+            is_current: is_current::<F>,
+            context: std::ptr::from_ref(current).cast(),
+        })
+    }
+}
+
+static SURFACES: Mutex<Option<TextureSurfaceCallbacks>> = Mutex::new(None);
+
+fn surface_callbacks() -> Option<TextureSurfaceCallbacks> {
+    *SURFACES.lock().expect("surface callbacks poisoned")
+}
+
+/// Installs optional native callbacks after the base texture ABI initializes.
+///
+/// # Safety
+/// `table` must be readable and its callbacks must remain valid until shutdown.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kd_flutter_set_texture_surface_callbacks(
+    table: *const TextureSurfaceCallbacks,
+) -> bool {
+    // SAFETY: the caller lends an initialized callback table.
+    let Some(table) = (unsafe { table.as_ref() }) else {
+        return false;
+    };
+    if table.abi_version != 1
+        || table.struct_size != size_of::<TextureSurfaceCallbacks>()
+        || table.backend.is_none()
+    {
+        return false;
+    }
+    *SURFACES.lock().expect("surface callbacks poisoned") = Some(*table);
+    true
+}
+
+pub(crate) fn target(id: i64) -> DecodeTarget {
+    surface_callbacks().map_or(DecodeTarget::Cpu, |callbacks| callbacks.target(id))
+}
+
+impl TextureSurfaceCallbacks {
+    fn target(&self, id: i64) -> DecodeTarget {
+        let mut adapter = 0;
+        // SAFETY: adapter storage lives for the callback invocation.
+        let backend =
+            unsafe { self.backend.expect("validated surface callback")(id, &mut adapter) };
+        match backend {
+            1 if self.submit_macos.is_some() => DecodeTarget::Macos,
+            2 if self.submit_dxgi.is_some() => DecodeTarget::D3d11(adapter),
+            _ => DecodeTarget::Cpu,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn submit_native(
+    id: i64,
+    frame: &NativeDecodedFrame,
+    current: impl Fn() -> bool,
+) -> Result<bool, String> {
+    surface_callbacks()
+        .ok_or("the native surface ABI is unavailable")?
+        .submit_native(id, frame, current)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl TextureSurfaceCallbacks {
+    fn submit_native(
+        &self,
+        id: i64,
+        frame: &NativeDecodedFrame,
+        current: impl Fn() -> bool,
+    ) -> Result<bool, String> {
+        if !current() {
+            return Ok(false);
+        }
+        let submitted = match &frame.surface {
+            #[cfg(target_os = "macos")]
+            DecodedSurface::Macos(surface) => {
+                let submit = self
+                    .submit_macos
+                    .ok_or("the CVPixelBuffer callback is unavailable")?;
+                SubmissionGuard::with(&current, |guard| {
+                    // SAFETY: the frame owns the CVPixelBuffer for the synchronous call.
+                    unsafe { submit(id, surface.as_ptr(), guard) }
+                })
+            }
+            #[cfg(target_os = "windows")]
+            DecodedSurface::D3d11(surface) => {
+                let submit = self.submit_dxgi.ok_or("the DXGI callback is unavailable")?;
+                let expected = self.target(id);
+                if !matches!(expected, DecodeTarget::D3d11(_)) {
+                    return Err("the texture registry is using CPU surfaces".into());
+                }
+                let shared = surface.shared_bgra().map_err(ToString::to_string)?;
+                if expected != DecodeTarget::D3d11(shared.adapter()) {
+                    return Err("decoder and Flutter use different DXGI adapters".into());
+                }
+                if !current() {
+                    return Ok(false);
+                }
+                SubmissionGuard::with(&current, |guard| {
+                    // SAFETY: the plugin retains the borrowed texture before returning.
+                    unsafe {
+                        submit(
+                            id,
+                            shared.texture_ptr(),
+                            shared.handle(),
+                            shared.adapter(),
+                            frame.width,
+                            frame.height,
+                            guard,
+                        )
+                    }
+                })
+            }
+        };
+        if submitted || !current() {
+            Ok(submitted)
+        } else {
+            Err("the texture registry rejected the native frame".into())
+        }
+    }
+}
 
 #[cfg(all(target_os = "macos", not(test)))]
 type PlatformCall = Box<dyn FnOnce() + Send>;
@@ -46,12 +208,20 @@ fn callbacks() -> Result<TextureCallbacks, BridgeError> {
 }
 
 pub(crate) async fn register() -> Result<i64, BridgeError> {
+    register_texture(false).await
+}
+
+pub(crate) async fn register_video() -> Result<i64, BridgeError> {
+    register_texture(true).await
+}
+
+async fn register_texture(video: bool) -> Result<i64, BridgeError> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
         let (done, registered) = tokio::sync::oneshot::channel();
         call_on_platform(move || {
             if !done.is_closed() {
-                let _ = done.send(register_on_platform().map(PendingTexture));
+                let _ = done.send(register_on_platform(video).map(PendingTexture));
             }
         });
         let texture = registered.await.map_err(|_| {
@@ -63,7 +233,7 @@ pub(crate) async fn register() -> Result<i64, BridgeError> {
         Ok(id)
     }
     #[cfg(any(not(target_os = "macos"), test))]
-    register_on_platform()
+    register_on_platform(video)
 }
 
 #[cfg(all(target_os = "macos", not(test)))]
@@ -76,8 +246,15 @@ impl Drop for PendingTexture {
     }
 }
 
-fn register_on_platform() -> Result<i64, BridgeError> {
-    let callback = callbacks()?.register_texture.expect("validated callback");
+fn register_on_platform(video: bool) -> Result<i64, BridgeError> {
+    let base = callbacks()?.register_texture.expect("validated callback");
+    let callback = if video {
+        surface_callbacks()
+            .and_then(|table| table.register_video)
+            .unwrap_or(base)
+    } else {
+        base
+    };
     // SAFETY: installed by the engine plugin; this function runs on its platform thread.
     let id = unsafe { callback() };
     if id < 0 {
@@ -102,6 +279,35 @@ pub(crate) fn submit(id: i64, pixels: &[u8], width: u32, height: u32) -> bool {
             width as usize * 4,
         )
     }
+}
+
+pub(crate) fn submit_current(
+    id: i64,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    current: impl Fn() -> bool,
+) -> bool {
+    if !current() {
+        return false;
+    }
+    if let Some(submit) = surface_callbacks().and_then(|table| table.submit_bgra) {
+        return SubmissionGuard::with(&current, |guard| {
+            // SAFETY: pixels and the guard closure live through the synchronous copy.
+            unsafe {
+                submit(
+                    id,
+                    pixels.as_ptr(),
+                    pixels.len(),
+                    width,
+                    height,
+                    width as usize * 4,
+                    guard,
+                )
+            }
+        });
+    }
+    submit(id, pixels, width, height)
 }
 
 pub(crate) fn unregister(id: i64) {
@@ -174,6 +380,7 @@ pub extern "C" fn kd_flutter_poll() {
 #[unsafe(no_mangle)]
 pub extern "C" fn kd_flutter_shutdown() {
     crate::runtime::shutdown();
+    *SURFACES.lock().expect("surface callbacks poisoned") = None;
     #[cfg(all(target_os = "macos", not(test)))]
     PLATFORM_CALLS
         .lock()
@@ -183,4 +390,77 @@ pub extern "C" fn kd_flutter_shutdown() {
         .get_or_init(|| Mutex::new(None))
         .lock()
         .expect("texture callbacks poisoned") = None;
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    use super::*;
+    use kd_sdk::unstable_internal::internal::kd_codec::{
+        CodecInfo, CodecKind, DecoderOutput, EncodedPacket, available_decoders,
+        create_presentation_decoder,
+    };
+
+    static LAST_BUFFER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+    unsafe extern "C" fn backend(_: i64, _: *mut u64) -> u32 {
+        1
+    }
+
+    unsafe extern "C" fn submit(id: i64, buffer: *const c_void, guard: SubmissionGuard) -> bool {
+        if !unsafe { (guard.is_current)(guard.context) } {
+            return false;
+        }
+        LAST_BUFFER.store(buffer.cast_mut(), Ordering::Relaxed);
+        id == 1
+    }
+
+    #[test]
+    fn macos_texture_callback_receives_the_original_buffer_and_can_request_cpu() {
+        let info = CodecInfo {
+            kind: CodecKind::H264,
+            hardware: true,
+        };
+        if !available_decoders().contains(&info) {
+            eprintln!("VideoToolbox hardware decoding unavailable");
+            return;
+        }
+        let fixture = include_bytes!("../../kd-codec/tests/fixtures/screen-h264.bin");
+        let len = u32::from_le_bytes(fixture[9..13].try_into().unwrap()) as usize;
+        let packet = EncodedPacket {
+            data: fixture[13..13 + len].to_vec(),
+            pts: i64::from_le_bytes(fixture[1..9].try_into().unwrap()),
+            keyframe: fixture[0] != 0,
+        };
+        let mut decoder = create_presentation_decoder(info, DecodeTarget::Macos).unwrap();
+        let DecoderOutput::Native(frame) =
+            decoder.decode_for_presentation(&packet).unwrap().unwrap()
+        else {
+            panic!("expected native macOS output");
+        };
+        let DecodedSurface::Macos(surface) = &frame.surface;
+        let table = TextureSurfaceCallbacks {
+            abi_version: 1,
+            struct_size: size_of::<TextureSurfaceCallbacks>(),
+            register_video: None,
+            backend: Some(backend),
+            submit_bgra: None,
+            submit_macos: Some(submit),
+            submit_dxgi: None,
+        };
+        assert_eq!(table.target(1), DecodeTarget::Macos);
+        assert!(!table.submit_native(1, &frame, || false).unwrap());
+        assert!(LAST_BUFFER.load(Ordering::Relaxed).is_null());
+        assert!(table.submit_native(1, &frame, || true).unwrap());
+        assert_eq!(
+            LAST_BUFFER.load(Ordering::Relaxed).cast_const(),
+            surface.as_ptr()
+        );
+        assert!(table.submit_native(2, &frame, || true).is_err());
+        assert_eq!(
+            frame.read_bgra().unwrap().len(),
+            frame.width as usize * frame.height as usize * 4
+        );
+    }
 }

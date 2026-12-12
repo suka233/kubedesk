@@ -114,8 +114,9 @@ pub use video_timing::{
 };
 pub use viewer::{
     AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,
-    CursorSnapshot, DisplayFrameReceiver, FrameReceiver, GameModeControl, MatchWindowState,
-    PresentedFrame, SessionStats, VideoCodecSwitchResult, ViewerHandle, ViewerSession,
+    CursorSnapshot, DisplayFrameReceiver, DisplayPresentationReceiver, FrameReceiver,
+    GameModeControl, MatchWindowState, PresentationFrame, PresentedFrame, SessionStats,
+    VideoCodecSwitchResult, VideoPresentation, ViewerHandle, ViewerSession,
 };
 #[cfg(feature = "workspace")]
 pub use windows_sessions::WindowsWorkspace;

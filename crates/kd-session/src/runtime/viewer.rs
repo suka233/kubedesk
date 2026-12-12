@@ -30,6 +30,9 @@ pub use app_view::{
     AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,
 };
 mod keyboard;
+mod presentation;
+use presentation::DisplayFrames;
+pub use presentation::{DisplayPresentationReceiver, PresentationFrame, VideoPresentation};
 mod video;
 
 /// Owned decoded pixels and presentation metadata. Slow consumers receive the latest frame.
@@ -49,7 +52,7 @@ pub struct PresentedFrame {
 /// A single-slot frame stream; overwritten frames never block network or decode work.
 #[derive(Clone)]
 pub struct FrameReceiver {
-    frames: watch::Receiver<Option<Arc<PresentedFrame>>>,
+    frames: watch::Receiver<Option<Arc<PresentationFrame>>>,
 }
 impl FrameReceiver {
     /// Waits for a decoded frame without advancing the presentation receiver.
@@ -60,8 +63,11 @@ impl FrameReceiver {
     /// Receives the newest frame, skipping any overwritten intermediate frames.
     pub async fn recv(&mut self) -> Option<Arc<PresentedFrame>> {
         loop {
-            self.frames.changed().await.ok()?;
-            if let Some(frame) = self.frames.borrow_and_update().clone() {
+            if let Some(frame) = presentation::next_frame(&mut self.frames)
+                .await?
+                .cpu_async()
+                .await
+            {
                 return Some(frame);
             }
         }
@@ -69,37 +75,20 @@ impl FrameReceiver {
 }
 
 /// Latest-frame stream for a particular display, independent of other displays' throughput.
-pub struct DisplayFrameReceiver {
-    display_id: u64,
-    frames: watch::Receiver<HashMap<u64, Arc<PresentedFrame>>>,
-    last: Option<Arc<PresentedFrame>>,
-}
+pub struct DisplayFrameReceiver(DisplayPresentationReceiver);
 
 impl DisplayFrameReceiver {
     /// Most recent decoded frame while the display is subscribed.
     pub fn latest(&self) -> Option<Arc<PresentedFrame>> {
-        self.frames.borrow().get(&self.display_id).cloned()
+        self.0.latest()?.cpu()
     }
 
     /// Waits for a new frame for this display or the end of the session.
     pub async fn recv(&mut self) -> Option<Arc<PresentedFrame>> {
         loop {
-            let next = self
-                .frames
-                .borrow_and_update()
-                .get(&self.display_id)
-                .cloned();
-            if let Some(frame) = &next
-                && self
-                    .last
-                    .as_ref()
-                    .is_none_or(|last| !Arc::ptr_eq(last, frame))
-            {
-                self.last = next.clone();
-                return next;
+            if let Some(frame) = self.0.recv().await?.cpu_async().await {
+                return Some(frame);
             }
-            self.last = next;
-            self.frames.changed().await.ok()?;
         }
     }
 }
@@ -278,7 +267,7 @@ pub struct ViewerHandle {
     commands: mpsc::Sender<Command>,
     grants: watch::Receiver<Vec<Permission>>,
     displays: watch::Receiver<Option<wire::DisplayList>>,
-    display_frames: watch::Receiver<HashMap<u64, Arc<PresentedFrame>>>,
+    presentation: VideoPresentation,
     decoded_frames: broadcast::Sender<Arc<PresentedFrame>>,
     selected: watch::Receiver<Option<Vec<u64>>>,
     multi_display: bool,
@@ -617,11 +606,7 @@ impl ViewerHandle {
     }
     /// Observes frames for one display without consuming another display's frames.
     pub fn frames_for_display(&self, id: u64) -> DisplayFrameReceiver {
-        DisplayFrameReceiver {
-            display_id: id,
-            frames: self.display_frames.clone(),
-            last: None,
-        }
+        DisplayFrameReceiver(self.presentation.for_display(id))
     }
     /// Observes individual decoded frames for diagnostics, with bounded retention.
     pub fn decoded_video_frames(&self) -> broadcast::Receiver<Arc<PresentedFrame>> {
@@ -826,6 +811,7 @@ impl ViewerHandle {
         self.session.upgrade().map(|session| {
             let mut diagnostics = session.take_diagnostics();
             diagnostics.game_mode_control = Some(self.game_mode_control());
+            diagnostics.video_presentation = Some(self.presentation.clone());
             diagnostics
         })
     }
@@ -861,13 +847,7 @@ impl ViewerHandle {
 }
 
 enum Inbound {
-    Frame {
-        channel: usize,
-        generation: u64,
-        codec: wire::Codec,
-        frame: PresentedFrame,
-        workspace_input_id: u64,
-    },
+    Frame(video::FrameDelivery),
     Dropped,
     Cursor(usize, Payload),
     CursorEnded,
@@ -881,13 +861,16 @@ enum Inbound {
 struct WorkspaceVideo {
     active: Option<u64>,
     latest: u64,
-    pending: Option<(u64, PresentedFrame)>,
-    desktop: Option<PresentedFrame>,
+    pending: Option<(u64, Arc<PresentationFrame>)>,
+    desktop: Option<Arc<PresentationFrame>>,
 }
 
 #[cfg(feature = "workspace")]
 impl WorkspaceVideo {
-    fn update(&mut self, target: Option<&wire::WorkspaceTarget>) -> Result<Option<PresentedFrame>> {
+    fn update(
+        &mut self,
+        target: Option<&wire::WorkspaceTarget>,
+    ) -> Result<Option<Arc<PresentationFrame>>> {
         use super::features::workspace::{VIDEO_ID, valid_dimensions};
         if let Some(target) = target {
             let id = target.input_id;
@@ -924,7 +907,11 @@ impl WorkspaceVideo {
         }
     }
 
-    fn frame(&mut self, input_id: u64, frame: PresentedFrame) -> Option<PresentedFrame> {
+    fn frame(
+        &mut self,
+        input_id: u64,
+        frame: Arc<PresentationFrame>,
+    ) -> Option<Arc<PresentationFrame>> {
         if input_id == 0 {
             if self.active.is_none() {
                 return Some(frame);
@@ -949,7 +936,7 @@ pub struct ViewerSession {
     commands: mpsc::Receiver<Command>,
     grants: watch::Sender<Vec<Permission>>,
     displays: watch::Sender<Option<wire::DisplayList>>,
-    display_frames: watch::Sender<HashMap<u64, Arc<PresentedFrame>>>,
+    display_frames: watch::Sender<DisplayFrames>,
     decoded_frames: broadcast::Sender<Arc<PresentedFrame>>,
     failed_displays: HashSet<u64>,
     selected: watch::Sender<Option<Vec<u64>>>,
@@ -965,7 +952,8 @@ pub struct ViewerSession {
     stats: watch::Sender<SessionStats>,
     game_mode: watch::Sender<GameModeStatus>,
     preferred_video_codec: watch::Sender<Option<wire::Codec>>,
-    frames: watch::Sender<Option<Arc<PresentedFrame>>>,
+    frames: watch::Sender<Option<Arc<PresentationFrame>>>,
+    decode_target: Arc<std::sync::Mutex<kd_codec::DecodeTarget>>,
     link_status: watch::Sender<super::LinkStatus>,
     input_status: watch::Sender<wire::HostInputStatus>,
     input_source: watch::Sender<Option<wire::InputSource>>,
@@ -1099,6 +1087,7 @@ impl ViewerSession {
                 .contains(&wire::ChannelKind::Input);
         let keyboard = keyboard::Keyboard::new(super::media::local_platform(), ready.peer_platform);
         let (frames, observed_frames) = watch::channel(None);
+        let decode_target = Arc::default();
         let windows_sessions = ready
             .negotiated
             .features
@@ -1127,7 +1116,11 @@ impl ViewerSession {
             commands,
             grants: session.permission_changes(),
             displays: observed_displays,
-            display_frames: observed_display_frames,
+            presentation: VideoPresentation {
+                primary: observed_frames.clone(),
+                displays: observed_display_frames,
+                target: Arc::clone(&decode_target),
+            },
             decoded_frames: decoded_frames.clone(),
             selected: observed_selection,
             multi_display,
@@ -1179,6 +1172,7 @@ impl ViewerSession {
                 game_mode,
                 preferred_video_codec,
                 frames,
+                decode_target,
                 link_status,
                 input_status,
                 input_source,
@@ -1785,7 +1779,7 @@ impl ViewerSession {
                                 features.workspace_target(update.target);
                             }
                             if desktop_active && self.grants.borrow().contains(&Permission::View) && let Some(frame) = pending {
-                                self.frames.send_replace(Some(Arc::new(frame)));
+                                self.frames.send_replace(Some(frame));
                             }
                         }
                         Some(Payload::Permissions(update)) => {
@@ -1854,11 +1848,13 @@ impl ViewerSession {
                             let generation = receiver.video_generation();
                             let selection = self.selected.subscribe();
                             let hidden = hidden_video.subscribe();
+                            let target = self.decode_target.clone();
+                            let diagnostic_frames = self.decoded_frames.clone();
                             #[cfg(feature = "recording")]
                             let recording = self.recording.clone();
                             let worker = self.workers.spawn(async move {
                                 let _keepalive = channel_sender;
-                                if let Err(error) = video::receive((channel, receiver), &session, &video_codecs, &incoming, (selection, hidden), #[cfg(feature = "recording")] recording, video::StreamDecoder::create).await
+                                if let Err(error) = video::receive((channel, receiver), &session, &video_codecs, (&incoming, diagnostic_frames, target), (selection, hidden), #[cfg(feature = "recording")] recording, video::StreamDecoder::create).await
                                     && !matches!(error, Error::ChannelReplaced | Error::EmptyChannel) { let _ = incoming.send(Inbound::Error(error)).await; }
                                 let _ = incoming.send(Inbound::VideoEnded(channel)).await;
                             });
@@ -2184,7 +2180,9 @@ impl ViewerSession {
                 }
                 Some(event) = inbound.recv() => {
                     match event {
-                        Inbound::Frame { channel, generation, codec, frame, workspace_input_id } => {
+                        Inbound::Frame(delivery) => {
+                            let video::FrameArrival { channel, codec, frame, workspace_input_id, totals } = delivery.take();
+                            let generation = frame.path_generation;
                             if !desktop_active || migration.as_ref().is_some_and(|status| status.borrow().generation != generation) { continue; }
                             if hidden_video.borrow().contains(&frame.display_id) { continue; }
                             if self.video_codecs.current(frame.display_id) != Some(codec) { continue; }
@@ -2202,7 +2200,7 @@ impl ViewerSession {
                             if multi_display && !window_frame && !self.selected.borrow().as_ref().is_some_and(|ids| ids.contains(&frame.display_id)) { continue; }
                             if !window_frame && let Some(display) = self.match_window.borrow().display {
                                 let matched_frame = frame.display_id == display.id;
-                                if (matched_frame && (frame.pixels.width, frame.pixels.height) != (display.width, display.height))
+                                if (matched_frame && (frame.width, frame.height) != (display.width, display.height))
                                     || (!multi_match && !matched_frame) { continue; }
                             }
                             if let Some(previous) = display_streams.insert(frame.display_id, channel) && previous != channel {
@@ -2222,14 +2220,13 @@ impl ViewerSession {
                                     self.stats.send_modify(|stats| stats.codec = Some(codec));
                                     let _ = self.session.events.send(SessionEvent::VideoCodecChanged(codec));
                                 }
-                                stats.decoded_frames += 1; count += 1; bytes += frame.encoded_bytes as u64; decode_us += frame.decode_time.as_micros();
+                                stats.decoded_frames += totals.frames; count += totals.frames; bytes += totals.bytes; decode_us += totals.decode_us;
                                 let display_id = frame.display_id;
                                 if is_window_display(self.displays.borrow().as_ref(), display_id) {
-                                    *display_counts.entry(display_id).or_default() += 1;
+                                    *display_counts.entry(display_id).or_default() += totals.frames;
                                 }
-                                let frame = Arc::new(frame);
-                                if self.decoded_frames.receiver_count() > 0 {
-                                    let _ = self.decoded_frames.send(frame.clone());
+                                if self.decoded_frames.receiver_count() > 0 && let Some(cpu) = frame.clone().cpu_async().await {
+                                    let _ = self.decoded_frames.send(cpu);
                                 }
                                 self.display_frames.send_modify(|frames| {
                                     if !multi_display { frames.clear(); }
@@ -2276,7 +2273,7 @@ impl ViewerSession {
                     let elapsed = sampled.elapsed().as_secs_f64().max(0.001);
                     stats.fps = count as f64 / elapsed;
                     stats.display_frame_sizes = self.display_frames.borrow().iter().map(|(&id, frame)| {
-                        (id, (frame.pixels.width, frame.pixels.height))
+                        (id, (frame.width, frame.height))
                     }).collect();
                     let display_elapsed = displays_sampled.elapsed().as_secs_f64();
                     if display_elapsed >= 0.95 {

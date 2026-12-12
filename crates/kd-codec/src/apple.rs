@@ -21,11 +21,18 @@ use objc2_core_video::*;
 use objc2_video_toolbox::*;
 
 use crate::{
-    CodecInfo, CodecKind, DecodedFrame, EncodeStageTiming, EncodedPacket, EncoderConfig, Error,
-    PixelFormat, Plane, RawFrame, Result, VideoDecoder, VideoEncoder,
+    CodecInfo, CodecKind, DecodeTarget, DecodedFrame, DecoderOutput, EncodeStageTiming,
+    EncodedPacket, EncoderConfig, Error, PixelFormat, Plane, RawFrame, Result, VideoDecoder,
+    VideoEncoder,
     native::{self, EncoderState},
     to_i420,
 };
+
+#[cfg(target_os = "macos")]
+#[path = "apple_decode_surface.rs"]
+mod decode_surface;
+#[cfg(target_os = "macos")]
+pub use decode_surface::MacDecodedSurface;
 
 fn timestamp(time: CMTime) -> Result<i64> {
     if time.timescale <= 0 || !time.flags.contains(CMTimeFlags::Valid) {
@@ -253,7 +260,10 @@ fn probe_decoders() -> Vec<CodecInfo> {
                     0x0a, 0x0d, 0x00, 0x00, 0x00, 0x02, 0xaf, 0xff, 0x89, 0x5f, 0x22, 0x02, 0x02,
                     0x02, 0x08,
                 ];
-                Decoder::new(info).ok()?.configure(vec![sequence]).ok()?;
+                Decoder::for_presentation(info, DecodeTarget::Cpu)
+                    .ok()?
+                    .configure(vec![sequence])
+                    .ok()?;
             }
             Some(info)
         })
@@ -775,22 +785,27 @@ impl Drop for PixelLock<'_> {
     }
 }
 
-struct DecodeOutput(Mutex<Vec<Result<DecodedFrame>>>);
+#[derive(Default)]
+struct DecodeOutput {
+    frame: Option<Result<DecoderOutput>>,
+    multiple: bool,
+}
 
 pub(crate) struct Decoder {
     kind: CodecKind,
     hardware: bool,
+    native_output: bool,
     session: Option<CFRetained<VTDecompressionSession>>,
     format: Option<CFRetained<CMFormatDescription>>,
     parameters: Vec<Vec<u8>>,
-    output: Box<DecodeOutput>,
+    output: Box<Mutex<DecodeOutput>>,
 }
 
 // SAFETY: exclusive caller access and the callback mutex protect all state.
 unsafe impl Send for Decoder {}
 
 impl Decoder {
-    pub(crate) fn new(info: CodecInfo) -> Result<Self> {
+    pub(crate) fn for_presentation(info: CodecInfo, target: DecodeTarget) -> Result<Self> {
         #[cfg(target_os = "macos")]
         if is_virtual_machine() {
             return Err(Error::UnsupportedCodec(info.kind));
@@ -801,10 +816,13 @@ impl Decoder {
         Ok(Self {
             kind: info.kind,
             hardware: info.hardware,
+            native_output: cfg!(target_os = "macos")
+                && info.hardware
+                && target == DecodeTarget::Macos,
             session: None,
             format: None,
             parameters: Vec::new(),
-            output: Box::new(DecodeOutput(Mutex::new(Vec::new()))),
+            output: Box::default(),
         })
     }
 
@@ -876,6 +894,29 @@ impl Decoder {
         let format = unsafe { owned(format.cast_mut(), "decode format")? };
         let dimensions = unsafe { CMVideoFormatDescriptionGetDimensions(&format) };
         crate::frame::validate_dimensions(dimensions.width as u32, dimensions.height as u32)?;
+        let session = match self.start_session(&format) {
+            #[cfg(target_os = "macos")]
+            Err(error) if self.native_output => {
+                tracing::info!(target: "kd_codec", codec = ?self.kind, path = "cpu", %error,
+                    "VideoToolbox native output unavailable");
+                self.native_output = false;
+                self.start_session(&format)?
+            }
+            result => result?,
+        };
+        if let Some(previous) = self.session.replace(session) {
+            // SAFETY: previous is live and callbacks still have their refcon.
+            unsafe { previous.invalidate() };
+        }
+        self.format = Some(format);
+        self.parameters = parameters;
+        Ok(())
+    }
+
+    fn start_session(
+        &mut self,
+        format: &CMFormatDescription,
+    ) -> Result<CFRetained<VTDecompressionSession>> {
         let mut session = ptr::null_mut();
         // SAFETY: dictionaries contain the expected boolean and number types.
         // The callback record is copied; its refcon points to a stable live Box.
@@ -888,15 +929,21 @@ impl Decoder {
                 CFNumber::new_i64(i64::from(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange));
             let attributes =
                 dictionary(&[(kCVPixelBufferPixelFormatTypeKey, pixel_format.as_ref())]);
+            #[cfg(target_os = "macos")]
+            let attributes = if self.native_output {
+                decode_surface::pixel_attributes()
+            } else {
+                attributes
+            };
             let callback = VTDecompressionOutputCallbackRecord {
                 decompressionOutputCallback: Some(decoded),
-                decompressionOutputRefCon: (&mut *self.output as *mut DecodeOutput).cast(),
+                decompressionOutputRefCon: (&mut *self.output as *mut Mutex<DecodeOutput>).cast(),
             };
             status(
                 "create hardware decoder",
                 VTDecompressionSession::create(
                     None,
-                    &format,
+                    format,
                     Some(specification.as_opaque()),
                     Some(attributes.as_opaque()),
                     &callback,
@@ -905,22 +952,16 @@ impl Decoder {
             )?;
         }
         // SAFETY: Create returned a +1 decompression session.
-        let session = unsafe { owned(session, "create decoder")? };
-        if let Some(previous) = self.session.take() {
-            // SAFETY: previous is live and callbacks still have their refcon.
-            unsafe {
-                previous.invalidate();
-            }
-        }
-        self.session = Some(session);
-        self.format = Some(format);
-        self.parameters = parameters;
-        Ok(())
+        unsafe { owned(session, "create decoder") }
     }
 }
 
 impl VideoDecoder for Decoder {
     fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
+        crate::decode_output::decode_cpu(self, packet)
+    }
+
+    fn decode_for_presentation(&mut self, packet: &EncodedPacket) -> Result<Option<DecoderOutput>> {
         if packet.data.is_empty() {
             return Err(Error::InvalidPacket("empty compressed data"));
         }
@@ -1023,22 +1064,21 @@ impl VideoDecoder for Decoder {
                 ptr::null_mut(),
             )
         };
-        let mut frames = self
-            .output
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        // Drain callback results even when submission failed so a malformed
-        // access unit cannot leave an old error queued for the next keyframe.
-        let output: Result<Vec<_>> = frames.drain(..).collect();
-        status("decode", decode_status)?;
-        let mut output = output?;
-        if output.len() > 1 {
+        let output = std::mem::take(&mut *self.output.lock().expect("decode output poisoned"));
+        if output.multiple {
             return Err(Error::InvalidPacket(
                 "multiple display frames in one packet",
             ));
         }
-        Ok(output.pop())
+        status("decode", decode_status)
+            .and_then(|()| output.frame.transpose())
+            .map_err(|error| {
+                if self.native_output {
+                    Error::NativeDecode(Box::new(error))
+                } else {
+                    error
+                }
+            })
     }
 }
 
@@ -1063,21 +1103,31 @@ unsafe extern "C-unwind" fn decoded(
     _: CMTime,
 ) {
     // SAFETY: the refcon lives until decoder invalidation; the callback image
-    // belongs to VideoToolbox and remains valid during the pixel copy.
-    let output = unsafe { &*context.cast::<DecodeOutput>() };
+    // belongs to VideoToolbox for the duration of the callback.
+    let output = unsafe { &*context.cast::<Mutex<DecodeOutput>>() };
     if code == 0 && image.is_null() && flags.contains(VTDecodeInfoFlags::FrameDropped) {
         return;
     }
     let result = status("decode callback", code).and_then(|()| {
         // SAFETY: non-null image supplied by VideoToolbox is a CVPixelBuffer.
         let image = unsafe { image.as_ref() }.ok_or_else(|| missing("decoded pixels"))?;
-        pixel_frame(image, timestamp(time)?)
+        let pts = timestamp(time)?;
+        #[cfg(target_os = "macos")]
+        if CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA {
+            let width = CVPixelBufferGetWidth(image) as u32;
+            let height = CVPixelBufferGetHeight(image) as u32;
+            crate::frame::validate_dimensions(width, height)?;
+            return Ok(DecoderOutput::Native(crate::NativeDecodedFrame {
+                width,
+                height,
+                pts,
+                surface: crate::DecodedSurface::Macos(MacDecodedSurface::retain(image)),
+            }));
+        }
+        pixel_frame(image, pts).map(DecoderOutput::Cpu)
     });
-    output
-        .0
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .push(result);
+    let mut output = output.lock().expect("decode output poisoned");
+    output.multiple |= output.frame.replace(result).is_some();
 }
 
 fn pixel_frame(image: &CVPixelBuffer, pts: i64) -> Result<DecodedFrame> {

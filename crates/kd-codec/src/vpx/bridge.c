@@ -195,6 +195,7 @@ kd_vpx_decoder *kd_vpx_decoder_new(int32_t kind, uint32_t threads, char *error,
     vpx_codec_dec_cfg_t cfg = {0};
     cfg.threads = threads;
     vpx_codec_iface_t *iface = kind == 8 ? vpx_codec_vp8_dx() : vpx_codec_vp9_dx();
+    /* Decoder flags stay clear of frame threading; VP9 uses row workers below. */
     if (vpx_codec_dec_init(&decoder->codec, iface, &cfg, 0) != VPX_CODEC_OK) {
         codec_error(&decoder->codec, error, error_len);
         if (decoder->codec.priv) vpx_codec_destroy(&decoder->codec);
