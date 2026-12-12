@@ -48,6 +48,8 @@ pub(super) struct CaptureEncoder {
     rate: (u32, u32),
     load: EncodeLoad,
     accepts_native: bool,
+    #[cfg(target_os = "macos")]
+    game_mode: bool,
 }
 
 impl CaptureEncoder {
@@ -63,6 +65,8 @@ impl CaptureEncoder {
             rate,
             load: EncodeLoad::default(),
             accepts_native,
+            #[cfg(target_os = "macos")]
+            game_mode: false,
         }
     }
 
@@ -152,13 +156,24 @@ impl CaptureEncoder {
         });
     }
 
-    pub(super) async fn next_work(&mut self, timing: &Timing) -> Option<VideoEvent> {
+    pub(super) async fn next_work(
+        &mut self,
+        timing: &Timing,
+        #[cfg(target_os = "macos")] game_mode: bool,
+    ) -> Option<VideoEvent> {
+        #[cfg(target_os = "macos")]
+        let profile_changed = game_mode != self.game_mode;
+        #[cfg(not(target_os = "macos"))]
+        let profile_changed = false;
         // While an encoder is busy, retain only the most recent requested rate.
-        if self.pending.is_none()
-            && let Some((bitrate, fps)) = self.next_rate.take()
-        {
+        if self.pending.is_none() && (self.next_rate.is_some() || profile_changed) {
+            let (bitrate, fps) = self.next_rate.take().unwrap_or(self.rate);
             let (previous_bitrate, previous_fps) =
                 std::mem::replace(&mut self.rate, (bitrate, fps));
+            #[cfg(target_os = "macos")]
+            {
+                self.game_mode = game_mode;
+            }
             let reply = self
                 .codec
                 .submit("update video encoder rate", move |encoder| {
@@ -167,6 +182,10 @@ impl CaptureEncoder {
                     }
                     if fps != previous_fps {
                         encoder.set_framerate(fps)?;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if profile_changed {
+                        encoder.set_game_mode(game_mode)?;
                     }
                     Ok(())
                 });

@@ -230,6 +230,11 @@ pub trait VideoEncoder: Send {
     fn set_bitrate(&mut self, bitrate_kbps: u32) -> Result<()>;
     /// Change the frame duration without changing the microsecond timestamp unit.
     fn set_framerate(&mut self, framerate: u32) -> Result<()>;
+    /// On macOS, apply the game profile to subsequent frames at the current rate.
+    #[cfg(target_os = "macos")]
+    fn set_game_mode(&mut self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
     /// Force the next successfully submitted frame to be a keyframe.
     fn request_keyframe(&mut self);
 }

@@ -519,6 +519,7 @@ struct OutputState {
     format: PixelFormat,
     match_diagnostics: Option<match_capture::Diagnostics>,
     app_window: Option<Arc<Mutex<app_window::Regions>>>,
+    desktop: Option<desktop::NativeDesktop>,
 }
 
 struct OutputFrames {
@@ -542,15 +543,10 @@ define_class!(
     // SAFETY: NSObjectProtocol imposes no additional requirements.
     unsafe impl NSObjectProtocol for Output {}
 
-    // SAFETY: Method signatures match the framework protocol; buffers are copied before return.
+    // SAFETY: Method signatures match the framework protocol; buffers are copied or leased.
     unsafe impl SCStreamOutput for Output {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
-        fn did_output(
-            &self,
-            _stream: &SCStream,
-            sample: &CMSampleBuffer,
-            kind: SCStreamOutputType,
-        ) {
+        fn did_output(&self, stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
             if kind != SCStreamOutputType::Screen {
                 return;
             }
@@ -558,7 +554,11 @@ define_class!(
                 app_window::publish_frame(self, regions, sample);
                 return;
             }
-            let frame = copy_frame(sample, self.ivars().format);
+            let leases = self.ivars().desktop.as_ref().and_then(|desktop| {
+                let demand = self.ivars().frames.lock().ok()?.sender.as_ref()?.demand();
+                desktop.leases(stream, demand)
+            });
+            let frame = screen_frame(sample, self.ivars().format, leases);
             if let Some(diagnostics) = &self.ivars().match_diagnostics {
                 diagnostics.record(sample, frame.as_ref().ok().and_then(Option::as_ref));
             }
@@ -589,6 +589,7 @@ impl Output {
         format: PixelFormat,
         match_diagnostics: Option<match_capture::Diagnostics>,
         app_window: Option<Arc<Mutex<app_window::Regions>>>,
+        desktop: Option<desktop::NativeDesktop>,
     ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(OutputState {
             frames: Mutex::new(OutputFrames {
@@ -598,6 +599,7 @@ impl Output {
             format,
             match_diagnostics,
             app_window,
+            desktop,
         });
         // SAFETY: NSObject init is called once after initializing Rust ivars.
         unsafe { msg_send![super(this), init] }
@@ -743,7 +745,7 @@ impl Capturer for MacCapturer {
         Some(Box::<Self>::default())
     }
 
-    fn start(&mut self, display_id: &str, options: CaptureOptions) -> Result<FrameReceiver> {
+    fn start(&mut self, display_id: &str, mut options: CaptureOptions) -> Result<FrameReceiver> {
         options.validate()?;
         self.stop()?;
         if permission_status() != PermissionStatus::Granted {
@@ -763,13 +765,27 @@ impl Capturer for MacCapturer {
         // SAFETY: display is a live SCDisplay from the current snapshot.
         let cg_id = unsafe { display.displayID() };
         let info = display_info(cg_id)?;
+        let desktop = (info.is_primary && virtual_display::kind(cg_id).is_none()).then(|| {
+            options.target_fps = options.target_fps.min(120);
+            desktop::NativeDesktop::new(cg_id, (info.width, info.height), options)
+        });
         let config = stream_configuration(info.width as usize, info.height as usize, options);
+        if desktop.is_some() {
+            // SAFETY: The queue depth is within ScreenCaptureKit's supported range.
+            unsafe { config.setQueueDepth(desktop::NATIVE_QUEUE_DEPTH as isize) };
+        }
         let match_diagnostics = virtual_display::take_match_capture_diagnostics(cg_id).then(|| {
             let excluded = annotation_filter::registry().exclusions(&display).count();
             match_capture::Diagnostics::new(cg_id, &display, &info, excluded)
         });
         let (sender, frames) = frame_channel();
-        let output = Output::new(sender, options.preferred_format, match_diagnostics, None);
+        let output = Output::new(
+            sender,
+            options.preferred_format,
+            match_diagnostics,
+            None,
+            desktop,
+        );
         let starting = Arc::new(Mutex::new(()));
         let _starting = starting.lock().expect("display capture startup");
         let (session, started) = {
@@ -815,6 +831,10 @@ impl Capturer for MacCapturer {
             });
         }
         // The unset source rectangle captures the entire display in its new logical bounds.
+        if let Some(desktop) = &session.output.ivars().desktop {
+            desktop.resize(&session.stream, size, options);
+            return Ok(ready);
+        }
         let config = stream_configuration(size.0 as usize, size.1 as usize, options);
         let callback = RcBlock::new(|error: *mut NSError| {
             // SAFETY: The framework owns the error during the callback, or passes null.
@@ -1063,7 +1083,7 @@ impl MacCapturer {
         self.start_stream(
             filter,
             &config,
-            Output::new(sender, options.preferred_format, None, None),
+            Output::new(sender, options.preferred_format, None, None, None),
         )?;
         Ok(receiver)
     }
@@ -1211,6 +1231,14 @@ fn dirty_rects(
 }
 
 fn copy_frame(sample: &CMSampleBuffer, preference: PixelFormat) -> Result<Option<Frame>> {
+    screen_frame(sample, preference, None)
+}
+
+fn screen_frame(
+    sample: &CMSampleBuffer,
+    preference: PixelFormat,
+    leases: Option<&Arc<tokio::sync::Semaphore>>,
+) -> Result<Option<Frame>> {
     let timestamp = Instant::now();
     let metadata = attachments(sample);
     if metadata
@@ -1224,12 +1252,6 @@ fn copy_frame(sample: &CMSampleBuffer, preference: PixelFormat) -> Result<Option
     let Some(buffer) = (unsafe { sample.image_buffer() }) else {
         return Ok(None);
     };
-    // SAFETY: Screen samples contain CVPixelBuffer objects (CVImageBuffer is its alias).
-    let code = unsafe { CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly) };
-    if code != 0 {
-        return Err(CaptureError::Platform(format!("pixel buffer lock: {code}")));
-    }
-    let _lock = PixelLock(&buffer);
     let width = CVPixelBufferGetWidth(&buffer);
     let height = CVPixelBufferGetHeight(&buffer);
     let code = CVPixelBufferGetPixelFormatType(&buffer);
@@ -1247,6 +1269,37 @@ fn copy_frame(sample: &CMSampleBuffer, preference: PixelFormat) -> Result<Option
     } else {
         width.div_ceil(2) * 2
     };
+    let mut frame = CpuFrame {
+        width: width as u32,
+        height: height as u32,
+        stride,
+        format,
+        data: Bytes::new(),
+        timestamp,
+        dirty_rects: metadata
+            .as_ref()
+            .and_then(|value| dirty_rects(value, width as u32, height as u32)),
+    };
+    if format == PixelFormat::Nv12
+        && let Some(leases) = leases
+        && let Some(surface) = CVPixelBufferGetIOSurface(Some(&buffer))
+        && let Ok(slot) = leases.clone().try_acquire_owned()
+    {
+        frame.stride = CVPixelBufferGetBytesPerRowOfPlane(&buffer, 0);
+        // SAFETY: This is a complete ScreenCaptureKit frame. Retaining the pixel
+        // buffer and pinning its IOSurface prevents reuse until the last consumer drops it.
+        let buffer = unsafe { MacPixelBuffer::with_capture_slot(buffer, surface, slot) };
+        return Ok(Some(Frame {
+            cpu: frame,
+            native: Some(NativeFrame::Macos(buffer)),
+        }));
+    }
+    // SAFETY: Screen samples contain CVPixelBuffer objects (CVImageBuffer is its alias).
+    let code = unsafe { CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly) };
+    if code != 0 {
+        return Err(CaptureError::Platform(format!("pixel buffer lock: {code}")));
+    }
+    let _lock = PixelLock(&buffer);
     let size = stride
         * (height
             + if format == PixelFormat::Nv12 {
@@ -1292,17 +1345,7 @@ fn copy_frame(sample: &CMSampleBuffer, preference: PixelFormat) -> Result<Option
             }
         }
     }
-    let frame = CpuFrame {
-        width: width as u32,
-        height: height as u32,
-        stride,
-        format,
-        data: data.into(),
-        timestamp,
-        dirty_rects: metadata
-            .as_ref()
-            .and_then(|value| dirty_rects(value, width as u32, height as u32)),
-    };
+    frame.data = data.into();
     Ok(Some(
         if preference == PixelFormat::I420 {
             frame.converted(PixelFormat::I420)?
@@ -1417,7 +1460,7 @@ mod tests {
     fn display_resize_probe_ignores_old_samples_and_wrong_sizes() {
         with_platform_context(|| {
             let (sender, _frames) = frame_channel();
-            let output = Output::new(sender, PixelFormat::Bgra, None, None);
+            let output = Output::new(sender, PixelFormat::Bgra, None, None, None);
             let (first, mut received) = tokio::sync::oneshot::channel();
             let requested = Instant::now();
             output.ivars().frames.lock().unwrap().resize = Some(DisplayResize {

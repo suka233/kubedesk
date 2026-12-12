@@ -1,9 +1,87 @@
-use std::thread;
+use std::{sync::atomic::AtomicUsize, thread};
 
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_core_foundation::{CFArray, CFBoolean};
+use tokio::sync::Semaphore;
 
 use super::*;
+
+pub(super) const NATIVE_QUEUE_DEPTH: usize = 5;
+
+pub(super) struct NativeDesktop {
+    display: u32,
+    configuration: Mutex<DesktopConfiguration>,
+    updates: Arc<AtomicUsize>,
+    slots: Arc<Semaphore>,
+}
+
+struct DesktopConfiguration {
+    size: (usize, usize),
+    options: CaptureOptions,
+    native: bool,
+}
+
+impl NativeDesktop {
+    pub(super) fn new(display: u32, size: (u32, u32), options: CaptureOptions) -> Self {
+        Self {
+            display,
+            configuration: Mutex::new(DesktopConfiguration {
+                size: (size.0 as usize, size.1 as usize),
+                options,
+                native: false,
+            }),
+            updates: Arc::new(AtomicUsize::new(0)),
+            // Keep two surfaces available to ScreenCaptureKit even if consumers
+            // cache distinct frames or the encoder is slower than capture.
+            slots: Arc::new(Semaphore::new(NATIVE_QUEUE_DEPTH - 2)),
+        }
+    }
+
+    pub(super) fn leases(&self, stream: &SCStream, demand: FrameDemand) -> Option<&Arc<Semaphore>> {
+        let native =
+            demand.accepts_native && !annotation_filter::registry().has_overlay(self.display);
+        let mut configuration = self.configuration.lock().expect("desktop configuration");
+        if native != configuration.native && self.updates.load(Ordering::Acquire) == 0 {
+            configuration.native = native;
+            self.update(stream, &configuration);
+        }
+        native.then_some(&self.slots)
+    }
+
+    pub(super) fn resize(&self, stream: &SCStream, size: (u32, u32), options: CaptureOptions) {
+        let mut configuration = self.configuration.lock().expect("desktop configuration");
+        configuration.size = (size.0 as usize, size.1 as usize);
+        configuration.options = options;
+        self.update(stream, &configuration);
+    }
+
+    fn update(&self, stream: &SCStream, settings: &DesktopConfiguration) {
+        let mut options = settings.options;
+        options.target_fps = options.target_fps.min(120);
+        if settings.native {
+            options.preferred_format = PixelFormat::Nv12;
+        }
+        let config = stream_configuration(settings.size.0, settings.size.1, options);
+        // SAFETY: Keep the same pool size on a CPU transition while old frames are leased.
+        unsafe { config.setQueueDepth(NATIVE_QUEUE_DEPTH as isize) };
+        if settings.native {
+            // SAFETY: 420v output uses the BT.709 space and matrix for an SDR stream.
+            unsafe { config.setColorSpaceName(kCGColorSpaceITUR_709) };
+        }
+        self.updates.fetch_add(1, Ordering::AcqRel);
+        let updates = self.updates.clone();
+        let native = settings.native;
+        let callback = RcBlock::new(move |error: *mut NSError| {
+            // SAFETY: ScreenCaptureKit owns the error for this callback, or passes null.
+            if let Some(error) = unsafe { error.as_ref() } {
+                tracing::warn!(%error, native, "could not change desktop capture configuration");
+            }
+            updates.fetch_sub(1, Ordering::AcqRel);
+        });
+        // SAFETY: ScreenCaptureKit retains the configuration and copies the block.
+        unsafe { stream.updateConfiguration_completionHandler(&config, Some(&callback)) }
+    }
+}
 
 pub(super) fn window_list(
     options: CGWindowListOption,

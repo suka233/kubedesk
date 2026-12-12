@@ -23,6 +23,11 @@ use kd_sdk::{
     },
 };
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::native;
+
 pub(crate) fn two_displays() -> ResourceFactory {
     let position = Rc::new(Cell::new((1, Point::default())));
     Rc::new(move || {

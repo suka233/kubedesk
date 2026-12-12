@@ -482,7 +482,7 @@ impl MacCapturer {
         self.start_stream(
             &filter,
             &config,
-            Output::new(sender, options.preferred_format, None, Some(regions)),
+            Output::new(sender, options.preferred_format, None, Some(regions), None),
         )?;
         self.session.as_mut().expect("started capture").app_window = Some(Capture {
             region: region.as_ref().clone(),

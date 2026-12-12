@@ -188,6 +188,10 @@ struct Serve {
     /// Set the synthetic display size in pixels (WIDTHxHEIGHT).
     #[arg(long, requires = "pattern", conflicts_with_all = ["pattern_two_displays", "record_input", "pattern_burst", "pattern_resize_after"])]
     pattern_size: Option<measure::Resolution>,
+    /// Generate the synthetic display in IOSurface-backed NV12 buffers on macOS.
+    #[cfg(target_os = "macos")]
+    #[arg(long, requires = "pattern", conflicts_with_all = ["pattern_two_displays", "record_input", "pattern_burst", "pattern_resize_after"])]
+    pattern_native: bool,
     /// Add a second synthetic display.
     #[arg(long, requires = "pattern", conflicts_with = "record_input")]
     pattern_two_displays: bool,
@@ -650,14 +654,24 @@ async fn serve_host(config: ClientConfig, serve: Serve) -> Result<()> {
     if serve.synthetic_camera {
         options.assistance.camera = Some(std::sync::Arc::new(kd_sdk::SyntheticCamera));
     }
-    let mut host = if serve.pattern_two_displays
+    #[cfg(target_os = "macos")]
+    let native_pattern = serve
+        .pattern_native
+        .then(|| recording_pattern::native(serve.pattern_size))
+        .transpose()?;
+    #[cfg(not(target_os = "macos"))]
+    let native_pattern = None;
+    let mut host = if native_pattern.is_some()
+        || serve.pattern_two_displays
         || serve.record_input.is_some()
         || serve.pattern_codec.is_some()
         || serve.pattern_resize_after.is_some()
         || serve.pattern_burst
         || serve.pattern_size.is_some()
     {
-        let resources = if serve.pattern_two_displays {
+        let resources = if native_pattern.is_some() {
+            native_pattern
+        } else if serve.pattern_two_displays {
             Some(recording_pattern::two_displays())
         } else if let Some(size) = serve.pattern_size {
             Some(recording_pattern::sized(size.width, size.height)?)

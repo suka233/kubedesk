@@ -53,6 +53,12 @@ pub(super) fn is_excluded(id: u64) -> bool {
 }
 
 impl Registry {
+    pub(super) fn has_overlay(&self, display: u32) -> bool {
+        self.windows
+            .values()
+            .any(|window| window.display.is_none_or(|id| id == display))
+    }
+
     pub fn filter(&self, display: &SCDisplay) -> Retained<SCContentFilter> {
         display_filter(display, self.exclusions(display))
     }
