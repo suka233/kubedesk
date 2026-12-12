@@ -27,6 +27,9 @@ mod platform;
 mod platform;
 #[cfg(kd_vpx)]
 mod vpx;
+#[cfg(all(test, feature = "platform", target_os = "macos"))]
+#[path = "windows/decoder.rs"]
+mod windows_decoder;
 
 pub use convert::{i420_to_bgra, to_i420};
 pub use frame::{DecodedFrame, PixelFormat, Plane, RawFrame};
@@ -288,11 +291,14 @@ pub fn available_decoders() -> Vec<CodecInfo> {
     #[cfg(all(feature = "platform", target_os = "android"))]
     codecs.extend(android::decoders());
     #[cfg(kd_dav1d)]
-    if dav1d::Decoder::new().is_ok() {
-        codecs.push(CodecInfo {
+    {
+        let av1 = CodecInfo {
             kind: CodecKind::Av1,
             hardware: false,
-        });
+        };
+        if !codecs.contains(&av1) && dav1d::Decoder::new().is_ok() {
+            codecs.push(av1);
+        }
     }
     codecs
 }
@@ -404,7 +410,8 @@ pub fn create_decoder(kind: CodecKind) -> Result<Box<dyn VideoDecoder>> {
     create_decoder_with_info(info)
 }
 
-/// Select an exact decoder backend; software AV1 uses dav1d when linked.
+/// Select a decoder with the requested codec and hardware classification.
+/// Windows software AV1 prefers Media Foundation and can fall back to linked dav1d.
 pub fn create_decoder_with_info(info: CodecInfo) -> Result<Box<dyn VideoDecoder>> {
     let decoder = create_decoder_backend(info)?;
     #[cfg(feature = "platform")]
@@ -426,6 +433,10 @@ fn create_decoder_backend(info: CodecInfo) -> Result<Box<dyn VideoDecoder>> {
     }
     #[cfg(kd_dav1d)]
     if kind == CodecKind::Av1 && !info.hardware {
+        #[cfg(all(feature = "platform", target_os = "windows"))]
+        if let Ok(decoder) = platform::Decoder::new(info) {
+            return Ok(Box::new(decoder));
+        }
         return Ok(Box::new(dav1d::Decoder::new()?));
     }
     #[cfg(all(

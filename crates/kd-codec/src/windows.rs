@@ -13,7 +13,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{E_POINTER, HMODULE},
+        Foundation::{E_NOTIMPL, E_POINTER, HMODULE},
         Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D},
         Media::MediaFoundation::*,
         Storage::FileSystem::{
@@ -38,6 +38,8 @@ use crate::{
     native::{self, EncoderState},
 };
 
+#[path = "windows/decoder.rs"]
+mod decoder;
 #[path = "windows_gpu.rs"]
 mod gpu;
 
@@ -259,8 +261,11 @@ impl Activations {
         } else {
             MFT_CATEGORY_VIDEO_DECODER
         };
+        let sized_decoder = !encoding && decoder::probe_bytes(info.kind).is_some();
         let flags = (if info.hardware {
             MFT_ENUM_FLAG_HARDWARE
+        } else if sized_decoder {
+            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT
         } else {
             MFT_ENUM_FLAG_SYNCMFT
         }) | MFT_ENUM_FLAG_SORTANDFILTER;
@@ -269,7 +274,10 @@ impl Activations {
             count: 0,
         };
         let input = Some(if encoding { &raw } else { &compressed } as *const _);
-        let output = Some(if encoding { &compressed } else { &raw } as *const _);
+        // Verify actual NV12 output for these decoders, even if their
+        // registration lists only a generic video output type.
+        let output =
+            (!sized_decoder).then_some(if encoding { &compressed } else { &raw } as *const _);
         // SAFETY: filters and output storage are live; the returned COM array
         // is released, element by element, through the guard below.
         mf("enumerate transforms", unsafe {
@@ -336,6 +344,9 @@ fn probe(encoding: bool) -> Vec<CodecInfo> {
         let Ok(_runtime) = setup_step(trace, "initialize Media Foundation", Runtime::new) else {
             return false;
         };
+        if !encoding && let Some(packet) = decoder::probe_packet(info.kind) {
+            return Transform::verified_decoder(info, &packet).is_ok();
+        }
         let mut transform = match Transform::new(info, encoding.then(EncoderConfig::default)) {
             Ok(transform) => transform,
             Err(error) => {
@@ -371,8 +382,7 @@ fn probe_candidates(
             [true, false]
         } {
             // Only the system H.264 encoder is offered as a software fallback.
-            // AV1 software decoding belongs to dav1d, never an enumerated MFT.
-            if !hardware && (kind == CodecKind::Av1 || (encoding && kind != CodecKind::H264)) {
+            if !hardware && encoding && kind != CodecKind::H264 {
                 continue;
             }
             let info = CodecInfo { kind, hardware };
@@ -477,7 +487,14 @@ impl Worker {
             move || {
                 let runtime = setup_step(trace, "initialize Media Foundation", Runtime::new)
                     .map_err(|value| error("codec runtime", value))?;
-                let transform = Transform::with_cbr_fallback(info, config, vbr_rejected)?;
+                let transform = if !encoding && let Some(packet) = decoder::probe_packet(info.kind)
+                {
+                    // Select the same working candidate as the capability probe.
+                    let activation = Transform::verified_decoder(info, &packet)?;
+                    Transform::activate(&activation, info, None, CBR)?
+                } else {
+                    Transform::with_cbr_fallback(info, config, vbr_rejected)?
+                };
                 transform.log_encoder(None);
                 Ok(RunningCodec {
                     native: Some((transform, runtime)),
@@ -562,6 +579,23 @@ impl RunningCodec {
         }
     }
 
+    fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
+        let (transform, _) = self.native.as_mut().expect("initialized decoder worker");
+        if !transform.streaming {
+            let info = transform.info;
+            let input = decoder::InputType::from_packet(info.kind, &packet.data)?;
+            if let Err(reason) = transform.configure(None, Some(&input)) {
+                let activation = transform.activation.clone();
+                let (previous, runtime) = self.native.take().expect("decoder worker");
+                drop(previous);
+                // A failed setup can leave partially applied media types.
+                self.native = Some((Transform::activate(&activation, info, None, CBR)?, runtime));
+                return Err(reason);
+            }
+        }
+        transform.decode(packet)
+    }
+
     fn request(&mut self, command: Command, deadline: Instant) -> Result<Response> {
         let (transform, _) = self.native.as_mut().expect("initialized codec worker");
         match command {
@@ -607,7 +641,7 @@ impl RunningCodec {
                     .encode_d3d11(&texture, pts, force || changed)
                     .map(|(packets, timing)| Response::Packets(packets, timing))
             }
-            Command::Decode(packet) => transform.decode(&packet).map(Response::Frame),
+            Command::Decode(packet) => self.decode(&packet).map(Response::Frame),
             Command::Bitrate(bitrate) => {
                 let _lifecycle = encoder_lifecycle_until(true, deadline)?;
                 match transform.bitrate(bitrate) {
@@ -961,8 +995,7 @@ impl Decoder {
         if !matches!(
             info.kind,
             CodecKind::H264 | CodecKind::H265 | CodecKind::Av1
-        ) || (info.kind == CodecKind::Av1 && !info.hardware)
-        {
+        ) {
             return Err(Error::UnsupportedCodec(info.kind));
         }
         Ok(Self {
@@ -990,6 +1023,7 @@ struct Transform {
     output: u32,
     need_input: u32,
     have_output: u32,
+    event_wait_limit: Duration,
     info: CodecInfo,
     config: Option<EncoderConfig>,
     rate_control: u32,
@@ -1183,7 +1217,7 @@ impl Transform {
         };
         for activation in activations.values().iter().flatten() {
             let result = Self::activate(activation, info, config.clone(), rate_control)
-                .and_then(|mut instance| match instance.configure(device) {
+                .and_then(|mut instance| match instance.configure(device, None) {
                     Ok(()) => Ok(instance),
                     Err(reason) if rate_control == PEAK_CONSTRAINED_VBR
                         && (device.is_none() || instance.gpu.is_some()) => {
@@ -1196,7 +1230,7 @@ impl Transform {
                         setup_step(cbr_trace, "retry CBR", || {
                             drop(instance);
                             let mut fallback = Self::activate(activation, info, config.clone(), CBR)?;
-                            fallback.configure(device)?;
+                            fallback.configure(device, None)?;
                             fallback.vbr_fallback = Some(reason.to_string());
                             Ok(fallback)
                         })
@@ -1244,6 +1278,7 @@ impl Transform {
             output: 0,
             need_input: 0,
             have_output: 0,
+            event_wait_limit: Duration::from_secs(2),
             info,
             config,
             rate_control,
@@ -1285,7 +1320,11 @@ impl Transform {
         })
     }
 
-    fn configure(&mut self, device: Option<&ID3D11Device>) -> Result<()> {
+    fn configure(
+        &mut self,
+        device: Option<&ID3D11Device>,
+        decoder_input: Option<&decoder::InputType>,
+    ) -> Result<()> {
         let trace = self.setup_trace();
         // SAFETY: all COM calls are confined to the initialized worker thread;
         // pointers reference live typed objects and writable local outputs.
@@ -1436,12 +1475,15 @@ impl Transform {
                             set_control(&codec, &CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
                     }
                 }
-                let input = media_type(subtype(self.info.kind), None)?;
+                let input = match decoder_input {
+                    Some(format) => format.media_type(self.info.kind)?,
+                    None => media_type(subtype(self.info.kind), None)?,
+                };
                 mf(
                     "decoder input type",
                     self.transform.SetInputType(self.input, &input, 0),
                 )?;
-                self.output_type()?;
+                self.output_type(decoder_input.map(|input| input.dimensions))?;
                 None
             };
             self.streaming = true;
@@ -1510,20 +1552,34 @@ impl Transform {
         );
     }
 
-    fn output_type(&self) -> Result<()> {
+    fn output_type(&self, initial_size: Option<(u32, u32)>) -> Result<()> {
         // SAFETY: available types are owned COM results; NV12 is the only layout
         // accepted here, and dimensions/strides are checked before pixel reads.
         unsafe {
             for index in 0..128 {
-                let media = mf(
-                    "decoder output types",
-                    self.transform.GetOutputAvailableType(self.output, index),
-                )?;
+                let available = self.transform.GetOutputAvailableType(self.output, index);
+                if initial_size.is_some()
+                    && available
+                        .as_ref()
+                        .is_err_and(|value| matches!(value.code(), MF_E_NO_MORE_TYPES | E_NOTIMPL))
+                {
+                    break;
+                }
+                let media = mf("decoder output types", available)?;
                 if media.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_NV12)
                     && self.transform.SetOutputType(self.output, &media, 0).is_ok()
                 {
                     return Ok(());
                 }
+            }
+            if let Some(dimensions) = initial_size {
+                // Supply an initial output type if the MFT needs a sample
+                // before it can describe its preferred format and layout.
+                let media = decoder::sized_video_type(MFVideoFormat_NV12, dimensions)?;
+                return mf(
+                    "initial decoder NV12 output type",
+                    self.transform.SetOutputType(self.output, &media, 0),
+                );
             }
         }
         Err(error("decoder output type", "NV12 unavailable"))
@@ -1533,7 +1589,7 @@ impl Transform {
         let Some(events) = &mut self.events else {
             return Ok(());
         };
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + self.event_wait_limit;
         while if input {
             self.need_input == 0
         } else {
@@ -1649,9 +1705,13 @@ impl Transform {
                     return Ok(TransformOutput::NeedInput);
                 }
                 MF_E_TRANSFORM_STREAM_CHANGE if self.config.is_none() => {
-                    self.output_type()?;
+                    self.output_type(None)?;
                     if let Some(diagnostics) = diagnostics.as_deref_mut() {
                         diagnostics.renegotiated = true;
+                    }
+                    if self.events.is_some() && decoder::probe_bytes(self.info.kind).is_some() {
+                        self.have_output = self.have_output.saturating_sub(1);
+                        self.wait(false)?;
                     }
                 }
                 value => {
@@ -1868,6 +1928,7 @@ impl Transform {
 
     fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<DecodedFrame>> {
         let nals = if self.info.kind == CodecKind::Av1 {
+            native::av1_sequence(&packet.data)?;
             Vec::new()
         } else {
             native::annex_b(&packet.data)?
@@ -2320,6 +2381,53 @@ mod tests {
             .filter(|info| info.kind == CodecKind::H265)
             .collect();
         println!("Application HEVC decoder probe: {usable:?}");
+    }
+
+    #[test]
+    #[ignore = "requires the Windows HEVC video decoder"]
+    fn hevc_decoder_probe_and_first_frame() -> Result<()> {
+        verify_windows_decoder(CodecKind::H265)
+    }
+
+    #[test]
+    #[ignore = "requires the Windows AV1 video decoder"]
+    fn av1_decoder_probe_and_first_frame() -> Result<()> {
+        verify_windows_decoder(CodecKind::Av1)
+    }
+
+    fn verify_windows_decoder(kind: CodecKind) -> Result<()> {
+        // Use the MF probe and constructor directly so linked software codecs
+        // cannot satisfy a test for a Windows extension.
+        let usable: Vec<_> = decoders()
+            .into_iter()
+            .filter(|info| info.kind == kind)
+            .collect();
+        assert!(
+            !usable.is_empty(),
+            "{kind:?} absent from the Media Foundation decoder probe. Hardware: {:?}. Software: {:?}.",
+            Decoder::new(CodecInfo {
+                kind,
+                hardware: true,
+            })
+            .err(),
+            Decoder::new(CodecInfo {
+                kind,
+                hardware: false,
+            })
+            .err(),
+        );
+        let packet = decoder::probe_packet(kind).expect("decoder fixture");
+        let advertised = crate::available_decoders();
+        for info in usable {
+            assert!(advertised.contains(&info));
+            let frame = Decoder::new(info)?
+                .decode(&packet)?
+                .expect("first fixture frame");
+            assert_eq!((frame.width, frame.height), (320, 192));
+            assert_eq!(frame.pts, packet.pts);
+            println!("{info:?} decoded {}x{}", frame.width, frame.height);
+        }
+        Ok(())
     }
 
     #[test]
