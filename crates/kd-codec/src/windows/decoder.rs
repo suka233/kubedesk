@@ -28,6 +28,14 @@ pub(super) const PROBE_DIMENSIONS: (u32, u32) = (320, 192);
 pub(super) fn probe_access_units(kind: CodecKind) -> Option<[&'static [u8]; 3]> {
     // Packet boundaries from the encoded fixture. Each sample carries one picture.
     let (bytes, second, third): (&[u8], _, _) = match kind {
+        CodecKind::H264 => (
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/mf-probe.h264"
+            )),
+            151,
+            187,
+        ),
         CodecKind::H265 => (
             include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -52,11 +60,17 @@ pub(super) fn probe_access_units(kind: CodecKind) -> Option<[&'static [u8]; 3]> 
 #[cfg(target_os = "windows")]
 pub(super) fn probe_packets(kind: CodecKind) -> Option<[EncodedPacket; 3]> {
     let units = probe_access_units(kind)?;
-    Some(std::array::from_fn(|index| EncodedPacket {
+    let mut packets = std::array::from_fn(|index| EncodedPacket {
         data: units[index].to_vec(),
         keyframe: index == 0,
         pts: [123_000, 156_333, 189_667][index],
-    }))
+    });
+    if kind == CodecKind::H264
+        && let Some(data) = crate::h264::SpsCache::default().rewrite_packet(&packets[0].data)
+    {
+        packets[0].data = data;
+    }
+    Some(packets)
 }
 
 #[cfg(target_os = "windows")]
@@ -83,19 +97,23 @@ pub(super) fn verify_probe_frames(
                 ),
             ));
         }
-        if d3d11
-            && !matches!(
-                frame,
-                DecoderOutput::Native(NativeDecodedFrame {
-                    surface: DecodedSurface::D3d11(_),
-                    ..
-                })
-            )
-        {
-            return Err(error(
-                "decode probe frame",
-                format_args!("frame {number}: expected a D3D11 surface"),
-            ));
+        if d3d11 {
+            let DecoderOutput::Native(NativeDecodedFrame {
+                surface: DecodedSurface::D3d11(surface),
+                ..
+            }) = frame
+            else {
+                return Err(error(
+                    "decode probe frame",
+                    format_args!("frame {number}: expected a D3D11 surface"),
+                ));
+            };
+            surface.shared_bgra().map_err(|reason| {
+                error(
+                    "present decoder probe frame",
+                    format_args!("frame {number}: {reason}"),
+                )
+            })?;
         }
     }
     Ok(())
@@ -129,24 +147,33 @@ impl Transform {
 
     pub(super) fn open_decoder(info: CodecInfo, device: Option<DecodeDevice>) -> Result<Self> {
         let candidate = Self::select_decoder(info, device.as_ref())?;
-        if probe_access_units(info.kind).is_none() {
+        if info.kind == CodecKind::H264 && device.is_none() {
             return Ok(candidate);
         }
         // Reopen the verified candidate so the real stream starts with its
         // own media types, reference pictures and timestamp base.
         let activation = candidate.activation.clone();
         drop(candidate);
-        Self::activate_decoder(&activation, info, device)
+        let mut decoder = Self::activate_decoder(&activation, info, device)?;
+        if info.kind == CodecKind::H264 {
+            decoder.configure(None, None)?;
+        }
+        Ok(decoder)
     }
 
     pub(super) fn select_decoder(info: CodecInfo, device: Option<&DecodeDevice>) -> Result<Self> {
-        let packets = probe_packets(info.kind);
+        let d3d11 = device.is_some();
+        let packets = if d3d11 || info.kind != CodecKind::H264 {
+            probe_packets(info.kind)
+        } else {
+            None
+        };
         let input = packets
             .as_ref()
+            .filter(|_| info.kind != CodecKind::H264)
             .map(|packets| InputType::from_packet(info.kind, &packets[0].data))
             .transpose()?;
         let activations = Activations::new(info, false, None)?;
-        let d3d11 = device.is_some();
         tracing::debug!(
             codec = ?info.kind, hardware = info.hardware, d3d11, candidates = activations.count,
             "Media Foundation decoder candidates"
@@ -178,7 +205,7 @@ impl Transform {
                     return Ok(candidate);
                 }
                 Err(error) => {
-                    tracing::debug!(codec = ?info.kind, hardware = info.hardware, d3d11, ?mft, %error, "Media Foundation decoder probe rejected candidate");
+                    tracing::trace!(codec = ?info.kind, hardware = info.hardware, d3d11, ?mft, %error, "Media Foundation decoder probe rejected candidate");
                     last_error = error;
                 }
             }
@@ -442,6 +469,66 @@ impl<'a> Bits<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_decoder_crops_av1_1082_to_1080() {
+        use crate::decode_output::crop_decoder_padding;
+
+        let (width, height) = (1920, 1082);
+        let stride = 2048;
+        let luma_bytes = stride * height as usize;
+        let mut nv12 = vec![0xee; luma_bytes + stride * (height / 2) as usize];
+        nv12[..stride * 1080].fill(24);
+        for pair in nv12[luma_bytes..luma_bytes + stride * 540].chunks_exact_mut(2) {
+            pair.copy_from_slice(&[111, 162]);
+        }
+        let (visible_width, visible_height) =
+            crop_decoder_padding((width, height), Some((1920, 1080)));
+        let frame = native::visible_nv12(
+            &nv12,
+            (width, height),
+            stride,
+            (0, 0, visible_width, visible_height),
+            42,
+        )
+        .expect("cropped NV12");
+        assert_eq!((frame.width, frame.height, frame.pts), (1920, 1080, 42));
+        for (plane, (length, value)) in
+            frame
+                .planes
+                .iter()
+                .zip([(1920 * 1080, 24), (960 * 540, 111), (960 * 540, 162)])
+        {
+            assert_eq!(plane.len(), length);
+            assert!(plane.iter().all(|&pixel| pixel == value));
+        }
+
+        assert_eq!(crop_decoder_padding((width, height), None), (width, height));
+        for size in [(1920, 1082), (1921, 1080), (1920, 1083), (1903, 1080)] {
+            assert_eq!(
+                crop_decoder_padding((width, height), Some(size)),
+                (width, height)
+            );
+        }
+        assert_eq!(
+            crop_decoder_padding((1936, 1096), Some((1920, 1080))),
+            (1920, 1080),
+        );
+    }
+
+    #[test]
+    fn h264_probe_packets_carry_one_picture_each() {
+        let units = probe_access_units(CodecKind::H264).expect("H.264 fixture");
+        for (unit, expected) in units.into_iter().zip([5, 1, 1]) {
+            let nals = native::annex_b(unit).expect("Annex B fixture");
+            let slices: Vec<_> = nals
+                .iter()
+                .map(|nal| native::nal_type(CodecKind::H264, nal))
+                .filter(|ty| (1..=5).contains(ty))
+                .collect();
+            assert_eq!(slices, [expected]);
+        }
+    }
 
     #[test]
     fn probe_headers_report_coded_dimensions() {

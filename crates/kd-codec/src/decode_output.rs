@@ -73,9 +73,7 @@ impl NativeDecodedFrame {
             #[cfg(all(feature = "platform", target_os = "macos"))]
             DecodedSurface::Macos(ref surface) => surface.read_bgra(),
             #[cfg(all(feature = "platform", target_os = "windows"))]
-            DecodedSurface::D3d11(ref surface) => {
-                crate::i420_to_bgra(&surface.read_i420(self.pts)?.as_raw())
-            }
+            DecodedSurface::D3d11(ref surface) => surface.read_bgra(),
         }
     }
 }
@@ -89,4 +87,21 @@ pub(crate) fn decode_cpu(
         .decode_for_presentation(packet)?
         .map(DecoderOutput::into_cpu)
         .transpose()
+}
+
+#[cfg(any(
+    all(target_os = "windows", any(feature = "platform", kd_dav1d)),
+    all(test, feature = "platform", target_os = "macos")
+))]
+pub(crate) fn crop_decoder_padding(
+    decoded: (u32, u32),
+    expected: Option<(u32, u32)>,
+) -> (u32, u32) {
+    const MAX_PADDING: u32 = 16;
+    expected
+        .filter(|&(width, height)| {
+            matches!(decoded.0.checked_sub(width), Some(0..=MAX_PADDING))
+                && matches!(decoded.1.checked_sub(height), Some(0..=MAX_PADDING))
+        })
+        .unwrap_or(decoded)
 }

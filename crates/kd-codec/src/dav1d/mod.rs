@@ -55,7 +55,11 @@ pub(crate) fn sequence(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     Ok((dimensions[0], dimensions[1], config))
 }
 
-pub(crate) struct Decoder(NonNull<c_void>);
+pub(crate) struct Decoder {
+    handle: NonNull<c_void>,
+    #[cfg(target_os = "windows")]
+    visible_size: Option<(u32, u32)>,
+}
 
 // SAFETY: the decoder owns all its state. Calls require exclusive access and
 // dav1d's worker threads never borrow Rust data across a call.
@@ -75,8 +79,18 @@ impl Decoder {
         let mut status = 0;
         // SAFETY: status is writable; the bridge bounds the native settings.
         NonNull::new(unsafe { kd_dav1d_new(crate::default_threads(), &mut status) })
-            .map(Self)
+            .map(|handle| Self {
+                handle,
+                #[cfg(target_os = "windows")]
+                visible_size: None,
+            })
             .ok_or_else(|| error(status))
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn with_output_size(mut self, size: Option<(u32, u32)>) -> Self {
+        self.visible_size = size;
+        self
     }
 }
 
@@ -96,7 +110,7 @@ impl VideoDecoder for Decoder {
         // the decoder, and writes the initialized output structure.
         let status = unsafe {
             kd_dav1d_decode(
-                self.0.as_ptr(),
+                self.handle.as_ptr(),
                 packet.data.as_ptr(),
                 packet.data.len(),
                 packet.pts,
@@ -108,10 +122,21 @@ impl VideoDecoder for Decoder {
             1 => {}
             _ => return Err(error(status)),
         }
-        let mut output = DecodedFrame::new(image.width, image.height, image.pts)?;
+        let size = (image.width, image.height);
+        #[cfg(target_os = "windows")]
+        let size = {
+            crate::frame::validate_dimensions(size.0, size.1)?;
+            crate::decode_output::crop_decoder_padding(size, self.visible_size)
+        };
+        let mut output = DecodedFrame::new(size.0, size.1, image.pts)?;
         for index in 0..3 {
             let width = output.strides[index];
-            if image.planes[index].is_null() || image.strides[index] < width as isize {
+            let decoded_width = if index == 0 {
+                image.width
+            } else {
+                image.width.div_ceil(2)
+            };
+            if image.planes[index].is_null() || image.strides[index] < decoded_width as isize {
                 return Err(Error::InvalidFrame("dav1d returned an invalid plane"));
             }
             for (row, target) in output.planes[index].chunks_exact_mut(width).enumerate() {
@@ -132,7 +157,7 @@ impl VideoDecoder for Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         // SAFETY: the unique handle was returned by new and is freed once.
-        unsafe { kd_dav1d_free(self.0.as_ptr()) };
+        unsafe { kd_dav1d_free(self.handle.as_ptr()) };
     }
 }
 

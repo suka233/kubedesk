@@ -299,6 +299,7 @@ pub fn available_encoders() -> Vec<CodecInfo> {
 
 /// Probe decoders, including dav1d only when linked and successfully opened.
 /// macOS caches the VideoToolbox result for the lifetime of the process.
+/// Windows keeps AV1 available through explicit backend selection.
 pub fn available_decoders() -> Vec<CodecInfo> {
     #[allow(unused_mut)]
     let mut codecs = vpx_codecs(cfg!(kd_vpx));
@@ -310,7 +311,8 @@ pub fn available_decoders() -> Vec<CodecInfo> {
     #[cfg(all(feature = "platform", target_os = "android"))]
     codecs.extend(android::decoders());
     #[cfg(kd_dav1d)]
-    {
+    if !cfg!(target_os = "windows") {
+        // Windows sessions must supply the visible size before offering AV1.
         let av1 = CodecInfo {
             kind: CodecKind::Av1,
             hardware: false,
@@ -440,7 +442,26 @@ pub fn create_presentation_decoder(
     info: CodecInfo,
     target: DecodeTarget,
 ) -> Result<Box<dyn VideoDecoder>> {
-    let decoder = create_decoder_backend(info, target)?;
+    create_presentation_decoder_inner(info, target, None)
+}
+
+/// Select a decoder for a stream with a fixed visible size from stream metadata.
+/// Windows Media Foundation and dav1d can crop up to 16 trailing pixels per dimension.
+pub fn create_presentation_decoder_with_size(
+    info: CodecInfo,
+    target: DecodeTarget,
+    size: (u32, u32),
+) -> Result<Box<dyn VideoDecoder>> {
+    frame::validate_dimensions(size.0, size.1)?;
+    create_presentation_decoder_inner(info, target, Some(size))
+}
+
+fn create_presentation_decoder_inner(
+    info: CodecInfo,
+    target: DecodeTarget,
+    size: Option<(u32, u32)>,
+) -> Result<Box<dyn VideoDecoder>> {
+    let decoder = create_decoder_backend(info, target, size)?;
     #[cfg(feature = "platform")]
     if info.kind == CodecKind::H264 {
         return Ok(Box::new(h264::Decoder::new(decoder)));
@@ -448,7 +469,11 @@ pub fn create_presentation_decoder(
     Ok(decoder)
 }
 
-fn create_decoder_backend(info: CodecInfo, _target: DecodeTarget) -> Result<Box<dyn VideoDecoder>> {
+fn create_decoder_backend(
+    info: CodecInfo,
+    _target: DecodeTarget,
+    _size: Option<(u32, u32)>,
+) -> Result<Box<dyn VideoDecoder>> {
     let kind = info.kind;
     #[cfg(all(feature = "platform", target_os = "android"))]
     if !info.hardware {
@@ -461,15 +486,21 @@ fn create_decoder_backend(info: CodecInfo, _target: DecodeTarget) -> Result<Box<
     #[cfg(kd_dav1d)]
     if kind == CodecKind::Av1 && !info.hardware {
         #[cfg(all(feature = "platform", target_os = "windows"))]
-        if let Ok(decoder) = platform::Decoder::for_presentation(info, _target) {
+        if let Ok(decoder) = platform::Decoder::for_presentation(info, _target, _size) {
             return Ok(Box::new(decoder));
         }
-        return Ok(Box::new(dav1d::Decoder::new()?));
+        let decoder = dav1d::Decoder::new()?;
+        #[cfg(target_os = "windows")]
+        let decoder = decoder.with_output_size(_size);
+        return Ok(Box::new(decoder));
     }
-    #[cfg(all(
-        feature = "platform",
-        any(target_os = "macos", target_os = "ios", target_os = "windows")
-    ))]
+    #[cfg(all(feature = "platform", target_os = "windows"))]
+    if matches!(kind, CodecKind::H264 | CodecKind::H265 | CodecKind::Av1) {
+        return Ok(Box::new(platform::Decoder::for_presentation(
+            info, _target, _size,
+        )?));
+    }
+    #[cfg(all(feature = "platform", any(target_os = "macos", target_os = "ios")))]
     if matches!(kind, CodecKind::H264 | CodecKind::H265 | CodecKind::Av1) {
         return Ok(Box::new(platform::Decoder::for_presentation(
             info, _target,
