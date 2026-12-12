@@ -1716,6 +1716,7 @@ impl HostSession {
             .contains(&wire::Feature::CursorFollow)
             .then(CursorFeedback::default);
         let mut congestion = CongestionController::default();
+        let mut restored_video_after: Option<(u64, Instant)> = None;
         macro_rules! match_video {
             () => {
                 MatchWindowVideo {
@@ -1723,6 +1724,7 @@ impl HostSession {
                     concurrent: &mut concurrent,
                     outputs: &mut outputs,
                     congestion: &congestion,
+                    restored_video_after: &mut restored_video_after,
                 }
             };
         }
@@ -1793,7 +1795,12 @@ impl HostSession {
                         .get(active.id)
                         .is_some_and(|display| display.is_virtual)
                 });
+            let restoring_match = self
+                .match_window_operation
+                .as_ref()
+                .is_some_and(|operation| operation.restoring);
             let matching = self.match_window_operation.is_some();
+            let applying_match = matching && !restoring_match;
             let app_view_pending = self.app_view_operation.is_some();
             let display_operating = matching || app_view_pending;
             if !display_operating {
@@ -1827,7 +1834,7 @@ impl HostSession {
                     self.notify_match_taken_over(by).await?;
                 }
                 if std::mem::take(&mut end_match_requested) && self.matched_display.is_some() {
-                    self.end_match_window(wire::VirtualDisplayStatus::Success);
+                    self.restore_match_locally();
                     continue;
                 }
                 #[cfg(feature = "workspace")]
@@ -1847,8 +1854,8 @@ impl HostSession {
                     }
                     continue;
                 }
-                if let Some(request) = match_requests.pop_front() {
-                    self.match_window_request(request, &grants, match_video!())
+                if let Some((request, canceling)) = match_requests.pop_front() {
+                    self.match_window_request(request, canceling, &grants, match_video!())
                         .boxed_local()
                         .await?;
                     continue;
@@ -2015,7 +2022,7 @@ impl HostSession {
                         std::future::pending().await
                     }
                 }, if !matching => {
-                    self.end_match_window(wire::VirtualDisplayStatus::Success);
+                    self.restore_match_locally();
                 }
                 _ = match_slot.changed(), if match_negotiated => {
                     if desktop_ready && !desktop_paused && !agent_session && has_display_access(&grants)
@@ -2040,7 +2047,7 @@ impl HostSession {
                         Some(Payload::Pong(_)) => {},
                         Some(Payload::SelectDisplay(select)) => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
-                            if !multi_match && (matching || self.matched_display.is_some()) { continue; }
+                            if applying_match || (!multi_match && (matching || self.matched_display.is_some())) { continue; }
                             if display_operating || desktop_locked {
                                 selection_after_match = Some(Payload::SelectDisplay(select));
                                 continue;
@@ -2102,7 +2109,7 @@ impl HostSession {
                         }
                         Some(Payload::SubscribeDisplays(mut request)) if multi_display => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
-                            if !multi_match && (matching || self.matched_display.is_some()) { continue; }
+                            if applying_match || (!multi_match && (matching || self.matched_display.is_some())) { continue; }
                             request.display_ids.retain(|&id| !self.app_window_excluded(id));
                             if !super::media::valid_display_subscription(&request.display_ids, |id| self.displays.is_app_view_window(id))
                                 || self.session.ready().expect("authenticated").recording_required && request.display_ids.len() > 1 {
@@ -2150,7 +2157,10 @@ impl HostSession {
                         Some(Payload::MatchWindowRequest(request)) => {
                             self.receive_match_window_request(&request)?;
                             if match_requests.len() >= 16 { return Err(Error::Protocol("too many pending window match requests")); }
-                            match_requests.push_back(request);
+                            let canceling = request.action() == wire::MatchWindowAction::End
+                                && self.cancel_match_operation(wire::VirtualDisplayStatus::NotFound);
+                            selection_after_match = None;
+                            match_requests.push_back((request, canceling));
                         }
                         Some(payload @ (Payload::AppViewRequest(_) | Payload::AppViewMultiRequest(_)))
                             if app_view_negotiated && (matches!(payload, Payload::AppViewMultiRequest(_)) == app_view_multi) => {
@@ -2352,7 +2362,7 @@ impl HostSession {
                             }
                         }
                         Some(HostCommand::EndMatchWindow) => {
-                            end_match_requested = true;
+                            end_match_requested = !self.cancel_match_operation(wire::VirtualDisplayStatus::Success);
                         }
                         Some(HostCommand::EndAppView) => {
                             self.end_app_view(AppViewEnd::new(wire::AppViewEndReason::HostEnded), match_video!());
@@ -2528,6 +2538,12 @@ impl HostSession {
                         VideoEvent::AppViewCaptureDelayed => unreachable!("handled capture delay"),
                         VideoEvent::Captured(None) => unreachable!("handled capture end"),
                         VideoEvent::Captured(Some((frame, refresh))) => {
+                            if restoring_match && self.displays.get(display_id).is_some_and(|display| !display.is_virtual) {
+                                continue;
+                            }
+                            if restored_video_after.is_some_and(|(id, after)| id == display_id && frame.timestamp < after) {
+                                continue;
+                            }
                             #[cfg(feature = "workspace")]
                             if index.is_none() {
                                 self.workspace_frame(&frame).await?;
@@ -2630,6 +2646,11 @@ impl HostSession {
                         None => capture.as_mut().expect("active capture branch"),
                     };
                     active.last_pts = encoded.pts;
+                    if restoring_match && self.displays.get(display_id).is_some_and(|display| !display.is_virtual)
+                        || restored_video_after.is_some_and(|(id, after)| id == display_id && encoded.timestamp < after) {
+                        active.need_keyframe = true;
+                        continue;
+                    }
                     if desktop_paused || migration.as_ref().is_some_and(|status| {
                         let status = status.borrow();
                         status.generation != encoded.generation || !status.connected

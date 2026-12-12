@@ -4717,10 +4717,59 @@
     "description": "Switch in the display menu: the other computer's screen takes the size of this window, so the picture has no black bars"
   },
   "sessionMatchHint": "The other screen follows this window's size, so there are no black bars",
-  "sessionMatchStarting": "Turning on…",
-  "sessionMatchOpening": "Matching the window…",
-  "@sessionMatchOpening": {
-    "description": "Small notice over the picture while the other computer makes the screen that has the size of this window; the picture shown meanwhile is the one from before"
+  "sessionMatchStartingCancel": "Turning on… (click again to cancel)",
+  "@sessionMatchStartingCancel": {
+    "description": "Subtitle of the window matching switch while the other computer makes the screen: another click cancels it"
+  },
+  "sessionMatchTakingOverCancel": "Taking over… (click again to cancel)",
+  "@sessionMatchTakingOverCancel": {
+    "description": "Subtitle of the take over row while the other computer opens the new match: another click cancels it"
+  },
+  "sessionMatchOpeningTo": "Matching the window {width}×{height}…",
+  "@sessionMatchOpeningTo": {
+    "description": "Title of the card over the picture while the other computer makes the screen that has the size of this window; the size is the one asked for, in pixels",
+    "placeholders": {
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionMatchOpeningDetail": "The other computer is preparing a screen the size of this window. Clicks and keys are not sent meanwhile.",
+  "sessionMatchAdjustingTo": "Adjusting to {width}×{height}…",
+  "@sessionMatchAdjustingTo": {
+    "description": "Title of the card over the picture (and subtitle of the switch) while the other computer changes the size of the screen that matches the window",
+    "placeholders": {
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionMatchAdjustingDetail": "The other computer is changing the size of its screen. Clicks and keys are not sent meanwhile.",
+  "sessionMatchCanceling": "Canceling…",
+  "@sessionMatchCanceling": {
+    "description": "Title of the card over the picture (and subtitle of the switch) after the user cancelled turning window matching on"
+  },
+  "sessionMatchCancelingDetail": "The other computer is stopping and putting back what it has already moved.",
+  "sessionMatchClosing": "Restoring…",
+  "@sessionMatchClosing": {
+    "description": "Title of the card over the picture (and subtitle of the switch) while the other computer puts its windows and screen back after window matching was turned off"
+  },
+  "sessionMatchClosingDetail": "The other computer is putting its windows and screen back the way they were.",
+  "sessionMatchSlowWait": "This is taking longer than usual. The connection may be slow; still waiting for the other computer…",
+  "sessionMatchStuckWait": "Still nothing? You can disconnect with the button at the right end of the toolbar. The other computer restores itself.",
+  "sessionMatchBusyWhy": "Window matching is switching. Try again once it is done.",
+  "@sessionMatchBusyWhy": {
+    "description": "Tooltip of the display menu rows that cannot be used while the other computer is making, resizing or restoring the screen that matches the window"
+  },
+  "sessionMatchHiDpiLater": "Applied once the picture of the new size has arrived",
+  "@sessionMatchHiDpiLater": {
+    "description": "Note in the HiDPI submenu while window matching is switching: the choice is kept and used afterwards"
   },
   "sessionMatchSize": "{width}×{height}",
   "@sessionMatchSize": {
@@ -4799,7 +4848,7 @@
       }
     }
   },
-  "sessionMatchFailedResize": "Window matching could not follow the window size: {reason}",
+  "sessionMatchFailedResize": "Window matching could not follow the window size: {reason}. The picture keeps its last size and tries again when the window changes.",
   "@sessionMatchFailedResize": {
     "placeholders": {
       "reason": {
@@ -4807,15 +4856,8 @@
       }
     }
   },
-  "sessionMatchFailedEnd": "Window matching could not be turned off: {reason}",
-  "@sessionMatchFailedEnd": {
-    "placeholders": {
-      "reason": {
-        "type": "String"
-      }
-    }
-  },
-  "sessionMatchEndedByHost": "The other computer ended window matching. Showing the normal picture.",
+  "sessionMatchEndedByHost": "The other computer ended window matching. Showing the normal picture; you can turn it on again from the display menu.",
+  "sessionMatchRestoredByHost": "The other computer ended window matching with its local controls and put the desktop back. Showing the normal picture; you can turn it on again from the display menu.",
   "sessionMatchEndedBecause": "Window matching ended: {reason}. Showing the normal picture.",
   "@sessionMatchEndedBecause": {
     "placeholders": {
@@ -4852,6 +4894,10 @@
   },
   "sessionMatchTakingOver": "Taking over…",
   "sessionMatchTakingOverHint": "Restoring the old match and opening yours. This can take a few seconds.",
+  "sessionMatchTakingOverDetail": "The other computer puts the old match back first, then opens one for this window. This takes a few seconds.",
+  "@sessionMatchTakingOverDetail": {
+    "description": "Line under the title of the card over the picture while a match of another participant is taken over"
+  },
   "sessionMatchFailedStartNeedControl": "Window matching did not start: {reason}. Showing the normal picture. Take control first to take over.",
   "@sessionMatchFailedStartNeedControl": {
     "placeholders": {
@@ -4860,7 +4906,7 @@
       }
     }
   },
-  "sessionMatchTakenOver": "Window matching was taken over by {name}. Showing the normal picture.",
+  "sessionMatchTakenOver": "Window matching was taken over by {name}. Showing the normal picture; to get it back, take it over from the display menu.",
   "@sessionMatchTakenOver": {
     "placeholders": {
       "name": {
@@ -4868,7 +4914,7 @@
       }
     }
   },
-  "sessionMatchTakenOverUnknown": "Window matching was taken over by another connection. Showing the normal picture.",
+  "sessionMatchTakenOverUnknown": "Window matching was taken over by another connection. Showing the normal picture; to get it back, take it over from the display menu.",
   "sessionMatchTakeOverFailed": "Could not take over window matching: {reason}",
   "@sessionMatchTakeOverFailed": {
     "placeholders": {
@@ -4883,14 +4929,26 @@
   "sessionMatchWhyDisabled": "the other computer has not allowed virtual displays (turn it on in its Settings › Host security)",
   "sessionMatchWhyUnsupported": "the other computer does not support it (it needs macOS 14 or later)",
   "sessionMatchWhyPermission": "this connection may not control the other computer",
-  "sessionMatchWhySessionLimit": "this connection already uses a virtual display or a workspace window",
-  "sessionMatchWhyHostLimit": "the other computer has reached its limit of virtual displays",
-  "sessionMatchWhySize": "the window size is out of range",
-  "sessionMatchWhyCreation": "the other computer could not create the display",
+  "sessionMatchWhySessionLimit": "this connection already has a virtual display or a workspace window, and it can only use one at a time; close that one first and try again",
+  "sessionMatchWhyHostLimit": "the other computer has reached its limit of virtual displays; try again once another connection has let one go",
+  "sessionMatchWhySize": "the window size is out of the range the other computer can make; resize the window and try again",
+  "sessionMatchWhyCreation": "the other computer could not create the screen; try again in a moment",
   "sessionMatchWhyNotFound": "the matched display is gone",
   "sessionMatchWhyOccupied": "another connection is using it",
-  "sessionMatchWhyAccessibility": "the other computer has not given the app Accessibility permission, so it cannot move windows",
+  "sessionMatchWhyAccessibility": "the other computer has not given the app Accessibility permission, so it cannot move windows; allow it in System Settings there",
   "sessionMatchWhyMove": "the other computer could not move its windows",
+  "sessionMatchWhyTimeout": "the other computer did not answer in time, the connection may be slow",
+  "sessionMatchWhyRateLimited": "too many requests in a short time, wait a moment and try again",
+  "sessionMatchWhyUnknown": "the other computer reported an error that this version does not know ({code})",
+  "@sessionMatchWhyUnknown": {
+    "description": "Reason in a notice for an error code that has no text of its own; the code is for reporting it",
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionMatchWhyNone": "no reason was given",
   "sessionMatchWhyOther": "something went wrong",
   "sessionPrefShowCursor": "Show remote cursor",
   "@sessionPrefShowCursor": {

@@ -22,6 +22,7 @@ class _Mac extends MockRemoteSession {
   final started = <MatchWindowSize>[];
   final takeOvers = <MatchWindowSize>[];
   final resized = <MatchWindowSize>[];
+  int ended = 0;
 
   /// While it is set a takeover waits for it.
   Completer<void>? hold;
@@ -51,6 +52,12 @@ class _Mac extends MockRemoteSession {
   Future<MatchedDisplay> resizeMatchWindow(MatchWindowSize size) {
     resized.add(size);
     return super.resizeMatchWindow(size);
+  }
+
+  @override
+  Future<void> endMatchWindow() {
+    ended++;
+    return super.endMatchWindow();
   }
 
   /// The person who has the matching, as the roster knows them.
@@ -121,10 +128,24 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
 }
 
-/// Closes the menu that stays open after a press.
+/// Closes the menu with a click outside it, if it is open: that closes it and
+/// does nothing else. A press on the rows closes it by itself.
 Future<void> _closeMenu(WidgetTester tester) async {
+  if (find.byKey(_switch).evaluate().isEmpty && find.byKey(_takeOver).evaluate().isEmpty) return;
   await tester.tapAt(const Offset(5, 590));
   await tester.pumpAndSettle();
+}
+
+/// Opens the display menu while something is going on that never settles (a
+/// card over the picture turns a ring).
+Future<void> _openDisplayMenuBusy(WidgetTester tester) async {
+  await tester.tap(
+    find.descendant(
+      of: find.byType(SessionToolbar),
+      matching: find.byIcon(Icons.desktop_windows_outlined),
+    ),
+  );
+  await tester.pump(const Duration(milliseconds: 400));
 }
 
 const _switch = ValueKey('match-window-switch');
@@ -317,18 +338,29 @@ void main() {
       await tester.tap(find.byKey(_takeOver));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      // The old match is put back first; the row says so and cannot be pressed again.
+      // The press closes the menu, and the card over the picture says that it is
+      // under way: the old match is put back first. It can be cancelled.
+      expect(find.byKey(_takeOver), findsNothing);
       expect(find.text('Taking over…'), findsOneWidget);
+      expect(
+        find.text(
+          'The other computer puts the old match back first, then opens one for this window. '
+          'This takes a few seconds.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('match-transition-cancel')), findsOneWidget);
+      // Opened again meanwhile, the row says the same, and that another press
+      // cancels.
+      await _openDisplayMenuBusy(tester);
       expect(
         _takeOverSubtitle(tester),
         'Restoring the old match and opening yours. This can take a few seconds.',
       );
-      expect(_enabled(tester, find.byKey(_takeOver)), isFalse);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      // The menu stays open, and still says who is being taken it from.
+      expect(find.text('Taking over… (click again to cancel)'), findsOneWidget);
+      expect(_enabled(tester, find.byKey(_takeOver)), isTrue);
+      // And still says who is being taken it from.
       expect(_occupantLine(tester).$1, 'Other viewer is using it');
-      await tester.tap(find.byKey(_takeOver), warnIfMissed: false);
-      await tester.pump();
       expect(s.takeOvers, hasLength(1));
       expect((s.takeOvers.single.width, s.takeOvers.single.height), (1000, 600));
       expect((s.takeOvers.single.maxWidth, s.takeOvers.single.maxHeight), (1920, 1080));
@@ -340,6 +372,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(s.matchWindowState.enabled, isTrue);
       expect(s.started, isEmpty);
+      await _closeMenu(tester);
+      await _openDisplayMenu(tester);
       // As with the switch: its size is in the menu, the switch is on, and the
       // device remembers it.
       expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
@@ -355,6 +389,33 @@ void main() {
       await _settle(tester);
       expect(s.matchWindowState.enabled, isFalse);
       expect(memory.of('office-mac'), const MatchWindowChoice());
+    });
+
+    testWidgets('can be cancelled from the card, and from the row where it was pressed', (
+      tester,
+    ) async {
+      final s = await _pump(tester);
+      s.hold = Completer<void>();
+      await _openDisplayMenu(tester);
+      await tester.tap(find.byKey(_takeOver));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(s.takeOvers, hasLength(1));
+
+      // The row: opened again, another press cancels, and the menu closes.
+      await _openDisplayMenuBusy(tester);
+      await tester.tap(find.byKey(_takeOver));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(_takeOver), findsNothing);
+      expect(s.ended, 1);
+      // Nothing was open yet, so there is nothing to put back: it is over, and
+      // the picture is the normal one again.
+      expect(SessionMatchWindow.of(s)!.phase, MatchWindowPhase.closed);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('match-transition')), findsNothing);
+      s.hold!.complete();
+      await tester.pump(const Duration(seconds: 35));
     });
 
     testWidgets('then follows the window like any other match', (tester) async {
@@ -661,7 +722,10 @@ void main() {
       s.simulateMatchWindowTakenOver(other);
       await _settle(tester);
       expect(
-        find.text('Window matching was taken over by Other viewer. Showing the normal picture.'),
+        find.text(
+          'Window matching was taken over by Other viewer. Showing the normal picture; to get it '
+          'back, take it over from the display menu.',
+        ),
         findsOneWidget,
       );
       // It is not mistaken for the other computer having ended it.
@@ -693,7 +757,10 @@ void main() {
       s.simulateMatchWindowTakenOver(other);
       await _settle(tester);
       expect(find.textContaining('was taken over by Other viewer'), findsOneWidget);
-      await tester.pumpAndSettle(const Duration(seconds: 5));
+      // It stays long enough to read, and goes by itself.
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pumpAndSettle();
       expect(find.byType(SnackBar), findsNothing);
       // Taking it back is a takeover like the first one.
       await _openDisplayMenu(tester);
@@ -715,7 +782,8 @@ void main() {
       await _settle(tester);
       expect(
         find.text(
-          'Window matching was taken over by another connection. Showing the normal picture.',
+          'Window matching was taken over by another connection. Showing the normal picture; to '
+          'get it back, take it over from the display menu.',
         ),
         findsOneWidget,
       );
@@ -731,7 +799,7 @@ void main() {
       await _closeMenu(tester);
       s.simulateMatchWindowTakenOver(other);
       await _settle(tester);
-      expect(find.text('画面匹配窗口已被 小陈的电脑 接管，已显示普通画面。'), findsOneWidget);
+      expect(find.text('画面匹配窗口已被 小陈的电脑 接管，已显示普通画面。想拿回来，可以在显示器菜单里接管。'), findsOneWidget);
     });
 
     testWidgets('a session that is over is not told', (tester) async {

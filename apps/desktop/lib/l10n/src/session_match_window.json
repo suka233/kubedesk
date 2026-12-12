@@ -8,14 +8,77 @@
     "en": "The other screen follows this window's size, so there are no black bars",
     "zh": "对方的屏幕跟随这个窗口的大小，没有黑边"
   },
-  "sessionMatchStarting": {
-    "en": "Turning on…",
-    "zh": "正在开启…"
+  "sessionMatchStartingCancel": {
+    "en": "Turning on… (click again to cancel)",
+    "zh": "正在开启…（再点一次取消）",
+    "desc": "Subtitle of the window matching switch while the other computer makes the screen: another click cancels it"
   },
-  "sessionMatchOpening": {
-    "en": "Matching the window…",
-    "zh": "正在匹配窗口…",
-    "desc": "Small notice over the picture while the other computer makes the screen that has the size of this window; the picture shown meanwhile is the one from before"
+  "sessionMatchTakingOverCancel": {
+    "en": "Taking over… (click again to cancel)",
+    "zh": "正在接管…（再点一次取消）",
+    "desc": "Subtitle of the take over row while the other computer opens the new match: another click cancels it"
+  },
+  "sessionMatchOpeningTo": {
+    "en": "Matching the window {width}×{height}…",
+    "zh": "正在匹配窗口 {width}×{height}…",
+    "desc": "Title of the card over the picture while the other computer makes the screen that has the size of this window; the size is the one asked for, in pixels",
+    "placeholders": {
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "sessionMatchOpeningDetail": {
+    "en": "The other computer is preparing a screen the size of this window. Clicks and keys are not sent meanwhile.",
+    "zh": "对方电脑正在准备一块和窗口一样大的屏幕。\n这期间的点击和按键不会发过去。"
+  },
+  "sessionMatchAdjustingTo": {
+    "en": "Adjusting to {width}×{height}…",
+    "zh": "正在调整到 {width}×{height}…",
+    "desc": "Title of the card over the picture (and subtitle of the switch) while the other computer changes the size of the screen that matches the window",
+    "placeholders": {
+      "width": "int",
+      "height": "int"
+    }
+  },
+  "sessionMatchAdjustingDetail": {
+    "en": "The other computer is changing the size of its screen. Clicks and keys are not sent meanwhile.",
+    "zh": "对方电脑正在改变屏幕的大小。\n这期间的点击和按键不会发过去。"
+  },
+  "sessionMatchCanceling": {
+    "en": "Canceling…",
+    "zh": "正在取消…",
+    "desc": "Title of the card over the picture (and subtitle of the switch) after the user cancelled turning window matching on"
+  },
+  "sessionMatchCancelingDetail": {
+    "en": "The other computer is stopping and putting back what it has already moved.",
+    "zh": "对方电脑正在中止，并把窗口放回原处。"
+  },
+  "sessionMatchClosing": {
+    "en": "Restoring…",
+    "zh": "正在还原…",
+    "desc": "Title of the card over the picture (and subtitle of the switch) while the other computer puts its windows and screen back after window matching was turned off"
+  },
+  "sessionMatchClosingDetail": {
+    "en": "The other computer is putting its windows and screen back the way they were.",
+    "zh": "对方电脑正在把窗口和屏幕还原成原样。"
+  },
+  "sessionMatchSlowWait": {
+    "en": "This is taking longer than usual. The connection may be slow; still waiting for the other computer…",
+    "zh": "比平时慢，可能是网络不太好，仍在等对方电脑响应…"
+  },
+  "sessionMatchStuckWait": {
+    "en": "Still nothing? You can disconnect with the button at the right end of the toolbar. The other computer restores itself.",
+    "zh": "还是没有结果？可以点工具栏最右边的按钮断开连接，对方电脑会自行还原。"
+  },
+  "sessionMatchBusyWhy": {
+    "en": "Window matching is switching. Try again once it is done.",
+    "zh": "画面匹配窗口正在切换，等它完成后再操作。",
+    "desc": "Tooltip of the display menu rows that cannot be used while the other computer is making, resizing or restoring the screen that matches the window"
+  },
+  "sessionMatchHiDpiLater": {
+    "en": "Applied once the picture of the new size has arrived",
+    "zh": "新尺寸的画面到达后生效",
+    "desc": "Note in the HiDPI submenu while window matching is switching: the choice is kept and used afterwards"
   },
   "sessionMatchSize": {
     "en": "{width}×{height}",
@@ -98,22 +161,19 @@
     }
   },
   "sessionMatchFailedResize": {
-    "en": "Window matching could not follow the window size: {reason}",
-    "zh": "画面匹配窗口没能跟上窗口大小：{reason}",
-    "placeholders": {
-      "reason": "String"
-    }
-  },
-  "sessionMatchFailedEnd": {
-    "en": "Window matching could not be turned off: {reason}",
-    "zh": "没能关闭画面匹配窗口：{reason}",
+    "en": "Window matching could not follow the window size: {reason}. The picture keeps its last size and tries again when the window changes.",
+    "zh": "画面匹配窗口没能跟上窗口大小：{reason}。画面保持原来的大小，窗口再变化时会重试。",
     "placeholders": {
       "reason": "String"
     }
   },
   "sessionMatchEndedByHost": {
-    "en": "The other computer ended window matching. Showing the normal picture.",
-    "zh": "对方结束了画面匹配窗口，已显示普通画面。"
+    "en": "The other computer ended window matching. Showing the normal picture; you can turn it on again from the display menu.",
+    "zh": "对方电脑结束了画面匹配窗口，已显示普通画面。需要时可以在显示器菜单里重新开启。"
+  },
+  "sessionMatchRestoredByHost": {
+    "en": "The other computer ended window matching with its local controls and put the desktop back. Showing the normal picture; you can turn it on again from the display menu.",
+    "zh": "对方电脑用本地的恢复控件结束了画面匹配窗口，桌面已恢复。已显示普通画面，需要时可以在显示器菜单里重新开启。"
   },
   "sessionMatchEndedBecause": {
     "en": "Window matching ended: {reason}. Showing the normal picture.",
@@ -159,6 +219,11 @@
     "en": "Restoring the old match and opening yours. This can take a few seconds.",
     "zh": "正在还原原来的画面匹配并重新开启，可能要几秒"
   },
+  "sessionMatchTakingOverDetail": {
+    "en": "The other computer puts the old match back first, then opens one for this window. This takes a few seconds.",
+    "zh": "对方电脑先还原原来的画面匹配，\n再按这个窗口重新开启，需要几秒。",
+    "desc": "Line under the title of the card over the picture while a match of another participant is taken over"
+  },
   "sessionMatchFailedStartNeedControl": {
     "en": "Window matching did not start: {reason}. Showing the normal picture. Take control first to take over.",
     "zh": "画面匹配窗口没能开启：{reason}。已显示普通画面。先接手控制，才能接管。",
@@ -167,15 +232,15 @@
     }
   },
   "sessionMatchTakenOver": {
-    "en": "Window matching was taken over by {name}. Showing the normal picture.",
-    "zh": "画面匹配窗口已被 {name} 接管，已显示普通画面。",
+    "en": "Window matching was taken over by {name}. Showing the normal picture; to get it back, take it over from the display menu.",
+    "zh": "画面匹配窗口已被 {name} 接管，已显示普通画面。想拿回来，可以在显示器菜单里接管。",
     "placeholders": {
       "name": "String"
     }
   },
   "sessionMatchTakenOverUnknown": {
-    "en": "Window matching was taken over by another connection. Showing the normal picture.",
-    "zh": "画面匹配窗口已被另一个连接接管，已显示普通画面。"
+    "en": "Window matching was taken over by another connection. Showing the normal picture; to get it back, take it over from the display menu.",
+    "zh": "画面匹配窗口已被另一个连接接管，已显示普通画面。想拿回来，可以在显示器菜单里接管。"
   },
   "sessionMatchTakeOverFailed": {
     "en": "Could not take over window matching: {reason}",
@@ -209,20 +274,20 @@
     "zh": "这个连接没有操控对方电脑的权限"
   },
   "sessionMatchWhySessionLimit": {
-    "en": "this connection already uses a virtual display or a workspace window",
-    "zh": "这个连接已经在用虚拟显示器或工作区窗口"
+    "en": "this connection already has a virtual display or a workspace window, and it can only use one at a time; close that one first and try again",
+    "zh": "这个连接已经有一个虚拟显示器或工作区窗口，两者不能同时用，请先关掉它再试"
   },
   "sessionMatchWhyHostLimit": {
-    "en": "the other computer has reached its limit of virtual displays",
-    "zh": "对方电脑上的虚拟显示器已达上限"
+    "en": "the other computer has reached its limit of virtual displays; try again once another connection has let one go",
+    "zh": "对方电脑上的虚拟显示器已达上限，等其他连接释放后再试"
   },
   "sessionMatchWhySize": {
-    "en": "the window size is out of range",
-    "zh": "窗口大小超出范围"
+    "en": "the window size is out of the range the other computer can make; resize the window and try again",
+    "zh": "窗口大小超出了对方电脑能创建的范围，调整窗口大小后再试"
   },
   "sessionMatchWhyCreation": {
-    "en": "the other computer could not create the display",
-    "zh": "对方电脑没能创建虚拟屏"
+    "en": "the other computer could not create the screen; try again in a moment",
+    "zh": "对方电脑没能创建出虚拟屏，请稍后再试"
   },
   "sessionMatchWhyNotFound": {
     "en": "the matched display is gone",
@@ -233,12 +298,32 @@
     "zh": "另一个连接正在使用这个功能"
   },
   "sessionMatchWhyAccessibility": {
-    "en": "the other computer has not given the app Accessibility permission, so it cannot move windows",
-    "zh": "对方电脑没有给应用辅助功能权限，没法移动窗口"
+    "en": "the other computer has not given the app Accessibility permission, so it cannot move windows; allow it in System Settings there",
+    "zh": "对方电脑没有给应用辅助功能权限，没法移动窗口，请在对方的系统设置里允许"
   },
   "sessionMatchWhyMove": {
     "en": "the other computer could not move its windows",
     "zh": "对方电脑没能移动窗口"
+  },
+  "sessionMatchWhyTimeout": {
+    "en": "the other computer did not answer in time, the connection may be slow",
+    "zh": "对方电脑一直没有响应，可能是网络太慢"
+  },
+  "sessionMatchWhyRateLimited": {
+    "en": "too many requests in a short time, wait a moment and try again",
+    "zh": "请求太频繁，请稍等片刻再试"
+  },
+  "sessionMatchWhyUnknown": {
+    "en": "the other computer reported an error that this version does not know ({code})",
+    "zh": "对方电脑返回了这个版本不认识的错误（{code}）",
+    "desc": "Reason in a notice for an error code that has no text of its own; the code is for reporting it",
+    "placeholders": {
+      "code": "String"
+    }
+  },
+  "sessionMatchWhyNone": {
+    "en": "no reason was given",
+    "zh": "对方电脑没有说明原因"
   },
   "sessionMatchWhyOther": {
     "en": "something went wrong",

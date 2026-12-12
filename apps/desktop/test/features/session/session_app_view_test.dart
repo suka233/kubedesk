@@ -11,6 +11,7 @@ import 'package:kubedesk_desktop/features/session/app_view_toolbar.dart' show kA
 import 'package:kubedesk_desktop/features/session/remote_video_view.dart';
 import 'package:kubedesk_desktop/features/session/session_app_view.dart';
 import 'package:kubedesk_desktop/features/session/session_displays.dart';
+import 'package:kubedesk_desktop/features/session/session_match_window.dart';
 import 'package:kubedesk_desktop/features/session/session_page.dart';
 import 'package:kubedesk_desktop/features/session/session_status.dart' show SessionStatChip;
 import 'package:kubedesk_desktop/features/session/session_toolbar.dart';
@@ -101,6 +102,17 @@ class _GatedMac extends _AppMac {
   Future<AppViewDisplay> resizeAppView(MatchWindowSize size, {int? appViewId}) async {
     await resizeGate?.future;
     return super.resizeAppView(size, appViewId: appViewId);
+  }
+}
+
+/// A mock Mac whose answer to the start of matching the window waits for the test.
+class _SlowStartMac extends _AppMac {
+  final gate = Completer<void>();
+
+  @override
+  Future<MatchedDisplay> startMatchWindow(MatchWindowSize size) async {
+    await gate.future;
+    return super.startMatchWindow(size);
   }
 }
 
@@ -298,6 +310,32 @@ void main() {
         'Use one app of the other computer in a window of its own, like a local app',
       );
       expect(_enabled(tester, find.byKey(_entry)), isTrue);
+    });
+
+    appTest('waits while the screen that matches the window is made, with the reason', (
+      tester,
+    ) async {
+      final s = _SlowStartMac();
+      await _pumpMain(tester, session: s);
+      // The other computer has not answered yet, so the matching is still at it.
+      unawaited(SessionMatchWindow.of(s)!.setOn(true));
+      await _settle(tester);
+      expect(SessionMatchWindow.of(s)!.blocksInput, isTrue);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SessionToolbar),
+          matching: find.byIcon(Icons.desktop_windows_outlined),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(_enabled(tester, find.byKey(_entry)), isFalse);
+      expect(_subtitle(tester), 'Window matching is switching. Try again once it is done.');
+      await tester.tap(find.byKey(_entry), warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Choose an app'), findsNothing);
+      expect(s.started, isEmpty);
+      s.gate.complete();
+      await tester.pump(const Duration(seconds: 35));
     });
 
     appTest('is not there when the other computer cannot do it', (tester) async {

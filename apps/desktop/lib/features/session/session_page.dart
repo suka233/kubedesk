@@ -46,6 +46,7 @@ import 'session_input_state.dart';
 import 'session_load_watch.dart';
 import 'session_loading.dart';
 import 'session_match_notices.dart';
+import 'session_match_transition.dart';
 import 'session_match_window.dart';
 import 'session_notice.dart';
 import 'session_panels.dart';
@@ -159,6 +160,11 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   ValueListenable<bool>? _windowFocused;
   ValueListenable<bool>? _windowFullscreen;
   final FocusNode _videoFocus = FocusNode(debugLabel: 'session picture');
+
+  // The button that cancels turning window matching on. The keyboard is there
+  // while it can be pressed: the picture takes no input then.
+  final FocusNode _cancelFocus = FocusNode(debugLabel: 'cancel window matching');
+  bool _matchCancelable = false;
   final FocusScopeNode _toolbarScope = FocusScopeNode(
     debugLabel: 'session toolbar',
   );
@@ -237,7 +243,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     if (!_secondary) _views?.attachMain();
     if (!_secondary) {
       // Matching the window is the session's, so it outlives this page.
-      _match = SessionMatchWindow.of(widget.session)?..addListener(_onViewChanged);
+      _match = SessionMatchWindow.of(widget.session)?..addListener(_onMatchChanged);
       _matchNotices = _match?.notices.listen(_onMatchNotice);
     }
     // The remote app belongs to the session too: its window and the tab both
@@ -315,7 +321,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     if (!_secondary) _views?.detachMain();
     _views?.removeListener(_onViewChanged);
     _views = null;
-    _match?.removeListener(_onViewChanged);
+    _match?.removeListener(_onMatchChanged);
     _match = null;
     unawaited(_matchNotices?.cancel());
     _matchNotices = null;
@@ -424,6 +430,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _toolbarScope.removeListener(_onToolbarFocus);
     _detach();
     _videoFocus.dispose();
+    _cancelFocus.dispose();
     _toolbarScope.dispose();
     _annotationScope.dispose();
     super.dispose();
@@ -539,6 +546,26 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   void _onMatchNotice(MatchWindowNotice notice) {
     final match = _match;
     if (mounted && match != null) showMatchWindowNotice(context, match, notice);
+  }
+
+  /// Matching the window changed. The keyboard goes to Cancel where the match
+  /// can be cancelled (from the picture, which sends nothing then) and back to
+  /// the picture when it cannot.
+  void _onMatchChanged() {
+    final cancelable = _match?.canCancel ?? false;
+    if (cancelable != _matchCancelable) {
+      _matchCancelable = cancelable;
+      if (cancelable) {
+        if (_videoFocus.hasFocus) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && (_match?.canCancel ?? false)) _cancelFocus.requestFocus();
+          });
+        }
+      } else if (_cancelFocus.hasFocus) {
+        _videoFocus.requestFocus();
+      }
+    }
+    _onViewChanged();
   }
 
   void _onViewChanged() {
@@ -1000,7 +1027,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   }
 
   void _focusVideo() {
-    if (mounted) _videoFocus.requestFocus();
+    if (!mounted) return;
+    (_match?.canCancel ?? false ? _cancelFocus : _videoFocus).requestFocus();
   }
 
   // Actions -----------------------------------------------------------------
@@ -1011,6 +1039,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final controls = WindowScope.of(context);
     return () => controls.closeTab(tab.id);
   }
+
+  Future<void> _closeSession() => SessionMatchWindow.closeSession(widget.session);
 
   Future<void> _disconnect(BuildContext context) async {
     final closeTab = _closeTabAction(context);
@@ -1048,7 +1078,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         return;
       }
     }
-    await widget.session.close();
+    await _closeSession();
     closeTab?.call();
   }
 
@@ -1465,17 +1495,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       _collab?.hint != null,
       _clipboard?.notice != null,
       _annotation?.active ?? false,
-      _matchOpening,
     ].where((shown) => shown).length;
     return 20 + 56.0 * up;
-  }
-
-  /// The notice that the screen is being matched to the window is up at the
-  /// bottom, where the other notices are: they make room for it. Taking the
-  /// matching over has its own progress in the menu and the toast.
-  bool get _matchOpening {
-    final match = _match;
-    return match != null && match.opening && !match.takingOver;
   }
 
   Widget _videoArea(BuildContext context) {
@@ -1525,7 +1546,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                       ? VideoScaleMode.fit
                       : _view.scaleMode,
                   holdSize: _match?.holdSize,
-                  heldPicture: _match?.holdSize != null,
+                  heldPicture: _match?.blocksInput ?? false,
                   showRemoteCursor: _view.showRemoteCursor,
                   swapMouseButtons: _view.swapMouseButtons,
                   inputMethodMode: _view.inputMethodMode,
@@ -1541,6 +1562,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                   tiled: tiled,
                 ),
         ),
+        // A click outside a menu closes it, and is nothing else: it does not
+        // reach the other computer, where it would press whatever is there.
+        if (_menuOpen) const Positioned.fill(child: _MenuClickShield()),
         // The loading screen while there is no picture, and the "ended" card. A
         // session that closes because the other side took over has the notice
         // instead, and goes away by itself.
@@ -1560,7 +1584,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                 key: widget.loadingKey,
                 reconnecting: _load.reconnecting,
                 approvalSeen: _load.approvalSeen,
-                onCancel: () => unawaited(widget.session.close()),
+                onCancel: () => unawaited(_closeSession()),
               ),
               onCloseTab: _closeTabAction(context),
               onReconnect: _secondary ? null : () => unawaited(_reconnect(context)),
@@ -1576,12 +1600,20 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                 ? SessionLinkOverlay(
                     status: _health!.link.value,
                     peerName: nameOrId(widget.session.peerName, widget.session.peerId),
-                    onCancel: () => unawaited(widget.session.close()),
+                    onCancel: () => unawaited(_closeSession()),
                   )
                 : const SizedBox.shrink(),
           ),
         if (_waitingRestart && !_live.state.value.isClosed)
-          SessionRestartOverlay(onCancel: () => unawaited(widget.session.close())),
+          SessionRestartOverlay(onCancel: () => unawaited(_closeSession())),
+        // The screen of the other computer is being made, resized or put back
+        // to match the window: the picture from before stays, darkened, under a
+        // card that says what goes on. Nothing is sent to the other computer
+        // through it.
+        if (_match case final match? when !_secondary)
+          Positioned.fill(
+            child: MatchTransitionLayer(match: match, cancelFocus: _cancelFocus),
+          ),
         // View only, privacy mode and recording badges; they make room for
         // the toolbar while it is shown.
         AnimatedPositioned(
@@ -1600,37 +1632,11 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
             voiceInToolbar: visible && (_collab?.multi ?? false),
           ),
         ),
-        // The screen is being made to match the window; what shows is the picture
-        // from before.
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 20,
-          child: Center(
-            child: AnimatedSwitcher(
-              duration: KdTokens.medium,
-              switchInCurve: KdTokens.curve,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0, 0.25),
-                    end: Offset.zero,
-                  ).animate(animation),
-                  child: child,
-                ),
-              ),
-              child: _matchOpening
-                  ? const MatchOpeningPill(key: ValueKey('match-opening'))
-                  : const SizedBox.shrink(key: ValueKey('no-match-opening')),
-            ),
-          ),
-        ),
         // Why a click or key did not reach the other computer.
         Positioned(
           left: 0,
           right: 0,
-          bottom: _matchOpening ? 76 : 20,
+          bottom: 20,
           child: Center(
             child: AnimatedSwitcher(
               duration: KdTokens.medium,
@@ -1661,7 +1667,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
           Positioned(
             left: 0,
             right: 0,
-            bottom: (_matchOpening ? 76 : 20) + (_hint != null ? 56 : 0),
+            bottom: 20 + (_hint != null ? 56 : 0),
             child: Center(
               child: AnimatedSwitcher(
                 duration: KdTokens.medium,
@@ -1900,6 +1906,18 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       ],
     );
   }
+}
+
+/// Takes the pointer events that land on the picture while a menu is open, so
+/// that the click that closes the menu does not also go to the other computer.
+/// A click belongs to what is under the pointer when it goes down, so the picture
+/// never sees the rest of it either, although the shield is gone by then.
+class _MenuClickShield extends StatelessWidget {
+  const _MenuClickShield();
+
+  @override
+  Widget build(BuildContext context) =>
+      const Listener(key: ValueKey('menu-click-shield'), behavior: HitTestBehavior.opaque);
 }
 
 /// Says, for a few seconds, that this session was opened by swapping who

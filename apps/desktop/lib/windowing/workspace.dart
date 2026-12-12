@@ -12,6 +12,7 @@ import '../features/session/display_names.dart';
 import '../features/session/display_text.dart';
 import '../features/session/session_clipboard.dart';
 import '../features/session/session_displays.dart';
+import '../features/session/session_match_window.dart';
 import '../l10n/l10n.dart';
 import '../shell/current_l10n.dart';
 import '../shell/settings_controller.dart';
@@ -1013,7 +1014,7 @@ class Workspace extends ChangeNotifier {
       return false;
     }
     if (ended != null && !ended.add(s)) return false;
-    unawaited(s.close().catchError((Object _) {}));
+    unawaited(SessionMatchWindow.closeSession(s).catchError((Object _) {}));
     return true;
   }
 
@@ -1111,10 +1112,14 @@ class Workspace extends ChangeNotifier {
   Future<void> quitForUpdate() => _quitting ??= _quitApplication(installUpdate: false);
 
   Future<void> _quitApplication({bool installUpdate = true}) async {
-    if (installUpdate) _beginExit?.call();
-    _endTabs([
+    final tabs = [
       for (final window in windows) ...window.tabs.where((tab) => !tab.isHome),
-    ]);
+    ];
+    for (final tab in tabs) {
+      if (tab.session case final session?) SessionMatchWindow.beginSessionClose(session);
+    }
+    if (installUpdate) _beginExit?.call();
+    _endTabs(tabs);
     try {
       // The runtime also owns sessions with no tab and closes already in progress.
       await _stopSessions().timeout(quitSessionTimeout);

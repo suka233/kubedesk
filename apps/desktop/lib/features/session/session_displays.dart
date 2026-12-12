@@ -76,6 +76,8 @@ class SessionDisplayViews extends ChangeNotifier {
   /// The screen that matches the window is what the tab shows, whatever
   /// [_mainId] is: that is the display the tab goes back to when it ends.
   bool _matchOnMain = false;
+  bool _matching = false;
+  List<RemoteDisplay>? _heldTiles;
 
   /// The screen that matched the window the last time it was looked at.
   int? _seenMatch;
@@ -118,7 +120,7 @@ class SessionDisplayViews extends ChangeNotifier {
   /// The tab shows one display by itself and nothing has taken the picture
   /// over (all displays side by side, the screen that matches the window): it
   /// can be sent to another display.
-  bool get followable => _mainViews > 0 && !tiled && !showsMatch;
+  bool get followable => !_matching && _mainViews > 0 && !tiled && !showsMatch;
 
   /// The screen of this session that matches its window, while there is one.
   int? get _matchedId => access.matchWindow?.matchWindowState.display?.id;
@@ -126,7 +128,7 @@ class SessionDisplayViews extends ChangeNotifier {
   /// Displays the tiled picture is made of, and so subscribes. The screen of an
   /// application is not one of them.
   List<RemoteDisplay> tileDisplays(List<RemoteDisplay> displays) =>
-      normalDisplays(displays).take(maxDisplays).toList();
+      _heldTiles ?? normalDisplays(displays).take(maxDisplays).toList();
 
   /// [displays] without the screen that shows an application: what the tab, its
   /// menu and the tiled picture are about.
@@ -286,14 +288,28 @@ class SessionDisplayViews extends ChangeNotifier {
     _scheduleSync();
   }
 
-  Future<void> _apply() {
-    final run = _queue.then((_) => _applyNow());
+  /// Discards desktop selection changes during the handoff. Subscriptions are
+  /// recomputed from the surviving views once the new main picture is ready.
+  void setMatchTransition(bool matching) {
+    if (_matching == matching) return;
+    _heldTiles = matching && tiled ? tileDisplays(session.currentDisplays) : null;
+    _matching = matching;
+    _watchMatch();
+    if (!matching) _scheduleSync();
+    notifyListeners();
+  }
+
+  /// Starts physical video when a host restored without a desktop subscription.
+  Future<void> restoreMainSubscription() => _apply(restoring: true).catchError((Object _) {});
+
+  Future<void> _apply({bool restoring = false}) {
+    final run = _queue.then((_) => _applyNow(restoring: restoring));
     _queue = run.catchError((Object _) {});
     return run;
   }
 
-  Future<void> _applyNow() async {
-    if (session.currentState.isClosed) return;
+  Future<void> _applyNow({required bool restoring}) async {
+    if (_matching && !restoring || session.currentState.isClosed) return;
     final subscribed = access.subscribedDisplayIds;
     final known = session.currentDisplays;
     final windowStreams = _appWindowStreams;
@@ -331,16 +347,16 @@ class SessionDisplayViews extends ChangeNotifier {
     // When the screen of the match goes, what is left subscribed is not where
     // the tab goes: it goes back to the display it was on.
     final ended = _watchMatch();
-    if (_mainViews > 0 && !tiled && ids.isNotEmpty && !ended) {
+    if (_matching) return;
+    if (_mainViews > 0 && !tiled && ids.isNotEmpty && !ended && !_matchOnMain) {
       final first = ids.first;
       if (_matchedId == null && _isMatchScreen(first)) {
         // The screen of the match has the picture, and the news that it is up is
         // still on its way: it settles then.
         return;
       }
-      _matchOnMain = first == _matchedId;
       // A display with its own view keeps that view when the main one changes.
-      if (!_matchOnMain &&
+      if (first != _matchedId &&
           !_displayViews.contains(first) &&
           !_isAppScreen(first) &&
           session.currentDisplays.any((d) => d.id == first)) {
@@ -365,6 +381,7 @@ class SessionDisplayViews extends ChangeNotifier {
 
   /// Makes the tab show display [id] alone, because the viewer chose it.
   Future<void> selectMain(int id) async {
+    if (_matching) return;
     final shown = pickCurrentDisplay(session.currentDisplays, session.activeDisplayId)?.id;
     if (id != shown || _tiled) _manual.add(null);
     if (_appsActive && id != _matchedId && !_isAppScreen(id)) _desktopAlongsideApps = true;
@@ -390,7 +407,7 @@ class SessionDisplayViews extends ChangeNotifier {
 
   /// Makes the tab show all displays in one picture, or one again.
   Future<void> setTiled(bool on) async {
-    if (on == _tiled) return;
+    if (_matching || on == _tiled) return;
     if (on && (!multi || matchOnly)) return;
     final desktop = _desktopAlongsideApps;
     if (on && _appsActive) _desktopAlongsideApps = true;
@@ -444,8 +461,9 @@ class SessionDisplayViews extends ChangeNotifier {
     int displayId,
     Future<bool> Function(VoidCallback onClose) open,
   ) {
+    if (_matching) return Future.value(false);
     final opening = _opening.then((_) async {
-      if (!multi || matchOnly || session.currentState.isClosed) return false;
+      if (_matching || !multi || matchOnly || session.currentState.isClosed) return false;
       if (!_displayViews.add(displayId)) return open(() => _displayClosed(displayId));
       final desktop = _desktopAlongsideApps;
       if (_appsActive && displayId != _matchedId && !_isAppScreen(displayId)) {

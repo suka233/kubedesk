@@ -113,12 +113,14 @@ impl MatchWindowBackend for Backend {
         size: MatchWindowSize,
         reservation: MatchWindowReservation,
     ) -> Outcome<Box<dyn MatchWindowLease>> {
+        let cancellation = reservation.cancellation();
         let slot = Slot::reserve(self.owner.clone())?;
         let registry = self.registry.clone();
         let source = source.id.clone();
         let security = self.security.clone();
         tokio::task::spawn_blocking(move || {
             kd_capture::with_platform_context(|| {
+                check_cancellation(&cancellation)?;
                 if !security.borrow().allow_remote_virtual_displays {
                     return Err(MatchStatus::Disabled);
                 }
@@ -131,6 +133,7 @@ impl MatchWindowBackend for Backend {
                 let desktop_lock = lock_desktop(&directory.join("match-window.lock"))?;
                 let (desktop, source_area, skipped) =
                     DesktopMatch::prepare(reservation, slot, desktop_lock, registry, &source)?;
+                check_cancellation(&cancellation)?;
                 let original_primary = desktop.arrangement.displays()[0].0;
                 let lease = Lease(Recovery::start(
                     desktop,
@@ -141,9 +144,13 @@ impl MatchWindowBackend for Backend {
                     EXIT_TIMEOUT,
                     Arc::new(exit_for_recovery),
                 ));
-                lease
+                let activated = lease
                     .0
-                    .with_desktop(|desktop| desktop.activate(size, source_area, skipped))?;
+                    .with_desktop(|desktop| desktop.activate(size, source_area, skipped));
+                if lease.0.started() {
+                    return Err(lease.0.restore().err().unwrap_or(MatchStatus::Success));
+                }
+                activated?;
                 Ok(Box::new(lease) as Box<dyn MatchWindowLease>)
             })
         })
@@ -157,6 +164,10 @@ impl MatchWindowBackend for Backend {
             display,
         });
     }
+}
+
+fn check_cancellation(cancellation: &watch::Receiver<Option<MatchStatus>>) -> Outcome<()> {
+    cancellation.borrow().map_or(Ok(()), Err)
 }
 
 struct DesktopMatch {
@@ -212,9 +223,13 @@ impl DesktopMatch {
             x: area.x,
             y: area.y,
         };
+        let cancellation = lease.reservation.cancellation();
         let saved = kd_a11y::list_windows()
             .map_err(window_error)
             .and_then(|windows| {
+                let windows = windows
+                    .into_iter()
+                    .take_while(|_| cancellation.borrow().is_none());
                 lease.windows.save_windows(origin, windows, |item| {
                     let owner =
                         native::process(item.pid).map_err(WindowFailure::at("process_identity"))?;
@@ -241,6 +256,7 @@ impl DesktopMatch {
             });
         drop(changes);
         let save_skipped = saved?;
+        check_cancellation(&cancellation)?;
         if !accessibility_granted() {
             return Err(MatchStatus::AccessibilityDenied);
         }
@@ -258,14 +274,22 @@ impl DesktopMatch {
             .window_moves
             .lock()
             .expect("window placement changes");
+        let cancellation = self.reservation.cancellation();
+        check_cancellation(&cancellation)?;
         self.layout_changed = true;
         self.display = Some(new_display(&self.windows.registry, size)?);
+        check_cancellation(&cancellation)?;
         let display = self.display.as_ref().expect("display created");
         display
             .make_primary(&self.arrangement, self.source_display, None)
             .map_err(display_error)?;
         let target = as_logical(display.bounds().map_err(display_error)?);
-        let (moved, move_skipped) = self.windows.move_to_display(area, target, move_native)?;
+        let (moved, move_skipped) =
+            self.windows
+                .move_to_display(area, target, move_native, || {
+                    cancellation.borrow().is_none()
+                })?;
+        check_cancellation(&cancellation)?;
         self.windows.owner.set_display(display.id());
         if let Err(error) = DisplayArrangement::position_app_views() {
             tracing::debug!(%error, "application display placement will retry");
@@ -504,7 +528,7 @@ impl SavedWindows {
     fn save_windows(
         &mut self,
         origin: journal::OriginalDisplay,
-        windows: Vec<WindowInfo>,
+        windows: impl IntoIterator<Item = WindowInfo>,
         mut placement: impl FnMut(&WindowInfo) -> Result<Option<(Window, Placement)>, WindowFailure>,
     ) -> Outcome<usize> {
         let mut skipped = 0;
@@ -575,8 +599,9 @@ impl SavedWindows {
         from: LogicalRect,
         to: LogicalRect,
         resize: impl FnMut(Window, LogicalRect) -> kd_a11y::Result<LogicalRect>,
+        mut moving: impl FnMut() -> bool,
     ) -> Outcome<(usize, usize)> {
-        let moving = self
+        let windows = self
             .records
             .iter_mut()
             .filter(|saved| self.registry.owns_match(saved.original.window, &self.owner))
@@ -584,7 +609,7 @@ impl SavedWindows {
                 let placement = saved.original.placement.expect("original window placement");
                 (saved, placement.bounds)
             });
-        move_windows(moving, from, to, resize)
+        move_windows(windows.take_while(|_| moving()), from, to, resize)
     }
 
     fn restore_windows(
@@ -1188,15 +1213,20 @@ mod tests {
         assert_eq!(save_skipped, 1);
 
         let mut moved = Vec::new();
-        let result = saved.move_to_display(SOURCE, TARGET, |window, target| match window.id.0 {
-            2 => Err(AccessibilityError::WindowNotFound),
-            3 => Ok(PLACEMENT.bounds),
-            id => {
-                assert_eq!(target.x, TARGET.x + PLACEMENT.bounds.x);
-                moved.push(id);
-                Ok(target)
-            }
-        });
+        let result = saved.move_to_display(
+            SOURCE,
+            TARGET,
+            |window, target| match window.id.0 {
+                2 => Err(AccessibilityError::WindowNotFound),
+                3 => Ok(PLACEMENT.bounds),
+                id => {
+                    assert_eq!(target.x, TARGET.x + PLACEMENT.bounds.x);
+                    moved.push(id);
+                    Ok(target)
+                }
+            },
+            || true,
+        );
         assert_eq!(result, Ok((1, 2)));
         assert_eq!(moved, [4]);
 
@@ -1229,7 +1259,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            saved.move_to_display(SOURCE, TARGET, |_, target| Ok(target)),
+            saved.move_to_display(SOURCE, TARGET, |_, target| Ok(target), || true),
             Ok((3, 0))
         );
         saved
@@ -1286,13 +1316,18 @@ mod tests {
             })
             .unwrap();
         let mut attempted = Vec::new();
-        let result = saved.move_to_display(SOURCE, TARGET, |window, target| {
-            attempted.push(window.id.0);
-            if window.id == WindowId(2) {
-                return Err(denied());
-            }
-            Ok(target)
-        });
+        let result = saved.move_to_display(
+            SOURCE,
+            TARGET,
+            |window, target| {
+                attempted.push(window.id.0);
+                if window.id == WindowId(2) {
+                    return Err(denied());
+                }
+                Ok(target)
+            },
+            || true,
+        );
         assert_eq!(result, Err(MatchStatus::AccessibilityDenied));
         assert_eq!(attempted, [1, 2]);
         saved.restore_windows(true, |_, _| Ok(())).unwrap();
@@ -1359,10 +1394,15 @@ mod tests {
                         .unwrap();
                     assert_eq!(skipped, usize::from(!match_first));
                     matching
-                        .move_to_display(SOURCE, TARGET, |_, to| {
-                            *frame = to;
-                            Ok(to)
-                        })
+                        .move_to_display(
+                            SOURCE,
+                            TARGET,
+                            |_, to| {
+                                *frame = to;
+                                Ok(to)
+                            },
+                            || true,
+                        )
                         .unwrap();
                 };
                 if match_first {

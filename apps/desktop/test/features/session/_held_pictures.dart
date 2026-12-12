@@ -34,6 +34,8 @@ class HeldPictureMac extends MockRemoteSession {
   Completer<void>? resizeAnswer;
 
   final resized = <MatchWindowSize>[];
+  final started = <MatchWindowSize>[];
+  int ended = 0;
 
   /// The picture of the screen as the controller has it: what the test last
   /// gave, and not what the mock draws.
@@ -62,9 +64,16 @@ class HeldPictureMac extends MockRemoteSession {
 
   @override
   Future<MatchedDisplay> startMatchWindow(MatchWindowSize size) async {
+    started.add(size);
     final matched = await super.startMatchWindow(size);
     await startAnswer?.future;
     return matched;
+  }
+
+  @override
+  Future<void> endMatchWindow() {
+    ended++;
+    return super.endMatchWindow();
   }
 
   @override

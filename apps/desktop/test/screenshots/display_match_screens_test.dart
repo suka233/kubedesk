@@ -149,12 +149,14 @@ Future<void> _openDisplayMenu(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-/// Turns the matching on from the menu, which stays open.
+/// Turns the matching on from the menu. The press closes the menu; it is opened
+/// again.
 Future<void> _matchOn(WidgetTester tester) async {
   await tester.tap(find.byKey(const ValueKey('match-window-switch')));
   await tester.pump();
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 300));
+  await tester.pump(const Duration(milliseconds: 400));
+  await _openDisplayMenu(tester);
 }
 
 Future<void> _pick(WidgetTester tester, String key) async {

@@ -110,8 +110,9 @@ pub(super) struct MatchWindowAvailability {
 
 pub(super) struct MatchWindowOperation {
     request_id: u64,
-    cancelled: Option<Status>,
+    cancellation: watch::Sender<Option<Status>>,
     pub(super) waiting_for_release: bool,
+    pub(super) restoring: bool,
     job: LocalBoxFuture<'static, Result<MatchWindowEffect>>,
 }
 
@@ -172,10 +173,10 @@ async fn first_display_frame(
     frames: &mut FrameReceiver,
     size: (u32, u32),
 ) -> Option<Frame> {
-    if !stream.started().await {
-        return None;
-    }
     tokio::time::timeout(FIRST_FRAME_TIMEOUT, async {
+        if !stream.started().await {
+            return None;
+        }
         while let Some(frame) = frames.recv().await {
             if (frame.width, frame.height) == size {
                 return Some(frame);
@@ -192,6 +193,7 @@ pub(super) enum RestoreReply {
     End(Status),
     Failed(Status),
     StartFailed(Status),
+    HostRestored { opening: bool },
 }
 
 impl RestoreReply {
@@ -209,6 +211,7 @@ pub(super) struct MatchWindowVideo<'a> {
     pub concurrent: &'a mut Vec<Capture>,
     pub outputs: &'a mut HashMap<u64, VideoOutput>,
     pub congestion: &'a CongestionController,
+    pub restored_video_after: &'a mut Option<(u64, Instant)>,
 }
 
 impl MatchWindowVideo<'_> {
@@ -333,6 +336,7 @@ impl HostSession {
     pub(super) async fn match_window_request(
         &mut self,
         request: wire::MatchWindowRequest,
+        canceling: bool,
         grants: &[Permission],
         video: MatchWindowVideo<'_>,
     ) -> Result<()> {
@@ -344,7 +348,7 @@ impl HostSession {
                 .publish_match_window_result(request_id, Status::Unsupported, false, grants, &video)
                 .await;
         }
-        if self.collaboration().peer().shared_action().is_err() {
+        if action != Action::End && self.collaboration().peer().shared_action().is_err() {
             return self
                 .publish_match_window_result(
                     request_id,
@@ -363,6 +367,8 @@ impl HostSession {
             Action::End => {
                 if self.begin_match_restore(request_id, RestoreReply::End(Status::Success)) {
                     return Ok(());
+                } else if canceling {
+                    Status::Success
                 } else {
                     Status::NotFound
                 }
@@ -504,8 +510,12 @@ impl HostSession {
                 .match_window_slot()
                 .begin_takeover(member.peer().id())?
         {
-            self.run_match_window_job(request_id, async move {
-                let status = attempt.wait_for_release().await;
+            let (cancellation, mut cancelled) = watch::channel(None);
+            self.run_match_window_job(request_id, cancellation, async move {
+                let status = tokio::select! {
+                    status = attempt.wait_for_release() => status,
+                    _ = cancelled.wait_for(Option::is_some) => Status::NotFound,
+                };
                 Ok(MatchWindowEffect::Released(start, attempt, status))
             });
             self.match_window_operation
@@ -530,11 +540,13 @@ impl HostSession {
             previous,
         } = start;
         let member = self.collaboration();
+        let (cancellation, cancelled) = watch::channel(None);
         let (reservation, owner) = member.match_window_slot().reserve(
             member.peer().id(),
             source.id.clone(),
             takeover.as_ref(),
         )?;
+        let reservation = reservation.with_cancellation(cancelled);
         let backend = self
             .match_window_backend
             .clone()
@@ -544,7 +556,7 @@ impl HostSession {
             .displays
             .id(&source.id)
             .is_some_and(|id| previous.contains(&id));
-        self.run_match_window_job(request_id, async move {
+        self.run_match_window_job(request_id, cancellation, async move {
             let lease = match backend.start(&source, size, reservation).await {
                 Ok(lease) => lease,
                 Err(status) => {
@@ -593,7 +605,7 @@ impl HostSession {
         size: MatchWindowSize,
         rebuild: bool,
     ) {
-        self.run_match_window_job(request_id, async move {
+        self.run_match_window_job(request_id, watch::channel(None).0, async move {
             let MatchWindowUpdate {
                 mut state,
                 started,
@@ -626,24 +638,27 @@ impl HostSession {
     fn run_match_window_job(
         &mut self,
         request_id: u64,
+        cancellation: watch::Sender<Option<Status>>,
         job: impl Future<Output = Result<MatchWindowEffect>> + 'static,
     ) {
         // Pointer coordinates can change before the new layout is published.
         if let Err(error) = self.release_input() {
             tracing::warn!(%error, "could not release input for window matching");
         }
-        self.continue_match_window_job(request_id, job);
+        self.continue_match_window_job(request_id, cancellation, job);
     }
 
     fn continue_match_window_job(
         &mut self,
         request_id: u64,
+        cancellation: watch::Sender<Option<Status>>,
         job: impl Future<Output = Result<MatchWindowEffect>> + 'static,
     ) {
         self.match_window_operation = Some(MatchWindowOperation {
             request_id,
-            cancelled: None,
+            cancellation,
             waiting_for_release: false,
+            restoring: false,
             job: Box::pin(job),
         });
     }
@@ -656,7 +671,8 @@ impl HostSession {
         };
         let effect = pending.job.as_mut().await;
         let pending = operation.take().expect("pending window match");
-        (pending.request_id, pending.cancelled, effect)
+        let cancelled = *pending.cancellation.borrow();
+        (pending.request_id, cancelled, effect)
     }
 
     pub(super) async fn finish_match_window(
@@ -674,7 +690,12 @@ impl HostSession {
                     return Ok(());
                 }
                 let status = if let Some(status) = cancelled {
-                    status
+                    if status == Status::Success {
+                        self.notify_match_restored_locally().await?;
+                        Status::NotFound
+                    } else {
+                        status
+                    }
                 } else if released != Status::Success {
                     released
                 } else if self.collaboration().peer().shared_action().is_err() {
@@ -697,13 +718,7 @@ impl HostSession {
             MatchWindowEffect::Update(update, progress) => {
                 let old_id = update.state.display.display_id;
                 let available = cancelled.unwrap_or_else(|| {
-                    if update
-                        .state
-                        .restoration()
-                        .is_some_and(|restored| *restored.borrow())
-                    {
-                        Status::NotFound
-                    } else if self.collaboration().peer().shared_action().is_err() {
+                    if self.collaboration().peer().shared_action().is_err() {
                         if update.takeover.is_some() {
                             Status::ControlRequired
                         } else {
@@ -713,13 +728,25 @@ impl HostSession {
                         self.match_window_availability(grants).status
                     }
                 });
-                let (target, capture) = match progress.and_then(|progress| {
-                    if available == Status::Success {
-                        Ok(progress)
-                    } else {
-                        Err(available)
-                    }
-                }) {
+                let locally_restored = cancelled == Some(Status::Success)
+                    || update
+                        .state
+                        .restoration()
+                        .is_some_and(|restored| *restored.borrow());
+                let (target, capture) = match if locally_restored {
+                    self.matched_display = Some(update.state);
+                    self.begin_match_restore(
+                        request_id,
+                        RestoreReply::HostRestored {
+                            opening: old_id == 0,
+                        },
+                    );
+                    return Ok(());
+                } else if available == Status::Success {
+                    progress
+                } else {
+                    Err(available)
+                } {
                     Ok(MatchWindowProgress::DisplayReady(display, resize)) => {
                         self.prepare_match_capture(request_id, update, display, resize);
                         return Ok(());
@@ -793,7 +820,13 @@ impl HostSession {
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "window match start failed"
                 );
-                status
+                match cancelled.unwrap_or(status) {
+                    Status::Success => {
+                        self.notify_match_restored_locally().await?;
+                        Status::NotFound
+                    }
+                    status => status,
+                }
             }
             MatchWindowEffect::Restored {
                 display_id,
@@ -806,13 +839,16 @@ impl HostSession {
             } => {
                 self.match_window_restored();
                 let restore_saved = !self.match_window_multi_display()
-                    || matches!(reply, RestoreReply::StartFailed(_));
+                    || matches!(
+                        reply,
+                        RestoreReply::StartFailed(_) | RestoreReply::HostRestored { opening: true }
+                    );
                 let mut selected = if restore_saved {
                     previous
                 } else {
                     video.selection()
                 };
-                if request_id != 0
+                if (request_id != 0 || matches!(reply, RestoreReply::HostRestored { .. }))
                     && !restore_saved
                     && let Some((physical_id, _)) = &physical
                     && !selected.iter().any(|&id| {
@@ -827,6 +863,19 @@ impl HostSession {
                 selected.retain(|&id| id != display_id);
                 self.resume_after_match(selected, restore_saved, grants, &mut video)
                     .await?;
+                if let Some(active) = video.capture.as_mut().or(video.concurrent.first_mut())
+                    && self
+                        .displays
+                        .get(active.id)
+                        .is_some_and(|display| !display.is_virtual)
+                {
+                    // The physical stream was prewarmed before the layout was
+                    // restored. Drop its queued frames and cached keyframe source.
+                    active.first = None;
+                    active.last_frame = None;
+                    active.need_keyframe = true;
+                    *video.restored_video_after = Some((active.id, restored_at));
+                }
                 if video
                     .capture
                     .as_ref()
@@ -849,6 +898,18 @@ impl HostSession {
                     RestoreReply::Failed(reason) | RestoreReply::StartFailed(reason) => reason,
                     RestoreReply::End(reason) if status == Status::Success => reason,
                     RestoreReply::End(_) => status,
+                    RestoreReply::HostRestored { .. } => {
+                        if status == Status::Success {
+                            self.notify_match_restored_locally().await?;
+                            if request_id == 0 {
+                                Status::Success
+                            } else {
+                                Status::NotFound
+                            }
+                        } else {
+                            status
+                        }
+                    }
                 }
             }
         };
@@ -890,8 +951,13 @@ impl HostSession {
                 self.collaboration()
                     .capture(&target.info, &*self.resources.capturer, true)
             });
-        self.continue_match_window_job(request_id, async move {
-            let progress = if let Some((mut frames, stream)) = capture {
+        let (cancellation, mut cancelled) = watch::channel(None);
+        let mut restoration = update.state.restoration();
+        self.continue_match_window_job(request_id, cancellation, async move {
+            let prepare = async {
+                let Some((mut frames, stream)) = capture else {
+                    return Err(Status::CreationFailed);
+                };
                 let size = (target.info.width, target.info.height);
                 let first = if let Some(resize) = resize_in_place {
                     let deadline = target.ready + RESIZE_FRAME_TIMEOUT;
@@ -915,39 +981,44 @@ impl HostSession {
                                 ?error,
                                 "rebuilding window match display"
                             );
-                            return Ok(MatchWindowEffect::Update(
-                                update,
-                                Ok(MatchWindowProgress::Rebuild(resize)),
-                            ));
+                            return Ok(MatchWindowProgress::Rebuild(resize));
                         }
                     }
                 } else {
                     first_display_frame(&stream, &mut frames, size).await
                 };
-                first.map(|first| {
-                    MatchWindowProgress::CaptureReady(
-                        target,
-                        Box::new(MatchCapture {
-                            stream,
-                            frames,
-                            first,
-                        }),
-                    )
-                })
-            } else {
-                None
+                first
+                    .map(|first| {
+                        MatchWindowProgress::CaptureReady(
+                            target,
+                            Box::new(MatchCapture {
+                                stream,
+                                frames,
+                                first,
+                            }),
+                        )
+                    })
+                    .ok_or(Status::CreationFailed)
             };
-            if progress.is_none() {
+            let progress = tokio::select! {
+                result = prepare => result,
+                _ = cancelled.wait_for(Option::is_some) => Err(Status::NotFound),
+                _ = async {
+                    if let Some(restored) = &mut restoration {
+                        let _ = restored.wait_for(|&done| done).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => Err(Status::NotFound),
+            };
+            if matches!(progress, Err(Status::CreationFailed)) {
                 tracing::warn!(
                     request_id,
                     display_id = old_id,
                     "window match capture did not deliver a first frame"
                 );
             }
-            Ok(MatchWindowEffect::Update(
-                update,
-                progress.ok_or(Status::CreationFailed),
-            ))
+            Ok(MatchWindowEffect::Update(update, progress))
         });
     }
 
@@ -1038,10 +1109,28 @@ impl HostSession {
     }
 
     pub(super) fn end_match_window(&mut self, reason: Status) {
-        if let Some(operation) = &mut self.match_window_operation {
-            operation.cancelled.get_or_insert(reason);
-        } else {
+        if !self.cancel_match_operation(reason) {
             self.begin_match_restore(0, RestoreReply::End(reason));
+        }
+    }
+
+    pub(super) fn cancel_match_operation(&self, reason: Status) -> bool {
+        let Some(operation) = &self.match_window_operation else {
+            return false;
+        };
+        operation.cancellation.send_if_modified(|cancelled| {
+            if cancelled.is_some() {
+                return false;
+            }
+            *cancelled = Some(reason);
+            true
+        });
+        true
+    }
+
+    pub(super) fn restore_match_locally(&mut self) {
+        if !self.cancel_match_operation(Status::Success) {
+            self.begin_match_restore(0, RestoreReply::HostRestored { opening: false });
         }
     }
 
@@ -1073,7 +1162,7 @@ impl HostSession {
             Some((id, stream))
         });
         self.display_codecs.remove(&display_id);
-        self.run_match_window_job(request_id, async move {
+        self.run_match_window_job(request_id, watch::channel(None).0, async move {
             let previous = std::mem::take(&mut state.previous);
             let status = tokio::task::spawn_blocking(move || state.restore())
                 .await
@@ -1088,6 +1177,10 @@ impl HostSession {
                 reply,
             })
         });
+        self.match_window_operation
+            .as_mut()
+            .expect("restoring match")
+            .restoring = true;
         true
     }
 
@@ -1142,6 +1235,7 @@ impl HostSession {
     }
 
     pub(super) async fn restore_match_window(&mut self) {
+        self.cancel_match_operation(Status::NotFound);
         if self.match_window_operation.is_none() {
             self.begin_match_restore(0, RestoreReply::End(Status::Success));
         }
@@ -1226,6 +1320,13 @@ impl HostSession {
                 .await?;
         }
         Ok(())
+    }
+
+    async fn notify_match_restored_locally(&self) -> Result<()> {
+        // An unsolicited success without a subscription confirms a local restore.
+        // The separate result still carries the current display selection.
+        self.send_match_window_result(0, Status::Success, None, None)
+            .await
     }
 
     async fn send_match_window_result(

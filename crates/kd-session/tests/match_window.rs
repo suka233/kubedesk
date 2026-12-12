@@ -1741,6 +1741,7 @@ async fn panel_settings_and_revoked_permissions_restore_the_match() {
                 .await
                 .unwrap();
             assert_eq!(ended.failure, forced);
+            assert_eq!(ended.restored_locally, forced.is_none());
             assert_eq!(
                 handle.subscribed_displays(),
                 if view_revoked {
@@ -1785,6 +1786,88 @@ async fn panel_settings_and_revoked_permissions_restore_the_match() {
             .chunks_exact(6)
             .all(|steps| steps[3..] == [Step::RestoreLayout, Step::RestoreWindows, Step::Destroy])
     );
+}
+
+#[tokio::test]
+async fn ending_an_opening_match_restores_without_waiting_for_the_capture_frame() {
+    let (capturing, capture_started) = oneshot::channel();
+    let (_send_first_frame, wait_for_first_frame) = oneshot::channel();
+    let state = Arc::new(Mutex::new(Desktop {
+        first_frame_gate: Some((capturing, wait_for_first_frame)),
+        ..Default::default()
+    }));
+    let (host, _, viewer, handle) = connect(state.clone(), "one", (true, true), true).await;
+    let exercise = async {
+        let previous = subscribe(&handle).await;
+        let start = handle.start_match_window(SIZE);
+        tokio::pin!(start);
+        tokio::select! {
+            entered = capture_started => entered.unwrap(),
+            result = &mut start => panic!("start completed before its first frame: {result:?}"),
+        }
+        assert!(state.lock().unwrap().active.is_some());
+        handle.select_display(previous[0]).await.unwrap();
+        assert_eq!(handle.subscribed_displays(), previous);
+        tokio::time::timeout(Duration::from_secs(2), handle.end_match_window())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start.await.is_err());
+        assert!(handle.match_window_changes().borrow().display.is_none());
+        assert_eq!(
+            &state.lock().unwrap().steps[1..],
+            [
+                Step::Primary,
+                Step::Move,
+                Step::RestoreLayout,
+                Step::RestoreWindows,
+                Step::Destroy,
+            ]
+        );
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    host.unwrap();
+    viewer.unwrap();
+}
+
+#[tokio::test]
+async fn a_success_after_the_start_caller_leaves_is_restored() {
+    let (creating, creation_started) = oneshot::channel();
+    let (finish, ready) = oneshot::channel();
+    let state = Arc::new(Mutex::new(Desktop {
+        start_gate: Some((creating, ready)),
+        ..Default::default()
+    }));
+    let (host, _, viewer, handle) = connect(state.clone(), "one", (true, true), true).await;
+    let exercise = async {
+        subscribe(&handle).await;
+        // Dropping this future closes the same reply receiver as a timed-out SDK call.
+        {
+            let start = handle.start_match_window(SIZE);
+            tokio::pin!(start);
+            tokio::select! {
+                entered = creation_started => entered.unwrap(),
+                result = &mut start => panic!("start completed during creation: {result:?}"),
+            }
+        }
+        finish.send(()).unwrap();
+        wait_for(|| state.lock().unwrap().steps.contains(&Step::Destroy)).await;
+        assert!(state.lock().unwrap().active.is_none());
+        assert!(handle.match_window_changes().borrow().display.is_none());
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    host.unwrap();
+    viewer.unwrap();
 }
 
 #[tokio::test]
@@ -1876,7 +1959,7 @@ async fn a_failed_move_or_initial_capture_rolls_back_and_resumes_the_desktop() {
 }
 
 #[tokio::test]
-async fn pending_window_match_keeps_control_and_video_running_and_orders_requests() {
+async fn pending_window_match_keeps_control_and_video_running_until_canceled() {
     let (entered, started) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let state = Arc::new(Mutex::new(Desktop {
@@ -1915,11 +1998,11 @@ async fn pending_window_match_keeps_control_and_video_running_and_orders_request
 
         release.send(()).unwrap();
         let (matched, resized, ended, selected) = tokio::join!(start, resize, end, select);
-        assert_eq!(matched.unwrap().width, SIZE.width);
-        assert_eq!(resized.unwrap().width, 400);
+        assert!(matched.is_err());
+        assert!(resized.is_err());
         ended.unwrap();
         selected.unwrap();
-        assert_eq!(handle.subscribed_displays(), [previous[0]]);
+        assert_eq!(handle.subscribed_displays(), previous);
         handle.close(CloseReason::Normal).await.unwrap();
     };
     let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
@@ -1931,12 +2014,7 @@ async fn pending_window_match_keeps_control_and_video_running_and_orders_request
     viewer.unwrap();
     assert_eq!(
         &state.lock().unwrap().steps[3..],
-        [
-            Step::Apply,
-            Step::RestoreLayout,
-            Step::RestoreWindows,
-            Step::Destroy
-        ]
+        [Step::RestoreLayout, Step::RestoreWindows, Step::Destroy]
     );
 }
 

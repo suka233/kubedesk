@@ -6566,10 +6566,56 @@ class AppLocalizationsEn extends AppLocalizations {
       'The other screen follows this window\'s size, so there are no black bars';
 
   @override
-  String get sessionMatchStarting => 'Turning on…';
+  String get sessionMatchStartingCancel => 'Turning on… (click again to cancel)';
 
   @override
-  String get sessionMatchOpening => 'Matching the window…';
+  String get sessionMatchTakingOverCancel => 'Taking over… (click again to cancel)';
+
+  @override
+  String sessionMatchOpeningTo(int width, int height) {
+    return 'Matching the window $width×$height…';
+  }
+
+  @override
+  String get sessionMatchOpeningDetail =>
+      'The other computer is preparing a screen the size of this window. Clicks and keys are not sent meanwhile.';
+
+  @override
+  String sessionMatchAdjustingTo(int width, int height) {
+    return 'Adjusting to $width×$height…';
+  }
+
+  @override
+  String get sessionMatchAdjustingDetail =>
+      'The other computer is changing the size of its screen. Clicks and keys are not sent meanwhile.';
+
+  @override
+  String get sessionMatchCanceling => 'Canceling…';
+
+  @override
+  String get sessionMatchCancelingDetail =>
+      'The other computer is stopping and putting back what it has already moved.';
+
+  @override
+  String get sessionMatchClosing => 'Restoring…';
+
+  @override
+  String get sessionMatchClosingDetail =>
+      'The other computer is putting its windows and screen back the way they were.';
+
+  @override
+  String get sessionMatchSlowWait =>
+      'This is taking longer than usual. The connection may be slow; still waiting for the other computer…';
+
+  @override
+  String get sessionMatchStuckWait =>
+      'Still nothing? You can disconnect with the button at the right end of the toolbar. The other computer restores itself.';
+
+  @override
+  String get sessionMatchBusyWhy => 'Window matching is switching. Try again once it is done.';
+
+  @override
+  String get sessionMatchHiDpiLater => 'Applied once the picture of the new size has arrived';
 
   @override
   String sessionMatchSize(int width, int height) {
@@ -6628,17 +6674,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String sessionMatchFailedResize(String reason) {
-    return 'Window matching could not follow the window size: $reason';
-  }
-
-  @override
-  String sessionMatchFailedEnd(String reason) {
-    return 'Window matching could not be turned off: $reason';
+    return 'Window matching could not follow the window size: $reason. The picture keeps its last size and tries again when the window changes.';
   }
 
   @override
   String get sessionMatchEndedByHost =>
-      'The other computer ended window matching. Showing the normal picture.';
+      'The other computer ended window matching. Showing the normal picture; you can turn it on again from the display menu.';
+
+  @override
+  String get sessionMatchRestoredByHost =>
+      'The other computer ended window matching with its local controls and put the desktop back. Showing the normal picture; you can turn it on again from the display menu.';
 
   @override
   String sessionMatchEndedBecause(String reason) {
@@ -6673,18 +6718,22 @@ class AppLocalizationsEn extends AppLocalizations {
       'Restoring the old match and opening yours. This can take a few seconds.';
 
   @override
+  String get sessionMatchTakingOverDetail =>
+      'The other computer puts the old match back first, then opens one for this window. This takes a few seconds.';
+
+  @override
   String sessionMatchFailedStartNeedControl(String reason) {
     return 'Window matching did not start: $reason. Showing the normal picture. Take control first to take over.';
   }
 
   @override
   String sessionMatchTakenOver(String name) {
-    return 'Window matching was taken over by $name. Showing the normal picture.';
+    return 'Window matching was taken over by $name. Showing the normal picture; to get it back, take it over from the display menu.';
   }
 
   @override
   String get sessionMatchTakenOverUnknown =>
-      'Window matching was taken over by another connection. Showing the normal picture.';
+      'Window matching was taken over by another connection. Showing the normal picture; to get it back, take it over from the display menu.';
 
   @override
   String sessionMatchTakeOverFailed(String reason) {
@@ -6715,17 +6764,19 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionMatchWhySessionLimit =>
-      'this connection already uses a virtual display or a workspace window';
+      'this connection already has a virtual display or a workspace window, and it can only use one at a time; close that one first and try again';
 
   @override
   String get sessionMatchWhyHostLimit =>
-      'the other computer has reached its limit of virtual displays';
+      'the other computer has reached its limit of virtual displays; try again once another connection has let one go';
 
   @override
-  String get sessionMatchWhySize => 'the window size is out of range';
+  String get sessionMatchWhySize =>
+      'the window size is out of the range the other computer can make; resize the window and try again';
 
   @override
-  String get sessionMatchWhyCreation => 'the other computer could not create the display';
+  String get sessionMatchWhyCreation =>
+      'the other computer could not create the screen; try again in a moment';
 
   @override
   String get sessionMatchWhyNotFound => 'the matched display is gone';
@@ -6735,10 +6786,26 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionMatchWhyAccessibility =>
-      'the other computer has not given the app Accessibility permission, so it cannot move windows';
+      'the other computer has not given the app Accessibility permission, so it cannot move windows; allow it in System Settings there';
 
   @override
   String get sessionMatchWhyMove => 'the other computer could not move its windows';
+
+  @override
+  String get sessionMatchWhyTimeout =>
+      'the other computer did not answer in time, the connection may be slow';
+
+  @override
+  String get sessionMatchWhyRateLimited =>
+      'too many requests in a short time, wait a moment and try again';
+
+  @override
+  String sessionMatchWhyUnknown(String code) {
+    return 'the other computer reported an error that this version does not know ($code)';
+  }
+
+  @override
+  String get sessionMatchWhyNone => 'no reason was given';
 
   @override
   String get sessionMatchWhyOther => 'something went wrong';

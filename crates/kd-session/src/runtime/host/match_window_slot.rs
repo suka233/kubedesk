@@ -46,9 +46,23 @@ pub(super) struct MatchWindowOwner {
 pub struct MatchWindowReservation {
     slot: MatchWindowSlot,
     restored: Arc<OnceLock<Status>>,
+    cancellation: watch::Receiver<Option<Status>>,
 }
 
 impl MatchWindowReservation {
+    pub(super) fn with_cancellation(
+        mut self,
+        cancellation: watch::Receiver<Option<Status>>,
+    ) -> Self {
+        self.cancellation = cancellation;
+        self
+    }
+
+    /// Signals that creation should stop and the desktop should be restored.
+    pub fn cancellation(&self) -> watch::Receiver<Option<Status>> {
+        self.cancellation.clone()
+    }
+
     /// Records the native restoration outcome before releasing the reservation.
     pub fn mark_restored(&self, status: Status) {
         let _ = self.restored.set(status);
@@ -168,6 +182,7 @@ impl MatchWindowSlot {
         let reservation = MatchWindowReservation {
             slot: self.clone(),
             restored: owner.restored.clone(),
+            cancellation: watch::channel(None).1,
         };
         Ok((reservation, owner))
     }

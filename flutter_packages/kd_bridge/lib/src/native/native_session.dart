@@ -318,6 +318,9 @@ class NativeRemoteSession
   final _virtualDisplayAvailability = StreamController<bool>.broadcast();
   final _matchWindowEvents = StreamController<MatchWindowState>.broadcast();
   MatchWindowState _matchWindowState = const MatchWindowState();
+  int _matchGeneration = 0;
+  int _matchSubscriptionGeneration = 0;
+  bool _matchingWindow = false;
 
   @override
   bool get supportsMultipleDisplays => info.supportsMultipleDisplays ?? false;
@@ -723,9 +726,16 @@ class NativeRemoteSession
     );
     // A pending input can be waiting for the same link that close must stop.
     if (kind == 'close') return send();
+    final matchSensitive = switch (kind) {
+      'move' || 'button' || 'wheel' || 'key' || 'text' || 'display' => true,
+      _ => false,
+    };
+    if (matchSensitive && _matchingWindow) return Future.value();
+    final matchGeneration = _matchGeneration;
     final next = _ordered.then((_) async {
       if (_closing != null || _state.isClosed) throw closed;
       if (windowsEpoch != null && windowsEpoch != _windowsEpoch) return;
+      if (matchSensitive && (_matchingWindow || matchGeneration != _matchGeneration)) return;
       await send();
     });
     _ordered = next.catchError((Object _) {});
@@ -870,6 +880,7 @@ class NativeRemoteSession
         });
         _states.add(_state);
       case 'reconnected':
+        _matchingWindow = false;
         _updateAnnotation(const AnnotationState());
         info = event.session!;
         _syncInputSettings();
@@ -910,6 +921,9 @@ class NativeRemoteSession
         _framePresentationEvents.add(null);
       case 'first_frame':
         final data = jsonDecode(event.text) as Map<String, dynamic>;
+        if (data['match_generation'] case final int generation when generation < _matchGeneration) {
+          return;
+        }
         _reportsFramePresentation = true;
         _presentedDisplays[data['texture_id'] as int] = data['display_id'] as int;
         _framePresentationEvents.add(null);
@@ -953,6 +967,10 @@ class NativeRemoteSession
         }
       case 'display_textures':
         final metadata = jsonDecode(event.text) as Map<String, dynamic>;
+        final minimum = _matchingWindow ? _matchGeneration : _matchSubscriptionGeneration;
+        if (metadata['match_generation'] case final int generation when generation < minimum) {
+          return;
+        }
         _setDisplayTextures({
           for (final entry in (metadata['textures'] as Map<String, dynamic>).entries)
             int.parse(entry.key): entry.value as int,
@@ -1243,12 +1261,18 @@ class NativeRemoteSession
   RemoteCursor get currentCursor => _cursor;
   @override
   Future<void> selectDisplay(int displayId) async {
+    if (_matchingWindow) return;
+    final generation = _matchGeneration;
     await command('display', text: '$displayId');
-    if (!matchWindowState.enabled) _setDisplaySubscriptions([displayId]);
+    if (!_matchingWindow && generation == _matchGeneration && !matchWindowState.enabled) {
+      _setDisplaySubscriptions([displayId]);
+    }
   }
 
   @override
   Future<void> subscribeDisplays(List<int> displayIds) async {
+    if (_matchingWindow) return;
+    final generation = _matchGeneration;
     final windowStreams = {
       for (final display in _displays)
         if (display.kind == RemoteDisplayKind.appViewWindow) display.id,
@@ -1272,7 +1296,9 @@ class NativeRemoteSession
       throw const KdError('unsupported', 'Multiple displays are unavailable');
     }
     await _feature({'kind': 'subscribe_displays', 'ids': displayIds});
-    if (!matchWindowState.enabled) _setDisplaySubscriptions(displayIds);
+    if (!_matchingWindow && generation == _matchGeneration && !matchWindowState.enabled) {
+      _setDisplaySubscriptions(displayIds);
+    }
   }
 
   @override
@@ -1286,33 +1312,61 @@ class NativeRemoteSession
 
   @override
   Future<MatchedDisplay> startMatchWindow(MatchWindowSize size) =>
-      _matchWindowCommand('start_match_window', size);
+      _matchedWindow('start_match_window', size);
 
   @override
   Future<MatchedDisplay> takeOverMatchWindow(MatchWindowSize size) =>
-      _matchWindowCommand('take_over_match_window', size);
+      _matchedWindow('take_over_match_window', size);
 
   @override
   Future<MatchedDisplay> resizeMatchWindow(MatchWindowSize size) =>
-      _matchWindowCommand('resize_match_window', size);
+      _matchedWindow('resize_match_window', size);
 
-  Future<MatchedDisplay> _matchWindowCommand(String kind, MatchWindowSize size) async {
-    final result = await _feature({
-      'kind': kind,
-      'size': {
-        'width': size.width,
-        'height': size.height,
-        'hi_dpi': size.hiDpi,
-        'max_width': size.maxWidth,
-        'max_height': size.maxHeight,
-      },
-    });
-    return nativeMatchedDisplay(result)!;
+  Future<MatchedDisplay> _matchedWindow(String kind, MatchWindowSize size) async =>
+      (await _matchWindowCommand(kind, size))!;
+
+  Future<MatchedDisplay?> _matchWindowCommand(String kind, [MatchWindowSize? size]) async {
+    const closed = KdError('closed', 'The remote session has closed');
+    if (_closing != null || _state.isClosed) throw closed;
+    final generation = ++_matchGeneration;
+    _matchingWindow = true;
+    _translatedKeys.clear();
+    _modifiers.clear();
+    try {
+      final result =
+          await _feature({
+                'kind': kind,
+                'generation': generation,
+                if (size != null)
+                  'size': {
+                    'width': size.width,
+                    'height': size.height,
+                    'hi_dpi': size.hiDpi,
+                    'max_width': size.maxWidth,
+                    'max_height': size.maxHeight,
+                  },
+              })
+              as Map<String, dynamic>;
+      if (_closing != null || _state.isClosed) throw closed;
+      if (result['generation'] != generation) {
+        throw const KdError('protocol', 'Unexpected window match generation');
+      }
+      if (generation == _matchGeneration) {
+        _matchSubscriptionGeneration = generation;
+        _setDisplaySubscriptions((result['display_ids'] as List).cast<int>());
+      }
+      if (result['error'] case final Map<String, dynamic> error) {
+        throw KdError(error['code'] as String, error['message'] as String);
+      }
+      return nativeMatchedDisplay(result['display']);
+    } finally {
+      if (generation == _matchGeneration) _matchingWindow = false;
+    }
   }
 
   @override
   Future<void> endMatchWindow() async {
-    await _feature({'kind': 'end_match_window'});
+    await _matchWindowCommand('end_match_window');
   }
 
   @override
@@ -1414,7 +1468,7 @@ class NativeRemoteSession
   );
   @override
   void sendKey(int hidUsage, bool down, {String? character}) {
-    if (!_windowsDesktopReady) return;
+    if (_matchingWindow || !_windowsDesktopReady) return;
     if (hidUsage >= 0x700e0 && hidUsage <= 0x700e7) {
       if (down) {
         _modifiers.add(hidUsage);

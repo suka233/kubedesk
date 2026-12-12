@@ -1,16 +1,17 @@
-#[cfg(any(test, target_os = "android"))]
-use std::sync::Arc;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     mem::ManuallyDrop,
     net::IpAddr,
     rc::Rc,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 #[cfg(any(windows, test))]
 use kd_agent::control_client::WindowsServiceAccess;
 use kd_sdk::account::DeviceClaimResult;
@@ -50,7 +51,8 @@ mod service_tests;
 mod windows_elevation;
 
 type Reply<T> = oneshot::Sender<Result<T, BridgeError>>;
-type SessionSender = mpsc::Sender<(SessionCommand, Reply<()>)>;
+type ViewerCommand = (SessionCommand, Reply<()>, u64);
+type SessionSender = mpsc::Sender<ViewerCommand>;
 type Sessions = Rc<RefCell<HashMap<String, ViewerActor>>>;
 type Attempts = Rc<RefCell<HashMap<String, AbortHandle>>>;
 
@@ -59,12 +61,44 @@ struct ViewerActor {
     display_commands: mpsc::Sender<(display_controls::Request, Reply<String>)>,
     closes: mpsc::UnboundedSender<Reply<()>>,
     switch: Option<SwitchInitiator>,
+    match_gate: Rc<MatchGate>,
 }
 
 struct ViewerCommands {
-    commands: mpsc::Receiver<(SessionCommand, Reply<()>)>,
+    commands: mpsc::Receiver<ViewerCommand>,
     display_requests: mpsc::Receiver<(display_controls::Request, Reply<String>)>,
     closes: mpsc::UnboundedReceiver<Reply<()>>,
+    match_gate: Rc<MatchGate>,
+}
+
+#[derive(Default)]
+struct MatchGate {
+    generation: Arc<AtomicU64>,
+    blocked: Cell<bool>,
+}
+
+impl MatchGate {
+    fn current(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn begin(&self, generation: u64) {
+        self.generation.store(generation, Ordering::Release);
+        self.blocked.set(true);
+    }
+
+    fn finish(&self, generation: u64) {
+        if self.current() == generation {
+            self.blocked.set(false);
+        }
+    }
+}
+
+fn match_sensitive_command(kind: &str) -> bool {
+    matches!(
+        kind,
+        "move" | "button" | "wheel" | "key" | "text" | "display"
+    )
 }
 
 static COMMANDS: OnceLock<Mutex<Option<mpsc::Sender<Command>>>> = OnceLock::new();
@@ -3251,11 +3285,14 @@ impl Root {
                     .sessions
                     .borrow()
                     .get(&id)
-                    .map(|actor| actor.commands.clone());
+                    .map(|actor| (actor.commands.clone(), actor.match_gate.clone()));
                 match sender {
-                    Some(sender) => {
-                        if let Err(error) = sender.try_send((command, reply)) {
-                            let (_, reply) = error.into_inner();
+                    Some((sender, gate)) => {
+                        if gate.blocked.get() && match_sensitive_command(&command.kind) {
+                            let _ = reply.send(Ok(()));
+                        } else if let Err(error) = sender.try_send((command, reply, gate.current()))
+                        {
+                            let (_, reply, _) = error.into_inner();
                             let _ = reply.send(Err(BridgeError::new(
                                 "rate_limited",
                                 "The session input queue is full or closed",
@@ -3312,11 +3349,10 @@ impl Root {
             Command::Assistance(request, reply) => self.client_assistance(request, reply).await,
             Command::Feature(id, payload, reply) => {
                 if let Some(request) = display_controls::request(&payload) {
-                    let commands = self
-                        .sessions
-                        .borrow()
-                        .get(&id)
-                        .map(|actor| actor.display_commands.clone());
+                    let commands =
+                        self.sessions.borrow().get(&id).map(|actor| {
+                            (actor.display_commands.clone(), actor.match_gate.clone())
+                        });
                     match (commands, request) {
                         (_, Err(error)) => {
                             let _ = reply.send(Err(error));
@@ -3325,13 +3361,41 @@ impl Root {
                             let _ = reply
                                 .send(Err(BridgeError::new("closed", "The session has closed")));
                         }
-                        (Some(commands), Ok(request)) => {
+                        (Some((commands, gate)), Ok(request)) => {
+                            use display_controls::Request;
+                            let generation = request.matching().map(|(generation, _)| generation);
+                            if generation.is_some_and(|generation| generation <= gate.current()) {
+                                let _ = reply.send(Err(BridgeError::new(
+                                    "invalid_argument",
+                                    "Window match generation must increase",
+                                )));
+                                return;
+                            }
+                            if gate.blocked.get()
+                                && matches!(
+                                    request,
+                                    Request::SubscribeDisplays { .. }
+                                        | Request::ProbeAppViewDrag { .. }
+                                        | Request::SendAppViewPointer { .. }
+                                )
+                            {
+                                let _ = reply.send(Ok(
+                                    if matches!(request, Request::ProbeAppViewDrag { .. }) {
+                                        r#"{"native_drag":false}"#.into()
+                                    } else {
+                                        "null".into()
+                                    },
+                                ));
+                                return;
+                            }
                             if let Err(error) = commands.try_send((request, reply)) {
                                 let (_, reply) = error.into_inner();
                                 let _ = reply.send(Err(BridgeError::new(
                                     "rate_limited",
                                     "The display request queue is full or closed",
                                 )));
+                            } else if let Some(generation) = generation {
+                                gate.begin(generation);
                             }
                         }
                     }
@@ -4005,6 +4069,7 @@ async fn register_viewer(
     let (sender, receiver) = mpsc::channel(128);
     let (display_commands, display_requests) = mpsc::channel(16);
     let (close, closes) = mpsc::unbounded_channel();
+    let match_gate = Rc::new(MatchGate::default());
     sessions.borrow_mut().insert(
         id.clone(),
         ViewerActor {
@@ -4012,6 +4077,7 @@ async fn register_viewer(
             display_commands,
             closes: close,
             switch: session.switch_initiator(),
+            match_gate: match_gate.clone(),
         },
     );
     tokio::task::spawn_local(session_loop(
@@ -4022,6 +4088,7 @@ async fn register_viewer(
             commands: receiver,
             display_requests,
             closes,
+            match_gate,
         },
         sessions,
         features,
@@ -4052,14 +4119,103 @@ async fn session_displays(
     Ok(displays(session.displays().await?))
 }
 
+struct MatchTransition {
+    generation: u64,
+    started: Instant,
+    previous: Option<(u64, u32, u32)>,
+    presentation: Option<MatchPresentation>,
+}
+
+struct MatchPresentation {
+    target: (u64, u32, u32),
+    frames: kd_sdk::DisplayFrameReceiver,
+    outcome: Result<Option<kd_sdk::MatchedDisplay>, BridgeError>,
+    reply: Reply<String>,
+}
+
+impl MatchTransition {
+    fn present(
+        &self,
+        frame: Arc<kd_sdk::VideoFrame>,
+        output: &display_controls::Output,
+        gate: &MatchGate,
+    ) {
+        let geometry = (frame.display_id, frame.width, frame.height);
+        if self.generation != gate.current() {
+            return;
+        }
+        if let Some(presentation) = &self.presentation {
+            if presentation.target == geometry && frame.decoded_at() >= self.started {
+                output.present_match(frame, self.generation, gate.generation.clone());
+            }
+        } else if self.previous == Some(geometry) {
+            output.present(frame);
+        }
+    }
+}
+
+fn match_frame_target(session: &kd_sdk::RemoteSession, id: u64) -> Option<(u64, u32, u32)> {
+    session
+        .displays()
+        .now_or_never()?
+        .ok()?
+        .displays
+        .into_iter()
+        .find(|display| display.id == id)
+        .map(|display| (id, display.width, display.height))
+}
+
+async fn resume_match_source(
+    session: &kd_sdk::RemoteSession,
+    source: Option<u64>,
+) -> Result<(), BridgeError> {
+    if session.subscribed_displays().is_empty()
+        && session.permissions().contains(&kd_sdk::Permission::View)
+    {
+        let inventory = session.displays().await?;
+        let physical = inventory
+            .displays
+            .iter()
+            .filter(|display| !display.is_virtual);
+        if let Some(target) = physical
+            .clone()
+            .find(|display| Some(display.id) == source)
+            .or_else(|| physical.clone().find(|display| display.primary))
+            .or_else(|| physical.into_iter().next())
+        {
+            session.select_display(target.id).await?;
+        }
+    }
+    Ok(())
+}
+
+fn reply_match(
+    reply: Reply<String>,
+    generation: u64,
+    outcome: Result<Option<kd_sdk::MatchedDisplay>, BridgeError>,
+    display_ids: Vec<u64>,
+) {
+    let payload = match outcome {
+        Ok(display) => serde_json::json!({
+            "generation": generation, "display": display, "display_ids": display_ids,
+        }),
+        Err(error) => serde_json::json!({
+            "generation": generation, "display_ids": display_ids,
+            "error": { "code": error.code, "message": error.message },
+        }),
+    };
+    let _ = reply.send(Ok(payload.to_string()));
+}
+
 async fn session_loop(
-    mut session: kd_sdk::RemoteSession,
+    session: kd_sdk::RemoteSession,
     id: String,
     texture_id: i64,
     ViewerCommands {
         mut commands,
         mut display_requests,
         mut closes,
+        match_gate,
     }: ViewerCommands,
     sessions: Sessions,
     features: FeatureRegistry,
@@ -4068,11 +4224,17 @@ async fn session_loop(
         mut reconnect,
     }: ViewerOptions,
 ) {
+    let mut session = Rc::new(session);
+    let mut match_jobs = FuturesUnordered::new();
+    let mut match_transition: Option<MatchTransition> = None;
+    let mut match_source = None;
+    let match_releases = Rc::new(tokio::sync::Mutex::new(()));
     let timing = std::env::var_os("KD_VIDEO_TIMING")
         .filter(|value| value == "1")
         .and_then(|_| session.take_diagnostics())
         .and_then(|diagnostics| diagnostics.video_measurement);
     let mut output = display_controls::Output::new(texture_id, &id, timing);
+    let mut match_frames = output.match_frames.clone();
     let mut textures = display_controls::Textures::default();
     let mut frames = session.frame_receiver();
     let mut session_events = session.events();
@@ -4144,10 +4306,17 @@ async fn session_loop(
             let _ = until_close!(session.set_view_only(true));
         }
         let chat_allowed = session.permissions().contains(&kd_sdk::Permission::Chat);
+        let presenting_match = match_transition
+            .as_ref()
+            .is_some_and(|transition| transition.presentation.is_some());
         tokio::select! {
             close = closes.recv() => { close_reply = close; break; }
             command = commands.recv() => {
-                let Some((command, reply)) = command else { break; };
+                let Some((command, reply, generation)) = command else { break; };
+                if match_sensitive_command(&command.kind) && (match_gate.blocked.get() || generation != match_gate.current()) {
+                    let _ = reply.send(Ok(()));
+                    continue;
+                }
                 if command.kind == "assistance" {
                     let request = match assistance::request(&command.text) {
                         Ok(request) => request,
@@ -4172,12 +4341,17 @@ async fn session_loop(
                         state.waiting_restart = !elevate;
                         let stages = Rc::new(RestartStages { id: id.clone(), state, waiting: waiting.clone() });
                         reconnect.options.delegate = Some(stages.clone());
+                        match_jobs.clear();
+                        match_transition = None;
+                        match_source = None;
+                        match_gate.finish(match_gate.current());
                         let result = {
+                            let session = Rc::get_mut(&mut session).expect("exclusive viewer during reconnect");
                             let pending = async {
                                 if elevate {
                                     let options = reconnect.options.clone();
                                     reconnect.desk.elevate_and_reconnect_to(
-                                        &mut session, &reconnect.target, options, Duration::from_secs(120),
+                                        session, &reconnect.target, options, Duration::from_secs(120),
                                         |progress| {
                                             use kd_sdk::{ConnectDelegate, ElevationProgress};
                                             if progress == ElevationProgress::Reconnecting {
@@ -4196,10 +4370,10 @@ async fn session_loop(
                                     options.password = reconnect.password.as_ref().map(|value| value.as_str().to_owned());
                                     match request.expected_other_participants {
                                         Some(expected) => reconnect.desk.confirmed_restart_and_reconnect_to(
-                                            &mut session, &reconnect.target, options, Duration::from_secs(300), expected,
+                                            session, &reconnect.target, options, Duration::from_secs(300), expected,
                                         ).await,
                                         None => reconnect.desk.restart_and_reconnect_to(
-                                            &mut session, &reconnect.target, options, Duration::from_secs(300),
+                                            session, &reconnect.target, options, Duration::from_secs(300),
                                         ).await,
                                     }.map(Some)
                                 }
@@ -4211,7 +4385,7 @@ async fn session_loop(
                                     close = closes.recv() => { close_reply = close; break None; }
                                     result = &mut pending => break Some(result),
                                     command = commands.recv() => match command {
-                                        Some((_, reply)) => { let _ = reply.send(Err(BridgeError::new("busy", "A host change is in progress"))); }
+                                        Some((_, reply, _)) => { let _ = reply.send(Err(BridgeError::new("busy", "A host change is in progress"))); }
                                         None => break None,
                                     }
                                 }
@@ -4239,11 +4413,12 @@ async fn session_loop(
                                 if let (Some(previous), Some(current)) = (session.collaboration(), next.collaboration()) {
                                     current.set_follow_operator(previous.follow_operator());
                                 }
-                                let _ = until_close!(session.close());
-                                session = next;
+                                let _ = until_close!(Rc::get_mut(&mut session).expect("exclusive viewer during reconnect").close());
+                                session = Rc::new(next);
                                 frames = session.frame_receiver();
                                 textures.clear().await;
                                 output = output.restart(&id).await;
+                                match_frames = output.match_frames.clone();
                                 if let Some(actor) = sessions.borrow_mut().get_mut(&id) {
                                     actor.switch = session.switch_initiator();
                                 }
@@ -4293,13 +4468,64 @@ async fn session_loop(
                 }
                 let selects_display = command.kind == "display";
                 let result = until_close!(execute(&session, command, &mut active_display, &mut keys, &mut buttons, &mut view_only));
-                if selects_display && result.is_ok() {
-                    textures.reconcile(&session, &id).await;
+                if selects_display && result.is_ok() && !match_gate.blocked.get() {
+                    textures.reconcile(&session, &id, match_gate.current()).await;
                 }
                 let _ = reply.send(result);
             }
             Some((request, reply)) = display_requests.recv() => {
-                use display_controls::Request;
+                use display_controls::{MatchAction, Request};
+                if let Some((generation, action)) = request.matching() {
+                    if generation != match_gate.current() {
+                        reply_match(reply, generation, Err(BridgeError::new("cancelled", "Window match superseded")), Vec::new());
+                        continue;
+                    }
+                    let ending = matches!(action, MatchAction::End);
+                    if matches!(action, MatchAction::Start(_) | MatchAction::TakeOver(_)) {
+                        match_source = Some(active_display);
+                    }
+                    let source = match_source;
+                    let previous = (!ending).then(|| match_frame_target(&session, active_display)).flatten();
+                    match_transition = Some(MatchTransition {
+                        generation, started: Instant::now(), previous, presentation: None,
+                    });
+                    let mut pressed_keys = std::mem::take(&mut keys);
+                    let mut pressed_buttons = std::mem::take(&mut buttons);
+                    let session = session.clone();
+                    let gate = match_gate.clone();
+                    let releases = match_releases.clone();
+                    // The viewer handles its command on the control stream while this
+                    // loop continues consuming events and decoded frames.
+                    match_jobs.push(async move {
+                        let released = {
+                            let _release = releases.lock().await;
+                            release(&session, &mut pressed_keys, &mut pressed_buttons).await
+                        };
+                        let outcome = match released {
+                            _ if gate.current() != generation => Err(BridgeError::new("cancelled", "Window match superseded")),
+                            Err(error) if !ending => Err(error),
+                            _ => action.apply(&session).await,
+                        };
+                        let restore_failed = outcome.as_ref().is_err_and(|error| error.code == "virtual_display_move_failed")
+                            && session.match_window_changes().borrow().display.is_none();
+                        let outcome = if ending && gate.current() == generation && (restore_failed
+                            || outcome.is_ok() || outcome.as_ref().is_err_and(|error| error.code == "virtual_display_not_found")) {
+                            match resume_match_source(&session, source).await {
+                                Ok(()) if restore_failed => outcome,
+                                result => result.map(|()| None),
+                            }
+                        } else {
+                            outcome
+                        };
+                        (generation, ending, reply, outcome)
+                    });
+                    continue;
+                }
+                if match_gate.blocked.get() && matches!(request, Request::SubscribeDisplays { .. }
+                    | Request::SendAppViewPointer { .. }) {
+                    let _ = reply.send(Ok("null".into()));
+                    continue;
+                }
                 let mut reconcile = false;
                 let result: Result<String, BridgeError> = until_close!(async {
                     match request {
@@ -4317,19 +4543,8 @@ async fn session_loop(
                             session.remove_virtual_display(id).await?;
                             Ok("null".into())
                         }
-                        Request::StartMatchWindow { size } => {
-                            release(&session, &mut keys, &mut buttons).await?;
-                            Ok(serde_json::json!(session.start_match_window(size.into()).await?).to_string())
-                        }
-                        Request::ResizeMatchWindow { size } => {
-                            release(&session, &mut keys, &mut buttons).await?;
-                            Ok(serde_json::json!(session.resize_match_window(size.into()).await?).to_string())
-                        }
-                        Request::EndMatchWindow => {
-                            release(&session, &mut keys, &mut buttons).await?;
-                            session.end_match_window().await?;
-                            Ok("null".into())
-                        }
+                        Request::StartMatchWindow { .. } | Request::TakeOverMatchWindow { .. }
+                        | Request::ResizeMatchWindow { .. } | Request::EndMatchWindow { .. } => unreachable!(),
                         Request::ListAppViewApps => {
                             let apps: Vec<_> = session.list_app_view_apps().await?.into_iter().map(crate::workspace::application).collect();
                             Ok(serde_json::json!({"apps": apps}).to_string())
@@ -4435,10 +4650,66 @@ async fn session_loop(
                         }
                     }
                 });
-                if reconcile {
-                    textures.reconcile(&session, &id).await;
+                if reconcile && !match_gate.blocked.get() {
+                    textures.reconcile(&session, &id, match_gate.current()).await;
                 }
                 let _ = reply.send(result);
+            }
+            Some((generation, ending, reply, outcome)) = match_jobs.next(), if !match_jobs.is_empty() => {
+                if generation != match_gate.current() {
+                    reply_match(reply, generation, outcome, Vec::new());
+                    continue;
+                }
+                let selected = session.subscribed_displays();
+                if outcome.as_ref().is_err_and(|error| error.code == "timeout") {
+                    // The host may still change the layout. Keep the picture and
+                    // the input gate while Dart asks it to restore.
+                    if let Some(transition) = &mut match_transition {
+                        transition.previous = None;
+                    }
+                    reply_match(reply, generation, outcome, selected);
+                    continue;
+                }
+                let target = match &outcome {
+                    Ok(Some(display)) => Some((display.id, display.width, display.height)),
+                    Ok(None) if ending => selected.first().and_then(|&id| match_frame_target(&session, id)),
+                    Err(error) if ending && error.code == "virtual_display_move_failed" && match_window.borrow().display.is_none() =>
+                        selected.first().and_then(|&id| match_frame_target(&session, id)),
+                    _ => None,
+                };
+                if let Some(target) = target
+                    && session.permissions().contains(&kd_sdk::Permission::View)
+                    && let Some(transition) = &mut match_transition
+                {
+                    let frames = session.frames_for_display(target.0);
+                    let latest = frames.latest();
+                    transition.presentation = Some(MatchPresentation { target, frames, outcome, reply });
+                    if let Some(frame) = latest {
+                        transition.present(frame, &output, &match_gate);
+                    }
+                } else {
+                    match_transition = None;
+                    match_gate.finish(generation);
+                    reply_match(reply, generation, outcome, selected);
+                }
+            }
+            Some(frame) = async {
+                match_transition.as_mut()?.presentation.as_mut()?.frames.recv().await
+            }, if presenting_match => {
+                if let Some(transition) = &match_transition {
+                    transition.present(frame, &output, &match_gate);
+                }
+            }
+            Ok(()) = match_frames.changed() => {
+                let generation = *match_frames.borrow_and_update();
+                if generation == match_gate.current() && let Some(transition) = match_transition.take()
+                    && let Some(presentation) = transition.presentation {
+                    let selected = session.subscribed_displays();
+                    active_display = selected.first().copied().unwrap_or_default();
+                    textures.reconcile(&session, &id, match_gate.current()).await;
+                    match_gate.finish(generation);
+                    reply_match(presentation.reply, generation, presentation.outcome, selected);
+                }
             }
             event = session_events.recv() => {
                 use kd_sdk::SessionEvent;
@@ -4499,7 +4770,7 @@ async fn session_loop(
                                 .unwrap_or_default();
                         }
                         let available = display_controls::virtual_display_available(list.virtual_display_status());
-                        textures.reconcile(&session, &id).await;
+                        if !match_gate.blocked.get() { textures.reconcile(&session, &id, match_gate.current()).await; }
                         emit(NativeEvent { kind: "displays".into(), session_id: id.clone(), displays: Some(displays(list)), text: serde_json::json!({"can_add_virtual_display": available}).to_string(), ..Default::default() });
                     },
                     _ => {},
@@ -4522,7 +4793,7 @@ async fn session_loop(
                     keys.clear();
                     buttons.clear();
                     active_display = session.subscribed_displays().first().copied().unwrap_or_default();
-                    textures.reconcile(&session, &id).await;
+                    if !match_gate.blocked.get() { textures.reconcile(&session, &id, match_gate.current()).await; }
                 }
                 display_controls::emit_match_window(&id, state);
             },
@@ -4542,7 +4813,7 @@ async fn session_loop(
                     buttons.clear();
                     active_display = subscribed.first().copied().unwrap_or_default();
                 }
-                textures.reconcile(&session, &id).await;
+                if !match_gate.blocked.get() { textures.reconcile(&session, &id, match_gate.current()).await; }
                 display_controls::emit_app_view(&id, &state, subscribed);
             },
             snapshot = async {
@@ -4551,7 +4822,7 @@ async fn session_loop(
                 }
                 std::future::pending().await
             } => {
-                textures.reconcile(&session, &id).await;
+                if !match_gate.blocked.get() { textures.reconcile(&session, &id, match_gate.current()).await; }
                 display_controls::emit_app_view_window_lists(&id, &snapshot, &mut app_icons_sent, session.subscribed_displays(), app_view.borrow().multi_supported);
             },
             windows = crate::windows_sessions::next(&mut windows_sessions) => {
@@ -4568,6 +4839,9 @@ async fn session_loop(
                 }
             },
             event = feature_events.recv() => match event {
+                Ok(kd_sdk::FeatureEvent::Chat(text)) if chat_allowed => {
+                    emit(NativeEvent { kind: "chat".into(), session_id: id.clone(), text, ..Default::default() });
+                }
                 Ok(kd_sdk::FeatureEvent::Clipboard { format, received, preview, content, unsupported }) => {
                     let clipboard_content = content.and_then(|item| match std::sync::Arc::unwrap_or_clone(item) {
                         kd_sdk::ClipboardContent::Text(text) => Some(ClipboardContentInfo { text: Some(text), png: None }),
@@ -4607,20 +4881,20 @@ async fn session_loop(
             }),
             frame = frames.recv() => {
                 let Some(frame) = frame else { break; };
-                textures.reconcile(&session, &id).await;
-                if !textures.enabled || frame.display_id >= 1 << 40 {
-                    output.frames.send_replace(Some(frame));
+                if match_gate.blocked.get() && !presenting_match {
+                    if let Some(transition) = &match_transition {
+                        transition.present(frame, &output, &match_gate);
+                    }
+                } else if !match_gate.blocked.get() {
+                    textures.reconcile(&session, &id, match_gate.current()).await;
+                    if !textures.enabled || frame.display_id >= 1 << 40 {
+                        output.present(frame);
+                    }
                 }
-                if textures.enabled { textures.present(&output, active_display); }
+                if textures.enabled && !match_gate.blocked.get() { textures.present(&output, Some(active_display)); }
             }
-            () = textures.present_next(&output, active_display), if textures.enabled => {}
-            chat = session.recv_chat(), if chat_allowed => {
-                match chat {
-                    Ok(text) => emit(NativeEvent { kind: "chat".into(), session_id: id.clone(), text, ..Default::default() }),
-                    Err(kd_sdk::Error::Closed) => break,
-                    _ => {},
-                }
-            }
+            () = textures.present_next(&output, (!match_gate.blocked.get()).then_some(active_display)),
+                if textures.enabled && (!match_gate.blocked.get() || match_transition.as_ref().is_some_and(|transition| transition.previous.is_some())) => {}
             _ = tick.tick() => {
                 emit_health(&id, session.link_status(), session.host_input_status(), session.macos_screen_locked());
                 let inventory = session.displays().now_or_never().and_then(Result::ok).map(displays);
@@ -4654,6 +4928,9 @@ async fn session_loop(
     }
     drop(commands);
     drop(display_requests);
+    drop(match_jobs);
+    drop(match_transition);
+    match_gate.begin(0);
     if close_reply.is_some() {
         reason = "local".into();
     } else if reason == "remote" {
@@ -4673,7 +4950,11 @@ async fn session_loop(
         () = link_lost => {},
         _ = release(&session, &mut keys, &mut buttons) => {},
     }
-    let result = session.close().await.map_err(BridgeError::from);
+    let result = Rc::get_mut(&mut session)
+        .expect("exclusive viewer during close")
+        .close()
+        .await
+        .map_err(BridgeError::from);
     if app_view_display.is_some() {
         let mut state = app_view.borrow().clone();
         state.display = None;
@@ -5110,6 +5391,7 @@ mod tests {
                     failure: None,
                     occupant_participant_id: None,
                     taken_over_by_participant_id: None,
+                    restored_locally: false,
                 },
             );
             let event = TEST_EVENTS.with(|events| events.borrow_mut().pop().unwrap());
@@ -5430,6 +5712,8 @@ mod tests {
     static SECOND_DISPLAY_UNREGISTERED: AtomicBool = AtomicBool::new(false);
     static SECOND_DISPLAY_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
     static ACCEPT_SECOND_DISPLAY: AtomicBool = AtomicBool::new(false);
+    static ACCEPT_MAIN_DISPLAY: AtomicBool = AtomicBool::new(true);
+    static MAIN_DISPLAY_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
     #[derive(Default)]
     struct RestartSystem(AtomicUsize);
     struct Guard;
@@ -5485,6 +5769,10 @@ mod tests {
         }
         assert_eq!(id, 7);
         assert_eq!((width, height), (320, 180));
+        MAIN_DISPLAY_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        if !ACCEPT_MAIN_DISPLAY.load(Ordering::Relaxed) {
+            return false;
+        }
         let hash = pixels.iter().fold(0_u64, |hash, value| {
             hash.wrapping_mul(31).wrapping_add(u64::from(*value))
         });
@@ -5624,7 +5912,7 @@ mod tests {
             key.down = true;
             for input in [key, command("release")] {
                 let (reply, received) = oneshot::channel();
-                sender.send((input, reply)).await.unwrap();
+                sender.send((input, reply, 0)).await.unwrap();
                 received.await.unwrap().unwrap();
             }
             tokio::time::timeout(Duration::from_secs(15), async {
@@ -5714,11 +6002,17 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 assert_eq!(SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed), submitted);
             }
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                exercise_match_transitions(&sessions, &host, &info),
+            )
+            .await
+            .expect("window matching stalled the viewer");
             let mut remote_mode = command("input_method_mode");
             remote_mode.down = true;
             for option in [remote_mode, command("mac_shortcut_mapping")] {
                 let (reply, received) = oneshot::channel();
-                sender.send((option, reply)).await.unwrap();
+                sender.send((option, reply, 0)).await.unwrap();
                 received.await.unwrap().unwrap();
             }
             let restart = || {
@@ -5728,7 +6022,7 @@ mod tests {
             };
             let old_first_frames = first_frames(7).len();
             let (reply, reconnected) = oneshot::channel();
-            sender.send((restart(), reply)).await.unwrap();
+            sender.send((restart(), reply, 0)).await.unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {
                 while TEST_EVENTS.with(|events| {
                     events
@@ -5800,7 +6094,7 @@ mod tests {
                 assert!(frame > reconnect);
             });
             let (reply, cancelled) = oneshot::channel();
-            sender.send((restart(), reply)).await.unwrap();
+            sender.send((restart(), reply, 0)).await.unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {
                 while TEST_EVENTS.with(|events| {
                     events
@@ -5844,5 +6138,150 @@ mod tests {
         })
         .unwrap();
         texture::kd_flutter_shutdown();
+    }
+
+    async fn exercise_match_transitions(
+        sessions: &Sessions,
+        host: &kd_sdk::HostHandle,
+        info: &SessionInfo,
+    ) {
+        use display_controls::{MATCH_TEST_JOB, MatchAction};
+        let mut root = Root {
+            sessions: sessions.clone(),
+            ..Default::default()
+        };
+        let (requested, mut requests) = mpsc::unbounded_channel();
+        MATCH_TEST_JOB.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |action| {
+                let (reply, result) = oneshot::channel();
+                requested.send((action, reply)).unwrap();
+                async move { result.await.unwrap() }.boxed_local()
+            }));
+        });
+        let screen = &info.displays[0];
+        let geometry = kd_sdk::MatchedDisplay {
+            id: screen.id,
+            width: screen.width,
+            height: screen.height,
+            hi_dpi: false,
+        };
+        let request = |kind, generation| {
+            let (reply, received) = oneshot::channel();
+            let mut payload = serde_json::json!({"kind": kind, "generation": generation});
+            if kind != "end_match_window" {
+                payload["size"] = serde_json::json!({
+                    "width": screen.width, "height": screen.height, "hi_dpi": false,
+                    "max_width": screen.width, "max_height": screen.height,
+                });
+            }
+            (
+                Command::Feature(info.session_id.clone(), payload.to_string(), reply),
+                received,
+            )
+        };
+        let stats = || {
+            TEST_EVENTS.with(|events| {
+                events
+                    .borrow()
+                    .iter()
+                    .filter(|event| event.kind == "stats" && event.session_id == info.session_id)
+                    .count()
+            })
+        };
+        let (start, mut opening) = request("start_match_window", 1);
+        root.command(start).await;
+        let (MatchAction::Start(_), start_reply) = requests.recv().await.unwrap() else {
+            panic!("expected start");
+        };
+        let frames_before = SUBMITTED.load(Ordering::Relaxed);
+        let stats_before = stats();
+        for kind in ["move", "button", "wheel", "key", "text"] {
+            let (reply, done) = oneshot::channel();
+            root.command(Command::Session(
+                info.session_id.clone(),
+                command(kind),
+                reply,
+            ))
+            .await;
+            done.await.unwrap().unwrap();
+        }
+        host.send_chat(&info.session_id, "Still connected")
+            .await
+            .unwrap();
+        let received_chat = || {
+            TEST_EVENTS.with(|events| {
+                events.borrow().iter().any(|event| {
+                    event.kind == "chat"
+                        && event.session_id == info.session_id
+                        && event.text == "Still connected"
+                })
+            })
+        };
+        while SUBMITTED.load(Ordering::Relaxed) <= frames_before
+            || stats() <= stats_before
+            || !received_chat()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(opening.try_recv().is_err());
+
+        let (end, mut ended) = request("end_match_window", 2);
+        root.command(end).await;
+        let (MatchAction::End, end_reply) = requests.recv().await.unwrap() else {
+            panic!("expected end before opening answered");
+        };
+        let stats_before = stats();
+        while stats() == stats_before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let held = SUBMITTED.load(Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(SUBMITTED.load(Ordering::Relaxed), held);
+        ACCEPT_MAIN_DISPLAY.store(false, Ordering::Relaxed);
+        let attempts = MAIN_DISPLAY_ATTEMPTS.load(Ordering::Relaxed);
+        end_reply.send(Ok(None)).unwrap();
+        while MAIN_DISPLAY_ATTEMPTS.load(Ordering::Relaxed) == attempts {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(matches!(
+            ended.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(SUBMITTED.load(Ordering::Relaxed), held);
+        ACCEPT_MAIN_DISPLAY.store(true, Ordering::Relaxed);
+        let payload: serde_json::Value =
+            serde_json::from_str(&ended.await.unwrap().unwrap()).unwrap();
+        assert_eq!(payload["generation"], 2);
+        assert!(SUBMITTED.load(Ordering::Relaxed) > held);
+        start_reply.send(Ok(Some(geometry))).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(&opening.await.unwrap().unwrap()).unwrap();
+        assert_eq!(payload["generation"], 1);
+        assert_eq!(payload["display_ids"], serde_json::json!([]));
+
+        let (resize, mut adjusting) = request("resize_match_window", 3);
+        root.command(resize).await;
+        let (MatchAction::Resize(_), resize_reply) = requests.recv().await.unwrap() else {
+            panic!("expected resize");
+        };
+        resize_reply.send(Ok(Some(geometry))).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(&(&mut adjusting).await.unwrap().unwrap()).unwrap();
+        assert_eq!(payload["generation"], 3);
+        let generations = TEST_EVENTS.with(|events| {
+            events
+                .borrow()
+                .iter()
+                .filter_map(|event| {
+                    if event.kind != "first_frame" || event.session_id != info.session_id {
+                        return None;
+                    }
+                    let payload: serde_json::Value = serde_json::from_str(&event.text).unwrap();
+                    payload["match_generation"].as_u64()
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(generations, [2, 3]);
+        MATCH_TEST_JOB.with(|slot| slot.borrow_mut().take());
     }
 }

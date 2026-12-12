@@ -498,6 +498,7 @@ impl VirtualDisplay {
             Mode::requested(size, limit, hi_dpi)?,
             limit,
             true,
+            matches!(kind, Kind::Matched),
         )
     }
 
@@ -507,6 +508,7 @@ impl VirtualDisplay {
         requested: Mode,
         limit: (u32, u32),
         retry_substituted: bool,
+        starting_match: bool,
     ) -> Result<Self> {
         let classes = Classes::load().ok_or(CaptureError::Unsupported)?;
         let slot = kind.reserve()?;
@@ -517,9 +519,13 @@ impl VirtualDisplay {
         let _worker = thread::Builder::new()
             .name("capture.virtual-display".into())
             .spawn(move || {
-                let display = create_mode(requested, limit, retry_substituted, |limit, mode| {
-                    NativeDisplay::create(&classes, kind, limit, mode, serial)
-                });
+                let attempt =
+                    |limit, mode| NativeDisplay::create(&classes, kind, limit, mode, serial);
+                let display = if starting_match {
+                    create_initial_match(requested, limit, attempt)
+                } else {
+                    create_mode(requested, limit, retry_substituted, attempt)
+                };
                 match display {
                     Ok((display, limit, mode)) => {
                         let id = display.registration.0;
@@ -576,7 +582,7 @@ impl VirtualDisplay {
         let requested = Mode::requested(size, limit, hi_dpi)?;
         let scope = self.scope;
         self.resize_matched_with(requested, limit, |mode, limit, retry_substituted| {
-            Self::spawn(scope, Kind::Matched, mode, limit, retry_substituted)
+            Self::spawn(scope, Kind::Matched, mode, limit, retry_substituted, false)
         })
     }
 
@@ -588,7 +594,7 @@ impl VirtualDisplay {
         hi_dpi: bool,
     ) -> Result<Self> {
         let requested = Mode::requested(size, limit, hi_dpi)?;
-        Self::spawn(self.scope, Kind::Matched, requested, limit, false)
+        Self::spawn(self.scope, Kind::Matched, requested, limit, false, false)
     }
 
     fn resize_matched_with<T>(
@@ -741,6 +747,41 @@ impl Drop for VirtualDisplay {
     fn drop(&mut self) {
         let _ = self.request_release(self.removal_timeout);
     }
+}
+
+fn create_initial_match<T>(
+    requested: Mode,
+    limit: (u32, u32),
+    mut attempt: impl FnMut((u32, u32), Mode) -> std::result::Result<(T, Mode), CreateError>,
+) -> Result<(T, (u32, u32), Mode)> {
+    let initial_limit = requested.creation_limit(limit);
+    let (retry, retry_limit) = match attempt(initial_limit, requested) {
+        Ok((display, actual)) if actual == requested => {
+            return Ok((display, initial_limit, requested));
+        }
+        Ok((display, _)) => {
+            drop(display);
+            (requested, requested.pixels)
+        }
+        Err(CreateError::BoundsUnavailable(_)) => (
+            requested.hidpi_fallback().unwrap_or(requested),
+            initial_limit,
+        ),
+        Err(CreateError::Native(error)) => return Err(error),
+    };
+    tracing::info!(%requested, %retry, "retrying macOS window match display activation");
+    let (display, actual) = attempt(retry_limit, retry).map_err(|error| match error {
+        CreateError::Native(error) | CreateError::BoundsUnavailable(error) => error,
+    })?;
+    if actual.points() == (1, 1) {
+        return Err(CaptureError::Platform(format!(
+            "activating a macOS window match display timed out with requested {requested}, effective {actual}"
+        )));
+    }
+    if actual != requested {
+        tracing::warn!(%requested, %actual, "using the effective macOS virtual display mode");
+    }
+    Ok((display, retry_limit, retry))
 }
 
 fn create_mode<T>(
@@ -1570,6 +1611,64 @@ mod tests {
         assert_eq!(display.limit, (2560, 1440));
         assert_eq!(display.requested, original);
         assert!(matches!(work.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn an_initial_match_recreates_a_display_stuck_at_one_pixel() {
+        let size = (1280, 720);
+        let limit = (1920, 1080);
+        let requested = Mode::requested(size, limit, false).unwrap();
+        let placeholder = Mode::from_bounds(bounds(1.0, 1.0), false).unwrap();
+        let mut attempts = Vec::new();
+        let (_, effective_limit, mode) = create_initial_match(requested, limit, |limit, mode| {
+            attempts.push((limit, mode));
+            Ok((
+                (),
+                if attempts.len() == 1 {
+                    placeholder
+                } else {
+                    requested
+                },
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            attempts,
+            [
+                (requested.creation_limit(limit), requested),
+                (size, requested)
+            ]
+        );
+        assert_eq!(effective_limit, size);
+        assert_eq!(mode, requested);
+
+        let mut attempts = 0;
+        let failure = create_initial_match(requested, limit, |_, _| {
+            attempts += 1;
+            Ok(((), placeholder))
+        });
+        assert!(failure.is_err());
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn an_unavailable_mode_gets_one_initial_match_retry() {
+        let size = (1280, 720);
+        let requested = Mode::requested(size, size, true).unwrap();
+        let mut attempts = 0;
+        let (_, _, activated) = create_initial_match(requested, size, |_, mode| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
+                    "activation",
+                )))
+            } else {
+                Ok(((), mode))
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(activated, requested);
     }
 
     #[test]
