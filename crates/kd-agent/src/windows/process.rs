@@ -620,6 +620,7 @@ pub fn spawn(
     pipe: &str,
     session: u32,
     token: &Token,
+    input_pipe: Option<&str>,
 ) -> io::Result<Child> {
     // SAFETY: no name or security attributes; handle remains local to the service.
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
@@ -646,6 +647,10 @@ pub fn spawn(
     if let ChildKind::PatternDesktop((width, height)) = kind {
         arguments.push("--helper-pattern".into());
         arguments.push(format!("{width}x{height}"));
+    }
+    if let Some(name) = input_pipe {
+        arguments.push("--input-pipe".into());
+        arguments.push(name.into());
     }
     let current = Token::current()?;
     if !current.is_system()? {

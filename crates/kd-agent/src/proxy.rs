@@ -22,7 +22,7 @@ use kd_core::internal::{
 
 use crate::protocol::{self, Command, Input, Packet, Request, Response};
 
-/// Ordered local requests to one supervised helper, callable by capture workers.
+/// Local requests to one supervised helper, callable by capture and input workers.
 pub trait Rpc: Send + Sync {
     /// Sends a request and consumes exactly one response.
     fn call(&self, packet: Packet<Request>) -> io::Result<Packet<Response>>;
