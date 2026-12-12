@@ -240,7 +240,22 @@ impl CongestionController {
     }
 
     fn capture_fps(&self) -> u32 {
-        if self.game_mode { self.sample.fps } else { 60 }
+        if self.game_mode {
+            // Reopening DXGI would replace the device used by the encoder.
+            if cfg!(windows) {
+                self.max_fps
+            } else {
+                self.sample.fps
+            }
+        } else {
+            60
+        }
+    }
+
+    fn encoder_rate(&self, codec: wire::Codec, bitrate_bps: u64, fps: u32) -> (u32, u32) {
+        let fixed = (cfg!(windows) && self.game_mode && hardware_encoder_codec(codec))
+            .then_some(self.max_fps);
+        video::configured_rate(bitrate_bps, fps, fixed)
     }
 
     /// Applies a bounded viewer quality target, retaining safety queue drops in manual mode.
@@ -780,7 +795,8 @@ impl Capture {
         } else {
             (bitrate, sample.fps)
         };
-        self.encoder.set_rate((bitrate / 1000).max(1) as u32, fps);
+        let (bitrate_kbps, nominal_fps) = self.congestion.encoder_rate(self.codec, bitrate, fps);
+        self.encoder.set_rate(bitrate_kbps, nominal_fps);
     }
 
     fn update_frame_demand(&mut self) {
@@ -923,6 +939,8 @@ pub struct HostSession {
     session: Arc<SecureSession>,
     video_codec: Option<wire::Codec>,
     display_codecs: HashMap<u64, wire::Codec>,
+    #[cfg(windows)]
+    native_video_failed: bool,
     resources: SessionResources,
     collaboration: Option<Membership>,
     collaboration_desktop: Option<u64>,
@@ -999,6 +1017,8 @@ impl HostSession {
                 session,
                 video_codec,
                 display_codecs: HashMap::new(),
+                #[cfg(windows)]
+                native_video_failed: false,
                 resources: resources.into(),
                 collaboration: None,
                 collaboration_desktop: Some(0),
@@ -1292,7 +1312,13 @@ impl HostSession {
         let congestion = congestion.for_display(id, false);
         let desktop = prepared.is_none().then(|| self.desktop_video(id)).flatten();
         let (codec, encoder) = self
-            .create_display_encoder(id, dimensions, &congestion.sample(), desktop)
+            .create_display_encoder(
+                id,
+                dimensions,
+                &congestion,
+                congestion.sample.bitrate_bps,
+                desktop,
+            )
             .await?;
         let demand = FrameDemand {
             target_fps: congestion.capture_fps(),
@@ -1437,7 +1463,8 @@ impl HostSession {
         &self,
         id: u64,
         dimensions: (u32, u32),
-        target: &CongestionSample,
+        congestion: &CongestionController,
+        bitrate_bps: u64,
         desktop: Option<&dyn DesktopVideo>,
     ) -> Result<(wire::Codec, CaptureEncoder)> {
         let ready = self.session.ready().expect("authenticated constructor");
@@ -1459,7 +1486,7 @@ impl HostSession {
             self.create_encoder_for(
                 codec,
                 dimensions,
-                target,
+                congestion.encoder_rate(codec, bitrate_bps, congestion.sample.fps),
                 self.displays.is_app_view_window(id) && !LatencyReferences::baseline_requested(),
                 desktop,
             )
@@ -1471,7 +1498,7 @@ impl HostSession {
         &self,
         codec: wire::Codec,
         (width, height): (u32, u32),
-        target: &CongestionSample,
+        rate: (u32, u32),
         text_content: bool,
         desktop: Option<&dyn DesktopVideo>,
     ) -> Result<CaptureEncoder> {
@@ -1479,12 +1506,11 @@ impl HostSession {
         let config = EncoderConfig {
             width,
             height,
-            bitrate_kbps: (target.bitrate_bps / 1000).max(1) as u32,
-            framerate: target.fps,
+            bitrate_kbps: rate.0,
+            framerate: rate.1,
             text_content,
             ..Default::default()
         };
-        let rate = (config.bitrate_kbps, config.framerate);
         let (encoder, accepts_native, desktop_id) = if let Some(desktop) = desktop {
             let encoder = desktop.create_encoder(kind, config).await?;
             let id = encoder.id();
@@ -1498,12 +1524,22 @@ impl HostSession {
             )) && encoder.supports_native_frames();
             (Encoder::Local(encoder), accepts_native, None)
         };
-        let (codec, ()) = SessionCodec::start(
-            "start video encoder worker",
-            codec_timeout(kind),
-            move || Ok((encoder, ())),
-        )
-        .await?;
+        let work_timeout = if cfg!(windows)
+            && (accepts_native || desktop_id.is_some() && hardware_encoder_codec(codec))
+        {
+            // A native input can time out, reopen the CPU worker, and retry.
+            // The helper determines native support inside its own process.
+            Duration::from_secs(16)
+        } else {
+            codec_timeout(kind)
+        };
+        #[cfg(windows)]
+        let accepts_native = accepts_native && !self.native_video_failed;
+        let (codec, ()) =
+            SessionCodec::start("start video encoder worker", work_timeout, move || {
+                Ok((encoder, ()))
+            })
+            .await?;
         Ok(CaptureEncoder::new(codec, rate, accepts_native, desktop_id))
     }
 
@@ -1523,7 +1559,9 @@ impl HostSession {
                 .create_encoder_for(
                     active.codec,
                     dimensions,
-                    target,
+                    active
+                        .congestion
+                        .encoder_rate(active.codec, target.bitrate_bps, target.fps),
                     active.window_video.is_some(),
                     active
                         .encoder
@@ -1612,7 +1650,9 @@ impl HostSession {
                 .create_encoder_for(
                     codec,
                     active.dimensions,
-                    target,
+                    active
+                        .congestion
+                        .encoder_rate(codec, target.bitrate_bps, target.fps),
                     active.window_video.is_some(),
                     active
                         .encoder
@@ -1670,7 +1710,9 @@ impl HostSession {
                 .create_encoder_for(
                     codec,
                     active.dimensions,
-                    &rate,
+                    active
+                        .congestion
+                        .encoder_rate(codec, rate.bitrate_bps, rate.fps),
                     active.window_video.is_some(),
                     active
                         .encoder
@@ -1752,7 +1794,13 @@ impl HostSession {
     ) -> Result<Capture> {
         let congestion = congestion.for_display(id, false);
         let (codec, encoder) = self
-            .create_display_encoder(id, dimensions, &congestion.sample(), None)
+            .create_display_encoder(
+                id,
+                dimensions,
+                &congestion,
+                congestion.sample.bitrate_bps,
+                None,
+            )
             .await?;
         self.video_output(id, outputs).await?;
         Ok(Capture {
@@ -2748,6 +2796,17 @@ impl HostSession {
                         }
                         return Err(Error::Protocol("capture stream ended"));
                     }
+                    #[cfg(windows)]
+                    if !self.native_video_failed
+                        && matches!(event, VideoEvent::Encoded(_))
+                        && capture.iter().chain(&concurrent).any(|active| active.id == display_id && active.encoder.native_rejected)
+                    {
+                        self.native_video_failed = true;
+                        for active in capture.iter_mut().chain(&mut concurrent) {
+                            active.encoder.disable_native();
+                            active.update_frame_demand();
+                        }
+                    }
                     let (encoded, rate_error) = match event {
                         VideoEvent::AppViewCaptureDelayed => unreachable!("handled capture delay"),
                         VideoEvent::Captured(None) => unreachable!("handled capture end"),
@@ -3555,7 +3614,10 @@ mod tests {
         congestion.set_quality((120, 30_000_000), true, true);
         assert_eq!(congestion.capture_fps(), 120);
         congestion.observe_sample(0, None, None, None, Duration::from_millis(20));
-        assert_eq!(congestion.capture_fps(), 50);
+        assert_eq!(
+            congestion.capture_fps(),
+            if cfg!(windows) { 120 } else { 50 }
+        );
         congestion.set_quality((17, 2_000_000), true, false);
         assert_eq!(congestion.capture_fps(), 60);
         assert_eq!(congestion.sample().fps, 17);

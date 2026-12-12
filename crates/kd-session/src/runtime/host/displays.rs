@@ -90,7 +90,7 @@ impl HostSession {
             );
             let desktop = self.desktop_video(id);
             let (codec, encoder) = match self
-                .create_display_encoder(id, dimensions, &rate, desktop)
+                .create_display_encoder(id, dimensions, &congestion, rate.bitrate_bps, desktop)
                 .await
             {
                 Ok(encoder) => encoder,
