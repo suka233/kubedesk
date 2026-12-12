@@ -14,6 +14,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{E_POINTER, HMODULE},
+        Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D},
         Media::MediaFoundation::*,
         Storage::FileSystem::{
             GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
@@ -33,9 +34,12 @@ use windows::{
 
 use crate::{
     CodecInfo, CodecKind, DecodedFrame, EncodeStageTiming, EncodedPacket, EncoderConfig, Error,
-    RawFrame, Result, VideoDecoder, VideoEncoder,
+    NativeFrame, NativeSurface, PixelFormat, RawFrame, Result, VideoDecoder, VideoEncoder,
     native::{self, EncoderState},
 };
+
+#[path = "windows_gpu.rs"]
+mod gpu;
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -73,8 +77,8 @@ fn rate_control_name(mode: u32) -> &'static str {
     }
 }
 
-fn initial_rate_control(info: CodecInfo, vbr_rejected: Option<&Error>) -> u32 {
-    if info.hardware && vbr_rejected.is_none() {
+fn initial_rate_control(info: CodecInfo, vbr_rejected: bool) -> u32 {
+    if info.hardware && !vbr_rejected {
         PEAK_CONSTRAINED_VBR
     } else {
         CBR
@@ -241,7 +245,7 @@ struct Activations {
     count: u32,
 }
 impl Activations {
-    fn new(info: CodecInfo, encoding: bool) -> Result<Self> {
+    fn new(info: CodecInfo, encoding: bool, adapter: Option<&IMFAttributes>) -> Result<Self> {
         let compressed = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
             guidSubtype: subtype(info.kind),
@@ -264,21 +268,32 @@ impl Activations {
             pointer: ptr::null_mut(),
             count: 0,
         };
+        let input = Some(if encoding { &raw } else { &compressed } as *const _);
+        let output = Some(if encoding { &compressed } else { &raw } as *const _);
         // SAFETY: filters and output storage are live; the returned COM array
         // is released, element by element, through the guard below.
-        unsafe {
-            mf(
-                "enumerate transforms",
+        mf("enumerate transforms", unsafe {
+            if let Some(adapter) = adapter {
+                MFTEnum2(
+                    category,
+                    flags,
+                    input,
+                    output,
+                    adapter,
+                    &mut result.pointer,
+                    &mut result.count,
+                )
+            } else {
                 MFTEnumEx(
                     category,
                     flags,
-                    Some(if encoding { &raw } else { &compressed }),
-                    Some(if encoding { &compressed } else { &raw }),
+                    input,
+                    output,
                     &mut result.pointer,
                     &mut result.count,
-                ),
-            )?;
-        }
+                )
+            }
+        })?;
         Ok(result)
     }
 
@@ -316,13 +331,17 @@ fn probe(encoding: bool) -> Vec<CodecInfo> {
     probe_candidates(encoding, WORKER_TIMEOUT, move |info| {
         let trace = encoding.then_some(SetupTrace {
             info,
-            rate_control: initial_rate_control(info, None),
+            rate_control: initial_rate_control(info, false),
         });
         let Ok(_runtime) = setup_step(trace, "initialize Media Foundation", Runtime::new) else {
             return false;
         };
-        let Ok(mut transform) = Transform::new(info, encoding.then(EncoderConfig::default)) else {
-            return false;
+        let mut transform = match Transform::new(info, encoding.then(EncoderConfig::default)) {
+            Ok(transform) => transform,
+            Err(error) => {
+                tracing::debug!(codec = ?info.kind, hardware = info.hardware, encoding, %error, "Media Foundation codec probe rejected");
+                return false;
+            }
         };
         !encoding
             || setup_step(
@@ -416,15 +435,18 @@ fn receive_during_startup<T>(
 
 enum Command {
     Encode(Vec<u8>, i64, bool, Option<Duration>),
+    EncodeD3d11(ID3D11Texture2D, i64, bool),
+    NativeSupport,
     Decode(EncodedPacket),
     Bitrate(u32),
     Framerate(u32),
 }
 enum Response {
     Packets(Vec<EncodedPacket>, Option<EncodeStageTiming>),
+    NativeSupport(bool),
     Frame(Option<DecodedFrame>),
     Changed,
-    RecreatedEncoder,
+    RecreatedEncoder { d3d11_rejected: bool },
 }
 struct Request {
     command: Command,
@@ -446,7 +468,7 @@ impl Worker {
         let encoding = config.is_some();
         let trace = encoding.then_some(SetupTrace {
             info,
-            rate_control: initial_rate_control(info, vbr_rejected.as_ref()),
+            rate_control: initial_rate_control(info, vbr_rejected.is_some()),
         });
         Self::start(
             info,
@@ -456,7 +478,7 @@ impl Worker {
                 let runtime = setup_step(trace, "initialize Media Foundation", Runtime::new)
                     .map_err(|value| error("codec runtime", value))?;
                 let transform = Transform::with_cbr_fallback(info, config, vbr_rejected)?;
-                transform.log_encoder();
+                transform.log_encoder(None);
                 Ok(RunningCodec {
                     native: Some((transform, runtime)),
                 })
@@ -543,9 +565,48 @@ impl RunningCodec {
     fn request(&mut self, command: Command, deadline: Instant) -> Result<Response> {
         let (transform, _) = self.native.as_mut().expect("initialized codec worker");
         match command {
-            Command::Encode(bytes, pts, force, conversion) => transform
-                .encode(&bytes, pts, force, conversion)
-                .map(|(packets, timing)| Response::Packets(packets, timing)),
+            Command::Encode(bytes, pts, force, conversion) => {
+                let using_gpu = transform.gpu.is_some();
+                let transform = if using_gpu {
+                    let _lifecycle = encoder_lifecycle_until(true, deadline)?;
+                    let info = transform.info;
+                    let config = transform.config.clone();
+                    let vbr_rejected = transform.vbr_fallback.take();
+                    let (previous, runtime) = self.native.take().expect("encoder worker");
+                    drop(previous);
+                    let updated =
+                        Transform::with_input(info, config, vbr_rejected.as_deref(), None)?;
+                    updated.log_encoder(Some("capture supplied CPU pixels"));
+                    &mut self.native.insert((updated, runtime)).0
+                } else {
+                    transform
+                };
+                transform
+                    .encode(&bytes, pts, force || using_gpu, conversion)
+                    .map(|(packets, timing)| Response::Packets(packets, timing))
+            }
+            Command::NativeSupport => Ok(Response::NativeSupport(transform.native_capable)),
+            Command::EncodeD3d11(texture, pts, force) => {
+                let device = gpu::texture_device(&texture)?;
+                let changed = transform
+                    .gpu
+                    .as_ref()
+                    .is_none_or(|input| input.device != device);
+                if changed {
+                    let _lifecycle = encoder_lifecycle_until(true, deadline)?;
+                    let updated = Transform::with_input(
+                        transform.info,
+                        transform.config.clone(),
+                        transform.vbr_fallback.as_deref(),
+                        Some(&device),
+                    )?;
+                    updated.log_encoder(None);
+                    *transform = updated;
+                }
+                transform
+                    .encode_d3d11(&texture, pts, force || changed)
+                    .map(|(packets, timing)| Response::Packets(packets, timing))
+            }
             Command::Decode(packet) => transform.decode(&packet).map(Response::Frame),
             Command::Bitrate(bitrate) => {
                 let _lifecycle = encoder_lifecycle_until(true, deadline)?;
@@ -557,15 +618,19 @@ impl RunningCodec {
                             bitrate_kbps: bitrate,
                             ..transform.config.as_ref().expect("encoder worker").clone()
                         };
+                        let device = transform.gpu.as_ref().map(|input| input.device.clone());
                         // A driver can reject one property after applying another.
                         // Release this stream before configuring the CBR replacement.
                         let (previous, runtime) = self.native.take().expect("encoder worker");
                         drop(previous);
-                        let updated =
-                            Transform::with_cbr_fallback(info, Some(config), Some(reason))?;
-                        updated.log_encoder();
+                        let (updated, d3d11_rejected) = Transform::recreate_encoder(
+                            info,
+                            config,
+                            Some(&reason.to_string()),
+                            device.as_ref(),
+                        )?;
                         self.native = Some((updated, runtime));
-                        Ok(Response::RecreatedEncoder)
+                        Ok(Response::RecreatedEncoder { d3d11_rejected })
                     }
                     Err(error) => Err(error),
                 }
@@ -576,10 +641,11 @@ impl RunningCodec {
                     framerate,
                     ..transform.config.as_ref().expect("encoder worker").clone()
                 };
-                let updated = Transform::new(transform.info, Some(config))?;
-                updated.log_encoder();
+                let device = transform.gpu.as_ref().map(|input| &input.device);
+                let (updated, d3d11_rejected) =
+                    Transform::recreate_encoder(transform.info, config, None, device)?;
                 *transform = updated;
-                Ok(Response::Changed)
+                Ok(Response::RecreatedEncoder { d3d11_rejected })
             }
         }
     }
@@ -616,6 +682,9 @@ pub(crate) struct Encoder {
     worker: Worker,
     state: EncoderState,
     bitrate_budget: Option<BitrateBudget>,
+    info: CodecInfo,
+    native_available: bool,
+    restart_cpu_worker: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -667,6 +736,9 @@ impl Encoder {
         let (worker, info) = open_encoder_worker(info, allow_software, |backend, rejection| {
             Worker::new(backend, Some(state.config.clone()), rejection)
         })?;
+        let Response::NativeSupport(native_available) = worker.call(Command::NativeSupport)? else {
+            unreachable!("encoder response")
+        };
         let bitrate_budget =
             (!info.hardware && info.kind == CodecKind::H264).then_some(BitrateBudget {
                 pts: 0,
@@ -676,6 +748,9 @@ impl Encoder {
             worker,
             state,
             bitrate_budget,
+            info,
+            native_available,
+            restart_cpu_worker: false,
         })
     }
 
@@ -686,10 +761,14 @@ impl Encoder {
         measured: bool,
     ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
         let (relative, force) = self.state.prepare(frame, force_keyframe)?;
+        if self.restart_cpu_worker {
+            self.worker = Worker::new(self.info, Some(self.state.config.clone()), None)?;
+            self.restart_cpu_worker = false;
+        }
         let mut budget = self.bitrate_budget;
         // CBR can exceed its target at the H.264 QP limit. Skip input when
         // previous packets spent the budget, while allowing requested keyframes.
-        let (mut packets, timing) = if budget.as_mut().is_none_or(|budget| {
+        let (packets, timing) = if budget.as_mut().is_none_or(|budget| {
             budget.replenish(relative, self.state.config.bitrate_kbps);
             budget.credit_millibits >= 0 || force
         }) {
@@ -716,7 +795,17 @@ impl Encoder {
                 .saturating_sub(bytes.saturating_mul(8_000));
         }
         self.bitrate_budget = budget;
-        self.state.submitted(frame.pts, force);
+        self.finish_encode(frame.pts, force, packets, timing)
+    }
+
+    fn finish_encode(
+        &mut self,
+        pts: i64,
+        force: bool,
+        mut packets: Vec<EncodedPacket>,
+        timing: Option<EncodeStageTiming>,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
+        self.state.submitted(pts, force);
         if packets.is_empty() && force {
             self.state.requested = true;
         }
@@ -727,6 +816,35 @@ impl Encoder {
                 .ok_or(Error::InvalidPacket("encoded timestamp overflow"))?;
         }
         Ok((packets, timing))
+    }
+
+    fn reject_native(&mut self, reason: Error) -> Error {
+        self.restart_cpu_worker = matches!(
+            reason,
+            Error::WorkerTimedOut {
+                operation: "codec worker call"
+            } | Error::Codec {
+                operation: "codec worker" | "codec worker call",
+                ..
+            }
+        );
+        self.native_available = false;
+        self.state.requested = true;
+        tracing::warn!(codec = ?self.info.kind, %reason, input_path = "cpu",
+            "Media Foundation D3D11 input failed; falling back to CPU frames");
+        Error::UnsupportedNativeFrame
+    }
+
+    fn update_rate(&mut self, config: EncoderConfig, command: Command) -> Result<()> {
+        config.validate()?;
+        if !self.restart_cpu_worker
+            && let Response::RecreatedEncoder { d3d11_rejected } = self.worker.call(command)?
+        {
+            self.native_available &= !d3d11_rejected;
+            self.state.requested = true;
+        }
+        self.state.config = config;
+        Ok(())
     }
 }
 
@@ -777,6 +895,39 @@ impl VideoEncoder for Encoder {
         self.encode_frame(frame, force_keyframe, true)
     }
 
+    fn supports_native_frames(&self) -> bool {
+        self.native_available
+    }
+
+    fn encode_native(
+        &mut self,
+        frame: &NativeFrame<'_>,
+        force_keyframe: bool,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
+        if !self.native_available {
+            return Err(Error::UnsupportedNativeFrame);
+        }
+        if frame.format != PixelFormat::Bgra {
+            return Err(
+                self.reject_native(Error::InvalidFrame("D3D11 encoder requires BGRA input"))
+            );
+        }
+        let NativeSurface::D3d11(texture) = frame.surface;
+        let (relative, force) =
+            self.state
+                .prepare_input((frame.width, frame.height), frame.pts, force_keyframe)?;
+        match self
+            .worker
+            .call(Command::EncodeD3d11(texture.clone(), relative, force))
+        {
+            Ok(Response::Packets(packets, timing)) => {
+                self.finish_encode(frame.pts, force, packets, timing)
+            }
+            Ok(_) => unreachable!("encoder response"),
+            Err(error) => Err(self.reject_native(error)),
+        }
+    }
+
     fn set_bitrate(&mut self, bitrate_kbps: u32) -> Result<()> {
         if self.state.config.bitrate_kbps == bitrate_kbps {
             return Ok(());
@@ -785,13 +936,7 @@ impl VideoEncoder for Encoder {
             bitrate_kbps,
             ..self.state.config.clone()
         };
-        config.validate()?;
-        let response = self.worker.call(Command::Bitrate(bitrate_kbps))?;
-        self.state.config = config;
-        if matches!(response, Response::RecreatedEncoder) {
-            self.state.requested = true;
-        }
-        Ok(())
+        self.update_rate(config, Command::Bitrate(bitrate_kbps))
     }
     fn set_framerate(&mut self, framerate: u32) -> Result<()> {
         if self.state.config.framerate == framerate {
@@ -801,11 +946,7 @@ impl VideoEncoder for Encoder {
             framerate,
             ..self.state.config.clone()
         };
-        config.validate()?;
-        self.worker.call(Command::Framerate(framerate))?;
-        self.state.config = config;
-        self.state.requested = true;
-        Ok(())
+        self.update_rate(config, Command::Framerate(framerate))
     }
     fn request_keyframe(&mut self) {
         self.state.requested = true;
@@ -852,10 +993,12 @@ struct Transform {
     info: CodecInfo,
     config: Option<EncoderConfig>,
     rate_control: u32,
-    vbr_fallback: Option<Error>,
+    vbr_fallback: Option<String>,
     identity: Option<MftIdentity>,
     b_frames_set: Option<u32>,
     gop_set: Option<u32>,
+    native_capable: bool,
+    gpu: Option<gpu::GpuInput>,
     streaming: bool,
     base_pts: Option<i64>,
     parameters: Vec<Vec<u8>>,
@@ -984,31 +1127,77 @@ impl Transform {
         config: Option<EncoderConfig>,
         vbr_rejected: Option<Error>,
     ) -> Result<Self> {
+        let vbr_rejected = vbr_rejected.map(|reason| reason.to_string());
+        Self::with_input(info, config, vbr_rejected.as_deref(), None)
+    }
+
+    fn recreate_encoder(
+        info: CodecInfo,
+        config: EncoderConfig,
+        vbr_rejected: Option<&str>,
+        device: Option<&ID3D11Device>,
+    ) -> Result<(Self, bool)> {
+        match Self::with_input(info, Some(config.clone()), vbr_rejected, device) {
+            Ok(updated) => {
+                updated.log_encoder(None);
+                Ok((updated, false))
+            }
+            Err(reason) if device.is_some() => {
+                let updated = Self::with_input(info, Some(config), vbr_rejected, None)?;
+                updated.log_encoder(Some(&reason.to_string()));
+                Ok((updated, true))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn with_input(
+        info: CodecInfo,
+        config: Option<EncoderConfig>,
+        vbr_rejected: Option<&str>,
+        device: Option<&ID3D11Device>,
+    ) -> Result<Self> {
         let encoding = config.is_some();
         let rate_control = if encoding {
-            initial_rate_control(info, vbr_rejected.as_ref())
+            initial_rate_control(info, vbr_rejected.is_some())
         } else {
             CBR
         };
         let trace = encoding.then_some(SetupTrace { info, rate_control });
+        let adapter = device.map(gpu::adapter_filter).transpose()?;
         let activations = setup_step(trace, "enumerate transforms", || {
-            Activations::new(info, encoding)
+            Activations::new(info, encoding, adapter.as_ref())
         })?;
-        let mut last_error = Error::UnsupportedCodec(info.kind);
+        tracing::debug!(
+            codec = ?info.kind, hardware = info.hardware, encoding,
+            adapter_filtered = device.is_some(), candidates = activations.count,
+            "Media Foundation transform candidates"
+        );
+        let mut last_error = if device.is_some() {
+            error(
+                "select D3D11 encoder",
+                "no matching hardware MFT on the capture adapter",
+            )
+        } else {
+            Error::UnsupportedCodec(info.kind)
+        };
         for activation in activations.values().iter().flatten() {
             let result = Self::activate(activation, info, config.clone(), rate_control)
-                .and_then(|mut instance| match instance.configure() {
+                .and_then(|mut instance| match instance.configure(device) {
                     Ok(()) => Ok(instance),
-                    Err(reason) if rate_control == PEAK_CONSTRAINED_VBR => {
-                        tracing::warn!(codec = ?info.kind, hardware = info.hardware, %reason, "Media Foundation encoder rejected peak-constrained VBR; retrying with CBR");
+                    Err(reason) if rate_control == PEAK_CONSTRAINED_VBR
+                        && (device.is_none() || instance.gpu.is_some()) => {
+                        if device.is_none() {
+                            tracing::warn!(codec = ?info.kind, hardware = info.hardware, %reason, "Media Foundation encoder rejected peak-constrained VBR; retrying with CBR");
+                        }
                         // Shutdown releases the rejected transform. Use the same
                         // activation to create a clean instance for CBR.
                         let cbr_trace = Some(SetupTrace { info, rate_control: CBR });
                         setup_step(cbr_trace, "retry CBR", || {
                             drop(instance);
                             let mut fallback = Self::activate(activation, info, config.clone(), CBR)?;
-                            fallback.configure()?;
-                            fallback.vbr_fallback = Some(reason);
+                            fallback.configure(device)?;
+                            fallback.vbr_fallback = Some(reason.to_string());
                             Ok(fallback)
                         })
                     }
@@ -1016,14 +1205,20 @@ impl Transform {
                 });
             match result {
                 Ok(mut instance) => {
-                    instance.vbr_fallback = instance.vbr_fallback.take().or(vbr_rejected);
+                    if instance.vbr_fallback.is_none() {
+                        instance.vbr_fallback = vbr_rejected.map(str::to_owned);
+                    }
                     return Ok(instance);
                 }
                 Err(error) if encoding => {
-                    tracing::warn!(codec = ?info.kind, hardware = info.hardware, %error, "could not configure Media Foundation encoder candidate");
+                    if device.is_none() {
+                        tracing::warn!(codec = ?info.kind, hardware = info.hardware, %error, "could not configure Media Foundation encoder candidate");
+                    }
                     last_error = error;
                 }
-                Err(_) => {}
+                Err(error) => {
+                    tracing::debug!(codec = ?info.kind, hardware = info.hardware, mft = ?attribute_string(activation, &MFT_FRIENDLY_NAME_Attribute), %error, "could not configure Media Foundation decoder candidate");
+                }
             }
         }
         Err(last_error)
@@ -1056,6 +1251,8 @@ impl Transform {
             identity: None,
             b_frames_set: None,
             gop_set: None,
+            native_capable: false,
+            gpu: None,
             streaming: false,
             base_pts: None,
             parameters: Vec::new(),
@@ -1088,7 +1285,7 @@ impl Transform {
         })
     }
 
-    fn configure(&mut self) -> Result<()> {
+    fn configure(&mut self, device: Option<&ID3D11Device>) -> Result<()> {
         let trace = self.setup_trace();
         // SAFETY: all COM calls are confined to the initialized worker thread;
         // pointers reference live typed objects and writable local outputs.
@@ -1131,6 +1328,19 @@ impl Transform {
                 Ok(attributes)
             })?;
             let verify = if let Some(config) = &self.config {
+                self.native_capable = self.info.hardware
+                    && attributes.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) != 0;
+                if let Some(device) = device {
+                    if !self.native_capable {
+                        return Err(error(
+                            "configure D3D11 encoder",
+                            "MFT does not declare D3D11 support",
+                        ));
+                    }
+                    self.gpu = Some(setup_step(trace, "attach encoder D3D11 device", || {
+                        gpu::GpuInput::new(device, &self.transform, config)
+                    })?);
+                }
                 let codec: ICodecAPI = setup_step(trace, "get encoder controls", || {
                     mf("encoder controls", self.transform.cast())
                 })?;
@@ -1256,7 +1466,7 @@ impl Transform {
         Ok(())
     }
 
-    fn log_encoder(&self) {
+    fn log_encoder(&self, cpu_reason: Option<&str>) {
         let (Some(config), Some(identity)) = (&self.config, &self.identity) else {
             return;
         };
@@ -1265,15 +1475,30 @@ impl Transform {
         // A VBR instance reaches this point only if every readback matched.
         let peak = (self.rate_control == PEAK_CONSTRAINED_VBR)
             .then(|| PeakVbrRates::new(config.bitrate_kbps));
+        let input_fallback = cpu_reason.or({
+            if !self.info.hardware {
+                Some("software MFT")
+            } else if !self.native_capable {
+                Some("MFT does not declare D3D11 support")
+            } else {
+                None
+            }
+        });
         tracing::info!(
             mft = identity.name.as_deref().unwrap_or(if system_h264 { "H264 Encoder MFT" } else { "unavailable" }),
             vendor = identity.vendor.as_deref().unwrap_or(if system_h264 { "Microsoft" } else { "unavailable" }),
             ?clsid,
             hardware = self.info.hardware,
             codec = ?self.info.kind,
+            width = config.width,
+            height = config.height,
+            fps = config.framerate,
+            input_path = if self.gpu.is_some() { "d3d11" } else { "cpu" },
+            native_capable = self.native_capable,
+            ?input_fallback,
             rate_control_set = rate_control_name(self.rate_control),
             rate_control_readback = ?peak.map(|_| PEAK_CONSTRAINED_VBR),
-            vbr_fallback = ?self.vbr_fallback.as_ref().map(ToString::to_string),
+            vbr_fallback = ?self.vbr_fallback.as_deref(),
             mean_bps_set = config.bitrate_kbps * 1000,
             mean_bps_readback = ?peak.map(|rates| rates.mean_bps),
             peak_bps_set = ?peak.map(|rates| rates.peak_bps),
@@ -1447,6 +1672,36 @@ impl Transform {
         conversion: Option<Duration>,
     ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
         let config = self.config.as_ref().expect("encoder transform");
+        let preparing = conversion.map(|_| Instant::now());
+        let sample = input_sample(bytes, pts * 10, 10_000_000 / i64::from(config.framerate))?;
+        let stages = conversion.zip(preparing.map(|start| start.elapsed()));
+        self.encode_sample(sample, pts, force, stages, None)
+    }
+
+    fn encode_d3d11(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        pts: i64,
+        force: bool,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
+        let config = self.config.as_ref().expect("encoder transform");
+        let gpu = self.gpu.as_mut().expect("D3D11 encoder transform");
+        let started = Instant::now();
+        let surface = gpu.convert(texture, config)?;
+        let preparing = Instant::now();
+        let sample = surface.sample(pts * 10, 10_000_000 / i64::from(config.framerate))?;
+        let stages = (preparing.duration_since(started), preparing.elapsed());
+        self.encode_sample(sample, pts, force, Some(stages), Some(started))
+    }
+
+    fn encode_sample(
+        &mut self,
+        input: IMFSample,
+        pts: i64,
+        force: bool,
+        stages: Option<(Duration, Duration)>,
+        gpu_started: Option<Instant>,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
         // SAFETY: encoder supports this control, verified during configuration.
         if force {
             let codec = mf("encoder controls", self.transform.cast::<ICodecAPI>())?;
@@ -1456,14 +1711,14 @@ impl Transform {
                 &VARIANT::from(1u32),
             )?;
         }
-        let preparing = conversion.map(|_| Instant::now());
-        let sample = input_sample(bytes, pts * 10, 10_000_000 / i64::from(config.framerate))?;
-        let processing = preparing.map(|_| Instant::now());
-        self.submit(&sample)?;
+        let processing = stages.map(|_| Instant::now());
+        self.submit(&input)?;
+        drop(input);
         let TransformOutput::Produced(Some(sample)) = self.process_output(None)? else {
             return Ok((Vec::new(), None));
         };
-        let codec_processing = processing.map(|start| start.elapsed());
+        let completed = Instant::now();
+        let codec_processing = processing.map(|start| completed.duration_since(start));
         let mut data = sample_bytes(&sample)?;
         // SAFETY: native output sample stores its timestamp and clean-point flag.
         let (output_pts, mut keyframe) = unsafe {
@@ -1559,17 +1814,28 @@ impl Transform {
                 data = prefix;
             }
         }
-        let timing = match (conversion, preparing, processing, codec_processing) {
-            (Some(color_conversion), Some(preparing), Some(processing), Some(codec_processing))
-                if pts == output_pts =>
-            {
-                Some(EncodeStageTiming {
-                    color_conversion,
-                    input_sample: processing.duration_since(preparing),
-                    codec_processing,
-                })
-            }
-            _ => None,
+        let timing = if pts == output_pts {
+            stages.zip(codec_processing).map(
+                |((color_conversion, input_sample), codec_processing)| {
+                    if let Some(gpu_started) = gpu_started {
+                        tracing::trace!(
+                            pts_us = pts,
+                            gpu_conversion_submit_us = color_conversion.as_micros(),
+                            input_sample_us = input_sample.as_micros(),
+                            gpu_conversion_to_output_us =
+                                completed.duration_since(gpu_started).as_micros(),
+                            "D3D11 encoder input timing"
+                        );
+                    }
+                    EncodeStageTiming {
+                        color_conversion,
+                        input_sample,
+                        codec_processing,
+                    }
+                },
+            )
+        } else {
+            None
         };
         Ok((
             vec![EncodedPacket {
@@ -2006,6 +2272,57 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "prints Windows HEVC registration and capability diagnostics"]
+    fn hevc_decoder_registration_diagnostics() {
+        let _runtime = Runtime::new().unwrap();
+        let nv12 = MFT_REGISTER_TYPE_INFO {
+            guidMajorType: MFMediaType_Video,
+            guidSubtype: MFVideoFormat_NV12,
+        };
+        for (name, subtype) in [
+            ("HEVC", MFVideoFormat_HEVC),
+            ("HEVC_ES", MFVideoFormat_HEVC_ES),
+        ] {
+            let hevc = MFT_REGISTER_TYPE_INFO {
+                guidMajorType: MFMediaType_Video,
+                guidSubtype: subtype,
+            };
+            for (mode, flags) in [
+                ("hardware", MFT_ENUM_FLAG_HARDWARE),
+                ("software-sync", MFT_ENUM_FLAG_SYNCMFT),
+                ("software-async", MFT_ENUM_FLAG_ASYNCMFT),
+            ] {
+                for (output, filter) in [("any", None), ("NV12", Some(&nv12 as *const _))] {
+                    let mut matches = Activations {
+                        pointer: ptr::null_mut(),
+                        count: 0,
+                    };
+                    // SAFETY: The guard owns every activated reference and the returned array.
+                    let result = unsafe {
+                        MFTEnumEx(
+                            MFT_CATEGORY_VIDEO_DECODER,
+                            flags | MFT_ENUM_FLAG_SORTANDFILTER,
+                            Some(&hevc),
+                            filter,
+                            &mut matches.pointer,
+                            &mut matches.count,
+                        )
+                    };
+                    println!(
+                        "{name} {mode} output={output}: {} candidate(s), {result:?}",
+                        matches.count
+                    );
+                }
+            }
+        }
+        let usable: Vec<_> = decoders()
+            .into_iter()
+            .filter(|info| info.kind == CodecKind::H265)
+            .collect();
+        println!("Application HEVC decoder probe: {usable:?}");
+    }
+
+    #[test]
     fn concurrent_encoder_startups_do_not_overlap() {
         let _test = STARTUP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         let active = Arc::new(AtomicUsize::new(0));
@@ -2116,7 +2433,7 @@ mod tests {
             let mut stall = Some((stalled, entered, late));
             let (worker, backend) =
                 open_encoder_worker(hardware, allow_software, |info, reason| {
-                    attempts.push((info.hardware, initial_rate_control(info, reason.as_ref())));
+                    attempts.push((info.hardware, initial_rate_control(info, reason.is_some())));
                     if reason.is_none() {
                         let (stalled, entered, late) = stall.take().unwrap();
                         return Worker::start(

@@ -48,6 +48,8 @@ pub(super) struct CaptureEncoder {
     rate: (u32, u32),
     load: EncodeLoad,
     accepts_native: bool,
+    #[cfg(windows)]
+    pub(super) native_rejected: bool,
 }
 
 impl CaptureEncoder {
@@ -63,11 +65,18 @@ impl CaptureEncoder {
             rate,
             load: EncodeLoad::default(),
             accepts_native,
+            #[cfg(windows)]
+            native_rejected: false,
         }
     }
 
     pub(super) fn accepts_native(&self) -> bool {
         self.accepts_native
+    }
+
+    #[cfg(windows)]
+    pub(super) fn disable_native(&mut self) {
+        self.accepts_native = false;
     }
 
     pub(super) fn set_rate(&mut self, bitrate_kbps: u32, fps: u32) {
@@ -179,9 +188,14 @@ impl CaptureEncoder {
                     Ok((elapsed, accepts_native, result)) => {
                         timing.record(elapsed);
                         if self.accepts_native && !accepts_native {
+                            #[cfg(not(windows))]
                             tracing::warn!(
                                 "encoder rejected native input; using CPU capture frames"
                             );
+                            #[cfg(windows)]
+                            {
+                                self.native_rejected = true;
+                            }
                             self.accepts_native = false;
                         }
                         if result.is_ok() {
@@ -219,6 +233,19 @@ impl CaptureEncoder {
             _ => None,
         }
     }
+}
+
+pub(super) fn configured_rate(bitrate_bps: u64, fps: u32, fixed_fps: Option<u32>) -> (u32, u32) {
+    let Some(configured_fps) = fixed_fps else {
+        return ((bitrate_bps / 1_000).max(1) as u32, fps);
+    };
+    // Keep the requested bits per submitted frame when the MFT uses a fixed
+    // nominal frame rate and the session paces input at a lower rate.
+    let bitrate_bps = bitrate_bps * u64::from(configured_fps) / u64::from(fps);
+    (
+        (bitrate_bps / 1_000).clamp(1, 100_000) as u32,
+        configured_fps,
+    )
 }
 
 fn encode_input(
@@ -339,6 +366,14 @@ impl EncodeLoad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_game_rate_keeps_the_nominal_mft_framerate() {
+        assert_eq!(configured_rate(30_000_000, 120, Some(120)), (30_000, 120));
+        assert_eq!(configured_rate(30_000_000, 60, Some(120)), (60_000, 120));
+        assert_eq!(configured_rate(75_000_000, 60, Some(120)), (100_000, 120));
+        assert_eq!(configured_rate(30_000_000, 60, None), (30_000, 60));
+    }
 
     #[test]
     fn a_native_rejection_switches_to_cpu_and_is_not_retried() {

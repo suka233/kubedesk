@@ -156,6 +156,7 @@ pub(crate) fn resources(
     codec: Option<VideoCodec>,
     resize_after: Option<u64>,
     burst: bool,
+    gpu: bool,
 ) -> Result<ResourceFactory> {
     let codec = codec.map(|codec| codec_kind(codec.wire())).transpose()?;
     if let Some(codec) = codec {
@@ -175,10 +176,11 @@ pub(crate) fn resources(
         if let Some(codec) = codec {
             resources.encoders = Box::new(Encoder([codec]));
         }
-        if let Some(change) = change {
+        if change.is_some() || gpu {
             resources.capturer = Box::new(PatternCapture {
                 inner: resources.capturer,
                 change,
+                gpu,
                 task: None,
             });
         }
@@ -197,14 +199,15 @@ const BURST_HEIGHT: u32 = 720;
 
 struct PatternCapture {
     inner: Box<dyn Capturer>,
-    change: PatternChange,
+    change: Option<PatternChange>,
+    gpu: bool,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Capturer for PatternCapture {
     fn displays(&self) -> kd_capture::Result<Vec<DisplayInfo>> {
         let mut displays = self.inner.displays()?;
-        if matches!(self.change, PatternChange::Burst) {
+        if matches!(self.change, Some(PatternChange::Burst)) {
             for display in &mut displays {
                 display.width = BURST_WIDTH;
                 display.height = BURST_HEIGHT;
@@ -217,6 +220,7 @@ impl Capturer for PatternCapture {
         Some(Box::new(Self {
             inner: self.inner.independent_display_capturer()?,
             change: self.change,
+            gpu: self.gpu,
             task: None,
         }))
     }
@@ -236,23 +240,59 @@ impl Capturer for PatternCapture {
         )?;
         let (output, frames) = kd_capture::frame_channel();
         let change = self.change;
+        #[cfg(windows)]
+        let mut gpu = self.gpu;
         self.task = Some(tokio::spawn(async move {
             let mut started = None;
             let mut index = 0u32;
+            #[cfg(windows)]
+            let mut uploader: Option<kd_capture::windows::BgraTextureUploader> = None;
             while let Some(mut frame) = input.recv().await {
                 let origin = *started.get_or_insert(frame.timestamp);
                 let elapsed = frame.timestamp.duration_since(origin);
                 match change {
-                    PatternChange::ResizeAfter(after) if elapsed >= after => {
+                    Some(PatternChange::ResizeAfter(after)) if elapsed >= after => {
                         frame.width = frame.width / 4 * 2;
                         frame.height = frame.height / 4 * 2;
                         frame.dirty_rects = None;
                     }
-                    PatternChange::Burst => {
+                    Some(PatternChange::Burst) => {
                         index = index.wrapping_add(1);
                         render_burst(&mut frame, elapsed, index);
                     }
-                    PatternChange::ResizeAfter(_) => {}
+                    _ => {}
+                }
+                #[cfg(windows)]
+                if gpu && output.demand().accepts_native {
+                    let cpu = frame.cpu.clone();
+                    let previous = uploader.take();
+                    let uploaded = tokio::task::spawn_blocking(move || {
+                        let uploader = previous
+                            .map_or_else(kd_capture::windows::BgraTextureUploader::new, Ok)?;
+                        let started = std::time::Instant::now();
+                        let surface = uploader.upload(&cpu)?;
+                        tracing::trace!(
+                            upload_us = started.elapsed().as_micros(),
+                            "synthetic D3D11 frame uploaded"
+                        );
+                        Ok::<_, kd_capture::CaptureError>((uploader, surface))
+                    })
+                    .await;
+                    match uploaded {
+                        Ok(Ok((next, surface))) => {
+                            uploader = Some(next);
+                            frame.native = Some(surface);
+                            frame.data = Default::default();
+                        }
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "synthetic D3D11 upload failed; using CPU capture frames");
+                            gpu = false;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "synthetic D3D11 upload worker failed; using CPU capture frames");
+                            gpu = false;
+                        }
+                    }
                 }
                 if !output.send(frame) {
                     break;

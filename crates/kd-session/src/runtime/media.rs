@@ -118,10 +118,26 @@ pub(super) fn video_codecs(
     host: &Hello,
     negotiated: &NegotiatedCapabilities,
 ) -> Vec<Codec> {
-    let Some(initial) = negotiated
+    let initial = negotiated
         .codec
-        .filter(|_| negotiated.channels.contains(&ChannelKind::Video))
-    else {
+        .filter(|_| negotiated.channels.contains(&ChannelKind::Video));
+    if tracing::enabled!(tracing::Level::INFO) {
+        let codecs = |hello: &Hello| {
+            hello
+                .capabilities
+                .iter()
+                .flat_map(|caps| caps.codecs.iter())
+                .filter_map(|&value| Codec::try_from(value).ok())
+                .collect::<Vec<_>>()
+        };
+        tracing::info!(
+            encoders = ?codecs(host),
+            decoders = ?codecs(controller),
+            selected = ?initial,
+            "video codecs negotiated"
+        );
+    }
+    let Some(initial) = initial else {
         return Vec::new();
     };
     let supports = |hello: &Hello, codec| {
@@ -1071,6 +1087,30 @@ mod capability_tests {
             );
             let negotiated =
                 crate::core::negotiate_hello(crate::Role::Controller, &viewer, &host).unwrap();
+            assert_eq!(negotiated.codec, Some(expected));
+        }
+    }
+
+    #[cfg(all(feature = "screen", feature = "codec-platform"))]
+    #[test]
+    fn windows_hevc_preference_requires_both_declarations() {
+        use CodecKind::{H265, Vp9};
+        let host = host_hello_for(Platform::Windows, &[H265, Vp9]);
+        let av = |kinds: &[CodecKind]| {
+            let infos = kinds
+                .iter()
+                .map(|&kind| CodecInfo {
+                    kind,
+                    hardware: false,
+                })
+                .collect::<Vec<_>>();
+            viewer_codecs(&infos, Platform::Windows)
+        };
+        for (decoders, expected) in [(av(&[Vp9, H265]), Codec::H265), (av(&[Vp9]), Codec::Vp9)] {
+            let mut controller = hello(Platform::Windows, &decoders, &[Permission::View]);
+            prefer_video_codec(&mut controller, Codec::H265);
+            let negotiated =
+                crate::core::negotiate_hello(crate::Role::Controller, &controller, &host).unwrap();
             assert_eq!(negotiated.codec, Some(expected));
         }
     }

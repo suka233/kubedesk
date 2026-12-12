@@ -88,7 +88,10 @@ impl HostSession {
                 u64::from(display.width) * u64::from(display.height),
                 total_area,
             );
-            let (codec, encoder) = match self.create_display_encoder(id, dimensions, &rate).await {
+            let (codec, encoder) = match self
+                .create_display_encoder(id, dimensions, &congestion, rate.bitrate_bps)
+                .await
+            {
                 Ok(encoder) => encoder,
                 Err(error) => {
                     tracing::warn!(display_id = id, %error, "could not start display encoder");

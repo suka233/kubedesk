@@ -185,6 +185,10 @@ struct Serve {
     listen: Option<SocketAddr>,
     #[arg(long)]
     pattern: bool,
+    /// Upload synthetic frames to D3D11 for native hardware encoding.
+    #[cfg(windows)]
+    #[arg(long, requires = "pattern")]
+    pattern_gpu: bool,
     /// Set the synthetic display size in pixels (WIDTHxHEIGHT).
     #[arg(long, requires = "pattern", conflicts_with_all = ["pattern_two_displays", "record_input", "pattern_burst", "pattern_resize_after"])]
     pattern_size: Option<measure::Resolution>,
@@ -650,7 +654,12 @@ async fn serve_host(config: ClientConfig, serve: Serve) -> Result<()> {
     if serve.synthetic_camera {
         options.assistance.camera = Some(std::sync::Arc::new(kd_sdk::SyntheticCamera));
     }
-    let mut host = if serve.pattern_two_displays
+    #[cfg(windows)]
+    let pattern_gpu = serve.pattern_gpu;
+    #[cfg(not(windows))]
+    let pattern_gpu = false;
+    let mut host = if pattern_gpu
+        || serve.pattern_two_displays
         || serve.record_input.is_some()
         || serve.pattern_codec.is_some()
         || serve.pattern_resize_after.is_some()
@@ -673,6 +682,7 @@ async fn serve_host(config: ClientConfig, serve: Serve) -> Result<()> {
             serve.pattern_codec,
             serve.pattern_resize_after,
             serve.pattern_burst,
+            pattern_gpu,
         )?;
         desk.host_with_resources(options, resources).await?
     } else {
@@ -1111,6 +1121,13 @@ async fn host_command(host: &kd_sdk::HostHandle, command: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pattern_gpu_requires_windows_and_synthetic_capture() {
+        assert!(Cli::try_parse_from(["kubedesk", "serve", "--pattern-gpu"]).is_err());
+        let parsed = Cli::try_parse_from(["kubedesk", "serve", "--pattern", "--pattern-gpu"]);
+        assert_eq!(parsed.is_ok(), cfg!(windows));
+    }
 
     #[test]
     fn reads_the_same_password_file_for_host_and_direct_connection() {
