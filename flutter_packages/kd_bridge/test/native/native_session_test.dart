@@ -19,6 +19,7 @@ class FakeApi implements KdRustApi {
   rust.BridgeError? workspaceError;
   String videoCodecReply = '"sent"';
   final videoCodecRequests = <Map<String, dynamic>>[];
+  final gameModeRequests = <(String, bool, int)>[];
   final appFileRequests = <Map<String, dynamic>>[];
   final appFileReplies = <String, Object?>{};
   Future<void> Function(rust.SessionCommand)? handle;
@@ -29,6 +30,15 @@ class FakeApi implements KdRustApi {
   }) async {
     commands.add(command);
     await handle?.call(command);
+  }
+
+  @override
+  Future<void> crateApiSetGameMode({
+    required String sessionId,
+    required bool enabled,
+    required int targetFps,
+  }) async {
+    gameModeRequests.add((sessionId, enabled, targetFps));
   }
 
   @override
@@ -108,6 +118,8 @@ void main() {
     int? bytesSent,
     int? bytesReceived,
     rust.VideoCodecInfo? videoCodecs,
+    rust.GameModeInfo? gameMode,
+    int? nativeInputHandle,
   }) => NativeRemoteSession(
     rust.SessionInfo(
       sessionId: 'session-one',
@@ -131,6 +143,8 @@ void main() {
       supportsMultipleDisplays: supportsMultipleDisplays,
       canAddVirtualDisplay: canAddVirtualDisplay,
       videoCodecs: videoCodecs,
+      gameMode: gameMode,
+      nativeInputHandle: nativeInputHandle,
       displays: const [
         rust.DisplayInfo(
           id: 9,
@@ -145,6 +159,46 @@ void main() {
     viewOnly: false,
     keyboardMode: keyboardMode,
   );
+
+  test('game controls send typed commands and follow native session events', () async {
+    const supported = rust.GameModeInfo(
+      supported: true,
+      suggested: false,
+      enabled: false,
+      targetFps: 0,
+      maxBitrateKbps: 0,
+      relativeMouseSupported: true,
+    );
+    final remote = session(gameMode: supported, nativeInputHandle: 67);
+    addTearDown(remote.disposeStreams);
+    expect(remote.gameMode.value.supported, isTrue);
+    expect(remote.gameModeInputHandle, 67);
+    await remote.setGameMode(true);
+    expect(api.gameModeRequests, [('session-one', true, 60)]);
+    expect(remote.gameMode.value.enabled, isFalse);
+    remote.handleEvent(rust.NativeEvent(
+      kind: 'game_mode',
+      sessionId: remote.sessionId,
+      operationId: '',
+      text: '',
+      peerId: '',
+      permissions: const [],
+      gameMode: const rust.GameModeInfo(
+        supported: true,
+        suggested: true,
+        enabled: true,
+        targetFps: 60,
+        maxBitrateKbps: 50000,
+        relativeMouseSupported: true,
+      ),
+    ));
+    expect(remote.gameMode.value.suggested, isTrue);
+    expect(remote.gameMode.value.enabled, isTrue);
+    expect(remote.gameMode.value.maxBitrateKbps, 50000);
+    await remote.close();
+    expect(remote.gameMode.value.enabled, isFalse);
+    expect(remote.gameModeInputHandle, isNull);
+  });
 
   test('first frames are remembered for the exact texture and cleared on reconnect', () async {
     final remote = session(supportsMultipleDisplays: true);

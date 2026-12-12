@@ -132,6 +132,6 @@ impl Capture {
         if let Some(stream) = self.shared.take() {
             stream.retire();
         }
-        self._source.take();
+        self.source.take();
     }
 }

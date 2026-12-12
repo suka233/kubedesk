@@ -2498,6 +2498,19 @@ async fn run_host(
         Some(resources) => kd_session::runtime::host_hello(&*resources.encoders),
         None => kd_session::runtime::host_hello(&kd_session::runtime::RegistryEncoderFactory),
     };
+    #[cfg(feature = "input")]
+    {
+        let direct_native = callbacks.default_resources && windows.is_none() && service_desktop.is_none();
+        #[cfg(target_os = "linux")]
+        let direct_native = direct_native && !portal_host;
+        hello.relative_mouse = !agent_verified && !callbacks.pattern
+            && prepared.as_ref().map_or_else(
+                || direct_native
+                    && cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
+                    && kd_input::permission_status() == kd_input::PermissionStatus::Granted,
+                |resources| resources.input.supports_relative_mouse(),
+            );
+    }
     if let Some(windows) = &windows {
         windows.advertise(&mut hello);
         // Both desktop types can encode these formats even when hardware

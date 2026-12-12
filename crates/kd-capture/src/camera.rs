@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::{Frame, PixelFormat};
+use crate::{CpuFrame as Frame, PixelFormat};
 
 #[cfg(target_os = "macos")]
 mod apple;
@@ -245,7 +245,7 @@ mod worker {
                 frame = self.frames.recv() => frame,
             };
             match frame {
-                Some(frame) => Ok(frame),
+                Some(frame) => Ok(frame.cpu),
                 None => Err(terminal_error(&mut self.error).await),
             }
         }

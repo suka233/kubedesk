@@ -70,7 +70,7 @@ class KdRust extends BaseEntrypoint<KdRustApi, KdRustApiImpl, KdRustWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1172817696;
+  int get rustContentHash => -1869558216;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -190,6 +190,12 @@ abstract class KdRustApi extends BaseApi {
   Future<ClientInfo> crateApiSetAndroidHost({required bool enabled});
 
   Future<void> crateApiSetFixedPassword({String? password});
+
+  Future<void> crateApiSetGameMode({
+    required String sessionId,
+    required bool enabled,
+    required int targetFps,
+  });
 
   Future<ClientInfo> crateApiStart({
     required String dataDir,
@@ -1311,6 +1317,42 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   );
 
   @override
+  Future<void> crateApiSetGameMode({
+    required String sessionId,
+    required bool enabled,
+    required int targetFps,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(sessionId, serializer);
+          sse_encode_bool(enabled, serializer);
+          sse_encode_u_32(targetFps, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 35,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiSetGameModeConstMeta,
+        argValues: [sessionId, enabled, targetFps],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetGameModeConstMeta => const TaskConstMeta(
+    debugName: "set_game_mode",
+    argNames: ["sessionId", "enabled", "targetFps"],
+  );
+
+  @override
   Future<ClientInfo> crateApiStart({
     required String dataDir,
     required String server,
@@ -1338,7 +1380,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1387,7 +1429,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1421,7 +1463,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 38,
             port: port_,
           );
         },
@@ -1587,6 +1629,12 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   }
 
   @protected
+  GameModeInfo dco_decode_box_autoadd_game_mode_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_game_mode_info(raw);
+  }
+
+  @protected
   int dco_decode_box_autoadd_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -1714,6 +1762,22 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   }
 
   @protected
+  GameModeInfo dco_decode_game_mode_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return GameModeInfo(
+      supported: dco_decode_bool(arr[0]),
+      suggested: dco_decode_bool(arr[1]),
+      enabled: dco_decode_bool(arr[2]),
+      targetFps: dco_decode_u_32(arr[3]),
+      maxBitrateKbps: dco_decode_u_32(arr[4]),
+      relativeMouseSupported: dco_decode_bool(arr[5]),
+    );
+  }
+
+  @protected
   int dco_decode_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -1794,8 +1858,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   NativeEvent dco_decode_native_event(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return NativeEvent(
       kind: dco_decode_String(arr[0]),
       sessionId: dco_decode_String(arr[1]),
@@ -1811,6 +1875,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       clipboardContent: dco_decode_opt_box_autoadd_clipboard_content_info(
         arr[11],
       ),
+      gameMode: dco_decode_opt_box_autoadd_game_mode_info(arr[12]),
     );
   }
 
@@ -1864,6 +1929,12 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   double? dco_decode_opt_box_autoadd_f_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_f_64(raw);
+  }
+
+  @protected
+  GameModeInfo? dco_decode_opt_box_autoadd_game_mode_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_game_mode_info(raw);
   }
 
   @protected
@@ -1936,8 +2007,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   SessionInfo dco_decode_session_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 22)
-      throw Exception('unexpected arr length: expect 22 but see ${arr.length}');
+    if (arr.length != 24)
+      throw Exception('unexpected arr length: expect 24 but see ${arr.length}');
     return SessionInfo(
       sessionId: dco_decode_String(arr[0]),
       peerId: dco_decode_String(arr[1]),
@@ -1961,6 +2032,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       supportsMultipleDisplays: dco_decode_opt_box_autoadd_bool(arr[19]),
       canAddVirtualDisplay: dco_decode_opt_box_autoadd_bool(arr[20]),
       videoCodecs: dco_decode_opt_box_autoadd_video_codec_info(arr[21]),
+      gameMode: dco_decode_opt_box_autoadd_game_mode_info(arr[22]),
+      nativeInputHandle: dco_decode_opt_CastedPrimitive_u_64(arr[23]),
     );
   }
 
@@ -2190,6 +2263,14 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   }
 
   @protected
+  GameModeInfo sse_decode_box_autoadd_game_mode_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_game_mode_info(deserializer));
+  }
+
+  @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_i_32(deserializer));
@@ -2338,6 +2419,25 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   }
 
   @protected
+  GameModeInfo sse_decode_game_mode_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_supported = sse_decode_bool(deserializer);
+    var var_suggested = sse_decode_bool(deserializer);
+    var var_enabled = sse_decode_bool(deserializer);
+    var var_targetFps = sse_decode_u_32(deserializer);
+    var var_maxBitrateKbps = sse_decode_u_32(deserializer);
+    var var_relativeMouseSupported = sse_decode_bool(deserializer);
+    return GameModeInfo(
+      supported: var_supported,
+      suggested: var_suggested,
+      enabled: var_enabled,
+      targetFps: var_targetFps,
+      maxBitrateKbps: var_maxBitrateKbps,
+      relativeMouseSupported: var_relativeMouseSupported,
+    );
+  }
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getInt32();
@@ -2457,6 +2557,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     var var_session = sse_decode_opt_box_autoadd_session_info(deserializer);
     var var_clipboardContent =
         sse_decode_opt_box_autoadd_clipboard_content_info(deserializer);
+    var var_gameMode = sse_decode_opt_box_autoadd_game_mode_info(deserializer);
     return NativeEvent(
       kind: var_kind,
       sessionId: var_sessionId,
@@ -2470,6 +2571,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       peerId: var_peerId,
       session: var_session,
       clipboardContent: var_clipboardContent,
+      gameMode: var_gameMode,
     );
   }
 
@@ -2562,6 +2664,19 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_f_64(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  GameModeInfo? sse_decode_opt_box_autoadd_game_mode_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_game_mode_info(deserializer));
     } else {
       return null;
     }
@@ -2719,6 +2834,10 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     var var_videoCodecs = sse_decode_opt_box_autoadd_video_codec_info(
       deserializer,
     );
+    var var_gameMode = sse_decode_opt_box_autoadd_game_mode_info(deserializer);
+    var var_nativeInputHandle = sse_decode_opt_CastedPrimitive_u_64(
+      deserializer,
+    );
     return SessionInfo(
       sessionId: var_sessionId,
       peerId: var_peerId,
@@ -2742,6 +2861,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       supportsMultipleDisplays: var_supportsMultipleDisplays,
       canAddVirtualDisplay: var_canAddVirtualDisplay,
       videoCodecs: var_videoCodecs,
+      gameMode: var_gameMode,
+      nativeInputHandle: var_nativeInputHandle,
     );
   }
 
@@ -2996,6 +3117,15 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_game_mode_info(
+    GameModeInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_game_mode_info(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self, serializer);
@@ -3116,6 +3246,17 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
   }
 
   @protected
+  void sse_encode_game_mode_info(GameModeInfo self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.supported, serializer);
+    sse_encode_bool(self.suggested, serializer);
+    sse_encode_bool(self.enabled, serializer);
+    sse_encode_u_32(self.targetFps, serializer);
+    sse_encode_u_32(self.maxBitrateKbps, serializer);
+    sse_encode_bool(self.relativeMouseSupported, serializer);
+  }
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putInt32(self);
@@ -3227,6 +3368,7 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
       self.clipboardContent,
       serializer,
     );
+    sse_encode_opt_box_autoadd_game_mode_info(self.gameMode, serializer);
   }
 
   @protected
@@ -3321,6 +3463,19 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_f_64(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_game_mode_info(
+    GameModeInfo? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_game_mode_info(self, serializer);
     }
   }
 
@@ -3463,6 +3618,8 @@ class KdRustApiImpl extends KdRustApiImplPlatform implements KdRustApi {
     sse_encode_opt_box_autoadd_bool(self.supportsMultipleDisplays, serializer);
     sse_encode_opt_box_autoadd_bool(self.canAddVirtualDisplay, serializer);
     sse_encode_opt_box_autoadd_video_codec_info(self.videoCodecs, serializer);
+    sse_encode_opt_box_autoadd_game_mode_info(self.gameMode, serializer);
+    sse_encode_opt_CastedPrimitive_u_64(self.nativeInputHandle, serializer);
   }
 
   @protected

@@ -360,6 +360,27 @@ impl InputInjector for X11Injector {
         )
     }
 
+    fn supports_relative_mouse(&self) -> bool {
+        true
+    }
+
+    fn mouse_move_relative(&mut self, _display: u64, dx: i32, dy: i32) -> Result<()> {
+        let delta = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        self.conn
+            .xtest_fake_input(
+                MOTION_NOTIFY_EVENT,
+                1,
+                x11rb::CURRENT_TIME,
+                x11rb::NONE,
+                delta(dx),
+                delta(dy),
+                0,
+            )
+            .map_err(os)?
+            .check()
+            .map_err(os)
+    }
+
     fn mouse_button(&mut self, button: MouseButton, down: bool) -> Result<()> {
         let code = match button {
             MouseButton::Left => 1,

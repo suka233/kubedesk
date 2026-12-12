@@ -18,8 +18,8 @@ use std::{
 use bytes::Bytes;
 
 use crate::{
-    CaptureError, CaptureOptions, Capturer, CursorShape, CursorSource, CursorState, DisplayInfo,
-    Frame, FrameReceiver, FrameSender, LogicalPoint, PixelFormat, Point, Result,
+    CaptureError, CaptureOptions, Capturer, CpuFrame, CursorShape, CursorSource, CursorState,
+    DisplayInfo, FrameReceiver, FrameSender, LogicalPoint, PixelFormat, Point, Result,
     cursor::{blend_cursor, unpremultiply},
     worker::Worker,
 };
@@ -367,7 +367,7 @@ fn capture(
                 .is_none_or(|(_, at)| now.duration_since(*at) >= IDLE_REFRESH)
         {
             let data = Bytes::from(pixels);
-            if !sink.send(Frame {
+            if !sink.send(CpuFrame {
                 width,
                 height,
                 stride: width as usize * 4,

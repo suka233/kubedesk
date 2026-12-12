@@ -1244,6 +1244,22 @@ impl RemoteSession {
     pub async fn request_quality(&self, quality: wire::QualityRequest) -> Result<()> {
         Ok(self.viewer.request_quality(quality).await?)
     }
+    /// Enables game mode for the selected display, or restores the preceding quality.
+    pub async fn set_game_mode(&self, enabled: bool, target_fps: u32) -> Result<()> {
+        Ok(self.viewer.set_game_mode(enabled, target_fps).await?)
+    }
+    /// Current game-mode state.
+    pub fn game_mode(&self) -> crate::GameModeStatus {
+        self.viewer.game_mode()
+    }
+    /// Watches game-mode state without polling video or input.
+    pub fn game_mode_changes(&self) -> tokio::sync::watch::Receiver<crate::GameModeStatus> {
+        self.viewer.game_mode_changes()
+    }
+    /// Returns the game controls, including ordered input from native event threads.
+    pub fn game_mode_control(&self) -> crate::GameModeControl {
+        self.viewer.game_mode_control()
+    }
     /// Returns the complete currently granted permissions.
     pub fn permissions(&self) -> Vec<Permission> {
         self.viewer.permissions()

@@ -81,6 +81,7 @@ fn event_error(_: ()) -> InputError {
 pub(crate) struct Platform {
     source: CGEventSource,
     position: CGPoint,
+    relative_motion: bool,
     caps_lock: bool,
     pixels: WheelAccumulator,
     lines: WheelAccumulator,
@@ -100,6 +101,7 @@ impl Platform {
         Ok(Self {
             source,
             position,
+            relative_motion: false,
             caps_lock: flags & CGEventFlags::CGEventFlagAlphaShift.bits() != 0,
             pixels: WheelAccumulator::default(),
             lines: WheelAccumulator::default(),
@@ -258,14 +260,49 @@ impl Platform {
         held: &HeldInputs,
     ) -> Result<()> {
         let (x, y) = displays.point(id, x, y, true)?;
-        self.post_motion(CGPoint::new(x, y), false, held)
+        self.post_motion(CGPoint::new(x, y), false, None, held)
+    }
+
+    pub(crate) fn mouse_move_relative(
+        &mut self,
+        displays: &Displays,
+        display: u64,
+        dx: i32,
+        dy: i32,
+        held: &HeldInputs,
+    ) -> Result<()> {
+        if !self.relative_motion {
+            self.sync_pointer_position()?;
+        }
+        let position = self.position;
+        let (x, y) = displays.relative_point(display, (position.x, position.y), dx, dy)?;
+        self.post_motion(
+            CGPoint::new(x, y),
+            false,
+            Some((i64::from(dx), i64::from(dy))),
+            held,
+        )
+    }
+
+    pub(crate) fn sync_pointer_position(&mut self) -> Result<()> {
+        ensure_permission()?;
+        self.position = CGEvent::new(self.source.clone())
+            .map_err(event_error)?
+            .location();
+        Ok(())
     }
 
     pub(crate) fn move_pointer(&mut self, x: f64, y: f64, held: &HeldInputs) -> Result<()> {
-        self.post_motion(CGPoint::new(x, y), true, held)
+        self.post_motion(CGPoint::new(x, y), true, None, held)
     }
 
-    fn post_motion(&mut self, position: CGPoint, absolute: bool, held: &HeldInputs) -> Result<()> {
+    fn post_motion(
+        &mut self,
+        position: CGPoint,
+        absolute: bool,
+        delta: Option<(i64, i64)>,
+        held: &HeldInputs,
+    ) -> Result<()> {
         ensure_permission()?;
         if absolute {
             // Workspace targets are already in global Quartz points. Anchor the
@@ -296,18 +333,17 @@ impl Platform {
             .map_err(event_error)?;
         event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, number);
         if !absolute {
-            event.set_integer_value_field(
-                EventField::MOUSE_EVENT_DELTA_X,
+            let (dx, dy) = delta.unwrap_or((
                 (position.x - self.position.x).round() as i64,
-            );
-            event.set_integer_value_field(
-                EventField::MOUSE_EVENT_DELTA_Y,
                 (position.y - self.position.y).round() as i64,
-            );
+            ));
+            event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx);
+            event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy);
         }
         event.set_flags(modifier_flags(self.caps_lock, held, None));
         event.post(CGEventTapLocation::HID);
         self.position = position;
+        self.relative_motion = delta.is_some();
         Ok(())
     }
 

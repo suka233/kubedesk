@@ -648,6 +648,135 @@ async fn input_the_host_cannot_apply_is_dropped_without_ending_the_session() {
     assert_eq!(viewer.unwrap(), SessionEnd::Closed(CloseReason::Normal));
 }
 
+#[cfg(all(
+    feature = "screen",
+    feature = "input",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+#[tokio::test]
+async fn game_mode_restores_quality_and_orders_positionless_input() {
+    use kd_session::runtime::{RegistryEncoderFactory, host_hello, viewer_hello};
+
+    let mut pair = pair(MemoryOptions::default()).await;
+    let host_ui = HostUi::default();
+    let viewer_ui = ViewerUi::default();
+    let mut host_hello = host_hello(&RegistryEncoderFactory);
+    let mut viewer_hello = viewer_hello(&[Permission::View, Permission::Input]);
+    host_hello.relative_mouse = true;
+    viewer_hello.relative_mouse = true;
+    let (host_auth, viewer_auth) = tokio::join!(
+        pair.host
+            .authenticate_host(host_hello, policy(true), &host_ui),
+        pair.viewer
+            .authenticate_viewer(viewer_hello, &viewer_ui, &mut pair.viewer_cache),
+    );
+    assert!(host_auth.unwrap().negotiated.relative_mouse);
+    assert!(viewer_auth.unwrap().negotiated.game_mode);
+    let actions = Arc::new(Mutex::new(Vec::new()));
+    let (host, host_handle) = HostSession::new(
+        pair.host,
+        resources(actions.clone(), 320, 180),
+        Box::new(host_ui),
+    )
+    .unwrap();
+    let (viewer, handle, _) = ViewerSession::new(pair.viewer).unwrap();
+    let exercise = async {
+        let displays = handle.wait_displays().await.unwrap();
+        let display_id = displays.displays[0].id;
+        handle.select_display(display_id).await.unwrap();
+        let mut changes = handle.game_mode_changes();
+        handle
+            .request_quality(wire::QualityRequest {
+                target_fps: 24,
+                max_bitrate_bps: 2_000_000,
+                automatic: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(|| host_handle.stats().fps == 24).await;
+        assert!(matches!(
+            handle.try_send_relative_mouse(1, 1),
+            Err(Error::Unavailable)
+        ));
+        handle.set_game_mode(true, 200).await.unwrap();
+        changes.changed().await.unwrap();
+        let game = *changes.borrow_and_update();
+        assert!(game.supported && game.enabled && game.relative_mouse_supported);
+        assert_eq!((game.target_fps, game.max_bitrate_kbps), (120, 30_000));
+        wait_for(|| host_handle.stats().fps == 120).await;
+        assert_eq!(host_handle.stats().bitrate_bps, 30_000_000);
+
+        handle.try_send_relative_mouse(-15, 23).unwrap();
+        handle
+            .send_input(Payload::MouseButton(wire::MouseButton {
+                button: wire::MouseButtonKind::Left as i32,
+                state: wire::KeyState::Down as i32,
+            }))
+            .await
+            .unwrap();
+        for offset in 1..=1000 {
+            loop {
+                match handle.try_send_relative_mouse(offset, -offset) {
+                    Ok(()) => break,
+                    Err(Error::QueueFull) => tokio::task::yield_now().await,
+                    Err(error) => panic!("relative input failed: {error}"),
+                }
+            }
+        }
+        handle
+            .send_input(Payload::MouseWheel(wire::MouseWheel {
+                delta_x: -1.0,
+                delta_y: 2.0,
+                unit: wire::WheelUnit::Line as i32,
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        handle
+            .send_input(Payload::MouseButton(wire::MouseButton {
+                button: wire::MouseButtonKind::Left as i32,
+                state: wire::KeyState::Up as i32,
+            }))
+            .await
+            .unwrap();
+        wait_for(|| {
+            actions
+                .lock()
+                .unwrap()
+                .contains(&Action::Button(MouseButton::Left, false))
+        })
+        .await;
+        let mut expected = vec![
+            Action::RelativeMove(display_id, -15, 23),
+            Action::SyncPointer,
+            Action::Button(MouseButton::Left, true),
+        ];
+        expected.extend((1..=1000).map(|offset| Action::RelativeMove(display_id, offset, -offset)));
+        expected.extend([
+            Action::SyncPointer,
+            Action::Wheel(-1.0, -2.0, ScrollUnit::Line),
+            Action::SyncPointer,
+            Action::Button(MouseButton::Left, false),
+        ]);
+        assert_eq!(*actions.lock().unwrap(), expected);
+
+        handle.set_game_mode(false, 0).await.unwrap();
+        changes.changed().await.unwrap();
+        assert!(!changes.borrow_and_update().enabled);
+        wait_for(|| host_handle.stats().fps == 24).await;
+        assert_eq!(host_handle.stats().bitrate_bps, 2_000_000);
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, _) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    assert_eq!(host.unwrap(), SessionEnd::Closed(CloseReason::Normal));
+    assert_eq!(viewer.unwrap(), SessionEnd::Closed(CloseReason::Normal));
+}
+
 #[tokio::test]
 async fn bandwidth_limited_link_reduces_bitrate_and_keeps_decoding_at_the_target_fps() {
     let mut pair = pair(MemoryOptions {
@@ -679,6 +808,7 @@ async fn bandwidth_limited_link_reduces_bitrate_and_keeps_decoding_at_the_target
                 target_fps: 30,
                 max_bitrate_bps: 8_000_000,
                 automatic: true,
+                game_mode: false,
             })
             .await
             .unwrap();
@@ -891,11 +1021,14 @@ fn sustained_congestion_lowers_fps_on_the_sixth_sample_and_respects_floors() {
 fn frames_decrease_early_only_if_bitrate_was_already_at_its_floor() {
     let mut controller = CongestionController::default();
     controller
-        .quality(&wire::QualityRequest {
-            max_bitrate_bps: 200_000,
-            automatic: true,
-            ..Default::default()
-        })
+        .quality(
+            &wire::QualityRequest {
+                max_bitrate_bps: 200_000,
+                automatic: true,
+                ..Default::default()
+            },
+            false,
+        )
         .unwrap();
     for (fps, bitrate) in [(30, 200_000), (30, 150_000), (30, 128_000), (22, 128_000)] {
         let sample = controller.observe(2, Duration::from_millis(50), None);
@@ -926,6 +1059,81 @@ fn recovery_restores_22_fps_to_30_in_four_healthy_samples_before_bitrate_rises()
 }
 
 #[test]
+fn game_mode_starts_at_the_ceiling_ignores_low_lan_rtt_and_recovers_quickly() {
+    let mut controller = CongestionController::default();
+    let request = wire::QualityRequest {
+        target_fps: 120,
+        max_bitrate_bps: 100_000_000,
+        automatic: true,
+        game_mode: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        controller.quality(&request, false),
+        Err(Error::Unsupported("game mode"))
+    ));
+    assert!(
+        controller
+            .quality(
+                &wire::QualityRequest {
+                    game_mode: false,
+                    ..request
+                },
+                true
+            )
+            .is_err()
+    );
+    assert!(
+        controller
+            .quality(
+                &wire::QualityRequest {
+                    target_fps: 121,
+                    ..request
+                },
+                true
+            )
+            .is_err()
+    );
+    assert!(
+        controller
+            .quality(
+                &wire::QualityRequest {
+                    max_bitrate_bps: 100_000_001,
+                    ..request
+                },
+                true
+            )
+            .is_err()
+    );
+    controller.quality(&request, true).unwrap();
+    assert_eq!(
+        (controller.sample().fps, controller.sample().bitrate_bps),
+        (120, 100_000_000)
+    );
+    let lan = Duration::from_millis(1);
+    controller.observe(0, lan, None);
+    for _ in 0..8 {
+        let sample = controller.observe(0, Duration::from_millis(3), Some(100_000));
+        assert_eq!((sample.fps, sample.bitrate_bps), (120, 100_000_000));
+    }
+    assert_eq!(controller.observe(2, lan, None).bitrate_bps, 100_000_000);
+    assert_eq!(controller.observe(2, lan, None).bitrate_bps, 75_000_000);
+    assert_eq!(controller.observe(0, lan, None).bitrate_bps, 100_000_000);
+    assert_eq!(
+        controller
+            .observe(0, Duration::from_millis(20), None)
+            .bitrate_bps,
+        100_000_000
+    );
+    assert_eq!(
+        controller
+            .observe(0, Duration::from_millis(20), None)
+            .bitrate_bps,
+        75_000_000
+    );
+}
+
+#[test]
 fn bandwidth_estimate_immediately_caps_bitrate_and_respects_the_floor() {
     let mut controller = CongestionController::default();
     let rtt = Duration::from_millis(50);
@@ -943,12 +1151,15 @@ fn bandwidth_estimate_immediately_caps_bitrate_and_respects_the_floor() {
 fn manual_targets_ignore_congestion_and_recovery() {
     let mut controller = CongestionController::default();
     controller
-        .quality(&wire::QualityRequest {
-            target_fps: 24,
-            max_bitrate_bps: 2_000_000,
-            automatic: false,
-            ..Default::default()
-        })
+        .quality(
+            &wire::QualityRequest {
+                target_fps: 24,
+                max_bitrate_bps: 2_000_000,
+                automatic: false,
+                ..Default::default()
+            },
+            false,
+        )
         .unwrap();
     for (queue, bandwidth) in [(4, Some(1000)), (0, None)] {
         for _ in 0..12 {

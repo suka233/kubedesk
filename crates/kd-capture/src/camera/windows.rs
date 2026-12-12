@@ -2,7 +2,7 @@ use super::{
     CameraDevice, CameraError, CameraResolution, CameraStream, MAX_HEIGHT, MAX_WIDTH, Result,
     worker,
 };
-use crate::{Frame, PixelFormat};
+use crate::{CpuFrame as Frame, PixelFormat};
 use std::{
     collections::{BTreeSet, HashMap},
     ptr::null_mut,

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+
 import '../api/app_view.dart';
 import '../api/app_view_activity.dart';
 import '../api/app_view_windows.dart';
@@ -10,6 +12,7 @@ import '../api/collaboration.dart';
 import '../api/display.dart';
 import '../api/elevation.dart';
 import '../api/errors.dart';
+import '../api/game_mode.dart';
 import '../api/group_chat.dart';
 import '../api/models.dart';
 import '../api/session.dart';
@@ -47,6 +50,7 @@ class MockRemoteSession
         SessionWorkspaceAccess,
         SessionCursorFollowAccess,
         SessionInputMethodAccess,
+        SessionGameModeAccess,
         SessionVideoCodecAccess,
         SessionElevationAccess,
         SessionWindowsAccess,
@@ -143,6 +147,20 @@ class MockRemoteSession
         ? preferredVideoCodec
         : defaults.first;
     _activeVideoCodec = _initialVideoCodec;
+    final desktop = switch (options.platform) {
+      DevicePlatform.windows || DevicePlatform.macos || DevicePlatform.linux => true,
+      _ => false,
+    };
+    final peerDesktop = switch (peerPlatform) {
+      DevicePlatform.windows || DevicePlatform.macos || DevicePlatform.linux => true,
+      _ => false,
+    };
+    _gameMode = ValueNotifier(
+      GameModeStatus(
+        supported: desktop && peerDesktop,
+        relativeMouseSupported: desktop && options.platform != DevicePlatform.linux && peerDesktop,
+      ),
+    );
     availableVideoCodecs = List.unmodifiable([
       _initialVideoCodec,
       ...defaults.where((codec) => codec != _initialVideoCodec),
@@ -539,16 +557,19 @@ class MockRemoteSession
     final codec = _activeVideoCodec == VideoCodec.hevc
         ? 'H265'
         : _activeVideoCodec.name.toUpperCase();
-    final kbps = switch (_quality.kind) {
+    final ordinaryKbps = switch (_quality.kind) {
       QualityKind.speed => 2200,
       QualityKind.balanced => 3800,
       QualityKind.quality => 5800,
       QualityKind.custom => _quality.kbps ?? 4000,
       QualityKind.auto => 4200,
     };
-    final fps = _quality.kind == QualityKind.custom
+    final ordinaryFps = _quality.kind == QualityKind.custom
         ? (_quality.fps ?? 30).toDouble()
         : options.frameRate.toDouble();
+    final game = _gameMode.value;
+    final kbps = game.enabled ? game.maxBitrateKbps : ordinaryKbps;
+    final fps = game.enabled ? game.targetFps.toDouble() : ordinaryFps;
     if (_degraded) {
       return SessionStats(
         fps: fps * 0.4,
@@ -2127,9 +2148,45 @@ class MockRemoteSession
 
   @override
   QualityPreset get quality => _quality;
+
+  late final ValueNotifier<GameModeStatus> _gameMode;
+
+  @override
+  ValueListenable<GameModeStatus> get gameModeState => _gameMode;
+
+  @override
+  int? get nativeInputHandle => null;
+
+  @override
+  Future<void> updateGameMode(bool enabled, int fps) async {
+    final previous = _gameMode.value;
+    if (_closed) throw const KdError('closed', 'The remote session has closed');
+    if (!previous.supported) {
+      throw const KdError('game_mode_unsupported', 'Game mode is unavailable');
+    }
+    final display = _display;
+    final longSide = math.max(display.width, display.height);
+    final shortSide = math.min(display.width, display.height);
+    final bitrate = switch ((longSide, shortSide)) {
+      (<= 1920, <= 1080) => 30000,
+      (<= 2560, <= 1440) => 50000,
+      _ => 80000,
+    };
+    _gameMode.value = GameModeStatus(
+      supported: previous.supported,
+      suggested: previous.suggested,
+      enabled: enabled,
+      targetFps: enabled ? fps : 0,
+      maxBitrateKbps: enabled ? bitrate : 0,
+      relativeMouseSupported: previous.relativeMouseSupported,
+    );
+    _setStats(_baseStats());
+  }
+
   @override
   Future<void> setQuality(QualityPreset preset) async {
     _quality = preset;
+    if (_gameMode.value.enabled) await updateGameMode(false, 60);
     _terminal('quality: ${preset.kind.name}');
     if (!_degraded) _setStats(_baseStats());
   }
@@ -2569,6 +2626,8 @@ class MockRemoteSession
     simulateAppViewEnd(AppViewEndReason.disconnected);
     _setState(SessionState(SessionStateKind.closed, closeReason: reason));
     _closed = true;
+    _gameMode.value = const GameModeStatus();
+    _gameMode.dispose();
     _syncInputSource();
     _frameTimer?.cancel();
     _frameTimer = null;

@@ -1,5 +1,7 @@
 //! Metadata-only Flutter bindings. Decoded pixels never cross this API.
 
+use kd_sdk::unstable_internal::internal::kd_session::runtime::GameModeStatus;
+
 use crate::{frb_generated::StreamSink, runtime};
 
 /// Stable application error delivered as a Dart exception.
@@ -44,6 +46,9 @@ impl From<kd_sdk::Error> for BridgeError {
                     retry_after: *retry_after,
                     ..Self::new(code, error.to_string())
                 };
+            }
+            kd_sdk::Error::Unsupported("game mode") => {
+                return Self::new("game_mode_unsupported", error.to_string());
             }
             kd_sdk::Error::Unsupported(_) => return Self::new("unsupported", error.to_string()),
             kd_sdk::Error::Offline => return Self::new("offline", error.to_string()),
@@ -219,6 +224,33 @@ pub struct SessionInfo {
     pub supports_multiple_displays: Option<bool>,
     pub can_add_virtual_display: Option<bool>,
     pub video_codecs: Option<VideoCodecInfo>,
+    pub game_mode: Option<GameModeInfo>,
+    /// Opaque native relative-input handle, valid only for this viewer connection.
+    pub native_input_handle: Option<u64>,
+}
+
+/// Requested game quality and the negotiated capabilities of this connection.
+#[derive(Clone, Debug)]
+pub struct GameModeInfo {
+    pub supported: bool,
+    pub suggested: bool,
+    pub enabled: bool,
+    pub target_fps: u32,
+    pub max_bitrate_kbps: u32,
+    pub relative_mouse_supported: bool,
+}
+
+impl From<GameModeStatus> for GameModeInfo {
+    fn from(game: GameModeStatus) -> Self {
+        Self {
+            supported: game.supported,
+            suggested: game.suggested,
+            enabled: game.enabled,
+            target_fps: game.target_fps,
+            max_bitrate_kbps: game.max_bitrate_kbps,
+            relative_mouse_supported: game.relative_mouse_supported,
+        }
+    }
 }
 
 /// Codecs available to this session and its current selection preference.
@@ -290,6 +322,7 @@ pub struct NativeEvent {
     pub peer_id: String,
     pub session: Option<SessionInfo>,
     pub clipboard_content: Option<ClipboardContentInfo>,
+    pub game_mode: Option<GameModeInfo>,
 }
 
 /// Subscribes to host, session, chat and connection-stage events.
@@ -622,6 +655,28 @@ pub async fn session_command(
     command: SessionCommand,
 ) -> Result<(), BridgeError> {
     runtime::session_command(session_id, command).await
+}
+
+/// Changes game mode for one session, restoring the previous quality when disabled.
+pub async fn set_game_mode(
+    session_id: String,
+    enabled: bool,
+    target_fps: u32,
+) -> Result<(), BridgeError> {
+    runtime::session_command(
+        session_id,
+        SessionCommand {
+            kind: "game_mode".into(),
+            x: 0.0,
+            y: 0.0,
+            code: target_fps,
+            down: enabled,
+            text: String::new(),
+            scroll_phase: None,
+            momentum_phase: None,
+        },
+    )
+    .await
 }
 
 /// Approves a requested permission subset or rejects a pending host request.

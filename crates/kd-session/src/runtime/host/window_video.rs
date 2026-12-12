@@ -173,10 +173,10 @@ impl WindowVideo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kd_capture::PixelFormat;
+    use kd_capture::{CpuFrame, PixelFormat};
 
     fn pixels(value: u8, now: Instant) -> Frame {
-        Frame {
+        CpuFrame {
             width: 2,
             height: 2,
             stride: 8,
@@ -185,6 +185,7 @@ mod tests {
             timestamp: now.into_std(),
             dirty_rects: None,
         }
+        .into()
     }
 
     #[test]

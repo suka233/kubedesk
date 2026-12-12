@@ -663,7 +663,7 @@ impl Duplication {
             Some(merge_dirty_rects(dirty, width, height))
         };
         self.first = false;
-        let frame = Frame {
+        let frame = CpuFrame {
             width,
             height,
             stride: width as usize * 4,
@@ -680,7 +680,7 @@ impl Duplication {
                 map_us: cpu.duration_since(mapping).as_micros() as u64,
                 cpu_and_pointer_us: cpu.elapsed().as_micros() as u64,
             });
-        Ok(Some((frame, timing)))
+        Ok(Some((frame.into(), timing)))
     }
 }
 

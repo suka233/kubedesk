@@ -228,6 +228,20 @@ impl InputInjector for RecoveringInput {
         true
     }
 
+    fn supports_relative_mouse(&self) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|input| input.supports_relative_mouse())
+    }
+
+    fn mouse_move_relative(&mut self, display: u64, dx: i32, dy: i32) -> kd_input::Result<()> {
+        self.apply(|input| input.mouse_move_relative(display, dx, dy))
+    }
+
+    fn sync_pointer_position(&mut self) -> kd_input::Result<()> {
+        self.apply(|input| input.sync_pointer_position())
+    }
+
     fn status(&mut self) -> Option<kd_input::InputIssue> {
         if let Some(input) = &mut self.inner {
             return input.status();

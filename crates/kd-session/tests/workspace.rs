@@ -16,7 +16,7 @@ use std::{
 };
 
 use kd_capture::{
-    CaptureOptions, Capturer, Frame, FrameReceiver, FrameSender, PixelFormat, frame_channel,
+    CaptureOptions, Capturer, CpuFrame, FrameReceiver, FrameSender, PixelFormat, frame_channel,
 };
 use kd_proto::v1::{
     self as wire, CloseReason, Feature as Capability, Permission, WorkspaceCaptureMode,
@@ -331,7 +331,7 @@ impl Capturer for Capture {
         } else {
             (80, 160)
         };
-        sender.send(Frame {
+        sender.send(CpuFrame {
             width,
             height,
             stride: width as usize * 4,

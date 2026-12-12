@@ -21,6 +21,7 @@ export 'src/api/display.dart';
 export 'src/api/elevation.dart';
 export 'src/api/errors.dart';
 export 'src/api/files.dart';
+export 'src/api/game_mode.dart';
 export 'src/api/group_chat.dart';
 export 'src/api/host_platform.dart';
 export 'src/api/host_security.dart';

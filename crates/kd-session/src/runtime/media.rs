@@ -1,4 +1,6 @@
-use kd_capture::{Capturer, DisplayInfo, Frame, PixelFormat as CaptureFormat, VirtualDisplayKind};
+use kd_capture::{
+    Capturer, CpuFrame, DisplayInfo, PixelFormat as CaptureFormat, VirtualDisplayKind,
+};
 use std::{collections::HashMap, sync::OnceLock};
 
 use kd_codec::{CodecInfo, CodecKind, EncoderConfig, PixelFormat, Plane, RawFrame, VideoEncoder};
@@ -386,6 +388,11 @@ pub fn host_hello(factory: &dyn EncoderFactory) -> Hello {
 fn host_hello_for(platform: Platform, codecs: &[CodecKind]) -> Hello {
     let mut hello = hello(platform, codecs, &[]);
     hello.video_timing = cfg!(feature = "screen") && !codecs.is_empty();
+    hello.game_mode = hello.video_timing
+        && matches!(
+            platform,
+            Platform::Windows | Platform::Macos | Platform::Linux
+        );
     if matches!(platform, Platform::Macos | Platform::Windows) {
         advertise_cursor_follow(&mut hello);
     }
@@ -524,6 +531,14 @@ fn viewer_hello_for(
 ) -> Hello {
     let video = cfg!(feature = "screen") && requested.contains(&Permission::View);
     let mut hello = hello(platform, if video { decoders() } else { &[] }, requested);
+    let desktop = matches!(
+        platform,
+        Platform::Windows | Platform::Macos | Platform::Linux
+    );
+    hello.game_mode = video && desktop && !decoders().is_empty();
+    hello.relative_mouse = cfg!(feature = "input")
+        && matches!(platform, Platform::Windows | Platform::Macos)
+        && requested.contains(&Permission::Input);
     if video {
         super::advertise_annotation_view(&mut hello);
     }
@@ -588,7 +603,7 @@ pub fn prefer_video_codec(hello: &mut Hello, codec: Codec) {
 }
 
 /// Converts capture plane layout without copying pixels, preserving padded strides.
-pub fn capture_frame(frame: &Frame, pts_us: i64) -> Result<RawFrame<'_>> {
+pub fn capture_frame(frame: &CpuFrame, pts_us: i64) -> Result<RawFrame<'_>> {
     frame.validate()?;
     let mut planes = [Plane::default(); 3];
     let format = match frame.format {

@@ -12,6 +12,7 @@ use tokio::{
 };
 
 use super::collaboration::{self, PresenceClient, SessionCollaboration};
+use super::game_mode::{GameModeStatus, Suggestion, game_mode_bitrate_kbps, validate_quality};
 use super::secure::{RttSample, take_rtt};
 use super::windows_sessions::{
     WindowsSessionCandidate, WindowsSessionPhase as Phase, WindowsSessionSelection as Selection,
@@ -129,7 +130,7 @@ pub struct CursorSnapshot {
 }
 
 enum Command {
-    Input(Payload, u64, oneshot::Sender<Result<()>>),
+    Input(Payload, u64, Option<oneshot::Sender<Result<()>>>),
     Keyboard(keyboard::Change, oneshot::Sender<Result<()>>),
     WindowsSession(WindowsSessionCandidate, oneshot::Sender<Selection>),
     Select(u64, oneshot::Sender<Result<()>>),
@@ -145,7 +146,7 @@ enum Command {
         wire::AppViewRequest,
         oneshot::Sender<Result<wire::AppViewResult>>,
     ),
-    Quality(wire::QualityRequest),
+    Quality(QualityChange, oneshot::Sender<Result<()>>),
     PreferVideoCodec(
         Option<wire::Codec>,
         oneshot::Sender<Result<VideoCodecSwitchResult>>,
@@ -153,6 +154,42 @@ enum Command {
     #[cfg(feature = "recording")]
     Keyframe(u64),
     Close(CloseReason),
+}
+
+enum QualityChange {
+    Request(wire::QualityRequest),
+    GameMode { enabled: bool, fps: u32 },
+}
+
+fn game_display<'display>(
+    list: &'display wire::DisplayList,
+    selection: Option<&[u64]>,
+) -> Option<&'display wire::Display> {
+    let mut desktop = list.displays.iter().filter(|display| {
+        matches!(
+            display.kind(),
+            wire::DisplayKind::Physical | wire::DisplayKind::Unspecified
+        )
+    });
+    if let Some(ids) = selection {
+        let id = ids.first()?;
+        desktop.find(|display| display.id == *id)
+    } else {
+        desktop.max_by_key(|display| display.primary)
+    }
+}
+
+fn positionless_input(event: Payload) -> Payload {
+    use wire::positionless_input::Action;
+    let action = match event {
+        Payload::MouseButton(event) => Action::MouseButton(event),
+        Payload::MouseWheel(event) => Action::MouseWheel(event),
+        Payload::KeyEvent(event) => Action::KeyEvent(event),
+        other => return other,
+    };
+    Payload::PositionlessInput(wire::PositionlessInput {
+        action: Some(action),
+    })
 }
 
 enum VirtualDisplayAction {
@@ -253,6 +290,7 @@ pub struct ViewerHandle {
     cursor: watch::Receiver<CursorSnapshot>,
     cursor_follow: bool,
     stats: watch::Receiver<SessionStats>,
+    game_mode: watch::Receiver<GameModeStatus>,
     available_video_codecs: Vec<wire::Codec>,
     preferred_video_codec: watch::Receiver<Option<wire::Codec>>,
     supports_video_codec_switch: bool,
@@ -269,7 +307,47 @@ pub struct ViewerHandle {
     #[cfg(feature = "recording")]
     video_codecs: Arc<video::VideoCodecs>,
 }
+
+/// Game controls for an existing viewer session, including native-thread input.
+#[derive(Clone)]
+pub struct GameModeControl(ViewerHandle);
+
+impl std::fmt::Debug for GameModeControl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GameModeControl")
+            .finish_non_exhaustive()
+    }
+}
+
+impl GameModeControl {
+    /// Latest viewer game-mode status.
+    pub fn status(&self) -> GameModeStatus {
+        self.0.game_mode()
+    }
+
+    /// Current status and subsequent changes.
+    pub fn changes(&self) -> watch::Receiver<GameModeStatus> {
+        self.0.game_mode_changes()
+    }
+
+    /// Enables game mode at the given refresh rate or restores the previous quality.
+    pub async fn set(&self, enabled: bool, target_fps: u32) -> Result<()> {
+        self.0.set_game_mode(enabled, target_fps).await
+    }
+
+    /// Enqueues one relative delta without blocking or merging events.
+    pub fn try_send_relative_mouse(&self, dx: i32, dy: i32) -> Result<()> {
+        self.0.try_send_relative_mouse(dx, dy)
+    }
+}
+
 impl ViewerHandle {
+    /// Game controls for this viewer connection.
+    pub fn game_mode_control(&self) -> GameModeControl {
+        GameModeControl(self.clone())
+    }
+
     /// Controls and streams for the negotiated collaboration channel.
     pub fn collaboration(&self) -> Option<SessionCollaboration> {
         self.collaboration.clone()
@@ -413,29 +491,75 @@ impl ViewerHandle {
         if !self.grants.borrow().contains(&Permission::Input) {
             return Err(Error::PermissionDenied);
         }
+        if matches!(
+            event,
+            Payload::RelativeMouseMove(_) | Payload::PositionlessInput(_)
+        ) && !self.game_mode().relative_mouse_supported
+        {
+            return Err(Error::Unsupported("relative mouse"));
+        }
         core::validate_channel(ChannelKind::Input, &message(event.clone()))?;
-        let epoch = match &self.windows_sessions {
+        let epoch = self.input_epoch()?;
+        let nonblocking = matches!(
+            event,
+            Payload::MouseMove(_) | Payload::RelativeMouseMove(_) | Payload::MouseWheel(_)
+        ) || matches!(&event, Payload::AppViewPointer(pointer) if !matches!(pointer.action, Some(wire::app_view_pointer::Action::Button(_))));
+        let (done, received) = if nonblocking {
+            (None, None)
+        } else {
+            let (done, received) = oneshot::channel();
+            (Some(done), Some(received))
+        };
+        self.commands
+            .send(Command::Input(event, epoch, done))
+            .await
+            .map_err(|_| Error::Closed)?;
+        if let Some(received) = received {
+            received.await.map_err(|_| Error::Closed)?
+        } else {
+            Ok(())
+        }
+    }
+
+    fn input_epoch(&self) -> Result<u64> {
+        Ok(match &self.windows_sessions {
             Some(windows) if windows.borrow().status.phase() != Phase::Active => {
                 return Err(Error::Unavailable);
             }
             Some(windows) => windows.borrow().status.input_epoch,
             None => 0,
-        };
-        // Pointer motion and wheel steps are superseded by the next event. The
-        // queue keeps their order with buttons and keys, but waiting for each
-        // write would limit input to one event per wake-up of the caller's
-        // executor, which on a UI-driven executor is one timer tick.
-        let superseded = matches!(event, Payload::MouseMove(_) | Payload::MouseWheel(_))
-            || matches!(&event, Payload::AppViewPointer(pointer) if !matches!(pointer.action, Some(wire::app_view_pointer::Action::Button(_))));
-        let (done, received) = oneshot::channel();
-        self.commands
-            .send(Command::Input(event, epoch, done))
-            .await
-            .map_err(|_| Error::Closed)?;
-        if superseded {
-            return Ok(());
+        })
+    }
+
+    /// Enqueues one relative delta without blocking or coalescing with other events.
+    pub fn try_send_relative_mouse(&self, dx: i32, dy: i32) -> Result<()> {
+        let game = self.game_mode();
+        if !game.relative_mouse_supported {
+            return Err(Error::Unsupported("relative mouse"));
         }
-        received.await.map_err(|_| Error::Closed)?
+        if self.keyboard_settings.borrow().view_only
+            || !self.grants.borrow().contains(&Permission::Input)
+        {
+            return Err(Error::PermissionDenied);
+        }
+        if !game.enabled {
+            return Err(Error::Unavailable);
+        }
+        let selection = self.selected.borrow();
+        let display_id = self
+            .displays
+            .borrow()
+            .as_ref()
+            .and_then(|list| game_display(list, selection.as_deref()))
+            .map(|display| display.id)
+            .ok_or(Error::Unavailable)?;
+        let event = Payload::RelativeMouseMove(wire::RelativeMouseMove { display_id, dx, dy });
+        self.commands
+            .try_send(Command::Input(event, self.input_epoch()?, None))
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => Error::QueueFull,
+                mpsc::error::TrySendError::Closed(_) => Error::Closed,
+            })
     }
     /// Requests one display. The host validates the inventory and View permission.
     pub async fn select_display(&self, id: u64) -> Result<()> {
@@ -601,13 +725,41 @@ impl ViewerHandle {
 
     /// Requests quality targets, subject to host congestion adaptation.
     pub async fn request_quality(&self, request: wire::QualityRequest) -> Result<()> {
+        self.change_quality(QualityChange::Request(request)).await
+    }
+
+    /// Enables desktop game mode or restores the pre-game quality request.
+    pub async fn set_game_mode(&self, enabled: bool, target_fps: u32) -> Result<()> {
+        if !self.game_mode().supported {
+            return Err(Error::Unsupported("game mode"));
+        }
+        self.change_quality(QualityChange::GameMode {
+            enabled,
+            fps: target_fps.clamp(30, 120),
+        })
+        .await
+    }
+
+    /// Current game-mode status.
+    pub fn game_mode(&self) -> GameModeStatus {
+        *self.game_mode.borrow()
+    }
+
+    /// Latest game-mode status and subsequent changes.
+    pub fn game_mode_changes(&self) -> watch::Receiver<GameModeStatus> {
+        self.game_mode.clone()
+    }
+
+    async fn change_quality(&self, change: QualityChange) -> Result<()> {
         if !self.grants.borrow().contains(&Permission::View) {
             return Err(Error::PermissionDenied);
         }
+        let (reply, result) = oneshot::channel();
         self.commands
-            .send(Command::Quality(request))
+            .send(Command::Quality(change, reply))
             .await
-            .map_err(|_| Error::Closed)
+            .map_err(|_| Error::Closed)?;
+        result.await.map_err(|_| Error::Closed)?
     }
     /// Initiates encrypted Close, or ends locally if the physical link is down.
     pub async fn close(&self, reason: CloseReason) -> Result<()> {
@@ -671,9 +823,11 @@ impl ViewerHandle {
     }
     /// Takes transport and media timings accumulated since the previous sample.
     pub fn take_diagnostics(&self) -> Option<super::SessionDiagnostics> {
-        self.session
-            .upgrade()
-            .map(|session| session.take_diagnostics())
+        self.session.upgrade().map(|session| {
+            let mut diagnostics = session.take_diagnostics();
+            diagnostics.game_mode_control = Some(self.game_mode_control());
+            diagnostics
+        })
     }
     /// Subsequent session and cursor events.
     pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
@@ -809,6 +963,7 @@ pub struct ViewerSession {
     pending_cursor: Option<wire::CursorPosition>,
     cursor_follow: bool,
     stats: watch::Sender<SessionStats>,
+    game_mode: watch::Sender<GameModeStatus>,
     preferred_video_codec: watch::Sender<Option<wire::Codec>>,
     frames: watch::Sender<Option<Arc<PresentedFrame>>>,
     link_status: watch::Sender<super::LinkStatus>,
@@ -915,6 +1070,11 @@ impl ViewerSession {
             codec: ready.negotiated.codec,
             ..Default::default()
         });
+        let (game_mode, observed_game_mode) = watch::channel(GameModeStatus {
+            supported: ready.negotiated.game_mode,
+            relative_mouse_supported: ready.negotiated.relative_mouse,
+            ..Default::default()
+        });
         let app_view_control = AppViewControl {
             commands: commands.downgrade(),
             supported: app_view_supported,
@@ -979,6 +1139,7 @@ impl ViewerSession {
             cursor: observed_cursor,
             cursor_follow,
             stats: observed_stats,
+            game_mode: observed_game_mode,
             available_video_codecs: ready.video_codecs.clone(),
             preferred_video_codec: observed_preferred_codec,
             supports_video_codec_switch,
@@ -1015,6 +1176,7 @@ impl ViewerSession {
                 pending_cursor: None,
                 cursor_follow,
                 stats,
+                game_mode,
                 preferred_video_codec,
                 frames,
                 link_status,
@@ -1249,6 +1411,23 @@ impl ViewerSession {
         let mut bytes = 0_u64;
         let mut decode_us = 0_u128;
         let mut stats = self.stats.borrow().clone();
+        let mut ordinary_quality = wire::QualityRequest {
+            automatic: true,
+            ..Default::default()
+        };
+        let mut game_suggestion = Suggestion::default();
+        let mut direct_path = self.session.migration_status().map_or_else(
+            || {
+                matches!(
+                    self.session.metrics().kind,
+                    kd_transport::TransportKind::Quic | kd_transport::TransportKind::Tcp
+                )
+            },
+            |status| {
+                status.borrow().connected
+                    && status.borrow().preference != super::PathPreference::Relay
+            },
+        );
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut end = self.session.ended();
@@ -1277,6 +1456,7 @@ impl ViewerSession {
             let desktop_active = self.windows_sessions.is_none() || window_epoch != 0;
             tokio::select! {
                 status = super::migration::next_status(&mut migration) => {
+                    direct_path = status.connected && status.preference != super::PathPreference::Relay;
                     if status.generation != video_generation {
                         video_generation = status.generation;
                         stats.rtt = Duration::ZERO;
@@ -1736,15 +1916,27 @@ impl ViewerSession {
                             }) {
                                 settings.mac_shortcut_mapping = false;
                             }
+                            let game_input = {
+                                let game = self.game_mode.borrow();
+                                game.enabled && game.relative_mouse_supported
+                            };
+                            let relative_only = matches!(event, Payload::RelativeMouseMove(_) | Payload::PositionlessInput(_));
                             let result = if settings.view_only || !self.grants.borrow().contains(&Permission::Input) { Err(Error::PermissionDenied) }
-                                else if !desktop_active || epoch != window_epoch || stale_pointer { Err(Error::Unavailable) }
+                                else if !desktop_active || epoch != window_epoch || stale_pointer || (relative_only && !game_input) { Err(Error::Unavailable) }
                                 else if let Some((sender, _receiver)) = &input {
                                     if let Some(event) = self.keyboard.input(settings, event) {
+                                        let event = if game_input && matches!(&event, Payload::MouseButton(_) | Payload::MouseWheel(_) | Payload::KeyEvent(_)) {
+                                            let selection = self.selected.borrow();
+                                            let displays = self.displays.borrow();
+                                            if displays.as_ref().and_then(|list| game_display(list, selection.as_deref())).is_some() {
+                                                positionless_input(event)
+                                            } else { event }
+                                        } else { event };
                                         sender.send(message(event)).await
                                     } else { Ok(()) }
                                 }
                                 else { Err(Error::PermissionDenied) };
-                            let _ = done.send(result);
+                            if let Some(done) = done { let _ = done.send(result); }
                         }
                         Some(Command::Keyboard(change, done)) => {
                             let input = input.as_ref().map(|(sender, _)| sender)
@@ -1935,8 +2127,9 @@ impl ViewerSession {
                             stream.send(message(payload)).await?;
                             app_requests.insert(app_nonce, (action, reply));
                         }
-                        Some(Command::Quality(request)) => {
-                            if self.grants.borrow().contains(&Permission::View) { sender.send(message(Payload::QualityRequest(request))).await?; }
+                        Some(Command::Quality(change, reply)) => {
+                            let result = self.apply_quality(&sender, &mut ordinary_quality, change).await;
+                            let _ = reply.send(result);
                         }
                         Some(Command::PreferVideoCodec(preference, reply)) => {
                             let result = async {
@@ -2099,7 +2292,14 @@ impl ViewerSession {
                     }
                     stats.bitrate_bps = (bytes as f64 * 8.0 / elapsed) as u64;
                     stats.mean_decode_time = Duration::from_micros((decode_us / u128::from(count.max(1))).min(u128::from(u64::MAX)) as u64);
-                    if let Some(rtt) = take_rtt(rtt, video_generation) { stats.rtt = rtt; }
+                    let fresh = take_rtt(rtt, video_generation);
+                    if let Some(rtt) = fresh { stats.rtt = rtt; }
+                    let game = *self.game_mode.borrow();
+                    if game.supported && !game.suggested && game_suggestion.observe(
+                        Instant::now(), direct_path && self.grants.borrow().contains(&Permission::View), video_generation, fresh,
+                    ) {
+                        self.game_mode.send_modify(|game| game.suggested = true);
+                    }
                     self.stats.send_replace(stats.clone());
                     count = 0; bytes = 0; decode_us = 0; sampled = Instant::now();
                 }
@@ -2118,6 +2318,71 @@ impl ViewerSession {
                 .events
                 .send(SessionEvent::WindowsSessions(state));
         }
+    }
+
+    async fn apply_quality(
+        &self,
+        sender: &MessageSender,
+        ordinary: &mut wire::QualityRequest,
+        change: QualityChange,
+    ) -> Result<()> {
+        if !self.grants.borrow().contains(&Permission::View) {
+            return Err(Error::PermissionDenied);
+        }
+        let state = *self.game_mode.borrow();
+        let request = match change {
+            QualityChange::Request(request) => request,
+            QualityChange::GameMode { enabled: false, .. } if !state.enabled => return Ok(()),
+            QualityChange::GameMode { enabled: false, .. } => *ordinary,
+            QualityChange::GameMode { enabled: true, fps } => {
+                let selection = self.selected.borrow();
+                let list = self.displays.borrow();
+                let display = list
+                    .as_ref()
+                    .and_then(|list| game_display(list, selection.as_deref()))
+                    .ok_or(Error::Unavailable)?;
+                wire::QualityRequest {
+                    preset: wire::QualityPreset::Balanced as i32,
+                    target_fps: fps,
+                    max_bitrate_bps: u64::from(game_mode_bitrate_kbps(
+                        display.width,
+                        display.height,
+                    )) * 1000,
+                    automatic: true,
+                    game_mode: true,
+                }
+            }
+        };
+        let (fps, bitrate) = validate_quality(&request, state.supported)?;
+        sender
+            .send(message(Payload::QualityRequest(request)))
+            .await?;
+        if !request.game_mode {
+            *ordinary = request;
+        }
+        self.game_mode.send_if_modified(|game| {
+            let new = if request.game_mode {
+                GameModeStatus {
+                    enabled: true,
+                    target_fps: fps,
+                    max_bitrate_kbps: (bitrate / 1000) as u32,
+                    ..*game
+                }
+            } else {
+                GameModeStatus {
+                    enabled: false,
+                    target_fps: 0,
+                    max_bitrate_kbps: 0,
+                    ..*game
+                }
+            };
+            if *game == new {
+                return false;
+            }
+            *game = new;
+            true
+        });
+        Ok(())
     }
 
     fn set_selected(&self, ids: Vec<u64>) {

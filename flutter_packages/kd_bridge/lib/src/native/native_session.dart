@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, listEquals, mapEquals;
 import 'package:flutter/scheduler.dart';
 
 import '../../kd_bridge.dart';
@@ -62,6 +62,7 @@ class NativeRemoteSession
         SessionWorkspaceAccess,
         SessionCursorFollowAccess,
         SessionInputMethodAccess,
+        SessionGameModeAccess,
         SessionVideoCodecAccess,
         SessionDisplayAccess,
         SessionFramePresentation,
@@ -81,6 +82,7 @@ class NativeRemoteSession
        _assistanceCall = assistanceCall ?? rust.assistanceCall,
        _viewOnly = viewOnly || !info.inputAllowed {
     _syncInputSettings();
+    _updateGameMode(info.gameMode);
     _syncVideoCodecs();
     _grants = info.permissions.map(SessionPermission.values.byName).toSet();
     _keyboardMode = keyboardMode;
@@ -102,6 +104,37 @@ class NativeRemoteSession
     _files = NativeFiles(_feature);
     _chat = NativeChat((text) => command('chat', text: text));
     _attachWorkspace();
+  }
+
+  final _gameMode = ValueNotifier(const GameModeStatus());
+
+  @override
+  ValueListenable<GameModeStatus> get gameModeState => _gameMode;
+
+  @override
+  int? get nativeInputHandle => _state.isClosed ? null : info.nativeInputHandle;
+
+  @override
+  Future<void> updateGameMode(bool enabled, int fps) {
+    if (_state.isClosed) {
+      return Future.error(const KdError('closed', 'The remote session has closed'));
+    }
+    return nativeCall(
+      () => rust.setGameMode(sessionId: _id, enabled: enabled, targetFps: fps),
+    );
+  }
+
+  void _updateGameMode(rust.GameModeInfo? mode) {
+    _gameMode.value = mode == null
+        ? const GameModeStatus()
+        : GameModeStatus(
+            supported: mode.supported,
+            suggested: mode.suggested,
+            enabled: mode.enabled,
+            targetFps: mode.targetFps,
+            maxBitrateKbps: mode.maxBitrateKbps,
+            relativeMouseSupported: mode.relativeMouseSupported,
+          );
   }
 
   late final _collaboration = NativeSessionCollaboration(
@@ -793,6 +826,8 @@ class NativeRemoteSession
   void handleEvent(rust.NativeEvent event) {
     if (_state.isClosed) return;
     switch (event.kind) {
+      case 'game_mode':
+        _updateGameMode(event.gameMode);
       case 'collaboration_state' ||
           'collaboration_holder_position' ||
           'collaboration_pointer' ||
@@ -883,6 +918,7 @@ class NativeRemoteSession
         _matchingWindow = false;
         _updateAnnotation(const AnnotationState());
         info = event.session!;
+        _updateGameMode(info.gameMode);
         _syncInputSettings();
         _syncVideoCodecs();
         _presentedDisplays.clear();
@@ -1207,6 +1243,7 @@ class NativeRemoteSession
   }
 
   void _markClosed(String reason) {
+    _updateGameMode(null);
     if (_workspace?.currentTarget != null) _workspace?.update('null');
     _clipboard.reset();
     _assistanceState = const AssistanceState();
@@ -1579,6 +1616,7 @@ class NativeRemoteSession
   }();
 
   Future<void> disposeStreams() async {
+    _gameMode.dispose();
     appViewInput.dispose();
     for (final terminal in _terminals.values) {
       terminal.dispose();

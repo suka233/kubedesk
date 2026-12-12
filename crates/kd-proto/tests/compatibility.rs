@@ -29,6 +29,119 @@ macro_rules! session {
 }
 
 #[test]
+fn game_fields_are_additive_and_relative_motion_preserves_signed_pixels() {
+    #[derive(Clone, PartialEq, Message)]
+    struct LegacyHello {
+        #[prost(uint32, tag = "1")]
+        protocol_version: u32,
+    }
+    #[derive(Clone, PartialEq, Message)]
+    struct LegacyQuality {
+        #[prost(enumeration = "QualityPreset", tag = "1")]
+        preset: i32,
+        #[prost(uint32, tag = "2")]
+        target_fps: u32,
+        #[prost(uint64, tag = "3")]
+        max_bitrate_bps: u64,
+        #[prost(bool, tag = "4")]
+        automatic: bool,
+    }
+    #[derive(Clone, PartialEq, Message)]
+    struct LegacyInput {
+        #[prost(message, optional, tag = "30")]
+        mouse_move: Option<MouseMove>,
+    }
+
+    let hello = Hello {
+        protocol_version: PROTOCOL_VERSION,
+        game_mode: true,
+        relative_mouse: true,
+        ..Default::default()
+    };
+    let legacy = LegacyHello::decode(hello.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(legacy.protocol_version, PROTOCOL_VERSION);
+    let decoded = Hello::decode(legacy.encode_to_vec().as_slice()).unwrap();
+    assert!(!decoded.game_mode && !decoded.relative_mouse);
+
+    let request = QualityRequest {
+        preset: QualityPreset::High as i32,
+        target_fps: 120,
+        max_bitrate_bps: 80_000_000,
+        automatic: true,
+        game_mode: true,
+    };
+    let legacy = LegacyQuality::decode(request.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(
+        (
+            legacy.preset,
+            legacy.target_fps,
+            legacy.max_bitrate_bps,
+            legacy.automatic
+        ),
+        (request.preset, 120, 80_000_000, true)
+    );
+    assert!(
+        !QualityRequest::decode(legacy.encode_to_vec().as_slice())
+            .unwrap()
+            .game_mode
+    );
+
+    let motion = SessionMessage {
+        payload: Some(session_message::Payload::RelativeMouseMove(
+            RelativeMouseMove {
+                display_id: 1_u64 << 42,
+                dx: i32::MIN,
+                dy: i32::MAX,
+            },
+        )),
+    };
+    let bytes = motion.encode_to_vec();
+    assert_eq!(SessionMessage::decode(bytes.as_slice()).unwrap(), motion);
+    assert!(
+        LegacyInput::decode(bytes.as_slice())
+            .unwrap()
+            .mouse_move
+            .is_none()
+    );
+    let positionless = SessionMessage {
+        payload: Some(session_message::Payload::PositionlessInput(
+            PositionlessInput {
+                action: Some(positionless_input::Action::MouseButton(MouseButton {
+                    button: MouseButtonKind::Left as i32,
+                    state: KeyState::Down as i32,
+                })),
+            },
+        )),
+    };
+    let bytes = positionless.encode_to_vec();
+    assert_eq!(
+        SessionMessage::decode(bytes.as_slice()).unwrap(),
+        positionless
+    );
+    assert!(
+        LegacyInput::decode(bytes.as_slice())
+            .unwrap()
+            .mouse_move
+            .is_none()
+    );
+
+    let absolute = SessionMessage {
+        payload: Some(session_message::Payload::MouseMove(MouseMove {
+            display_id: 5,
+            ..Default::default()
+        })),
+    };
+    assert_eq!(
+        LegacyInput::decode(absolute.encode_to_vec().as_slice())
+            .unwrap()
+            .mouse_move
+            .unwrap()
+            .display_id,
+        5
+    );
+}
+
+#[test]
 fn a_legacy_auth_result_reader_ignores_the_desktop_detail() {
     #[derive(Clone, PartialEq, prost::Message)]
     struct LegacyAuthResult {
@@ -448,6 +561,7 @@ fn session_samples() -> Vec<(&'static str, SessionMessage)> {
                 target_fps: 60,
                 max_bitrate_bps: 8_000_000,
                 automatic: true,
+                game_mode: false,
             }
         ),
         session!(

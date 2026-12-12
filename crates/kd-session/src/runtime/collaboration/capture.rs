@@ -5,7 +5,8 @@ use std::{
 };
 
 use kd_capture::{
-    CaptureError, CaptureOptions, Capturer, DisplayInfo, Frame, FrameReceiver, frame_channel,
+    CaptureError, CaptureOptions, Capturer, DisplayInfo, Frame, FrameDemand, FrameReceiver,
+    FrameSource, frame_channel,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -22,7 +23,7 @@ struct Entry {
 pub(in crate::runtime) struct DisplayCapture {
     layout: DisplayInfo,
     window_match: bool,
-    frames: FrameReceiver,
+    frames: FrameSource,
     started: watch::Receiver<bool>,
     resize: mpsc::Sender<Resize>,
     cancel: RefCell<Option<oneshot::Sender<()>>>,
@@ -48,7 +49,7 @@ impl DisplayCapture {
     }
 
     pub(in crate::runtime) fn subscribe(&self) -> FrameReceiver {
-        self.frames.subscribe()
+        self.frames.subscribe(FrameDemand::default())
     }
 
     pub(in crate::runtime) async fn started(&self) -> bool {
@@ -100,6 +101,7 @@ impl SharedCaptures {
         display: &DisplayInfo,
         source: &dyn Capturer,
         window_match: bool,
+        demand: FrameDemand,
     ) -> Option<(FrameReceiver, Rc<DisplayCapture>)> {
         let factory = source.display_capture_factory()?;
         self.streams.retain(|_, entry| {
@@ -109,7 +111,7 @@ impl SharedCaptures {
         let previous = self.streams.get(&key);
         if let Some(stream) = previous.and_then(|entry| entry.stream.upgrade()) {
             if stream.matches(display) && !stream.retired() && !stream.frames.is_closed() {
-                return Some((stream.frames.subscribe(), stream));
+                return Some((stream.frames.subscribe(demand), stream));
             }
             stream.retire();
         }
@@ -120,6 +122,9 @@ impl SharedCaptures {
         let (cancel, mut cancelled) = oneshot::channel();
         let (resize, mut resizes) = mpsc::channel::<Resize>(1);
         let (send, frames) = frame_channel();
+        let frames = frames.into_source();
+        let receiver = frames.subscribe(demand);
+        let mut demands = send.demand_changes();
         let runtime = tokio::runtime::Handle::current();
         let native_id = display.id.clone();
         tokio::task::spawn_blocking(move || {
@@ -133,12 +138,14 @@ impl SharedCaptures {
                 .is_err_and(|error| error == oneshot::error::TryRecvError::Empty)
             {
                 let mut source = kd_capture::with_platform_context(factory);
-                let options = CaptureOptions {
-                    target_fps: 60,
+                let mut demand = capture_demand(*demands.borrow_and_update(), window_match);
+                let mut options = CaptureOptions {
+                    target_fps: demand.target_fps,
                     ..Default::default()
                 };
                 match kd_capture::with_platform_context(|| source.start(&native_id, options)) {
                     Ok(mut incoming) => {
+                        incoming.set_demand(demand);
                         ready.send_replace(true);
                         tracing::info!(desktop, display = %native_id, "shared display capture started");
                         runtime.block_on(async {
@@ -147,6 +154,23 @@ impl SharedCaptures {
                                 tokio::select! {
                                     biased;
                                     _ = &mut cancelled => break,
+                                    Ok(()) = demands.changed() => {
+                                        demand = capture_demand(*demands.borrow_and_update(), window_match);
+                                        if options.target_fps != demand.target_fps {
+                                            options.target_fps = demand.target_fps;
+                                            match kd_capture::with_platform_context(|| {
+                                                source.stop()?;
+                                                source.start(&native_id, options)
+                                            }) {
+                                                Ok(frames) => incoming = frames,
+                                                Err(error) => {
+                                                    tracing::warn!(desktop, display = %native_id, %error, "could not change shared display capture rate");
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        incoming.set_demand(demand);
+                                    }
                                     Some(Resize { size, reply }) = resizes.recv() => {
                                         if !reply.is_closed() {
                                             let result = kd_capture::with_platform_context(|| {
@@ -197,14 +221,25 @@ impl SharedCaptures {
                 stopped,
             },
         );
-        Some((stream.frames.subscribe(), stream))
+        Some((receiver, stream))
+    }
+}
+
+fn capture_demand(demand: FrameDemand, window_match: bool) -> FrameDemand {
+    FrameDemand {
+        target_fps: if window_match || demand.target_fps == 0 {
+            60
+        } else {
+            demand.target_fps.min(120)
+        },
+        accepts_native: demand.accepts_native && !window_match,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kd_capture::{DxgiCaptureTiming, Frame, FrameSender, PixelFormat, Rect};
+    use kd_capture::{CpuFrame, DxgiCaptureTiming, Frame, FrameSender, PixelFormat, Rect};
     use std::{
         sync::{
             Arc, Mutex,
@@ -217,6 +252,7 @@ mod tests {
     struct Probe {
         starts: AtomicUsize,
         stops: AtomicUsize,
+        fps: AtomicUsize,
         sender: Mutex<Option<FrameSender>>,
     }
 
@@ -232,10 +268,13 @@ mod tests {
             Some(Box::new(move || Box::new(Source(probe))))
         }
 
-        fn start(&mut self, _: &str, _: CaptureOptions) -> kd_capture::Result<FrameReceiver> {
+        fn start(&mut self, _: &str, options: CaptureOptions) -> kd_capture::Result<FrameReceiver> {
             let (sender, receiver) = frame_channel();
             let previous = self.0.sender.lock().unwrap().replace(sender);
             assert!(previous.is_none(), "overlapping acquisition");
+            self.0
+                .fps
+                .store(options.target_fps as usize, Ordering::Release);
             self.0.starts.fetch_add(1, Ordering::Release);
             Ok(receiver)
         }
@@ -272,7 +311,7 @@ mod tests {
     }
 
     fn frame(value: u8) -> Frame {
-        Frame {
+        CpuFrame {
             width: 2,
             height: 2,
             stride: 8,
@@ -286,6 +325,7 @@ mod tests {
                 height: 1,
             }]),
         }
+        .into()
     }
 
     #[tokio::test]
@@ -293,8 +333,12 @@ mod tests {
         let probe = Arc::new(Probe::default());
         let source = Source(probe.clone());
         let mut registry = SharedCaptures::default();
-        let (mut fast, lease) = registry.subscribe(0, &display(), &source, false).unwrap();
-        let (mut slow, other) = registry.subscribe(0, &display(), &source, false).unwrap();
+        let (mut fast, lease) = registry
+            .subscribe(0, &display(), &source, false, FrameDemand::default())
+            .unwrap();
+        let (mut slow, other) = registry
+            .subscribe(0, &display(), &source, false, FrameDemand::default())
+            .unwrap();
         assert!(Rc::ptr_eq(&lease, &other));
         count(&probe.starts, 1).await;
         for value in 1..=20 {
@@ -317,7 +361,9 @@ mod tests {
         drop(other);
         assert_eq!(probe.stops.load(Ordering::Acquire), 0);
         drop(lease);
-        let (_, replacement) = registry.subscribe(0, &display(), &source, false).unwrap();
+        let (_, replacement) = registry
+            .subscribe(0, &display(), &source, false, FrameDemand::default())
+            .unwrap();
         count(&probe.starts, 2).await;
         assert_eq!(probe.stops.load(Ordering::Acquire), 1);
         drop(replacement);
@@ -325,11 +371,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_capture_passes_the_largest_active_fps_to_the_backend() {
+        let probe = Arc::new(Probe::default());
+        let source = Source(probe.clone());
+        let mut registry = SharedCaptures::default();
+        let slow = FrameDemand {
+            target_fps: 30,
+            accepts_native: false,
+        };
+        let fast = FrameDemand {
+            target_fps: 120,
+            accepts_native: true,
+        };
+        let (slow_viewer, lease) = registry
+            .subscribe(0, &display(), &source, false, slow)
+            .unwrap();
+        count(&probe.starts, 1).await;
+        assert_eq!(probe.fps.load(Ordering::Acquire), 30);
+        let (fast_viewer, other) = registry
+            .subscribe(0, &display(), &source, false, fast)
+            .unwrap();
+        assert!(Rc::ptr_eq(&lease, &other));
+        count(&probe.starts, 2).await;
+        assert_eq!(probe.fps.load(Ordering::Acquire), 120);
+        drop(fast_viewer);
+        count(&probe.starts, 3).await;
+        assert_eq!(probe.fps.load(Ordering::Acquire), 30);
+        drop(slow_viewer);
+        drop(other);
+        drop(lease);
+    }
+
+    #[tokio::test]
     async fn shared_capture_forwards_source_timing_only_to_measuring_subscribers() {
         let probe = Arc::new(Probe::default());
         let source = Source(probe.clone());
         let mut registry = SharedCaptures::default();
-        let (mut measured, lease) = registry.subscribe(0, &display(), &source, false).unwrap();
+        let (mut measured, lease) = registry
+            .subscribe(0, &display(), &source, false, FrameDemand::default())
+            .unwrap();
         let mut normal = lease.subscribe();
         measured.enable_timing();
         count(&probe.starts, 1).await;

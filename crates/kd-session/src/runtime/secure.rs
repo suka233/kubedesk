@@ -1583,6 +1583,7 @@ impl SecureSession {
             video_measurement: self
                 .video_timing()
                 .and_then(|timing| timing.measurement.clone()),
+            game_mode_control: None,
         }
     }
     /// Control sender; authentication messages are driven by the authentication methods.

@@ -38,6 +38,8 @@ message SessionMessage {
     InputRelease input_release = 35;
     SetInputMethodMode set_input_method_mode = 36;
     SwitchInputSource switch_input_source = 37;
+    RelativeMouseMove relative_mouse_move = 38;
+    PositionlessInput positionless_input = 39;
 
     CursorShape cursor_shape = 40;
     CursorPosition cursor_position = 41;
@@ -181,6 +183,8 @@ message Hello {
   bool app_view_window_subscription = 879;
   // The device supports video timing. The controller explicitly requests it.
   bool video_timing = 880;
+  bool game_mode = 881;
+  bool relative_mouse = 882;
 }
 
 message Presence {
@@ -1136,6 +1140,7 @@ message QualityRequest {
   uint32 target_fps = 2;
   uint64 max_bitrate_bps = 3;
   bool automatic = 4;
+  bool game_mode = 5;
 }
 
 // Requests an independently decodable frame for one display.
@@ -1272,6 +1277,23 @@ message MouseMove {
   uint64 display_id = 1;
   sint32 x = 2;
   sint32 y = 3;
+}
+
+// Signed motion in physical pixels, delivered on the ordered input channel.
+message RelativeMouseMove {
+  uint64 display_id = 1;
+  sint32 dx = 2;
+  sint32 dy = 3;
+}
+
+// Reuses the existing input actions but never restores a saved pointer
+// position when this action takes over collaborative input.
+message PositionlessInput {
+  oneof action {
+    MouseButton mouse_button = 1;
+    MouseWheel mouse_wheel = 2;
+    KeyEvent key_event = 3;
+  }
 }
 
 enum WorkspaceOrientation {

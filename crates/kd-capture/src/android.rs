@@ -6,8 +6,8 @@ use std::{
 };
 
 use crate::{
-    CaptureError, CaptureOptions, Capturer, CursorShape, CursorSource, CursorState, DisplayInfo,
-    Frame, FrameReceiver, FrameSender, PixelFormat, Result, frame_channel,
+    CaptureError, CaptureOptions, Capturer, CpuFrame, CursorShape, CursorSource, CursorState,
+    DisplayInfo, Frame, FrameReceiver, FrameSender, PixelFormat, Result, frame_channel,
 };
 
 #[derive(Default)]
@@ -67,7 +67,7 @@ pub fn submit_rgba(bytes: &[u8], width: u32, height: u32, stride: usize) -> Resu
             bgra.copy_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
         }
     }
-    let frame = Frame {
+    let frame = CpuFrame {
         width,
         height,
         stride: row,
@@ -76,7 +76,7 @@ pub fn submit_rgba(bytes: &[u8], width: u32, height: u32, stride: usize) -> Resu
         timestamp: now,
         dirty_rects: None,
     };
-    state.latest = Some(frame);
+    state.latest = Some(frame.into());
     Ok(())
 }
 

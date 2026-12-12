@@ -320,6 +320,8 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
         Some(VideoFrame(_)) => C::Video,
         Some(
             MouseMove(_)
+            | RelativeMouseMove(_)
+            | PositionlessInput(_)
             | MouseButton(_)
             | MouseWheel(_)
             | AppViewPointer(_)

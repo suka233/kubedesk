@@ -1038,6 +1038,7 @@ impl Peer {
                     target_fps: fps,
                     max_bitrate_bps: bitrate,
                     automatic,
+                    game_mode: false,
                 })
             }
             Command::Keyframe { display_id } => Payload::KeyframeRequest(wire::KeyframeRequest {

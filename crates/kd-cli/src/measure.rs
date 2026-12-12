@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use kd_sdk::{
     Display, Permission, QualityPreset, QualityRequest, RemoteSession,
     unstable_internal::internal::kd_session::runtime::{
-        ReceivedVideoTiming, VideoTimingEvent, with_video_timing,
+        ReceivedVideoTiming, VideoTimingEvent, game_mode_bitrate_kbps, with_video_timing,
     },
 };
 use serde_json::{Value, json};
@@ -45,13 +45,16 @@ pub(super) struct Args {
     #[arg(long, value_enum)]
     codec: Option<recording_pattern::VideoCodec>,
     /// Requested frame-rate ceiling.
-    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=60))]
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=120))]
     fps: u32,
     /// Requested bitrate ceiling in kbit/s.
-    #[arg(long, default_value_t = 4_000, value_parser = clap::value_parser!(u64).range(1..=100_000))]
-    bitrate_kbps: u64,
-    /// Hold the requested quality targets for this measurement.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=100_000))]
+    bitrate_kbps: Option<u64>,
+    /// Request game-mode quality. Without an explicit bitrate, use the remote display's size.
     #[arg(long)]
+    game: bool,
+    /// Hold the requested quality targets for this measurement.
+    #[arg(long, conflicts_with = "game")]
     manual: bool,
     /// Discard this many seconds after the first timed frame.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(0..=60))]
@@ -69,6 +72,10 @@ pub(super) async fn run(
     mut args: Args,
     view: Option<MeasurementView>,
 ) -> Result<()> {
+    ensure!(
+        args.game || args.fps <= 60,
+        "frame rates over 60 require --game"
+    );
     ensure!(
         args.connection.agent_token.is_none(),
         "video measurement requires a viewer session"
@@ -98,10 +105,13 @@ async fn measure(
         session.permissions().contains(&Permission::View),
         "view permission was not granted"
     );
-    let measurement = session
+    let diagnostics = session
         .take_diagnostics()
-        .and_then(|diagnostics| diagnostics.video_measurement)
+        .context("the session closed before video measurement")?;
+    let measurement = diagnostics
+        .video_measurement
         .context("the peer did not negotiate video timing; use a host that supports measurement")?;
+    let game = diagnostics.game_mode_control;
     let mut events = measurement.subscribe();
     let inventory = tokio::time::timeout(Duration::from_secs(20), session.displays()).await??;
     let display = inventory
@@ -114,12 +124,20 @@ async fn measure(
         })
         .max_by_key(|display| display.primary)
         .context("no remote display matches the requested display and resolution")?;
+    let bitrate_kbps = args.bitrate_kbps.unwrap_or_else(|| {
+        if args.game {
+            u64::from(game_mode_bitrate_kbps(display.width, display.height))
+        } else {
+            4000
+        }
+    });
     session
         .request_quality(QualityRequest {
             preset: QualityPreset::Balanced as i32,
             target_fps: args.fps,
-            max_bitrate_bps: args.bitrate_kbps * 1_000,
+            max_bitrate_bps: bitrate_kbps * 1_000,
             automatic: !args.manual,
+            game_mode: args.game,
         })
         .await?;
     session.select_display(display.id).await?;
@@ -172,7 +190,8 @@ async fn measure(
     report["direct_route"] = stats.path.direct_route().map(|route| route.as_str()).into();
     report["rtt_ms"] = stats.rtt_ms.into();
     report["requested_fps"] = args.fps.into();
-    report["requested_bitrate_bps"] = (args.bitrate_kbps * 1_000).into();
+    report["requested_bitrate_bps"] = (bitrate_kbps * 1_000).into();
+    report["game_mode"] = game.is_some_and(|game| game.status().enabled).into();
     report["automatic_quality"] = (!args.manual).into();
     report["warmup_seconds"] = args.warmup.into();
     Ok(report)

@@ -1292,7 +1292,7 @@ fn copy_frame(sample: &CMSampleBuffer, preference: PixelFormat) -> Result<Option
             }
         }
     }
-    let frame = Frame {
+    let frame = CpuFrame {
         width: width as u32,
         height: height as u32,
         stride,
@@ -1303,11 +1303,14 @@ fn copy_frame(sample: &CMSampleBuffer, preference: PixelFormat) -> Result<Option
             .as_ref()
             .and_then(|value| dirty_rects(value, width as u32, height as u32)),
     };
-    Ok(Some(if preference == PixelFormat::I420 {
-        frame.converted(PixelFormat::I420)?
-    } else {
-        frame
-    }))
+    Ok(Some(
+        if preference == PixelFormat::I420 {
+            frame.converted(PixelFormat::I420)?
+        } else {
+            frame
+        }
+        .into(),
+    ))
 }
 
 pub(super) struct MacCursorSource;
@@ -1422,14 +1425,17 @@ mod tests {
                 requested,
                 first,
             });
-            let frame = |width: u32, timestamp| Frame {
-                width,
-                height: 2,
-                stride: width as usize * 4,
-                format: PixelFormat::Bgra,
-                data: vec![0; width as usize * 8].into(),
-                timestamp,
-                dirty_rects: None,
+            let frame = |width: u32, timestamp| {
+                CpuFrame {
+                    width,
+                    height: 2,
+                    stride: width as usize * 4,
+                    format: PixelFormat::Bgra,
+                    data: vec![0; width as usize * 8].into(),
+                    timestamp,
+                    dirty_rects: None,
+                }
+                .into()
             };
             output.publish(frame(4, requested - Duration::from_millis(1)));
             output.publish(frame(2, requested));

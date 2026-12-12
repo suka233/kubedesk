@@ -503,7 +503,7 @@ impl Grabber {
             Some(merge_dirty_rects(dirty, info.width, info.height))
         };
         self.first = false;
-        Ok(Frame {
+        Ok(CpuFrame {
             width: info.width,
             height: info.height,
             stride: info.width as usize * 4,
@@ -511,7 +511,8 @@ impl Grabber {
             data: pixels.into(),
             timestamp: Instant::now(),
             dirty_rects,
-        })
+        }
+        .into())
     }
 }
 

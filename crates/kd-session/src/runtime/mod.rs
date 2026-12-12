@@ -53,6 +53,7 @@ pub use features::{VoiceEnd, VoiceHandle, VoicePhase, VoiceState};
 pub use host::WorkspaceCaptureFactory;
 #[cfg(feature = "assist")]
 pub use kd_proto::v1::ElevationMode;
+mod game_mode;
 mod health;
 pub use health::{ActivityKind, LinkHealth, LinkStatus};
 mod host;
@@ -93,6 +94,7 @@ pub(super) const MAX_APP_NAME_BYTES: usize = 256;
 pub(super) const MAX_APP_NOTIFICATION_TITLE_BYTES: usize = 1024;
 pub(super) const MAX_APP_NOTIFICATION_BODY_BYTES: usize = 4096;
 pub(super) const MAX_APP_BADGE_BYTES: usize = 128;
+pub use game_mode::{GameModeStatus, game_mode_bitrate_kbps};
 pub use media::{
     DisplayMap, EncoderFactory, MAX_SUBSCRIBED_DISPLAYS, RegistryEncoderFactory,
     advertise_app_view, advertise_app_view_input_details, advertise_app_view_multi,
@@ -112,8 +114,8 @@ pub use video_timing::{
 };
 pub use viewer::{
     AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,
-    CursorSnapshot, DisplayFrameReceiver, FrameReceiver, MatchWindowState, PresentedFrame,
-    SessionStats, VideoCodecSwitchResult, ViewerHandle, ViewerSession,
+    CursorSnapshot, DisplayFrameReceiver, FrameReceiver, GameModeControl, MatchWindowState,
+    PresentedFrame, SessionStats, VideoCodecSwitchResult, ViewerHandle, ViewerSession,
 };
 #[cfg(feature = "workspace")]
 pub use windows_sessions::WindowsWorkspace;

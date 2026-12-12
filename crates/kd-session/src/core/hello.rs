@@ -106,6 +106,13 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
         && device.video_timing
         && negotiated.codec.is_some()
         && negotiated.channels.contains(&ChannelKind::Video);
+    negotiated.game_mode = controller.game_mode
+        && device.game_mode
+        && negotiated.codec.is_some()
+        && negotiated.channels.contains(&ChannelKind::Video);
+    negotiated.relative_mouse = controller.relative_mouse
+        && device.relative_mouse
+        && negotiated.channels.contains(&ChannelKind::Input);
     if controller.app_view && device.app_view && negotiated.channels.contains(&ChannelKind::Video) {
         negotiated.features.push(Feature::AppView);
         negotiated.app_view_multi = controller.app_view_multi
@@ -141,6 +148,38 @@ mod tests {
     use super::*;
     use kd_proto::v1::Capabilities;
     use prost::Message;
+
+    #[test]
+    fn game_mode_and_relative_mouse_require_both_peers_and_their_channels() {
+        let old = Hello {
+            protocol_version: kd_proto::PROTOCOL_VERSION,
+            capabilities: Some(Capabilities {
+                channels: vec![0, ChannelKind::Video as i32, ChannelKind::Input as i32],
+                codecs: vec![kd_proto::v1::Codec::H264 as i32],
+                features: vec![Feature::TextInput as i32; 32],
+            }),
+            ..Default::default()
+        };
+        let new = Hello {
+            game_mode: true,
+            relative_mouse: true,
+            ..old.clone()
+        };
+        for (viewer, host, expected) in
+            [(&old, &new, false), (&new, &old, false), (&new, &new, true)]
+        {
+            let caps = negotiate_hello(Role::Controller, viewer, host).unwrap();
+            assert_eq!(caps, negotiate_hello(Role::Device, host, viewer).unwrap());
+            assert_eq!((caps.game_mode, caps.relative_mouse), (expected, expected));
+        }
+        let mut host = new.clone();
+        let caps = host.capabilities.as_mut().unwrap();
+        caps.channels
+            .retain(|&channel| channel != ChannelKind::Input as i32);
+        caps.codecs.clear();
+        let caps = negotiate_hello(Role::Controller, &new, &host).unwrap();
+        assert!(!caps.game_mode && !caps.relative_mouse);
+    }
 
     #[test]
     fn desktop_video_timing_requires_both_hellos_and_a_shared_codec() {

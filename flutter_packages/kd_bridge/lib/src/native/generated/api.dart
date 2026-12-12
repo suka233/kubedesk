@@ -9,7 +9,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `new`, `parse_approval_mode`, `parse_proxy`, `unsupported`, `update_error`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
 /// Subscribes to host, session, chat and connection-stage events.
 Stream<NativeEvent> events() => KdRust.instance.api.crateApiEvents();
@@ -125,6 +125,17 @@ Future<void> sessionCommand({
 }) => KdRust.instance.api.crateApiSessionCommand(
   sessionId: sessionId,
   command: command,
+);
+
+/// Changes game mode for one session, restoring the previous quality when disabled.
+Future<void> setGameMode({
+  required String sessionId,
+  required bool enabled,
+  required int targetFps,
+}) => KdRust.instance.api.crateApiSetGameMode(
+  sessionId: sessionId,
+  enabled: enabled,
+  targetFps: targetFps,
 );
 
 /// Approves a requested permission subset or rejects a pending host request.
@@ -435,6 +446,46 @@ class DisplayInfo {
           virtualOrdinal == other.virtualOrdinal;
 }
 
+/// Requested game quality and the negotiated capabilities of this connection.
+class GameModeInfo {
+  final bool supported;
+  final bool suggested;
+  final bool enabled;
+  final int targetFps;
+  final int maxBitrateKbps;
+  final bool relativeMouseSupported;
+
+  const GameModeInfo({
+    required this.supported,
+    required this.suggested,
+    required this.enabled,
+    required this.targetFps,
+    required this.maxBitrateKbps,
+    required this.relativeMouseSupported,
+  });
+
+  @override
+  int get hashCode =>
+      supported.hashCode ^
+      suggested.hashCode ^
+      enabled.hashCode ^
+      targetFps.hashCode ^
+      maxBitrateKbps.hashCode ^
+      relativeMouseSupported.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GameModeInfo &&
+          runtimeType == other.runtimeType &&
+          supported == other.supported &&
+          suggested == other.suggested &&
+          enabled == other.enabled &&
+          targetFps == other.targetFps &&
+          maxBitrateKbps == other.maxBitrateKbps &&
+          relativeMouseSupported == other.relativeMouseSupported;
+}
+
 /// A host approval notification with requested grants and the core deadline.
 class IncomingInfo {
   final int requestId;
@@ -525,6 +576,7 @@ class NativeEvent {
   final String peerId;
   final SessionInfo? session;
   final ClipboardContentInfo? clipboardContent;
+  final GameModeInfo? gameMode;
 
   const NativeEvent({
     required this.kind,
@@ -539,6 +591,7 @@ class NativeEvent {
     required this.peerId,
     this.session,
     this.clipboardContent,
+    this.gameMode,
   });
 
   static Future<NativeEvent> default_() =>
@@ -557,7 +610,8 @@ class NativeEvent {
       permissions.hashCode ^
       peerId.hashCode ^
       session.hashCode ^
-      clipboardContent.hashCode;
+      clipboardContent.hashCode ^
+      gameMode.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -575,7 +629,8 @@ class NativeEvent {
           permissions == other.permissions &&
           peerId == other.peerId &&
           session == other.session &&
-          clipboardContent == other.clipboardContent;
+          clipboardContent == other.clipboardContent &&
+          gameMode == other.gameMode;
 }
 
 /// An ordered session operation. Input is represented by small scalar fields.
@@ -656,6 +711,10 @@ class SessionInfo {
   final bool? supportsMultipleDisplays;
   final bool? canAddVirtualDisplay;
   final VideoCodecInfo? videoCodecs;
+  final GameModeInfo? gameMode;
+
+  /// Opaque native relative-input handle, valid only for this viewer connection.
+  final int? nativeInputHandle;
 
   const SessionInfo({
     required this.sessionId,
@@ -680,6 +739,8 @@ class SessionInfo {
     this.supportsMultipleDisplays,
     this.canAddVirtualDisplay,
     this.videoCodecs,
+    this.gameMode,
+    this.nativeInputHandle,
   });
 
   @override
@@ -705,7 +766,9 @@ class SessionInfo {
       workspaceCapabilities.hashCode ^
       supportsMultipleDisplays.hashCode ^
       canAddVirtualDisplay.hashCode ^
-      videoCodecs.hashCode;
+      videoCodecs.hashCode ^
+      gameMode.hashCode ^
+      nativeInputHandle.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -733,7 +796,9 @@ class SessionInfo {
           workspaceCapabilities == other.workspaceCapabilities &&
           supportsMultipleDisplays == other.supportsMultipleDisplays &&
           canAddVirtualDisplay == other.canAddVirtualDisplay &&
-          videoCodecs == other.videoCodecs;
+          videoCodecs == other.videoCodecs &&
+          gameMode == other.gameMode &&
+          nativeInputHandle == other.nativeInputHandle;
 }
 
 /// Measured decoder and native presentation statistics.

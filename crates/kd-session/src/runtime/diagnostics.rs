@@ -7,7 +7,7 @@ use std::{
 
 use kd_transport::QuicPathStats;
 
-use super::VideoMeasurement;
+use super::{GameModeControl, VideoMeasurement};
 
 /// Transport and media measurements for the current session.
 #[derive(Clone, Debug, Default)]
@@ -36,6 +36,8 @@ pub struct SessionDiagnostics {
     pub control_write_max: Duration,
     /// Frame observations when the controller requested and negotiated video timing.
     pub video_measurement: Option<VideoMeasurement>,
+    /// Game controls for viewer integrations using the internal session adapter.
+    pub game_mode_control: Option<GameModeControl>,
 }
 
 #[derive(Default)]

@@ -54,8 +54,12 @@ pub mod windows;
 ))]
 mod worker;
 
-pub use channel::{DxgiCaptureTiming, FrameReceiver, FrameSender, frame_channel};
-pub use frame::{Frame, PixelFormat};
+pub use channel::{
+    DxgiCaptureTiming, FrameDemand, FrameReceiver, FrameSender, FrameSource, frame_channel,
+};
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub use frame::MacPixelBuffer;
+pub use frame::{CpuFrame, Frame, NativeFrame, PixelFormat};
 pub use geometry::{LogicalPoint, MoveRect, Point, Rect, merge_dirty_rects, move_rects_to_dirty};
 
 use bytes::Bytes;

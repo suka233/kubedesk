@@ -152,6 +152,21 @@ pub trait InputInjector {
     /// Moves within a display's physical pixel rectangle, with top-left origin.
     fn mouse_move(&mut self, display: u64, x: f64, y: f64) -> Result<()>;
 
+    /// Whether this backend can inject signed relative pointer movement.
+    fn supports_relative_mouse(&self) -> bool {
+        false
+    }
+
+    /// Moves the pointer by a signed physical-pixel delta.
+    fn mouse_move_relative(&mut self, _display: u64, _dx: i32, _dy: i32) -> Result<()> {
+        Err(InputError::UnsupportedPlatform)
+    }
+
+    /// Refreshes the position used by a button or wheel event without moving the cursor.
+    fn sync_pointer_position(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Moves within a host-owned private workspace, in Quartz desktop points.
     fn mouse_move_workspace(&mut self, _x: f64, _y: f64) -> Result<()> {
         Err(InputError::UnsupportedPlatform)
@@ -305,6 +320,32 @@ impl Displays {
         Ok((display.origin_x + x / scale, display.origin_y + y / scale))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn relative_point(
+        &self,
+        id: u64,
+        position: (f64, f64),
+        dx: i32,
+        dy: i32,
+    ) -> Result<(f64, f64)> {
+        let display = self
+            .0
+            .iter()
+            .find(|display| display.id == id)
+            .ok_or(InputError::UnknownDisplay(id))?;
+        let scale = display.scale_factor;
+        Ok((
+            (position.0 + f64::from(dx) / scale).clamp(
+                display.origin_x,
+                display.origin_x + f64::from(display.pixel_width - 1) / scale,
+            ),
+            (position.1 + f64::from(dy) / scale).clamp(
+                display.origin_y,
+                display.origin_y + f64::from(display.pixel_height - 1) / scale,
+            ),
+        ))
+    }
+
     #[cfg(any(
         target_os = "windows",
         all(target_os = "linux", feature = "uinput"),
@@ -436,6 +477,27 @@ impl InputInjector for NativeInjector {
     fn mouse_move(&mut self, display: u64, x: f64, y: f64) -> Result<()> {
         self.platform
             .mouse_move(&self.displays, display, x, y, &self.held)
+    }
+
+    fn supports_relative_mouse(&self) -> bool {
+        true
+    }
+
+    fn mouse_move_relative(&mut self, display: u64, dx: i32, dy: i32) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        return self
+            .platform
+            .mouse_move_relative(&self.displays, display, dx, dy, &self.held);
+        #[cfg(target_os = "windows")]
+        {
+            let _ = display;
+            self.platform.mouse_move_relative(dx, dy)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_pointer_position(&mut self) -> Result<()> {
+        self.platform.sync_pointer_position()
     }
 
     #[cfg(target_os = "macos")]

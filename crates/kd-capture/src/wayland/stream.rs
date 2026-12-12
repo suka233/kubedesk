@@ -25,7 +25,7 @@ use pipewire::{
 };
 
 use crate::pipewire_support::{property, serialize};
-use crate::{CaptureError, CaptureOptions, Frame, FrameSender, PixelFormat, Result};
+use crate::{CaptureError, CaptureOptions, CpuFrame, Frame, FrameSender, PixelFormat, Result};
 
 use super::{
     Desktop, Display,
@@ -533,15 +533,18 @@ fn video_frame(
     timestamp: Instant,
 ) -> Option<Frame> {
     let sys::spa_rectangle { width, height } = video.size;
-    Some(Frame {
-        width,
-        height,
-        stride: width as usize * 4,
-        format: PixelFormat::Bgra,
-        data: copy_pixels(video.format, width, height, bytes, stride, false)?.into(),
-        timestamp,
-        dirty_rects: None,
-    })
+    Some(
+        CpuFrame {
+            width,
+            height,
+            stride: width as usize * 4,
+            format: PixelFormat::Bgra,
+            data: copy_pixels(video.format, width, height, bytes, stride, false)?.into(),
+            timestamp,
+            dirty_rects: None,
+        }
+        .into(),
+    )
 }
 
 #[cfg(test)]

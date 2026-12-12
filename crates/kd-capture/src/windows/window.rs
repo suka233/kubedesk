@@ -450,15 +450,18 @@ impl CaptureWindow {
         let texture: ID3D11Texture2D = unsafe { access.GetInterface() }?;
         let pixels = self.read_pixels(&texture, size.Width as u32, size.Height as u32)?;
         frame.Close()?;
-        Ok(Some(Frame {
-            width: size.Width as u32,
-            height: size.Height as u32,
-            stride: size.Width as usize * 4,
-            format: PixelFormat::Bgra,
-            data: pixels.into(),
-            timestamp,
-            dirty_rects: None,
-        }))
+        Ok(Some(
+            CpuFrame {
+                width: size.Width as u32,
+                height: size.Height as u32,
+                stride: size.Width as usize * 4,
+                format: PixelFormat::Bgra,
+                data: pixels.into(),
+                timestamp,
+                dirty_rects: None,
+            }
+            .into(),
+        ))
     }
 
     fn read_pixels(

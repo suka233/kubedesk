@@ -948,8 +948,12 @@ impl HostSession {
         let capture = active
             .map(|stream| (stream.subscribe(), stream))
             .or_else(|| {
-                self.collaboration()
-                    .capture(&target.info, &*self.resources.capturer, true)
+                self.collaboration().capture(
+                    &target.info,
+                    &*self.resources.capturer,
+                    true,
+                    Default::default(),
+                )
             });
         let (cancellation, mut cancelled) = watch::channel(None);
         let mut restoration = update.state.restoration();
@@ -1158,7 +1162,7 @@ impl HostSession {
         .flatten()
         .and_then(|id| {
             let info = self.displays.get(id)?;
-            let (_, stream) = self.shared_capture(info)?;
+            let (_, stream) = self.shared_capture(info, Default::default())?;
             Some((id, stream))
         });
         self.display_codecs.remove(&display_id);

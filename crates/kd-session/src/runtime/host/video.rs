@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use kd_capture::Frame;
-use kd_codec::{EncodedPacket, VideoEncoder};
+use kd_codec::{EncodeStageTiming, EncodedPacket, VideoEncoder};
 use kd_proto::v1::{VideoEncodeStages, VideoFrameTiming};
 
 use super::super::{
@@ -13,11 +13,12 @@ use super::CONGESTION_INTERVAL;
 use crate::{Error, Result};
 
 type Reply<T> = BoxFuture<'static, kd_codec::Result<T>>;
+type Packets = (Vec<EncodedPacket>, Option<EncodeStageTiming>);
 
 enum EncoderWork {
     Frame {
         started: Instant,
-        reply: Reply<(Duration, Result<EncodedFrame>)>,
+        reply: Reply<(Duration, bool, Result<EncodedFrame>)>,
     },
     Rate(Reply<kd_codec::Result<()>>),
 }
@@ -46,17 +47,27 @@ pub(super) struct CaptureEncoder {
     next_rate: Option<(u32, u32)>,
     rate: (u32, u32),
     load: EncodeLoad,
+    accepts_native: bool,
 }
 
 impl CaptureEncoder {
-    pub(super) fn new(codec: SessionCodec<Box<dyn VideoEncoder>>, rate: (u32, u32)) -> Self {
+    pub(super) fn new(
+        codec: SessionCodec<Box<dyn VideoEncoder>>,
+        rate: (u32, u32),
+        accepts_native: bool,
+    ) -> Self {
         Self {
             codec,
             pending: None,
             next_rate: None,
             rate,
             load: EncodeLoad::default(),
+            accepts_native,
         }
+    }
+
+    pub(super) fn accepts_native(&self) -> bool {
+        self.accepts_native
     }
 
     pub(super) fn set_rate(&mut self, bitrate_kbps: u32, fps: u32) {
@@ -76,10 +87,10 @@ impl CaptureEncoder {
         debug_assert!(self.pending.is_none());
         let queued = Instant::now();
         let bitrate = self.rate.0;
+        let mut accepts_native = self.accepts_native;
         let reply = self.codec.submit("encode video", move |encoder| {
             let started = Instant::now();
             let result = (|| -> Result<_> {
-                let raw = capture_frame(&frame, pts)?;
                 if force {
                     encoder.request_keyframe();
                 }
@@ -87,15 +98,18 @@ impl CaptureEncoder {
                 if let Some(boosted) = boosted {
                     encoder.set_bitrate(boosted)?;
                 }
-                let result = if measurement.is_some() {
-                    encoder.encode_timed(&raw, force)
-                } else {
-                    encoder.encode(&raw, force).map(|packets| (packets, None))
-                };
+                let result = encode_input(
+                    &mut **encoder,
+                    &frame,
+                    pts,
+                    force,
+                    measurement.is_some(),
+                    &mut accepts_native,
+                );
                 if boosted.is_some() {
                     encoder.set_bitrate(bitrate)?;
                 }
-                result.map_err(Error::from)
+                result
             })();
             let completed = Instant::now();
             let encoded = result.map(|(packets, stages)| EncodedFrame {
@@ -130,7 +144,7 @@ impl CaptureEncoder {
                 }),
                 completed,
             });
-            (completed.duration_since(started), encoded)
+            (completed.duration_since(started), accepts_native, encoded)
         });
         self.pending = Some(EncoderWork::Frame {
             started: queued,
@@ -162,8 +176,14 @@ impl CaptureEncoder {
             EncoderWork::Rate(reply) => VideoEvent::Rate(reply.await.and_then(|result| result)),
             EncoderWork::Frame { started, reply } => {
                 let result = match reply.await {
-                    Ok((elapsed, result)) => {
+                    Ok((elapsed, accepts_native, result)) => {
                         timing.record(elapsed);
+                        if self.accepts_native && !accepts_native {
+                            tracing::warn!(
+                                "encoder rejected native input; using CPU capture frames"
+                            );
+                            self.accepts_native = false;
+                        }
                         if result.is_ok() {
                             self.load.observe(*started, Instant::now(), elapsed);
                         }
@@ -201,6 +221,91 @@ impl CaptureEncoder {
     }
 }
 
+fn encode_input(
+    encoder: &mut dyn VideoEncoder,
+    frame: &Frame,
+    pts: i64,
+    force: bool,
+    measured: bool,
+    accepts_native: &mut bool,
+) -> Result<Packets> {
+    #[cfg(all(
+        feature = "screen",
+        feature = "codec-platform",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    if let Some(surface) = &frame.native
+        && let Some(result) = try_encode_native(accepts_native, || {
+            use kd_capture::{NativeFrame, PixelFormat};
+            use kd_codec::{NativeFrame as NativeInput, NativeSurface};
+
+            let mut encode = |surface: NativeSurface<'_>| {
+                let input = NativeInput {
+                    surface,
+                    width: frame.width,
+                    height: frame.height,
+                    format: match frame.format {
+                        PixelFormat::Bgra => kd_codec::PixelFormat::Bgra,
+                        PixelFormat::Nv12 => kd_codec::PixelFormat::Nv12,
+                        PixelFormat::I420 => kd_codec::PixelFormat::I420,
+                    },
+                    pts,
+                };
+                encoder.encode_native(&input, force)
+            };
+            match surface {
+                #[cfg(target_os = "macos")]
+                NativeFrame::Macos(buffer) => {
+                    buffer.with_pixel_buffer(|inner| encode(NativeSurface::Macos(inner)))
+                }
+                #[cfg(target_os = "windows")]
+                NativeFrame::D3d11(texture) => encode(NativeSurface::D3d11(texture)),
+            }
+        })
+    {
+        return Ok(result?);
+    }
+    #[cfg(not(all(
+        feature = "screen",
+        feature = "codec-platform",
+        any(target_os = "macos", target_os = "windows")
+    )))]
+    let _ = accepts_native;
+    if frame.is_native_only() {
+        return Ok((Vec::new(), None));
+    }
+    let raw = capture_frame(frame, pts)?;
+    Ok(if measured {
+        encoder.encode_timed(&raw, force)?
+    } else {
+        (encoder.encode(&raw, force)?, None)
+    })
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "screen",
+        feature = "codec-platform",
+        any(target_os = "macos", target_os = "windows")
+    )
+))]
+fn try_encode_native(
+    accepts_native: &mut bool,
+    encode: impl FnOnce() -> kd_codec::Result<Packets>,
+) -> Option<kd_codec::Result<Packets>> {
+    if !*accepts_native {
+        return None;
+    }
+    match encode() {
+        Err(kd_codec::Error::UnsupportedNativeFrame) => {
+            *accepts_native = false;
+            None
+        }
+        result => Some(result),
+    }
+}
+
 #[derive(Default)]
 struct EncodeLoad {
     recent: [Duration; 3],
@@ -234,6 +339,30 @@ impl EncodeLoad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_native_rejection_switches_to_cpu_and_is_not_retried() {
+        let mut accepts_native = true;
+        assert!(
+            try_encode_native(&mut accepts_native, || Ok((Vec::new(), None)))
+                .unwrap()
+                .is_ok()
+        );
+        assert!(accepts_native);
+        assert!(
+            try_encode_native(&mut accepts_native, || Err(
+                kd_codec::Error::UnsupportedNativeFrame
+            ))
+            .is_none()
+        );
+        assert!(!accepts_native);
+        assert!(
+            try_encode_native(&mut accepts_native, || panic!(
+                "native was already rejected"
+            ))
+            .is_none()
+        );
+    }
 
     #[test]
     fn encode_load_requires_three_distinct_frames_and_expires_when_idle() {

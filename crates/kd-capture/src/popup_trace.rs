@@ -103,6 +103,7 @@ fn marker(width: usize, height: usize, pixel: impl Fn(usize, usize) -> (bool, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CpuFrame;
 
     #[test]
     fn matches_the_same_marker_in_capture_and_decoded_chroma() {
@@ -112,7 +113,7 @@ mod tests {
         let v = u;
         let mut nv12 = vec![0; 68];
         nv12.extend(u.into_iter().zip(v).flat_map(|(u, v)| [u, v]));
-        let frame = Frame {
+        let frame = CpuFrame {
             width: 34,
             height: 2,
             stride: 34,
@@ -121,7 +122,7 @@ mod tests {
             timestamp: Instant::now(),
             dirty_rects: None,
         };
-        assert!(in_capture(&frame));
+        assert!(in_capture(&frame.into()));
         assert!(in_i420(17, &u, &v, 17, 17));
         assert!(!in_i420(17, &u, &[128; 17], 17, 17));
     }

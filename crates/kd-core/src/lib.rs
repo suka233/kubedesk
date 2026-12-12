@@ -111,6 +111,7 @@ pub use kd_session::runtime::{
     PresenceEventKind, PresencePoint, PresencePointer, PresenceState, SessionCollaboration,
     SharedAction,
 };
+pub use kd_session::runtime::{GameModeControl, GameModeStatus};
 pub use kd_session::runtime::{
     WindowsSessionCandidate, WindowsSessionConnection, WindowsSessionKind, WindowsSessionPhase,
     WindowsSessionSelection, WindowsSessionSelector, WindowsSessionStatus, WindowsSessions,
@@ -138,7 +139,11 @@ pub mod internal {
     };
     #[cfg(all(feature = "workspace", target_os = "windows"))]
     pub use kd_a11y::workspace::Window as NativeWorkspaceWindow;
-    pub use kd_capture;
+    /// Capture primitives for desktop helpers; their wire frames remain CPU-only.
+    pub mod kd_capture {
+        pub use ::kd_capture::*;
+        pub use ::kd_capture::{CpuFrame as Frame, Frame as CaptureFrame};
+    }
     pub use kd_codec;
     pub use kd_crypto;
     pub use kd_input;

@@ -93,6 +93,7 @@ impl Lab {
 
     async fn authenticate(&self, pair: &mut Pair, name: &str, grants: &[Permission], legacy: bool) {
         let mut hello = viewer_hello(grants);
+        hello.relative_mouse = !legacy && grants.contains(&Permission::Input);
         hello.participant_name = name.into();
         prefer_video_codec(&mut hello, wire::Codec::Vp9);
         let caps = hello.capabilities.as_mut().unwrap();
@@ -109,6 +110,7 @@ impl Lab {
         let host = HostUi::default();
         let viewer = ViewerUi::default();
         let mut host_caps = host_hello(&RegistryEncoderFactory);
+        host_caps.relative_mouse = true;
         host_caps.platform = wire::Platform::Macos as i32;
         advertise_multi_display(&mut host_caps);
         advertise_virtual_display(&mut host_caps);
@@ -540,6 +542,76 @@ async fn physical_activity_pauses_remote_input_until_the_last_event_is_idle() {
             .await;
             b.close().await;
             a.close().await;
+        })
+        .await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[tokio::test(start_paused = true)]
+async fn game_click_takes_control_without_replaying_the_spectator_pointer() {
+    LocalSet::new()
+        .run_until(async {
+            let lab = Lab::new();
+            let grants = [Permission::View, Permission::Input];
+            let holder = lab
+                .connect(
+                    "Holder",
+                    &grants,
+                    false,
+                    Default::default(),
+                    Default::default(),
+                )
+                .await;
+            holder.ready(2).await;
+            holder.mouse(10, 11).await;
+            wait_for(|| {
+                lab.actions
+                    .lock()
+                    .unwrap()
+                    .contains(&Action::Move(1, 10.0, 11.0))
+            })
+            .await;
+            let spectator = lab
+                .connect(
+                    "Spectator",
+                    &grants,
+                    false,
+                    Default::default(),
+                    Default::default(),
+                )
+                .await;
+            let spectator_id = spectator.ready(3).await.self_id.unwrap();
+            let mut pointers = holder.presence().pointers();
+            spectator.mouse(125, 134).await;
+            assert_eq!(pointers.recv().await.unwrap().participant_id, spectator_id);
+            assert!(spectator.viewer.game_mode().relative_mouse_supported);
+            spectator.viewer.wait_displays().await.unwrap();
+            spectator.viewer.set_game_mode(true, 120).await.unwrap();
+            time::advance(Duration::from_millis(1501)).await;
+
+            spectator.click().await;
+            wait_for(|| {
+                lab.actions
+                    .lock()
+                    .unwrap()
+                    .contains(&Action::Button(MouseButton::Left, false))
+            })
+            .await;
+            let actions = lab.actions.lock().unwrap().clone();
+            assert!(
+                actions.windows(2).any(|events| events
+                    == [Action::SyncPointer, Action::Button(MouseButton::Left, true),])
+            );
+            assert!(
+                !actions.contains(&Action::Move(1, 125.0, 134.0)),
+                "{actions:?}"
+            );
+            assert_eq!(
+                lab.host.changes().latest()[0].state.holder_id,
+                Some(spectator_id)
+            );
+            spectator.close().await;
+            holder.close().await;
         })
         .await;
 }

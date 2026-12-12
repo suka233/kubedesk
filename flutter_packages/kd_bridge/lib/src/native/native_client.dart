@@ -928,6 +928,7 @@ class NativeKubeDeskClient
           json: event.text,
         );
       case 'health' ||
+          'game_mode' ||
           'stats' ||
           'first_frame' ||
           'chat' ||

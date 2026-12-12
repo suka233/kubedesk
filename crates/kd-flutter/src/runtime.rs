@@ -17,7 +17,11 @@ use kd_agent::control_client::WindowsServiceAccess;
 use kd_sdk::account::DeviceClaimResult;
 use kd_sdk::unstable_internal::{
     HostServerStatus, SwitchError, SwitchEvent, SwitchInitiator, SwitchState,
-    internal::{kd_overlay, start_runtime_watchdog},
+    internal::{
+        kd_overlay,
+        kd_session::runtime::{GameModeControl, GameModeStatus, VideoMeasurement},
+        start_runtime_watchdog,
+    },
 };
 use kd_sdk::{Approval, ApprovalMode, HostEvent, KubeDesk};
 use tokio::{
@@ -3812,6 +3816,9 @@ struct Reconnect {
 struct ViewerOptions {
     local_root: std::path::PathBuf,
     reconnect: Option<Reconnect>,
+    game_control: Option<GameModeControl>,
+    mouse_route: Option<crate::game_input::Route>,
+    timing: Option<VideoMeasurement>,
 }
 #[allow(clippy::too_many_arguments)]
 fn connect_options(
@@ -3857,6 +3864,8 @@ fn session_info(
     id: &str,
     texture_id: i64,
     displays: Vec<DisplayInfo>,
+    game_control: Option<&GameModeControl>,
+    native_input_handle: Option<u64>,
 ) -> SessionInfo {
     let stats = session.statistics();
     SessionInfo {
@@ -3886,6 +3895,8 @@ fn session_info(
         bytes_received: Some(stats.bytes_received),
         workspace_capabilities: crate::workspace::capabilities(session),
         supports_multiple_displays: Some(session.supports_multiple_displays()),
+        game_mode: game_control.map(|game| game.status().into()),
+        native_input_handle,
         can_add_virtual_display: Some(
             session.virtual_display_status() == kd_sdk::VirtualDisplayStatus::Success,
         ),
@@ -4062,7 +4073,20 @@ async fn register_viewer(
         id.clone(),
         crate::features::Features::new(id.clone(), &session, local_root.clone()),
     );
-    let info = session_info(&session, &id, texture_id, inventory);
+    let diagnostics = session.take_diagnostics();
+    let timing = std::env::var_os("KD_VIDEO_TIMING")
+        .filter(|value| value == "1")
+        .and_then(|_| diagnostics.as_ref()?.video_measurement.clone());
+    let game_control = diagnostics.and_then(|diagnostics| diagnostics.game_mode_control);
+    let mouse_route = game_control.clone().map(crate::game_input::Route::register);
+    let info = session_info(
+        &session,
+        &id,
+        texture_id,
+        inventory,
+        game_control.as_ref(),
+        mouse_route.as_ref().map(crate::game_input::Route::handle),
+    );
     if let Some(windows) = session.windows_sessions() {
         crate::windows_sessions::emit(&id, Some(&windows.borrow()));
     }
@@ -4095,6 +4119,9 @@ async fn register_viewer(
         ViewerOptions {
             local_root,
             reconnect,
+            game_control,
+            mouse_route,
+            timing,
         },
     ));
     Ok(info)
@@ -4222,6 +4249,9 @@ async fn session_loop(
     ViewerOptions {
         local_root,
         mut reconnect,
+        mut game_control,
+        mut mouse_route,
+        timing,
     }: ViewerOptions,
 ) {
     let mut session = Rc::new(session);
@@ -4229,15 +4259,16 @@ async fn session_loop(
     let mut match_transition: Option<MatchTransition> = None;
     let mut match_source = None;
     let match_releases = Rc::new(tokio::sync::Mutex::new(()));
-    let timing = std::env::var_os("KD_VIDEO_TIMING")
-        .filter(|value| value == "1")
-        .and_then(|_| session.take_diagnostics())
-        .and_then(|diagnostics| diagnostics.video_measurement);
     let mut output = display_controls::Output::new(texture_id, &id, timing);
     let mut match_frames = output.match_frames.clone();
     let mut textures = display_controls::Textures::default();
     let mut frames = session.frame_receiver();
     let mut session_events = session.events();
+    let watch_game_mode = |game: Option<&GameModeControl>| {
+        game.map(GameModeControl::changes)
+            .unwrap_or_else(|| watch::channel(GameModeStatus::default()).1)
+    };
+    let mut game_mode = watch_game_mode(game_control.as_ref());
     let mut input_source = session.remote_input_source();
     let mut match_window = session.match_window_changes();
     let mut matched_display = match_window.borrow().display;
@@ -4415,6 +4446,9 @@ async fn session_loop(
                                 }
                                 let _ = until_close!(Rc::get_mut(&mut session).expect("exclusive viewer during reconnect").close());
                                 session = Rc::new(next);
+                                game_control = session.take_diagnostics().and_then(|diagnostics| diagnostics.game_mode_control);
+                                mouse_route = game_control.clone().map(crate::game_input::Route::register);
+                                game_mode = watch_game_mode(game_control.as_ref());
                                 frames = session.frame_receiver();
                                 textures.clear().await;
                                 output = output.restart(&id).await;
@@ -4439,7 +4473,7 @@ async fn session_loop(
                                 active_display = inventory.iter().find(|display| display.primary).or(inventory.first()).map_or(0, |display| display.id);
                                 assistance = assistance::State::default();
                                 assistance.emit(&id);
-                                emit(NativeEvent { kind: "reconnected".into(), session_id: id.clone(), session: Some(session_info(&session, &id, texture_id, inventory)), ..Default::default() });
+                                emit(NativeEvent { kind: "reconnected".into(), session_id: id.clone(), session: Some(session_info(&session, &id, texture_id, inventory, game_control.as_ref(), mouse_route.as_ref().map(crate::game_input::Route::handle))), ..Default::default() });
                                 display_controls::emit_match_window(&id, *match_window.borrow_and_update());
                                 display_controls::emit_app_view(&id, &app_view.borrow_and_update(), session.subscribed_displays());
                                 app_icons_sent.clear();
@@ -4464,6 +4498,14 @@ async fn session_loop(
                         assistance.emit(&id);
                         let _ = reply.send(result);
                     }
+                    continue;
+                }
+                if command.kind == "game_mode" {
+                    let result = match &game_control {
+                        Some(game) => until_close!(game.set(command.down, command.code)).map_err(kd_sdk::Error::from).map_err(BridgeError::from),
+                        None => Err(BridgeError::new("game_mode_unsupported", "Game mode is not supported")),
+                    };
+                    let _ = reply.send(result);
                     continue;
                 }
                 let selects_display = command.kind == "display";
@@ -4782,6 +4824,9 @@ async fn session_loop(
                 }
                 std::future::pending().await
             } => emit_input_source(&id, source.as_ref()),
+            Ok(()) = game_mode.changed() => {
+                emit(NativeEvent { kind: "game_mode".into(), session_id: id.clone(), game_mode: Some((*game_mode.borrow_and_update()).into()), ..Default::default() });
+            }
             state = async {
                 if match_window.changed().await.is_ok() {
                     return *match_window.borrow_and_update();
@@ -4927,6 +4972,7 @@ async fn session_loop(
         }
     }
     drop(commands);
+    drop(mouse_route);
     drop(display_requests);
     drop(match_jobs);
     drop(match_transition);
@@ -5278,6 +5324,7 @@ async fn execute(
                     target_fps: fps,
                     max_bitrate_bps: bitrate,
                     automatic: command.text == "auto",
+                    game_mode: false,
                 })
                 .await?;
             None

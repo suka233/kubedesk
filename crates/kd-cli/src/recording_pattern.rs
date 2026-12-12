@@ -9,8 +9,8 @@ use kd_sdk::{
         ResourceFactory,
         internal::{
             kd_capture::{
-                self, CaptureOptions, Capturer, CursorShape, CursorSource, CursorState,
-                DisplayInfo, Frame, FrameReceiver, PixelFormat, Point,
+                self, CaptureFrame as Frame, CaptureOptions, Capturer, CursorShape, CursorSource,
+                CursorState, DisplayInfo, FrameReceiver, PixelFormat, Point,
             },
             kd_codec::{self, CodecKind, EncoderConfig, VideoEncoder},
             kd_input::{self as input, HidUsage, InputInjector, MouseButton, ScrollUnit},

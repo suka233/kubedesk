@@ -51,6 +51,8 @@ pub enum CodecKind {
 pub enum Error {
     #[error("codec {0:?} is unavailable")]
     UnsupportedCodec(CodecKind),
+    #[error("encoder does not support this native frame")]
+    UnsupportedNativeFrame,
     #[error("invalid encoder configuration: {0}")]
     InvalidConfig(&'static str),
     #[error("invalid frame: {0}")]
@@ -175,6 +177,27 @@ pub struct EncodeStageTiming {
     pub codec_processing: std::time::Duration,
 }
 
+/// A borrowed platform surface for one call on the encoder worker.
+#[cfg(all(feature = "platform", any(target_os = "macos", target_os = "windows")))]
+pub enum NativeSurface<'frame> {
+    /// The owning D3D11 device can be obtained from the texture.
+    #[cfg(target_os = "windows")]
+    D3d11(&'frame windows::Win32::Graphics::Direct3D11::ID3D11Texture2D),
+    /// A Core Video pixel buffer borrowed from the capture frame; use read-only.
+    #[cfg(target_os = "macos")]
+    Macos(&'frame objc2_core_video::CVPixelBuffer),
+}
+
+/// Native counterpart to `RawFrame`, in physical pixels and microsecond timestamps.
+#[cfg(all(feature = "platform", any(target_os = "macos", target_os = "windows")))]
+pub struct NativeFrame<'frame> {
+    pub surface: NativeSurface<'frame>,
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    pub pts: i64,
+}
+
 /// Stateful video encoder; each instance is used exclusively by one caller.
 pub trait VideoEncoder: Send {
     /// Encode a frame with the configured dimensions, optionally forcing a keyframe.
@@ -189,6 +212,19 @@ pub trait VideoEncoder: Send {
     ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
         self.encode(frame, force_keyframe)
             .map(|packets| (packets, None))
+    }
+    /// Whether the current encoder accepts native capture surfaces.
+    fn supports_native_frames(&self) -> bool {
+        false
+    }
+    /// Encodes a borrowed native input. Rejection must not consume its timestamp.
+    #[cfg(all(feature = "platform", any(target_os = "macos", target_os = "windows")))]
+    fn encode_native(
+        &mut self,
+        _frame: &NativeFrame<'_>,
+        _force_keyframe: bool,
+    ) -> Result<(Vec<EncodedPacket>, Option<EncodeStageTiming>)> {
+        Err(Error::UnsupportedNativeFrame)
     }
     /// Change the target bitrate without recreating the codec.
     fn set_bitrate(&mut self, bitrate_kbps: u32) -> Result<()>;

@@ -1,8 +1,8 @@
 //! Deterministic moving-color-block capture for integration tests without a desktop.
 
 use kd_capture::{
-    CaptureError, CaptureOptions, Capturer, DisplayInfo, Frame, FrameReceiver, LogicalPoint,
-    PixelFormat, Point, Rect, Result, frame_channel, merge_dirty_rects,
+    CaptureError, CaptureOptions, Capturer, CpuFrame, DisplayInfo, Frame, FrameReceiver,
+    LogicalPoint, PixelFormat, Point, Rect, Result, frame_channel, merge_dirty_rects,
 };
 use std::{
     sync::mpsc,
@@ -74,7 +74,7 @@ fn render(width: u32, height: u32, index: u64) -> Frame {
                 .copy_from_slice(&[64, 128, 224, 255]);
         }
     }
-    Frame {
+    CpuFrame {
         width,
         height,
         stride: width as usize * 4,
@@ -84,6 +84,7 @@ fn render(width: u32, height: u32, index: u64) -> Frame {
         dirty_rects: (index != 0)
             .then(|| merge_dirty_rects([block(width, height, index - 1), region], width, height)),
     }
+    .into()
 }
 
 fn next_deadline(deadline: Instant, published: Instant, interval: Duration) -> Instant {

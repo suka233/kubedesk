@@ -96,7 +96,11 @@ impl HostSession {
                     continue;
                 }
             };
-            let (frames, source, shared, app_view) = if self.displays.is_app_view(id) {
+            let demand = FrameDemand {
+                target_fps: congestion.capture_fps(),
+                accepts_native: encoder.accepts_native(),
+            };
+            let (mut frames, source, shared, app_view) = if self.displays.is_app_view(id) {
                 match self.app_view_stream(id) {
                     Ok(stream) => (stream.frames.subscribe(), None, None, Some(stream)),
                     Err(error) => {
@@ -110,7 +114,7 @@ impl HostSession {
                         (kd_capture::frame_channel().1, None, None, None)
                     }
                 }
-            } else if let Some((frames, shared)) = self.shared_capture(display) {
+            } else if let Some((frames, shared)) = self.shared_capture(display, demand) {
                 (frames, None, Some(shared), None)
             } else {
                 let Some(mut source) = self.resources.capturer.independent_display_capturer()
@@ -121,7 +125,7 @@ impl HostSession {
                 match source.start(
                     &display.id,
                     CaptureOptions {
-                        target_fps: 60,
+                        target_fps: demand.target_fps,
                         ..Default::default()
                     },
                 ) {
@@ -133,6 +137,10 @@ impl HostSession {
                     }
                 }
             };
+            if !self.displays.is_app_view(id) {
+                frames.set_demand(demand);
+            }
+            let direct_capture_fps = source.as_ref().map(|_| demand.target_fps);
             self.video_output(id, outputs).await?;
             captures.push(Capture {
                 id,
@@ -150,7 +158,8 @@ impl HostSession {
                 last_frame: None,
                 bitrate_hint: 0,
                 tried_overload_switch: false,
-                _source: source,
+                source,
+                direct_capture_fps,
                 shared,
                 _app_view: app_view,
                 app_window_state: app_window.then_some(AppWindowCaptureState::Starting),

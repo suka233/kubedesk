@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1172817696;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1869558216;
 
 // Section: executor
 
@@ -1303,6 +1303,46 @@ fn wire__crate__api__set_fixed_password_impl(
         },
     )
 }
+fn wire__crate__api__set_game_mode_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_game_mode",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_session_id = <String>::sse_decode(&mut deserializer);
+            let api_enabled = <bool>::sse_decode(&mut deserializer);
+            let api_target_fps = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::BridgeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::set_game_mode(api_session_id, api_enabled, api_target_fps)
+                                .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__start_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1621,6 +1661,26 @@ impl SseDecode for f64 {
     }
 }
 
+impl SseDecode for crate::api::GameModeInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_supported = <bool>::sse_decode(deserializer);
+        let mut var_suggested = <bool>::sse_decode(deserializer);
+        let mut var_enabled = <bool>::sse_decode(deserializer);
+        let mut var_targetFps = <u32>::sse_decode(deserializer);
+        let mut var_maxBitrateKbps = <u32>::sse_decode(deserializer);
+        let mut var_relativeMouseSupported = <bool>::sse_decode(deserializer);
+        return crate::api::GameModeInfo {
+            supported: var_supported,
+            suggested: var_suggested,
+            enabled: var_enabled,
+            target_fps: var_targetFps,
+            max_bitrate_kbps: var_maxBitrateKbps,
+            relative_mouse_supported: var_relativeMouseSupported,
+        };
+    }
+}
+
 impl SseDecode for i32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1740,6 +1800,7 @@ impl SseDecode for crate::api::NativeEvent {
         let mut var_session = <Option<crate::api::SessionInfo>>::sse_decode(deserializer);
         let mut var_clipboardContent =
             <Option<crate::api::ClipboardContentInfo>>::sse_decode(deserializer);
+        let mut var_gameMode = <Option<crate::api::GameModeInfo>>::sse_decode(deserializer);
         return crate::api::NativeEvent {
             kind: var_kind,
             session_id: var_sessionId,
@@ -1753,6 +1814,7 @@ impl SseDecode for crate::api::NativeEvent {
             peer_id: var_peerId,
             session: var_session,
             clipboard_content: var_clipboardContent,
+            game_mode: var_gameMode,
         };
     }
 }
@@ -1839,6 +1901,17 @@ impl SseDecode for Option<f64> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<f64>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::GameModeInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::GameModeInfo>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -1982,6 +2055,8 @@ impl SseDecode for crate::api::SessionInfo {
         let mut var_supportsMultipleDisplays = <Option<bool>>::sse_decode(deserializer);
         let mut var_canAddVirtualDisplay = <Option<bool>>::sse_decode(deserializer);
         let mut var_videoCodecs = <Option<crate::api::VideoCodecInfo>>::sse_decode(deserializer);
+        let mut var_gameMode = <Option<crate::api::GameModeInfo>>::sse_decode(deserializer);
+        let mut var_nativeInputHandle = <Option<u64>>::sse_decode(deserializer);
         return crate::api::SessionInfo {
             session_id: var_sessionId,
             peer_id: var_peerId,
@@ -2005,6 +2080,8 @@ impl SseDecode for crate::api::SessionInfo {
             supports_multiple_displays: var_supportsMultipleDisplays,
             can_add_virtual_display: var_canAddVirtualDisplay,
             video_codecs: var_videoCodecs,
+            game_mode: var_gameMode,
+            native_input_handle: var_nativeInputHandle,
         };
     }
 }
@@ -2132,9 +2209,10 @@ fn pde_ffi_dispatcher_primary_impl(
         32 => wire__crate__api__session_command_impl(port, ptr, rust_vec_len, data_len),
         33 => wire__crate__api__set_android_host_impl(port, ptr, rust_vec_len, data_len),
         34 => wire__crate__api__set_fixed_password_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__start_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__stop_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__workspace_screenshot_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__set_game_mode_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__start_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__stop_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__workspace_screenshot_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2299,6 +2377,26 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::DisplayInfo> for crate::api::
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::GameModeInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.supported.into_into_dart().into_dart(),
+            self.suggested.into_into_dart().into_dart(),
+            self.enabled.into_into_dart().into_dart(),
+            self.target_fps.into_into_dart().into_dart(),
+            self.max_bitrate_kbps.into_into_dart().into_dart(),
+            self.relative_mouse_supported.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::GameModeInfo {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::GameModeInfo> for crate::api::GameModeInfo {
+    fn into_into_dart(self) -> crate::api::GameModeInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::IncomingInfo {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -2358,6 +2456,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::NativeEvent {
             self.peer_id.into_into_dart().into_dart(),
             self.session.into_into_dart().into_dart(),
             self.clipboard_content.into_into_dart().into_dart(),
+            self.game_mode.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2416,6 +2515,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::SessionInfo {
             self.supports_multiple_displays.into_into_dart().into_dart(),
             self.can_add_virtual_display.into_into_dart().into_dart(),
             self.video_codecs.into_into_dart().into_dart(),
+            self.game_mode.into_into_dart().into_dart(),
+            self.native_input_handle.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2623,6 +2724,18 @@ impl SseEncode for f64 {
     }
 }
 
+impl SseEncode for crate::api::GameModeInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.supported, serializer);
+        <bool>::sse_encode(self.suggested, serializer);
+        <bool>::sse_encode(self.enabled, serializer);
+        <u32>::sse_encode(self.target_fps, serializer);
+        <u32>::sse_encode(self.max_bitrate_kbps, serializer);
+        <bool>::sse_encode(self.relative_mouse_supported, serializer);
+    }
+}
+
 impl SseEncode for i32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2718,6 +2831,7 @@ impl SseEncode for crate::api::NativeEvent {
         <String>::sse_encode(self.peer_id, serializer);
         <Option<crate::api::SessionInfo>>::sse_encode(self.session, serializer);
         <Option<crate::api::ClipboardContentInfo>>::sse_encode(self.clipboard_content, serializer);
+        <Option<crate::api::GameModeInfo>>::sse_encode(self.game_mode, serializer);
     }
 }
 
@@ -2797,6 +2911,16 @@ impl SseEncode for Option<f64> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <f64>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::GameModeInfo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::GameModeInfo>::sse_encode(value, serializer);
         }
     }
 }
@@ -2920,6 +3044,8 @@ impl SseEncode for crate::api::SessionInfo {
         <Option<bool>>::sse_encode(self.supports_multiple_displays, serializer);
         <Option<bool>>::sse_encode(self.can_add_virtual_display, serializer);
         <Option<crate::api::VideoCodecInfo>>::sse_encode(self.video_codecs, serializer);
+        <Option<crate::api::GameModeInfo>>::sse_encode(self.game_mode, serializer);
+        <Option<u64>>::sse_encode(self.native_input_handle, serializer);
     }
 }
 

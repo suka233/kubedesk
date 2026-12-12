@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures::FutureExt;
-use kd_capture::{CaptureOptions, Capturer, CursorSource};
+use kd_capture::{CaptureOptions, Capturer, CursorSource, FrameDemand};
 use kd_codec::EncoderConfig;
 use kd_input::{DisplayGeometry, InputInjector, MouseButton};
 use kd_proto::v1::{
@@ -131,6 +131,13 @@ fn rtt_threshold(baseline: Duration) -> Duration {
     baseline.mul_f64(1.5).max(Duration::from_millis(150))
 }
 
+fn game_rtt_threshold(baseline: Duration) -> Duration {
+    baseline
+        .mul_f64(1.5)
+        .max(baseline.saturating_add(Duration::from_millis(8)))
+        .max(Duration::from_millis(12))
+}
+
 struct TargetChange {
     reason: &'static str,
     sample: CongestionSample,
@@ -179,6 +186,7 @@ pub struct CongestionController {
     congested: u8,
     healthy: u8,
     automatic: bool,
+    game_mode: bool,
     text: bool,
     requested_limits: Option<(u32, u64)>,
     target_log: TargetChangeLog,
@@ -205,6 +213,7 @@ impl Default for CongestionController {
             congested: 0,
             healthy: 0,
             automatic: true,
+            game_mode: false,
             text: false,
             requested_limits: None,
             target_log: TargetChangeLog::default(),
@@ -225,41 +234,31 @@ impl CongestionController {
 
     fn copy_quality(&mut self, source: &Self) {
         if let Some(limits) = source.requested_limits {
-            self.set_quality(limits, source.automatic);
+            self.set_quality(limits, source.automatic, source.game_mode);
         }
+    }
+
+    fn capture_fps(&self) -> u32 {
+        if self.game_mode { self.sample.fps } else { 60 }
     }
 
     /// Applies a bounded viewer quality target, retaining safety queue drops in manual mode.
-    pub fn quality(&mut self, request: &wire::QualityRequest) -> Result<()> {
-        let preset = wire::QualityPreset::try_from(request.preset)
-            .map_err(|_| Error::Protocol("invalid quality preset"))?;
-        if request.target_fps > 60 || request.max_bitrate_bps > 100_000_000 {
-            return Err(Error::Protocol("quality target exceeds limits"));
-        }
-        let (fps, bitrate) = match preset {
-            wire::QualityPreset::Low => (15, 1_000_000),
-            wire::QualityPreset::High => (60, 8_000_000),
-            _ => (30, 4_000_000),
-        };
-        let fps = if request.target_fps == 0 {
-            fps
-        } else {
-            request.target_fps
-        };
-        let bitrate = if request.max_bitrate_bps == 0 {
-            bitrate
-        } else {
-            request.max_bitrate_bps.max(1000)
-        };
-        self.set_quality((fps, bitrate), request.automatic);
+    pub fn quality(
+        &mut self,
+        request: &wire::QualityRequest,
+        game_mode_negotiated: bool,
+    ) -> Result<()> {
+        let limits = super::game_mode::validate_quality(request, game_mode_negotiated)?;
+        self.set_quality(limits, request.automatic, request.game_mode);
         Ok(())
     }
 
-    fn set_quality(&mut self, (fps, bitrate): (u32, u64), automatic: bool) {
+    fn set_quality(&mut self, (fps, bitrate): (u32, u64), automatic: bool, game_mode: bool) {
         (self.max_fps, self.max_bitrate) = (fps, bitrate);
         (self.sample.fps, self.sample.bitrate_bps) = (fps, bitrate);
         self.requested_limits = Some((fps, bitrate));
-        self.automatic = automatic;
+        self.game_mode = game_mode;
+        self.automatic = automatic || game_mode;
         self.reset_streaks();
     }
     /// Confirms queue or RTT pressure across two samples and applies bandwidth estimates immediately.
@@ -288,9 +287,15 @@ impl CongestionController {
                 self.baseline = Some(self.baseline.map_or(rtt, |old| old.min(rtt)));
             }
         }
-        let threshold = rtt_threshold(self.baseline.unwrap_or(Duration::from_millis(100)));
-        let bandwidth_cap =
-            bandwidth_bytes.map(|rate| rate.saturating_mul(8).saturating_mul(4) / 5);
+        let rtt_limit = if self.game_mode {
+            game_rtt_threshold
+        } else {
+            rtt_threshold
+        };
+        let threshold = rtt_limit(self.baseline.unwrap_or(Duration::from_millis(100)));
+        let bandwidth_cap = bandwidth_bytes
+            .filter(|_| !self.game_mode)
+            .map(|rate| rate.saturating_mul(8).saturating_mul(4) / 5);
         let queue_busy = queue >= 2;
         let queue_congested = queue_busy && self.queue_busy;
         let last_quic = std::mem::replace(&mut self.last_quic, quic);
@@ -305,7 +310,7 @@ impl CongestionController {
         // On QUIC, only use app RTT as pressure if the transport also shows
         // queuing. A slow peer can delay Pong on a healthy path.
         let rtt_busy = rtt.map(|rtt| {
-            rtt > threshold && quic.is_none_or(|path| path.rtt > rtt_threshold(path.min_rtt))
+            rtt > threshold && quic.is_none_or(|path| path.rtt > rtt_limit(path.min_rtt))
         });
         let rtt_congested = rtt_busy == Some(true) && self.rtt_busy;
         self.queue_busy = queue_busy;
@@ -414,16 +419,22 @@ impl CongestionController {
             return;
         }
         self.healthy += 1;
+        let (fps_samples, bitrate_samples, step) = if self.game_mode {
+            (1, 1, 2)
+        } else {
+            (FPS_RECOVERY_SAMPLES, BITRATE_RECOVERY_SAMPLES, 4)
+        };
         if self.sample.fps < max_fps {
-            if self.healthy == FPS_RECOVERY_SAMPLES {
-                self.sample.fps = (self.sample.fps + (self.sample.fps / 4).max(1)).min(max_fps);
+            if self.healthy == fps_samples {
+                self.sample.fps =
+                    (self.sample.fps + (self.sample.fps / step as u32).max(1)).min(max_fps);
                 self.healthy = 0;
             }
-        } else if !self.text && self.healthy == BITRATE_RECOVERY_SAMPLES {
+        } else if !self.text && self.healthy == bitrate_samples {
             let cap = bandwidth_cap
                 .unwrap_or(self.max_bitrate)
                 .min(self.max_bitrate);
-            self.sample.bitrate_bps = (self.sample.bitrate_bps + self.sample.bitrate_bps / 4)
+            self.sample.bitrate_bps = (self.sample.bitrate_bps + self.sample.bitrate_bps / step)
                 .min(cap)
                 .max(self.max_bitrate.min(128_000));
             self.healthy = 0;
@@ -698,7 +709,8 @@ struct Capture {
     last_frame: Option<kd_capture::Frame>,
     bitrate_hint: u64,
     tried_overload_switch: bool,
-    _source: Option<Box<dyn Capturer>>,
+    source: Option<Box<dyn Capturer>>,
+    direct_capture_fps: Option<u32>,
     shared: Option<Rc<collaboration::capture::DisplayCapture>>,
     _app_view: Option<Rc<AppViewStream>>,
     app_window_state: Option<AppWindowCaptureState>,
@@ -726,6 +738,7 @@ impl Capture {
     }
 
     fn set_rate(&mut self, sample: &CongestionSample) {
+        self.update_frame_demand();
         let bitrate = if self.bitrate_hint == 0 {
             sample.bitrate_bps
         } else {
@@ -749,6 +762,32 @@ impl Capture {
         self.encoder.set_rate((bitrate / 1000).max(1) as u32, fps);
     }
 
+    fn update_frame_demand(&mut self) {
+        if self.shared.is_some() || self.direct_capture_fps.is_some() {
+            let accepts_native = self.encoder.accepts_native();
+            self.frames.set_demand(FrameDemand {
+                target_fps: self.congestion.capture_fps(),
+                accepts_native,
+            });
+            if !accepts_native {
+                if self
+                    .last_frame
+                    .as_ref()
+                    .is_some_and(kd_capture::Frame::is_native_only)
+                {
+                    self.last_frame = None;
+                }
+                if self
+                    .first
+                    .as_ref()
+                    .is_some_and(kd_capture::Frame::is_native_only)
+                {
+                    self.first = None;
+                }
+            }
+        }
+    }
+
     fn request_keyframe(&mut self) {
         self.need_keyframe = true;
         if let Some(window) = &mut self.window_video {
@@ -768,7 +807,12 @@ impl Capture {
         timing: &super::diagnostics::Timing,
         capture_frames: bool,
     ) -> (u64, VideoEvent) {
+        let accepted_native = self.encoder.accepts_native();
         if let Some(event) = self.encoder.next_work(timing).await {
+            if accepted_native && !self.encoder.accepts_native() {
+                self.update_frame_demand();
+                self.need_keyframe = true;
+            }
             return (self.id, event);
         }
         if self.ended || !capture_frames {
@@ -1202,19 +1246,23 @@ impl HostSession {
         let (codec, encoder) = self
             .create_display_encoder(id, dimensions, &congestion.sample())
             .await?;
-        let (frames, shared, app_view) = if let Some((frames, shared)) = prepared {
+        let demand = FrameDemand {
+            target_fps: congestion.capture_fps(),
+            accepts_native: encoder.accepts_native(),
+        };
+        let (mut frames, shared, app_view) = if let Some((frames, shared)) = prepared {
             (frames, Some(shared), None)
         } else if self.displays.is_app_view(id) {
             let stream = self.app_view_stream(id)?;
             (stream.frames.subscribe(), None, Some(stream))
-        } else if let Some((frames, shared)) = self.shared_capture(&display) {
+        } else if let Some((frames, shared)) = self.shared_capture(&display, demand) {
             (frames, Some(shared), None)
         } else {
             (
                 self.resources.capturer.start(
                     &display.id,
                     CaptureOptions {
-                        target_fps: 60,
+                        target_fps: demand.target_fps,
                         ..Default::default()
                     },
                 )?,
@@ -1222,6 +1270,11 @@ impl HostSession {
                 None,
             )
         };
+        if app_view.is_none() {
+            frames.set_demand(demand);
+        }
+        let direct_capture_fps =
+            (shared.is_none() && app_view.is_none()).then_some(demand.target_fps);
         self.video_output(id, outputs).await?;
         Ok(Capture {
             id,
@@ -1239,7 +1292,8 @@ impl HostSession {
             last_frame: None,
             bitrate_hint: 0,
             tried_overload_switch: false,
-            _source: None,
+            source: None,
+            direct_capture_fps,
             shared,
             _app_view: app_view,
             app_window_state: None,
@@ -1253,6 +1307,7 @@ impl HostSession {
     fn shared_capture(
         &self,
         display: &kd_capture::DisplayInfo,
+        demand: FrameDemand,
     ) -> Option<(
         kd_capture::FrameReceiver,
         Rc<collaboration::capture::DisplayCapture>,
@@ -1262,7 +1317,40 @@ impl HostSession {
             .id(&display.id)
             .is_some_and(|id| self.displays.is_window_match(id));
         self.collaboration()
-            .capture(display, &*self.resources.capturer, window_match)
+            .capture(display, &*self.resources.capturer, window_match, demand)
+    }
+
+    fn update_direct_capture_rate(&mut self, active: &mut Capture) {
+        let fps = active.congestion.capture_fps();
+        if active.ended || active.direct_capture_fps.is_none_or(|old| old == fps) {
+            return;
+        }
+        let Some(display) = self.displays.get(active.id) else {
+            return;
+        };
+        let source = active
+            .source
+            .as_deref_mut()
+            .unwrap_or(&mut *self.resources.capturer);
+        match source.start(
+            &display.id,
+            CaptureOptions {
+                target_fps: fps,
+                ..Default::default()
+            },
+        ) {
+            Ok(frames) => {
+                active.frames = frames;
+                active.direct_capture_fps = Some(fps);
+                active.first = None;
+                active.last_frame = None;
+                active.need_keyframe = true;
+                active.update_frame_demand();
+            }
+            Err(error) => {
+                tracing::warn!(display_id = active.id, %error, "could not change display capture rate")
+            }
+        }
     }
 
     async fn create_display_encoder(
@@ -1315,13 +1403,18 @@ impl HostSession {
         };
         let rate = (config.bitrate_kbps, config.framerate);
         let encoder = self.resources.encoders.create_async(kind, config).await?;
+        let accepts_native = cfg!(all(
+            feature = "screen",
+            feature = "codec-platform",
+            any(target_os = "macos", target_os = "windows")
+        )) && encoder.supports_native_frames();
         let (codec, ()) = SessionCodec::start(
             "start video encoder worker",
             codec_timeout(kind),
             move || Ok((encoder, ())),
         )
         .await?;
-        Ok(CaptureEncoder::new(codec, rate))
+        Ok(CaptureEncoder::new(codec, rate, accepts_native))
     }
 
     async fn encode_display_frame(
@@ -1510,6 +1603,7 @@ impl HostSession {
     ) {
         let previous = std::mem::replace(&mut active.codec, codec);
         active.encoder = encoder;
+        active.update_frame_demand();
         active.request_keyframe();
         if self.multi_display() {
             self.display_codecs.insert(active.id, codec);
@@ -1573,7 +1667,8 @@ impl HostSession {
             last_frame: None,
             bitrate_hint: 0,
             tried_overload_switch: false,
-            _source: None,
+            source: None,
+            direct_capture_fps: None,
             shared: None,
             _app_view: None,
             app_window_state: None,
@@ -1638,6 +1733,8 @@ impl HostSession {
         let sender = self.session.control_sender();
         let multi_display = self.multi_display();
         let ready = self.session.ready().expect("authenticated");
+        let game_mode_negotiated = ready.negotiated.game_mode;
+        let relative_mouse_negotiated = ready.negotiated.relative_mouse;
         let supports_video_codec_switch = ready.supports_video_codec_switch();
         let presence = collaboration::negotiated(&ready.negotiated);
         let automatic_default = default_video_codec(ready.peer_platform, &ready.video_codecs);
@@ -2208,7 +2305,7 @@ impl HostSession {
                         }
                         Some(Payload::QualityRequest(request)) => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
-                            congestion.quality(&request)?;
+                            congestion.quality(&request, game_mode_negotiated)?;
                             for active in capture.iter_mut().chain(&mut concurrent) {
                                 active.congestion.copy_quality(&congestion);
                             }
@@ -2216,6 +2313,9 @@ impl HostSession {
                                 active.set_rate(&active.rate(DisplayRateAllocation::default()));
                             }
                             displays::apply_display_rates(&mut concurrent);
+                            for active in capture.iter_mut().chain(&mut concurrent) {
+                                self.update_direct_capture_rate(active);
+                            }
                         }
                         Some(Payload::VideoFeedback(feedback)) => {
                             if grants.contains(&Permission::View) && !agent_session {
@@ -2328,6 +2428,10 @@ impl HostSession {
                         Ok(_) if self.features.as_ref().is_some_and(|features| features.input_suspended()) => {}
                         Ok(_) if desktop_locked && scoped_input => {}
                         Ok(input) if input_granted => {
+                            if matches!(input.payload, Some(Payload::RelativeMouseMove(_) | Payload::PositionlessInput(_)))
+                                && (!relative_mouse_negotiated || !game_mode_negotiated || scoped_input) {
+                                continue;
+                            }
                             if is_takeover_press(&input) {
                                 if scoped_input && self.read_macos_screen_lock() == Some(true) {
                                     next_lock_poll = Instant::now();
@@ -2738,6 +2842,7 @@ impl HostSession {
                             self.switch_overloaded_encoder(active, &target).await;
                         }
                         active.set_rate(&target);
+                        self.update_direct_capture_rate(active);
                         if std::mem::take(&mut first) {
                             sample.fps = target.fps;
                             sample.bitrate_bps = 0;
@@ -3030,11 +3135,23 @@ impl HostSession {
 
     fn collaborative_input(
         &self,
-        input: wire::SessionMessage,
+        mut input: wire::SessionMessage,
         mut cursor: Option<&mut CursorFeedback>,
         can_view: bool,
         received_at: Instant,
     ) -> Option<Result<()>> {
+        use wire::positionless_input::Action;
+
+        let current_pointer = if let Some(Payload::PositionlessInput(event)) = input.payload {
+            input.payload = Some(match event.action? {
+                Action::MouseButton(button) => Payload::MouseButton(button),
+                Action::MouseWheel(wheel) => Payload::MouseWheel(wheel),
+                Action::KeyEvent(key) => Payload::KeyEvent(key),
+            });
+            true
+        } else {
+            false
+        };
         #[cfg(feature = "workspace")]
         let input = {
             let mut input = input;
@@ -3087,7 +3204,10 @@ impl HostSession {
             Ok(InputDecision::Drop) => None,
             Ok(InputDecision::Inject(position)) => Some((|| {
                 let mut injector = self.resources.input.borrow_mut();
-                if let Some(mouse) = position.and_then(|location| location.mouse(&self.displays)) {
+                if !current_pointer
+                    && let Some(mouse) =
+                        position.and_then(|location| location.mouse(&self.displays))
+                {
                     self.inject_input(
                         &mut **injector,
                         message(Payload::MouseMove(mouse)),
@@ -3095,6 +3215,14 @@ impl HostSession {
                         can_view,
                         received_at,
                     )?;
+                }
+                if current_pointer
+                    && matches!(
+                        input.payload,
+                        Some(Payload::MouseButton(_) | Payload::MouseWheel(_))
+                    )
+                {
+                    injector.sync_pointer_position()?;
                 }
                 self.inject_input(&mut **injector, input, cursor, can_view, received_at)
             })()),
@@ -3161,15 +3289,30 @@ impl Drop for HostSession {
 }
 
 fn is_takeover_press(input: &wire::SessionMessage) -> bool {
+    use wire::positionless_input::Action;
+
     match &input.payload {
-        Some(Payload::MouseButton(event)) => {
+        Some(
+            Payload::MouseButton(event)
+            | Payload::PositionlessInput(wire::PositionlessInput {
+                action: Some(Action::MouseButton(event)),
+            }),
+        ) => {
             event.state == KeyState::Down as i32
                 && event.button() != wire::MouseButtonKind::Unspecified
         }
-        Some(Payload::KeyEvent(event)) => {
-            event.state == KeyState::Down as i32 && event.mode() != KeyMode::Unspecified
-        }
-        Some(Payload::MouseWheel(event)) => {
+        Some(
+            Payload::KeyEvent(event)
+            | Payload::PositionlessInput(wire::PositionlessInput {
+                action: Some(Action::KeyEvent(event)),
+            }),
+        ) => event.state == KeyState::Down as i32 && event.mode() != KeyMode::Unspecified,
+        Some(
+            Payload::MouseWheel(event)
+            | Payload::PositionlessInput(wire::PositionlessInput {
+                action: Some(Action::MouseWheel(event)),
+            }),
+        ) => {
             event.unit() != wire::WheelUnit::Unspecified
                 && event.delta_x.is_finite()
                 && event.delta_y.is_finite()
@@ -3231,6 +3374,14 @@ fn inject(
                 );
             }
         }
+        Some(Payload::RelativeMouseMove(event)) => {
+            if displays
+                .get(event.display_id)
+                .is_some_and(|display| !display.is_virtual)
+            {
+                injector.mouse_move_relative(event.display_id, event.dx, event.dy)?;
+            }
+        }
         Some(Payload::MouseButton(event)) => {
             injector.mouse_button(mouse_button(event.button())?, down(event.state)?)?;
         }
@@ -3289,6 +3440,20 @@ fn has_display_access(grants: &[Permission]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_rate_tracks_game_quality_without_restarting_for_ordinary_quality() {
+        let mut congestion = CongestionController::default();
+        congestion.set_quality((17, 2_000_000), true, false);
+        assert_eq!(congestion.capture_fps(), 60);
+        congestion.set_quality((120, 30_000_000), true, true);
+        assert_eq!(congestion.capture_fps(), 120);
+        congestion.observe_sample(0, None, None, None, Duration::from_millis(20));
+        assert_eq!(congestion.capture_fps(), 50);
+        congestion.set_quality((17, 2_000_000), true, false);
+        assert_eq!(congestion.capture_fps(), 60);
+        assert_eq!(congestion.sample().fps, 17);
+    }
 
     fn assert_desktop_pacing_rate(
         pacer: &mut DesktopPacer,
@@ -3531,10 +3696,13 @@ mod tests {
         );
 
         controller
-            .quality(&wire::QualityRequest {
-                target_fps: 24,
-                ..Default::default()
-            })
+            .quality(
+                &wire::QualityRequest {
+                    target_fps: 24,
+                    ..Default::default()
+                },
+                false,
+            )
             .unwrap();
         assert_eq!(
             controller
