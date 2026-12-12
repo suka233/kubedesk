@@ -29,6 +29,7 @@ import 'remote_keyboard.dart';
 import 'remote_pointer.dart';
 import 'session_displays.dart';
 import 'session_input_state.dart';
+import 'session_pointer_lock.dart';
 import 'session_streams.dart';
 import 'video_geometry.dart';
 
@@ -206,6 +207,15 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
   int? _imeSuppressedView;
   final NativeCursorSync _native = NativeCursorSync();
   bool _pointerInside = false;
+  late final _pointerLock = SessionPointerLock.of(widget.session);
+  late final _lockSurface = PointerLockSurface(
+    geometry: _pointerLockGeometry,
+    prepare: _preparePointerLock,
+  );
+  bool _lockGeometryScheduled = false;
+
+  bool get _pointerCaptured => _pointerLock.captures(_lockSurface);
+  bool get _pointerLocked => _pointerCaptured && _pointerLock.locked.value;
 
   /// Where the pen is over the view while annotating, null while it is not over
   /// the picture.
@@ -272,6 +282,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     widget.inputBlock,
     widget.annotation,
     widget.collaboration,
+    _pointerLock.locked,
   ]);
 
   /// Several people are connected and this viewer is not the one operating.
@@ -307,6 +318,8 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     _data.cursor.addListener(_onCursor);
     _data.displays.addListener(_onDisplayChange);
     _data.activeDisplay.addListener(_onDisplayChange);
+    widget.session.gameMode.addListener(_onGameModeChanged);
+    _pointerLock.locked.addListener(_onPointerLockChanged);
     _shownBefore = _shownDisplay?.id;
     _h.addListener(_scheduleImeGeometry);
     _v.addListener(_scheduleImeGeometry);
@@ -321,7 +334,12 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
   }
 
   void _createInput() {
-    _keyboard = RemoteKeyboard(session: widget.session);
+    _keyboard = RemoteKeyboard(
+      session: widget.session,
+      onTogglePointerLock: () {
+        unawaited(_pointerCaptured ? widget.session.unlockPointer() : widget.session.lockPointer());
+      },
+    );
     _ime = ImeBridge(keyboard: _keyboard);
     _pointer = RemotePointer(
       session: widget.session,
@@ -329,6 +347,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
       scrollOffset: () => Offset(_h.hasClients ? _h.offset : 0, _v.hasClients ? _v.offset : 0),
       acceptsPosition: _acceptsPosition,
       swapButtons: () => widget.swapMouseButtons,
+      isLocked: () => _pointerCaptured,
       onMoveSent: _onMoveSent,
       sendMove: _routeMove,
     );
@@ -397,6 +416,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     if (old.showRemoteCursor != widget.showRemoteCursor) _syncNativeCursor();
     if (old.heldPicture != widget.heldPicture) {
       if (widget.heldPicture) _pointer.releaseButtons();
+      _schedulePointerLockGeometry();
       _syncNativeCursor();
     }
     if (old.inputMethodMode != widget.inputMethodMode) {
@@ -435,6 +455,9 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     _data.cursor.removeListener(_onCursor);
     _data.displays.removeListener(_onDisplayChange);
     _data.activeDisplay.removeListener(_onDisplayChange);
+    widget.session.gameMode.removeListener(_onGameModeChanged);
+    _pointerLock.locked.removeListener(_onPointerLockChanged);
+    _pointerLock.hide(_lockSurface);
     _windowFocused?.removeListener(_syncLive);
     _focusNode.removeListener(_onFocusChange);
     _edgeTimer?.cancel();
@@ -482,6 +505,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     _externalAt.value = null;
     _pen.value = null;
     _syncNativeCursor();
+    _schedulePointerLockGeometry();
     final shown = _shownDisplay?.id;
     final changed = shown != _shownBefore;
     _shownBefore = shown;
@@ -605,6 +629,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
   /// The view was moved by something other than following: the viewer dragged
   /// a scrollbar, or rested the pointer at an edge.
   void _onScrolled() {
+    _schedulePointerLockGeometry();
     if (_followMoving) return;
     _follow?.pause();
     _scheduleFollowReport();
@@ -651,7 +676,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
 
   /// Input is live on a cursor-follow session: the user's own pointer stands
   /// in for the remote cursor, which is drawn only where somebody else moved it.
-  bool get _followActive => _follows && _pointerLive;
+  bool get _followActive => _follows && _pointerLive && !_pointerLocked;
 
   /// Gives the user's pointer the shape of the remote cursor, or the system
   /// pointer back. It is the remote shape only while the pointer is over the
@@ -675,7 +700,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
 
   void _onCursor() {
     final c = _data.cursor.value;
-    if (_follows) {
+    if (_follows && !_pointerLocked) {
       if (!c.visible) {
         _externalAt.value = null;
       } else if (c.movedExternally && _onShownDisplay(c)) {
@@ -710,6 +735,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
   /// sees depends on it.
   void _onCollaboration() {
     if (!mounted) return;
+    _syncPointerLock();
     _syncNativeCursor();
     setState(() {});
   }
@@ -761,6 +787,11 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
       changed = true;
     }
     _syncIme();
+    if (lostKeys && _pointerCaptured) {
+      _pointer.releaseButtons();
+      unawaited(widget.session.unlockPointer());
+    }
+    _syncPointerLock();
     _fileTarget?.update(
       view: _viewId,
       display: widget.displayId,
@@ -773,7 +804,9 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
 
   /// Chooses whose input method receives the keys of the focused picture.
   void _syncIme() {
-    if (_keyLive && widget.inputMethodMode == InputMethodMode.local) {
+    if (_keyLive &&
+        !widget.session.gameMode.value.enabled &&
+        widget.inputMethodMode == InputMethodMode.local) {
       _syncWindowsIme(null);
       _ime.attach(viewId: _viewId);
       _updateImeGeometry();
@@ -782,6 +815,92 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
       _ime.detach();
       _syncWindowsIme(_keyLive && defaultTargetPlatform == TargetPlatform.windows ? _viewId : null);
     }
+  }
+
+  void _onGameModeChanged() {
+    if (widget.session.gameMode.value.enabled) {
+      _keyboard.flushPending();
+      _pointer.flushPending();
+    }
+    _syncIme();
+    _syncPointerLock();
+  }
+
+  void _onPointerLockChanged() {
+    _externalAt.value = null;
+    _pointer.forgetPosition();
+    _syncNativeCursor();
+  }
+
+  void _preparePointerLock() {
+    _lastSent = null;
+    _updateEdgeScroll(null);
+    _focusNode.requestFocus();
+  }
+
+  void _syncPointerLock() {
+    if (widget.session.canLockPointer && _pointerLockGeometry() != null) {
+      _pointerLock.show(_lockSurface);
+      _pointerLock.refresh(_lockSurface);
+    } else {
+      _pointerLock.hide(_lockSurface);
+    }
+  }
+
+  void _schedulePointerLockGeometry() {
+    if (_lockGeometryScheduled || !widget.session.canLockPointer) return;
+    _lockGeometryScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _lockGeometryScheduled = false;
+      if (mounted) _syncPointerLock();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  PointerLockGeometry? _pointerLockGeometry() {
+    if (!_inputAllowed ||
+        _windowFocused?.value == false ||
+        _annotating ||
+        _spectating ||
+        widget.heldPicture ||
+        widget.remoteApp) {
+      return null;
+    }
+    final layout = _layout;
+    final box = _boxKey.currentContext?.findRenderObject();
+    if (layout == null || box is! RenderBox || !box.attached || !box.hasSize) return null;
+    // The native route sends to the first subscribed physical display.
+    final displayId = _access?.subscribedDisplayIds.firstOrNull ?? _data.currentDisplay?.id;
+    final display = _displayById(displayId);
+    if (display == null ||
+        display.isVirtual ||
+        (display.kind != null && display.kind != RemoteDisplayKind.physical)) {
+      return null;
+    }
+    var picture = layout.picture;
+    if (_tiledMode) {
+      final tile = _tiles?.tiles.where((tile) => tile.display.id == displayId).firstOrNull;
+      if (tile == null) return null;
+      picture = Rect.fromPoints(
+        layout.toCanvas(tile.rect.topLeft),
+        layout.toCanvas(tile.rect.bottomRight),
+      );
+    } else if (_shownDisplay?.id != displayId) {
+      return null;
+    }
+    final viewport = Rect.fromLTWH(
+      0,
+      0,
+      box.size.width - (layout.canvas.height > box.size.height + 0.5 ? _scrollbarGutter : 0),
+      box.size.height - (layout.canvas.width > box.size.width + 0.5 ? _scrollbarGutter : 0),
+    );
+    final visible = picture.shift(-_scroll).intersect(viewport);
+    if (visible.isEmpty) return null;
+    final bounds = Rect.fromPoints(
+      box.localToGlobal(visible.topLeft),
+      box.localToGlobal(visible.bottomRight),
+    );
+    return bounds.isFinite ? (viewId: _viewId, bounds: bounds) : null;
   }
 
   void _syncWindowsIme(int? viewId) {
@@ -834,6 +953,10 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
   }
 
   void _onPointer(PointerEvent e) {
+    if (_pointerCaptured) {
+      if (_pointerLive) _pointer.handle(e);
+      return;
+    }
     if (_fileTarget?.pointer(e) ?? false) return;
     if (e is PointerDownEvent && !_focusNode.hasFocus) {
       _wantsFocus = true;
@@ -1115,6 +1238,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
                 );
           _layout = layout;
           _scheduleImeGeometry();
+          _schedulePointerLockGeometry();
           _scheduleFollowReport();
           return Listener(
             key: _boxKey,
@@ -1235,7 +1359,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
               // Not operating, a viewer's pointer moves nothing on the other
               // computer; hiding it would look as if the picture had frozen.
               return MouseRegion(
-                cursor: pen || (hideLocal && !_spectating)
+                cursor: _pointerLocked || pen || (hideLocal && !_spectating)
                     ? SystemMouseCursors.none
                     : SystemMouseCursors.basic,
                 onEnter: (_) {
@@ -1267,20 +1391,22 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
       child: RepaintBoundary(
         child: ListenableBuilder(
           listenable: _inputChanges,
-          builder: (context, _) => CustomPaint(
-            painter: _CursorPainter(
-              layout: layout,
-              cursor: _data.cursor,
-              color: context.kd.accent,
-              // While the pointer is forwarded and the remote cursor has
-              // no known shape, the user's own pointer stands in for it.
-              // With cursor follow it stands in for it always, so the
-              // cursor drawn is one that somebody else moved.
-              drawFallback: _follows || !_pointerLive || _spectating,
-              external: _followActive ? _externalAt : null,
-              displayId: displayId,
-            ),
-          ),
+          builder: (context, _) => _pointerLocked
+              ? const SizedBox.shrink()
+              : CustomPaint(
+                  painter: _CursorPainter(
+                    layout: layout,
+                    cursor: _data.cursor,
+                    color: context.kd.accent,
+                    // While the pointer is forwarded and the remote cursor has
+                    // no known shape, the user's own pointer stands in for it.
+                    // With cursor follow it stands in for it always, so the
+                    // cursor drawn is one that somebody else moved.
+                    drawFallback: _follows || !_pointerLive || _spectating,
+                    external: _followActive ? _externalAt : null,
+                    displayId: displayId,
+                  ),
+                ),
         ),
       ),
     ),

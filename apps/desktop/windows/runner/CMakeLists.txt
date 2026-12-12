@@ -10,6 +10,7 @@ set(RUNNER_SOURCES
   "desktop_toast.cpp"
   "flutter_window.cpp"
   "main.cpp"
+  "pointer_lock.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "window_manager.cpp"

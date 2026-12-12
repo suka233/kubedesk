@@ -15,7 +15,8 @@ import 'input_rules.dart';
 /// described on [planKey]; the short version: ordinary keys are sent as keys,
 /// the first printable key is held back for [decisionWindow] so that an input
 /// method that starts composing can claim it, and committed text is dropped
-/// when it only repeats a key that was already sent.
+/// when it only repeats a key that was already sent. Game mode sends physical
+/// key events immediately, including repeats.
 class RemoteKeyboard {
   RemoteKeyboard({
     required this.session,
@@ -24,6 +25,7 @@ class RemoteKeyboard {
     Modifiers Function()? modifiers,
     this.platform,
     Duration Function()? clock,
+    this.onTogglePointerLock,
   }) : _modifiers = modifiers ?? Modifiers.fromHardware,
        _clock = clock ?? _stopwatchClock();
 
@@ -38,12 +40,14 @@ class RemoteKeyboard {
 
   /// Platform whose shortcut conventions apply; defaults to the current one.
   final TargetPlatform? platform;
+  final VoidCallback? onTogglePointerLock;
   final Duration Function() _clock;
 
   /// True while an input-method connection is attached to the picture.
   bool imeAttached = false;
 
   bool _composing = false;
+  bool _pointerShortcutDown = false;
   bool get composing => _composing;
 
   final Set<int> _down = {};
@@ -59,18 +63,35 @@ class RemoteKeyboard {
   /// Handles a key event of the focused picture.
   KeyEventResult handleKeyEvent(KeyEvent event) {
     final usage = event.physicalKey.usbHidUsage;
+    final mods = _modifiers();
+    final platform = this.platform ?? defaultTargetPlatform;
+    if (event.physicalKey == PhysicalKeyboardKey.keyZ && onTogglePointerLock != null) {
+      if (event is KeyDownEvent) {
+        _pointerShortcutDown = isPointerLockShortcut(event, platform, mods);
+        if (_pointerShortcutDown && !event.synthesized) onTogglePointerLock!();
+      }
+      if (_pointerShortcutDown) {
+        if (event is KeyUpEvent) _pointerShortcutDown = false;
+        return KeyEventResult.handled;
+      }
+    }
     if (event is KeyUpEvent) return _keyUp(usage);
 
-    final mods = _modifiers();
+    final local = isLocalShortcut(event, platform: platform, modifiers: mods);
+    if (session.gameMode.value.enabled) {
+      if (local) return KeyEventResult.ignored;
+      _sendDown(usage, null);
+      return KeyEventResult.handled;
+    }
+
     final printable = isPrintableCharacter(event.character);
-    final platform = this.platform ?? defaultTargetPlatform;
     // AltGr (Ctrl+Alt on Windows and Linux layouts) produces characters; it is
     // not a command modifier.
     final altGr = platform != TargetPlatform.macOS && mods.ctrl && mods.alt && !mods.meta;
     final command = (mods.ctrl || mods.alt || mods.meta) && !(altGr && printable);
 
     final action = planKey(
-      isLocal: isLocalShortcut(event, platform: platform, modifiers: mods),
+      isLocal: local,
       isModifier: isModifierLogicalKey(event.logicalKey),
       printable: printable,
       commandModifier: command,
@@ -111,7 +132,7 @@ class RemoteKeyboard {
   /// Called with text the input method committed (composition finished or text
   /// inserted without composition).
   void onCommitted(String text, {bool fromComposition = false}) {
-    if (text.isEmpty) return;
+    if (text.isEmpty || session.gameMode.value.enabled) return;
     final diagnostic = 'event=commit utf16_length=${text.length} composed=$fromComposition';
     if (!fromComposition) {
       // A plain key can produce a second notification through the text channel.
@@ -140,6 +161,13 @@ class RemoteKeyboard {
       _imeOwned.add(p.usage);
     }
     _pending.clear();
+  }
+
+  /// Sends any ordinary keys still waiting on the IME before game input begins.
+  void flushPending() {
+    for (final usage in _pending.keys.toList()) {
+      _resolveAsKey(usage);
+    }
   }
 
   /// Releases everything (focus lost, tab hidden, view-only, closing).

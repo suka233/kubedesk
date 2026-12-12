@@ -10,8 +10,8 @@ import 'video_geometry.dart';
 ///
 /// Positions are converted to remote display pixels with the current
 /// [layout]. Moves and wheel deltas are coalesced so that at most one of each
-/// is sent per frame; button changes first flush the pending move so that the
-/// remote side sees the pointer at the right place when the button changes.
+/// is sent per frame in ordinary mode. Game mode sends them immediately.
+/// A locked picture forwards buttons and wheel deltas without positions.
 ///
 /// Wheel convention: `sendMouseWheel(dx, dy)` uses the direction of Flutter's
 /// `PointerScrollEvent.scrollDelta`: a positive `dy` scrolls the content up
@@ -26,6 +26,7 @@ class RemotePointer {
     required this.scrollOffset,
     required this.acceptsPosition,
     this.swapButtons = _never,
+    this.isLocked = _never,
     this.onMoveSent,
     this.sendMove,
   });
@@ -46,6 +47,8 @@ class RemotePointer {
   /// Whether the left and right buttons are exchanged. Asked when a button is
   /// pressed; the release goes to the button that was pressed.
   final bool Function() swapButtons;
+
+  final bool Function() isLocked;
 
   /// Told, with the remote position, each time a move was sent.
   final ValueChanged<Offset>? onMoveSent;
@@ -71,40 +74,45 @@ class RemotePointer {
   void handle(PointerEvent e) {
     final l = layout();
     if (l == null || l.picture.isEmpty) return;
+    final locked = isLocked();
     final canvasPoint = e.localPosition + scrollOffset();
     switch (e) {
       case PointerDownEvent():
         if (_activePointer != null) return;
-        if (!acceptsPosition(e.localPosition) || !l.hits(canvasPoint)) return;
+        if (!locked && (!acceptsPosition(e.localPosition) || !l.hits(canvasPoint))) return;
         _activePointer = e.pointer;
-        _queueMove(l.toRemote(canvasPoint));
-        _flushMove(force: true);
+        if (!locked) {
+          _queueMove(l.toRemote(canvasPoint));
+          _flushMove(force: true);
+        }
         _applyButtons(_maskOf(e, isDown: true));
       case PointerMoveEvent():
         if (e.pointer != _activePointer) return;
-        _queueMove(l.toRemote(canvasPoint));
+        if (!locked) _queueMove(l.toRemote(canvasPoint));
         _applyButtons(_maskOf(e));
       case PointerHoverEvent():
-        if (l.hits(canvasPoint) && acceptsPosition(e.localPosition)) {
+        if (!locked && l.hits(canvasPoint) && acceptsPosition(e.localPosition)) {
           _queueMove(l.toRemote(canvasPoint));
         }
       case PointerUpEvent():
         if (e.pointer != _activePointer) return;
-        _queueMove(l.toRemote(canvasPoint));
-        _flushMove();
+        if (!locked) {
+          _queueMove(l.toRemote(canvasPoint));
+          _flushMove();
+        }
         _applyButtons(0);
         _activePointer = null;
       case PointerCancelEvent():
         if (e.pointer != _activePointer) return;
         releaseButtons();
       case PointerScrollEvent():
-        if (!l.hits(canvasPoint)) return;
-        _queueMove(l.toRemote(canvasPoint));
+        if (!locked && !l.hits(canvasPoint)) return;
+        if (!locked) _queueMove(l.toRemote(canvasPoint));
         _queueWheel(e.scrollDelta.dx / l.scaleX, e.scrollDelta.dy / l.scaleY);
       case PointerPanZoomStartEvent():
-        if (l.hits(canvasPoint)) _queueMove(l.toRemote(canvasPoint));
+        if (!locked && l.hits(canvasPoint)) _queueMove(l.toRemote(canvasPoint));
       case PointerPanZoomUpdateEvent():
-        if (!l.hits(canvasPoint)) return;
+        if (!locked && !l.hits(canvasPoint)) return;
         _queueWheel(-e.panDelta.dx / l.scaleX, -e.panDelta.dy / l.scaleY);
       default:
         break;
@@ -114,6 +122,7 @@ class RemotePointer {
   /// Sends the pointer position again after the viewport scrolled under a
   /// pointer that did not move.
   void reposition(Offset viewportPosition) {
+    if (isLocked()) return;
     final l = layout();
     if (l == null || l.picture.isEmpty) return;
     _queueMove(l.toRemote(viewportPosition + scrollOffset()));
@@ -123,6 +132,12 @@ class RemotePointer {
   /// sent even when it is to the same place: the other side's cursor was moved
   /// by somebody else in the meantime.
   void forgetPosition() => _lastMove = null;
+
+  /// Flushes input queued in ordinary mode before entering game mode.
+  void flushPending() {
+    _flushMove();
+    _flushWheel();
+  }
 
   /// Releases every held button (focus loss, view-only, cancel).
   void releaseButtons() {
@@ -192,13 +207,21 @@ class RemotePointer {
 
   void _queueMove(Offset remote) {
     _pendingMove = remote;
-    _scheduleFlush();
+    if (session.gameMode.value.enabled) {
+      _flushMove(force: true);
+    } else {
+      _scheduleFlush();
+    }
   }
 
   void _queueWheel(double dx, double dy) {
     _wheelDx += dx;
     _wheelDy += dy;
-    _scheduleFlush();
+    if (session.gameMode.value.enabled) {
+      _flushWheel();
+    } else {
+      _scheduleFlush();
+    }
   }
 
   void _scheduleFlush() {
@@ -206,8 +229,7 @@ class RemotePointer {
     _flushScheduled = true;
     SchedulerBinding.instance.scheduleFrameCallback((_) {
       _flushScheduled = false;
-      _flushMove();
-      _flushWheel();
+      flushPending();
     });
   }
 

@@ -16,6 +16,7 @@
 
 #include "desktop_integration.h"
 #include "app_file_drop.h"
+#include "pointer_lock.h"
 #include "win32_window.h"
 #include "windows_install.h"
 
@@ -156,6 +157,7 @@ class WindowManager {
   std::unique_ptr<flutter::MethodChannel<Value>> installer_offer_channel_;
   std::unique_ptr<WindowsInstall> installation_;
   std::unique_ptr<AppFileDrops> app_files_;
+  std::unique_ptr<DesktopPointerLock> pointer_lock_;
   flutter::EncodableList guest_links_;
   flutter::EncodableList installer_offers_;
   DesktopIntegration desktop_;
