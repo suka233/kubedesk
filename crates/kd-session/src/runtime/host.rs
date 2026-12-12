@@ -122,6 +122,7 @@ pub struct CongestionSample {
 }
 
 const CONGESTION_INTERVAL: Duration = Duration::from_millis(500);
+const DECODE_FEEDBACK_MAX_AGE: Duration = Duration::from_millis(1500);
 const FPS_DECREASE_SAMPLES: u8 = 6;
 const FPS_RECOVERY_SAMPLES: u8 = 2;
 const BITRATE_RECOVERY_SAMPLES: u8 = 2;
@@ -181,6 +182,7 @@ pub struct CongestionController {
     max_fps: u32,
     baseline: Option<Duration>,
     last_quic: Option<QuicPathStats>,
+    decode_delay: Option<(Instant, u64)>,
     queue_busy: bool,
     rtt_busy: bool,
     transport_busy: bool,
@@ -208,6 +210,7 @@ impl Default for CongestionController {
             max_fps: 30,
             baseline: None,
             last_quic: None,
+            decode_delay: None,
             queue_busy: false,
             rtt_busy: false,
             transport_busy: false,
@@ -276,7 +279,49 @@ impl CongestionController {
         self.game_mode = game_mode;
         self.automatic = automatic || game_mode;
         self.reset_streaks();
+        self.limit_decode_rate(Instant::now());
     }
+
+    fn fresh_decode_delay(&self, now: Instant) -> Option<u64> {
+        self.decode_delay
+            .filter(|(at, _)| now.duration_since(*at) <= DECODE_FEEDBACK_MAX_AGE)
+            .map(|(_, delay)| delay)
+    }
+
+    fn decode_fps_cap(&self, delay_us: u64) -> u32 {
+        // Leave time to drain queued frames and cover stream and scheduling work.
+        (900_000 / delay_us).clamp(u64::from(self.max_fps.min(5)), u64::from(self.max_fps)) as u32
+    }
+
+    fn limit_decode_rate(&mut self, now: Instant) -> bool {
+        if self.automatic
+            && let Some(delay) = self.fresh_decode_delay(now)
+            && delay.saturating_mul(u64::from(self.sample.fps)) > 950_000
+        {
+            let fps = self.decode_fps_cap(delay);
+            if self.sample.fps > fps {
+                self.sample.fps = fps;
+                self.healthy = 0;
+                self.update_text_bitrate();
+                return true;
+            }
+        }
+        false
+    }
+
+    fn observe_decode_feedback(&mut self, delay_us: u64) -> bool {
+        if delay_us == 0 {
+            return false;
+        }
+        let now = Instant::now();
+        self.decode_delay = Some((now, delay_us));
+        if !self.limit_decode_rate(now) {
+            return false;
+        }
+        self.log_target_change(now, Some("decode"));
+        true
+    }
+
     /// Confirms queue or RTT pressure across two samples and applies bandwidth estimates immediately.
     /// Preserves the bits per frame in text mode and uses bitrate first otherwise.
     pub fn observe(
@@ -296,6 +341,7 @@ impl CongestionController {
         quic: Option<QuicPathStats>,
         encode_time: Duration,
     ) -> CongestionSample {
+        let now = Instant::now();
         self.sample.queue_depth = queue;
         if let Some(rtt) = rtt {
             self.sample.rtt = rtt;
@@ -351,6 +397,9 @@ impl CongestionController {
             (Duration::from_secs(1).as_nanos() / encode_time.as_nanos())
                 .clamp(u128::from(self.max_fps.min(5)), u128::from(self.max_fps)) as u32
         };
+        let decode_cap = self
+            .fresh_decode_delay(now)
+            .map_or(self.max_fps, |delay| self.decode_fps_cap(delay));
         let encode_limited = self.automatic && self.sample.fps > encode_cap;
         if self.automatic {
             self.sample.fps = self.sample.fps.min(encode_cap);
@@ -368,21 +417,42 @@ impl CongestionController {
                 if queue_busy || self.rtt_busy || transport_busy || encode_limited {
                     self.healthy = 0;
                 } else {
-                    self.recover(bandwidth_cap, encode_cap);
+                    self.recover(bandwidth_cap, encode_cap.min(decode_cap));
                 }
             }
-            if self.text {
-                self.sample.bitrate_bps =
-                    self.max_bitrate * u64::from(self.sample.fps) / u64::from(self.max_fps);
-            }
+            self.update_text_bitrate();
         }
         let reason = reason.or(encode_limited.then_some("encode"));
-        let change =
-            (previous != (self.sample.fps, self.sample.bitrate_bps)).then(|| TargetChange {
-                reason: reason.unwrap_or("recovered"),
-                sample: self.sample.clone(),
-            });
-        if let Some((change, merged_changes)) = self.target_log.update(Instant::now(), change) {
+        let changed = previous != (self.sample.fps, self.sample.bitrate_bps);
+        self.log_target_change(now, changed.then_some(reason.unwrap_or("recovered")));
+        tracing::debug!(
+            display_id = self.display_id,
+            queue,
+            rtt = ?self.sample.rtt,
+            ?threshold,
+            ?bandwidth_cap,
+            decode_cap,
+            congested = reason.is_some(),
+            fps = self.sample.fps,
+            bitrate_bps = self.sample.bitrate_bps,
+            "video congestion sample"
+        );
+        self.sample.clone()
+    }
+
+    fn update_text_bitrate(&mut self) {
+        if self.text {
+            self.sample.bitrate_bps =
+                self.max_bitrate * u64::from(self.sample.fps) / u64::from(self.max_fps);
+        }
+    }
+
+    fn log_target_change(&mut self, now: Instant, reason: Option<&'static str>) {
+        let change = reason.map(|reason| TargetChange {
+            reason,
+            sample: self.sample.clone(),
+        });
+        if let Some((change, merged_changes)) = self.target_log.update(now, change) {
             tracing::info!(
                 display_id = self.display_id,
                 reason = change.reason,
@@ -394,18 +464,6 @@ impl CongestionController {
                 "video congestion targets changed"
             );
         }
-        tracing::debug!(
-            display_id = self.display_id,
-            queue,
-            rtt = ?self.sample.rtt,
-            ?threshold,
-            ?bandwidth_cap,
-            congested = reason.is_some(),
-            fps = self.sample.fps,
-            bitrate_bps = self.sample.bitrate_bps,
-            "video congestion sample"
-        );
-        self.sample.clone()
     }
 
     fn decrease(&mut self, bandwidth_cap: Option<u64>) {
@@ -476,6 +534,7 @@ impl CongestionController {
         self.sample.fps = self.max_fps;
         self.sample.bitrate_bps = self.max_bitrate;
         self.reset_streaks();
+        self.limit_decode_rate(Instant::now());
         true
     }
 
@@ -486,6 +545,7 @@ impl CongestionController {
     fn reset_path(&mut self) {
         self.baseline = None;
         self.last_quic = None;
+        self.decode_delay = None;
         self.sample.rtt = Duration::ZERO;
         self.reset_streaks();
     }
@@ -1894,6 +1954,7 @@ impl HostSession {
         let multi_display = self.multi_display();
         let ready = self.session.ready().expect("authenticated");
         let game_mode_negotiated = ready.negotiated.game_mode;
+        let decode_feedback = ready.negotiated.video_decode_feedback;
         let relative_mouse_negotiated = ready.negotiated.relative_mouse;
         let supports_video_codec_switch = ready.supports_video_codec_switch();
         let presence = collaboration::negotiated(&ready.negotiated);
@@ -2502,6 +2563,10 @@ impl HostSession {
                                         self.fallback_video_codec(rejected, active, &target).await;
                                     } else if active.id == feedback.display_id {
                                         active.bitrate_hint = feedback.suggested_bitrate_bps;
+                                        if decode_feedback && active.congestion.observe_decode_feedback(feedback.decode_delay_us) {
+                                            active.set_rate(&active.rate(allocation));
+                                            self.update_direct_capture_rate(active);
+                                        }
                                     }
                                 }
                             }
@@ -3773,6 +3838,57 @@ mod tests {
         assert!(controller.use_text_profile(false));
         let sample = controller.sample();
         assert_eq!((sample.fps, sample.bitrate_bps), (30, 4_000_000));
+    }
+
+    #[test]
+    fn game_decode_pressure_caps_fps_until_the_decoder_catches_up() {
+        let mut controller = CongestionController::default();
+        controller
+            .quality(
+                &wire::QualityRequest {
+                    target_fps: 120,
+                    max_bitrate_bps: 30_000_000,
+                    game_mode: true,
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let observe = |controller: &mut CongestionController| {
+            let sample = controller.observe(0, Duration::from_millis(1), None);
+            assert_eq!(sample.bitrate_bps, 30_000_000);
+            sample.fps
+        };
+        assert!(controller.observe_decode_feedback(28_571));
+        assert_eq!(controller.sample().fps, 31);
+        for _ in 0..4 {
+            assert!(!controller.observe_decode_feedback(28_571));
+            assert_eq!(observe(&mut controller), 31);
+        }
+        assert!(!controller.observe_decode_feedback(0));
+        assert_eq!(observe(&mut controller), 31);
+        assert!(!controller.observe_decode_feedback(2_000));
+        for fps in [46, 69, 103, 120] {
+            assert_eq!(observe(&mut controller), fps);
+        }
+    }
+
+    #[test]
+    fn ordinary_decode_pressure_respects_manual_quality_and_expires_when_idle() {
+        let mut controller = CongestionController::default();
+        let mut quality = wire::QualityRequest {
+            target_fps: 60,
+            ..Default::default()
+        };
+        controller.quality(&quality, false).unwrap();
+        assert!(!controller.observe_decode_feedback(28_571));
+        assert_eq!(controller.sample().fps, 60);
+        quality.automatic = true;
+        controller.quality(&quality, false).unwrap();
+        assert_eq!(controller.sample().fps, 31);
+        controller.decode_delay = Some((Instant::now() - DECODE_FEEDBACK_MAX_AGE, 28_571));
+        assert_eq!(controller.observe(0, Duration::ZERO, None).fps, 31);
+        assert_eq!(controller.observe(0, Duration::ZERO, None).fps, 38);
     }
 
     fn quic_path() -> QuicPathStats {

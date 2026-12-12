@@ -102,14 +102,11 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
         controller.capabilities.as_ref().expect("validated Hello"),
         device.capabilities.as_ref().expect("validated Hello"),
     );
-    negotiated.video_timing = controller.video_timing
-        && device.video_timing
-        && negotiated.codec.is_some()
-        && negotiated.channels.contains(&ChannelKind::Video);
-    negotiated.game_mode = controller.game_mode
-        && device.game_mode
-        && negotiated.codec.is_some()
-        && negotiated.channels.contains(&ChannelKind::Video);
+    let video = negotiated.codec.is_some() && negotiated.channels.contains(&ChannelKind::Video);
+    negotiated.video_timing = controller.video_timing && device.video_timing && video;
+    negotiated.video_decode_feedback =
+        controller.video_decode_feedback && device.video_decode_feedback && video;
+    negotiated.game_mode = controller.game_mode && device.game_mode && video;
     negotiated.relative_mouse = controller.relative_mouse
         && device.relative_mouse
         && negotiated.channels.contains(&ChannelKind::Input);
@@ -182,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_video_timing_requires_both_hellos_and_a_shared_codec() {
+    fn video_timing_and_decode_feedback_require_a_shared_video_channel_and_codec() {
         let legacy = Hello {
             protocol_version: kd_proto::PROTOCOL_VERSION,
             capabilities: Some(Capabilities {
@@ -196,6 +193,7 @@ mod tests {
         let old = Hello::decode(legacy.encode_to_vec().as_slice()).unwrap();
         let new = Hello {
             video_timing: true,
+            video_decode_feedback: true,
             ..legacy
         };
         for (controller, device, expected) in
@@ -207,15 +205,21 @@ mod tests {
                 negotiate_hello(Role::Device, device, controller).unwrap()
             );
             assert_eq!(viewer.video_timing, expected);
+            assert_eq!(viewer.video_decode_feedback, expected);
             assert_eq!(viewer.codec, Some(kd_proto::v1::Codec::H264));
         }
-        let mut no_codec = new.clone();
-        no_codec.capabilities.as_mut().unwrap().codecs.clear();
-        assert!(
-            !negotiate_hello(Role::Controller, &no_codec, &new)
-                .unwrap()
-                .video_timing
-        );
+        for remove_channel in [false, true] {
+            let mut controller = new.clone();
+            let caps = controller.capabilities.as_mut().unwrap();
+            if remove_channel {
+                caps.channels
+                    .retain(|&channel| channel == ChannelKind::Control as i32);
+            } else {
+                caps.codecs.clear();
+            }
+            let negotiated = negotiate_hello(Role::Controller, &controller, &new).unwrap();
+            assert!(!negotiated.video_timing && !negotiated.video_decode_feedback);
+        }
     }
 
     #[test]

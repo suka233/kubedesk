@@ -29,6 +29,8 @@ const MAX_DECODE_LAG: Duration = Duration::from_millis(150);
 const OUTPUT_POLL: Duration = Duration::from_millis(5);
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PENDING_PTS: usize = 256;
+const DECODE_REPORT_INTERVAL: Duration = Duration::from_millis(100);
+const DECODE_PRESSURE_INTERVAL: Duration = Duration::from_millis(30);
 
 pub(super) struct FrameArrival {
     pub(super) channel: usize,
@@ -364,12 +366,51 @@ impl BufferedFrames {
     }
 }
 
+#[derive(Default)]
+struct DecodeFeedback {
+    work: Duration,
+    total: Duration,
+    frames: u32,
+    previous_output: Option<(WallClock, usize)>,
+    last_report: Option<(WallClock, Duration)>,
+}
+
+impl DecodeFeedback {
+    fn report(&mut self, at: WallClock, pending_frames: usize) -> Option<u64> {
+        let mut elapsed = std::mem::take(&mut self.work);
+        if let Some((previous, pending)) = self.previous_output.replace((at, pending_frames))
+            && pending_frames >= 2
+            && pending_frames > pending
+        {
+            // When inputs are accumulating inside an asynchronous decoder, the
+            // output cadence also includes work performed between calls.
+            elapsed = elapsed.max(at.duration_since(previous));
+        }
+        self.total += elapsed;
+        self.frames += 1;
+        if let Some((last, delay)) = self.last_report {
+            let interval = at.duration_since(last);
+            let rising = elapsed >= Duration::from_millis(8) && elapsed > delay * 2;
+            if interval < DECODE_REPORT_INTERVAL
+                && !(interval >= DECODE_PRESSURE_INTERVAL && rising)
+            {
+                return None;
+            }
+        }
+        let mean = std::mem::take(&mut self.total) / std::mem::take(&mut self.frames);
+        self.last_report = Some((at, mean));
+        Some((mean.as_micros() as u64).max(1))
+    }
+}
+
 pub(super) struct StreamDecoder {
     codec: Codec,
     decoder: SessionCodec<Box<dyn VideoDecoder>>,
     hardware: bool,
     buffered: BufferedFrames,
     polls: bool,
+    feedback: Option<DecodeFeedback>,
+    minimum_decode_time: Duration,
 }
 
 impl StreamDecoder {
@@ -426,6 +467,8 @@ impl StreamDecoder {
             hardware: false,
             buffered: BufferedFrames::default(),
             polls,
+            feedback: None,
+            minimum_decode_time: Duration::ZERO,
         }
     }
 
@@ -446,6 +489,8 @@ impl StreamDecoder {
             hardware,
             buffered: BufferedFrames::default(),
             polls,
+            feedback: None,
+            minimum_decode_time: Duration::ZERO,
         })
     }
 
@@ -488,11 +533,18 @@ impl StreamDecoder {
             keyframe: frame.keyframe,
             pts: input.pts,
         };
-        let (pixels, decoded_at) = self
+        let (pixels, mut decoded_at) = self
             .decode("decode video", move |decoder| {
                 decoder.decode_for_presentation(&packet)
             })
             .await?;
+        let delay = self
+            .minimum_decode_time
+            .saturating_sub(decoded_at.duration_since(start));
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+            decoded_at = WallClock::now();
+        }
         let buffered = &mut self.buffered;
         buffered.first_input.get_or_insert(input.at);
         // Retain metadata even for synchronous decoders that output an older PTS.
@@ -503,7 +555,7 @@ impl StreamDecoder {
             at: Instant::now(),
             ..input
         });
-        buffered_output(buffered, self.codec, pixels, start, decoded_at)
+        self.finish_decode(pixels, start, decoded_at)
     }
 
     async fn poll(&mut self) -> Result<Option<Output>> {
@@ -513,6 +565,18 @@ impl StreamDecoder {
                 decoder.poll_for_presentation()
             })
             .await?;
+        self.finish_decode(pixels, start, decoded_at)
+    }
+
+    fn finish_decode(
+        &mut self,
+        pixels: Option<DecoderOutput>,
+        start: WallClock,
+        decoded_at: WallClock,
+    ) -> Result<Option<Output>> {
+        if let Some(feedback) = &mut self.feedback {
+            feedback.work += decoded_at.duration_since(start);
+        }
         buffered_output(&mut self.buffered, self.codec, pixels, start, decoded_at)
     }
 
@@ -574,6 +638,17 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
             .as_ref()
             .map(|observer| (observer, timing.origin))
     });
+    let minimum_decode_time = session
+        .video_timing()
+        .map_or(Duration::ZERO, |timing| timing.minimum_decode_time);
+    let decode_feedback = session
+        .ready()
+        .is_some_and(|ready| ready.negotiated.video_decode_feedback);
+    let configure = |mut decoder: StreamDecoder| {
+        decoder.feedback = decode_feedback.then(DecodeFeedback::default);
+        decoder.minimum_decode_time = minimum_decode_time;
+        decoder
+    };
     let migration = session.migration_status();
     let mut decode_pending = session.timings().decode_pending.stream(channel);
     let mut decoder: Option<StreamDecoder> = None;
@@ -686,7 +761,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 } else {
                     active_target = target;
                     requested_target = None;
-                    match create_decoder(codec, software_only, target).await {
+                    match create_decoder(codec, software_only, target).await.map(configure) {
                         Ok(created) => {
                             tracing::debug!(display_id = frame.display_id, ?codec,
                                 hardware = created.hardware, "video decoder started");
@@ -701,7 +776,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                     native_failed = true;
                     active_target = DecodeTarget::Cpu;
                     drop(decoder.take());
-                    decoded = match create_decoder(codec, software_only, active_target).await {
+                    decoded = match create_decoder(codec, software_only, active_target).await.map(configure) {
                         Ok(created) => decoder.insert(created).submit(keyframe, received_at).await,
                         Err(error) => Err(error),
                     };
@@ -724,8 +799,23 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
         let codec = stream_codec.expect("accepted video codec");
         let failure = match decoded {
             Ok(output) => {
-                if let Some(active) = &decoder {
-                    decode_pending.record(active.pending_frames());
+                if let Some(active) = &mut decoder {
+                    let pending = active.pending_frames();
+                    decode_pending.record(pending);
+                    if let Some(output) = &output
+                        && let Some(feedback) = &mut active.feedback
+                        && let Some(delay) = feedback.report(output.decoded_at, pending)
+                    {
+                        let feedback = wire::VideoFeedback {
+                            display_id,
+                            decode_delay_us: delay,
+                            ..Default::default()
+                        };
+                        match control.try_send(message(Payload::VideoFeedback(feedback))) {
+                            Ok(()) | Err(Error::QueueFull) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
                 }
                 if let Some(output) = output {
                     let (_, _, pts) = output.pixels.geometry();
@@ -976,6 +1066,22 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[test]
+    fn decode_feedback_detects_accumulation_and_clears_when_output_catches_up() {
+        let mut feedback = DecodeFeedback::default();
+        let start = WallClock::now();
+        let mut complete = |elapsed_ms, pending| {
+            feedback.work = Duration::from_millis(2);
+            feedback.report(start + Duration::from_millis(elapsed_ms), pending)
+        };
+        assert_eq!(complete(0, 1), Some(2_000));
+        assert_eq!(complete(20, 1), None);
+        assert_eq!(complete(50, 2), Some(16_000));
+        assert_eq!(complete(80, 2), None);
+        assert_eq!(complete(130, 2), None);
+        assert_eq!(complete(151, 1), Some(2_000));
     }
 
     #[tokio::test]

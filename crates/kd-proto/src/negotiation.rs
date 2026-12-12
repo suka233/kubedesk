@@ -27,6 +27,8 @@ pub struct NegotiatedCapabilities {
     pub app_view_multi: bool,
     /// The controller requested video timing and the device supports it.
     pub video_timing: bool,
+    /// Both peers support frame-rate adaptation from viewer decode feedback.
+    pub video_decode_feedback: bool,
     /// Both peers support game quality requests.
     pub game_mode: bool,
     /// The host can inject relative motion and the viewer can send it.
@@ -80,6 +82,7 @@ pub fn negotiate_capabilities(
         app_view_window_subscription: false,
         app_view_multi: false,
         video_timing: false,
+        video_decode_feedback: false,
         game_mode: false,
         relative_mouse: false,
     }
@@ -121,6 +124,7 @@ mod tests {
                 app_view_window_subscription: false,
                 app_view_multi: false,
                 video_timing: false,
+                video_decode_feedback: false,
                 game_mode: false,
                 relative_mouse: false,
             }
@@ -160,6 +164,7 @@ mod tests {
                 app_view_window_subscription: false,
                 app_view_multi: false,
                 video_timing: false,
+                video_decode_feedback: false,
                 game_mode: false,
                 relative_mouse: false,
             }

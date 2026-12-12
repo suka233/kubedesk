@@ -56,12 +56,15 @@ fn game_fields_are_additive_and_relative_motion_preserves_signed_pixels() {
         protocol_version: PROTOCOL_VERSION,
         game_mode: true,
         relative_mouse: true,
+        video_decode_feedback: true,
         ..Default::default()
     };
-    let legacy = LegacyHello::decode(hello.encode_to_vec().as_slice()).unwrap();
+    let bytes = hello.encode_to_vec();
+    assert_eq!(Hello::decode(bytes.as_slice()).unwrap(), hello);
+    let legacy = LegacyHello::decode(bytes.as_slice()).unwrap();
     assert_eq!(legacy.protocol_version, PROTOCOL_VERSION);
     let decoded = Hello::decode(legacy.encode_to_vec().as_slice()).unwrap();
-    assert!(!decoded.game_mode && !decoded.relative_mouse);
+    assert!(!decoded.game_mode && !decoded.relative_mouse && !decoded.video_decode_feedback);
 
     let request = QualityRequest {
         preset: QualityPreset::High as i32,

@@ -7,7 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use kd_sdk::{
     Display, Permission, QualityPreset, QualityRequest, RemoteSession,
     unstable_internal::internal::kd_session::runtime::{
-        ReceivedVideoTiming, VideoTimingEvent, game_mode_bitrate_kbps, with_video_timing,
+        ReceivedVideoTiming, VideoTimingEvent, VideoTimingOptions, game_mode_bitrate_kbps,
+        with_video_timing_options,
     },
 };
 use serde_json::{Value, json};
@@ -41,7 +42,7 @@ pub(super) struct Args {
     /// Measure an existing display of this size (WIDTHxHEIGHT).
     #[arg(long)]
     resolution: Option<Resolution>,
-    /// Prefer this decoder during negotiation.
+    /// Prefer this codec in the initial negotiation.
     #[arg(long, value_enum)]
     codec: Option<recording_pattern::VideoCodec>,
     /// Requested frame-rate ceiling.
@@ -56,6 +57,12 @@ pub(super) struct Args {
     /// Hold the requested quality targets for this measurement.
     #[arg(long, conflicts_with = "game")]
     manual: bool,
+    /// Simulate a slower decoder by spending at least this many microseconds per packet.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u64).range(0..=100_000))]
+    decode_delay_us: u64,
+    /// Measure a peer that does not negotiate decode feedback.
+    #[arg(long)]
+    no_decode_feedback: bool,
     /// Discard this many seconds after the first timed frame.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(0..=60))]
     warmup: u64,
@@ -86,8 +93,15 @@ pub(super) async fn run(
     options.view_only = true;
     options.defer_display_selection = true;
     options.preferred_video_codec = args.codec.map(recording_pattern::VideoCodec::wire);
-    let mut session =
-        with_video_timing(crate::connect_session(&desk, &args.connection, options)).await?;
+    let timing = VideoTimingOptions {
+        minimum_decode_time: Duration::from_micros(args.decode_delay_us),
+        disable_decode_feedback: args.no_decode_feedback,
+    };
+    let mut session = with_video_timing_options(
+        timing,
+        crate::connect_session(&desk, &args.connection, options),
+    )
+    .await?;
     let report = measure(&mut session, &args, view).await;
     let closed = session.close().await;
     let report = report?;
@@ -193,6 +207,8 @@ async fn measure(
     report["requested_bitrate_bps"] = (bitrate_kbps * 1_000).into();
     report["game_mode"] = game.is_some_and(|game| game.status().enabled).into();
     report["automatic_quality"] = (!args.manual).into();
+    report["simulated_decode_delay_us"] = args.decode_delay_us.into();
+    report["decode_feedback_disabled"] = args.no_decode_feedback.into();
     report["warmup_seconds"] = args.warmup.into();
     Ok(report)
 }

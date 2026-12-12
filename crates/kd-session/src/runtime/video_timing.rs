@@ -9,17 +9,37 @@ use kd_proto::v1::{Codec, DxgiCaptureStages, VideoClockReply, VideoEncodeStages,
 use tokio::sync::broadcast;
 
 tokio::task_local! {
-    static MEASURE_VIDEO: ();
+    static MEASURE_VIDEO: VideoTimingOptions;
+}
+
+/// Options for measuring a single viewer connection.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VideoTimingOptions {
+    /// Minimum time spent processing each submitted video packet in measurements.
+    pub minimum_decode_time: Duration,
+    /// Omit decode feedback capability to measure legacy behavior.
+    pub disable_decode_feedback: bool,
 }
 
 /// Requests frame timing in viewer authentication while this future is polled.
 pub async fn with_video_timing<F: Future>(connect: F) -> F::Output {
-    MEASURE_VIDEO.scope((), connect).await
+    with_video_timing_options(VideoTimingOptions::default(), connect).await
 }
 
-pub(super) fn requested() -> bool {
-    MEASURE_VIDEO.try_with(|_| ()).is_ok()
-        || std::env::var_os("KD_VIDEO_TIMING").is_some_and(|value| value == "1")
+/// Requests frame timing with diagnostic options while authenticating a viewer.
+pub async fn with_video_timing_options<F: Future>(
+    options: VideoTimingOptions,
+    connect: F,
+) -> F::Output {
+    MEASURE_VIDEO.scope(options, connect).await
+}
+
+pub(super) fn options() -> Option<VideoTimingOptions> {
+    MEASURE_VIDEO.try_with(|options| *options).ok().or_else(|| {
+        std::env::var_os("KD_VIDEO_TIMING")
+            .is_some_and(|value| value == "1")
+            .then(VideoTimingOptions::default)
+    })
 }
 
 /// Estimated writer-to-receiver interval on the current physical path.
@@ -88,6 +108,7 @@ struct ControllerTiming {
 
 pub(super) struct SessionVideoTiming {
     pub(super) origin: Instant,
+    pub(super) minimum_decode_time: Duration,
     // Only the controller collects clock estimates and frame observations.
     pub(super) measurement: Option<VideoMeasurement>,
 }
@@ -96,6 +117,11 @@ impl SessionVideoTiming {
     pub(super) fn new(controller: bool) -> Self {
         Self {
             origin: Instant::now(),
+            minimum_decode_time: if controller {
+                options().unwrap_or_default().minimum_decode_time
+            } else {
+                Duration::ZERO
+            },
             measurement: controller.then(|| {
                 VideoMeasurement(Arc::new(ControllerTiming {
                     clock: Mutex::default(),

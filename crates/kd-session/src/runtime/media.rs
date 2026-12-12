@@ -309,6 +309,13 @@ pub(super) fn default_video_codec(platform: Platform, shared_codecs: &[Codec]) -
         .find(|codec| shared_codecs.contains(codec))
 }
 
+pub(super) fn game_video_codec(shared_codecs: &[Codec]) -> Option<Codec> {
+    // The host advertises HEVC, H.264 and AV1 encoders only when hardware backed.
+    [Codec::H265, Codec::H264, Codec::Av1, Codec::Vp9]
+        .into_iter()
+        .find(|codec| shared_codecs.contains(codec))
+}
+
 pub(super) fn hardware_encoder_codec(codec: Codec) -> bool {
     matches!(codec, Codec::Av1 | Codec::H265 | Codec::H264)
 }
@@ -392,6 +399,7 @@ fn hello(platform: Platform, codecs: &[CodecKind], requested: &[Permission]) -> 
     let video = !codecs.is_empty();
     Hello {
         session_health: true,
+        video_decode_feedback: video,
         protocol_version: kd_proto::PROTOCOL_VERSION,
         product_version: env!("CARGO_PKG_VERSION").into(),
         platform: platform as i32,
@@ -1062,6 +1070,25 @@ mod capability_tests {
                 println!("{platform:?} {role:?} advertised {count} features");
             }
         }
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn game_codec_order_uses_only_mutual_formats() {
+        use Codec::{Av1, H264, H265, Vp8, Vp9};
+        for (shared, expected) in [
+            (&[Av1, H264, Vp9, H265][..], Some(H265)),
+            (&[Av1, H264, Vp9][..], Some(H264)),
+            (&[Vp9, Av1][..], Some(Av1)),
+            (&[Vp8, Vp9][..], Some(Vp9)),
+            (&[Vp8][..], None),
+        ] {
+            assert_eq!(game_video_codec(shared), expected);
+        }
+        assert_eq!(
+            default_video_codec(Platform::Windows, &[H265, Av1]),
+            Some(Av1)
+        );
     }
 
     #[cfg(feature = "screen")]

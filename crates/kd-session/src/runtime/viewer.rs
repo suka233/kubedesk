@@ -952,6 +952,7 @@ pub struct ViewerSession {
     stats: watch::Sender<SessionStats>,
     game_mode: watch::Sender<GameModeStatus>,
     preferred_video_codec: watch::Sender<Option<wire::Codec>>,
+    codec_before_game: Option<Option<wire::Codec>>,
     frames: watch::Sender<Option<Arc<PresentationFrame>>>,
     decode_target: Arc<std::sync::Mutex<kd_codec::DecodeTarget>>,
     link_status: watch::Sender<super::LinkStatus>,
@@ -1171,6 +1172,7 @@ impl ViewerSession {
                 stats,
                 game_mode,
                 preferred_video_codec,
+                codec_before_game: None,
                 frames,
                 decode_target,
                 link_status,
@@ -2133,18 +2135,7 @@ impl ViewerSession {
                                     return Err(Error::PermissionDenied);
                                 }
                                 let outcome = if supports_video_codec_switch {
-                                    let codec = preference.or(automatic_video_codec).ok_or(Error::Unavailable)?;
-                                    let preferred = match preference {
-                                        Some(codec) => codec,
-                                        None if Some(codec) == ready.negotiated.codec => wire::Codec::Unspecified,
-                                        None => {
-                                            // Older hosts restore the Hello codec on Unspecified.
-                                            // Also request the default when Hello was ordered manually.
-                                            sender.send(video_codec_preference(wire::Codec::Unspecified)).await?;
-                                            codec
-                                        }
-                                    };
-                                    sender.send_wait(video_codec_preference(preferred)).await?;
+                                    self.send_video_codec_preference(&sender, preference).await?;
                                     VideoCodecSwitchResult::Sent
                                 } else {
                                     VideoCodecSwitchResult::NextConnection
@@ -2317,8 +2308,35 @@ impl ViewerSession {
         }
     }
 
-    async fn apply_quality(
+    async fn send_video_codec_preference(
         &self,
+        sender: &MessageSender,
+        preference: Option<wire::Codec>,
+    ) -> Result<()> {
+        let ready = self.session.ready().expect("authenticated constructor");
+        let codec = if let Some(codec) = preference {
+            codec
+        } else {
+            let automatic = super::media::default_video_codec(
+                super::media::local_platform(),
+                &ready.video_codecs,
+            )
+            .ok_or(Error::Unavailable)?;
+            if Some(automatic) == ready.negotiated.codec {
+                wire::Codec::Unspecified
+            } else {
+                // Restore automatic selection even when Hello was ordered manually.
+                sender
+                    .send(video_codec_preference(wire::Codec::Unspecified))
+                    .await?;
+                automatic
+            }
+        };
+        sender.send_wait(video_codec_preference(codec)).await
+    }
+
+    async fn apply_quality(
+        &mut self,
         sender: &MessageSender,
         ordinary: &mut wire::QualityRequest,
         change: QualityChange,
@@ -2354,6 +2372,26 @@ impl ViewerSession {
         sender
             .send(message(Payload::QualityRequest(request)))
             .await?;
+        if request.game_mode != state.enabled {
+            let ready = self.session.ready().expect("authenticated constructor");
+            if request.game_mode {
+                if !ready.supports_video_codec_switch() {
+                    tracing::info!(
+                        "game mode keeps the current video codec because switching was not negotiated"
+                    );
+                } else if let Some(codec) = super::media::game_video_codec(&ready.video_codecs) {
+                    let saved = *self.preferred_video_codec.borrow();
+                    self.send_video_codec_preference(sender, Some(codec))
+                        .await?;
+                    self.codec_before_game = Some(saved);
+                }
+            } else if let Some(saved) = self.codec_before_game {
+                let codec = saved.filter(|codec| ready.video_codecs.contains(codec));
+                self.send_video_codec_preference(sender, codec).await?;
+                self.preferred_video_codec.send_replace(saved);
+                self.codec_before_game = None;
+            }
+        }
         if !request.game_mode {
             *ordinary = request;
         }

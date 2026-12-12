@@ -112,7 +112,7 @@ pub use secure::{
 };
 pub use video_timing::{
     NetworkTiming, ReceivedVideoTiming, VideoFramePoint, VideoMeasurement, VideoTimingEvent,
-    with_video_timing,
+    VideoTimingOptions, with_video_timing, with_video_timing_options,
 };
 pub use viewer::{
     AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,

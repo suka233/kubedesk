@@ -185,6 +185,8 @@ message Hello {
   bool video_timing = 880;
   bool game_mode = 881;
   bool relative_mouse = 882;
+  // Both peers can use VideoFeedback.decode_delay_us for frame-rate adaptation.
+  bool video_decode_feedback = 883;
 }
 
 message Presence {
@@ -1256,10 +1258,11 @@ message DxgiCaptureStages {
 }
 
 // Video feedback for this display. Statistics cover the interval since the
-// preceding feedback. Decode delay is the interval mean. A zero suggested
-// bitrate means no bitrate suggestion.
+// preceding feedback. A zero suggested bitrate means no bitrate suggestion.
 message VideoFeedback {
   uint64 display_id = 1;
+  // Mean time per decoded frame in microseconds. For peers negotiating
+  // video_decode_feedback, this excludes idle waiting for video on the wire.
   uint64 decode_delay_us = 2;
   uint64 dropped_frames = 3;
   uint64 suggested_bitrate_bps = 4;

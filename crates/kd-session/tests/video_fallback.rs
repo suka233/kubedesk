@@ -15,12 +15,12 @@ use kd_proto::v1::{
 use kd_session::{
     Error, HostSession, SecureSession, ViewerSession,
     runtime::{
-        EncoderFactory, SessionEnd, SessionEvent, VideoCodecSwitchResult, ViewerHandle, host_hello,
-        prefer_video_codec, viewer_hello,
+        EncoderFactory, SessionEnd, SessionEvent, VideoCodecSwitchResult, VideoTimingOptions,
+        ViewerHandle, host_hello, prefer_video_codec, viewer_hello, with_video_timing_options,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
-use support::{HostUi, ViewerUi, pair, policy, resources};
+use support::{HostUi, ViewerUi, pair, policy, resources, wait_for};
 use tokio::sync::mpsc;
 
 // Holds the capture channel open after publishing its only frame.
@@ -120,7 +120,7 @@ async fn authenticate(
     let caps = hello.capabilities.as_mut().unwrap();
     caps.channels
         .retain(|&channel| channel != wire::ChannelKind::Cursor as i32);
-    let desktop_order = [Codec::H265, Codec::H264, Codec::Vp9, Codec::Vp8];
+    let desktop_order = [Codec::Av1, Codec::H265, Codec::H264, Codec::Vp9, Codec::Vp8];
     caps.codecs = desktop_order.map(|codec| codec as i32).into();
     if !viewer_switch {
         caps.features
@@ -347,6 +347,188 @@ async fn auto_uses_the_default_codec_and_reuses_an_active_default_encoder() {
             creations.try_recv(),
             Err(mpsc::error::TryRecvError::Disconnected)
         );
+    }
+}
+
+#[tokio::test]
+async fn game_mode_switches_a_live_display_and_restores_the_saved_codec() {
+    let (host, viewer, handle, mut frames) = connect(
+        Encoders {
+            formats: &[CodecKind::Vp9, CodecKind::Vp8],
+            ..Default::default()
+        },
+        Some(Codec::Vp8),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let exercise = async {
+            select_display(&handle).await;
+            assert!(frames.recv().await.is_some());
+            assert_eq!(handle.stats().codec, Some(Codec::Vp8));
+
+            handle.set_game_mode(true, 120).await.unwrap();
+            wait_for(|| handle.stats().codec == Some(Codec::Vp9)).await;
+            assert_eq!(handle.preferred_video_codec(), Some(Codec::Vp8));
+            handle.set_game_mode(true, 60).await.unwrap();
+            handle.set_game_mode(false, 0).await.unwrap();
+            wait_for(|| handle.stats().codec == Some(Codec::Vp8)).await;
+            assert_eq!(handle.preferred_video_codec(), Some(Codec::Vp8));
+            handle.close(CloseReason::Normal).await.unwrap();
+        };
+        let (host, viewer, ()) = tokio::join!(host.run(), viewer.run(), exercise);
+        assert_eq!(host.unwrap(), SessionEnd::Closed(CloseReason::Normal));
+        assert_eq!(viewer.unwrap(), SessionEnd::Closed(CloseReason::Normal));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn game_quality_prefers_hevc_then_restores_auto_only_on_switching_peers() {
+    use Codec::{H265, Unspecified};
+
+    for (host_switch, expected) in [(true, &[Unspecified, H265, Unspecified][..]), (false, &[])] {
+        let encoders = Encoders {
+            formats: &[
+                CodecKind::Av1,
+                CodecKind::H265,
+                CodecKind::H264,
+                CodecKind::Vp9,
+            ],
+            ..Default::default()
+        };
+        let pair = authenticate(&encoders, None, host_switch, true).await;
+        let (viewer, handle, _) = ViewerSession::new(pair.viewer).unwrap();
+        let exercise = async {
+            handle
+                .request_quality(wire::QualityRequest {
+                    target_fps: 120,
+                    game_mode: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            handle.set_game_mode(false, 0).await.unwrap();
+            handle
+                .request_quality(wire::QualityRequest {
+                    target_fps: 24,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        };
+        let peer = async {
+            let mut requests = Vec::new();
+            loop {
+                match pair.host.recv_control().await.unwrap().payload {
+                    Some(Payload::VideoFeedback(feedback)) => {
+                        requests.push(feedback.preferred_codec());
+                    }
+                    Some(Payload::QualityRequest(request)) if request.target_fps == 24 => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(requests, expected);
+            pair.host.close(CloseReason::Normal).await.unwrap();
+        };
+        let (viewer, (), ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(viewer.run(), exercise, peer)
+        })
+        .await
+        .unwrap();
+        assert_eq!(viewer.unwrap(), SessionEnd::Closed(CloseReason::Normal));
+    }
+}
+
+#[tokio::test]
+async fn host_applies_decode_feedback_only_when_negotiated() {
+    for disable_decode_feedback in [false, true] {
+        let encoders = Encoders {
+            formats: &[CodecKind::Vp8],
+            ..Default::default()
+        };
+        let pair = with_video_timing_options(
+            VideoTimingOptions {
+                disable_decode_feedback,
+                ..Default::default()
+            },
+            authenticate(&encoders, None, true, true),
+        )
+        .await;
+        let mut resources = resources(Arc::new(Mutex::new(Vec::new())), 320, 180);
+        resources.capturer = Box::<StaticDisplay>::default();
+        resources.encoders = Box::new(encoders);
+        let (host, handle) =
+            HostSession::new(pair.host, resources, Box::<HostUi>::default()).unwrap();
+        let peer = async {
+            let display_id = loop {
+                if let Some(Payload::DisplayList(list)) =
+                    pair.viewer.recv_control().await.unwrap().payload
+                {
+                    break list.displays[0].id;
+                }
+            };
+            let sender = pair.viewer.control_sender();
+            let send = |payload| {
+                sender.send(wire::SessionMessage {
+                    payload: Some(payload),
+                })
+            };
+            send(Payload::QualityRequest(wire::QualityRequest {
+                target_fps: 120,
+                max_bitrate_bps: 30_000_000,
+                game_mode: true,
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+            send(Payload::SelectDisplay(wire::SelectDisplay { display_id }))
+                .await
+                .unwrap();
+            let (_, _keepalive, mut video) = pair.viewer.accept_channel().await.unwrap();
+            assert!(matches!(
+                video.recv().await.unwrap().payload,
+                Some(Payload::VideoFrame(_))
+            ));
+            wait_for(|| handle.stats().fps == 120).await;
+            send(Payload::VideoFeedback(wire::VideoFeedback {
+                display_id,
+                decode_delay_us: 28_571,
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+            send(Payload::KeyframeRequest(wire::KeyframeRequest {
+                display_id,
+            }))
+            .await
+            .unwrap();
+            assert!(matches!(
+                video.recv().await.unwrap().payload,
+                Some(Payload::VideoFrame(_))
+            ));
+            if disable_decode_feedback {
+                tokio::time::sleep(Duration::from_millis(550)).await;
+                assert_eq!(handle.stats().fps, 120);
+            } else {
+                wait_for(|| handle.stats().fps == 31).await;
+                send(Payload::VideoFeedback(wire::VideoFeedback {
+                    display_id,
+                    decode_delay_us: 2_000,
+                    ..Default::default()
+                }))
+                .await
+                .unwrap();
+                wait_for(|| handle.stats().fps == 120).await;
+            }
+            pair.viewer.close(CloseReason::Normal).await.unwrap();
+        };
+        let (host, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(host.run(), peer)
+        })
+        .await
+        .unwrap();
+        assert_eq!(host.unwrap(), SessionEnd::Closed(CloseReason::Normal));
     }
 }
 
