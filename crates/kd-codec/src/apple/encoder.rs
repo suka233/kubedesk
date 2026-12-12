@@ -40,6 +40,36 @@ fn compression_property(
     }
 }
 
+fn compression_property_value(
+    session: &VTCompressionSession,
+    key: &CFString,
+) -> Result<CFRetained<CFType>> {
+    let mut value = ptr::null_mut::<CFType>();
+    // SAFETY: The session is a valid VTSession and Copy returns a retained CF value.
+    unsafe {
+        status(
+            "read encoder property",
+            VTSessionCopyProperty(
+                &*(session as *const _ as *const VTSession),
+                key,
+                None,
+                ptr::from_mut(&mut value).cast(),
+            ),
+        )?;
+        owned(value, "read encoder property")
+    }
+}
+
+fn using_hardware_encoder(session: &VTCompressionSession) -> Option<bool> {
+    // Resolve at runtime because the readback key is available from iOS 17.4.
+    let key = encoder_key(c"kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder")?;
+    compression_property_value(session, key)
+        .ok()?
+        .downcast::<CFBoolean>()
+        .ok()
+        .map(|value| value.as_bool())
+}
+
 fn set_bitrate(session: &VTCompressionSession, bitrate: u32) -> Result<()> {
     let bits = CFNumber::new_i64(i64::from(bitrate) * 1000);
     let bytes = CFNumber::new_i64(i64::from(bitrate) * 1000 / 8);
@@ -153,6 +183,14 @@ impl Encoder {
             low_latency: low_latency.is_some(),
         };
         encoder.configure()?;
+        let session = encoder.session.as_deref().expect("new compression session");
+        tracing::info!(
+            codec = ?kind,
+            hardware = ?using_hardware_encoder(session),
+            low_latency = encoder.low_latency,
+            expected_fps = encoder.state.config.framerate,
+            "VideoToolbox encoder session created"
+        );
         Ok(encoder)
     }
 
@@ -185,7 +223,7 @@ impl Encoder {
                 }
             }
             #[cfg(target_os = "macos")]
-            if self.game_mode {
+            if self.low_latency {
                 if let Some(key) =
                     encoder_key(c"kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality")
                 {
@@ -309,6 +347,39 @@ impl Encoder {
         std::mem::swap(&mut self.state, &mut replacement.state);
         replacement.state.requested = true;
         *self = replacement;
+    }
+
+    #[cfg(target_os = "macos")]
+    fn update_game_mode(
+        &mut self,
+        enabled: bool,
+        try_open_low_latency: impl FnOnce(CodecKind, EncoderConfig) -> Option<Self>,
+    ) -> Result<()> {
+        if self.game_mode == enabled || self.state.config.text_content {
+            return Ok(());
+        }
+        let kind = self.output.kind;
+        if enabled
+            && matches!(kind, CodecKind::H264 | CodecKind::H265)
+            && let Some(encoder) = try_open_low_latency(kind, self.state.config.clone())
+        {
+            self.replace_session(encoder);
+            return Ok(());
+        }
+        if self.low_latency || self.session.is_none() {
+            let encoder = Self::open(kind, self.state.config.clone(), None, enabled)?;
+            self.replace_session(encoder);
+        } else {
+            // Rate changes have already been applied to this standard hardware session.
+            self.game_mode = enabled;
+            self.state.requested = true;
+            if enabled {
+                tracing::debug!(codec = ?kind, expected_fps = self.state.config.framerate,
+                    bitrate_kbps = self.state.config.bitrate_kbps,
+                    "VideoToolbox keeping standard rate control for game mode");
+            }
+        }
+        Ok(())
     }
 
     fn compress_or_recover(
@@ -438,15 +509,14 @@ impl Encoder {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn encoder_key(symbol: &std::ffi::CStr) -> Option<&'static CFString> {
     // SAFETY: The symbol names used here are public VideoToolbox CFStringRef
     // globals. The linked framework remains loaded for the life of the process.
     unsafe {
-        libc::dlsym(libc::RTLD_DEFAULT, symbol.as_ptr())
-            .cast::<&CFString>()
-            .as_ref()
-            .copied()
+        let key = libc::dlsym(libc::RTLD_DEFAULT, symbol.as_ptr())
+            .cast::<*const CFString>()
+            .as_ref()?;
+        key.as_ref()
     }
 }
 
@@ -580,32 +650,21 @@ impl VideoEncoder for Encoder {
 
     #[cfg(target_os = "macos")]
     fn set_game_mode(&mut self, enabled: bool) -> Result<()> {
-        if self.game_mode == enabled || self.state.config.text_content {
-            return Ok(());
-        }
-        let kind = self.output.kind;
-        let config = self.state.config.clone();
-        if enabled && matches!(kind, CodecKind::H264 | CodecKind::H265) {
-            if let Some(key) =
+        self.update_game_mode(enabled, |kind, config| {
+            let Some(key) =
                 encoder_key(c"kVTVideoEncoderSpecification_EnableLowLatencyRateControl")
-            {
-                match Self::open(kind, config.clone(), Some(key), true) {
-                    Ok(encoder) => {
-                        tracing::debug!(codec = ?kind, "enabled VideoToolbox low-latency rate control");
-                        self.replace_session(encoder);
-                        return Ok(());
-                    }
-                    Err(error) => {
-                        tracing::debug!(codec = ?kind, %error, "VideoToolbox low-latency rate control unavailable")
-                    }
-                }
-            } else {
+            else {
                 tracing::debug!(codec = ?kind, "VideoToolbox low-latency rate control unavailable on this OS");
+                return None;
+            };
+            match Self::open(kind, config, Some(key), true) {
+                Ok(encoder) => Some(encoder),
+                Err(error) => {
+                    tracing::debug!(codec = ?kind, %error, "VideoToolbox low-latency rate control unavailable");
+                    None
+                }
             }
-        }
-        let encoder = Self::open(kind, config, None, enabled)?;
-        self.replace_session(encoder);
-        Ok(())
+        })
     }
 
     fn request_keyframe(&mut self) {
@@ -824,6 +883,53 @@ mod tests {
                 frame.pts += 16_667;
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unavailable_low_latency_keeps_the_standard_hardware_session_and_game_rates() -> Result<()> {
+        let mut frame = DecodedFrame::new(320, 180, 1_000_000)?;
+        let Some(mut encoder) = hardware_encoder(CodecKind::H265, &frame)? else {
+            return Ok(());
+        };
+        assert_eq!(encoder.encode(&frame.as_raw(), false)?.len(), 1);
+        let standard = CFRetained::as_ptr(encoder.session.as_ref().unwrap());
+
+        encoder.set_bitrate(30_000)?;
+        encoder.set_framerate(120)?;
+        encoder.update_game_mode(true, |kind, config| {
+            assert_eq!(kind, CodecKind::H265);
+            assert_eq!(config.framerate, 120);
+            assert_eq!(config.bitrate_kbps, 30_000);
+            None // Simulate failure to open a low-latency session.
+        })?;
+
+        assert!(encoder.game_mode);
+        assert!(!encoder.low_latency);
+        let session = encoder.session.as_ref().unwrap();
+        assert_eq!(CFRetained::as_ptr(session), standard);
+        assert_eq!(using_hardware_encoder(session), Some(true));
+        let fps = CFNumber::new_i32(120);
+        let bits = CFNumber::new_i64(30_000_000);
+        let bytes = CFNumber::new_i64(3_750_000);
+        let second = CFNumber::new_i32(1);
+        let limits = CFArray::from_objects(&[&*bytes, &*second]);
+        // SAFETY: These are public VideoToolbox property keys.
+        for (key, expected) in unsafe {
+            [
+                (kVTCompressionPropertyKey_ExpectedFrameRate, fps.as_ref()),
+                (kVTCompressionPropertyKey_AverageBitRate, bits.as_ref()),
+                (kVTCompressionPropertyKey_DataRateLimits, limits.as_ref()),
+            ]
+        } {
+            assert_eq!(&*compression_property_value(session, key)?, expected);
+        }
+
+        frame.pts += 8_333;
+        let packets = encoder.encode(&frame.as_raw(), false)?;
+        assert_eq!(packets.len(), 1);
+        assert!(packets[0].keyframe);
+        assert_eq!(packets[0].pts, frame.pts);
         Ok(())
     }
 
