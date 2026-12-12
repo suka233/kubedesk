@@ -340,6 +340,8 @@ impl Context {
         Ok(())
     }
     fn spawn(&self, future: impl Future<Output = Result<()>> + Send + 'static) -> Result<()> {
+        // Box the service before composing the error and session-end handlers.
+        let future = Box::pin(future);
         let events = self.events.clone();
         let session = self.session.clone();
         self.tasks.spawn(self.session.clone(), async move {

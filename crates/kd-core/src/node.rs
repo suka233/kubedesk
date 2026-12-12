@@ -767,13 +767,14 @@ impl Node {
             {
                 transports.quic = self.endpoint.clone();
             }
-            let connection = ControlConnection::connect_using(
+            // Keep control connection setup out of the host and viewer startup futures.
+            let connection = Box::pin(ControlConnection::connect_using(
                 info,
                 self.identity.clone(),
                 transports,
                 self.proxy().cloned(),
                 self.connection_failures.clone(),
-            )
+            ))
             .await;
             match connection {
                 Err(error) if !fresh_discovery && error.can_retry() => fresh_discovery = true,

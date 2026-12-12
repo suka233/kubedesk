@@ -1946,7 +1946,7 @@ impl SecureSession {
             }
             Ok::<_, Error>(())
         };
-        let result = tokio::time::timeout(CLOSE_TIMEOUT, exchange)
+        let result = tokio::time::timeout(CLOSE_TIMEOUT, Box::pin(exchange))
             .await
             .map_err(|_| Error::Timeout)
             .and_then(|result| result);

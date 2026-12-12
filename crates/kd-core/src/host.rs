@@ -2979,8 +2979,7 @@ async fn run_host(
             responder.run(channel, id, peer, direct, selected_console, (events, permission)).await;
         })
     });
-    let driver = driver.run();
-    tokio::pin!(driver);
+    let mut driver = Box::pin(driver.run());
     let portal_revoked = async {
         #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
         if let Some(mut closed) = portal_closed {

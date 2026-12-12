@@ -1,5 +1,6 @@
 use std::{
     cell::Cell,
+    future::Future,
     net::SocketAddr,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -522,22 +523,26 @@ impl Node {
         expected_key: Option<[u8; 32]>,
         mut config: ConnectConfig,
     ) -> Result<RemoteSession> {
-        let password = config.password.take().map(Zeroizing::new);
-        let mut attempt = ViewerAttempt {
-            password: password.as_ref().map(|value| value.as_str()),
-            ..Default::default()
-        };
-        let first = self
-            .connect_direct_once(address, expected_key, config.clone(), attempt.clone())
-            .await;
-        if attempt.retry_password(&first) {
-            attempt.prefer_one_time = true;
-            attempt.password_choice.set(PasswordChoice::default());
-            self.connect_direct_once(address, expected_key, config, attempt)
-                .await
-        } else {
-            first
-        }
+        // Keep the retry state out of callers that compose connection futures.
+        Box::pin(async move {
+            let password = config.password.take().map(Zeroizing::new);
+            let mut attempt = ViewerAttempt {
+                password: password.as_ref().map(|value| value.as_str()),
+                ..Default::default()
+            };
+            let first = self
+                .connect_direct_once(address, expected_key, config.clone(), attempt.clone())
+                .await;
+            if attempt.retry_password(&first) {
+                attempt.prefer_one_time = true;
+                attempt.password_choice.set(PasswordChoice::default());
+                self.connect_direct_once(address, expected_key, config, attempt)
+                    .await
+            } else {
+                first
+            }
+        })
+        .await
     }
 
     async fn connect_direct_once(
@@ -579,7 +584,19 @@ impl Node {
             .await
     }
 
-    async fn start_viewer(
+    fn start_viewer(
+        self: &Arc<Self>,
+        candidate: Candidate,
+        scope: &str,
+        config: ConnectConfig,
+        session_id: String,
+        attempt: ViewerAttempt<'_>,
+    ) -> impl Future<Output = Result<RemoteSession>> {
+        // Keep viewer setup off the stack of direct, rendezvous and reverse callers.
+        Box::pin(self.start_viewer_inner(candidate, scope, config, session_id, attempt))
+    }
+
+    async fn start_viewer_inner(
         self: &Arc<Self>,
         mut candidate: Candidate,
         scope: &str,
