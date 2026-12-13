@@ -132,6 +132,9 @@ impl TextureSurfaceCallbacks {
         let submitted = match &frame.surface {
             #[cfg(target_os = "macos")]
             DecodedSurface::Macos(surface) => {
+                if self.target(id) != DecodeTarget::Macos {
+                    return Err("the texture registry is using CPU surfaces".into());
+                }
                 let submit = self
                     .submit_macos
                     .ok_or("the CVPixelBuffer callback is unavailable")?;
@@ -408,6 +411,10 @@ mod tests {
         1
     }
 
+    unsafe extern "C" fn cpu_backend(_: i64, _: *mut u64) -> u32 {
+        0
+    }
+
     unsafe extern "C" fn submit(id: i64, buffer: *const c_void, guard: SubmissionGuard) -> bool {
         if !unsafe { (guard.is_current)(guard.context) } {
             return false;
@@ -458,6 +465,14 @@ mod tests {
             surface.as_ptr()
         );
         assert!(table.submit_native(2, &frame, || true).is_err());
+        let pixel_table = TextureSurfaceCallbacks {
+            backend: Some(cpu_backend),
+            ..table
+        };
+        assert_eq!(
+            pixel_table.submit_native(1, &frame, || true).unwrap_err(),
+            "the texture registry is using CPU surfaces",
+        );
         assert_eq!(
             frame.read_bgra().unwrap().len(),
             frame.width as usize * frame.height as usize * 4

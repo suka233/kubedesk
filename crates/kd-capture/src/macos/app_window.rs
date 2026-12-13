@@ -305,7 +305,7 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
         Ok(None) => return,
         Err(error) => {
             tracing::error!(%error, "screen frame processing failed");
-            output.close();
+            output.close(None);
             return;
         }
     };

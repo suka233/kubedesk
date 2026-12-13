@@ -313,6 +313,7 @@ impl fmt::Display for Mode {
 struct OwnedDisplay {
     hi_dpi: bool,
     log_match_capture: bool,
+    releasing: bool,
 }
 
 struct DisplayRegistration(u32);
@@ -324,6 +325,7 @@ impl DisplayRegistration {
             OwnedDisplay {
                 hi_dpi,
                 log_match_capture: matches!(kind, Kind::Matched),
+                releasing: false,
             },
         );
         Self(id)
@@ -355,6 +357,18 @@ pub(super) fn take_match_capture_diagnostics(id: u32) -> bool {
     owned_displays()
         .get_mut(&id)
         .is_some_and(|display| std::mem::take(&mut display.log_match_capture))
+}
+
+pub(super) fn mark_releasing(id: u32) {
+    if let Some(display) = owned_displays().get_mut(&id) {
+        display.releasing = true;
+    }
+}
+
+pub(super) fn is_releasing(id: u32) -> bool {
+    owned_displays()
+        .get(&id)
+        .is_some_and(|display| display.releasing)
 }
 
 enum CreateError {
@@ -394,7 +408,10 @@ impl NativeDisplay {
 impl Drop for NativeDisplay {
     fn drop(&mut self) {
         let id = self.registration.0;
-        objc2::rc::autoreleasepool(|_| drop(self.object.take()));
+        objc2::rc::autoreleasepool(|_| {
+            annotation_filter::stop_captures_for_virtual_display(id);
+            drop(self.object.take());
+        });
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline && active_display_ids().is_ok_and(|ids| ids.contains(&id)) {
             thread::sleep(Duration::from_millis(20));

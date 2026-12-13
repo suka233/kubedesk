@@ -108,7 +108,7 @@ void main() {
       expect(find.byKey(_card), findsOneWidget);
       expect(s.buttons, isEmpty);
       s.startAnswer!.complete();
-      await tester.pump(const Duration(seconds: 35));
+      await tester.pump(const Duration(seconds: 50));
     });
 
     testWidgets('while it is being turned on the row says that another press cancels, and does', (
@@ -137,7 +137,7 @@ void main() {
       expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
       expect(_enabled(tester, find.byKey(_switch)), isFalse);
       s.startAnswer!.complete();
-      await tester.pump(const Duration(seconds: 35));
+      await tester.pump(const Duration(seconds: 50));
     });
 
     testWidgets('while it is put back the row says so, and cannot be pressed again', (
@@ -195,7 +195,7 @@ void main() {
       expect(find.byTooltip('画面匹配窗口正在切换，等它完成后再操作。'), findsWidgets);
       expect(tester.takeException(), isNull);
       s.startAnswer!.complete();
-      await tester.pump(const Duration(seconds: 35));
+      await tester.pump(const Duration(seconds: 50));
     });
   });
 
@@ -256,7 +256,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(s.activeDisplayId, during);
       s.startAnswer!.complete();
-      await tester.pump(const Duration(seconds: 35));
+      await tester.pump(const Duration(seconds: 50));
     });
 
     testWidgets('the HiDPI choice stays open, says it is applied afterwards, and is kept', (
@@ -276,7 +276,7 @@ void main() {
       // Not asked for in the middle of it: it is applied with the first picture.
       expect(s.resized, isEmpty);
       s.startAnswer!.complete();
-      await tester.pump(const Duration(seconds: 35));
+      await tester.pump(const Duration(seconds: 50));
     });
   });
 

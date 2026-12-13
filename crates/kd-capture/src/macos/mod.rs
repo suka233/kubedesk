@@ -525,6 +525,7 @@ struct OutputState {
 struct OutputFrames {
     sender: Option<FrameSender>,
     resize: Option<DisplayResize>,
+    stopped: bool,
 }
 
 struct DisplayResize {
@@ -567,7 +568,7 @@ define_class!(
                 Ok(None) => {}
                 Err(error) => {
                     tracing::error!(%error, "screen frame processing failed");
-                    self.close();
+                    self.close(None);
                 }
             }
         }
@@ -577,8 +578,17 @@ define_class!(
     unsafe impl SCStreamDelegate for Output {
         #[unsafe(method(stream:didStopWithError:))]
         fn did_stop(&self, _stream: &SCStream, error: &NSError) {
-            tracing::error!(%error, "screen capture stopped");
-            self.close();
+            // SAFETY: This is the framework's static error domain string.
+            let user_stopped = error
+                .domain()
+                .isEqualToString(unsafe { SCStreamErrorDomain })
+                && matches!(
+                    SCStreamErrorCode(error.code()),
+                    SCStreamErrorCode::UserStopped | SCStreamErrorCode::UserDeclined
+                );
+            if self.mark_stopped(user_stopped.then_some(CaptureError::PermissionDenied)) {
+                tracing::error!(%error, "screen capture stopped");
+            }
         }
     }
 );
@@ -595,6 +605,7 @@ impl Output {
             frames: Mutex::new(OutputFrames {
                 sender: Some(sender),
                 resize: None,
+                stopped: false,
             }),
             format,
             match_diagnostics,
@@ -626,15 +637,38 @@ impl Output {
             .is_ok_and(|frames| frames.sender.is_some())
     }
 
-    fn close(&self) -> bool {
+    fn close(&self, error: Option<CaptureError>) {
         if let Some(diagnostics) = &self.ivars().match_diagnostics {
             diagnostics.finish();
         }
-        self.ivars().frames.lock().is_ok_and(|mut frames| {
+        if let Ok(mut frames) = self.ivars().frames.lock() {
             frames.resize.take();
-            frames.sender.take().is_some()
-        })
+            if let Some(sender) = frames.sender.take()
+                && let Some(error) = error
+            {
+                sender.fail(error);
+            }
+        }
     }
+
+    // The stop request and the delegate callback both belong to this stream.
+    fn mark_stopped(&self, error: Option<CaptureError>) -> bool {
+        let first = {
+            let mut frames = self.ivars().frames.lock().expect("capture output");
+            !std::mem::replace(&mut frames.stopped, true)
+        };
+        if first {
+            self.close(error);
+        }
+        first
+    }
+}
+
+fn stop_stream(stream: &SCStream, output: &Output) -> Result<()> {
+    if output.mark_stopped(None) {
+        wait_for_stream_state(change_stream_state(stream, false))?;
+    }
+    Ok(())
 }
 
 struct Session {
@@ -647,11 +681,13 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.display_stream.take();
-        self.output.close();
-        // SAFETY: The stream remains owned for this asynchronous stop request.
-        unsafe {
-            self.stream.stopCaptureWithCompletionHandler(None);
+        if self.display_stream.is_some() {
+            let _ = self.stop();
+        } else if self.output.mark_stopped(None) {
+            // SAFETY: The stream remains owned for this asynchronous stop request.
+            unsafe {
+                self.stream.stopCaptureWithCompletionHandler(None);
+            }
         }
     }
 }
@@ -790,15 +826,24 @@ impl Capturer for MacCapturer {
         let _starting = starting.lock().expect("display capture startup");
         let (session, started) = {
             let mut registry = annotation_filter::registry();
+            if virtual_display::is_releasing(cg_id) {
+                return Err(CaptureError::DisplayNotFound(display_id.into()));
+            }
             let filter = registry.filter(&display);
             let mut session = Session::new(&filter, &config, output)?;
-            session.display_stream =
-                Some(registry.add(display, session.stream.clone(), starting.clone()));
+            session.display_stream = Some(registry.add(
+                display,
+                session.stream.clone(),
+                session.output.clone(),
+                starting.clone(),
+            ));
             // Submit start before an exclusion worker can update the newly registered stream.
             let started = change_stream_state(&session.stream, true);
             (session, started)
         };
-        wait_for_stream_state(started)?;
+        let started = wait_for_stream_state(started);
+        drop(_starting);
+        started?;
         self.session = Some(session);
         Ok(frames)
     }
@@ -1052,10 +1097,7 @@ impl Capturer for MacCapturer {
             worker.stop()?;
         }
         if let Some(mut session) = self.session.take() {
-            session.display_stream.take();
-            if session.output.close() {
-                wait_for_stream_state(change_stream_state(&session.stream, false))?;
-            }
+            session.stop()?;
         }
         Ok(())
     }
@@ -1103,6 +1145,18 @@ impl MacCapturer {
 }
 
 impl Session {
+    fn stop(&mut self) -> Result<()> {
+        let result = {
+            let _lifecycle = self
+                .display_stream
+                .as_ref()
+                .map(|registration| registration.lock());
+            stop_stream(&self.stream, &self.output)
+        };
+        self.display_stream.take();
+        result
+    }
+
     fn new(
         filter: &SCContentFilter,
         config: &SCStreamConfiguration,
@@ -1455,6 +1509,26 @@ mod tests {
         field::Field,
         span::{Attributes, Id, Record},
     };
+
+    #[test]
+    fn a_callback_after_intentional_stop_cannot_close_the_replacement_output() {
+        with_platform_context(|| {
+            let (sender, old_frames) = frame_channel();
+            let old = Output::new(sender, PixelFormat::Bgra, None, None, None);
+            let (sender, current_frames) = frame_channel();
+            let current = Output::new(sender, PixelFormat::Bgra, None, None, None);
+            assert!(old.mark_stopped(None));
+            assert!(!old.mark_stopped(Some(CaptureError::PermissionDenied)));
+            assert!(old_frames.is_closed());
+            assert!(old_frames.terminal_error().is_none());
+            assert!(!current_frames.is_closed());
+            assert!(current.mark_stopped(Some(CaptureError::PermissionDenied)));
+            assert!(matches!(
+                current_frames.terminal_error(),
+                Some(CaptureError::PermissionDenied)
+            ));
+        });
+    }
 
     #[test]
     fn display_resize_probe_ignores_old_samples_and_wrong_sizes() {

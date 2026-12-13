@@ -28,6 +28,8 @@
 	<string>The camera scans QR codes to sign in or to connect to a device.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>The microphone is used during voice calls you start or answer.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The local network is used to connect directly to devices on the same network.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>KubeDesk saves screenshots of a window of the remote computer to your photo library.</string>
 	<key>LSRequiresIPhoneOS</key>

@@ -21,6 +21,9 @@ const SEND_FAILURE_INTERVAL: Duration = Duration::from_secs(1);
 const SEND_LOG_INTERVAL: Duration = Duration::from_secs(60);
 static LAST_SEND_WARNING: Mutex<Option<Instant>> = Mutex::new(None);
 static LAST_UNREACHABLE_LOG: Mutex<Option<Instant>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
+static LOCAL_NETWORK_WARNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Keeps socket ownership separate from the Quinn connections that use it.
 #[derive(Debug)]
@@ -100,6 +103,14 @@ impl MonitoredSocket {
         transmit: &Transmit<'_>,
         error: io::Error,
     ) {
+        #[cfg(target_os = "macos")]
+        if local_network_unreachable(transmit.destination, &error)
+            && !LOCAL_NETWORK_WARNING.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::warn!(target: "quinn_udp", %error, destination = %transmit.destination,
+                source_ip = ?transmit.src_ip, "UDP send failed; macOS local network permission may be denied");
+        }
+
         let now = Instant::now();
         let unreachable = unreachable_ula(transmit.destination, error.kind());
         let last_logged = if unreachable {
@@ -147,6 +158,18 @@ impl MonitoredSocket {
             let _ = notify.send(probe_error);
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn local_network_unreachable(destination: SocketAddr, error: &io::Error) -> bool {
+    // Darwin's EHOSTUNREACH. Inspect the errno before classifying the destination.
+    const EHOSTUNREACH: i32 = 65;
+    error.raw_os_error() == Some(EHOSTUNREACH)
+        && match destination.ip().to_canonical() {
+            std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+            // ULAs are left out: overlay networks use them and fail with the same errno when down.
+            std::net::IpAddr::V6(ip) => ip.is_unicast_link_local(),
+        }
 }
 
 fn unreachable_ula(destination: SocketAddr, kind: io::ErrorKind) -> bool {
@@ -299,6 +322,38 @@ mod tests {
             (Ipv4Addr::LOCALHOST, 9).into(),
             io::ErrorKind::NetworkUnreachable
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn local_permission_warning_requires_a_local_peer_and_host_unreachable_errno() {
+        use std::net::{IpAddr, Ipv6Addr};
+
+        let error = io::Error::from_raw_os_error(65);
+        for ip in [
+            IpAddr::V4(Ipv4Addr::from_bits(10 << 24)),
+            IpAddr::V4(Ipv4Addr::from_bits(0xa9fe << 16)),
+            IpAddr::V6(Ipv4Addr::from_bits(10 << 24).to_ipv6_mapped()),
+            IpAddr::V6(Ipv6Addr::from_bits(0xfe80 << 112)),
+        ] {
+            let destination = SocketAddr::new(ip, 9);
+            assert!(local_network_unreachable(destination, &error));
+            assert!(!local_network_unreachable(
+                destination,
+                &io::Error::from_raw_os_error(51)
+            ));
+        }
+        for destination in [
+            "192.0.2.1:9",
+            "127.0.0.1:9",
+            "[::1]:9",
+            "[fd7a:115c:a1e0::1]:9",
+        ] {
+            assert!(!local_network_unreachable(
+                destination.parse().unwrap(),
+                &error
+            ));
+        }
     }
 
     #[tokio::test]

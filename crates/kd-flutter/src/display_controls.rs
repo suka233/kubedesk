@@ -568,14 +568,93 @@ struct TextureFrame {
 }
 
 impl TextureFrame {
-    fn current(&self, received: &watch::Receiver<Option<Arc<Self>>>) -> bool {
-        matches!(received.has_changed(), Ok(false))
-            && self.frame.is_latest()
-            && self
-                .match_generation
-                .as_ref()
-                .is_none_or(|(generation, latest)| latest.load(Ordering::Acquire) == *generation)
+    fn stale_reason(
+        &self,
+        received: &watch::Receiver<Option<Arc<Self>>>,
+        needs_frame: bool,
+    ) -> Option<&'static str> {
+        stale_reason(
+            received.has_changed(),
+            self.match_generation.as_ref(),
+            needs_frame,
+            || self.frame.is_latest(),
+        )
     }
+}
+
+const MAX_SUPERSESSION_WAIT: Duration = Duration::from_millis(250);
+
+fn stale_reason(
+    queued: Result<bool, watch::error::RecvError>,
+    matching: Option<&(u64, Arc<AtomicU64>)>,
+    needs_frame: bool,
+    is_latest: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    let Ok(newer_queued) = queued else {
+        return Some("texture_closed");
+    };
+    // The worker takes the newest queued frame. Once it starts submitting a
+    // match frame, only a different match generation can invalidate it.
+    if let Some((generation, latest)) = matching {
+        return (latest.load(Ordering::Acquire) != *generation).then_some("match_generation");
+    }
+    if needs_frame {
+        return None;
+    }
+    if newer_queued {
+        Some("newer_queued_frame")
+    } else {
+        (!is_latest()).then_some("newer_decoded_frame")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_match_frame_can_finish_while_new_frames_are_queued_and_decoded() {
+    let generation = (1, Arc::new(AtomicU64::new(1)));
+    let (frames, received) = watch::channel(0);
+    assert_eq!(
+        stale_reason(received.has_changed(), None, false, || false),
+        Some("newer_decoded_frame")
+    );
+    frames.send_replace(1);
+    assert_eq!(
+        stale_reason(received.has_changed(), None, false, || true),
+        Some("newer_queued_frame")
+    );
+    assert_eq!(
+        stale_reason(received.has_changed(), None, true, || false),
+        None
+    );
+    assert_eq!(
+        stale_reason(received.has_changed(), Some(&generation), false, || false),
+        None
+    );
+    generation.1.store(2, Ordering::Release);
+    assert_eq!(
+        stale_reason(received.has_changed(), Some(&generation), true, || false),
+        Some("match_generation")
+    );
+    drop(frames);
+    assert_eq!(
+        stale_reason(received.has_changed(), Some(&generation), true, || true),
+        Some("texture_closed")
+    );
+}
+
+pub(crate) fn frame_drop_log_due(
+    last: &mut BTreeMap<&'static str, Instant>,
+    reason: &'static str,
+) -> bool {
+    let now = Instant::now();
+    if last
+        .get(reason)
+        .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(5))
+    {
+        return false;
+    }
+    last.insert(reason, now);
+    true
 }
 
 struct Submission {
@@ -595,10 +674,11 @@ async fn submit_cpu(
     next: Arc<TextureFrame>,
     received: watch::Receiver<Option<Arc<TextureFrame>>>,
     timing: Option<VideoMeasurement>,
-) -> Option<Submission> {
+    needs_frame: bool,
+) -> Result<Submission, (&'static str, Option<String>)> {
     tokio::task::spawn_blocking(move || {
-        if !next.current(&received) {
-            return None;
+        if let Some(reason) = next.stale_reason(&received, needs_frame) {
+            return Err((reason, None));
         }
         let frame = &next.frame;
         let start = Instant::now();
@@ -607,28 +687,29 @@ async fn submit_cpu(
             Err(error) => {
                 if frame.native().is_some() {
                     frame.request_cpu_output();
-                } else {
-                    tracing::debug!(%error, "could not convert decoded video frame");
                 }
-                return None;
+                return Err(("bgra_conversion", Some(error.to_string())));
             }
         };
         let converted = Instant::now();
         if !texture::submit_current(texture_id, &pixels, frame.width, frame.height, || {
-            next.current(&received)
+            next.stale_reason(&received, needs_frame).is_none()
         }) {
-            return None;
+            return Err((
+                next.stale_reason(&received, needs_frame)
+                    .unwrap_or("cpu_texture_rejected"),
+                None,
+            ));
         }
         mark_submitted(frame, timing.as_ref());
-        Some(Submission {
+        Ok(Submission {
             path: "cpu",
             conversion_ms: (converted - start).as_secs_f64() * 1000.0,
             submit_ms: converted.elapsed().as_secs_f64() * 1000.0,
         })
     })
     .await
-    .ok()
-    .flatten()
+    .map_err(|error| ("submission_worker", Some(error.to_string())))?
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -637,12 +718,15 @@ async fn submit_native(
     next: Arc<TextureFrame>,
     received: watch::Receiver<Option<Arc<TextureFrame>>>,
     timing: Option<VideoMeasurement>,
+    needs_frame: bool,
 ) -> Result<Option<Submission>, String> {
     let submit = move || {
         let start = Instant::now();
         let frame = &next.frame;
         let surface = frame.native().expect("native decoded frame");
-        if !texture::submit_native(texture_id, surface, || next.current(&received))? {
+        if !texture::submit_native(texture_id, surface, || {
+            next.stale_reason(&received, needs_frame).is_none()
+        })? {
             return Ok(None);
         }
         mark_submitted(frame, timing.as_ref());
@@ -674,8 +758,10 @@ impl Output {
         let session_id: Arc<str> = Arc::from(session_id);
         let worker = tokio::task::spawn_local(async move {
             let mut presented_display = None;
+            let mut last_presented = started;
             let mut presented_match = 0;
             let mut presented_path = None;
+            let mut dropped = BTreeMap::new();
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             let mut cpu_fallback = false;
             while received.changed().await.is_ok() {
@@ -692,20 +778,42 @@ impl Output {
                     .match_generation
                     .as_ref()
                     .map(|(generation, _)| *generation);
-                if !next.current(&received) {
+                let mut log_drop = |reason, error: Option<&str>| {
+                    if frame_drop_log_due(&mut dropped, reason) {
+                        tracing::debug!(%session_id, display_id, texture_id, generation, reason, error,
+                            "video frame skipped before texture presentation");
+                    }
+                };
+                // Coalesce on receive, while letting a stalled texture publish
+                // even when the decoder outpaces conversion or GPU import.
+                let needs_frame = presented_display != Some(display_id)
+                    || last_presented.elapsed() >= MAX_SUPERSESSION_WAIT;
+                if let Some(reason) = next.stale_reason(&received, needs_frame) {
+                    log_drop(reason, None);
                     continue;
                 }
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let native = if !cpu_fallback && next.frame.native().is_some() {
-                    match submit_native(texture_id, next.clone(), received.clone(), timing.clone())
-                        .await
+                    match submit_native(
+                        texture_id,
+                        next.clone(),
+                        received.clone(),
+                        timing.clone(),
+                        needs_frame,
+                    )
+                    .await
                     {
                         Ok(Some(submission)) => Some(submission),
-                        Ok(None) => continue,
+                        Ok(None) => {
+                            let reason = next
+                                .stale_reason(&received, needs_frame)
+                                .unwrap_or("native_frame_stale");
+                            log_drop(reason, None);
+                            continue;
+                        }
                         Err(error) => {
                             cpu_fallback = true;
                             next.frame.request_cpu_output();
-                            presented_path = Some("cpu");
                             tracing::info!(target: "kd_codec", %session_id, display_id, texture_id, path = "cpu", %error,
                                 "native texture submission switched to CPU pixels");
                             None
@@ -717,14 +825,26 @@ impl Output {
                 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 let native = None;
                 let submission = match native {
-                    Some(submission) => Some(submission),
+                    Some(submission) => Ok(submission),
                     None => {
-                        submit_cpu(texture_id, next.clone(), received.clone(), timing.clone()).await
+                        submit_cpu(
+                            texture_id,
+                            next.clone(),
+                            received.clone(),
+                            timing.clone(),
+                            needs_frame,
+                        )
+                        .await
                     }
                 };
-                let Some(submission) = submission else {
-                    continue;
+                let submission = match submission {
+                    Ok(submission) => submission,
+                    Err((reason, error)) => {
+                        log_drop(reason, error.as_deref());
+                        continue;
+                    }
                 };
+                last_presented = Instant::now();
                 {
                     let mut metrics = worker_metrics
                         .lock()

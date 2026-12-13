@@ -40,6 +40,16 @@ const _layer = ValueKey('match-transition');
 const _cancel = ValueKey('match-transition-cancel');
 const _wait = ValueKey('match-transition-wait');
 
+class _HeldEndMac extends HeldPictureMac {
+  final endAnswer = Completer<void>();
+
+  @override
+  Future<void> endMatchWindow() async {
+    await super.endMatchWindow();
+    await endAnswer.future;
+  }
+}
+
 final _shot = GlobalKey();
 
 /// The colours of the pixels of the page, as it is drawn.
@@ -147,9 +157,8 @@ class _Mouse {
   }
 }
 
-/// A test that ends while the picture is still waited for lets the wait run out
-/// (30 s, and the 3 s of stretching that follow), so that no timer is left behind.
-Future<void> _giveUpWaiting(WidgetTester tester) => tester.pump(const Duration(seconds: 35));
+/// Lets both the opening and ending deadlines expire in tests with no new picture.
+Future<void> _giveUpWaiting(WidgetTester tester) => tester.pump(const Duration(seconds: 50));
 
 void main() {
   tearDown(() => MatchWindowMemory.instance = null);
@@ -806,7 +815,7 @@ void main() {
       await _match(s).setOn(false);
       await tester.pump();
       expect(_match(s).stretching, isFalse);
-      await tester.pump(const Duration(seconds: 4));
+      await _giveUpWaiting(tester);
     });
   });
 
@@ -949,6 +958,7 @@ void main() {
       s.startAnswer!.complete();
       s.show(solidPicture(_next, 1920, 1080));
       await tester.pump(const Duration(milliseconds: 300));
+      await _giveUpWaiting(tester);
     });
 
     testWidgets('the keyboard goes back to the picture when the first picture is there', (
@@ -989,6 +999,31 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(_layer), findsNothing);
+    });
+
+    testWidgets('canceling times out while the end reply is pending', (tester) async {
+      final s = _HeldEndMac();
+      await _pump(tester, session: s);
+      final match = _match(s);
+      await match.setOn(true);
+      expect(match.phase, MatchWindowPhase.opening);
+      final end = match.cancel();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 14));
+      expect(match.phase, MatchWindowPhase.canceling);
+      expect(find.byKey(_layer), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(match.phase, MatchWindowPhase.closed);
+      expect(match.blocksInput, isFalse);
+      expect(find.byKey(_layer), findsNothing);
+
+      s.endAnswer.complete();
+      await end;
+      await tester.pump();
+      expect(match.phase, MatchWindowPhase.closed);
+      expect(s.ended, 1);
     });
 
     testWidgets('is over all of the picture: the pointer there says no, and a click goes nowhere', (
@@ -1069,7 +1104,7 @@ void main() {
       expect(s.buttons, ['left down', 'left up']);
     });
 
-    testWidgets('says that it is slow, and for a step that cannot be cancelled how to get out', (
+    testWidgets('says that it is slow and closes if the restored picture never arrives', (
       tester,
     ) async {
       final s = await opening(tester);
@@ -1090,21 +1125,22 @@ void main() {
 
       final t = await matched(tester);
       await _match(t).setOn(false);
+      expect(t.matchWindowState.enabled, isFalse);
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(_wait), findsNothing);
       await tester.pump(kMatchSlowAfter);
       expect(find.textContaining('longer than usual'), findsOneWidget);
-      await tester.pump(kMatchStuckAfter);
-      expect(
-        find.text(
-          'Still nothing? You can disconnect with the button at the right end of the toolbar. '
-          'The other computer restores itself.',
-        ),
-        findsOneWidget,
+      await tester.pump(
+        const Duration(seconds: 15) - kMatchSlowAfter - const Duration(milliseconds: 301),
       );
+      expect(_match(t).phase, MatchWindowPhase.closing);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(_match(t).phase, MatchWindowPhase.closed);
+      expect(_match(t).blocksInput, isFalse);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(_layer), findsNothing);
       t.show(solidPicture(_next, 1920, 1080));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(_layer), findsNothing);
     });
 

@@ -174,7 +174,10 @@ impl FrameSender {
         self.inner.is_closed()
     }
 
-    #[cfg(all(feature = "drm", target_os = "linux"))]
+    #[cfg(any(
+        all(feature = "drm", target_os = "linux"),
+        all(feature = "native", target_os = "macos")
+    ))]
     pub(crate) fn fail(self, error: CaptureError) {
         self.inner.send_modify(|packet| {
             packet.frame = None;

@@ -29,6 +29,8 @@ const Duration kMatchStretchLimit = Duration(seconds: 3);
 /// Time allowed to open a match before asking the host to restore.
 const Duration kMatchOpeningLimit = Duration(seconds: 30);
 
+const Duration _matchEndingLimit = Duration(seconds: 15);
+
 /// Where the picture is drawn: its area, and the screen it is drawn on.
 @immutable
 class MatchArea {
@@ -558,12 +560,22 @@ class SessionMatchWindow extends ChangeNotifier {
     _notices.add(notice);
   }
 
-  Future<void> _end({required bool canceling, bool retry = true}) async {
+  Future<void> _end({required bool canceling}) async {
     final restoredMatch = active || _wasActive || _restoringMatch;
     final generation = _begin(canceling ? MatchWindowPhase.canceling : MatchWindowPhase.closing);
     _restoringMatch = restoredMatch;
+    _deadline = Timer(_matchEndingLimit, () {
+      if (!_current(generation)) return;
+      _generation++;
+      _settle(MatchWindowPhase.closed);
+    });
     try {
-      await access.endMatchWindow();
+      try {
+        await access.endMatchWindow();
+      } on KdError catch (error) {
+        if (error.code != 'timeout' || !_current(generation)) rethrow;
+        await access.endMatchWindow();
+      }
     } on Object catch (error) {
       if (!_current(generation)) return;
       final code = _codeOf(error);
@@ -571,10 +583,7 @@ class SessionMatchWindow extends ChangeNotifier {
         _sessionEnded();
         return;
       }
-      if (code == 'timeout') {
-        if (retry) await _end(canceling: canceling, retry: false);
-        return;
-      }
+      if (code == 'timeout') return;
       if (active && code != 'virtual_display_not_found') {
         _settle(MatchWindowPhase.matched);
         return;

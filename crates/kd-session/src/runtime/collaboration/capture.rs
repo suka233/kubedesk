@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 
 use kd_capture::{
@@ -9,6 +10,15 @@ use kd_capture::{
     FrameSource, frame_channel,
 };
 use tokio::sync::{mpsc, oneshot, watch};
+
+const CAPTURE_RETRY_MIN: Duration = Duration::from_millis(250);
+const CAPTURE_RETRY_MAX: Duration = Duration::from_secs(4);
+
+enum CaptureEnd {
+    Cancelled,
+    RateChanged,
+    Interrupted,
+}
 
 #[derive(Default)]
 pub(super) struct SharedCaptures {
@@ -133,76 +143,110 @@ impl SharedCaptures {
             if let Some(previous) = &mut previous {
                 let _ = runtime.block_on(previous.changed());
             }
-            if cancelled
-                .try_recv()
-                .is_err_and(|error| error == oneshot::error::TryRecvError::Empty)
-            {
-                let mut source = kd_capture::with_platform_context(factory);
-                let mut demand = capture_demand(*demands.borrow_and_update(), window_match);
-                let mut options = CaptureOptions {
+            if cancelled.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+                return;
+            }
+            let mut source = kd_capture::with_platform_context(factory);
+            let mut retry = None;
+            loop {
+                if let Some(delay) = retry {
+                    let elapsed = runtime.block_on(async {
+                        tokio::select! {
+                            biased;
+                            _ = &mut cancelled => false,
+                            () = tokio::time::sleep(delay) => true,
+                        }
+                    });
+                    if !elapsed
+                        || kd_capture::with_platform_context(|| source.displays()).is_ok_and(
+                            |displays| !displays.iter().any(|display| display.id == native_id),
+                        )
+                    {
+                        break;
+                    }
+                }
+                if cancelled.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+                    break;
+                }
+                let demand = capture_demand(*demands.borrow_and_update(), window_match);
+                let options = CaptureOptions {
                     target_fps: demand.target_fps,
                     ..Default::default()
                 };
-                match kd_capture::with_platform_context(|| source.start(&native_id, options)) {
-                    Ok(mut incoming) => {
-                        incoming.set_demand(demand);
-                        ready.send_replace(true);
-                        tracing::info!(desktop, display = %native_id, "shared display capture started");
-                        runtime.block_on(async {
-                            loop {
-                                incoming.set_timing_enabled(send.timing_enabled());
-                                tokio::select! {
-                                    biased;
-                                    _ = &mut cancelled => break,
-                                    Ok(()) = demands.changed() => {
-                                        demand = capture_demand(*demands.borrow_and_update(), window_match);
-                                        if options.target_fps != demand.target_fps {
-                                            options.target_fps = demand.target_fps;
-                                            match kd_capture::with_platform_context(|| {
-                                                source.stop()?;
-                                                source.start(&native_id, options)
-                                            }) {
-                                                Ok(frames) => incoming = frames,
-                                                Err(error) => {
-                                                    tracing::warn!(desktop, display = %native_id, %error, "could not change shared display capture rate");
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        incoming.set_demand(demand);
-                                    }
-                                    Some(Resize { size, reply }) = resizes.recv() => {
-                                        if !reply.is_closed() {
-                                            let result = kd_capture::with_platform_context(|| {
-                                                source.update_display_size(size, options)
-                                            });
-                                            let _ = reply.send(result);
-                                        }
-                                    }
-                                    frame = incoming.recv() => match frame {
-                                        Some(frame) => {
-                                            let dxgi = incoming.take_timing_with_stages(frame.timestamp)
-                                                .and_then(|(_, _, stages)| stages);
-                                            send.send_with_timing(frame, dxgi);
-                                        }
-                                        None => break,
-                                    }
-                                }
-                            }
-                        });
-                        // Tell subscribers about capture end even if native shutdown is slow.
-                        drop(send);
-                        drop(resizes);
-                        if let Err(error) = kd_capture::with_platform_context(|| source.stop()) {
-                            tracing::warn!(%error, "could not stop shared display capture");
-                        }
-                        tracing::info!(desktop, display = %native_id, "shared display capture stopped");
-                    }
+                let mut incoming = match kd_capture::with_platform_context(|| {
+                    source.start(&native_id, options)
+                }) {
+                    Ok(frames) => frames,
                     Err(error) => {
                         tracing::warn!(desktop, display = %native_id, %error, "could not start shared display capture");
+                        if !*ready.borrow() || matches!(error, CaptureError::PermissionDenied) {
+                            break;
+                        }
+                        retry = Some(capture_retry_delay(retry));
+                        continue;
+                    }
+                };
+                incoming.set_demand(demand);
+                ready.send_replace(true);
+                let started_at = Instant::now();
+                tracing::info!(desktop, display = %native_id, "shared display capture started");
+                let ended = runtime.block_on(async {
+                    loop {
+                        incoming.set_timing_enabled(send.timing_enabled());
+                        tokio::select! {
+                            biased;
+                            _ = &mut cancelled => break CaptureEnd::Cancelled,
+                            Ok(()) = demands.changed() => {
+                                let demand = capture_demand(*demands.borrow_and_update(), window_match);
+                                if options.target_fps != demand.target_fps {
+                                    break CaptureEnd::RateChanged;
+                                }
+                                incoming.set_demand(demand);
+                            }
+                            Some(Resize { size, reply }) = resizes.recv() => {
+                                if !reply.is_closed() {
+                                    let result = kd_capture::with_platform_context(|| {
+                                        source.update_display_size(size, options)
+                                    });
+                                    let _ = reply.send(result);
+                                }
+                            }
+                            frame = incoming.recv() => match frame {
+                                Some(frame) => {
+                                    let dxgi = incoming.take_timing_with_stages(frame.timestamp)
+                                        .and_then(|(_, _, stages)| stages);
+                                    send.send_with_timing(frame, dxgi);
+                                }
+                                None if matches!(incoming.terminal_error(), Some(CaptureError::PermissionDenied)) => {
+                                    break CaptureEnd::Cancelled;
+                                }
+                                None => break CaptureEnd::Interrupted,
+                            }
+                        }
+                    }
+                });
+                match ended {
+                    CaptureEnd::Cancelled => {
+                        // Release subscribers without waiting for the platform callback.
+                        drop(send);
+                        drop(resizes);
+                        stop_capture(source.as_mut(), desktop, &native_id);
+                        return;
+                    }
+                    CaptureEnd::RateChanged => retry = None,
+                    CaptureEnd::Interrupted => {
+                        if started_at.elapsed() >= CAPTURE_RETRY_MAX {
+                            retry = None;
+                        }
+                        let delay = capture_retry_delay(retry);
+                        retry = Some(delay);
+                        tracing::debug!(desktop, display = %native_id, ?delay, "retrying interrupted shared display capture");
                     }
                 }
+                stop_capture(source.as_mut(), desktop, &native_id);
             }
+            drop(send);
+            drop(resizes);
             drop(done);
         });
         let stream = Rc::new(DisplayCapture {
@@ -225,6 +269,19 @@ impl SharedCaptures {
     }
 }
 
+fn stop_capture(source: &mut dyn Capturer, desktop: u64, native_id: &str) {
+    if let Err(error) = kd_capture::with_platform_context(|| source.stop()) {
+        tracing::warn!(desktop, display = %native_id, %error, "could not stop shared display capture");
+    }
+    tracing::info!(desktop, display = %native_id, "shared display capture stopped");
+}
+
+fn capture_retry_delay(previous: Option<Duration>) -> Duration {
+    previous.map_or(CAPTURE_RETRY_MIN, |delay| {
+        (delay * 2).min(CAPTURE_RETRY_MAX)
+    })
+}
+
 fn capture_demand(demand: FrameDemand, window_match: bool) -> FrameDemand {
     FrameDemand {
         target_fps: if window_match || demand.target_fps == 0 {
@@ -243,7 +300,7 @@ mod tests {
     use std::{
         sync::{
             Arc, Mutex,
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         time::{Duration, Instant},
     };
@@ -253,14 +310,19 @@ mod tests {
         starts: AtomicUsize,
         stops: AtomicUsize,
         fps: AtomicUsize,
-        sender: Mutex<Option<FrameSender>>,
+        removed: AtomicBool,
+        sender: Mutex<Option<Arc<FrameSender>>>,
     }
 
     struct Source(Arc<Probe>);
 
     impl Capturer for Source {
         fn displays(&self) -> kd_capture::Result<Vec<DisplayInfo>> {
-            Ok(vec![display()])
+            Ok(if self.0.removed.load(Ordering::Acquire) {
+                Vec::new()
+            } else {
+                vec![display()]
+            })
         }
 
         fn display_capture_factory(&self) -> Option<kd_capture::DisplayCaptureFactory> {
@@ -270,7 +332,7 @@ mod tests {
 
         fn start(&mut self, _: &str, options: CaptureOptions) -> kd_capture::Result<FrameReceiver> {
             let (sender, receiver) = frame_channel();
-            let previous = self.0.sender.lock().unwrap().replace(sender);
+            let previous = self.0.sender.lock().unwrap().replace(Arc::new(sender));
             assert!(previous.is_none(), "overlapping acquisition");
             self.0
                 .fps
@@ -368,6 +430,103 @@ mod tests {
         assert_eq!(probe.stops.load(Ordering::Acquire), 1);
         drop(replacement);
         count(&probe.stops, 2).await;
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_display_restarts_without_replacing_its_subscription() {
+        let probe = Arc::new(Probe::default());
+        let source = Source(probe.clone());
+        let mut registry = SharedCaptures::default();
+        let (mut frames, lease) = registry
+            .subscribe(0, &display(), &source, false, FrameDemand::default())
+            .unwrap();
+        count(&probe.starts, 1).await;
+        probe
+            .sender
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send(frame(1));
+        assert_eq!(frames.recv().await.unwrap().data[0], 1);
+
+        let interrupted = Instant::now();
+        drop(probe.sender.lock().unwrap().take());
+        count(&probe.stops, 1).await;
+        count(&probe.starts, 2).await;
+        assert!(interrupted.elapsed() >= CAPTURE_RETRY_MIN);
+        probe
+            .sender
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send(frame(2));
+        let resumed = tokio::time::timeout(Duration::from_secs(1), frames.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.data[0], 2);
+        drop(lease);
+        count(&probe.stops, 2).await;
+    }
+
+    #[tokio::test]
+    async fn a_late_end_from_a_replaced_capture_leaves_the_new_capture_running() {
+        let probe = Arc::new(Probe::default());
+        let source = Source(probe.clone());
+        let mut registry = SharedCaptures::default();
+        let (mut old_frames, old_lease) = registry
+            .subscribe(0, &display(), &source, false, FrameDemand::default())
+            .unwrap();
+        count(&probe.starts, 1).await;
+        let old_sender = probe.sender.lock().unwrap().as_ref().unwrap().clone();
+        let replacement = DisplayInfo {
+            width: 4,
+            ..display()
+        };
+        let (mut frames, lease) = registry
+            .subscribe(0, &replacement, &source, false, FrameDemand::default())
+            .unwrap();
+        count(&probe.starts, 2).await;
+        assert!(old_lease.retired());
+        assert!(old_frames.recv().await.is_none());
+        drop(old_sender);
+        probe
+            .sender
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send(frame(2));
+        let current = tokio::time::timeout(Duration::from_secs(1), frames.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.data[0], 2);
+        assert_eq!(probe.stops.load(Ordering::Acquire), 1);
+        drop(lease);
+        count(&probe.stops, 2).await;
+    }
+
+    #[tokio::test]
+    async fn a_removed_display_is_not_reopened() {
+        let probe = Arc::new(Probe::default());
+        let source = Source(probe.clone());
+        let mut registry = SharedCaptures::default();
+        let (mut frames, _lease) = registry
+            .subscribe(0, &display(), &source, false, FrameDemand::default())
+            .unwrap();
+        count(&probe.starts, 1).await;
+        probe.removed.store(true, Ordering::Release);
+        drop(probe.sender.lock().unwrap().take());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), frames.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(probe.starts.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test]

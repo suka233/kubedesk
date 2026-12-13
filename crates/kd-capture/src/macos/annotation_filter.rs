@@ -17,6 +17,7 @@ pub(super) struct Registry {
 struct RegisteredStream {
     display: Shared<SCDisplay>,
     stream: Shared<SCStream>,
+    output: Shared<Output>,
     starting: Arc<Mutex<()>>,
 }
 
@@ -35,12 +36,14 @@ impl ExcludedWindow {
 
 // SAFETY: SCWindow and SCDisplay are immutable capture metadata. SCStream's
 // asynchronous filter updates may be submitted from a different queue than
-// its sample handler. Exclusion workers serialize filter updates. The registry
-// unregisters a stream before it is stopped. No AppKit object is transferred here.
+// its sample handler. A lifecycle lock serializes startup, filter updates and
+// shutdown for each stream. Output uses synchronized
+// frame state and is already shared with ScreenCaptureKit's callback queues.
 struct Shared<T: objc2::Message>(Retained<T>);
 unsafe impl Send for Shared<SCWindow> {}
 unsafe impl Send for Shared<SCDisplay> {}
 unsafe impl Send for Shared<SCStream> {}
+unsafe impl Send for Shared<Output> {}
 
 pub(super) fn registry() -> std::sync::MutexGuard<'static, Registry> {
     REGISTRY
@@ -114,6 +117,7 @@ impl Registry {
         &mut self,
         display: Retained<SCDisplay>,
         stream: Retained<SCStream>,
+        output: Retained<Output>,
         starting: Arc<Mutex<()>>,
     ) -> DisplayStream {
         self.next_stream += 1;
@@ -122,10 +126,11 @@ impl Registry {
             RegisteredStream {
                 display: Shared(display),
                 stream: Shared(stream),
-                starting,
+                output: Shared(output),
+                starting: starting.clone(),
             },
         );
-        DisplayStream(self.next_stream)
+        DisplayStream(self.next_stream, starting)
     }
 }
 
@@ -149,11 +154,41 @@ fn display_filter<'a>(
     }
 }
 
-pub(super) struct DisplayStream(u64);
+pub(super) struct DisplayStream(u64, Arc<Mutex<()>>);
+
+impl DisplayStream {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.1.lock().expect("display capture lifecycle")
+    }
+}
 
 impl Drop for DisplayStream {
     fn drop(&mut self) {
         registry().streams.remove(&self.0);
+    }
+}
+
+pub(super) fn stop_captures_for_virtual_display(id: u32) {
+    let streams: Vec<_> = {
+        let mut registry = registry();
+        virtual_display::mark_releasing(id);
+        let ids: Vec<_> = registry
+            .streams
+            .iter()
+            .filter_map(|(&key, stream)| {
+                // SAFETY: The display is retained capture metadata.
+                (unsafe { stream.display.0.displayID() } == id).then_some(key)
+            })
+            .collect();
+        ids.into_iter()
+            .filter_map(|key| registry.streams.remove(&key))
+            .collect()
+    };
+    for stream in streams {
+        let _lifecycle = stream.starting.lock().expect("display capture lifecycle");
+        if let Err(error) = stop_stream(&stream.stream.0, &stream.output.0) {
+            tracing::warn!(display_id = id, %error, "could not stop capture before virtual display release");
+        }
     }
 }
 
