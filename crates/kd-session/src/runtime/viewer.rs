@@ -1574,7 +1574,7 @@ impl ViewerSession {
                             }
                         }
                         Some(Payload::MatchWindowResult(result)) if match_window => {
-                            use wire::MatchWindowAction::End;
+                            use wire::MatchWindowAction::{End, Resize, Start, TakeOver};
                             let status = result.status();
                             if result.request_id == 0 && status == wire::VirtualDisplayStatus::Success
                                 && result.display.is_none() && result.subscription.is_none() {
@@ -1583,10 +1583,13 @@ impl ViewerSession {
                             }
                             let reply = match_requests.remove(&result.request_id);
                             let superseded = result.request_id != 0 && result.request_id != match_nonce;
-                            let abandoned = result.request_id != 0 && result.request_id == match_nonce && match_action != End
+                            // An abandoned start may leave a display no one is using.
+                            // A late resize still belongs to the active match.
+                            let abandoned_start = result.request_id != 0 && result.request_id == match_nonce
+                                && matches!(match_action, Start | TakeOver)
                                 && reply.as_ref().is_none_or(oneshot::Sender::is_closed);
                             if status == wire::VirtualDisplayStatus::Success && result.display.is_some()
-                                && (abandoned || superseded && match_action == End && match_answered) {
+                                && (abandoned_start || superseded && match_action == End && match_answered) {
                                 // An End already on the control stream covers earlier replies.
                                 // Once it has answered, a late success needs its own cleanup.
                                 match_nonce += 1;
@@ -1597,11 +1600,16 @@ impl ViewerSession {
                                 }))).await?;
                                 continue;
                             }
-                            if superseded {
+                            // If another resize is already pending, a successful earlier resize
+                            // can still be the layout the host keeps when the newer one fails.
+                            let interim_resize = superseded && match_action == Resize && !match_answered
+                                && status == wire::VirtualDisplayStatus::Success
+                                && result.display.is_some() && result.subscription.is_some();
+                            if superseded && !interim_resize {
                                 if let Some(reply) = reply { let _ = reply.send(Err(Error::Unavailable)); }
                                 continue;
                             }
-                            if result.request_id != 0 { match_answered = true; }
+                            if result.request_id != 0 && !superseded { match_answered = true; }
                             let response = self.update_match_window(&result, multi_match, std::mem::take(&mut local_restore_notice))?;
                             let restored = result.request_id != 0 && match_action == End
                                 && result.display.is_none()
@@ -1623,7 +1631,7 @@ impl ViewerSession {
                                 }
                             }
                             if let Some(reply) = reply {
-                                let _ = reply.send(response);
+                                let _ = reply.send(if superseded { Err(Error::Unavailable) } else { response });
                             }
                         }
                         Some(payload @ (Payload::AppViewResult(_) | Payload::AppViewMultiResult(_)))

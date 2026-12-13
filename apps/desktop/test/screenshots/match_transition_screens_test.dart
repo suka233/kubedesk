@@ -117,7 +117,6 @@ void main() {
         tester,
       ) async {
         final s = _mac();
-        addTearDown(s.close);
         await _pump(tester, s, brightness: brightness, locale: locale);
         await _matched(tester, s);
         s
@@ -130,6 +129,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 3000));
         await saveShot(tester, 'match-stretch-5-after-3s-$look');
         s.resizeAnswer!.complete();
+        await s.close();
         await tester.pump();
       }, skip: !canShoot);
     }

@@ -644,7 +644,8 @@ void main() {
       expect(match.stretching, isTrue);
       expect(_is((await _pixels(tester)).at(3, 300), _old), isTrue);
       s.resizeAnswer!.complete();
-      await tester.pump(const Duration(seconds: 4));
+      await s.close();
+      await tester.pump();
     });
 
     testWidgets('the picture of the new size is shown as it is, as soon as it comes', (
@@ -686,6 +687,7 @@ void main() {
       expect(_is(pixels.at(1150, 300), _dim(tester, _backdrop(tester))), isTrue);
       expect(_is(pixels.at(300, 200), _dim(tester, _old)), isTrue);
       s.resizeAnswer!.complete();
+      await s.close();
       await tester.pump();
     });
 
@@ -700,6 +702,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
       expect(_match(s).stretching, isFalse);
       s.resizeAnswer!.complete();
+      await s.close();
       await tester.pump();
     });
 
@@ -736,7 +739,8 @@ void main() {
       expect(s.moves.last.dx, closeTo(997.5, 0.01));
       expect(s.moves.last.dy, closeTo(597, 0.01));
       s.resizeAnswer!.complete();
-      await tester.pump(const Duration(seconds: 4));
+      await s.close();
+      await tester.pump();
     });
 
     testWidgets('and by the screen as it is, once it has the new size', (tester) async {
@@ -775,6 +779,7 @@ void main() {
       await mouse.click(const Offset(50, 300));
       expect(s.moves, isEmpty);
       s.resizeAnswer!.complete();
+      await s.close();
       await tester.pump();
     });
 
@@ -1162,6 +1167,65 @@ void main() {
     });
 
     group('where the size is only adjusted', () {
+      for (final hostReplied in [false, true]) {
+        testWidgets('resumes input after 15 seconds with hostReplied=$hostReplied', (tester) async {
+          final s = await matched(tester);
+          final match = _match(s);
+          final mouse = await _Mouse.over(tester);
+          final before = s.latestFrame;
+          s.resizeAnswer = Completer<void>();
+          await _window(tester, const Size(1200, 600));
+          await tester.pump(kMatchWindowDebounce);
+          expect(match.phase, MatchWindowPhase.adjusting);
+          if (hostReplied) {
+            s.resizeAnswer!.complete();
+            await tester.pump();
+          }
+          await tester.pump(const Duration(milliseconds: 550));
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.byKey(_layer), findsOneWidget);
+          await mouse.click(const Offset(500, 100));
+          expect(s.buttons, isEmpty);
+          await tester.pump(const Duration(milliseconds: 14149));
+          expect(match.phase, MatchWindowPhase.adjusting);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(match.phase, MatchWindowPhase.matched);
+          expect(_view(tester).heldPicture, isFalse);
+          expect(s.latestFrame, same(before));
+          expect(s.matchWindowState.enabled, isTrue);
+          expect(s.ended, 0);
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.byKey(_layer), findsNothing);
+          await mouse.click(const Offset(500, 100));
+          expect(s.buttons, ['left down', 'left up']);
+
+          if (!hostReplied) s.resizeAnswer!.complete();
+          s.show(solidPicture(_next, 1200, 600));
+          await tester.pump(kMatchWindowDebounce);
+          expect(match.phase, MatchWindowPhase.matched);
+          expect(s.resized, hasLength(1));
+          expect(find.byKey(_layer), findsNothing);
+        });
+      }
+
+      testWidgets('a bridge resize timeout keeps the match without requesting End', (tester) async {
+        final s = await matched(tester);
+        final match = _match(s);
+        final notices = <MatchWindowNotice>[];
+        addTearDown(match.notices.listen(notices.add).cancel);
+        s.resizeAnswer = Completer<void>();
+        await _window(tester, const Size(1200, 600));
+        await tester.pump(kMatchWindowDebounce);
+        expect(match.phase, MatchWindowPhase.adjusting);
+        s.resizeAnswer!.completeError(const KdError('timeout'));
+        await tester.pump();
+        expect(match.phase, MatchWindowPhase.matched);
+        expect(match.blocksInput, isFalse);
+        expect(s.matchWindowState.enabled, isTrue);
+        expect(s.ended, 0);
+        expect(notices, isEmpty);
+      });
+
       testWidgets('shows nothing for one that is quickly done, and the card for one that is not', (
         tester,
       ) async {

@@ -4,6 +4,7 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/native.dart' show NativeKubeDeskClient;
 
 import '../../shell/match_window_memory.dart';
 import '../collaboration/collaboration_live.dart';
@@ -29,7 +30,7 @@ const Duration kMatchStretchLimit = Duration(seconds: 3);
 /// Time allowed to open a match before asking the host to restore.
 const Duration kMatchOpeningLimit = Duration(seconds: 30);
 
-const Duration _matchEndingLimit = Duration(seconds: 15);
+const Duration _matchChangeLimit = Duration(seconds: 15);
 
 /// Where the picture is drawn: its area, and the screen it is drawn on.
 @immutable
@@ -482,7 +483,16 @@ class SessionMatchWindow extends ChangeNotifier {
   ) async {
     final generation = _begin(next, size);
     final takeover = _takingOver;
-    if (next == MatchWindowPhase.opening && !takeover) {
+    if (next == MatchWindowPhase.adjusting) {
+      _deadline = Timer(_matchChangeLimit, () {
+        if (!_current(generation)) return;
+        NativeKubeDeskClient.logAppView(
+          'event=window_match_resize_timeout session_id=${session.sessionId} '
+          'width=${size.width} height=${size.height}',
+        );
+        _settleResizeTimeout(size);
+      });
+    } else if (next == MatchWindowPhase.opening && !takeover) {
       _deadline = Timer(kMatchOpeningLimit, () {
         if (!_current(generation)) return;
         _noticeFailure(next, 'timeout');
@@ -524,6 +534,10 @@ class SessionMatchWindow extends ChangeNotifier {
         _hostEnded(state);
         return;
       }
+      if (code == 'timeout' && next == MatchWindowPhase.adjusting) {
+        _settleResizeTimeout(size);
+        return;
+      }
       _noticeFailure(next, code);
       if (code == 'timeout') {
         _wanted = false;
@@ -539,6 +553,12 @@ class SessionMatchWindow extends ChangeNotifier {
         _settle(MatchWindowPhase.closed);
       }
     }
+  }
+
+  void _settleResizeTimeout(MatchWindowSize size) {
+    _generation++;
+    _requested = size;
+    _settle(MatchWindowPhase.matched);
   }
 
   void _noticeFailure(MatchWindowPhase request, String? code) {
@@ -564,7 +584,7 @@ class SessionMatchWindow extends ChangeNotifier {
     final restoredMatch = active || _wasActive || _restoringMatch;
     final generation = _begin(canceling ? MatchWindowPhase.canceling : MatchWindowPhase.closing);
     _restoringMatch = restoredMatch;
-    _deadline = Timer(_matchEndingLimit, () {
+    _deadline = Timer(_matchChangeLimit, () {
       if (!_current(generation)) return;
       _generation++;
       _settle(MatchWindowPhase.closed);
@@ -701,9 +721,13 @@ class SessionMatchWindow extends ChangeNotifier {
     if (_ending ? active : state.display?.id != _result?.id) return false;
     final source = session;
     if (source is SessionFramePresentation) {
-      // The command reply already attests to the texture submission for its
-      // generation. An older presentation event alone cannot finish a request.
-      return (source as SessionFramePresentation).hasPresentedFrame() != false ||
+      // The command reply attests to a submission for this generation. The
+      // first presentation event may come from the display's separate texture.
+      final presentation = source as SessionFramePresentation;
+      return presentation.hasPresentedFrame() != false ||
+          (!_ending &&
+              _result != null &&
+              presentation.hasPresentedFrame(displayId: _result!.id) == true) ||
           source is SessionAssistance &&
               !(source as SessionAssistance).grantedPermissions.contains(SessionPermission.view);
     }

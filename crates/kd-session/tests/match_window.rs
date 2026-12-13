@@ -1417,6 +1417,77 @@ async fn a_match_keeps_physical_video_through_slow_enumeration_and_until_the_fir
 }
 
 #[tokio::test]
+async fn a_replacement_resize_can_complete_after_its_caller_stops_waiting() {
+    late_replacement_resize(false).await;
+    late_replacement_resize(true).await;
+}
+
+async fn late_replacement_resize(retry: bool) {
+    let state = State::default();
+    let (host, _, viewer, handle) = connect(state.clone(), "one", (true, true), true).await;
+    let exercise = async {
+        let previous = subscribe(&handle).await;
+        let matched = handle.start_match_window(SIZE).await.unwrap();
+        let (entered, waiting) = oneshot::channel();
+        let (release, allowed) = oneshot::channel();
+        state.lock().unwrap().first_frame_gate = Some((entered, allowed));
+        let size = MatchWindowSize {
+            width: 640,
+            height: 360,
+            max_width: 720,
+            ..SIZE
+        };
+        let mut resized = Box::pin(handle.resize_match_window(size));
+        tokio::select! {
+            result = waiting => result.unwrap(),
+            result = &mut resized => panic!("resize answered before the first frame: {result:?}"),
+        }
+        drop(resized);
+        if retry {
+            let next = handle.resize_match_window(MatchWindowSize { width: 481, ..SIZE });
+            tokio::pin!(next);
+            assert!(futures::poll!(&mut next).is_pending());
+            // Flush the second request through the viewer before the host replies.
+            handle
+                .request_quality(QualityRequest::default())
+                .await
+                .unwrap();
+            release.send(()).unwrap();
+            failed(next.await, Status::InvalidSize);
+        } else {
+            release.send(()).unwrap();
+        }
+
+        let mut changes = handle.match_window_changes();
+        let replacement = changes
+            .wait_for(|state| {
+                state
+                    .display
+                    .is_some_and(|display| display.id != matched.id)
+            })
+            .await
+            .unwrap()
+            .display
+            .unwrap();
+        assert_eq!(
+            (replacement.width, replacement.height),
+            (size.width, size.height)
+        );
+        assert_eq!(handle.subscribed_displays(), [replacement.id, previous[1]]);
+        verify_frame(&handle, replacement).await;
+        handle.end_match_window().await.unwrap();
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    host.unwrap();
+    viewer.unwrap();
+}
+
+#[tokio::test]
 async fn a_resize_without_new_size_frames_rebuilds_after_three_seconds() {
     let state = Arc::new(Mutex::new(Desktop {
         keep_capture_size: true,

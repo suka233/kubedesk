@@ -4171,14 +4171,16 @@ async fn session_displays(
     Ok(displays(session.displays().await?))
 }
 
-const MATCH_END_LIMIT: Duration = Duration::from_secs(15);
+const MATCH_CHANGE_LIMIT: Duration = Duration::from_secs(15);
+const MATCH_RESIZE_TIMEOUT: &str = "Window match resize timed out";
 
 struct MatchTransition {
     generation: u64,
+    resizing: bool,
     started: Instant,
     previous: Option<(u64, u32, u32)>,
     presentation: Option<MatchPresentation>,
-    end_deadline: Option<tokio::time::Instant>,
+    deadline: Option<tokio::time::Instant>,
     dropped: BTreeMap<&'static str, Instant>,
 }
 
@@ -4194,6 +4196,7 @@ impl MatchTransition {
         &mut self,
         frame: Arc<PresentationFrame>,
         output: &display_controls::Output,
+        textures: &display_controls::Textures,
         gate: &MatchGate,
     ) {
         let geometry = (frame.display_id, frame.width, frame.height);
@@ -4209,6 +4212,15 @@ impl MatchTransition {
             } else if frame.decoded_at < self.started {
                 "match_frame_predates_request"
             } else {
+                // The main tab uses its original texture. Other views can use
+                // the display texture, which can also confirm this generation.
+                if let Some(display_output) = textures.output_for(frame.display_id) {
+                    display_output.present_match(
+                        frame.clone(),
+                        self.generation,
+                        gate.presenting_generation.clone(),
+                    );
+                }
                 output.present_match(frame, self.generation, gate.presenting_generation.clone());
                 return;
             }
@@ -4219,7 +4231,7 @@ impl MatchTransition {
             "awaiting_match_result"
         };
         if display_controls::frame_drop_log_due(&mut self.dropped, reason) {
-            tracing::debug!(
+            tracing::info!(
                 generation = self.generation,
                 reason,
                 ?geometry,
@@ -4304,14 +4316,17 @@ async fn session_loop(
         mut presentation,
     }: ViewerOptions,
 ) {
+    use display_controls::{MatchAction, Request};
+
     let mut session = Rc::new(session);
     let mut match_jobs = FuturesUnordered::new();
     let mut match_transition: Option<MatchTransition> = None;
     let mut match_source = None;
     let match_releases = Rc::new(tokio::sync::Mutex::new(()));
-    let mut output = display_controls::Output::new(texture_id, &id, timing);
-    let mut match_frames = output.match_frames.clone();
-    let mut textures = display_controls::Textures::default();
+    let (match_presented, mut match_frames) = watch::channel(0);
+    let mut output =
+        display_controls::Output::new(texture_id, &id, timing, match_presented.clone());
+    let mut textures = display_controls::Textures::new(match_presented.clone());
     let mut session_events = session.events();
     let watch_game_mode = |game: Option<&GameModeControl>| {
         game.map(GameModeControl::changes)
@@ -4386,15 +4401,18 @@ async fn session_loop(
             let _ = until_close!(session.set_view_only(true));
         }
         let chat_allowed = session.permissions().contains(&kd_sdk::Permission::Chat);
-        let presenting_match = match_transition
+        let match_display = match_transition
             .as_ref()
-            .is_some_and(|transition| transition.presentation.is_some());
-        let end_deadline = match_transition
+            .and_then(|transition| transition.presentation.as_ref())
+            .map(|presentation| presentation.target.0);
+        let match_deadline = match_transition
             .as_ref()
-            .filter(|transition| presenting_match && transition.generation == match_gate.current())
+            .filter(|transition| {
+                match_display.is_some() && transition.generation == match_gate.current()
+            })
             .and_then(|transition| {
                 transition
-                    .end_deadline
+                    .deadline
                     .map(|deadline| (deadline, transition.generation))
             });
         tokio::select! {
@@ -4517,8 +4535,7 @@ async fn session_loop(
                                 game_mode = watch_game_mode(game_control.as_ref());
                                 presentation = next_presentation;
                                 textures.clear().await;
-                                output = output.restart(&id, timing).await;
-                                match_frames = output.match_frames.clone();
+                                output = output.restart(&id, timing, match_presented.clone()).await;
                                 if let Some(actor) = sessions.borrow_mut().get_mut(&id) {
                                     actor.switch = session.switch_initiator();
                                 }
@@ -4582,22 +4599,22 @@ async fn session_loop(
                 let _ = reply.send(result);
             }
             Some((request, reply)) = display_requests.recv() => {
-                use display_controls::{MatchAction, Request};
                 if let Some((generation, action)) = request.matching() {
                     if generation != match_gate.current() {
                         reply_match(reply, generation, Err(BridgeError::new("cancelled", "Window match superseded")), Vec::new());
                         continue;
                     }
                     let ending = matches!(action, MatchAction::End);
+                    let resizing = matches!(action, MatchAction::Resize(_));
                     if matches!(action, MatchAction::Start(_) | MatchAction::TakeOver(_)) {
                         match_source = Some(active_display);
                     }
                     let source = match_source;
                     let previous = (!ending).then(|| match_frame_target(&session, active_display)).flatten();
-                    let end_deadline = ending.then(|| tokio::time::Instant::now() + MATCH_END_LIMIT);
+                    let deadline = (ending || resizing).then(|| tokio::time::Instant::now() + MATCH_CHANGE_LIMIT);
                     match_transition = Some(MatchTransition {
-                        generation, started: Instant::now(), previous, presentation: None,
-                        end_deadline, dropped: BTreeMap::new(),
+                        generation, resizing, started: Instant::now(), previous, presentation: None,
+                        deadline, dropped: BTreeMap::new(),
                     });
                     let mut pressed_keys = std::mem::take(&mut keys);
                     let mut pressed_buttons = std::mem::take(&mut buttons);
@@ -4629,14 +4646,14 @@ async fn session_loop(
                                 outcome
                             }
                         };
-                        let outcome = if let Some(deadline) = end_deadline {
+                        let outcome = if let Some(deadline) = deadline {
                             tokio::time::timeout_at(deadline, command).await.unwrap_or_else(|_| {
-                                Err(BridgeError::new("timeout", "Ending window match timed out"))
+                                Err(BridgeError::new("timeout", if ending { "Ending window match timed out" } else { MATCH_RESIZE_TIMEOUT }))
                             })
                         } else {
                             command.await
                         };
-                        (generation, ending, reply, outcome)
+                        (generation, action, reply, outcome)
                     });
                     continue;
                 }
@@ -4774,20 +4791,27 @@ async fn session_loop(
                 }
                 let _ = reply.send(result);
             }
-            Some((generation, ending, reply, outcome)) = match_jobs.next(), if !match_jobs.is_empty() => {
+            Some((generation, action, reply, outcome)) = match_jobs.next(), if !match_jobs.is_empty() => {
                 if generation != match_gate.current() {
                     reply_match(reply, generation, outcome, Vec::new());
                     continue;
                 }
                 let selected = session.subscribed_displays();
-                if !ending && outcome.as_ref().is_err_and(|error| error.code == "timeout") {
-                    // The host may still change the layout. Keep the picture and
-                    // the input gate while Dart asks it to restore.
-                    if let Some(transition) = &mut match_transition {
-                        transition.previous = None;
+                let ending = matches!(action, MatchAction::End);
+                let resizing = matches!(action, MatchAction::Resize(_));
+                let timed_out = outcome.as_ref().is_err_and(|error| error.code == "timeout");
+                if timed_out {
+                    if resizing {
+                        tracing::info!(session_id = %id, generation, "window match resize timed out waiting for the host");
+                    } else if !ending {
+                        // A late start can still change the layout. Keep the
+                        // input gate closed while Dart asks the host to restore.
+                        if let Some(transition) = &mut match_transition {
+                            transition.previous = None;
+                        }
+                        reply_match(reply, generation, outcome, selected);
+                        continue;
                     }
-                    reply_match(reply, generation, outcome, selected);
-                    continue;
                 }
                 let target = match &outcome {
                     Ok(Some(display)) => Some((display.id, display.width, display.height)),
@@ -4800,28 +4824,40 @@ async fn session_loop(
                     && session.permissions().contains(&kd_sdk::Permission::View)
                     && let Some(transition) = &mut match_transition
                 {
+                    // Prepare the new texture while the current mapping still holds
+                    // the last picture. Registration itself may wait on the UI thread.
+                    if textures.enabled && selected.contains(&target.0) {
+                        let register = textures.prepare_output(target.0, &presentation, &id);
+                        if let Some(deadline) = transition.deadline {
+                            let _ = tokio::time::timeout_at(deadline, register).await;
+                        } else {
+                            register.await;
+                        }
+                    }
                     let frames = presentation.for_display(target.0);
-                    let latest = frames.latest();
                     tracing::debug!(session_id = %id, generation, ending, ?target, "waiting for window match frame");
+                    let latest = frames.latest();
                     transition.presentation = Some(MatchPresentation { target, frames, outcome, reply });
                     if let Some(frame) = latest {
-                        transition.present(frame, &output, &match_gate);
+                        transition.present(frame, &output, &textures, &match_gate);
                     }
                 } else {
                     match_transition = None;
                     match_gate.finish(generation);
-                    if ending {
+                    if ending || resizing {
                         active_display = selected.first().copied().unwrap_or_default();
-                        textures.reconcile(&session, &presentation, &id, generation).await;
+                        if ending || !timed_out {
+                            textures.reconcile(&session, &presentation, &id, generation).await;
+                        }
                     }
                     reply_match(reply, generation, outcome, selected);
                 }
             }
             Some(frame) = async {
                 match_transition.as_mut()?.presentation.as_mut()?.frames.recv().await
-            }, if presenting_match => {
+            }, if match_display.is_some() => {
                 if let Some(transition) = &mut match_transition {
-                    transition.present(frame, &output, &match_gate);
+                    transition.present(frame, &output, &textures, &match_gate);
                 }
             }
             Some((generation, timed_out)) = async {
@@ -4829,24 +4865,32 @@ async fn session_loop(
                     biased;
                     Ok(()) = match_frames.changed() => Some((*match_frames.borrow_and_update(), false)),
                     () = async {
-                        if let Some((deadline, _)) = end_deadline {
+                        if let Some((deadline, _)) = match_deadline {
                             tokio::time::sleep_until(deadline).await;
                         } else {
                             std::future::pending().await
                         }
-                    } => end_deadline.map(|(_, generation)| (generation, true)),
+                    } => match_deadline.map(|(_, generation)| (generation, true)),
                 }
             } => {
                 if generation == match_gate.current() && let Some(transition) = match_transition.take()
                     && let Some(matched) = transition.presentation {
                     let selected = session.subscribed_displays();
-                    if timed_out {
-                        tracing::debug!(session_id = %id, generation, "window match ended while waiting for a restored frame");
-                    }
+                    let outcome = if timed_out && transition.resizing {
+                        tracing::info!(session_id = %id, generation, target = ?matched.target, "window match resize timed out waiting for a frame");
+                        Err(BridgeError::new("timeout", MATCH_RESIZE_TIMEOUT))
+                    } else {
+                        if timed_out {
+                            tracing::debug!(session_id = %id, generation, "window match ended while waiting for a restored frame");
+                        }
+                        matched.outcome
+                    };
                     active_display = selected.first().copied().unwrap_or_default();
                     match_gate.finish(generation);
-                    textures.reconcile(&session, &presentation, &id, generation).await;
-                    reply_match(matched.reply, generation, matched.outcome, selected);
+                    if !timed_out || !transition.resizing {
+                        textures.reconcile(&session, &presentation, &id, generation).await;
+                    }
+                    reply_match(matched.reply, generation, outcome, selected);
                 }
             }
             event = session_events.recv() => {
@@ -5022,9 +5066,9 @@ async fn session_loop(
             }),
             frame = presentation.recv() => {
                 let Some(frame) = frame else { break; };
-                if match_gate.blocked.get() && !presenting_match {
+                if match_gate.blocked.get() && match_display.is_none() {
                     if let Some(transition) = &mut match_transition {
-                        transition.present(frame, &output, &match_gate);
+                        transition.present(frame, &output, &textures, &match_gate);
                     }
                 } else if !match_gate.blocked.get() {
                     textures.reconcile(&session, &presentation, &id, match_gate.current()).await;
@@ -5034,7 +5078,7 @@ async fn session_loop(
                 }
                 if textures.enabled && !match_gate.blocked.get() { textures.present(&output, Some(active_display)); }
             }
-            () = textures.present_next(&output, (!match_gate.blocked.get()).then_some(active_display)),
+            () = textures.present_next(&output, (!match_gate.blocked.get()).then_some(active_display), match_display),
                 if textures.enabled && (!match_gate.blocked.get() || match_transition.as_ref().is_some_and(|transition| transition.previous.is_some())) => {}
             _ = tick.tick() => {
                 emit_health(&id, session.link_status(), session.host_input_status(), session.macos_screen_locked());
@@ -5857,6 +5901,116 @@ mod tests {
     static ACCEPT_SECOND_DISPLAY: AtomicBool = AtomicBool::new(false);
     static ACCEPT_MAIN_DISPLAY: AtomicBool = AtomicBool::new(true);
     static MAIN_DISPLAY_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+    static MAIN_DISPLAY_GEOMETRY: AtomicU64 = AtomicU64::new(0);
+    static ACCEPT_DISPLAY_TEXTURES: AtomicBool = AtomicBool::new(true);
+
+    use kd_sdk::unstable_internal::internal::kd_capture as capture;
+
+    const MATCH_SCREEN: &str = "Synthetic matched display";
+    const REPLACEMENT_SCREEN: &str = "Synthetic replacement display";
+
+    struct MatchPattern {
+        physical: Box<dyn capture::Capturer>,
+        resized: Arc<AtomicBool>,
+        worker: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
+    }
+
+    impl MatchPattern {
+        fn new(resized: Arc<AtomicBool>) -> Self {
+            Self {
+                physical: kd_sdk::unstable_internal::two_display_pattern_resources()
+                    .unwrap()
+                    .capturer,
+                resized,
+                worker: None,
+            }
+        }
+
+        fn size(&self, id: &str) -> Option<(u32, u32)> {
+            match id {
+                MATCH_SCREEN if self.resized.load(Ordering::Relaxed) => Some((352, 192)),
+                MATCH_SCREEN => Some((320, 180)),
+                REPLACEMENT_SCREEN => Some((384, 240)),
+                _ => None,
+            }
+        }
+    }
+
+    impl capture::Capturer for MatchPattern {
+        fn displays(&self) -> capture::Result<Vec<capture::DisplayInfo>> {
+            let mut displays = self.physical.displays()?;
+            for name in [MATCH_SCREEN, REPLACEMENT_SCREEN] {
+                let (width, height) = self.size(name).unwrap();
+                displays.push(capture::DisplayInfo {
+                    id: name.into(),
+                    name: name.into(),
+                    width,
+                    height,
+                    is_primary: false,
+                    is_virtual: true,
+                    ..displays[0].clone()
+                });
+            }
+            Ok(displays)
+        }
+
+        fn display_capture_factory(&self) -> Option<capture::DisplayCaptureFactory> {
+            let resized = self.resized.clone();
+            Some(Box::new(move || Box::new(Self::new(resized))))
+        }
+
+        fn independent_display_capturer(&self) -> Option<Box<dyn capture::Capturer>> {
+            Some(Box::new(Self::new(self.resized.clone())))
+        }
+
+        fn start(
+            &mut self,
+            id: &str,
+            options: capture::CaptureOptions,
+        ) -> capture::Result<capture::FrameReceiver> {
+            self.stop()?;
+            let Some((width, height)) = self.size(id) else {
+                return self.physical.start(id, options);
+            };
+            let (frames, received) = capture::frame_channel();
+            let (stop, stopped) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let interval = Duration::from_secs_f64(1.0 / f64::from(options.target_fps));
+                for tone in [32, 96].into_iter().cycle() {
+                    let pixels = capture::Frame {
+                        width,
+                        height,
+                        stride: width as usize * 4,
+                        format: capture::PixelFormat::Bgra,
+                        data: [tone, tone, tone, 255]
+                            .repeat(width as usize * height as usize)
+                            .into(),
+                        timestamp: Instant::now(),
+                        dirty_rects: None,
+                    };
+                    if !frames.send(pixels)
+                        || !matches!(
+                            stopped.recv_timeout(interval),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        )
+                    {
+                        break;
+                    }
+                }
+            });
+            self.worker = Some((stop, worker));
+            Ok(received)
+        }
+
+        fn stop(&mut self) -> capture::Result<()> {
+            if let Some((stop, worker)) = self.worker.take() {
+                let _ = stop.send(());
+                worker.join().unwrap();
+            }
+            self.physical.stop()
+        }
+    }
+
     #[derive(Default)]
     struct RestartSystem(AtomicUsize);
     struct Guard;
@@ -5902,7 +6056,10 @@ mod tests {
         }
         if id == 9 {
             assert_eq!((width, height), (320, 180));
-            return true;
+            return ACCEPT_DISPLAY_TEXTURES.load(Ordering::Relaxed);
+        }
+        if id > 10 {
+            return ACCEPT_DISPLAY_TEXTURES.load(Ordering::Relaxed);
         }
         if id == 8 {
             assert_eq!((width, height), (320, 240));
@@ -5911,7 +6068,10 @@ mod tests {
             return true;
         }
         assert_eq!(id, 7);
-        assert_eq!((width, height), (320, 180));
+        assert!(matches!(
+            (width, height),
+            (320, 180) | (352, 192) | (384, 240)
+        ));
         MAIN_DISPLAY_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
         if !ACCEPT_MAIN_DISPLAY.load(Ordering::Relaxed) {
             return false;
@@ -5923,6 +6083,10 @@ mod tests {
         if previous != 0 && previous != hash {
             CHANGED.store(true, Ordering::Relaxed);
         }
+        MAIN_DISPLAY_GEOMETRY.store(
+            (u64::from(width) << 32) | u64::from(height),
+            Ordering::Relaxed,
+        );
         SUBMITTED.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -5932,6 +6096,9 @@ mod tests {
             return;
         }
         if id == 9 {
+            return;
+        }
+        if id > 10 {
             return;
         }
         if id == 8 {
@@ -5970,6 +6137,7 @@ mod tests {
         let viewer_dir = tempfile::tempdir().unwrap();
         kd_sdk::run(async {
             let system = Arc::new(RestartSystem::default());
+            let resized = Arc::new(AtomicBool::new(false));
             let host_node = KubeDesk::builder()
                 .data_dir(host_dir.path())
                 .server("")
@@ -5988,7 +6156,14 @@ mod tests {
                         },
                         ..Default::default()
                     },
-                    Rc::new(kd_sdk::unstable_internal::two_display_pattern_resources),
+                    Rc::new({
+                        let resized = resized.clone();
+                        move || {
+                            let mut resources = kd_sdk::unstable_internal::pattern_resources()?;
+                            resources.capturer = Box::new(MatchPattern::new(resized.clone()));
+                            Ok(resources)
+                        }
+                    }),
                 )
                 .await
                 .unwrap();
@@ -6146,11 +6321,17 @@ mod tests {
                 assert_eq!(SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed), submitted);
             }
             tokio::time::timeout(
-                MATCH_END_LIMIT + Duration::from_secs(5),
+                MATCH_CHANGE_LIMIT + Duration::from_secs(5),
                 exercise_match_transitions(&sessions, &host, &info),
             )
             .await
             .expect("window matching stalled the viewer");
+            tokio::time::timeout(
+                MATCH_CHANGE_LIMIT + MATCH_CHANGE_LIMIT + Duration::from_secs(12),
+                exercise_split_match_resize(&sessions, &info, resized),
+            )
+            .await
+            .expect("a match with display textures stalled the viewer");
             let mut remote_mode = command("input_method_mode");
             remote_mode.down = true;
             for option in [remote_mode, command("mac_shortcut_mapping")] {
@@ -6295,7 +6476,7 @@ mod tests {
         };
         let (requested, mut requests) = mpsc::unbounded_channel();
         MATCH_TEST_JOB.with(|slot| {
-            *slot.borrow_mut() = Some(Box::new(move |action| {
+            *slot.borrow_mut() = Some(Box::new(move |action, _| {
                 let (reply, result) = oneshot::channel();
                 requested.send((action, reply)).unwrap();
                 async move { result.await.unwrap() }.boxed_local()
@@ -6380,6 +6561,7 @@ mod tests {
         let held = SUBMITTED.load(Ordering::Relaxed);
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(SUBMITTED.load(Ordering::Relaxed), held);
+        ACCEPT_DISPLAY_TEXTURES.store(false, Ordering::Relaxed);
         ACCEPT_MAIN_DISPLAY.store(false, Ordering::Relaxed);
         let attempts = MAIN_DISPLAY_ATTEMPTS.load(Ordering::Relaxed);
         end_reply.send(Ok(None)).unwrap();
@@ -6438,7 +6620,7 @@ mod tests {
             serde_json::from_str(&ended.await.unwrap().unwrap()).unwrap();
         assert_eq!(payload["generation"], 4);
         assert!(payload["error"].is_null());
-        assert!(started.elapsed() >= MATCH_END_LIMIT);
+        assert!(started.elapsed() >= MATCH_CHANGE_LIMIT);
         assert!(!sessions.borrow()[&info.session_id].match_gate.blocked.get());
         let submitted = SUBMITTED.load(Ordering::Relaxed);
         ACCEPT_MAIN_DISPLAY.store(true, Ordering::Relaxed);
@@ -6453,6 +6635,218 @@ mod tests {
                         .is_ok_and(|payload| payload["match_generation"] == 4)
             })
         }));
+        ACCEPT_DISPLAY_TEXTURES.store(true, Ordering::Relaxed);
+        MATCH_TEST_JOB.with(|slot| slot.borrow_mut().take());
+    }
+
+    async fn exercise_split_match_resize(
+        sessions: &Sessions,
+        info: &SessionInfo,
+        resized: Arc<AtomicBool>,
+    ) {
+        use display_controls::{MATCH_TEST_JOB, MatchAction};
+        use kd_sdk::MatchedDisplay;
+        use serde_json::{Value, json};
+
+        let mut root = Root {
+            sessions: sessions.clone(),
+            ..Default::default()
+        };
+        let (requested, mut requests) = mpsc::unbounded_channel();
+        MATCH_TEST_JOB.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |action, session| {
+                let (reply, result) = oneshot::channel::<(MatchedDisplay, Vec<u64>)>();
+                requested.send((action, reply)).unwrap();
+                async move {
+                    let (target, ids) = result.await.unwrap();
+                    let mut events = session.events();
+                    let ready =
+                        |list: kd_sdk::unstable_internal::internal::kd_proto::v1::DisplayList| {
+                            list.displays.iter().any(|display| {
+                                (display.id, display.width, display.height)
+                                    == (target.id, target.width, target.height)
+                            })
+                        };
+                    if !ready(session.displays().await?) {
+                        while let Ok(event) = events.recv().await {
+                            if let kd_sdk::SessionEvent::Displays(list) = event
+                                && ready(list)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    session.subscribe_displays(ids).await?;
+                    Ok(Some(target))
+                }
+                .boxed_local()
+            }));
+        });
+
+        let subscribe = |ids: Vec<u64>| {
+            let (reply, received) = oneshot::channel();
+            let command = Command::Feature(
+                info.session_id.clone(),
+                json!({"kind": "subscribe_displays", "ids": ids}).to_string(),
+                reply,
+            );
+            (command, received)
+        };
+        let primary = info.displays[0].id;
+        let secondary = info.displays[1].id;
+        let (command, received) = subscribe(vec![primary, secondary]);
+        root.command(command).await;
+        received.await.unwrap().unwrap();
+
+        let display = |name| {
+            info.displays
+                .iter()
+                .find(|display| display.name == name)
+                .unwrap()
+                .id
+        };
+        let matched = MatchedDisplay {
+            id: display(MATCH_SCREEN),
+            width: 320,
+            height: 180,
+            hi_dpi: false,
+        };
+        let adjusted = MatchedDisplay {
+            width: 352,
+            height: 192,
+            ..matched
+        };
+        let replacement = MatchedDisplay {
+            id: display(REPLACEMENT_SCREEN),
+            width: 384,
+            height: 240,
+            hi_dpi: true,
+        };
+        let request = |kind, generation, target: MatchedDisplay| {
+            let (reply, received) = oneshot::channel();
+            let command = Command::Feature(info.session_id.clone(), json!({
+                "kind": kind, "generation": generation,
+                "size": {"width": target.width, "height": target.height, "hi_dpi": target.hi_dpi,
+                    "max_width": 480, "max_height": 320},
+            }).to_string(), reply);
+            (command, received)
+        };
+        let main_presented = |display_id: u64| {
+            TEST_EVENTS.with(|events| {
+                events.borrow().iter().any(|event| {
+                    event.session_id == info.session_id
+                        && event.kind == "first_frame"
+                        && serde_json::from_str::<Value>(&event.text).is_ok_and(|frame| {
+                            frame["display_id"] == display_id
+                                && frame["texture_id"] == info.texture_id
+                        })
+                })
+            })
+        };
+        let mut last_texture = None;
+        for (generation, target) in [(5, matched), (6, adjusted), (7, replacement)] {
+            let kind = if generation == 5 {
+                "start_match_window"
+            } else {
+                "resize_match_window"
+            };
+            ACCEPT_MAIN_DISPLAY.store(false, Ordering::Relaxed);
+            let (command, received) = request(kind, generation, target);
+            root.command(command).await;
+            let (action, answer) = requests.recv().await.unwrap();
+            assert!(matches!(
+                (generation, action),
+                (5, MatchAction::Start(_)) | (6 | 7, MatchAction::Resize(_))
+            ));
+            if generation == 6 {
+                resized.store(true, Ordering::Relaxed);
+            }
+            answer.send((target, vec![target.id, secondary])).unwrap();
+            let payload: Value = serde_json::from_str(&tokio::time::timeout(Duration::from_secs(5), received)
+                .await.expect("the divided texture must finish the match even if the main texture rejects frames")
+                .unwrap().unwrap()).unwrap();
+            assert_eq!(payload["generation"], generation);
+            assert_eq!(payload["display"], json!(target));
+            assert_eq!(payload["display_ids"], json!([target.id, secondary]));
+            let texture_id = TEST_EVENTS
+                .with(|events| {
+                    events
+                        .borrow()
+                        .iter()
+                        .rev()
+                        .filter(|event| {
+                            event.kind == "display_textures" && event.session_id == info.session_id
+                        })
+                        .find_map(|event| {
+                            serde_json::from_str::<Value>(&event.text).unwrap()["textures"]
+                                [target.id.to_string()]
+                            .as_i64()
+                        })
+                })
+                .expect("the matched display has its own texture");
+            if generation == 6 {
+                assert_eq!(last_texture, Some(texture_id));
+            } else {
+                assert_ne!(last_texture, Some(texture_id));
+            }
+            last_texture = Some(texture_id);
+            assert!(
+                TEST_EVENTS.with(|events| events.borrow().iter().any(|event| {
+                    event.session_id == info.session_id
+                        && event.kind == "first_frame"
+                        && serde_json::from_str::<Value>(&event.text).is_ok_and(|frame| {
+                            frame["display_id"] == target.id
+                                && frame["texture_id"] == texture_id
+                                && frame["width"] == target.width
+                                && frame["height"] == target.height
+                                && frame["match_generation"] == generation
+                        })
+                }))
+            );
+            assert!(!sessions.borrow()[&info.session_id].match_gate.blocked.get());
+
+            ACCEPT_MAIN_DISPLAY.store(true, Ordering::Relaxed);
+            let geometry = (u64::from(target.width) << 32) | u64::from(target.height);
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while MAIN_DISPLAY_GEOMETRY.load(Ordering::Relaxed) != geometry
+                    || !main_presented(target.id)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the active tab must also receive the matched picture");
+        }
+
+        for (generation, host_replied) in [(8, false), (9, true)] {
+            ACCEPT_MAIN_DISPLAY.store(false, Ordering::Relaxed);
+            ACCEPT_DISPLAY_TEXTURES.store(false, Ordering::Relaxed);
+            let (command, received) = request("resize_match_window", generation, replacement);
+            let started = Instant::now();
+            root.command(command).await;
+            let (MatchAction::Resize(_), answer) = requests.recv().await.unwrap() else {
+                panic!("expected resize");
+            };
+            let pending = if host_replied {
+                answer
+                    .send((replacement, vec![replacement.id, secondary]))
+                    .unwrap();
+                None
+            } else {
+                Some(answer)
+            };
+            let payload: Value = serde_json::from_str(&received.await.unwrap().unwrap()).unwrap();
+            assert_eq!(payload["generation"], generation);
+            assert_eq!(payload["error"]["code"], "timeout");
+            assert_eq!(payload["display_ids"], json!([replacement.id, secondary]));
+            assert!(started.elapsed() >= MATCH_CHANGE_LIMIT);
+            assert!(!sessions.borrow()[&info.session_id].match_gate.blocked.get());
+            if let Some(answer) = pending {
+                assert!(answer.is_closed());
+            }
+        }
+        ACCEPT_MAIN_DISPLAY.store(true, Ordering::Relaxed);
+        ACCEPT_DISPLAY_TEXTURES.store(true, Ordering::Relaxed);
         MATCH_TEST_JOB.with(|slot| slot.borrow_mut().take());
     }
 }

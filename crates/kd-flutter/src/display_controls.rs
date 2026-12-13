@@ -9,6 +9,8 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures::FutureExt;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use kd_sdk::unstable_internal::internal::kd_codec::DecodeTarget;
 use kd_sdk::unstable_internal::{
     SessionDiagnostics,
     internal::kd_session::runtime::{
@@ -127,10 +129,10 @@ pub(crate) enum MatchAction {
 }
 
 #[cfg(test)]
-type MatchTestJob =
-    futures::future::LocalBoxFuture<'static, Result<Option<MatchedDisplay>, BridgeError>>;
+type MatchTestJob<'a> =
+    futures::future::LocalBoxFuture<'a, Result<Option<MatchedDisplay>, BridgeError>>;
 #[cfg(test)]
-type MatchTestHandler = Box<dyn Fn(MatchAction) -> MatchTestJob>;
+type MatchTestHandler = Box<dyn for<'a> Fn(MatchAction, &'a RemoteSession) -> MatchTestJob<'a>>;
 #[cfg(test)]
 thread_local! {
     pub(crate) static MATCH_TEST_JOB: std::cell::RefCell<Option<MatchTestHandler>> =
@@ -143,7 +145,9 @@ impl MatchAction {
         session: &RemoteSession,
     ) -> Result<Option<MatchedDisplay>, BridgeError> {
         #[cfg(test)]
-        if let Some(job) = MATCH_TEST_JOB.with(|slot| slot.borrow().as_ref().map(|run| run(self))) {
+        if let Some(job) =
+            MATCH_TEST_JOB.with(|slot| slot.borrow().as_ref().map(|run| run(self, session)))
+        {
             return job.await;
         }
         Ok(match self {
@@ -556,7 +560,6 @@ pub(crate) struct Presentation {
 pub(crate) struct Output {
     texture_id: i64,
     frames: watch::Sender<Option<Arc<TextureFrame>>>,
-    pub(crate) match_frames: watch::Receiver<u64>,
     worker: JoinHandle<()>,
     metrics: Arc<Mutex<Presentation>>,
     logged_frames: u64,
@@ -749,19 +752,24 @@ async fn submit_native(
 }
 
 impl Output {
-    pub(crate) fn new(texture_id: i64, session_id: &str, timing: Option<VideoMeasurement>) -> Self {
+    pub(crate) fn new(
+        texture_id: i64,
+        session_id: &str,
+        timing: Option<VideoMeasurement>,
+        match_presented: watch::Sender<u64>,
+    ) -> Self {
         let (frames, mut received) = watch::channel::<Option<Arc<TextureFrame>>>(None);
-        let (match_presented, match_frames) = watch::channel(0);
         let metrics = Arc::new(Mutex::new(Presentation::default()));
         let worker_metrics = metrics.clone();
         let started = Instant::now();
         let session_id: Arc<str> = Arc::from(session_id);
         let worker = tokio::task::spawn_local(async move {
-            let mut presented_display = None;
+            let mut presented_geometry: Option<(u64, u32, u32)> = None;
             let mut last_presented = started;
             let mut presented_match = 0;
             let mut presented_path = None;
             let mut dropped = BTreeMap::new();
+            let mut match_dropped = BTreeMap::new();
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             let mut cpu_fallback = false;
             while received.changed().await.is_ok() {
@@ -779,14 +787,20 @@ impl Output {
                     .as_ref()
                     .map(|(generation, _)| *generation);
                 let mut log_drop = |reason, error: Option<&str>| {
-                    if frame_drop_log_due(&mut dropped, reason) {
+                    if generation.is_some() {
+                        if frame_drop_log_due(&mut match_dropped, reason) {
+                            tracing::info!(%session_id, display_id, texture_id, generation, reason, error,
+                                "video frame skipped before texture presentation");
+                        }
+                    } else if frame_drop_log_due(&mut dropped, reason) {
                         tracing::debug!(%session_id, display_id, texture_id, generation, reason, error,
                             "video frame skipped before texture presentation");
                     }
                 };
                 // Coalesce on receive, while letting a stalled texture publish
                 // even when the decoder outpaces conversion or GPU import.
-                let needs_frame = presented_display != Some(display_id)
+                let geometry = (display_id, width, height);
+                let needs_frame = presented_geometry != Some(geometry)
                     || last_presented.elapsed() >= MAX_SUPERSESSION_WAIT;
                 if let Some(reason) = next.stale_reason(&received, needs_frame) {
                     log_drop(reason, None);
@@ -813,7 +827,11 @@ impl Output {
                         }
                         Err(error) => {
                             cpu_fallback = true;
-                            next.frame.request_cpu_output();
+                            // A CPU texture can read back native frames without changing
+                            // the decoder target shared with the main video texture.
+                            if texture::target(texture_id) != DecodeTarget::Cpu {
+                                next.frame.request_cpu_output();
+                            }
                             tracing::info!(target: "kd_codec", %session_id, display_id, texture_id, path = "cpu", %error,
                                 "native texture submission switched to CPU pixels");
                             None
@@ -859,11 +877,18 @@ impl Output {
                     tracing::info!(target: "kd_codec", %session_id, display_id, texture_id, path = submission.path,
                         "video texture presentation path");
                 }
+                if let Some((generation, latest)) = &next.match_generation
+                    && latest.load(Ordering::Acquire) != *generation
+                {
+                    continue;
+                }
                 let new_match = generation.is_some_and(|generation| generation != presented_match);
-                if presented_display != Some(display_id) || new_match {
-                    presented_display = Some(display_id);
+                let old_geometry = presented_geometry.replace(geometry);
+                if old_geometry.map(|(display_id, _, _)| display_id) != Some(display_id)
+                    || new_match
+                {
                     tracing::info!(target: "kd_codec", event = "first_frame", %session_id,
-                        display_id, texture_id, elapsed_ms = started.elapsed().as_millis(),
+                        display_id, texture_id, generation, elapsed_ms = started.elapsed().as_millis(),
                         "submitted first video frame to texture");
                     emit(NativeEvent {
                         kind: "first_frame".into(),
@@ -876,14 +901,19 @@ impl Output {
                 }
                 if new_match {
                     presented_match = generation.expect("match frame generation");
-                    match_presented.send_replace(presented_match);
+                    match_presented.send_if_modified(|current| {
+                        if *current >= presented_match {
+                            return false;
+                        }
+                        *current = presented_match;
+                        true
+                    });
                 }
             }
         });
         Self {
             texture_id,
             frames,
-            match_frames,
             worker,
             metrics,
             logged_frames: 0,
@@ -964,8 +994,13 @@ impl Output {
     }
 
     /// Starts counting frames again on the same texture after reconnecting.
-    pub(crate) async fn restart(self, session_id: &str, timing: Option<VideoMeasurement>) -> Self {
-        Self::new(self.stop().await, session_id, timing)
+    pub(crate) async fn restart(
+        self,
+        session_id: &str,
+        timing: Option<VideoMeasurement>,
+        match_presented: watch::Sender<u64>,
+    ) -> Self {
+        Self::new(self.stop().await, session_id, timing, match_presented)
     }
 
     pub(crate) async fn close(self) {
@@ -973,14 +1008,50 @@ impl Output {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Textures {
     pub(crate) enabled: bool,
     ids: Vec<u64>,
     streams: BTreeMap<u64, (DisplayPresentationReceiver, Output)>,
+    match_presented: watch::Sender<u64>,
 }
 
 impl Textures {
+    pub(crate) fn new(match_presented: watch::Sender<u64>) -> Self {
+        Self {
+            enabled: false,
+            ids: Vec::new(),
+            streams: BTreeMap::new(),
+            match_presented,
+        }
+    }
+
+    pub(crate) fn output_for(&self, id: u64) -> Option<&Output> {
+        self.streams.get(&id).map(|(_, output)| output)
+    }
+
+    /// Registers a display texture before publishing the new subscription.
+    pub(crate) async fn prepare_output(
+        &mut self,
+        id: u64,
+        presentation: &VideoPresentation,
+        session_id: &str,
+    ) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.streams.entry(id) {
+            match texture::register_video().await {
+                Ok(texture_id) => {
+                    entry.insert((
+                        presentation.for_display(id),
+                        Output::new(texture_id, session_id, None, self.match_presented.clone()),
+                    ));
+                }
+                Err(error) => {
+                    tracing::warn!(session = %session_id, display_id = id, %error, "could not register display texture");
+                    emit_failure(session_id, id, "texture_unavailable");
+                }
+            }
+        }
+    }
+
     pub(crate) async fn reconcile(
         &mut self,
         session: &RemoteSession,
@@ -989,17 +1060,14 @@ impl Textures {
         generation: u64,
     ) {
         let ids = session.subscribed_displays();
-        if ids == self.ids {
+        if ids == self.ids && self.streams.keys().all(|id| ids.contains(id)) {
             return;
         }
-        self.ids = ids;
-        tracing::info!(target: "kd_flutter::app_view", event = "stream_subscription", %session_id,
-            display_ids = ?self.ids, per_display_textures = self.enabled);
         if self.enabled {
             let removed: Vec<_> = self
                 .streams
                 .keys()
-                .filter(|id| !self.ids.contains(id))
+                .filter(|id| !ids.contains(id))
                 .copied()
                 .collect();
             for id in removed {
@@ -1007,23 +1075,13 @@ impl Textures {
                     output.close().await;
                 }
             }
-            for &id in &self.ids {
-                if let std::collections::btree_map::Entry::Vacant(entry) = self.streams.entry(id) {
-                    match texture::register_video().await {
-                        Ok(texture_id) => {
-                            entry.insert((
-                                presentation.for_display(id),
-                                Output::new(texture_id, session_id, None),
-                            ));
-                        }
-                        Err(error) => {
-                            tracing::warn!(session = %session_id, display_id = id, %error, "could not register display texture");
-                            emit_failure(session_id, id, "texture_unavailable");
-                        }
-                    }
-                }
+            for &id in &ids {
+                self.prepare_output(id, presentation, session_id).await;
             }
         }
+        self.ids = ids;
+        tracing::info!(target: "kd_flutter::app_view", event = "stream_subscription", %session_id,
+            display_ids = ?self.ids, per_display_textures = self.enabled);
         let textures: BTreeMap<_, _> = self
             .streams
             .iter()
@@ -1040,13 +1098,23 @@ impl Textures {
 
     /// Presents the next decoded frame of any subscribed display as soon as it
     /// arrives, so a frame never waits for another display or session frame.
-    pub(crate) async fn present_next(&mut self, main: &Output, main_id: Option<u64>) {
-        if self.streams.is_empty() {
+    pub(crate) async fn present_next(
+        &mut self,
+        main: &Output,
+        main_id: Option<u64>,
+        match_display: Option<u64>,
+    ) {
+        let mut waits = self
+            .streams
+            .iter_mut()
+            .filter(|&(&id, _)| Some(id) != match_display)
+            .map(|(&id, (frames, output))| {
+                Box::pin(async move { (id, frames.recv().await, output) })
+            })
+            .peekable();
+        if waits.peek().is_none() {
             return std::future::pending().await;
         }
-        let waits = self.streams.iter_mut().map(|(&id, (frames, output))| {
-            Box::pin(async move { (id, frames.recv().await, output) })
-        });
         let ((id, frame, output), _, _) = futures::future::select_all(waits).await;
         // A closed stream means the session is ending; its other branches finish it.
         let Some(frame) = frame else {
@@ -1093,6 +1161,7 @@ impl Textures {
         for (_, (_, output)) in std::mem::take(&mut self.streams) {
             output.close().await;
         }
-        *self = Self::default();
+        self.enabled = false;
+        self.ids.clear();
     }
 }
