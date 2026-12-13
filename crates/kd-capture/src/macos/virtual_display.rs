@@ -19,8 +19,9 @@ pub use identity::VirtualDisplayScope;
 
 const VENDOR_ID: u32 = 0x6b64;
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
-// Creation can try three candidates, each with a readiness and a release wait.
-const CREATE_TIMEOUT: Duration = Duration::from_secs(13);
+// Up to four attempts: original, exact-limit rebuild, narrower, and narrower HiDPI.
+// Each can spend one readiness and one release wait. Allow one second of overhead.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() * 2 * 4 + 1);
 const MIN_HIDPI_POINTS: (u32, u32) = (960, 540);
 static WORKSPACE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static REMOTE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
@@ -240,6 +241,17 @@ impl Mode {
 
     fn has_even_pixels(self) -> bool {
         self.pixels.0.is_multiple_of(2) && self.pixels.1.is_multiple_of(2)
+    }
+
+    fn narrower(self) -> Option<Self> {
+        let (width, height) = self.pixels;
+        let width = width.checked_sub(2).filter(|&width| width > 0)?;
+        let mode = Self {
+            pixels: (width, height),
+            ..self
+        };
+        // Reducing a validated width by two preserves both its limit and parity.
+        (!mode.hi_dpi || mode.meets_hidpi_minimum()).then_some(mode)
     }
 
     fn hidpi_fallback(self) -> Option<Self> {
@@ -772,33 +784,41 @@ fn create_initial_match<T>(
     mut attempt: impl FnMut((u32, u32), Mode) -> std::result::Result<(T, Mode), CreateError>,
 ) -> Result<(T, (u32, u32), Mode)> {
     let initial_limit = requested.creation_limit(limit);
-    let (retry, retry_limit) = match attempt(initial_limit, requested) {
-        Ok((display, actual)) if actual == requested => {
-            return Ok((display, initial_limit, requested));
-        }
-        Ok((display, _)) => {
+    let (result, effective_limit, exact_limit) = match attempt(initial_limit, requested) {
+        Ok((display, actual)) if actual != requested => {
             drop(display);
-            (requested, requested.pixels)
+            log_rebuild(requested);
+            (attempt(requested.pixels, requested), requested.pixels, true)
         }
-        Err(CreateError::BoundsUnavailable(_)) => (
-            requested.hidpi_fallback().unwrap_or(requested),
-            initial_limit,
-        ),
-        Err(CreateError::Native(error)) => return Err(error),
+        result => (result, initial_limit, false),
     };
-    tracing::info!(%requested, %retry, "retrying macOS window match display activation");
-    let (display, actual) = attempt(retry_limit, retry).map_err(|error| match error {
-        CreateError::Native(error) | CreateError::BoundsUnavailable(error) => error,
-    })?;
-    if actual.points() == (1, 1) {
+    let (display, actual, effective_limit, mode) = match result {
+        Ok((display, actual)) => (display, actual, effective_limit, requested),
+        Err(CreateError::Native(error)) => return Err(error),
+        Err(CreateError::BoundsUnavailable(error)) => {
+            let retry = requested.narrower().ok_or(error)?;
+            retry_narrower(requested, retry, |mode| {
+                let retry_limit = if mode.hi_dpi != requested.hi_dpi {
+                    initial_limit
+                } else if exact_limit {
+                    mode.pixels
+                } else {
+                    mode.creation_limit(limit)
+                };
+                attempt(retry_limit, mode)
+                    .map(|(display, actual)| (display, actual, retry_limit, mode))
+            })?
+        }
+    };
+    if actual != mode && actual.points() == (1, 1) {
         return Err(CaptureError::Platform(format!(
             "activating a macOS window match display timed out with requested {requested}, effective {actual}"
         )));
     }
-    if actual != requested {
-        tracing::warn!(%requested, %actual, "using the effective macOS virtual display mode");
+    if actual != mode {
+        tracing::warn!(requested = %mode, %actual, "using the effective macOS virtual display mode");
     }
-    Ok((display, retry_limit, retry))
+    Ok((display, effective_limit, mode))
 }
 
 fn create_mode<T>(
@@ -813,37 +833,63 @@ fn create_mode<T>(
     } else {
         requested.pixels
     };
-    let (result, effective_limit) = match attempt(initial_limit, requested) {
+    let (result, effective_limit, exact_limit) = match attempt(initial_limit, requested) {
         Ok((display, actual)) if retry_substituted && actual != requested => {
             drop(display);
             log_rebuild(requested);
-            (attempt(requested.pixels, requested), requested.pixels)
+            (attempt(requested.pixels, requested), requested.pixels, true)
         }
-        result => (result, initial_limit),
+        result => (result, initial_limit, !retry_substituted),
     };
-    let (display, actual, mode, effective_limit) = match result {
-        Ok((display, actual)) => (display, actual, requested, effective_limit),
+    let (display, actual, effective_limit, mode) = match result {
+        Ok((display, actual)) => (display, actual, effective_limit, requested),
         Err(CreateError::Native(error)) => return Err(error),
         Err(CreateError::BoundsUnavailable(error)) => {
-            let Some(fallback) = requested.hidpi_fallback() else {
+            let Some(retry) = requested.narrower() else {
                 return Err(error);
             };
-            match attempt(limit, fallback) {
-                Ok((display, actual)) => {
-                    tracing::info!(%requested, %actual, reason = %error, "macOS virtual display activated with HiDPI fallback");
-                    (display, actual, fallback, limit)
-                }
-                Err(CreateError::Native(failure) | CreateError::BoundsUnavailable(failure)) => {
-                    tracing::info!(%requested, reason = %error, fallback_error = %failure, "macOS virtual display HiDPI fallback failed");
-                    return Err(error);
-                }
-            }
+            retry_narrower(requested, retry, |mode| {
+                let retry_limit = if mode.hi_dpi != requested.hi_dpi {
+                    limit
+                } else if exact_limit {
+                    mode.pixels
+                } else {
+                    mode.creation_limit(limit)
+                };
+                attempt(retry_limit, mode).map(|(display, actual)| (display, actual, retry_limit, mode))
+            })
+            .map_err(|failure| {
+                tracing::info!(%requested, reason = %error, fallback_error = %failure, "macOS virtual display activation retry failed");
+                error
+            })?
         }
     };
     if actual != mode {
         tracing::warn!(requested = %mode, %actual, "using the effective macOS virtual display mode");
     }
     Ok((display, effective_limit, mode))
+}
+
+fn retry_narrower<T>(
+    requested: Mode,
+    retry: Mode,
+    mut attempt: impl FnMut(Mode) -> std::result::Result<T, CreateError>,
+) -> Result<T> {
+    // A 3840-pixel-wide 1x virtual display can stay offline. macOS can save it as
+    // an independent output and reuse that configuration for any mode with the
+    // same pixel dimensions, including HiDPI.
+    tracing::info!(%requested, %retry, "macOS did not bring the virtual display online, trying a nearby size");
+    let failure = match attempt(retry) {
+        Ok(result) => return Ok(result),
+        Err(CreateError::Native(error) | CreateError::BoundsUnavailable(error)) => error,
+    };
+    let Some(hidpi) = retry.hidpi_fallback() else {
+        return Err(failure);
+    };
+    tracing::info!(%requested, retry = %hidpi, reason = %failure, "retrying macOS virtual display activation in HiDPI");
+    attempt(hidpi).map_err(|error| match error {
+        CreateError::Native(error) | CreateError::BoundsUnavailable(error) => error,
+    })
 }
 
 fn log_rebuild(requested: Mode) {
@@ -1670,22 +1716,92 @@ mod tests {
 
     #[test]
     fn an_unavailable_mode_gets_one_initial_match_retry() {
-        let size = (1280, 720);
-        let requested = Mode::requested(size, size, true).unwrap();
-        let mut attempts = 0;
-        let (_, _, activated) = create_initial_match(requested, size, |_, mode| {
-            attempts += 1;
-            if attempts == 1 {
-                Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
+        for (size, narrower, hi_dpi) in [
+            ((1280, 720), (1278, 720), false),
+            ((3840, 2020), (3838, 2020), true),
+        ] {
+            let requested = Mode::requested(size, size, true).unwrap();
+            let expected = Mode::requested(narrower, size, hi_dpi).unwrap();
+            let mut attempts = Vec::new();
+            let (_, effective_limit, activated) =
+                create_initial_match(requested, size, |limit, mode| {
+                    attempts.push((limit, mode));
+                    if attempts.len() == 1 {
+                        Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
+                            "activation",
+                        )))
+                    } else {
+                        Ok(((), mode))
+                    }
+                })
+                .unwrap();
+            assert_eq!(attempts, [(size, requested), (size, expected)]);
+            assert_eq!(effective_limit, size);
+            assert_eq!(activated, expected);
+        }
+    }
+
+    #[test]
+    fn an_initial_match_tries_the_narrower_size_at_one_times_before_hidpi() {
+        let limit = (3840, 2160);
+        let requested = Mode::requested((3840, 2020), limit, false).unwrap();
+        let narrower = Mode::requested((3838, 2020), limit, false).unwrap();
+        let hidpi = Mode::requested((3838, 2020), limit, true).unwrap();
+        let candidates = [(limit, requested), (limit, narrower), (limit, hidpi)];
+        for expected in [&candidates[..2], &candidates[..]] {
+            let mut attempts = Vec::new();
+            let (actual, effective_limit, mode) =
+                create_initial_match(requested, limit, |limit, mode| {
+                    attempts.push((limit, mode));
+                    if attempts.len() == expected.len() {
+                        Ok((mode, mode))
+                    } else {
+                        Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
+                            "activation",
+                        )))
+                    }
+                })
+                .unwrap();
+            let &(expected_limit, expected_mode) = expected.last().unwrap();
+            assert_eq!(attempts, expected);
+            assert_eq!(
+                (actual, effective_limit, mode),
+                (expected_mode, expected_limit, expected_mode)
+            );
+        }
+    }
+
+    #[test]
+    fn an_initial_match_can_retry_at_a_narrower_width_after_the_exact_limit_rebuild() {
+        let limit = (3840, 2160);
+        let requested = Mode::requested((1922, 1080), limit, false).unwrap();
+        let narrower = Mode::requested((1920, 1080), limit, false).unwrap();
+        let hidpi = Mode::requested((1920, 1080), limit, true).unwrap();
+        let placeholder = Mode::from_bounds(bounds(1.0, 1.0), false).unwrap();
+        let mut attempts = Vec::new();
+        let (_, effective_limit, mode) = create_initial_match(requested, limit, |limit, mode| {
+            attempts.push((limit, mode));
+            match attempts.len() {
+                1 => Ok(((), placeholder)),
+                2 | 3 => Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
                     "activation",
-                )))
-            } else {
-                Ok(((), mode))
+                ))),
+                4 => Ok(((), mode)),
+                _ => panic!("unexpected creation attempt"),
             }
         })
         .unwrap();
-        assert_eq!(attempts, 2);
-        assert_eq!(activated, requested);
+        assert_eq!(
+            attempts,
+            [
+                ((2562, 1440), requested),
+                (requested.pixels, requested),
+                (narrower.pixels, narrower),
+                ((2562, 1440), hidpi),
+            ]
+        );
+        assert_eq!(effective_limit, (2562, 1440));
+        assert_eq!(mode, hidpi);
     }
 
     #[test]
@@ -1763,17 +1879,19 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_one_times_bounds_retry_with_the_same_pixels_in_hidpi() {
+    fn unavailable_one_times_bounds_retry_with_the_narrower_pixels_in_hidpi() {
         let id = u32::MAX - 1;
         let limit = (3840, 2160);
-        for (size, retry_substituted, first_limit) in [
-            ((1920, 1080), true, (2560, 1440)),
-            ((3840, 2160), true, (3840, 2160)),
-            ((1920, 1080), false, (1920, 1080)),
+        for (size, retry_substituted, first_limit, narrower_limit) in [
+            ((1922, 1080), true, (2562, 1440), (2560, 1440)),
+            ((3840, 2020), true, limit, limit),
+            ((1922, 1080), false, (1922, 1080), (1920, 1080)),
         ] {
             let requested = Mode::requested(size, limit, false).unwrap();
-            let hidpi = Mode::requested(size, limit, true).unwrap();
-            let rect = bounds(f64::from(size.0 / 2), f64::from(size.1 / 2));
+            let pixels = (size.0 - 2, size.1);
+            let narrower = Mode::requested(pixels, limit, false).unwrap();
+            let hidpi = Mode::requested(pixels, limit, true).unwrap();
+            let rect = bounds(f64::from(pixels.0 / 2), f64::from(pixels.1 / 2));
             let mut attempts = Vec::new();
             let (_display, effective_limit, applied) =
                 create_mode(requested, limit, retry_substituted, |limit, mode| {
@@ -1788,20 +1906,49 @@ mod tests {
                     Ok((display, owned_mode(id, rect).unwrap().unwrap()))
                 })
                 .unwrap();
-            assert_eq!(attempts, [(first_limit, requested), (limit, hidpi)]);
+            assert_eq!(
+                attempts,
+                [
+                    (first_limit, requested),
+                    (narrower_limit, narrower),
+                    (limit, hidpi)
+                ]
+            );
             assert_eq!(effective_limit, limit);
             assert_eq!(applied, hidpi);
             let geometry = display_geometry(id, rect, || panic!("owned display mode lookup"));
-            assert_eq!(geometry.unwrap(), (size.0, size.1, 2.0));
+            assert_eq!(geometry.unwrap(), (pixels.0, pixels.1, 2.0));
         }
     }
 
     #[test]
+    fn a_replacement_keeps_a_narrower_one_times_display_when_it_comes_online() {
+        let limit = (3840, 2160);
+        let requested = Mode::requested((3840, 2020), limit, false).unwrap();
+        let narrower = Mode::requested((3838, 2020), limit, false).unwrap();
+        let mut attempts = Vec::new();
+        let (actual, effective_limit, mode) = create_mode(requested, limit, true, |limit, mode| {
+            attempts.push((limit, mode));
+            if mode == requested {
+                Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
+                    "activation",
+                )))
+            } else {
+                Ok((mode, mode))
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, [(limit, requested), (limit, narrower)]);
+        assert_eq!((actual, effective_limit, mode), (narrower, limit, narrower));
+    }
+
+    #[test]
     fn failed_hidpi_fallback_preserves_the_one_times_creation_error() {
-        let size = (1920, 1080);
+        let size = (1922, 1080);
         let limit = (3840, 2160);
         let requested = Mode::requested(size, limit, false).unwrap();
-        let hidpi = Mode::requested(size, limit, true).unwrap();
+        let narrower = Mode::requested((1920, 1080), limit, false).unwrap();
+        let hidpi = Mode::requested(narrower.pixels, limit, true).unwrap();
         let substitute = Mode::from_bounds(bounds(1280.0, 720.0), false).unwrap();
         let mut attempts = Vec::new();
         let result = create_mode(requested, limit, true, |limit, mode| {
@@ -1812,6 +1959,9 @@ mod tests {
                     "one times bounds unavailable".into(),
                 ))),
                 3 => Err(CreateError::BoundsUnavailable(CaptureError::Platform(
+                    "narrower bounds unavailable".into(),
+                ))),
+                4 => Err(CreateError::BoundsUnavailable(CaptureError::Platform(
                     "HiDPI bounds unavailable".into(),
                 ))),
                 _ => panic!("unexpected creation attempt"),
@@ -1819,7 +1969,12 @@ mod tests {
         });
         assert_eq!(
             attempts,
-            [((2560, 1440), requested), (size, requested), (limit, hidpi)]
+            [
+                ((2562, 1440), requested),
+                (size, requested),
+                (narrower.pixels, narrower),
+                (limit, hidpi)
+            ]
         );
         assert!(
             matches!(result, Err(CaptureError::Platform(error)) if error == "one times bounds unavailable")
@@ -1827,24 +1982,40 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_bounds_retry_requires_a_representable_hidpi_mode() {
-        for (size, hi_dpi) in [
-            ((1918, 1080), false),
-            ((1920, 1078), false),
-            ((1921, 1080), false),
-            ((1920, 1081), false),
-            ((1920, 1080), true),
+    fn unavailable_bounds_retry_requires_a_representable_mode_at_the_same_scale() {
+        for (size, hi_dpi, retry_size) in [
+            ((1, 1080), false, None),
+            ((2, 1080), false, None),
+            ((1918, 1080), false, Some((1916, 1080))),
+            ((1920, 1078), false, Some((1918, 1078))),
+            ((1921, 1080), false, Some((1919, 1080))),
+            ((1920, 1081), false, Some((1918, 1081))),
+            ((1923, 1080), false, Some((1921, 1080))),
+            ((1922, 1081), false, Some((1920, 1081))),
+            ((1920, 1080), true, None),
         ] {
             let requested = Mode::requested(size, size, hi_dpi).unwrap();
-            let mut attempts = Vec::new();
-            let result = create_mode::<()>(requested, size, true, |limit, mode| {
-                attempts.push((limit, mode));
-                Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
-                    "activation",
-                )))
-            });
-            assert_eq!(attempts, [(size, requested)]);
-            assert!(matches!(result, Err(CaptureError::Timeout("activation"))));
+            let mut expected = vec![(size, requested)];
+            if let Some(pixels) = retry_size {
+                let mode = Mode::requested(pixels, size, hi_dpi).unwrap();
+                expected.push((mode.creation_limit(size), mode));
+            }
+            for initial_match in [true, false] {
+                let mut attempts = Vec::new();
+                let attempt = |limit, mode| {
+                    attempts.push((limit, mode));
+                    Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
+                        "activation",
+                    )))
+                };
+                let result = if initial_match {
+                    create_initial_match::<()>(requested, size, attempt)
+                } else {
+                    create_mode::<()>(requested, size, true, attempt)
+                };
+                assert_eq!(attempts, expected);
+                assert!(matches!(result, Err(CaptureError::Timeout("activation"))));
+            }
         }
     }
 
